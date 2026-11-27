@@ -33,7 +33,7 @@ struct Component::State
 };
 
 std::expected<isoline::api::Module, isoline::api::LoadError> EngineCoreModuleLoader::load(
-    CoreModuleKey, std::span<std::byte const> bytes)
+    CoreModuleKey, std::span<std::byte const> bytes) noexcept
 {
     return _engine->load(bytes);
 }
@@ -62,11 +62,91 @@ FeatureSet EngineCoreModuleValidator::coreFeatures() const noexcept
 namespace
 {
 
+    /// @p type with its concrete type index, if any, masked: a loaded module names its own type indices and
+    /// the arena its canonical ids, so the two compare by everything else.
+    [[nodiscard]] isoline::binary::ValueType shapeOf(isoline::binary::ValueType type) noexcept
+    {
+        return isoline::binary::mapTypeIndex(type, [](uint32_t) { return uint32_t { 0 }; });
+    }
+
+    /// Whether two function types agree but for their concrete type indices.
+    [[nodiscard]] bool sameShape(isoline::binary::FuncType const& expected,
+                                 isoline::binary::FuncType const& loaded)
+    {
+        auto const masked = [](uint32_t) {
+            return uint32_t { 0 };
+        };
+        return isoline::binary::mapTypeIndices(expected, masked)
+               == isoline::binary::mapTypeIndices(loaded, masked);
+    }
+
+    /// Whether the entity a loaded module imports or exports, @p loaded, is of the shape validation found,
+    /// @p expected: of its kind, and of its type but for concrete type indices.
+    [[nodiscard]] bool sameShape(types::TypeArena const& arena,
+                                 types::CoreEntityType const& expected,
+                                 isoline::api::ExternType const& loaded)
+    {
+        using isoline::binary::ExternKind;
+        auto const function = [&] {
+            return arena[types::CoreFunctionTypeId { .value = expected.typeIndex }];
+        };
+        return std::visit(core::Overloaded {
+                              [&](isoline::api::FuncType const* type) {
+                                  return expected.kind == ExternKind::Func && sameShape(function(), *type);
+                              },
+                              [&](isoline::api::TableType const* type) {
+                                  return expected.kind == ExternKind::Table
+                                         && shapeOf(expected.table.element) == shapeOf(type->element)
+                                         && expected.table.limits == type->limits;
+                              },
+                              [&](isoline::api::MemoryType const* type) {
+                                  return expected.kind == ExternKind::Memory && expected.memory == *type;
+                              },
+                              [&](isoline::api::GlobalType const* type) {
+                                  return expected.kind == ExternKind::Global
+                                         && shapeOf(expected.global.type) == shapeOf(type->type)
+                                         && expected.global.mutability == type->mutability;
+                              },
+                              [&](isoline::api::TagType const& type) {
+                                  return expected.kind == ExternKind::Tag
+                                         && sameShape(function(), *type.type);
+                              },
+                          },
+                          loaded);
+    }
+
+    /// Whether @p module, as a loader handed it back, has the imports and exports validation found for its
+    /// ordinal, @p expected, in order: a loader that keyed its cache wrongly hands back another module.
+    [[nodiscard]] bool hasShapeOf(types::TypeArena const& arena,
+                                  types::CoreModuleTypeInfo const& expected,
+                                  isoline::api::Module const& module)
+    {
+        auto const imports = module.imports();
+        auto const exports = module.exports();
+        if (imports.size() != expected.imports.size() || exports.size() != expected.exports.size())
+            return false;
+        for (auto const [index, import]: core::views::enumerate(imports))
+        {
+            auto const& wanted = expected.imports[index];
+            if (import.module != wanted.module.str() || import.name != wanted.name.str()
+                || !sameShape(arena, wanted.type, import.type))
+                return false;
+        }
+        for (auto const [index, exported]: core::views::enumerate(exports))
+        {
+            auto const& wanted = expected.exports[index];
+            if (exported.name != wanted.name.str() || !sameShape(arena, wanted.type, exported.type))
+                return false;
+        }
+        return true;
+    }
+
     /// Loads every embedded core module of @p validated through @p loader, by ordinal, stopping at the
     /// first refusal.
-    [[nodiscard]] std::expected<std::vector<isoline::api::Module>, CoreModuleLoadError> loadCoreModules(
+    [[nodiscard]] std::expected<std::vector<isoline::api::Module>, ComponentLoadError> loadCoreModules(
         validate::ValidatedComponent const& validated,
         std::array<std::byte, 32> const& hash,
+        isoline::api::EngineIdentity const& engine,
         ICoreModuleLoader& loader)
     {
         auto const& pool = validated.pool;
@@ -83,9 +163,18 @@ namespace
                 CoreModuleKey { .componentHash = hash, .ordinal = static_cast<uint32_t>(ordinal) };
             auto loaded = loader.load(key, bytes.subspan(definition.offset, definition.size));
             if (!loaded)
-                return std::unexpected { CoreModuleLoadError { .ordinal = key.ordinal,
-                                                               .error = std::move(loaded.error()) } };
-            modules.push_back(std::move(*loaded));
+                return std::unexpected { ComponentLoadError {
+                    CoreModuleLoadError { .ordinal = key.ordinal, .error = std::move(loaded.error()) } } };
+            // A cache may hand back a module of another engine, which no store of this one instantiates.
+            if (loaded->engine() != engine)
+                return std::unexpected { ComponentLoadError {
+                    CoreModuleEngineMismatch { .ordinal = key.ordinal } } };
+            // A cache keyed wrongly may hand back another module, whose imports and exports the component's
+            // plans would wire as this one's.
+            if (!hasShapeOf(validated.types, validated.types[validated.coreModules[ordinal].type], *loaded))
+                return std::unexpected { ComponentLoadError {
+                    CoreModuleShapeMismatch { .ordinal = key.ordinal } } };
+            modules.push_back(*loaded);
         }
         return modules;
     }
@@ -103,6 +192,11 @@ std::expected<Component, ComponentLoadError> Component::load(
     // of memory is a refusal, never an exception in the embedder's lap.
     try
     {
+        // Declared core types are validated under the validator's features, embedded modules run under the
+        // engine's: the two must agree, or validation would admit what the engine refuses.
+        if (auto const features = engine.config().features; validator.coreFeatures() != features)
+            return std::unexpected { ComponentLoadError {
+                CoreFeaturesMismatch { .validator = validator.coreFeatures(), .engine = features } } };
         auto pool = binary::decodeComponent(bytes, config.features, config.limits);
         if (!pool)
             return std::unexpected { ComponentLoadError { pool.error() } };
@@ -117,9 +211,9 @@ std::expected<Component, ComponentLoadError> Component::load(
                              .plans = {},
                              .hash = core::Sha256::hash(bytes),
                              .engine = engine.config().identity() };
-        auto modules = loadCoreModules(*state.validated, state.hash, loader);
+        auto modules = loadCoreModules(*state.validated, state.hash, state.engine, loader);
         if (!modules)
-            return std::unexpected { ComponentLoadError { std::move(modules.error()) } };
+            return std::unexpected { std::move(modules.error()) };
         state.coreModules = std::move(*modules);
         state.plans = runtime::buildPlans(*state.validated);
         return Component { std::make_shared<State const>(std::move(state)) };
