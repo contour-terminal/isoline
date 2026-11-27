@@ -286,7 +286,7 @@ throwing interface (not declared `noexcept`, a lambda or a virtual override amon
 calls may not throw). The rows were made by spelling every check as a contract and building the native
 lane, whose `static_assert` names each site in a function that may throw.
 
-Thirty-four checks, in twenty-seven functions, are contracts. The entry checks: `Engine::Engine`'s three and
+Forty-three checks, in thirty-two functions, are contracts. The entry checks: `Engine::Engine`'s three and
 `ThreadPreparation`'s constructor (`api/Engine.cpp`), `StoreLink::owner()`, `Function::type()` and
 `Tag::type()` (`api/Extern.cpp`), `Store::define()` (`api/Store.cpp`), `sectionWriterOf()`'s two, that its
 anchor is neither `BeforeFirst` nor past `LastSectionAnchor` (`binary/Encoder.cpp`), `storeValue()` and
@@ -297,15 +297,18 @@ anchor is neither `BeforeFirst` nor past `LastSectionAnchor` (`binary/Encoder.cp
 `requireWholeReservation()` (`platform/VirtualMemory.cpp`), `SystemVirtualMemory`'s constructor of a decommit row
 (`platform/VirtualMemoryPosix.cpp`, `platform/VirtualMemoryWindows.cpp`, one per build), `requireJitMapping()` and
 `requireJitThreadToggle()` (`platform/JitMemory.cpp`), and the instruction cache's constructor, that it has its cache
-maintenance (`platform/InstructionCache.cpp`). The others: `Store::call()`'s refusal naming a mismatch
+maintenance (`platform/InstructionCache.cpp`), and `storeFaultAtomicityOf()`'s architecture, `strategyRuleFor()`,
+`boundsStrategyFor()` and `memoryRequirementsFor()`, that a guard-page layout is well-formed, the first two's that an
+access's size is a power of two of at most 16 bytes, and `layoutOf()`'s three
+(`runtime/MemoryLayout.cpp`). The others: `Store::call()`'s refusal naming a mismatch
 (`api/Store.cpp`), `throwReferenceFrom()`'s exnref (`interpreter/Interpreter.cpp`), `callHostFunction()`'s
 argument and result counts (`runtime/HostCall.cpp`), `addressOf()`'s value (`runtime/Instantiate.cpp`) and
 `JitWriteScope`'s destructor, that it ends on the thread that opened it (`platform/JitMemory.cpp`);
 `shuffle()`'s lane is a check of an installed header (`numerics/SimdLanes.hpp`). The compiled engine's
 sources (`compiler/`, `execution/`, and its additions to `runtime/Store.cpp`) were migrated the same way:
 78 of their checks are contracts, 43 of them entry checks (the `Function`, `MachineFunction` and
-`DominatorTree` accessors, the pool narrowings, `Store::bindDispatch()`'s four among them). In all, 282
-checks in 204 functions keep `Require()`, as do the 41 of the installed headers. The `noexcept` accessors behind installed declarations, `Engine::Engine`, `StoreLink::owner()`,
+`DominatorTree` accessors, the pool narrowings, `Store::bindDispatch()`'s four among them). In all, 285
+checks in 206 functions keep `Require()`, as do the 41 of the installed headers. The `noexcept` accessors behind installed declarations, `Engine::Engine`, `StoreLink::owner()`,
 `Function::type()` and `Tag::type()`, also carry their entry check on the declaration ("Declaration
 contracts", above).
 

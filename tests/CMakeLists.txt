@@ -992,6 +992,7 @@ set(isolineContractRows
     "Contract.RawValue.globalAssignsItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
     "Contract.Store.addGlobalOfItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
     "Contract.Store.grownMemoryKeepsItsTail|keepsItsTail\\(memory\\)"
+    "Contract.Store.guardPageLayoutIsWellFormed|!services\\.guardPageLayout\\.has_value\\(\\) .. isWellFormed\\(\\*services\\.guardPageLayout\\)"
     "Contract.Store.destroyedMidCall|_invocationDepth == 0"
     "Contract.Lowering.dispatchMustBeAvailable|isAvailable\\(config\\.dispatch\\)"
     # IPollObserver: one row per row of runtime::ObserverRefusedEntryPoints.

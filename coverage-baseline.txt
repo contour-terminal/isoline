@@ -785,7 +785,7 @@ src/isoline/api/Imports.cpp                               100.00 90.00
 src/isoline/api/Imports.hpp                               100.00 -
 src/isoline/api/Module.cpp                                100.00 91.42
 src/isoline/api/Module.hpp                                100.00 -
-src/isoline/api/Store.cpp                                 100.00 95.23
+src/isoline/api/Store.cpp                                 99.50 95.23
 src/isoline/api/Store.hpp                                 100.00 100.00
 src/isoline/binary/BodyUnits.hpp                          100.00 -
 src/isoline/binary/BranchHints.cpp                        100.00 100.00
@@ -1080,6 +1080,8 @@ src/isoline/runtime/Interrupt.hpp                         93.75 90.00
 src/isoline/runtime/Limits.hpp                            100.00 -
 src/isoline/runtime/LinearMemory.cpp                      91.66 100.00
 src/isoline/runtime/LinearMemory.hpp                      100.00 100.00
+src/isoline/runtime/MemoryLayout.cpp                      100.00 69.09
+src/isoline/runtime/MemoryLayout.hpp                      100.00 100.00
 src/isoline/runtime/ModuleCode.hpp                        100.00 -
 src/isoline/runtime/PollGate.cpp                          100.00 80.00
 src/isoline/runtime/PollGate.hpp                          100.00 81.25
