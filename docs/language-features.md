@@ -161,7 +161,7 @@ by the name at its invocation, so a macro invoked through another macro is not s
 | `src/isoline/**/*.cpp`, tests and `testing/` directories left out | a `Require(` or `Guarantee(` beyond the file's throwing-site rows, fewer than they count, or a row whose file is gone or no longer defines its function (the name before a parameter list a definition's tail follows, not a call) | use `ISOLINE_PRECONDITION`/`ISOLINE_INVARIANT` in a `noexcept` function, or add a row |
 
 Comments are never code, and literals are blanked for every pattern but an `#include`. On success the lint
-prints how many `Require()`s the installed headers keep (68, the component layer's among them). They are
+prints how many `Require()`s the installed headers keep (71, the component layer's among them). They are
 inline header code, where a contract would be evaluated under the consumer's semantic, so they stay `Require()`.
 
 ### Declaration contracts
@@ -286,14 +286,16 @@ throwing interface (not declared `noexcept`, a lambda or a virtual override amon
 calls may not throw). The rows were made by spelling every check as a contract and building the native
 lane, whose `static_assert` names each site in a function that may throw.
 
-Twenty-two checks, in eighteen functions, are contracts. The entry checks: `Engine::Engine`'s three and
+Thirty checks, in twenty-three functions, are contracts. The entry checks: `Engine::Engine`'s three and
 `ThreadPreparation`'s constructor (`api/Engine.cpp`), `StoreLink::owner()`, `Function::type()` and
 `Tag::type()` (`api/Extern.cpp`), `Store::define()` (`api/Store.cpp`), `sectionWriterOf()`'s two, that its
 anchor is neither `BeforeFirst` nor past `LastSectionAnchor` (`binary/Encoder.cpp`), `storeValue()` and
 `loadValue()`'s slot counts (`interpreter/SlotCodec.cpp`), `callHostFunction()`'s host function
 (`runtime/HostCall.cpp`), `CountingArena::release()` (`runtime/CountingArena.cpp`),
 `Store::releaseTrailing()` and `InvocationScope`'s constructor (`runtime/Store.cpp`), and
-`Natural::bitWidth()` (`text/FloatLiteral.cpp`). The others: `Store::call()`'s refusal naming a mismatch
+`Natural::bitWidth()` (`text/FloatLiteral.cpp`), `requireReservationSize()`'s two, `requirePageRange()`'s three and
+`requireWholeReservation()` (`platform/VirtualMemory.cpp`), and `SystemVirtualMemory`'s constructor of a decommit row
+(`platform/VirtualMemoryPosix.cpp`, `platform/VirtualMemoryWindows.cpp`, one per build). The others: `Store::call()`'s refusal naming a mismatch
 (`api/Store.cpp`), `throwReferenceFrom()`'s exnref (`interpreter/Interpreter.cpp`), `callHostFunction()`'s
 argument and result counts (`runtime/HostCall.cpp`) and `addressOf()`'s value (`runtime/Instantiate.cpp`);
 `shuffle()`'s lane is a check of an installed header (`numerics/SimdLanes.hpp`). The compiled engine's

@@ -20,12 +20,15 @@ add_library(isoline_core STATIC)
 # The target this build's code runs on, chosen here from the compiler's target architecture (its
 # predefined macros, so cross and Visual Studio -A builds choose right), so that no source selects
 # with #ifdef: the floating-point control register's row (runtime/FloatEnvironment.hpp), exactly one
-# per build, and the generated isoline/HostTarget.hpp, which names the architecture and the operating
-# system ABI as the compiler describes them (compiler/machine/TargetDescription.hpp). MSVC has no
-# inline assembly for arm64's FPCR and defines no __aarch64__, so it takes the portable float row
-# there; so does a build for several architectures at once, where one object serves them all and no
-# one architecture is the host's. ARM64EC runs x86-64 code under an arm64 ABI no row describes.
+# per build, the generated isoline/HostTarget.hpp, which names the architecture and the operating
+# system ABI as the compiler describes them (compiler/machine/TargetDescription.hpp), and the platform
+# row (platform/PlatformTable.hpp, cmake/IsolinePlatform.cmake), which names the implementation of
+# every platform seam. MSVC has no inline assembly for arm64's FPCR and defines no __aarch64__, so it
+# takes the portable float row there; so does a build for several architectures at once, where one
+# object serves them all and no one architecture is the host's (platform row Other). ARM64EC runs
+# x86-64 code under an arm64 ABI no row describes (Other too).
 include(CheckCXXSymbolExists)
+include(IsolinePlatform)
 list(LENGTH CMAKE_OSX_ARCHITECTURES isolineOsxArchitectureCount)
 set(isolineHostArchitecture "")
 if(isolineOsxArchitectureCount GREATER 1)
@@ -50,8 +53,11 @@ else()
         set(isolineFloatControl runtime/FloatControlPortable.cpp)
     endif()
 endif()
+# __APPLE__ before __linux__/__FreeBSD__, none of which an Apple target defines.
 check_cxx_symbol_exists(_WIN32 "" ISOLINE_TARGET_WINDOWS)
 check_cxx_symbol_exists(__APPLE__ "" ISOLINE_TARGET_APPLE)
+check_cxx_symbol_exists(__linux__ "" ISOLINE_TARGET_LINUX)
+check_cxx_symbol_exists(__FreeBSD__ "" ISOLINE_TARGET_FREEBSD)
 if(ISOLINE_TARGET_WINDOWS)
     set(isolineHostAbi Windows)
 elseif(ISOLINE_TARGET_APPLE)
@@ -76,6 +82,30 @@ if(isolineHostArchitecture IN_LIST isolineCompiledArchitectures)
 else()
     set_property(GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE OFF)
 endif()
+# The platform row: a system none of the macros names selects with a name no row has, and fails the
+# configure: no row falls back silently. CMake's name for the system only goes into the message, never
+# into the selection. An architecture no compiled backend or float row names is the row Other.
+if(ISOLINE_TARGET_WINDOWS)
+    set(isolineTargetSystem Windows)
+elseif(ISOLINE_TARGET_APPLE)
+    set(isolineTargetSystem MacOS)
+elseif(ISOLINE_TARGET_LINUX)
+    set(isolineTargetSystem Linux)
+elseif(ISOLINE_TARGET_FREEBSD)
+    set(isolineTargetSystem FreeBSD)
+else()
+    set(isolineTargetSystem "<unrecognized>")
+endif()
+set(isolineTargetArchitecture Other)
+if(isolineHostArchitecture)
+    set(isolineTargetArchitecture "${isolineHostArchitecture}")
+endif()
+isoline_platform_row("${isolineTargetSystem}" "${isolineTargetArchitecture}"
+                     ISOLINE_PLATFORM_SYSTEM ISOLINE_PLATFORM_ARCHITECTURE isolinePlatformError)
+if(isolinePlatformError)
+    message(FATAL_ERROR "${isolinePlatformError} (CMake names the target system '${CMAKE_SYSTEM_NAME}')")
+endif()
+message(STATUS "[isoline] platform row: ${ISOLINE_PLATFORM_SYSTEM}, ${ISOLINE_PLATFORM_ARCHITECTURE}")
 message(STATUS "[isoline] float control row: ${isolineFloatControl}")
 message(STATUS "[isoline] host target: ${ISOLINE_HOST_ARCHITECTURE}, ${ISOLINE_HOST_OPERATING_SYSTEM_ABI}")
 add_library(isoline::core ALIAS isoline_core)
@@ -319,6 +349,8 @@ target_sources(isoline_core
             "${PROJECT_BINARY_DIR}/include/isoline/VersionConfig.hpp"
             "${PROJECT_BINARY_DIR}/include/isoline/runtime/NestedInvocationBytes.hpp"
             "${PROJECT_BINARY_DIR}/include/isoline/runtime/OptimizationBarrier.hpp")
+# The platform layer (isoline::platform): its sources and headers, the row's implementation files among them.
+add_subdirectory(platform)
 target_compile_features(isoline_core PUBLIC cxx_std_23)
 # Header-based like every target but the module consumers: never scanned for module dependencies, whatever
 # CMP0155 says (module isoline is a target of its own, isoline_core_module).
@@ -340,7 +372,7 @@ endif()
 add_subdirectory(cli)
 
 # Module isoline: the public names of isoline_core's header set, re-exported by the generated isoline.cppm.
-# binary, runtime, validate, interpreter, reference, compiler, execution, numerics and meta are internal:
+# binary, runtime, validate, interpreter, reference, compiler, execution, numerics, meta and platform are internal:
 # isoline::api re-exports what of them is public. isoline::api::engines, the engine rows, is public.
 isoline_add_module(
     NAME isoline
@@ -348,7 +380,7 @@ isoline_add_module(
     SOURCE isoline.cppm
     NAMESPACES isoline isoline::api isoline::api::engines isoline::config
     INTERNAL_NAMESPACES isoline::binary isoline::runtime isoline::validate isoline::interpreter isoline::reference
-                        isoline::compiler isoline::execution isoline::numerics isoline::meta
+                        isoline::compiler isoline::execution isoline::numerics isoline::meta isoline::platform
     # isoline/Contracts.hpp's: the declarations of the set spell their contracts through them. And
     # isoline/interpreter/DispatchAvailability.hpp's: the spelling of the tail calls the probe row passed with,
     # of the operation bodies' forced inlining where the front end has it, and of the threaded dispatch's
@@ -440,6 +472,11 @@ if(ISOLINE_TESTING)
     # The encoding oracle's samples (compiler/x86_64/EncodingSamples.hpp): test support, built into the unit
     # tests and tests/encoding's isoline_encoding_samples, never into the library.
     list(APPEND isolineTestSources compiler/x86_64/EncodingSamples.cpp)
+    # The platform row's test helpers (platform/testing/), one file per seam (cmake/IsolinePlatform.cmake).
+    isoline_platform_sources(test "${ISOLINE_PLATFORM_SYSTEM}" "${ISOLINE_PLATFORM_ARCHITECTURE}"
+                             isolinePlatformTestSources)
+    list(TRANSFORM isolinePlatformTestSources PREPEND platform/)
+    list(APPEND isolineTestSources ${isolinePlatformTestSources})
     add_executable(isoline_test ${isolineTestSources})
     # The text format, which the compiled-code suites build their modules from (execution/testing/CompileOne.hpp).
     target_link_libraries(isoline_test PRIVATE isoline::core isoline::text Catch2::Catch2WithMain)
@@ -462,17 +499,25 @@ if(ISOLINE_TESTING)
     # compiler's predefined macros chose, against.
     # The architecture CMake found a backend's row for (empty where none, as on s390x), which HostTarget_test
     # checks the generated HostArchitecture against; and whether the tests run under a cross build's emulator
-    # (qemu-user, wine), whose guest stack no RLIMIT_STACK sizes.
+    # (qemu-user, wine), whose guest stack no RLIMIT_STACK sizes. Whether this is a build for several
+    # architectures at once, whose platform row is Other although each architecture's compile names its own:
+    # what PlatformTable_test expects of ThisPlatform then.
     if(CMAKE_CROSSCOMPILING_EMULATOR)
         set(isolineTestEmulated 1)
     else()
         set(isolineTestEmulated 0)
     endif()
+    if(isolineOsxArchitectureCount GREATER 1)
+        set(isolineTestSeveralArchitectures 1)
+    else()
+        set(isolineTestSeveralArchitectures 0)
+    endif()
     target_compile_definitions(isoline_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
                                                    ISOLINE_TEST_SYSTEM_NAME="${CMAKE_SYSTEM_NAME}"
                                                    ISOLINE_TEST_HOST_ARCHITECTURE="${isolineHostArchitecture}"
                                                    ISOLINE_TEST_EMULATED=${isolineTestEmulated}
-                                                   ISOLINE_CANCELLATION_SWEEP_STRIDE=${isolineSweepStride})
+                                                   ISOLINE_CANCELLATION_SWEEP_STRIDE=${isolineSweepStride}
+                                                   ISOLINE_TEST_SEVERAL_ARCHITECTURES=${isolineTestSeveralArchitectures})
     # The architectures CMake registers the compiled engine's tests for, which TargetTable_test checks against
     # the target table.
     list(JOIN isolineCompiledArchitectures "," isolineCompiledArchitectureList)
@@ -534,6 +579,7 @@ if(ISOLINE_TESTING)
         "Function"
         "FunctionArena"
         "Guards"
+        "HardwareCapabilities"
         "HeapMemoryAllocator"
         "HostBoundary|interpreter"
         "HostCall"
@@ -572,6 +618,7 @@ if(ISOLINE_TESTING)
         "OperationTable|interpreter"
         "Optimization|300"
         "ParallelMoves"
+        "PlatformTable"
         "PollGate"
         "PolledGrowth"
         "Profiler"
@@ -617,6 +664,7 @@ if(ISOLINE_TESTING)
         "ValueWords"
         "Verifier|300"
         "Version"
+        "VirtualMemory"
         "Views")
     # The cases of an area that run an entry each, side by side, as the compiler's hostile cases do: a row is
     # the area, the case's name past the area's dot, and the entry's TIMEOUT in seconds. Each runs as
