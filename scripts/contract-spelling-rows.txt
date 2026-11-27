@@ -305,11 +305,12 @@ runtime/Instantiate.cpp | Instantiation::resolveExports | 1 | allocates (std::ba
 runtime/Instantiate.cpp | instantiateReporting | 2 | a throwing interface
 runtime/Store.cpp | at | 1 | a throwing interface
 runtime/Store.cpp | append | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-runtime/Store.cpp | Store::Store | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+runtime/Store.cpp | Store::Store | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::internType | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addHostFunction | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addModuleFunction | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addMemory | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+runtime/Store.cpp | Store::growMemory | 1 | a throwing interface
 runtime/Store.cpp | Store::addTag | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addException | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::sweepExceptions | 1 | allocates (std::bad_alloc reaches the P17 boundary)

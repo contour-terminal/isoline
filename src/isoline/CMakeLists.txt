@@ -271,6 +271,7 @@ target_sources(isoline_core
         runtime/HostFunction.cpp
         runtime/Instantiate.cpp
         runtime/LinearMemory.cpp
+        runtime/MemoryLayout.cpp
         runtime/PollGate.cpp
         runtime/Store.cpp
         runtime/ValueCheck.cpp
@@ -326,6 +327,7 @@ target_sources(isoline_core
             runtime/Interrupt.hpp
             runtime/Limits.hpp
             runtime/LinearMemory.hpp
+            runtime/MemoryLayout.hpp
             runtime/ModuleCode.hpp
             runtime/PollGate.hpp
             runtime/RawValue.hpp
@@ -607,6 +609,7 @@ if(ISOLINE_TESTING)
         "MachineVerifier"
         "Memory|interpreter"
         "MemoryAccess"
+        "MemoryLayout"
         "MemoryTranslation|300"
         "Module"
         "ModuleEquality"
