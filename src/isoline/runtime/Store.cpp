@@ -461,9 +461,10 @@ std::expected<ExnAddr, Trap> Store::addException(TagAddr tag, std::vector<Value>
 
 void Store::markEscaped(Value const& value) noexcept
 {
-    requireUnobserved();
-    // Not through exceptionOf(): GCC builds its optional in memory field by field and reads it back whole,
-    // a load no store forwards to, a stall of every result of every call.
+    // Bookkeeping, not storage: it flips an exception's slot, allocating and moving nothing, so a poll
+    // observer's reads (api::Store::globalValue(), tableGet()) may reach it. Not through exceptionOf():
+    // GCC builds its optional in memory field by field and reads it back whole, a load no store forwards
+    // to, a stall of every result of every call.
     if (auto const* reference = std::get_if<Ref>(&value);
         reference && reference->kind == RefKind::Exn && isLiveException(reference->address))
         _exceptions[reference->address].slot = ExceptionSlot::Escaped;
