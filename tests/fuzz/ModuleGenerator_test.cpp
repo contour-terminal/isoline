@@ -198,13 +198,15 @@ class SplitMix
     return sites;
 }
 
-/// Every PollSite enumerator.
+/// Every PollSite a module's code can poll at: every enumerator but the embedder's own.
 [[nodiscard]] std::set<runtime::PollSite> everyPollSite()
 {
     auto sites = std::set<runtime::PollSite> {};
     for (auto const site:
          std::views::iota(uint8_t { 0 }, uint8_t { std::to_underlying(runtime::LastPollSite) + 1 }))
         sites.insert(static_cast<runtime::PollSite>(site));
+    // The embedder's own poll (Store::poll()), which no module's code reaches.
+    sites.erase(runtime::PollSite::HostBulk);
     return sites;
 }
 
