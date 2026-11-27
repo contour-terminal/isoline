@@ -161,7 +161,7 @@ by the name at its invocation, so a macro invoked through another macro is not s
 | `src/isoline/**/*.cpp`, tests and `testing/` directories left out | a `Require(` or `Guarantee(` beyond the file's throwing-site rows, fewer than they count, or a row whose file is gone or no longer defines its function (the name before a parameter list a definition's tail follows, not a call) | use `ISOLINE_PRECONDITION`/`ISOLINE_INVARIANT` in a `noexcept` function, or add a row |
 
 Comments are never code, and literals are blanked for every pattern but an `#include`. On success the lint
-prints how many `Require()`s the installed headers keep (71, the component layer's among them). They are
+prints how many `Require()`s the installed headers keep (74, the component layer's among them). They are
 inline header code, where a contract would be evaluated under the consumer's semantic, so they stay `Require()`.
 
 ### Declaration contracts
@@ -286,7 +286,7 @@ throwing interface (not declared `noexcept`, a lambda or a virtual override amon
 calls may not throw). The rows were made by spelling every check as a contract and building the native
 lane, whose `static_assert` names each site in a function that may throw.
 
-Thirty checks, in twenty-three functions, are contracts. The entry checks: `Engine::Engine`'s three and
+Thirty-four checks, in twenty-seven functions, are contracts. The entry checks: `Engine::Engine`'s three and
 `ThreadPreparation`'s constructor (`api/Engine.cpp`), `StoreLink::owner()`, `Function::type()` and
 `Tag::type()` (`api/Extern.cpp`), `Store::define()` (`api/Store.cpp`), `sectionWriterOf()`'s two, that its
 anchor is neither `BeforeFirst` nor past `LastSectionAnchor` (`binary/Encoder.cpp`), `storeValue()` and
@@ -294,10 +294,13 @@ anchor is neither `BeforeFirst` nor past `LastSectionAnchor` (`binary/Encoder.cp
 (`runtime/HostCall.cpp`), `CountingArena::release()` (`runtime/CountingArena.cpp`),
 `Store::releaseTrailing()` and `InvocationScope`'s constructor (`runtime/Store.cpp`), and
 `Natural::bitWidth()` (`text/FloatLiteral.cpp`), `requireReservationSize()`'s two, `requirePageRange()`'s three and
-`requireWholeReservation()` (`platform/VirtualMemory.cpp`), and `SystemVirtualMemory`'s constructor of a decommit row
-(`platform/VirtualMemoryPosix.cpp`, `platform/VirtualMemoryWindows.cpp`, one per build). The others: `Store::call()`'s refusal naming a mismatch
+`requireWholeReservation()` (`platform/VirtualMemory.cpp`), `SystemVirtualMemory`'s constructor of a decommit row
+(`platform/VirtualMemoryPosix.cpp`, `platform/VirtualMemoryWindows.cpp`, one per build), `requireJitMapping()` and
+`requireJitThreadToggle()` (`platform/JitMemory.cpp`), and the instruction cache's constructor, that it has its cache
+maintenance (`platform/InstructionCache.cpp`). The others: `Store::call()`'s refusal naming a mismatch
 (`api/Store.cpp`), `throwReferenceFrom()`'s exnref (`interpreter/Interpreter.cpp`), `callHostFunction()`'s
-argument and result counts (`runtime/HostCall.cpp`) and `addressOf()`'s value (`runtime/Instantiate.cpp`);
+argument and result counts (`runtime/HostCall.cpp`), `addressOf()`'s value (`runtime/Instantiate.cpp`) and
+`JitWriteScope`'s destructor, that it ends on the thread that opened it (`platform/JitMemory.cpp`);
 `shuffle()`'s lane is a check of an installed header (`numerics/SimdLanes.hpp`). The compiled engine's
 sources (`compiler/`, `execution/`, and its additions to `runtime/Store.cpp`) were migrated the same way:
 78 of their checks are contracts, 43 of them entry checks (the `Function`, `MachineFunction` and

@@ -658,6 +658,40 @@ jobs:
       - name: Test
         run: ctest --preset macos-clang --output-on-failure
 
+  # Native arm64: what qemu cannot show, a weakly ordered processor whose instruction fetch is not
+  # coherent with stores, so that code written on one thread and run on others needs the instruction-cache
+  # seam (src/isoline/platform/InstructionCache.hpp). Callgrind runs that case once more: whether
+  # valgrind passes membarrier(SYNC_CORE) through decides whether a callgrind run can execute compiled
+  # code, and a refusal must surface as one, never as success.
+  linux-arm64-clang:
+    name: Linux arm64 Clang
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install LLVM ${{ env.LLVM_VERSION }}, Ninja and Valgrind
+        run: |
+          wget -q https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh "$LLVM_VERSION"
+          sudo apt-get install -qy ninja-build valgrind
+      - name: Configure
+        # clang-tidy runs in the ASan job already.
+        run: >
+          cmake --preset clang-release
+          -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
+          -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
+          -DISOLINE_CLANG_TIDY=OFF
+          -DISOLINE_FETCH_DEPS=ON
+      - name: Build
+        run: cmake --build --preset clang-release
+      - name: Test
+        run: ctest --preset clang-release --output-on-failure
+      - name: Instruction cache under callgrind
+        run: >
+          valgrind --tool=callgrind --callgrind-out-file=/dev/null
+          out/clang-release/src/isoline/isoline_test "InstructionCache.sealedOnOneThreadRunsOnEight"
+
   # Sharded as the ASan job is: on a slow runner the build and the suite together reached the two-hour cap, so
   # each shard builds the tree and runs every shard-th ctest entry (ctest -I).
   windows-msvc:
