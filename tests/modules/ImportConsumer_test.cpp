@@ -57,6 +57,7 @@ using namespace isoline::api;
 enum class Alternative : std::uint8_t
 {
     ModuleTooLarge,
+    CompileLimitExceeded,
     HostMemoryExhausted,
     DecodeError,
     ValidationError,
@@ -80,6 +81,10 @@ enum class Alternative : std::uint8_t
 struct AlternativeOf
 {
     Alternative operator()(ModuleTooLarge const&) const noexcept { return Alternative::ModuleTooLarge; }
+    Alternative operator()(CompileLimitExceeded const&) const noexcept
+    {
+        return Alternative::CompileLimitExceeded;
+    }
     Alternative operator()(HostMemoryExhausted const&) const noexcept
     {
         return Alternative::HostMemoryExhausted;
@@ -223,7 +228,10 @@ TEST_CASE("Modules.errorsAreNameable")
     std::uint32_t const maxCallDepth = storeLimits.maxCallDepth;
     std::uint64_t const maxMemoryBytes = storeLimits.maxMemoryBytes;
     EngineIdentity const identity = config.identity();
-    CHECK(identity == EngineIdentity { .engine = executionEngine, .mode = mode, .features = features });
+    // The default engine, the interpreter, lowers code for its dispatch, which its identity names.
+    CHECK(identity
+          == EngineIdentity {
+              .engine = executionEngine, .mode = mode, .features = features, .dispatch = config.dispatch });
     CHECK(maxCallDepth > 0);
     CHECK(maxMemoryBytes > 0);
     CHECK(loadLimits == LoadLimits { .maxModuleBytes = maxModuleBytes, .decode = decodeLimits });
@@ -234,7 +242,10 @@ TEST_CASE("Modules.defaultedEqualityThroughImport")
     auto const identity = EngineConfig {}.identity();
     CHECK(identity == EngineIdentity { identity });
     CHECK_FALSE(identity
-                == EngineIdentity { .engine = identity.engine, .mode = identity.mode, .features = {} });
+                == EngineIdentity { .engine = identity.engine,
+                                    .mode = identity.mode,
+                                    .features = {},
+                                    .dispatch = identity.dispatch });
 
     CHECK(MemorySize { .pages = 1, .bytes = 65'536 } == MemorySize { .pages = 1, .bytes = 65'536 });
     CHECK_FALSE(MemorySize { .pages = 1, .bytes = 65'536 } == MemorySize { .pages = 2, .bytes = 131'072 });
