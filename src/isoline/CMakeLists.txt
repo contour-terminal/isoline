@@ -172,6 +172,7 @@ target_sources(isoline_core
         runtime/ValueCheck.cpp
         runtime/ValueWords.cpp
         validate/Subtyping.cpp
+        validate/TypeMatching.cpp
         validate/ValidatedModule.cpp
         validate/Validator.cpp
     PUBLIC FILE_SET HEADERS
@@ -231,6 +232,7 @@ target_sources(isoline_core
             runtime/ValueCheckTables.hpp
             runtime/ValueWords.hpp
             validate/Subtyping.hpp
+            validate/TypeMatching.hpp
             validate/ValidatedModule.hpp
             validate/ValidationError.hpp
             validate/Validator.hpp
@@ -412,6 +414,7 @@ if(ISOLINE_TESTING)
         "Threads"
         "Trap"
         "TypeCanon"
+        "TypeMatching"
         "Types"
         "ValidatedModule"
         "Validator"

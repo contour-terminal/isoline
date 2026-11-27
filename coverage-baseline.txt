@@ -321,6 +321,28 @@
 #   file's uncovered lines (the bad-alloc exclusion) and branches (its Requires' failing sides) are a share of fewer.
 # - src/isoline/interpreter/Interpreter.cpp, lines 100.00 to 99.87: resolve()'s `case CalleeKind::Internal:`, which
 #   call() never passes it, is a line of its own since the entry's rework (the internal-callee-resolved exclusion).
+#
+# validate/TypeMatching.{hpp,cpp} (P11 Task 6, cross-module core type matching) entered at 100 % of their lines. Two branch
+# entries were lowered and one raised when the subtype rule moved into validate/Subtyping.hpp as isSubtypeWith(), a template the
+# matcher and the runtime share, and the runtime's limit, table, memory and global rules became validate's:
+# - src/isoline/validate/Subtyping.cpp, 89.65 to 57.14 (4 of 7): the file keeps isSubtype() and isStoreSubtype() only, whose
+#   branches are isSubtype()'s precondition that both indices name a canonical id; its failing sides are the 3 untaken.
+# - src/isoline/validate/Subtyping.hpp, 66.66 to 97.29 (36 of 37): the moved rule, every branch taken but topOf()'s precondition.
+# - src/isoline/runtime/Instantiate.cpp, 94.67 to 93.87 (138 of 147): limitsMatch(), globalMatches() and the element comparison,
+#   whose branches were all taken, moved to validate/TypeMatching; the 9 untaken (Requires' failing sides and indexSpace()'s
+#   no-case side) are the ones the entry already counted, now of fewer.
+# No branch a test takes lost its coverage.
+#
+# validate/TypeMatching.{hpp,cpp} (P11 Task 6, cross-module core type matching) entered at 100 % of their lines. Two branch
+# entries were lowered and one raised when the subtype rule moved into validate/Subtyping.hpp as isSubtypeWith(), a template the
+# matcher and the runtime share, and the runtime's limit, table, memory and global rules became validate's:
+# - src/isoline/validate/Subtyping.cpp, 89.65 to 57.14 (4 of 7): the file keeps isSubtype() and isStoreSubtype() only, whose
+#   branches are isSubtype()'s precondition that both indices name a canonical id; its failing sides are the 3 untaken.
+# - src/isoline/validate/Subtyping.hpp, 66.66 to 97.29 (36 of 37): the moved rule, every branch taken but topOf()'s precondition.
+# - src/isoline/runtime/Instantiate.cpp, 94.67 to 93.87 (138 of 147): limitsMatch(), globalMatches() and the element comparison,
+#   whose branches were all taken, moved to validate/TypeMatching; the 9 untaken (Requires' failing sides and indexSpace()'s
+#   no-case side) are the ones the entry already counted, now of fewer.
+# No branch a test takes lost its coverage.
 
 # Lowered by P5b Task 1 (every null stored as its hierarchy's bottom), with no line or branch that was covered left
 # uncovered:
@@ -409,13 +431,13 @@ src/isoline/cli/VerbArguments.hpp              100.00 -
 src/isoline/cli/Verbs.cpp                      100.00 100.00
 src/isoline/cli/Verbs.hpp                      100.00 -
 src/isoline/cli/main.cpp                       100.00 100.00
-src/isoline/component/Features.hpp               100.00 100.00
-src/isoline/component/Limits.hpp                 100.00 -
-src/isoline/component/binary/Component.hpp       100.00 -
-src/isoline/component/binary/Decoder.cpp         98.93 96.97
-src/isoline/component/binary/Decoder.hpp         100.00 83.33
-src/isoline/component/binary/Encoder.cpp         100.00 84.52
-src/isoline/component/binary/Encoder.hpp         100.00 -
+src/isoline/component/Features.hpp             100.00 100.00
+src/isoline/component/Limits.hpp               100.00 -
+src/isoline/component/binary/Component.hpp     100.00 -
+src/isoline/component/binary/Decoder.cpp       98.93 96.97
+src/isoline/component/binary/Decoder.hpp       100.00 83.33
+src/isoline/component/binary/Encoder.cpp       100.00 84.52
+src/isoline/component/binary/Encoder.hpp       100.00 -
 src/isoline/interpreter/Bounds.hpp             100.00 100.00
 src/isoline/interpreter/Code.cpp               100.00 73.80
 src/isoline/interpreter/Code.hpp               100.00 -
@@ -508,8 +530,10 @@ src/isoline/text/SExpression.cpp               100.00 97.36
 src/isoline/text/SExpression.hpp               100.00 100.00
 src/isoline/text/TextError.hpp                 100.00 95.45
 src/isoline/text/TopLevel.cpp                  100.00 100.00
-src/isoline/validate/Subtyping.cpp             100.00 89.65
-src/isoline/validate/Subtyping.hpp             100.00 66.66
+src/isoline/validate/Subtyping.cpp             100.00 57.14
+src/isoline/validate/Subtyping.hpp             100.00 97.29
+src/isoline/validate/TypeMatching.cpp          100.00 96.10
+src/isoline/validate/TypeMatching.hpp          100.00 100.00
 src/isoline/validate/ValidatedModule.cpp       100.00 76.92
 src/isoline/validate/ValidatedModule.hpp       100.00 66.66
 src/isoline/validate/ValidationError.hpp       100.00 96.87
