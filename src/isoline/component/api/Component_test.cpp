@@ -2,6 +2,7 @@
 #include <core/Sha256.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <chrono>
 #include <cstddef>
@@ -14,6 +15,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -31,6 +33,7 @@
 #include <isoline/component/binary/testing/ComponentFixtures.hpp>
 #include <isoline/component/binary/testing/DecoderFixtures.hpp>
 #include <isoline/component/runtime/ComponentPlan.hpp>
+#include <isoline/component/runtime/testing/StoreFixtures.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/component/validate/Validator.hpp>
 #include <isoline/component/validate/testing/CoreModuleValidator.hpp>
@@ -43,6 +46,7 @@ using isoline::component::api::CoreFeaturesMismatch;
 using isoline::component::api::CoreModuleEngineMismatch;
 using isoline::component::api::CoreModuleKey;
 using isoline::component::api::CoreModuleLoadError;
+using isoline::component::api::CoreModuleShapeMismatch;
 using isoline::component::api::EngineCoreModuleLoader;
 using isoline::component::api::EngineCoreModuleValidator;
 using isoline::component::api::ICoreModuleLoader;
@@ -84,19 +88,28 @@ class RecordingLoader final: public ICoreModuleLoader
         }
         if (key.ordinal == refuseAt)
             return std::unexpected { isoline::api::LoadError { isoline::api::HostMemoryExhausted {} } };
-        return (from != nullptr ? from : _engine)->load(bytes);
+        return (from != nullptr ? from : _engine)
+            ->load(substitute ? std::span<std::byte const> { *substitute } : bytes);
     }
 
     std::vector<CoreModuleKey> keys {};         ///< Each call's key, in order.
     std::vector<Bytes> modules {};              ///< Each call's module bytes, in order.
     std::optional<uint32_t> refuseAt {};        ///< The ordinal refused, if any.
     isoline::api::Engine const* from = nullptr; ///< Another engine to load with (a stale cache), if set.
+    std::optional<Bytes> substitute {}; ///< A module loaded for every ordinal (a mis-keyed cache), if set.
 
   private:
     isoline::api::Engine const* _engine;
 };
 
-/// A validator that throws std::bad_alloc at its @ref throwAt th call, as the host running out of memory.
+/// What a ThrowingValidator throws.
+enum class Thrown : uint8_t
+{
+    BadAlloc,    ///< std::bad_alloc, the host out of memory.
+    LengthError, ///< std::length_error, a container asked for more than its max_size().
+};
+
+/// A validator that throws at its @ref throwAt th call, as the host running out of memory.
 class ThrowingValidator final: public isoline::component::validate::ICoreModuleValidator
 {
   public:
@@ -104,13 +117,18 @@ class ThrowingValidator final: public isoline::component::validate::ICoreModuleV
     validate(std::span<std::byte const> bytes) override
     {
         if (_inner.calls() == throwAt)
+        {
+            if (thrown == Thrown::LengthError)
+                throw std::length_error { "too long" };
             throw std::bad_alloc {};
+        }
         return _inner.validate(bytes);
     }
 
     [[nodiscard]] isoline::FeatureSet coreFeatures() const noexcept override { return _inner.coreFeatures(); }
 
-    std::size_t throwAt = 0; ///< The call (counted from 0) that throws.
+    std::size_t throwAt = 0;          ///< The call (counted from 0) that throws.
+    Thrown thrown = Thrown::BadAlloc; ///< What it throws.
 
   private:
     CoreModuleValidator _inner { isoline::api::EngineConfig {}.features };
@@ -256,6 +274,11 @@ TEST_CASE("Component.hostMemoryExhaustedIsARefusal")
         Component::load(loading.engine, modulesComponent(3).build(), {}, loading.loader, validator);
     std::ignore = errorOf<isoline::api::HostMemoryExhausted>(loaded);
     CHECK(loading.loader.keys.empty());
+    // And std::length_error, which a container past its max_size() throws.
+    auto lengthError = ThrowingValidator {};
+    lengthError.thrown = Thrown::LengthError;
+    std::ignore = errorOf<isoline::api::HostMemoryExhausted>(
+        Component::load(loading.engine, modulesComponent(3).build(), {}, loading.loader, lengthError));
 }
 
 TEST_CASE("Component.moduleOfAnotherEngineRefused")
@@ -270,6 +293,107 @@ TEST_CASE("Component.moduleOfAnotherEngineRefused")
     auto const error = errorOf<CoreModuleEngineMismatch>(loading.load(modulesComponent(3).build()));
     CHECK(error.ordinal == 0);
     CHECK(loading.loader.keys.size() == 1);
+}
+
+TEST_CASE("Component.moduleOfAnotherShapeRefused")
+{
+    // A loader that hands back another module than the bytes it was given (a cache keyed too coarsely):
+    // its imports and exports are checked against what validation found for the ordinal, names, kinds and
+    // types alike, and the first that differs is refused by ordinal.
+    struct Row
+    {
+        std::string_view embedded;   ///< The second module the component embeds.
+        std::string_view substitute; ///< What the loader hands back for every ordinal.
+        uint32_t ordinal = 0;        ///< The ordinal refused.
+    };
+    auto const row = GENERATE(values({
+        Row { .embedded = R"((module (func (export "f") (param i32))))",
+              .substitute = R"((module (func (export "g") (param i32))))",
+              .ordinal = 0 },
+        Row { .embedded = R"((module (func (export "f") (param i32))))",
+              .substitute = R"((module (func (export "f") (param i64))))",
+              .ordinal = 0 },
+        Row { .embedded = R"((module (func (export "f") (param i32))))",
+              .substitute = R"((module (memory (export "f") 1)))",
+              .ordinal = 0 },
+        Row { .embedded = R"((module (import "m" "f" (func))))",
+              .substitute = R"((module (import "m" "g" (func))))",
+              .ordinal = 0 },
+        Row { .embedded = R"((module (func (export "f") (param i32))))",
+              .substitute = R"((module (func (export "f") (param i32))))",
+              .ordinal = 1 },
+        Row { .embedded = R"((module (import "m" "f" (func))))",
+              .substitute = R"((module (import "n" "f" (func))))",
+              .ordinal = 0 },
+        Row { .embedded = R"((module (import "m" "f" (func))))",
+              .substitute = R"((module (import "m" "f" (memory 1))))",
+              .ordinal = 0 },
+        Row { .embedded = R"((module (import "m" "f" (func))))",
+              .substitute = R"((module (import "m" "f" (func))))",
+              .ordinal = 1 },
+        Row { .embedded = R"((module (func (export "f")) (func (export "g"))))",
+              .substitute = R"((module (func (export "f"))))",
+              .ordinal = 0 },
+        Row { .embedded = R"((module (table (export "t") 1 funcref)))",
+              .substitute = R"((module (table (export "t") 2 funcref)))",
+              .ordinal = 0 },
+        Row { .embedded = R"((module (table (export "t") 1 funcref)))",
+              .substitute = R"((module (table (export "t") 1 externref)))",
+              .ordinal = 0 },
+        Row { .embedded = R"((module (table (export "t") 1 funcref)))",
+              .substitute = R"((module (func (export "t"))))",
+              .ordinal = 0 },
+        Row { .embedded = R"((module (table (export "t") 1 funcref)))",
+              .substitute = R"((module (table (export "t") 1 funcref)))",
+              .ordinal = 1 },
+        Row { .embedded = R"((module (memory (export "m") 1)))",
+              .substitute = R"((module (memory (export "m") 2)))",
+              .ordinal = 0 },
+        Row { .embedded = R"((module (memory (export "m") 1)))",
+              .substitute = R"((module (memory (export "m") 1)))",
+              .ordinal = 1 },
+        Row { .embedded = R"((module (global (export "g") i32 (i32.const 0))))",
+              .substitute = R"((module (global (export "g") i64 (i64.const 0))))",
+              .ordinal = 0 },
+        Row { .embedded = R"((module (global (export "g") i32 (i32.const 0))))",
+              .substitute = R"((module (global (export "g") (mut i32) (i32.const 0))))",
+              .ordinal = 0 },
+        Row { .embedded = R"((module (global (export "g") i32 (i32.const 0))))",
+              .substitute = R"((module (memory (export "g") 1)))",
+              .ordinal = 0 },
+        Row { .embedded = R"((module (global (export "g") i32 (i32.const 0))))",
+              .substitute = R"((module (global (export "g") i32 (i32.const 7))))",
+              .ordinal = 1 },
+        Row { .embedded = R"((module (func (export "t"))))",
+              .substitute = R"((module (table (export "t") 1 funcref)))",
+              .ordinal = 0 },
+        Row { .embedded = R"((module (func (export "g"))))",
+              .substitute = R"((module (global (export "g") i32 (i32.const 0))))",
+              .ordinal = 0 },
+        Row { .embedded = R"((module (tag (export "e") (param i32))))",
+              .substitute = R"((module (tag (export "e") (param i64))))",
+              .ordinal = 0 },
+        Row { .embedded = R"((module (func (export "e") (param i32))))",
+              .substitute = R"((module (tag (export "e") (param i32))))",
+              .ordinal = 0 },
+        Row { .embedded = R"((module (tag (export "e") (param i32))))",
+              .substitute = R"((module (tag (export "e") (param i32))))",
+              .ordinal = 1 },
+        // Concrete type indices aside: the same function type at another index is the same shape.
+        Row { .embedded = R"((module (type $t (func)) (func (export "f") (param (ref null $t)))))",
+              .substitute = R"((module (type (func (param i32))) (type $t (func))
+                                (func (export "f") (param (ref null $t)))))",
+              .ordinal = 1 },
+    }));
+    CAPTURE(row.embedded, row.substitute);
+    auto builder = ComponentBuilder {};
+    std::ignore = builder.coreModule(isoline::component::runtime::testing::coreModule(row.embedded));
+    std::ignore = builder.coreModule(taggedModule("other"));
+    auto loading = Loading {};
+    loading.loader.substitute = isoline::component::runtime::testing::coreModule(row.substitute);
+    auto const error = errorOf<CoreModuleShapeMismatch>(loading.load(builder.build()));
+    CHECK(error.ordinal == row.ordinal);
+    CHECK(loading.loader.keys.size() == row.ordinal + 1);
 }
 
 TEST_CASE("Component.validatorOfOtherFeaturesRefused")
@@ -365,6 +489,15 @@ TEST_CASE("Component.malformedNestedModuleIsNamed")
     CHECK(error.coreModule->ordinal == 1);
     CHECK(std::holds_alternative<isoline::api::DecodeError>(error.coreModule->error));
     CHECK(loading.loader.keys.empty());
+
+    // The production validator names the same refusal.
+    auto engineValidator = EngineCoreModuleValidator { loading.engine };
+    auto const refused =
+        Component::load(loading.engine, builder.build(), {}, loading.loader, engineValidator);
+    auto const engineError = errorOf<ValidationError>(refused);
+    CHECK(engineError.code == ValidationErrorCode::CoreModuleRefused);
+    REQUIRE(engineError.coreModule.has_value());
+    CHECK(std::holds_alternative<isoline::api::DecodeError>(engineError.coreModule->error));
 }
 
 TEST_CASE("Component.engineLoaderAndValidator")
