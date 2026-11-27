@@ -272,6 +272,7 @@ target_sources(isoline_core
         runtime/Instantiate.cpp
         runtime/LinearMemory.cpp
         runtime/MemoryLayout.cpp
+        runtime/ReservedMemoryAllocator.cpp
         runtime/PollGate.cpp
         runtime/Store.cpp
         runtime/ValueCheck.cpp
@@ -331,6 +332,7 @@ target_sources(isoline_core
             runtime/ModuleCode.hpp
             runtime/PollGate.hpp
             runtime/RawValue.hpp
+            runtime/ReservedMemoryAllocator.hpp
             runtime/Segment.hpp
             runtime/StableVector.hpp
             runtime/Store.hpp
@@ -711,7 +713,7 @@ if(ISOLINE_TESTING)
         list(APPEND isolineTestAreaNames "${area}")
         # The tags and the cases run apart first: Catch2 reads a name pattern to the end of the argument. A name
         # pattern selects hidden cases too, which ~[.] leaves to their own tests.
-        add_test(NAME isoline_test.${area} COMMAND isoline_test "~[.] ~[memory]${isolineTestAreaApart_${area}} ${area}.*")
+        add_test(NAME isoline_test.${area} COMMAND isoline_test "~[.] ~[memory] ~[guardpages]${isolineTestAreaApart_${area}} ${area}.*")
         set_tests_properties(isoline_test.${area} PROPERTIES LABELS "${labels}" TIMEOUT ${timeout})
     endforeach()
     # A cross build's emulator runs the binary there too; a list, passed with | between its items.
@@ -719,10 +721,15 @@ if(ISOLINE_TESTING)
     string(REPLACE ";" "," isolineTestAreaList "${isolineTestAreaNames}")
     add_test(NAME isoline_test.areas
              COMMAND ${CMAKE_COMMAND} -DTEST_BINARY=$<TARGET_FILE:isoline_test>
-                     "-DTEST_EMULATOR=${isolineAreaEmulator}" "-DSELECTION=~[memory]"
+                     "-DTEST_EMULATOR=${isolineAreaEmulator}" "-DSELECTION=~[memory]~[guardpages]"
                      "-DAREAS=${isolineTestAreaList}" -P "${PROJECT_SOURCE_DIR}/tests/CheckTestAreas.cmake")
     set_tests_properties(isoline_test.areas PROPERTIES LABELS unit)
     isoline_add_capped_test(NAME isoline_test_memory TARGET isoline_test LABELS unit ARGS "[memory]")
+    # The [guardpages] cases reserve guard-page memories (Wasmtime parity: 4 GiB + 32 MiB of address space
+    # each) and run apart, under the same cap and with the guardpages label, which a ThreadSanitizer run
+    # excludes (CMakePresets.json): sanitizer jobs do not run guard mode.
+    isoline_add_capped_test(NAME isoline_test_guardpages TARGET isoline_test LABELS unit guardpages
+                            ARGS "[guardpages]")
     # The interrupt latency the specification publishes (p99 interrupt-to-return within 10 ms) is a
     # property of optimized code: measured in release builds only, by the hidden [perf] cases, which
     # the unit run above skips. It asserts wall-clock time, so every test preset but clang-release-perf
