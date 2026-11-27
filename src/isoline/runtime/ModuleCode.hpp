@@ -18,10 +18,12 @@ enum class ExecutionEngine : uint8_t
     Reference,
     /// The interpreter, which runs code lowered from the validated module once, at load.
     Interpreter,
+    /// The compiler, which runs native code compiled from the validated module once, at load.
+    Compiled,
 };
 
 /// The last ExecutionEngine enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastExecutionEngine = ExecutionEngine::Interpreter;
+inline constexpr auto LastExecutionEngine = ExecutionEngine::Compiled;
 
 /// The code an engine made of a validated module, for its executor (runtime::ICodeExecutor) to run.
 ///
