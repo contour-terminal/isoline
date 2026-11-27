@@ -758,6 +758,8 @@ set(isolineContractRows
     "Contract.Store.lentBudgetForbidsReleasingFrames|_budgetState == BudgetState::Settled"
     "Contract.Store.bindOnlyModuleFunctions|!_functions\\[address\\]\\.isHost\\(\\)"
     "Contract.Store.bindOnlyExistingFunctions|address < _dispatchView\\.rows"
+    "Contract.Store.bindOnlyTheInstancesOwnFunctions|_functions\\[address\\]\\.moduleInstance == moduleInstance"
+    "Contract.Store.bindOnlyWhereRowsAreKept|_dispatchRows == DispatchRows::Kept"
     "Contract.Listing.wholeOperations|row\\.words <= code\\.size\\(\\)"
     "Contract.Interpreter.dispatchMustBeAvailable|isAvailable\\(dispatch\\)"
     "Contract.Engine.interpreterDispatchMustBeAvailable|engines::rowOf\\(_config\\.engine\\)->dispatch == engines::DispatchUse::None \\|\\| interpreter::isAvailable\\(_config\\.dispatch\\)"
