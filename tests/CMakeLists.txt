@@ -764,6 +764,7 @@ set(isolineContractRows
     "Contract.Interpreter.dispatchMustBeAvailable|isAvailable\\(dispatch\\)"
     "Contract.Engine.interpreterDispatchMustBeAvailable|engines::rowOf\\(_config\\.engine\\)->dispatch == engines::DispatchUse::None \\|\\| interpreter::isAvailable\\(_config\\.dispatch\\)"
     "Contract.Engine.knownEngine|engines::rowOf\\(_config\\.engine\\) != nullptr"
+    "Contract.Function.moveAssignmentStaysInItsArena|_memory == other\\._memory"
     # Removed in P5 Task 16, which gives the compiled engine its row of api/ExecutionEngines.cpp.
     "Contract.Engine.refusesTheCompiledEngine|engines::rowOf\\(_config\\.engine\\) != nullptr")
 set(isolineContractCases)
