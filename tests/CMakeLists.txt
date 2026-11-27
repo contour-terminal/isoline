@@ -504,6 +504,12 @@ add_test(NAME coverage-binaries
                  "-DREQUIRED=${isolineRequiredCoverageBinaries}" -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckCoverageBinaries.cmake")
 set_tests_properties(coverage-binaries PROPERTIES LABELS lint)
 
+# The platform row's selection (cmake/IsolinePlatform.cmake), in script mode: an operating system without a
+# row fails the configure with a message naming the pair, and an unknown architecture maps to Other.
+add_test(NAME platform.unknownPlatformFailsTheConfigure
+         COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/tests/platform/UnknownPlatformConfigure.cmake")
+set_tests_properties(platform.unknownPlatformFailsTheConfigure PROPERTIES LABELS lint TIMEOUT 60)
+
 # The coverage ratchet's checker, tested on fixture reports: it needs Python, not a coverage build.
 # The Python tests name the interpreter by its path, not as the imported target Python3::Interpreter:
 # CMake runs an executable target through CMAKE_CROSSCOMPILING_EMULATOR, and a cross build's emulator
