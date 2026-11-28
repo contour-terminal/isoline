@@ -373,6 +373,8 @@ VERSION_LINES = [
     ("wasm-tools", re.compile(rf"^wasm-tools {VERSION}"), None),
     # "wasmtime 50.0.3 (9bbe3e2f8 2026-11-19)".
     ("wasmtime", re.compile(rf"^wasmtime {VERSION}"), None),
+    # wit-bindgen's CLI names its crate: "wit-bindgen-cli 0.63.0".
+    ("wit-bindgen", re.compile(rf"^wit-bindgen-cli {VERSION}"), None),
     # CPython ("Python 3.14.0"), the selftest's executable of a known version.
     ("python", re.compile(rf"^Python {VERSION}$"), None),
 ]
