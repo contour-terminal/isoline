@@ -1,27 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
-// The main of a fuzz target in a build without libFuzzer (every Clang build but the clang-fuzz presets): it
-// runs the target on each file its command line names, and on every file of each directory it names, in
-// name order, as libFuzzer runs a corpus. A target that finds a fault traps, as under libFuzzer. Exits with 0
-// when every input passed, 2 on a usage or file error.
+// The main of a fuzz target in a build without libFuzzer (every build but the clang-fuzz presets): it runs
+// the target (FuzzerEntry.hpp) on each file its command line names, and on every file of each directory it
+// names, in name order, as libFuzzer runs a corpus. Its command line is the target's FuzzTools row: -h and
+// --help print its usage, and an option it does not know is refused, never read as an input. Exits with 0
+// when every input passed, ExitFinding at the first finding, ExitUsage on a command line or file error.
+// Ctrl+C stops it at once, as any process: it holds nothing that outlives it.
 #include <algorithm>
 #include <cstddef>
-#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <print>
 #include <span>
+#include <string>
 #include <vector>
 
-extern "C" int LLVMFuzzerInitialize(int* argc, char*** argv);
-extern "C" int LLVMFuzzerTestOneInput(uint8_t const* data, std::size_t size);
+#include "FuzzTools.hpp"
+#include "FuzzerEntry.hpp"
 
 namespace
 {
 
 constexpr auto ExitPassed = 0;
-constexpr auto ExitUsage = 2;
 
 /// The inputs @p path names: itself, or a directory's files in name order.
 [[nodiscard]] std::vector<std::filesystem::path> inputsOf(std::filesystem::path const& path)
@@ -40,27 +41,35 @@ constexpr auto ExitUsage = 2;
 
 int main(int argc, char* argv[])
 {
-    LLVMFuzzerInitialize(&argc, &argv);
-    auto const arguments = std::span<char* const> { argv, static_cast<std::size_t>(argc) }.subspan(1);
-    if (arguments.empty())
+    auto const& entry = isoline::fuzz::thisFuzzer;
+    auto const name = isoline::fuzz::fuzzToolRow(entry.tool).name;
+    auto const arguments = isoline::fuzz::argumentsOf(argc, argv);
+    auto const operands = isoline::fuzz::parseToolCommandLine(entry.tool, arguments);
+    if (!operands)
+        return isoline::fuzz::reportEarlyExit(operands.error());
+    if (auto const ready = entry.initialize(); !ready)
     {
-        std::println(stderr, "usage: {} <input|directory>...", argv[0]);
-        return ExitUsage;
+        std::println(stderr, "{}: {}", name, ready.error());
+        return isoline::fuzz::ExitUsage;
     }
     auto inputs = 0;
-    for (auto const* argument: arguments)
+    for (auto const& operand: *operands)
     {
-        for (auto const& path: inputsOf(argument))
+        for (auto const& path: inputsOf(operand))
         {
             auto file = std::ifstream { path, std::ios::binary };
             if (!file)
             {
-                std::println(stderr, "cannot read '{}'", path.string());
-                return ExitUsage;
+                std::println(stderr, "{}: cannot read '{}'", name, path.string());
+                return isoline::fuzz::ExitUsage;
             }
             auto const bytes = std::vector<char> { std::istreambuf_iterator<char> { file }, {} };
-            auto const data = std::as_bytes(std::span { bytes });
-            LLVMFuzzerTestOneInput(reinterpret_cast<uint8_t const*>(data.data()), data.size());
+            if (auto const finding = entry.run(std::as_bytes(std::span { bytes })); !finding)
+            {
+                std::print(stderr, "{}", finding.error());
+                std::println(stderr, "{}: the finding is '{}'", name, path.string());
+                return isoline::fuzz::ExitFinding;
+            }
             ++inputs;
         }
     }

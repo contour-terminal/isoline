@@ -408,8 +408,8 @@
             "description": "What the hardened-stdlib label's tests run",
             "targets": ["isoline_hardened_stdlib_tests"]
         },
-        { "name": "clang-fuzz", "configurePreset": "clang-fuzz", "targets": [ "isoline_differential_fuzzer", "isoline_load_fuzzer", "isoline_text_fuzzer", "isoline-fuzz-module", "isoline-fuzz-seeds" ] },
-        { "name": "clang-fuzz-asan", "configurePreset": "clang-fuzz-asan", "targets": [ "isoline_differential_fuzzer", "isoline_load_fuzzer", "isoline_text_fuzzer", "isoline-fuzz-module", "isoline-fuzz-seeds" ] },
+        { "name": "clang-fuzz", "configurePreset": "clang-fuzz", "targets": [ "isoline_differential_fuzzer", "isoline_load_fuzzer", "isoline_text_fuzzer", "isoline-fuzz-module", "isoline-fuzz-seeds", "isoline_fuzz_tools_test" ] },
+        { "name": "clang-fuzz-asan", "configurePreset": "clang-fuzz-asan", "targets": [ "isoline_differential_fuzzer", "isoline_load_fuzzer", "isoline_text_fuzzer", "isoline-fuzz-module", "isoline-fuzz-seeds", "isoline_fuzz_tools_test" ] },
         { "name": "gcc-debug", "configurePreset": "gcc-debug" },
         { "name": "gcc-release", "configurePreset": "gcc-release" },
         { "name": "gcc-cxx26", "configurePreset": "gcc-cxx26" },
