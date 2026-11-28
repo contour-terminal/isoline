@@ -636,6 +636,11 @@ exclude src/isoline/api/Engine.cpp prepare-out-of-memory std::bad_alloc while pr
 # that never lands on a sampled combination twice, and a resolve() Require) among fewer branches. No branch lost its
 # coverage.
 #
+# src/isoline/compiler/x86_64/Registers.hpp's branch entry was lowered from 95.23 to 91.66 when conventionRow() began to
+# Require a convention of x86-64's (P6 Task 1), as Convention gained arm64's Aapcs64: its failing side ends the process,
+# which isoline_require_canary.convention-row-of-another-architecture runs in a subprocess, unrecorded. No line or branch a
+# test takes lost its coverage.
+#
 # P5 Task 19's coverage repair lowered entries without a covered line or branch lost; each lowered line is a marked one
 # (an exclusion above), each lowered branch the untaken side of a check no compiled module fails:
 # - lines: Guards.hpp (clamp-reach-without-case), ConstantFolding.cpp, Lowering.cpp and Selector.cpp (the ISOLINE_INVARIANT
@@ -1036,7 +1041,7 @@ src/isoline/compiler/x86_64/InstructionText.cpp           100.00 96.82
 src/isoline/compiler/x86_64/Instructions.hpp              100.00 97.61
 src/isoline/compiler/x86_64/Lowering.cpp                  99.55 90.90
 src/isoline/compiler/x86_64/Lowering.hpp                  100.00 100.00
-src/isoline/compiler/x86_64/Registers.hpp                 100.00 95.23
+src/isoline/compiler/x86_64/Registers.hpp                 100.00 91.66
 src/isoline/compiler/x86_64/Selection.def                 100.00 -
 src/isoline/compiler/x86_64/Selector.cpp                  99.15 91.82
 src/isoline/compiler/x86_64/Selector.hpp                  100.00 85.71
