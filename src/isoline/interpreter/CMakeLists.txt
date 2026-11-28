@@ -305,6 +305,17 @@ if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU" OR (NOT CMAKE_CXX_COMPILER
         set_property(SOURCE ${isolineScalarDispatchSources} TARGET_DIRECTORY isoline_core
                      APPEND PROPERTY COMPILE_OPTIONS -fno-tree-slp-vectorize)
     endif()
+    # The forced-body row: the files whose operation bodies and call steps are always inlined
+    # (ISOLINE_INTERPRETER_BODY, DispatchAvailability.hpp): the dispatch files and the call path's
+    # (Interpreter.cpp), in an optimized build without sanitizers or coverage only. There every body's locals
+    # share the frame's slots, while a sanitizer's redzones, coverage's counters or an unoptimized build give each
+    # its own, and a loop with every body inlined would take a frame of hundreds of KiB (a host re-entry nests
+    # one per level).
+    set(isolineForcedBodySources ${isolineDispatchSources} Interpreter.cpp)
+    if(NOT ISOLINE_SANITIZE AND NOT ISOLINE_COVERAGE)
+        set_property(SOURCE ${isolineForcedBodySources} TARGET_DIRECTORY isoline_core
+                     APPEND PROPERTY COMPILE_DEFINITIONS "$<${isolineOptimized}:ISOLINE_INTERPRETER_FORCED_BODIES>")
+    endif()
 endif()
 
 target_sources(isoline_core

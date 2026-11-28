@@ -56,6 +56,19 @@ inline constexpr auto TailCallSetting = std::string_view { "@ISOLINE_INTERPRETER
 // The spelling of a guaranteed tail call, which only the tail-call handler files use.
 @ISOLINE_INTERPRETER_MUSTTAIL_DEFINITION@
 
+// What every operation's body is declared with (Operations.hpp), and the call path's steps (Interpreter.cpp):
+// inlined into the dispatch that runs it, always, in the files CMake's forced-body row names (the dispatch files
+// and Interpreter.cpp, ISOLINE_INTERPRETER_FORCED_BODIES; interpreter/CMakeLists.txt), so that the registers
+// (State) stay registers. GCC otherwise keeps a body out of line wherever it has callers enough: a body two
+// operations share once identical code is folded (I32Load's and F32Load's), or a helper every branch calls
+// (branchTo()); State then goes through memory around every such call (issue #21). Elsewhere (a test, say) a
+// body is plain inline: the attribute decides where a body's code is placed, never what it does.
+#ifdef ISOLINE_INTERPRETER_FORCED_BODIES
+    #define ISOLINE_INTERPRETER_BODY [[gnu::always_inline]] inline
+#else
+    #define ISOLINE_INTERPRETER_BODY inline
+#endif
+
 // What the threaded dispatch's function is declared with (ThreadedDispatch.cpp): never inlined, nor cloned where the
 // compiler has the attribute (GCC; Clang tracks no arguments of a function of external linkage, so it clones none),
 // so that its labels lie where the header words it published say.
