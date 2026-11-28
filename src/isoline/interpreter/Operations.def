@@ -95,6 +95,23 @@ ISOLINE_INTERPRETER_OPERATION(I64Load32S, "i64.load32_s", Load, 2, 1, Memory, Af
 ISOLINE_INTERPRETER_OPERATION(I64Load32SMemory64, "i64.load32_s.memory64", Load, 2, 1, Memory, AfterOperands)
 ISOLINE_INTERPRETER_OPERATION(I64Load32U, "i64.load32_u", Load, 2, 1, Memory, AfterOperands)
 ISOLINE_INTERPRETER_OPERATION(I64Load32UMemory64, "i64.load32_u.memory64", Load, 2, 1, Memory, AfterOperands)
+// Each scalar load of memory 0 of i32 addresses fused with the i32.add right before it, whose operands are no
+// constant (an "added" twin, LoweringRow::added): the destination, the two addends' slots, then the static
+// offset. The address is their sum wrapped to 32 bits, as the add leaves it, then the access is its load's.
+ISOLINE_INTERPRETER_OPERATION(I32LoadAdded, "i32.load.added", LoadAdded, 3, 1, Memory, AfterOperands)
+ISOLINE_INTERPRETER_OPERATION(I64LoadAdded, "i64.load.added", LoadAdded, 3, 1, Memory, AfterOperands)
+ISOLINE_INTERPRETER_OPERATION(F32LoadAdded, "f32.load.added", LoadAdded, 3, 1, Memory, AfterOperands)
+ISOLINE_INTERPRETER_OPERATION(F64LoadAdded, "f64.load.added", LoadAdded, 3, 1, Memory, AfterOperands)
+ISOLINE_INTERPRETER_OPERATION(I32Load8SAdded, "i32.load8_s.added", LoadAdded, 3, 1, Memory, AfterOperands)
+ISOLINE_INTERPRETER_OPERATION(I32Load8UAdded, "i32.load8_u.added", LoadAdded, 3, 1, Memory, AfterOperands)
+ISOLINE_INTERPRETER_OPERATION(I32Load16SAdded, "i32.load16_s.added", LoadAdded, 3, 1, Memory, AfterOperands)
+ISOLINE_INTERPRETER_OPERATION(I32Load16UAdded, "i32.load16_u.added", LoadAdded, 3, 1, Memory, AfterOperands)
+ISOLINE_INTERPRETER_OPERATION(I64Load8SAdded, "i64.load8_s.added", LoadAdded, 3, 1, Memory, AfterOperands)
+ISOLINE_INTERPRETER_OPERATION(I64Load8UAdded, "i64.load8_u.added", LoadAdded, 3, 1, Memory, AfterOperands)
+ISOLINE_INTERPRETER_OPERATION(I64Load16SAdded, "i64.load16_s.added", LoadAdded, 3, 1, Memory, AfterOperands)
+ISOLINE_INTERPRETER_OPERATION(I64Load16UAdded, "i64.load16_u.added", LoadAdded, 3, 1, Memory, AfterOperands)
+ISOLINE_INTERPRETER_OPERATION(I64Load32SAdded, "i64.load32_s.added", LoadAdded, 3, 1, Memory, AfterOperands)
+ISOLINE_INTERPRETER_OPERATION(I64Load32UAdded, "i64.load32_u.added", LoadAdded, 3, 1, Memory, AfterOperands)
 ISOLINE_INTERPRETER_OPERATION(I32Store, "i32.store", Store, 2, 1, Memory, Unforwardable)
 ISOLINE_INTERPRETER_OPERATION(I32StoreMemory64, "i32.store.memory64", Store, 2, 1, Memory, Unforwardable)
 ISOLINE_INTERPRETER_OPERATION(I64Store, "i64.store", Store, 2, 1, Memory, Unforwardable)

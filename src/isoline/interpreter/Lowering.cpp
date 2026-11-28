@@ -508,7 +508,7 @@ namespace
                     return;
                 case OperationForm::Binary:
                 case OperationForm::BinaryImmediate:
-                    if (!lowerFused(row, instruction))
+                    if (!lowerAddedLoad(instruction) && !lowerFused(row, instruction))
                         lowerBinary(row);
                     return;
                 case OperationForm::Load: lowerLoad(row, instruction); return;
@@ -759,6 +759,35 @@ namespace
             else
                 emit(row.operation, { result.slot, leftSource, rightSource }, {});
             pushResult(result);
+        }
+
+        /// Lowers an i32.add and the scalar load of memory 0 right after it, which takes the sum for its
+        /// address, as the load's added twin (LoweringRow::added): one operation for both, reading the two
+        /// addends, where memory 0's addresses are i32 and neither addend is a constant (a constant right
+        /// operand folds into the add's immediate twin instead).
+        /// @return Whether it did; the load is then lowered too.
+        [[nodiscard]] bool lowerAddedLoad(binary::Instruction const& instruction)
+        {
+            if (instruction.opcode != Opcode::I32Add)
+                return false;
+            // An add is never the body's last instruction, its end (run() requires it), so the next one
+            // exists.
+            auto const& load = _source.body[_position + 1];
+            auto const& row = loweringRow(load.opcode);
+            if (row.form != OperationForm::Load || row.added == row.operation || load.b != 0
+                || _context.memoryAddressTypes[0] != binary::AddressType::I32
+                || _stack.back().kind == EntryKind::Constant)
+                return false;
+            auto right = pop();
+            auto left = pop();
+            auto const leftSource = readable(left);
+            auto const rightSource = readable(right);
+            ++_position;
+            auto const& access = binary::memoryAccessRowOf(row.opcode);
+            auto const result = resultOf(row.added, ValueType { .kind = access.value }, left.slot);
+            emit(row.added, { result.slot, leftSource, rightSource }, { load.c });
+            pushResult(result);
+            return true;
         }
 
         /// Lowers the comparison of @p row and the br_if or if right after it as one operation, where

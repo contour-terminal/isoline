@@ -35,7 +35,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OPERATIONS = ROOT / "src" / "isoline" / "interpreter" / "Operations.def"
 # The forms and family of the rows whose handlers bounds-check memory 0.
-CHECKED_FORMS = ("Load", "Store")
+CHECKED_FORMS = ("Load", "Store", "LoadAdded")
 CHECKED_FAMILY = "Memory"
 # What the mask compiles to where it survives, per instruction set: a conditional select (x86-64 cmov*, AArch64
 # csel/csinv/csneg/cset), or the mask's own arithmetic, the sign spread of runtime::rangeMask() (an arithmetic

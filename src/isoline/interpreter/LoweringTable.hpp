@@ -40,6 +40,9 @@ struct LoweringRow
                            ///< a disengaged one during constant evaluation, which building the table does.)
     OperationId memory64;  ///< For Load and Store, the twin of memory 0 of i64 addresses; otherwise
                            ///< `operation` again.
+    OperationId added;     ///< For a scalar Load, the twin of memory 0 of i32 addresses whose address is the
+                           ///< sum of two slots, the i32.add right before it fused (LoadAdded); otherwise
+                           ///< `operation` again.
 
     /// Whether both rows lower alike.
     [[nodiscard]] constexpr bool operator==(LoweringRow const&) const = default;
@@ -54,7 +57,8 @@ namespace detail
                  .form = OperationForm::Unary,
                  .operation = operation,
                  .immediate = operation,
-                 .memory64 = operation };
+                 .memory64 = operation,
+                 .added = operation };
     }
 
     /// The row of a two-operand instruction without an immediate twin.
@@ -64,7 +68,8 @@ namespace detail
                  .form = OperationForm::Binary,
                  .operation = operation,
                  .immediate = operation,
-                 .memory64 = operation };
+                 .memory64 = operation,
+                 .added = operation };
     }
 
     /// The row of a two-operand instruction whose constant right operand folds into @p immediate.
@@ -76,7 +81,8 @@ namespace detail
                  .form = OperationForm::BinaryImmediate,
                  .operation = operation,
                  .immediate = immediate,
-                 .memory64 = operation };
+                 .memory64 = operation,
+                 .added = operation };
     }
 
     /// The row of an instruction lowered by code of its own, which emits @p operation for it.
@@ -86,24 +92,30 @@ namespace detail
                  .form = OperationForm::Special,
                  .operation = operation,
                  .immediate = operation,
-                 .memory64 = operation };
+                 .memory64 = operation,
+                 .added = operation };
     }
 
     /// The row of a load or store of memory: @p memory32 for memory 0 of i32 addresses, @p memory64 for
-    /// memory 0 of i64 addresses. Its form is the access's (binary::MemoryAccessTable), or Special where
+    /// memory 0 of i64 addresses, @p added for the first fused with the i32.add of its address (a scalar
+    /// load's; @p memory32 for none). Its form is the access's (binary::MemoryAccessTable), or Special where
     /// the opcode accesses no memory, which loweringRowsFitTheirOperations() refuses.
     [[nodiscard]] consteval LoweringRow memoryRow(binary::Opcode opcode,
                                                   OperationId memory32,
-                                                  OperationId memory64) noexcept
+                                                  OperationId memory64,
+                                                  OperationId added) noexcept
     {
         auto const* access = binary::memoryAccessOf(opcode);
         auto form = OperationForm::Special;
         if (access != nullptr)
             form =
                 access->access == binary::MemoryAccessKind::Load ? OperationForm::Load : OperationForm::Store;
-        return {
-            .opcode = opcode, .form = form, .operation = memory32, .immediate = memory32, .memory64 = memory64
-        };
+        return { .opcode = opcode,
+                 .form = form,
+                 .operation = memory32,
+                 .immediate = memory32,
+                 .memory64 = memory64,
+                 .added = added };
     }
 } // namespace detail
 
@@ -165,73 +177,55 @@ inline constexpr auto LoweringRows = std::to_array<LoweringRow>({
     detail::specialRow(binary::Opcode::RefFunc, OperationId::RefFunc),
     detail::specialRow(binary::Opcode::RefAsNonNull, OperationId::RefAsNonNull),
 
+    // clang-format off
     // Lowered by the table: the scalar loads and stores, each to the operations of its name.
-    detail::memoryRow(binary::Opcode::I32Load, OperationId::I32Load, OperationId::I32LoadMemory64),
-    detail::memoryRow(binary::Opcode::I64Load, OperationId::I64Load, OperationId::I64LoadMemory64),
-    detail::memoryRow(binary::Opcode::F32Load, OperationId::F32Load, OperationId::F32LoadMemory64),
-    detail::memoryRow(binary::Opcode::F64Load, OperationId::F64Load, OperationId::F64LoadMemory64),
-    detail::memoryRow(binary::Opcode::I32Load8S, OperationId::I32Load8S, OperationId::I32Load8SMemory64),
-    detail::memoryRow(binary::Opcode::I32Load8U, OperationId::I32Load8U, OperationId::I32Load8UMemory64),
-    detail::memoryRow(binary::Opcode::I32Load16S, OperationId::I32Load16S, OperationId::I32Load16SMemory64),
-    detail::memoryRow(binary::Opcode::I32Load16U, OperationId::I32Load16U, OperationId::I32Load16UMemory64),
-    detail::memoryRow(binary::Opcode::I64Load8S, OperationId::I64Load8S, OperationId::I64Load8SMemory64),
-    detail::memoryRow(binary::Opcode::I64Load8U, OperationId::I64Load8U, OperationId::I64Load8UMemory64),
-    detail::memoryRow(binary::Opcode::I64Load16S, OperationId::I64Load16S, OperationId::I64Load16SMemory64),
-    detail::memoryRow(binary::Opcode::I64Load16U, OperationId::I64Load16U, OperationId::I64Load16UMemory64),
-    detail::memoryRow(binary::Opcode::I64Load32S, OperationId::I64Load32S, OperationId::I64Load32SMemory64),
-    detail::memoryRow(binary::Opcode::I64Load32U, OperationId::I64Load32U, OperationId::I64Load32UMemory64),
-    detail::memoryRow(binary::Opcode::I32Store, OperationId::I32Store, OperationId::I32StoreMemory64),
-    detail::memoryRow(binary::Opcode::I64Store, OperationId::I64Store, OperationId::I64StoreMemory64),
-    detail::memoryRow(binary::Opcode::F32Store, OperationId::F32Store, OperationId::F32StoreMemory64),
-    detail::memoryRow(binary::Opcode::F64Store, OperationId::F64Store, OperationId::F64StoreMemory64),
-    detail::memoryRow(binary::Opcode::I32Store8, OperationId::I32Store8, OperationId::I32Store8Memory64),
-    detail::memoryRow(binary::Opcode::I32Store16, OperationId::I32Store16, OperationId::I32Store16Memory64),
-    detail::memoryRow(binary::Opcode::I64Store8, OperationId::I64Store8, OperationId::I64Store8Memory64),
-    detail::memoryRow(binary::Opcode::I64Store16, OperationId::I64Store16, OperationId::I64Store16Memory64),
-    detail::memoryRow(binary::Opcode::I64Store32, OperationId::I64Store32, OperationId::I64Store32Memory64),
+    detail::memoryRow(binary::Opcode::I32Load, OperationId::I32Load, OperationId::I32LoadMemory64, OperationId::I32LoadAdded),
+    detail::memoryRow(binary::Opcode::I64Load, OperationId::I64Load, OperationId::I64LoadMemory64, OperationId::I64LoadAdded),
+    detail::memoryRow(binary::Opcode::F32Load, OperationId::F32Load, OperationId::F32LoadMemory64, OperationId::F32LoadAdded),
+    detail::memoryRow(binary::Opcode::F64Load, OperationId::F64Load, OperationId::F64LoadMemory64, OperationId::F64LoadAdded),
+    detail::memoryRow(binary::Opcode::I32Load8S, OperationId::I32Load8S, OperationId::I32Load8SMemory64, OperationId::I32Load8SAdded),
+    detail::memoryRow(binary::Opcode::I32Load8U, OperationId::I32Load8U, OperationId::I32Load8UMemory64, OperationId::I32Load8UAdded),
+    detail::memoryRow(binary::Opcode::I32Load16S, OperationId::I32Load16S, OperationId::I32Load16SMemory64, OperationId::I32Load16SAdded),
+    detail::memoryRow(binary::Opcode::I32Load16U, OperationId::I32Load16U, OperationId::I32Load16UMemory64, OperationId::I32Load16UAdded),
+    detail::memoryRow(binary::Opcode::I64Load8S, OperationId::I64Load8S, OperationId::I64Load8SMemory64, OperationId::I64Load8SAdded),
+    detail::memoryRow(binary::Opcode::I64Load8U, OperationId::I64Load8U, OperationId::I64Load8UMemory64, OperationId::I64Load8UAdded),
+    detail::memoryRow(binary::Opcode::I64Load16S, OperationId::I64Load16S, OperationId::I64Load16SMemory64, OperationId::I64Load16SAdded),
+    detail::memoryRow(binary::Opcode::I64Load16U, OperationId::I64Load16U, OperationId::I64Load16UMemory64, OperationId::I64Load16UAdded),
+    detail::memoryRow(binary::Opcode::I64Load32S, OperationId::I64Load32S, OperationId::I64Load32SMemory64, OperationId::I64Load32SAdded),
+    detail::memoryRow(binary::Opcode::I64Load32U, OperationId::I64Load32U, OperationId::I64Load32UMemory64, OperationId::I64Load32UAdded),
+    detail::memoryRow(binary::Opcode::I32Store, OperationId::I32Store, OperationId::I32StoreMemory64, OperationId::I32Store),
+    detail::memoryRow(binary::Opcode::I64Store, OperationId::I64Store, OperationId::I64StoreMemory64, OperationId::I64Store),
+    detail::memoryRow(binary::Opcode::F32Store, OperationId::F32Store, OperationId::F32StoreMemory64, OperationId::F32Store),
+    detail::memoryRow(binary::Opcode::F64Store, OperationId::F64Store, OperationId::F64StoreMemory64, OperationId::F64Store),
+    detail::memoryRow(binary::Opcode::I32Store8, OperationId::I32Store8, OperationId::I32Store8Memory64, OperationId::I32Store8),
+    detail::memoryRow(binary::Opcode::I32Store16, OperationId::I32Store16, OperationId::I32Store16Memory64, OperationId::I32Store16),
+    detail::memoryRow(binary::Opcode::I64Store8, OperationId::I64Store8, OperationId::I64Store8Memory64, OperationId::I64Store8),
+    detail::memoryRow(binary::Opcode::I64Store16, OperationId::I64Store16, OperationId::I64Store16Memory64, OperationId::I64Store16),
+    detail::memoryRow(binary::Opcode::I64Store32, OperationId::I64Store32, OperationId::I64Store32Memory64, OperationId::I64Store32),
     // The vector loads and stores, alike.
-    detail::memoryRow(binary::Opcode::V128Load, OperationId::V128Load, OperationId::V128LoadMemory64),
-    detail::memoryRow(
-        binary::Opcode::V128Load8x8S, OperationId::V128Load8x8S, OperationId::V128Load8x8SMemory64),
-    detail::memoryRow(
-        binary::Opcode::V128Load8x8U, OperationId::V128Load8x8U, OperationId::V128Load8x8UMemory64),
-    detail::memoryRow(
-        binary::Opcode::V128Load16x4S, OperationId::V128Load16x4S, OperationId::V128Load16x4SMemory64),
-    detail::memoryRow(
-        binary::Opcode::V128Load16x4U, OperationId::V128Load16x4U, OperationId::V128Load16x4UMemory64),
-    detail::memoryRow(
-        binary::Opcode::V128Load32x2S, OperationId::V128Load32x2S, OperationId::V128Load32x2SMemory64),
-    detail::memoryRow(
-        binary::Opcode::V128Load32x2U, OperationId::V128Load32x2U, OperationId::V128Load32x2UMemory64),
-    detail::memoryRow(
-        binary::Opcode::V128Load8Splat, OperationId::V128Load8Splat, OperationId::V128Load8SplatMemory64),
-    detail::memoryRow(
-        binary::Opcode::V128Load16Splat, OperationId::V128Load16Splat, OperationId::V128Load16SplatMemory64),
-    detail::memoryRow(
-        binary::Opcode::V128Load32Splat, OperationId::V128Load32Splat, OperationId::V128Load32SplatMemory64),
-    detail::memoryRow(
-        binary::Opcode::V128Load64Splat, OperationId::V128Load64Splat, OperationId::V128Load64SplatMemory64),
-    detail::memoryRow(
-        binary::Opcode::V128Load32Zero, OperationId::V128Load32Zero, OperationId::V128Load32ZeroMemory64),
-    detail::memoryRow(
-        binary::Opcode::V128Load64Zero, OperationId::V128Load64Zero, OperationId::V128Load64ZeroMemory64),
-    detail::memoryRow(
-        binary::Opcode::V128Load8Lane, OperationId::V128Load8Lane, OperationId::V128Load8LaneMemory64),
-    detail::memoryRow(
-        binary::Opcode::V128Load16Lane, OperationId::V128Load16Lane, OperationId::V128Load16LaneMemory64),
-    detail::memoryRow(
-        binary::Opcode::V128Load32Lane, OperationId::V128Load32Lane, OperationId::V128Load32LaneMemory64),
-    detail::memoryRow(
-        binary::Opcode::V128Load64Lane, OperationId::V128Load64Lane, OperationId::V128Load64LaneMemory64),
-    detail::memoryRow(binary::Opcode::V128Store, OperationId::V128Store, OperationId::V128StoreMemory64),
-    detail::memoryRow(
-        binary::Opcode::V128Store8Lane, OperationId::V128Store8Lane, OperationId::V128Store8LaneMemory64),
-    detail::memoryRow(
-        binary::Opcode::V128Store16Lane, OperationId::V128Store16Lane, OperationId::V128Store16LaneMemory64),
-    detail::memoryRow(
-        binary::Opcode::V128Store32Lane, OperationId::V128Store32Lane, OperationId::V128Store32LaneMemory64),
-    detail::memoryRow(
-        binary::Opcode::V128Store64Lane, OperationId::V128Store64Lane, OperationId::V128Store64LaneMemory64),
+    detail::memoryRow(binary::Opcode::V128Load, OperationId::V128Load, OperationId::V128LoadMemory64, OperationId::V128Load),
+    detail::memoryRow(binary::Opcode::V128Load8x8S, OperationId::V128Load8x8S, OperationId::V128Load8x8SMemory64, OperationId::V128Load8x8S),
+    detail::memoryRow(binary::Opcode::V128Load8x8U, OperationId::V128Load8x8U, OperationId::V128Load8x8UMemory64, OperationId::V128Load8x8U),
+    detail::memoryRow(binary::Opcode::V128Load16x4S, OperationId::V128Load16x4S, OperationId::V128Load16x4SMemory64, OperationId::V128Load16x4S),
+    detail::memoryRow(binary::Opcode::V128Load16x4U, OperationId::V128Load16x4U, OperationId::V128Load16x4UMemory64, OperationId::V128Load16x4U),
+    detail::memoryRow(binary::Opcode::V128Load32x2S, OperationId::V128Load32x2S, OperationId::V128Load32x2SMemory64, OperationId::V128Load32x2S),
+    detail::memoryRow(binary::Opcode::V128Load32x2U, OperationId::V128Load32x2U, OperationId::V128Load32x2UMemory64, OperationId::V128Load32x2U),
+    detail::memoryRow(binary::Opcode::V128Load8Splat, OperationId::V128Load8Splat, OperationId::V128Load8SplatMemory64, OperationId::V128Load8Splat),
+    detail::memoryRow(binary::Opcode::V128Load16Splat, OperationId::V128Load16Splat, OperationId::V128Load16SplatMemory64, OperationId::V128Load16Splat),
+    detail::memoryRow(binary::Opcode::V128Load32Splat, OperationId::V128Load32Splat, OperationId::V128Load32SplatMemory64, OperationId::V128Load32Splat),
+    detail::memoryRow(binary::Opcode::V128Load64Splat, OperationId::V128Load64Splat, OperationId::V128Load64SplatMemory64, OperationId::V128Load64Splat),
+    detail::memoryRow(binary::Opcode::V128Load32Zero, OperationId::V128Load32Zero, OperationId::V128Load32ZeroMemory64, OperationId::V128Load32Zero),
+    detail::memoryRow(binary::Opcode::V128Load64Zero, OperationId::V128Load64Zero, OperationId::V128Load64ZeroMemory64, OperationId::V128Load64Zero),
+    detail::memoryRow(binary::Opcode::V128Load8Lane, OperationId::V128Load8Lane, OperationId::V128Load8LaneMemory64, OperationId::V128Load8Lane),
+    detail::memoryRow(binary::Opcode::V128Load16Lane, OperationId::V128Load16Lane, OperationId::V128Load16LaneMemory64, OperationId::V128Load16Lane),
+    detail::memoryRow(binary::Opcode::V128Load32Lane, OperationId::V128Load32Lane, OperationId::V128Load32LaneMemory64, OperationId::V128Load32Lane),
+    detail::memoryRow(binary::Opcode::V128Load64Lane, OperationId::V128Load64Lane, OperationId::V128Load64LaneMemory64, OperationId::V128Load64Lane),
+    detail::memoryRow(binary::Opcode::V128Store, OperationId::V128Store, OperationId::V128StoreMemory64, OperationId::V128Store),
+    detail::memoryRow(binary::Opcode::V128Store8Lane, OperationId::V128Store8Lane, OperationId::V128Store8LaneMemory64, OperationId::V128Store8Lane),
+    detail::memoryRow(binary::Opcode::V128Store16Lane, OperationId::V128Store16Lane, OperationId::V128Store16LaneMemory64, OperationId::V128Store16Lane),
+    detail::memoryRow(binary::Opcode::V128Store32Lane, OperationId::V128Store32Lane, OperationId::V128Store32LaneMemory64, OperationId::V128Store32Lane),
+    detail::memoryRow(binary::Opcode::V128Store64Lane, OperationId::V128Store64Lane, OperationId::V128Store64LaneMemory64, OperationId::V128Store64Lane),
+    // clang-format on
 
     // Lowered by the table: the numeric instructions, each to the operation of its name.
     detail::unaryRow(binary::Opcode::I32Eqz, OperationId::I32Eqz),
@@ -415,8 +409,14 @@ namespace detail
             return info.form == row.form && info.family == OperationFamily::Memory;
         };
         auto const memory64 = operationRow(row.memory64).text;
+        auto const& added = operationRow(row.added);
+        // A scalar load's added twin, or none.
+        auto const addedFits = row.added == row.operation
+                               || (row.form == OperationForm::Load && added.form == OperationForm::LoadAdded
+                                   && added.family == OperationFamily::Memory && added.text.starts_with(text)
+                                   && added.text.substr(text.size()) == ".added");
         return fits(row.operation) && fits(row.memory64) && operationRow(row.operation).text == text
-               && memory64.starts_with(text) && memory64.substr(text.size()) == ".memory64";
+               && memory64.starts_with(text) && memory64.substr(text.size()) == ".memory64" && addedFits;
     }
 
     /// Whether every row the table lowers names operations of its own form, over operands the
@@ -465,7 +465,8 @@ namespace detail
         auto const twinned = [](OperationRow const& operation) {
             return std::ranges::any_of(LoweringRows, [&operation](LoweringRow const& row) {
                 return (row.form == OperationForm::Load || row.form == OperationForm::Store)
-                       && (row.operation == operation.id || row.memory64 == operation.id);
+                       && (row.operation == operation.id || row.memory64 == operation.id
+                           || row.added == operation.id);
             });
         };
         return std::ranges::all_of(binary::MemoryAccessTable, lowered)

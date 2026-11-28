@@ -406,7 +406,7 @@ namespace detail
         {
             auto const& row = LoweringRows[index];
             auto const memory = row.form == OperationForm::Load || row.form == OperationForm::Store;
-            if (memory && (row.operation == id || row.memory64 == id))
+            if (memory && (row.operation == id || row.memory64 == id || row.added == id))
                 return index;
         }
         return NoRow;
@@ -528,8 +528,9 @@ template <OperationId Id, auto Kernel, typename... Operands>
     auto const result = Kernel(operands...);
     if constexpr (detail::IsExpected<std::remove_cv_t<decltype(result)>>)
     {
-        // A numeric kernel's trap is a code alone (runtime::trap(), numerics/): passed as one, out of line, so
-        // that the handler keeps no Trap in its frame, nor a canary check on every run (leaveTrappedWith()).
+        // A numeric kernel's trap is a code alone (runtime::trap(), numerics/): passed as one, out of line,
+        // so that the handler keeps no Trap in its frame, nor a canary check on every run
+        // (leaveTrappedWith()).
         if (!result) [[unlikely]]
             return leaveTrappedWith(*state.context, state.stepsLeft, result.error().code);
         state.fp[destination] = detail::encode(*result);
@@ -701,13 +702,17 @@ template <OperationId Id>
     constexpr auto Addressing = Id == Row.memory64 ? binary::AddressType::I64 : binary::AddressType::I32;
     constexpr auto Width = uint32_t { Access.width };
     constexpr auto Vector = Access.value == binary::ValueKind::V128;
+    // The added twin's address is the sum of its two addend slots, wrapped to 32 bits as i32.add leaves it.
+    constexpr auto Added = Id == Row.added && Id != Row.operation;
     auto* const fp = state.fp;
     // An i32 address is held zero-extended in its slot (detail::encode()), and read as 32 bits all the same:
     // the bounds check's single comparison is exact only below 2^32, so no slot a producer left with high
     // bits set may reach it.
     auto const slot = fp[slotOperand<Access.access == binary::MemoryAccessKind::Load ? 1 : 0>(state.pc)];
     auto address = slot;
-    if constexpr (Addressing == binary::AddressType::I32)
+    if constexpr (Added)
+        address = static_cast<uint32_t>(slot + fp[slotOperand<2>(state.pc)]);
+    else if constexpr (Addressing == binary::AddressType::I32)
         address = static_cast<uint32_t>(slot);
     if (!accessFits<Addressing, Width>(address, offset, size)) [[unlikely]]
         return leaveTrappedWith(*state.context, state.stepsLeft, runtime::TrapCode::OutOfBoundsMemoryAccess);

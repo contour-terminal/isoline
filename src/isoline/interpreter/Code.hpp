@@ -41,6 +41,8 @@ enum class OperationForm : uint8_t
     Move,            ///< A destination and its source: a slot, a run of slots, or an immediate.
     Load,            ///< A destination slot, an address slot and the memory argument.
     Store,           ///< An address slot, a value slot and the memory argument.
+    LoadAdded,       ///< A Load whose address is the 32-bit sum of two slots, the i32.add before it fused:
+                     ///< a destination slot, the two addends' slots and the memory argument.
     Branch,      ///< Its condition's slots, if any, and immediates, the last of them the target code offset.
     BranchMove,  ///< A condition slot, the destination and source slots of the values it moves when it
                  ///< branches, and the target code offset with the values' slot count (BranchTargetMask).

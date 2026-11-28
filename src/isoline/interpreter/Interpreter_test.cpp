@@ -3,6 +3,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
+#include <array>
 #include <cfenv>
 #include <chrono>
 #include <cstdint>
@@ -990,6 +991,34 @@ void checkMemoryAccess(Agreement& agreement,
     agreement.check(module, argumentSets);
 }
 
+/// Runs @p row's load of memory 0 of i32 addresses with its address the i32.add of two locals right before
+/// it, which lowering fuses into the load's added twin (LoweringRow::added), on both engines: in bounds, at
+/// the edge and past it, and with addends whose sum wraps at 2^32, to an address in bounds and to one past
+/// them.
+void checkAddedLoad(Agreement& agreement, LoweringRow const& row)
+{
+    INFO(binary::opcodeInfo(row.opcode).text << " fused with i32.add");
+    auto const* access = binary::memoryAccessOf(row.opcode);
+    REQUIRE(access != nullptr);
+    auto const module = withMemories(
+        functionOf({ binary::I32, binary::I32 },
+                   { ValueType { .kind = access->value } },
+                   {},
+                   code({ localGet(0), localGet(1), op(0x6A), memoryInstruction(row.opcode, 3, 0) })),
+        binary::AddressType::I32,
+        0);
+    auto argumentSets = std::vector<std::vector<Value>> {};
+    for (auto const& [left, right]:
+         std::to_array<std::pair<uint32_t, uint32_t>>({ { 0, 0 },
+                                                        { 1, 2 },
+                                                        { 65'530, 3 },
+                                                        { 65'530, 6 },
+                                                        { 0xFFFF'FFFF, 1 },
+                                                        { 0xFFFF'FFFF, 0xFFFF'FFFF } }))
+        argumentSets.push_back({ i32(static_cast<int32_t>(left)), i32(static_cast<int32_t>(right)) });
+    agreement.check(module, argumentSets);
+}
+
 /// Runs every Load and Store row on both engines, to memory 0 of i32 and of i64 addresses and to memory 1
 /// (the indexed operations); and memory.size and memory.grow of each, granted and refused.
 void checkMemoryOperations(Agreement& agreement)
@@ -1005,6 +1034,10 @@ void checkMemoryOperations(Agreement& agreement)
                 if ((row.form == OperationForm::Load || row.form == OperationForm::Store)
                     && !isVectorOperation(row.operation))
                     checkMemoryAccess(agreement, row, addressType, memory);
+            if (addressType == binary::AddressType::I32 && memory == 0)
+                for (auto const& row: LoweringRows)
+                    if (row.form == OperationForm::Load && row.added != row.operation)
+                        checkAddedLoad(agreement, row);
             auto const kind = addressType == binary::AddressType::I64 ? binary::I64 : binary::I32;
             auto const size = code({ { 0x3F }, encodeU32(memory) });
             auto const grow = code({ { 0x40 }, encodeU32(memory) });
