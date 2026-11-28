@@ -69,7 +69,7 @@ struct ExecutionState
     runtime::DispatchView const* dispatch = nullptr; ///< The store's dispatch rows.
     PendingAbrupt pending {};                        ///< What a trap exit leaves pending.
     /// The host-call scratch: max(params, results) of the widest host function of the store
-    /// (execution::hostScratchValuesOf()), which the CallHost stub requires.
+    /// (execution::coverHostFunctions()), which the CallHost stub requires.
     runtime::RawValue* hostScratch = nullptr;
     uint32_t hostScratchCapacity = 0; ///< How many values hostScratch holds.
     /// The executor's per-store record: the store, the executor, the poll gate, a stub's full Abrupt,

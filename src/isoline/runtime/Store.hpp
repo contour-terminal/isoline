@@ -1054,8 +1054,14 @@ class InvocationScope
     /// @param store The store; must outlive the scope.
     explicit InvocationScope(Store& store) noexcept;
 
-    /// Ends the invocation.
-    ~InvocationScope() { --_store->_invocationDepth; }
+    /// Ends the invocation. Precondition (checked): the store's budget is Settled (Store::budgetState()): an
+    /// executor that lent it settles it on every way out, a trap exit included, so a trap exit that skipped the
+    /// settle aborts here, at the boundary, not at a later poll against stale counts.
+    ~InvocationScope()
+    {
+        Require(_store->_budgetState == BudgetState::Settled);
+        --_store->_invocationDepth;
+    }
 
     InvocationScope(InvocationScope const&) = delete;
     InvocationScope(InvocationScope&&) = delete;

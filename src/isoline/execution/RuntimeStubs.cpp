@@ -10,15 +10,16 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <new>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <type_traits>
 #include <utility>
 #include <variant>
-#include <vector>
 
 #include <isoline/compiler/intermediate/Guards.hpp>
+#include <isoline/execution/InlineCells.hpp>
 #include <isoline/numerics/Float.hpp>
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -232,6 +233,7 @@ namespace
     {
         return call.store().table(itemAt(call.instance(context).tables, table));
     }
+
 } // namespace
 
 void const* entryAddress(StubEntry const& entry) noexcept
@@ -250,10 +252,11 @@ std::span<void const* const> stubEntries() noexcept
     return entries;
 }
 
-uint32_t hostScratchValuesOf(runtime::Store const& store) noexcept
+void coverHostFunctions(ExecutionState& state, ExecutorRecord& record)
 {
-    auto values = std::size_t { 0 };
-    for (auto const address: std::views::iota(std::size_t { 0 }, store.functionCount()))
+    auto const& store = *record.store;
+    auto values = record.hostScratch.size();
+    for (auto const address: std::views::iota(record.functionsCovered, store.functionCount()))
     {
         auto const& function = store.function(static_cast<runtime::FuncAddr>(address));
         if (!function.isHost())
@@ -261,7 +264,11 @@ uint32_t hostScratchValuesOf(runtime::Store const& store) noexcept
         auto const& type = store.type(function.typeId);
         values = std::max({ values, type.params.size(), type.results.size() });
     }
-    return static_cast<uint32_t>(values);
+    if (values > record.hostScratch.size())
+        record.hostScratch.resize(values);
+    record.functionsCovered = store.functionCount();
+    state.hostScratch = record.hostScratch.data();
+    state.hostScratchCapacity = static_cast<uint32_t>(record.hostScratch.size());
 }
 
 StubResult pollSlow(ExecutionState* state, InstanceContext const* /*context*/, uint64_t site) noexcept
@@ -458,18 +465,30 @@ StubResult callHost(ExecutionState* state, InstanceContext const* context, uint6
     auto const& host = store.function(static_cast<runtime::FuncAddr>(function));
     auto const& type = store.type(host.typeId);
     Require(std::max(type.params.size(), type.results.size()) <= state->hostScratchCapacity);
-    auto const scratch = std::span { state->hostScratch, state->hostScratchCapacity };
-    auto arguments = std::vector<runtime::Value> {};
-    arguments.reserve(type.params.size());
-    for (auto const [index, parameter]: core::views::enumerate(type.params))
-        arguments.push_back(runtime::decodeValue(scratch[static_cast<std::size_t>(index)], parameter));
-    auto results = std::vector<runtime::Value>(type.results.size());
-    auto const done = runtime::callHostFunction(
-        store, *call.record().executor, host, context->moduleInstance, arguments, results);
-    if (!done)
-        return call.pending(done.error());
-    for (auto const [index, result]: core::views::enumerate(results))
-        scratch[static_cast<std::size_t>(index)] = runtime::encodeValue(result);
+    try
+    {
+        auto values = InlineCells<runtime::Value> { type.params.size() + type.results.size() };
+        auto const arguments = values.cells().first(type.params.size());
+        auto const results = values.cells().subspan(type.params.size());
+        auto const scratch = std::span { state->hostScratch, state->hostScratchCapacity };
+        for (auto const [index, parameter]: core::views::enumerate(type.params))
+            arguments[static_cast<std::size_t>(index)] =
+                runtime::decodeValue(scratch[static_cast<std::size_t>(index)], parameter);
+        auto const done = runtime::callHostFunction(
+            store, *call.record().executor, host, context->moduleInstance, arguments, results);
+        if (!done)
+            return call.pending(done.error());
+        // The host may have added a wider host function, which generated code may call next.
+        coverHostFunctions(*state, call.record());
+        for (auto const [index, result]: core::views::enumerate(results))
+            state->hostScratch[static_cast<std::size_t>(index)] = runtime::encodeValue(result);
+    }
+    catch (std::bad_alloc const&)
+    {
+        // uncovered-begin(host-call-out-of-memory)
+        return call.pending(runtime::Abrupt { runtime::Trap { runtime::TrapCode::CallStackExhausted } });
+    }
+    // uncovered-end(host-call-out-of-memory)
     return StubCall::done();
 }
 
