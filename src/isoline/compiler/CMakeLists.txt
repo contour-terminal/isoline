@@ -4,7 +4,8 @@
 # it: its configuration, limits and errors, the features it compiles, the target it generates for, the
 # layout through which generated code reaches the runtime, (intermediate/) its SSA representation,
 # (translation/) the translation of WebAssembly into it, (optimization/) the passes over it and
-# (machine/) the target seam and the target-independent machine layer: conventions, layout, liveness, and
+# (machine/) the target seam and the target-independent machine layer: conventions, the host-call
+# boundary's type rule, layout, liveness, and
 # (registerallocation/) linear-scan register allocation, and (x86_64/) x86-64's register file, conventions,
 # its table-driven encoder, its table-driven instruction selection and lowering sequences, and its target.
 # Its sources take the target policy's floating-point contraction row (cmake/IsolinePedantic.cmake), so
@@ -64,6 +65,7 @@ target_sources(isoline_core
             machine/CallingConvention.hpp
             machine/CodeBuffer.hpp
             machine/FrameRule.hpp
+            machine/HostBoundary.hpp
             machine/Linearize.hpp
             machine/Liveness.hpp
             machine/MachineFunction.hpp

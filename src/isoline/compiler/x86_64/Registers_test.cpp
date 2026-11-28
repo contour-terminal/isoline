@@ -10,7 +10,6 @@
 #include <ranges>
 #include <span>
 #include <tuple>
-#include <utility>
 #include <variant>
 #include <vector>
 
@@ -34,7 +33,6 @@ using isoline::compiler::machine::ValueLocation;
 using isoline::compiler::x86_64::AllocatableGeneral;
 using isoline::compiler::x86_64::conventionRow;
 using isoline::compiler::x86_64::Gpr;
-using isoline::compiler::x86_64::HostBoundaryFunction;
 using isoline::compiler::x86_64::physical;
 using isoline::compiler::x86_64::RegisterRole;
 using isoline::compiler::x86_64::registerRow;
@@ -65,28 +63,6 @@ std::vector<ValueLocation> locationsOf(isoline::compiler::machine::Assignment co
 {
     return { assignment.locations.begin(), assignment.locations.end() };
 }
-
-/// Shapes of functions the host-call boundary allows or refuses.
-struct TwoWords
-{
-    uint64_t first;
-    uint64_t second;
-};
-
-struct OneDouble
-{
-    double value;
-};
-
-/// A member function's pointer: Microsoft x64 passes its hidden result pointer after `this`.
-using MemberStub = TwoWords (TwoWords::*)(uint64_t) noexcept;
-
-using TwoWordsStub = TwoWords (*)(void*, uint32_t) noexcept;
-using StatusStub = uint32_t (*)(void*, uint64_t, int64_t) noexcept;
-using OneDoubleStub = OneDouble (*)(void*) noexcept;
-using ScalarDoubleStub = double (*)(void*) noexcept;
-using TakesDoubleStub = uint32_t (*)(void*, double) noexcept;
-using TakesByteStub = uint32_t (*)(void*, uint8_t) noexcept;
 
 } // namespace
 
@@ -184,21 +160,6 @@ TEST_CASE("CallingConvention.aggregateResultsOnTheHostRows")
     CHECK(internal.results.area == ResultArea::CallerArea);
 }
 
-TEST_CASE("Registers.hostBoundaryFunctions")
-{
-    // Non-member functions of 32- and 64-bit integers and pointers, returning such a word or a struct of
-    // 64-bit words: what AggregateResults::HiddenPointerBeyond describes (ledger carry to T11).
-    STATIC_CHECK(HostBoundaryFunction<TwoWordsStub>);
-    STATIC_CHECK(HostBoundaryFunction<StatusStub>);
-    // A member function (Microsoft x64 passes its hidden pointer after `this`), a float result or argument, a
-    // struct of a double (returned in rax by Microsoft x64), a narrow argument: refused.
-    STATIC_CHECK_FALSE(HostBoundaryFunction<MemberStub>);
-    STATIC_CHECK_FALSE(HostBoundaryFunction<OneDoubleStub>);
-    STATIC_CHECK_FALSE(HostBoundaryFunction<ScalarDoubleStub>);
-    STATIC_CHECK_FALSE(HostBoundaryFunction<TakesDoubleStub>);
-    STATIC_CHECK_FALSE(HostBoundaryFunction<TakesByteStub>);
-}
-
 TEST_CASE("Registers.allocationOrderAndConventionsAtRunTime")
 {
     // The static_asserts' predicates, at run time, and on orders that break them.
@@ -220,14 +181,6 @@ TEST_CASE("Registers.allocationOrderAndConventionsAtRunTime")
     for (auto const convention: { Convention::WasmInternal, Convention::SystemV, Convention::Windows64 })
         CHECK(conventionRow(convention).convention == convention);
     CHECK(registerRow(physical(Xmm::Xmm0)).role == RegisterRole::Allocatable);
-}
-
-TEST_CASE("Registers.wordAggregatesAtRunTime")
-{
-    // HostBoundaryResult's aggregate probe, at run time: two uint64_t words, and not one double.
-    using isoline::compiler::x86_64::detail::isMadeOfWords;
-    CHECK(isMadeOfWords<TwoWords>(std::make_index_sequence<2> {}));
-    CHECK_FALSE(isMadeOfWords<OneDouble>(std::make_index_sequence<1> {}));
 }
 
 TEST_CASE("Registers.callersSaveExactlyWhatTheirConventionClobbers")
