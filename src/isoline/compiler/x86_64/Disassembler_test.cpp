@@ -267,7 +267,8 @@ TEST_CASE("CodeDump.aTargetPastTheCodeHasNoRegion")
                                                         .frameCosts = {},
                                                         .hostScratchValues = {},
                                                         .adapterAreaBytes = {},
-                                                        .dataRanges = {} };
+                                                        .dataRanges = {},
+                                                        .faultSites = {} };
     auto const map = std::vector { CodeRegion {
         .kind = CodeRegionKind::Function, .functionIndex = 0, .name = "f", .offset = 0, .size = 5 } };
     auto const text = isoline::compiler::dumpText(
@@ -301,7 +302,8 @@ TEST_CASE("CodeDump.noDisassemblerForAnArchitectureWithoutARow")
         .frameCosts = {},
         .hostScratchValues = {},
         .adapterAreaBytes = {},
-        .dataRanges = {}
+        .dataRanges = {},
+        .faultSites = {}
     };
     CHECK(
         isoline::compiler::dumpText(isoline::compiler::DumpFormat::Assembly,
@@ -338,7 +340,8 @@ constexpr auto DataRunsPerFunction = uint32_t { 8 };
                                                   .frameCosts = {},
                                                   .hostScratchValues = {},
                                                   .adapterAreaBytes = {},
-                                                  .dataRanges = {} },
+                                                  .dataRanges = {},
+                                                  .faultSites = {} },
         .map = {}
     };
     for (auto const index: std::views::iota(std::size_t { 0 }, functions))

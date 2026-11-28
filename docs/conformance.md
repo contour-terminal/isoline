@@ -418,7 +418,9 @@ modules the other engines do with those features. Its own caps are `compiler::Co
 a named `CompileRefused`: `maxFunctionInstructions` of 4'000'000 IR instructions per function, the block
 parameter, branch argument, pool and live-in caps (`maxLiveInEntries`, 2^24 values live into blocks), and the
 per-function code cap, derived from the function's shape (its body units, parameters, results and declared
-locals, by `compiler::ArtifactExpansionTable`'s row for the target), at least 64 KiB and at most 64 MiB.
+locals, by `compiler::ArtifactExpansionTable`'s row for the target), at least 64 KiB and at most 64 MiB, plus 20
+bytes per memory access for the fault sites the code may record (20 bytes each, guard-page mode only), the same in
+either bounds mode.
 A function's compile memory is its units' weights by class plus 187'854 bytes (`docs/compiler.md`), out of
 `LoadLimits::maxCompileBytes`: the default 256 MiB compiles a function of about 270'400 plain units, or of 50'000
 units of calls, and refuses a larger one `BudgetExceeded` before any of its work.

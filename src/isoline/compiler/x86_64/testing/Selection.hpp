@@ -196,9 +196,18 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
     return selected;
 }
 
+/// What encodingOf() encoded: the rows in order, each with its offset, the fault sites recorded, and the
+/// bytes.
+struct Encoding
+{
+    std::pmr::vector<TraceEntry> trace;
+    std::vector<FaultSite> faultSites;
+    std::vector<uint8_t> bytes;
+};
+
 /// @p selected's function allocated, encoded and resolved, two functions and the trap exit bound as labels.
-/// @return The rows it encoded to, in order.
-[[nodiscard]] inline std::pmr::vector<TraceEntry> encodedOf(Selected& selected)
+/// @return The rows it encoded to, in order, and its fault sites.
+[[nodiscard]] inline Encoding encodingOf(Selected& selected)
 {
     auto& memory = selected.translated->memory;
     auto& function = *selected.function;
@@ -221,7 +230,17 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
         buffer.bind(label);
     buffer.bind(labels.trapExit);
     REQUIRE(buffer.resolve().has_value());
-    return trace;
+    return Encoding { .trace = std::move(trace),
+                      .faultSites =
+                          std::vector<FaultSite>(buffer.faultSites().begin(), buffer.faultSites().end()),
+                      .bytes = std::vector<uint8_t>(buffer.bytes().begin(), buffer.bytes().end()) };
+}
+
+/// @p selected's function allocated, encoded and resolved (encodingOf()).
+/// @return The rows it encoded to, in order.
+[[nodiscard]] inline std::pmr::vector<TraceEntry> encodedOf(Selected& selected)
+{
+    return encodingOf(selected).trace;
 }
 
 /// The name of machine opcode @p opcode: its encoding row's, or its pseudo-instruction's.

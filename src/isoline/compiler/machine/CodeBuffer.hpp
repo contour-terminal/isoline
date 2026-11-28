@@ -23,6 +23,7 @@
 #include <vector>
 
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/FaultSite.hpp>
 
 namespace isoline::compiler::machine
 {
@@ -218,6 +219,23 @@ struct FixupRequest
     int64_t addend = 0;
 };
 
+/// Whether a fault site may be recorded at an offset, after the sites recorded so far.
+enum class FaultSiteAdmission : uint8_t
+{
+    Admitted,            ///< It may: the sites stay sorted and unique, and the offset fits a site.
+    NotAfterThePrevious, ///< The last site recorded is at or after it: two memory operands at one
+                         ///< instruction.
+    PastThirtyTwoBits,   ///< The offset does not fit FaultSite::codeOffset.
+};
+
+/// Whether a fault site may be recorded at @p offset after @p recorded: code is emitted in order, one memory
+/// operand per instruction, so the sites are sorted and unique, and each offset fits 32 bits.
+/// @param offset The offset the site would record.
+/// @param recorded The sites recorded so far, in order.
+/// @return Admitted, or the rule it breaks.
+[[nodiscard]] FaultSiteAdmission faultSiteAdmissionOf(uint64_t offset,
+                                                      std::span<FaultSite const> recorded) noexcept;
+
 /// A run of a CodeBuffer's bytes that is data, not instructions (CodeBuffer::dataRanges()).
 struct DataRange
 {
@@ -269,6 +287,17 @@ class CodeBuffer
     ///         its limit. The buffer is then partly resolved and is not to be used.
     [[nodiscard]] std::expected<void, CompileError> resolve();
 
+    /// Records a fault site at the current offset: the next instruction's first byte, prefixes included,
+    /// where the native context's instruction pointer stands when its memory operand faults (Require:
+    /// faultSiteAdmissionOf() admits it).
+    /// @param memory The memory the instruction accesses.
+    /// @param trap The trap a fault there is.
+    /// @param countdown Where the step countdown is there.
+    void recordFaultSite(uint32_t memory, runtime::TrapCode trap, FaultSiteLocation countdown);
+
+    /// The fault sites recorded, in the order of their offsets.
+    [[nodiscard]] std::span<FaultSite const> faultSites() const noexcept { return _faultSites; }
+
     /// The current offset: how many bytes were emitted.
     [[nodiscard]] uint64_t offset() const noexcept { return _bytes.size(); }
 
@@ -296,6 +325,7 @@ class CodeBuffer
     std::pmr::vector<uint64_t> _labels; ///< Per label, its offset, or Unbound.
     std::pmr::vector<Fixup> _fixups;
     std::pmr::vector<DataRange> _data; ///< What emitData() appended, adjacent runs joined, in offset order.
+    std::pmr::vector<FaultSite> _faultSites;
 };
 
 } // namespace isoline::compiler::machine

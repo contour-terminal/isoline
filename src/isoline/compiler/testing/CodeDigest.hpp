@@ -13,6 +13,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include <isoline/compiler/CompiledCode.hpp>
 
@@ -46,6 +47,15 @@ namespace isoline::compiler::testing
     words(code.frameCosts);
     words(code.hostScratchValues);
     words(code.adapterAreaBytes);
+    word(code.faultSites.size());
+    for (auto const& site: code.faultSites)
+    {
+        word(site.codeOffset);
+        word(site.memory);
+        word(std::to_underlying(site.trap));
+        word(std::to_underlying(site.stepCountdown.kind));
+        word(site.stepCountdown.registerNumber);
+        word(static_cast<uint64_t>(static_cast<int64_t>(site.stepCountdown.frameDisplacement)));
     word(code.trapExitOffset);
     word(code.dataRanges.size());
     for (auto const& range: code.dataRanges)

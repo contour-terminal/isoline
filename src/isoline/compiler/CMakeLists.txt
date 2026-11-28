@@ -60,6 +60,7 @@ target_sources(isoline_core
             CodeMap.hpp
             CompileConfig.hpp
             CompiledCode.hpp
+            FaultSite.hpp
             CompileError.hpp
             CompileLimits.hpp
             Compiler.hpp
@@ -82,6 +83,8 @@ target_sources(isoline_core
             machine/CodeBuffer.hpp
             machine/ConstantDivision.hpp
             machine/Disassembly.hpp
+            machine/FaultSiteLocation.hpp
+            machine/FoldRules.hpp
             machine/FrameRule.hpp
             machine/HostBoundary.hpp
             machine/Linearize.hpp

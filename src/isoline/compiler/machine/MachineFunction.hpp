@@ -17,6 +17,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Interruption.hpp>
@@ -123,6 +124,10 @@ struct MemoryOperand
     /// (x86-64: beyond a signed 32 bits), and the selector adds a larger offset by an instruction of its own.
     int64_t displacement = 0;
     IndexExtension extension = IndexExtension::None; ///< How the index is widened.
+    /// Whether an access through it may fault in a guard page (an access the guard pages bound, P7): the
+    /// encoder records a FaultSite at its instruction. CannotFault for every other memory operand.
+    FaultMode faultMode = FaultMode::CannotFault;
+    uint32_t memory = 0; ///< MayFault: the linear memory it accesses.
 
     /// Whether both are the same operand.
     [[nodiscard]] constexpr bool operator==(MemoryOperand const&) const noexcept = default;

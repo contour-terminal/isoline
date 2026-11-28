@@ -215,9 +215,11 @@ namespace
                     return std::unexpected { cancelled(codeIndex) };
                 buffer.bind(state.labels[codeIndex]);
                 functions.push_back(buffer.offset());
+                auto const sitesBefore = buffer.faultSites().size();
                 if (auto const compiled = compileFunction(state, labels, codeIndex); !compiled)
                     return std::unexpected { compiled.error() };
-                functionBytes.push_back(buffer.offset() - functions.back());
+                functionBytes.push_back((buffer.offset() - functions.back())
+                                        + ((buffer.faultSites().size() - sitesBefore) * sizeof(FaultSite)));
                 if (auto const capped = checkCap(buffer, functionBytes.back(), codeIndex); !capped)
                     return std::unexpected { capped.error() };
             }
@@ -278,7 +280,9 @@ namespace
                                   .frameCosts = std::move(frameCosts),
                                   .hostScratchValues = hostScratchValuesOf(module),
                                   .adapterAreaBytes = std::move(adapterAreas),
-                                  .dataRanges = dataRangesOf(buffer) };
+                                  .dataRanges = dataRangesOf(buffer),
+                                  .faultSites = std::vector<FaultSite>(buffer.faultSites().begin(),
+                                                                       buffer.faultSites().end()) };
         }
 
         /// Compiles the function of @p codeIndex at the buffer's offset, its bound reserved first.
@@ -319,11 +323,12 @@ namespace
             // everything allocated from it.
             auto memory = FunctionArena { _arena, _cancellation };
             auto selected = selectFunction(input, memory);
-            return selected.and_then([&](machine::MachineFunction& function) {
+            return selected.and_then([&](SelectedFunction& function) {
+                _memoryAccesses.push_back(function.memoryAccesses);
                 return allocator
-                    .allocate(function, _target, _module.frameCost(codeIndex), _interruption, memory)
+                    .allocate(function.function, _target, _module.frameCost(codeIndex), _interruption, memory)
                     .and_then([&](machine::FrameLayout const& frame) {
-                        return _target.encode(function, frame, labels, state.buffer, _interruption);
+                        return _target.encode(function.function, frame, labels, state.buffer, _interruption);
                     })
                     .transform_error([&](CompileError error) {
                         // Allocation and encoding know no code index: the function they refused is this one.
@@ -334,8 +339,9 @@ namespace
         }
 
         /// Nothing while @p bytes, the code of @p function and what of its adapter is built (the entry
-        /// trampoline's without a function), are within its cap and the module's code within
-        /// MaxModuleCodeBytes; ArtifactTooLarge otherwise, at @p function, or at none past the module's.
+        /// trampoline's without a function), with its fault sites (sizeof(FaultSite) each), are within its cap
+        /// and the module's code within MaxModuleCodeBytes; ArtifactTooLarge otherwise, at @p function, or at
+        /// none past the module's.
         [[nodiscard]] std::expected<void, CompileError> checkCap(machine::CodeBuffer const& buffer,
                                                                  uint64_t bytes,
                                                                  std::optional<uint32_t> function) const
@@ -346,7 +352,9 @@ namespace
                                                         .requested = buffer.offset(),
                                                         .limit = MaxModuleCodeBytes } };
             // uncovered-end(module-code-past-offsets)
-            auto const shape = function ? artifactShapeOf(_module.module(), *function) : ArtifactShape {};
+            auto shape = function ? artifactShapeOf(_module.module(), *function) : ArtifactShape {};
+            if (function)
+                shape.memoryAccesses = _memoryAccesses[*function];
             auto const cap = artifactCapOf(_config.limits, _config.target.architecture, shape);
             if (bytes <= cap)
                 return {};
@@ -363,6 +371,8 @@ namespace
         CancellationInterruption _interruption; ///< _cancellation, as allocation and encoding ask it.
         validate::ValidatedModule const& _module;
         ICodeSealer* _sealer; ///< Where the code is sealed from the buffer; none to hold it in CompiledCode.
+        /// Per code index compiled so far, the guest memory accesses translation counted in its function.
+        std::vector<uint64_t> _memoryAccesses;
         std::optional<uint32_t> _current {}; ///< The function being compiled, which a refusal names.
     };
 } // namespace
@@ -460,11 +470,14 @@ uint64_t artifactCapOf(CompileLimits const& limits,
     // A body has at most a few million units and a function at most a few million locals (DecodeLimits),
     // and an expansion is a few hundred bytes: the products and their sum stay far from uint64_t's range.
     auto const derived = (row.bytesPerUnit * shape.bodyUnits) + (row.bytesPerLocal * shape.locals);
-    return std::min(limits.artifactBytesCeiling, std::max(limits.artifactBytesFloor, derived));
+    // An access is at least three bytes of its function (DecodeLimits bounds those), so the allowance stays
+    // as far from uint64_t's range.
+    return std::min(limits.artifactBytesCeiling, std::max(limits.artifactBytesFloor, derived))
+           + (uint64_t { limits.artifactBytesPerMemoryAccess } * shape.memoryAccesses);
 }
 
-std::expected<machine::MachineFunction, CompileError> selectFunction(FunctionInput const& input,
-                                                                     std::pmr::memory_resource& memory)
+std::expected<SelectedFunction, CompileError> selectFunction(FunctionInput const& input,
+                                                             std::pmr::memory_resource& memory)
 {
     auto translated = translation::translate(
         translation::TranslationInput {
@@ -488,6 +501,7 @@ std::expected<machine::MachineFunction, CompileError> selectFunction(FunctionInp
                                                        .memory = memory,
                                                        .memoryMinimumBytes = input.memoryMinimumBytes };
     return translated.and_then([&](intermediate::Function& function) {
+        auto const memoryAccesses = translation::memoryAccessesOf(function);
         auto passes = optimization::PassContext { .module = input.module,
                                                   .config = input.config,
                                                   .interruption = interruption,
@@ -498,14 +512,13 @@ std::expected<machine::MachineFunction, CompileError> selectFunction(FunctionInp
                                                   .memoryPageSizeLog2s = input.memoryPageSizeLog2s };
         return optimization::runPasses(function, passes, optimization::PassTable)
             .and_then([&] { return input.target.select(function, selection); })
-            .and_then([&](machine::MachineFunction&& selected)
-                          -> std::expected<machine::MachineFunction, CompileError> {
+            .and_then([&](machine::MachineFunction&& selected) -> std::expected<SelectedFunction, CompileError> {
                 // The IR is done with: given back pool by pool, polled, before the allocation's first
                 // question.
                 auto poll = intermediate::InterruptionPoll { &interruption };
                 if (function.release(poll) == intermediate::WalkControl::Stop)
                     return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
-                return std::move(selected);
+                return SelectedFunction { .function = std::move(selected), .memoryAccesses = memoryAccesses };
             });
     });
 }

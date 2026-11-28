@@ -343,7 +343,8 @@ std::expected<void, std::string> runDisassembly(std::span<std::byte const> bytes
         .frameCosts = {},
         .hostScratchValues = {},
         .adapterAreaBytes = {},
-        .dataRanges = {}
+        .dataRanges = {},
+        .faultSites = {}
     };
     auto const map = std::vector { compiler::CodeRegion { .kind = compiler::CodeRegionKind::Function,
                                                           .functionIndex = 0,

@@ -493,6 +493,7 @@ TEST_CASE("Compiler.checksTheArtifactPerFunction")
     auto const firstBytes = uint64_t { fits->functionOffsets[1] } - fits->functionOffsets[0];
     auto config = hostConfig(ExecutionMode::Production, {});
     config.limits.artifactBytesCeiling = 1;
+    config.limits.artifactBytesPerMemoryAccess = 0;
     auto const compiled = compileOf(Mixed, config);
     REQUIRE_FALSE(compiled.has_value());
     CHECK(compiled.error().code == CompileErrorCode::ArtifactTooLarge);
@@ -529,6 +530,14 @@ TEST_CASE("Compiler.checksTheArtifactPerFunction")
         auto tight = defaults;
         tight.artifactBytesCeiling = 100;
         CHECK(artifactCapOf(tight, Architecture::X64, ArtifactShape {}) == 100);
+        // Each memory access adds its fault site's record past the floor and the ceiling.
+        CHECK(artifactCapOf(defaults, Architecture::X64, ArtifactShape { .memoryAccesses = 4'000 })
+              == (uint64_t { 64 } * 1024) + 80'000);
+        CHECK(artifactCapOf(defaults,
+                            Architecture::X64,
+                            ArtifactShape { .bodyUnits = 100'000, .locals = 0, .memoryAccesses = 30'000 })
+              == (uint64_t { x64.bytesPerUnit } * 100'000) + 600'000);
+        CHECK(artifactCapOf(tight, Architecture::X64, ArtifactShape { .memoryAccesses = 1 }) == 120);
     }
     SECTION("the shape counts the body's units, the parameters, the results and the declared locals")
     {
@@ -543,6 +552,7 @@ TEST_CASE("Compiler.checksTheArtifactPerFunction")
     {
         auto tight = hostConfig(ExecutionMode::Production, {});
         tight.limits.artifactBytesFloor = fits->adapterOffsets[0] - fits->trampolineOffset - 1;
+        tight.limits.artifactBytesPerMemoryAccess = 0;
         auto const refused = compileOf(Mixed, tight);
         REQUIRE_FALSE(refused.has_value());
         CHECK(refused.error().code == CompileErrorCode::ArtifactTooLarge);
@@ -565,6 +575,7 @@ TEST_CASE("Compiler.checksTheArtifactPerFunction")
         REQUIRE(fits->adapterOffsets[0] - fits->trampolineOffset <= largest);
         auto tight = hostConfig(ExecutionMode::Production, {});
         tight.limits.artifactBytesCeiling = largest;
+        tight.limits.artifactBytesPerMemoryAccess = 0;
         auto const refused = compileOf(Mixed, tight);
         REQUIRE_FALSE(refused.has_value());
         CHECK(refused.error().code == CompileErrorCode::ArtifactTooLarge);

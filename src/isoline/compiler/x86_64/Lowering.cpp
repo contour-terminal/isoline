@@ -17,6 +17,7 @@
 
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
+#include <isoline/compiler/machine/FaultSiteLocation.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -1584,12 +1585,13 @@ uint32_t stubOutgoingBytes(ConventionRow const& host, std::size_t operands, std:
 
 void Assembler::record(Mnemonic mnemonic,
                        std::expected<void, EncodeError> const& encoded,
+                       uint64_t offset,
                        std::optional<ConditionCode> condition)
 {
     if (!encoded && !_failure)
         _failure = encoded.error();
     if (_trace != nullptr)
-        _trace->push_back(TraceEntry { .mnemonic = mnemonic, .condition = condition });
+        _trace->push_back(TraceEntry { .mnemonic = mnemonic, .condition = condition, .offset = offset });
 }
 
 CodeLabel Assembler::blockLabel(machine::BlockId block) const noexcept
@@ -1615,7 +1617,13 @@ void Assembler::emit(Mnemonic mnemonic,
         form.count != 0 && form.fields[0] == Field::Condition && !operands.empty())
         if (auto const* value = std::get_if<machine::Immediate>(operands.data()))
             condition = static_cast<ConditionCode>(value->value);
-    record(mnemonic, encode(mnemonic, operands, labels, *_buffer), condition);
+    auto const start = _buffer->offset();
+    for (auto const& operand: operands)
+        if (auto const* address = std::get_if<machine::MemoryOperand>(&operand);
+            address && address->faultMode == FaultMode::MayFault)
+            _buffer->recordFaultSite(
+                address->memory, machine::MemoryAccessFault.trap, machine::MemoryAccessFault.stepCountdown);
+    record(mnemonic, encode(mnemonic, operands, labels, *_buffer), start, condition);
 }
 
 void Assembler::emit(Mnemonic mnemonic, std::initializer_list<MachineOperand> operands)
@@ -1631,11 +1639,13 @@ void Assembler::jumpTo(CodeLabel label, std::optional<ConditionCode> condition)
     if (condition)
     {
         auto const operands = std::array { conditionOperand(*condition), target };
-        record(Mnemonic::Jcc, encode(Mnemonic::Jcc, operands, labels, *_buffer), condition);
+        auto const start = _buffer->offset();
+        record(Mnemonic::Jcc, encode(Mnemonic::Jcc, operands, labels, *_buffer), start, condition);
         return;
     }
     auto const operands = std::array { target };
-    record(Mnemonic::Jmp, encode(Mnemonic::Jmp, operands, labels, *_buffer));
+    auto const start = _buffer->offset();
+    record(Mnemonic::Jmp, encode(Mnemonic::Jmp, operands, labels, *_buffer), start);
 }
 
 void Assembler::callTo(CodeLabel label)
@@ -1643,7 +1653,8 @@ void Assembler::callTo(CodeLabel label)
     auto const labels = EncodeLabels { .blocks = std::span { &label, 1 } };
     auto const operands =
         std::array { MachineOperand { machine::LabelOperand { .block = machine::BlockId { 0 } } } };
-    record(Mnemonic::Call, encode(Mnemonic::Call, operands, labels, *_buffer));
+    auto const start = _buffer->offset();
+    record(Mnemonic::Call, encode(Mnemonic::Call, operands, labels, *_buffer), start);
 }
 
 // --- Encode-time sequences --------------------------------------------------------------------------------
