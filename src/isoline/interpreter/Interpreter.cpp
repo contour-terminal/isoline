@@ -151,9 +151,9 @@ namespace
     }
 
     /// Decodes the values of @p types from consecutive slots from @p slots into @p values.
-    void loadValues(std::span<binary::ValueType const> types,
-                    Slot const* slots,
-                    std::span<Value> values) noexcept
+    ISOLINE_INTERPRETER_BODY void loadValues(std::span<binary::ValueType const> types,
+                                             Slot const* slots,
+                                             std::span<Value> values) noexcept
     {
         for (auto const index: std::views::iota(std::size_t { 0 }, types.size()))
         {
@@ -172,9 +172,9 @@ namespace
 
     /// Encodes @p values, of @p types, into consecutive slots from @p slots.
     /// @return The slot after the last value's.
-    Slot* storeValues(std::span<binary::ValueType const> types,
-                      std::span<Value const> values,
-                      Slot* slots) noexcept
+    ISOLINE_INTERPRETER_BODY Slot* storeValues(std::span<binary::ValueType const> types,
+                                               std::span<Value const> values,
+                                               Slot* slots) noexcept
     {
         for (auto const index: std::views::iota(std::size_t { 0 }, types.size()))
         {

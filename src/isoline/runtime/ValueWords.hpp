@@ -4,7 +4,6 @@
 #include <cstdint>
 #include <optional>
 #include <span>
-#include <type_traits>
 #include <variant>
 
 #include <isoline/binary/Types.hpp>
@@ -38,14 +37,17 @@ void encodeWords(Value const& value, std::span<uint64_t, 2> words) noexcept;
 /// @return The word; none for a vector or a reference, whose encoding takes both words.
 [[nodiscard]] inline std::optional<uint64_t> numberWord(Value const& value) noexcept
 {
-    return std::visit(
-        []<typename T>(T const& alternative) -> std::optional<uint64_t> {
-            if constexpr (std::is_same_v<T, V128> || std::is_same_v<T, Ref>)
-                return std::nullopt;
-            else
-                return uint64_t { alternative.bits };
-        },
-        value);
+    // By alternative, not through std::visit, whose result GCC builds in memory (about 50 instructions a
+    // value, where these are a few compares).
+    if (auto const* number = std::get_if<I32>(&value))
+        return uint64_t { number->bits };
+    if (auto const* number = std::get_if<I64>(&value))
+        return uint64_t { number->bits };
+    if (auto const* number = std::get_if<F32>(&value))
+        return uint64_t { number->bits };
+    if (auto const* number = std::get_if<F64>(&value))
+        return uint64_t { number->bits };
+    return std::nullopt;
 }
 
 /// The number of kind @p kind whose first word encodeWords() wrote as @p word (numberWord()). Inline, as
