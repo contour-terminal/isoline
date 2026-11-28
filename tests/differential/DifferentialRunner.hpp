@@ -10,8 +10,13 @@
 #include <string_view>
 #include <vector>
 
+#include "Comparison.hpp"
 #include "Observation.hpp"
+#include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/machine/Target.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
+#include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
@@ -28,9 +33,56 @@ namespace isoline::differential
 /// @return The participant, named "interpreter.<dispatch>".
 [[nodiscard]] Participant interpreterParticipant(interpreter::Dispatch dispatch);
 
-/// Every engine of this build: the reference first, then the interpreter under each available dispatch.
+/// The compiled engine in @p mode as a participant: each module compiled once per lane for this host's
+/// target with @p features (within LoweringBudget, Spectre guard on), and run on a thread of
+/// CompiledThreadStackBytes whose executor is granted CompiledNativeStackBytes, so that the static limits of
+/// a store of FuzzLimits always fire first. A compile refused for a deferred feature is
+/// LoweringRefusal::DeferredFeature, any other refusal LoweringRefusal::Refused. Its code is compiled for
+/// @p mode, whatever the lane: a runner names its lane's mode. Precondition (checked): the host runs compiled
+/// code (hasCompiledEngine()), and @p features are its CPU's.
+/// @param mode The mode its code is compiled for and its executor runs.
+/// @param features The CPU features its code may use.
+/// @return The participant, named "compiled.deterministic" or "compiled.production".
+[[nodiscard]] Participant compiledParticipant(runtime::ExecutionMode mode,
+                                              compiler::machine::CpuFeatures features);
+
+/// compiledParticipant() for a target the caller made, under its own name: what a test whose target selects
+/// by a table of its own (a row planted wrong) compares. Precondition (checked): the host runs compiled code,
+/// and
+/// @p target generates code for it.
+/// @param mode The mode its code is compiled for and its executor runs.
+/// @param target The code generator.
+/// @param name Its name in a Divergence: a string that outlives the participant.
+/// @return The participant.
+[[nodiscard]] Participant compiledParticipant(runtime::ExecutionMode mode,
+                                              std::shared_ptr<compiler::machine::ITarget const> target,
+                                              std::string_view name);
+
+/// How a compiled participant reports a compile error: DeferredFeature for UnsupportedFeature naming a
+/// feature whose CompilerFeatureTable row is Deferred, Refused for every other error, an UnsupportedFeature
+/// of a feature the table says it compiles among them (the compiler's bug).
+/// @param error The error.
+/// @return The refusal.
+[[nodiscard]] LoweringRefusal refusalOf(compiler::CompileError const& error) noexcept;
+
+/// Whether this host runs compiled code: whether everyEngine() has a compiled participant.
+/// @return Whether a compiled backend runs on it (execution::hostFrameRule()).
+[[nodiscard]] bool hasCompiledEngine() noexcept;
+
+/// The native stack a compiled participant's executor is granted: execution::requiredNativeStack() of
+/// FuzzLimits, so that its stores' static limits fire before the native one in both modes.
+[[nodiscard]] uint64_t compiledNativeStackBytes() noexcept;
+
+/// The stack of the thread a compiled participant runs on: its grant and 1 MiB, for the harness's own frames
+/// above the entry.
+[[nodiscard]] std::size_t compiledThreadStackBytes() noexcept;
+
+/// Every engine of this build for @p lane: the reference first, then the interpreter under each
+/// available dispatch, then, on a host that runs compiled code, the compiled engine in the lane's mode with
+/// the host CPU's features.
+/// @param lane The lane.
 /// @return The participants.
-[[nodiscard]] std::vector<Participant> everyEngine();
+[[nodiscard]] std::vector<Participant> everyEngine(Lane lane);
 
 /// The compile budget an interpreter participant lowers within: api::LoadLimits::maxCompileBytes' default.
 inline constexpr auto LoweringBudget = uint64_t { 256 } << 20;
@@ -78,24 +130,52 @@ enum class ObservationMode : uint8_t
     Observed,
 };
 
+/// Which runs install the poll observer: the observed mode, the only one whose polls are counted (and the
+/// only one an InterruptionPlan interrupts), forces every poll down the slow path, so a fuzzer observes a
+/// seed-derived fraction of its runs and leaves the executors' fast paths to the rest. Every run is
+/// unobserved too. The choice is per run, not per call: a store's poll observer is fixed at its construction
+/// (runtime::StoreServices), and a call observed apart from its run's other calls would need a store of its
+/// own, which would lose the state the calls before it left.
+struct ObserverPlan
+{
+    /// One run in this many is observed, by its argument seed (isObserved()); 1 observes every run, 0 none.
+    uint32_t observedOneIn = 8;
+};
+
+/// The plan that observes every run: what the corpus replay and the tests compare by.
+inline constexpr auto EveryRunObserved = ObserverPlan { .observedOneIn = 1 };
+
+/// Whether @p plan observes the run of @p argumentSeed.
+/// @param plan The plan.
+/// @param argumentSeed The run's argument seed.
+/// @return Whether it does.
+[[nodiscard]] bool isObserved(ObserverPlan plan, std::span<std::byte const> argumentSeed) noexcept;
+
 /// What one participant observed of a module in one observation mode.
 struct ParticipantObservation
 {
     std::string_view participant;                       ///< The participant's name.
     ObservationMode mode = ObservationMode::Unobserved; ///< How it was watched.
-    /// What it did, or nothing when it lowers code and refused to lower the module.
-    std::optional<ModuleObservation> observation;
+    /// What it did, or why it did not lower the module, when it lowers code.
+    std::expected<ModuleObservation, LoweringRefusal> observation;
 };
 
+/// The verdict of a run, a Finding for its Divergence.
+/// @param outcome What run() or compare() returned.
+/// @return Its verdict.
+[[nodiscard]] Verdict verdictOf(std::expected<Verdict, Divergence> const& outcome) noexcept;
+
 /// Runs a module on every participant and compares what each observed with the first participant's, field
-/// by field (Comparison.hpp's ObservationFields), exactly.
+/// by field (Comparison.hpp's ObservationFields), by the lane's rule for the module (LaneRules).
 ///
 /// Each participant gets a fresh store of the limits, the same RecordingHost imports, and, in the observed
 /// mode, a poll observer that counts the polls of each call and interrupts the store as planned. The module
 /// is instantiated once per participant and mode, then each exported function is called, in export order,
 /// CallRounds times over, with arguments derived from the seed (argumentsFor()); after the instantiation and
 /// after each call, everything an Observation holds is read. The unobserved runs are compared with the first
-/// participant's unobserved run, the observed ones with its observed run.
+/// participant's unobserved run, the observed ones, on the runs its ObserverPlan observes, with its observed
+/// run. A participant that refused a deferred feature makes the run Inconclusive; any other difference the
+/// rule does not tolerate is a Finding.
 class DifferentialRunner
 {
   public:
@@ -108,17 +188,22 @@ class DifferentialRunner
     /// @param limits The limits of every participant's store (FuzzLimits for generated modules).
     /// @param interruptions Data: for each call, the poll index k at which an observer interrupts the store
     ///                      (none by default).
+    /// @param observers Which runs are observed: every one unless a fuzzer samples them.
     DifferentialRunner(std::vector<Participant> participants,
                        Lane lane,
                        runtime::StoreLimits limits,
-                       InterruptionPlan interruptions);
+                       InterruptionPlan interruptions,
+                       ObserverPlan observers = EveryRunObserved);
 
-    /// Runs @p module on every participant and compares.
+    /// Runs @p module, whose floats carry @p nans, on every participant and compares.
     /// @param module The module's bytes. One the harness does not compare (loadForComparison()) agrees.
     /// @param argumentSeed What the calls' arguments are derived from.
-    /// @return Nothing, or the first divergence.
-    [[nodiscard]] std::expected<void, Divergence> run(std::span<std::byte const> module,
-                                                      std::span<std::byte const> argumentSeed) const;
+    /// @param nans What the module's floats may carry, which picks the lane's rule (ruleOf()): any NaN unless
+    ///             the caller generated it canonicalized.
+    /// @return The verdict (never Finding), or the first divergence.
+    [[nodiscard]] std::expected<Verdict, Divergence> run(std::span<std::byte const> module,
+                                                         std::span<std::byte const> argumentSeed,
+                                                         ModuleNans nans = ModuleNans::Arbitrary) const;
 
     /// What every participant observed of @p module, in each mode: what run() compares, for printing.
     /// @param module The module's bytes.
@@ -142,22 +227,26 @@ class DifferentialRunner
         std::span<ParticipantObservation const> first) const;
 
     /// Compares what observe() returned of @p module: each participant's observation with the first
-    /// participant's of the same mode, field by field. What run() does after observing. A memory divergence
-    /// names the first offset that differs, from both participants run once more.
+    /// participant's of the same mode, field by field, by the lane's rule for a module of @p nans. What run()
+    /// does after observing. A memory divergence names the first offset that differs, from both participants
+    /// run once more.
     /// @param module The module's bytes.
     /// @param argumentSeed The seed observe() was given.
     /// @param observations observe()'s observations of the module.
-    /// @return Nothing, or the first divergence.
-    [[nodiscard]] std::expected<void, Divergence> compare(
+    /// @param nans What the module's floats may carry.
+    /// @return The most severe verdict of the participants (never Finding), or the first divergence.
+    [[nodiscard]] std::expected<Verdict, Divergence> compare(
         std::span<std::byte const> module,
         std::span<std::byte const> argumentSeed,
-        std::span<ParticipantObservation const> observations) const;
+        std::span<ParticipantObservation const> observations,
+        ModuleNans nans = ModuleNans::Arbitrary) const;
 
   private:
     std::vector<Participant> _participants;
     Lane _lane;
     runtime::StoreLimits _limits;
     InterruptionPlan _interruptions;
+    ObserverPlan _observers;
 };
 
 } // namespace isoline::differential

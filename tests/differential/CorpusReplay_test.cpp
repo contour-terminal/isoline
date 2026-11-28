@@ -3,11 +3,14 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <memory>
 #include <optional>
 #include <print>
 #include <ranges>
@@ -16,6 +19,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "Corpus.hpp"
@@ -26,6 +30,11 @@
 #include "testing/EnvironmentNumber.hpp"
 #include "testing/RecordedRunner.hpp"
 #include "testing/ScratchDirectory.hpp"
+#include <isoline/reference/ReferenceInterpreter.hpp>
+#include <isoline/numerics/Float.hpp>
+#include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/ModuleCode.hpp>
+#include <isoline/runtime/Value.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
@@ -83,7 +92,7 @@ TEST_CASE("CorpusReplay.countsWhatItCannotCompare")
     writeFile(scratch.path() / "1.wasm", garbage);
     writeFile(scratch.path() / "2.wasm",
               compiled(R"((module (type $t (func)) (import "env" "f" (func (param (ref null $t))))))"));
-    auto const modules = corpusModules(scratch.path());
+    auto const modules = corpusModules(scratch.path(), ModuleNans::Arbitrary);
     REQUIRE(modules.size() == 3);
     auto const tally = replayCorpus(modules, ReplayScope {}, nullptr);
     INFO(describe(tally));
@@ -102,7 +111,7 @@ TEST_CASE("CorpusReplay.countsWhatWasmtimeRefusesOrRejects")
     auto const scratch = ScratchDirectory { std::filesystem::current_path() / "corpus-replay-oracle" };
     writeFile(scratch.path() / "0.wasm",
               compiled(R"((module (func (export "f") (param i32) (result i32) (local.get 0))))"));
-    auto const modules = corpusModules(scratch.path());
+    auto const modules = corpusModules(scratch.path(), ModuleNans::Arbitrary);
     REQUIRE(modules.size() == 1);
     auto files = testing::NamedModuleFiles {};
 
@@ -135,14 +144,15 @@ TEST_CASE("CorpusReplay.shardsCoverTheCorpusOnce")
 {
     auto modules = std::vector<CorpusModule> {};
     for (auto const seed: std::views::iota(uint64_t { 0 }, uint64_t { 10 }))
-        modules.emplace_back(std::format("{}.wasm", seed), seed);
+        modules.push_back(CorpusModule {
+            .path = std::format("{}.wasm", seed), .seed = seed, .nans = ModuleNans::Arbitrary });
     for (auto const shards: { std::size_t { 1 }, std::size_t { 3 }, std::size_t { 10 }, std::size_t { 16 } })
     {
         auto seen = std::vector<uint64_t> {};
         for (auto const shard: std::views::iota(std::size_t { 0 }, shards))
         {
             for (auto const& module: shardOf(modules, shard, shards))
-                seen.push_back(module.second);
+                seen.push_back(module.seed);
         }
         CHECK(seen == std::vector<uint64_t> { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 });
     }
@@ -159,14 +169,103 @@ TEST_CASE("CorpusReplay.samplesAFixedEighth")
 
 TEST_CASE("CorpusReplay.everyRegressionAgrees")
 {
-    // Every module a divergence was once found in, kept as tests/differential/regressions/<seed>.wasm.
-    auto const modules = corpusModules(std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "differential"
-                                       / "regressions");
-    auto const tally = replayCorpus(modules, ReplayScope {}, nullptr);
+    // Every module a divergence was once found in, kept as tests/differential/regressions/<seed>.wasm, each
+    // replayed by its <seed>.policy: a module lane 2 found canonicalized compares exactly.
+    auto const modules = regressionModules(std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests"
+                                           / "differential" / "regressions");
+    if (!modules)
+        UNSCOPED_INFO(modules.error());
+    REQUIRE(modules.has_value());
+    CHECK_FALSE(modules->empty());
+    auto const tally = replayCorpus(*modules, ReplayScope {}, nullptr);
     for (auto const& divergence: tally.divergences)
         UNSCOPED_INFO(divergence);
     CHECK(tally.divergences.empty());
     CHECK(tally.modules[std::to_underlying(Applicability::Invalid)] == 0);
+}
+
+namespace
+{
+
+/// The reference, and the reference whose every f32 NaN result carries a payload bit: a NaN bug, which only
+/// a canonicalized module's exact comparison sees in lane 2.
+[[nodiscard]] std::vector<Participant> withAPayloadBug(Lane /*lane*/)
+{
+    auto planted = referenceParticipant();
+    planted.name = "payload-bug";
+    planted.makeExecutor =
+        [](runtime::StoreLimits const& /*limits*/) -> std::unique_ptr<runtime::ICodeExecutor> {
+        class PayloadBug final: public runtime::ICodeExecutor
+        {
+          public:
+            [[nodiscard]] runtime::ExecutionEngine engine() const noexcept override
+            {
+                return _inner.engine();
+            }
+            [[nodiscard]] std::expected<void, runtime::Abrupt> invoke(
+                runtime::Store& store,
+                runtime::FuncAddr function,
+                std::span<runtime::Value const> args,
+                std::span<runtime::Value> results) override
+            {
+                auto outcome = _inner.invoke(store, function, args, results);
+                for (auto& result: results)
+                    if (auto* single = std::get_if<runtime::F32>(&result);
+                        single != nullptr && numerics::isNan(*single))
+                        single->bits |= 1U;
+                return outcome;
+            }
+
+          private:
+            reference::ReferenceInterpreter _inner;
+        };
+        return std::make_unique<PayloadBug>();
+    };
+    return { referenceParticipant(), std::move(planted) };
+}
+
+} // namespace
+
+TEST_CASE("CorpusReplay.regressionsReplayByTheirPolicy")
+{
+    // A regression lane 2 found on a canonicalized module keeps its policy: replayed by it, a NaN bug is a
+    // divergence; replayed as any module, the same bug would pass as NaN payloads.
+    auto const scratch = ScratchDirectory { std::filesystem::current_path() / "corpus-replay-policy" };
+    writeFile(
+        scratch.path() / "7.wasm",
+        compiled(R"((module (func (export "nan") (result f32) (f32.div (f32.const 0) (f32.const 0)))))"));
+    auto const policy = RegressionPolicy { .lane = Lane::Production, .nans = ModuleNans::Canonical };
+    auto const text = describe(policy);
+    writeFile(policyPathOf(scratch.path() / "7.wasm"), std::as_bytes(std::span { text }));
+    auto const parsed = parsePolicy(text);
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->lane == Lane::Production);
+    CHECK(parsed->nans == ModuleNans::Canonical);
+    auto const modules = regressionModules(scratch.path());
+    REQUIRE(modules.has_value());
+    REQUIRE(modules->size() == 1);
+    CHECK(modules->front().nans == ModuleNans::Canonical);
+    // Lane 1 compares exactly whatever the policy; lane 2 by it.
+    auto const laneTwoDivergences = [](ReplayTally const& tally) {
+        return std::ranges::count_if(tally.divergences, [](std::string const& divergence) {
+            return divergence.contains("production lane");
+        });
+    };
+    auto const replayed = replayCorpus(*modules, ReplayScope {}, nullptr, &withAPayloadBug);
+    CHECK(replayed.divergences.size() == 2);
+    CHECK(laneTwoDivergences(replayed) == 1);
+    auto arbitrary = *modules;
+    arbitrary.front().nans = ModuleNans::Arbitrary;
+    auto const lenient = replayCorpus(arbitrary, ReplayScope {}, nullptr, &withAPayloadBug);
+    CHECK(lenient.divergences.size() == 1);
+    CHECK(laneTwoDivergences(lenient) == 0);
+
+    // A module without a policy, or with a wrong one, is refused rather than replayed by a default.
+    writeFile(scratch.path() / "8.wasm", compiled(R"((module))"));
+    CHECK_FALSE(regressionModules(scratch.path()).has_value());
+    CHECK_FALSE(parsePolicy("lane production\n").has_value());
+    CHECK_FALSE(parsePolicy("lane sideways\nnans canonical\n").has_value());
+    CHECK_FALSE(parsePolicy("lane production\nnans canonical\nnans arbitrary\n").has_value());
 }
 
 TEST_CASE("CorpusReplay.everyCorpusModuleAgrees", "[differential]")
@@ -176,7 +275,8 @@ TEST_CASE("CorpusReplay.everyCorpusModuleAgrees", "[differential]")
     auto const directory = corpusDirectory();
     if (!std::filesystem::is_directory(directory))
         SKIP(std::format("no corpus at {}: run scripts/make-differential-corpus.py", directory.string()));
-    auto const all = corpusModules(directory);
+    // wasm-tools smith's modules: any NaN.
+    auto const all = corpusModules(directory, ModuleNans::Arbitrary);
     REQUIRE_FALSE(all.empty());
     auto const shards = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SHARDS", 1);
     auto const shard = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SHARD", 0);

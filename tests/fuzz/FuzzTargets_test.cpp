@@ -10,6 +10,7 @@
 #include <functional>
 #include <iterator>
 #include <ranges>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -20,7 +21,9 @@
 #include "Seeds.hpp"
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/interpreter/Lowering.hpp>
+#include <isoline/runtime/ExecutionMode.hpp>
 
 using namespace isoline;
 using isoline::fuzz::LoadVerdict;
@@ -63,6 +66,12 @@ struct RegressionRow
               } },
         { .directory = "text",
           .failure = [=](std::span<std::byte const> input) { return describeLoad(fuzz::runText(input)); } },
+        { .directory = "compile",
+          .failure =
+              [](std::span<std::byte const> input) {
+                  auto const verdict = fuzz::runCompile(input);
+                  return verdict ? std::string {} : verdict.error();
+              } },
     };
 }
 
@@ -244,4 +253,91 @@ TEST_CASE("FuzzRegressions.everyInputPasses")
         INFO(row.directory);
         CHECK(inputs > 0);
     }
+}
+
+TEST_CASE("DifferentialFuzzer.fuzzesBothLanes")
+{
+    // P5 makes lane 2 active: its modules are of the compiled engine's features, their NaNs canonicalized, so
+    // that the compiled engine's Production code compares exactly; lane 1's keep their NaNs.
+    for (auto const& row: fuzz::DifferentialLanes)
+    {
+        INFO(row.reason);
+        CHECK(row.activity == fuzz::LaneActivity::Active);
+        CHECK_FALSE(row.modes.empty());
+    }
+    auto const& production = fuzz::DifferentialLanes[std::to_underlying(differential::Lane::Production)];
+    CHECK(production.nans == fuzz::NanPolicy::Canonicalize);
+    for (auto const mode: production.modes)
+        CHECK(mode == fuzz::GeneratorMode::Compiled);
+    auto const& deterministic =
+        fuzz::DifferentialLanes[std::to_underlying(differential::Lane::Deterministic)];
+    CHECK(deterministic.nans == fuzz::NanPolicy::Raw);
+    // Lane 1 picks each of its modes by the seed's high half.
+    auto picked = std::set<fuzz::GeneratorMode> {};
+    for (auto const high: std::views::iota(uint64_t { 0 }, uint64_t { 4 }))
+        picked.insert(fuzz::generatorModeFor(deterministic, high << 32U));
+    CHECK(picked.size() == deterministic.modes.size());
+    CHECK(fuzz::DifferentialObservers.observedOneIn == 8);
+    // A compiled-mode module promises the compiled features: the compiled engine refusing one is a finding.
+    CHECK(fuzz::isFindingFor(fuzz::GeneratorMode::Compiled, differential::Verdict::Inconclusive));
+    CHECK_FALSE(fuzz::isFindingFor(fuzz::GeneratorMode::Harness, differential::Verdict::Inconclusive));
+    CHECK_FALSE(fuzz::isFindingFor(fuzz::GeneratorMode::Compiled, differential::Verdict::NanPayload));
+    CHECK(fuzz::isFindingFor(fuzz::GeneratorMode::Harness, differential::Verdict::Finding));
+}
+
+TEST_CASE("CompileFuzzer.compilesGeneratedModules")
+{
+    // Every flag combination of the first byte, over entropy of a few lengths: a generated module always
+    // compiles; raw bytes are refused or compiled, never a finding.
+    constexpr auto Flags = 16;
+    for (auto const flags: std::views::iota(0, Flags))
+    {
+        for (auto const length: { 0, 64, 600 })
+        {
+            auto input = std::vector<std::byte>(static_cast<std::size_t>(length + 1));
+            input.front() = static_cast<std::byte>(flags);
+            for (auto const offset: std::views::iota(std::size_t { 1 }, input.size()))
+                input[offset] = static_cast<std::byte>(
+                    ((offset * 151U) + (static_cast<std::size_t>(flags) * 7U)) & 0xFFU);
+            auto const verdict = fuzz::runCompile(input);
+            INFO("flags " << flags << ", " << length << " bytes");
+            if (!verdict)
+                UNSCOPED_INFO(verdict.error());
+            REQUIRE(verdict.has_value());
+            auto const request = fuzz::splitCompileInput(input);
+            if (request.source == fuzz::CompileSource::Generated)
+                CHECK(*verdict == fuzz::CompileVerdict::Compiled);
+        }
+    }
+    // The flags, bit by bit.
+    auto const allFlags = std::to_array<std::byte>({ std::byte { 0x0F }, std::byte { 0xAB } });
+    auto const all = fuzz::splitCompileInput(allFlags);
+    CHECK(all.source == fuzz::CompileSource::Raw);
+    CHECK(all.mode == runtime::ExecutionMode::Deterministic);
+    CHECK(all.features.contains(compiler::machine::CpuFeature::Avx2));
+    CHECK(all.nans == fuzz::NanPolicy::Canonicalize);
+    REQUIRE(all.moduleBytes.size() == 1);
+    auto const none = fuzz::splitCompileInput(std::span { allFlags }.first(0));
+    CHECK(none.source == fuzz::CompileSource::Generated);
+    CHECK(none.mode == runtime::ExecutionMode::Production);
+    CHECK_FALSE(none.features.contains(compiler::machine::CpuFeature::Sse41));
+    CHECK(none.nans == fuzz::NanPolicy::Raw);
+    // Which refusals are findings: any of a generated module; of raw bytes, the compiler's bugs alone.
+    using compiler::CompileErrorCode;
+    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Generated, CompileErrorCode::UnsupportedFeature));
+    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Generated, CompileErrorCode::BudgetExceeded));
+    CHECK_FALSE(fuzz::isCompileFinding(fuzz::CompileSource::Raw, CompileErrorCode::UnsupportedFeature));
+    CHECK_FALSE(fuzz::isCompileFinding(fuzz::CompileSource::Raw, CompileErrorCode::BudgetExceeded));
+    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Raw, CompileErrorCode::InternalVerificationFailed));
+    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Raw, CompileErrorCode::FrameTooLarge));
+    // A raw module the compiler defers a feature of is refused, not a finding.
+    auto simd = std::vector<std::byte> { std::byte { 0x01 } };
+    for (auto const byte: { 0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60, 0x00,
+                            0x01, 0x7B, 0x03, 0x02, 0x01, 0x00, 0x0A, 0x16, 0x01, 0x14, 0x00, 0xFD, 0x0C })
+        simd.push_back(static_cast<std::byte>(byte));
+    simd.insert(simd.end(), 16, std::byte { 0 });
+    simd.push_back(std::byte { 0x0B });
+    auto const refused = fuzz::runCompile(simd);
+    REQUIRE(refused.has_value());
+    CHECK(*refused == fuzz::CompileVerdict::Refused);
 }

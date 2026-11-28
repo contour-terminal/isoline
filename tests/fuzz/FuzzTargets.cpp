@@ -8,6 +8,7 @@
 #include <format>
 #include <memory>
 #include <memory_resource>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string>
@@ -19,7 +20,12 @@
 #include <DifferentialRunner.hpp>
 #include <Observation.hpp>
 #include <isoline/Features.hpp>
+#include <isoline/HostTarget.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
+#include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/Lowering.hpp>
@@ -45,23 +51,31 @@ namespace
                                           .actual = std::string { differential::describe(applicability) } };
     }
 
-    /// Observes @p module in @p lane and compares, reusing the reference's observations of @p first.
-    [[nodiscard]] std::expected<std::vector<differential::ParticipantObservation>, differential::Divergence>
-    compareInLane(differential::Lane lane,
-                  std::span<std::byte const> module,
-                  std::span<std::byte const> seed,
-                  std::span<differential::ParticipantObservation const> first)
+    /// Observes the module of @p input in @p row's lane and compares. The lanes' modules differ in their NaN
+    /// policy, so each lane observes its reference itself. A compiled-mode module the compiled participant
+    /// refuses a deferred feature of is the generator's divergence: its mode promises the compiled features.
+    [[nodiscard]] std::expected<differential::Verdict, differential::Divergence> compareInLane(
+        DifferentialLaneRow const& row, DifferentialInput const& input, std::span<std::byte const> seed)
     {
-        auto const runner = differential::DifferentialRunner { differential::everyEngine(),
-                                                               lane,
+        auto const module = differentialModule(input, row);
+        auto const runner = differential::DifferentialRunner { differential::everyEngine(row.lane),
+                                                               row.lane,
                                                                differential::fuzzLimitsFor(module),
-                                                               differential::interruptionFor(seed) };
-        auto observations = runner.observe(module, seed, first);
+                                                               differential::interruptionFor(seed),
+                                                               DifferentialObservers };
+        auto const observations = runner.observe(module, seed);
         if (!observations)
             return std::unexpected { generatorDivergence(observations.error()) };
-        if (auto const outcome = runner.compare(module, seed, *observations); !outcome)
-            return std::unexpected { outcome.error() };
-        return std::move(*observations);
+        auto const nans = row.nans == NanPolicy::Canonicalize ? differential::ModuleNans::Canonical
+                                                              : differential::ModuleNans::Arbitrary;
+        auto const verdict = runner.compare(module, seed, *observations, nans);
+        if (verdict && isFindingFor(generatorModeFor(row, input.seed), *verdict))
+            return std::unexpected { differential::Divergence {
+                .participant = "generator",
+                .field = "compiled features",
+                .expected = "a module the compiled engine compiles",
+                .actual = "one it refuses for a deferred feature" } };
+        return verdict;
     }
 
 } // namespace
@@ -75,11 +89,29 @@ DifferentialInput splitDifferentialInput(std::span<std::byte const> input) noexc
     return DifferentialInput { .seed = seed, .moduleEntropy = input.subspan(head.size()) };
 }
 
-std::expected<void, differential::Divergence> runDifferential(std::span<std::byte const> input,
-                                                              LaneSelection lanes)
+bool isFindingFor(GeneratorMode mode, differential::Verdict verdict) noexcept
+{
+    return verdict == differential::Verdict::Finding
+           || (verdict == differential::Verdict::Inconclusive && mode == GeneratorMode::Compiled);
+}
+
+GeneratorMode generatorModeFor(DifferentialLaneRow const& row, uint64_t seed) noexcept
+{
+    constexpr auto HalfBits = 32U;
+    return row.modes[(seed >> HalfBits) % row.modes.size()];
+}
+
+std::vector<std::byte> differentialModule(DifferentialInput const& input, DifferentialLaneRow const& row)
+{
+    auto limits = DifferentialGeneratorLimits;
+    limits.nans = row.nans;
+    return generateModule(input.moduleEntropy, limits, generatorModeFor(row, input.seed));
+}
+
+std::expected<differential::Verdict, differential::Divergence> runDifferential(
+    std::span<std::byte const> input, LaneSelection lanes)
 {
     auto const split = splitDifferentialInput(input);
-    auto const module = generateModule(split.moduleEntropy, DifferentialGeneratorLimits);
     auto const seed = differential::seedBytes(split.seed);
     auto const isSelected = [&](DifferentialLaneRow const& row) {
         switch (lanes)
@@ -90,20 +122,17 @@ std::expected<void, differential::Divergence> runDifferential(std::span<std::byt
         }
         return false;
     };
-    // The reference runs the validated module itself, the same in every lane: the first lane's observations
-    // of it are reused by the next.
-    auto first = std::vector<differential::ParticipantObservation> {};
+    auto verdict = differential::Verdict::Agree;
     for (auto const& row: DifferentialLanes)
     {
         if (!isSelected(row))
             continue;
-        auto observed = compareInLane(row.lane, module, seed, first);
-        if (!observed)
-            return std::unexpected { observed.error() };
-        if (first.empty())
-            first = std::move(*observed);
+        auto const compared = compareInLane(row, split, seed);
+        if (!compared)
+            return std::unexpected { compared.error() };
+        verdict = std::max(verdict, *compared);
     }
-    return {};
+    return verdict;
 }
 
 std::expected<LoadVerdict, std::string> judgeLowering(LoweringMeasures const& measures)
@@ -180,6 +209,73 @@ std::expected<LoadVerdict, std::string> runText(std::span<std::byte const> bytes
     if (!compiled)
         return LoadVerdict::Refused;
     return runLoad(*compiled, LoadCompileBudget);
+}
+
+bool isCompileFinding(CompileSource source, compiler::CompileErrorCode code) noexcept
+{
+    return source == CompileSource::Generated
+           || std::ranges::find(RawCompileFindings, code) != RawCompileFindings.end();
+}
+
+CompileInput splitCompileInput(std::span<std::byte const> input) noexcept
+{
+    if (input.empty())
+        return CompileInput {};
+    auto const flags = std::to_integer<uint8_t>(input.front());
+    auto const isSet = [flags](unsigned bit) {
+        return ((flags >> bit) & 1U) != 0;
+    };
+    auto features = compiler::machine::CpuFeatures {};
+    if (isSet(2))
+        for (auto const feature: std::views::iota(std::size_t { 0 }, compiler::machine::CpuFeatureCount))
+            features = features.with(static_cast<compiler::machine::CpuFeature>(feature));
+    return CompileInput {
+        .source = isSet(0) ? CompileSource::Raw : CompileSource::Generated,
+        .mode = isSet(1) ? runtime::ExecutionMode::Deterministic : runtime::ExecutionMode::Production,
+        .features = features,
+        .nans = isSet(3) ? NanPolicy::Canonicalize : NanPolicy::Raw,
+        .moduleBytes = input.subspan(1),
+    };
+}
+
+std::expected<CompileVerdict, std::string> runCompile(std::span<std::byte const> input)
+{
+    auto const request = splitCompileInput(input);
+    auto generated = std::vector<std::byte> {};
+    auto bytes = request.moduleBytes;
+    if (request.source == CompileSource::Generated)
+    {
+        auto limits = DifferentialGeneratorLimits;
+        limits.nans = request.nans;
+        generated = generateModule(request.moduleBytes, limits, GeneratorMode::Compiled);
+        bytes = generated;
+    }
+    auto const loaded = validate::ValidatedModule::load(bytes, FeatureSet::all(), binary::DecodeLimits {});
+    if (!loaded)
+    {
+        if (request.source == CompileSource::Generated)
+            return std::unexpected { std::string { "a generated module does not validate" } };
+        return CompileVerdict::Invalid;
+    }
+    auto const target = compiler::machine::createTarget(
+        compiler::machine::TargetDescription { .architecture = compiler::machine::Architecture::X64,
+                                               .abi = HostOperatingSystemAbi,
+                                               .features = request.features });
+    if (!target)
+        return std::unexpected { std::string { "the x86-64 target refused its description" } };
+    auto arena = runtime::CountingArena { CompileFuzzBudget, *std::pmr::new_delete_resource() };
+    auto const cancellation = compiler::CompileCancellation {};
+    auto const compiler = compiler::Compiler {
+        compiler::CompileConfig { (*target)->description(), request.mode }, **target, arena, cancellation
+    };
+    auto const compiled = compiler.compile(**loaded);
+    if (compiled)
+        return CompileVerdict::Compiled;
+    if (isCompileFinding(request.source, compiled.error().code))
+        return std::unexpected { std::format("the compiler refused a {} module: {}",
+                                             request.source == CompileSource::Generated ? "generated" : "raw",
+                                             compiler::describe(compiled.error())) };
+    return CompileVerdict::Refused;
 }
 
 } // namespace isoline::fuzz

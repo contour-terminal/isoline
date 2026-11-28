@@ -1,10 +1,10 @@
 # Fuzz targets
 
-Three libFuzzer targets, two tools, and the module generator the differential target is driven by. What each
-target does with one input lives in `FuzzTargets.hpp`, a library the unit tests share. Each entry point
-(`DifferentialFuzzer.cpp`, `LoadFuzzer.cpp`, `TextFuzzer.cpp`) defines a `FuzzerEntry` of one call, and the two
-mains (`LibFuzzerMain.cpp` under libFuzzer, `FuzzReplayMain.cpp` elsewhere) own the command line, the signals
-and what a finding does. The five tools' usage texts and command lines are one table, `FuzzTools.hpp`.
+Four libFuzzer targets, two tools, and the module generator the differential and compile targets are driven by.
+What each target does with one input lives in `FuzzTargets.hpp`, a library the unit tests share. Each entry point
+(`DifferentialFuzzer.cpp`, `CompileFuzzer.cpp`, `LoadFuzzer.cpp`, `TextFuzzer.cpp`) defines a `FuzzerEntry` of
+one call, and the two mains (`LibFuzzerMain.cpp` under libFuzzer, `FuzzReplayMain.cpp` elsewhere) own the command
+line, the signals and what a finding does. The tools' usage texts and command lines are one table, `FuzzTools.hpp`.
 
 What each target checks, how to build, run and read them, and what to do with a finding is in the guide,
 [docs/fuzzing.md](../../docs/fuzzing.md). This file is about how the module generator works inside.
@@ -47,8 +47,27 @@ same module, that the generated modules reach every row of the cut, every `Opera
 lowers to and every `PollSite`, that each kind of branch reaches a loop, that the oracle mode imports nothing,
 and the bound on the output.
 
+Two generator modes and a NaN policy serve the compiled engine. `GeneratorMode::Compiled` keeps a module within
+`CompiledGeneratorFeatures`, `GeneratorFeatures` without every feature the compiler defers (no vector, tag,
+exception, tail call, typed reference or wide arithmetic), so that the compiled participant runs it rather than
+refusing it. `NanPolicy::Canonicalize` canonicalizes a float only where it reaches a sink, and only when its bits
+may be an engine's (a NaN-producing operation's result, or a block's): a store, a `global.set` or `local.set`
+(so every local holds exact bits), a call's argument, a return or a branch out of the function, a
+reinterpretation, and copysign's sign. Seven instructions leave the value unless it is a NaN, and the positive
+canonical NaN when it is. Loads, reinterpretations, abs, neg, copysign, variables and constants are bit-exact and
+stay as they are, so an operation feeds another and a load feeds an operation (a compiler's memory-operand
+rows), as in code nobody canonicalized; a float operation is also written now and then as a statement
+`store(a, op(x, load(b)))` on memory 0, so that those rows and the operation-into-store shape are reached.
+
 ## Lanes
 
-`DifferentialLanes` (`FuzzTargets.hpp`) says which lanes are fuzzed. Lane 2 (Production) lowers exactly as lane
-1 until P5's compiler lowers it otherwise, so it is inactive until then: no campaign hours, no CI smoke run.
-`ISOLINE_FUZZ_LANE=production` still runs it on request.
+`DifferentialLanes` (`FuzzTargets.hpp`) says which lanes are fuzzed and how their modules are generated. Both
+are active. Lane 1 (Deterministic) generates with `NanPolicy::Raw`, in the harness's mode or the compiled one
+(the seed's high half picks), and compares every observable exactly. Lane 2 (Production), where the compiled
+engine leaves a NaN as the CPU made it, generates in the compiled mode with `NanPolicy::Canonicalize`, and so
+compares exactly too: no `NanPayload` verdict exists on its inputs. On any other module, the corpus's, lane 2
+tolerates a difference solely in NaN-valued float results, globals and memory words (`Comparison.hpp`'s `LaneRules`): a spec module that stores 0 / 0 stores the CPU's NaN in Production. A
+compiled participant that refuses a deferred feature makes a run `Inconclusive`, never a pass of a finding. The
+target observes one run in eight (`DifferentialObservers`), by its seed: the observer forces every poll down the
+slow path, and the other seven keep the fast paths fuzzed.
+

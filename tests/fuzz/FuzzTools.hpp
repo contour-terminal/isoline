@@ -86,8 +86,9 @@ struct FuzzToolOperand
 /// How many operands a tool takes.
 enum class OperandCount : uint8_t
 {
-    Exactly, ///< One per FuzzToolRow::operands row.
-    AtLeast, ///< One or more of the last row, after one of each before it.
+    Exactly,      ///< One per FuzzToolRow::operands row.
+    AtLeast,      ///< One or more of the last row, after one of each before it.
+    LastOptional, ///< One per row, but the last row's, which may be left out.
 };
 
 /// The replay main's operand: every fuzz target's, outside libFuzzer.
@@ -102,6 +103,8 @@ inline constexpr auto ModuleWriterOperands = std::to_array<FuzzToolOperand>({
       .help = "A differential fuzzer input: a finding (crash-<hash>), or a corpus file." },
     { .placeholder = "DIRECTORY",
       .help = "Where <seed>.wasm is written: tests/differential/regressions for a regression." },
+    { .placeholder = "LANE",
+      .help = "The lane whose module to write, deterministic or production; deterministic when left out." },
 });
 
 /// isoline-fuzz-seeds's operands.
@@ -173,7 +176,7 @@ inline constexpr auto FuzzTools = std::to_array<FuzzToolRow>({
                  "of a differential regression, which isoline-differential-replay replays with that seed. "
                  "Prints the path written. Never overwrites a file.",
       .operands = ModuleWriterOperands,
-      .operandCount = OperandCount::Exactly,
+      .operandCount = OperandCount::LastOptional,
       .inputs = "",
       .maxLength = 0,
       .seeds = "",

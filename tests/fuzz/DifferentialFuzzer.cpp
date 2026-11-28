@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // isoline_differential_fuzzer: generates a module from each input (ModuleGenerator.hpp) and runs it on every
-// engine of the build, in every active lane (FuzzTargets.hpp's DifferentialLanes) or the one a non-empty
-// ISOLINE_FUZZ_LANE names (deterministic, production), and reports the first divergence as a finding. A
-// finding's module is `isoline-fuzz-module <input> <directory>`.
+// engine of the build for the lane, the compiled one included where the host runs it, in every active lane
+// (FuzzTargets.hpp's DifferentialLanes) or the one a non-empty ISOLINE_FUZZ_LANE names (deterministic,
+// production), and reports the first divergence as a finding: a Finding. A NanPayload or Inconclusive verdict
+// passes. A finding's module is `isoline-fuzz-module <input> <directory>`.
 #include <core/Environment.hpp>
 
 #include <cstddef>
@@ -31,8 +32,7 @@ auto lanes = isoline::fuzz::LaneSelection::Active;
     switch (selection)
     {
         case isoline::fuzz::LaneSelection::Active:
-            return "every active lane (deterministic; production is inactive until the compiler lowers it "
-                   "otherwise)";
+            return "every active lane (deterministic and production)";
         case isoline::fuzz::LaneSelection::Deterministic:
             return "the deterministic lane alone (ISOLINE_FUZZ_LANE)";
         case isoline::fuzz::LaneSelection::Production: return "the production lane alone (ISOLINE_FUZZ_LANE)";

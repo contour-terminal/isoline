@@ -21,6 +21,45 @@ namespace isoline::fuzz
 
 namespace
 {
+
+/// How @p tool's last operand reads in its usage text: repeatable (`INPUT...`), optional (`[LANE]`) or plain.
+[[nodiscard]] std::string lastPlaceholder(FuzzToolRow const& tool)
+{
+    auto const& last = tool.operands.back();
+    switch (tool.operandCount)
+    {
+        case OperandCount::Exactly: return std::string { last.placeholder };
+        case OperandCount::AtLeast: return std::format("{}...", last.placeholder);
+        case OperandCount::LastOptional: return std::format("[{}]", last.placeholder);
+    }
+    return std::string { last.placeholder };
+}
+
+/// Whether @p given operands are as many as @p tool takes.
+[[nodiscard]] bool operandsFit(FuzzToolRow const& tool, std::size_t given) noexcept
+{
+    auto const rows = tool.operands.size();
+    switch (tool.operandCount)
+    {
+        case OperandCount::Exactly: return given == rows;
+        case OperandCount::AtLeast: return given >= rows;
+        case OperandCount::LastOptional: return given == rows || given + 1 == rows;
+    }
+    return false;
+}
+
+/// How many operands @p tool takes, as a refusal says it: "exactly 2", "at least 1", "2 or 3".
+[[nodiscard]] std::string operandsNeeded(FuzzToolRow const& tool)
+{
+    auto const rows = tool.operands.size();
+    switch (tool.operandCount)
+    {
+        case OperandCount::Exactly: return std::format("exactly {}", rows);
+        case OperandCount::AtLeast: return std::format("at least {}", rows);
+        case OperandCount::LastOptional: return std::format("{} or {}", rows - 1, rows);
+    }
+    return {};
+}
     namespace corecli = ::core::cli;
 
     /// The width the usage texts are wrapped at.
@@ -76,10 +115,8 @@ namespace
         auto help = std::string {};
         for (auto const& operand: tool.operands)
         {
-            placeholder += std::format(
-                "{}{} ",
-                operand.placeholder,
-                &operand == &tool.operands.back() && tool.operandCount == OperandCount::AtLeast ? "..." : "");
+            placeholder += &operand == &tool.operands.back() ? std::format("{} ", lastPlaceholder(tool))
+                                                             : std::format("{} ", operand.placeholder);
             help += std::format("{}: {} ", operand.placeholder, operand.help);
         }
         placeholder.pop_back();
@@ -269,16 +306,9 @@ std::expected<std::vector<std::string>, EarlyExit> parseToolCommandLine(
             if (looksLikeOption(operand))
                 return std::unexpected { refusal(row, std::format("Unknown option \"{}\".", operand)) };
         }
-    auto const needed = row.operands.size();
-    auto const fits =
-        row.operandCount == OperandCount::Exactly ? operands.size() == needed : operands.size() >= needed;
-    if (!fits)
+    if (!operandsFit(row, operands.size()))
         return std::unexpected { refusal(
-            row,
-            std::format("{} operands given, {} {} needed.",
-                        operands.size(),
-                        row.operandCount == OperandCount::Exactly ? "exactly" : "at least",
-                        needed)) };
+            row, std::format("{} operands given, {} needed.", operands.size(), operandsNeeded(row))) };
     auto result = std::vector<std::string> {};
     std::ranges::transform(
         operands, std::back_inserter(result), [](auto operand) { return std::string { operand }; });
