@@ -608,6 +608,23 @@ template <OperationId Id>
             detail::decode<typename Signature::Right>(immediateOperand<Id, 0>(state.pc)));
 }
 
+/// A mul and the add of its product (MultiplyAddTable): the add's kernel over the addend slot and the mul's
+/// kernel over the factor slots, into the destination slot.
+template <OperationId Id>
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow multiplyAddOperation(State& state) noexcept
+{
+    constexpr auto Row = *std::ranges::find(MultiplyAddTable, Id, &MultiplyAddRow::fused);
+    constexpr auto Multiply = ScalarKernel<Row.multiply>;
+    constexpr auto Add = ScalarKernel<Row.add>;
+    using Box = detail::SignatureOf<Multiply>::Left;
+    auto* const fp = state.fp;
+    auto const product = Multiply(detail::decode<Box>(fp[slotOperand<1>(state.pc)]),
+                                  detail::decode<Box>(fp[slotOperand<2>(state.pc)]));
+    fp[slotOperand<0>(state.pc)] =
+        detail::encode(Add(detail::decode<Box>(fp[slotOperand<3>(state.pc)]), product));
+    return next<Id>(state);
+}
+
 /// The unsigned integer of @p Width bytes: what a memory access of that width moves.
 template <uint32_t Width>
 using MemoryWord = std::conditional_t<
@@ -1479,6 +1496,8 @@ template <OperationId Id>
 {
     if constexpr (detail::wideArithmeticRowOf(Id) != detail::NoRow)
         return wideOperation<Id>(state);
+    else if constexpr (operationRow(Id).form == OperationForm::MultiplyAdded)
+        return multiplyAddOperation<Id>(state);
     else if constexpr (operationRow(Id).family == OperationFamily::Numeric)
         return numericOperation<Id>(state);
     else if constexpr (detail::simdLaneRowOf(Id) != detail::NoRow)

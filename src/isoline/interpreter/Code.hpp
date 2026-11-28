@@ -43,6 +43,8 @@ enum class OperationForm : uint8_t
     Store,           ///< An address slot, a value slot and the memory argument.
     LoadAdded,       ///< A Load whose address is the 32-bit sum of two slots, the i32.add before it fused:
                      ///< a destination slot, the two addends' slots and the memory argument.
+    MultiplyAdded,   ///< A mul fused with the add of its product right after it (MultiplyAddTable): a
+                     ///< destination slot, the two factors' slots and the addend's.
     Branch,      ///< Its condition's slots, if any, and immediates, the last of them the target code offset.
     BranchMove,  ///< A condition slot, the destination and source slots of the values it moves when it
                  ///< branches, and the target code offset with the values' slot count (BranchTargetMask).

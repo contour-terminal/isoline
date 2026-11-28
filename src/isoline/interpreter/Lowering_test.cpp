@@ -209,6 +209,26 @@ TEST_CASE("Lowering.bulkMemoryOfMemoryZeroReadsTheRegisters")
               .starts_with("memory.fill s0, s1, s2, #"));
 }
 
+TEST_CASE("Lowering.fusesAMulWithTheAddOfItsProduct")
+{
+    // (local.get 0) (local.get 1) (local.get 2) (mul) (add): a dot product's step, the addend below the
+    // factors.
+    auto const step = [](uint8_t multiply, uint8_t add, ValueType type, Bytes const& right) {
+        return listingOf(functionOf({ type, type, type },
+                                    { type },
+                                    {},
+                                    code({ localGet(0), localGet(1), right, op(multiply), op(add) })));
+    };
+    CHECK(step(0x6C, 0x6A, binary::I32, localGet(2)) == "i32.mul.add s3, s1, s2, s0\nreturn s3\n");
+    CHECK(step(0x7E, 0x7C, binary::I64, localGet(2)) == "i64.mul.add s3, s1, s2, s0\nreturn s3\n");
+    // A constant factor folds into the mul's immediate twin instead; the add stays its own.
+    CHECK(step(0x6C, 0x6A, binary::I32, i32Const(3))
+          == "i32.mul.imm s4, s1, #3\ni32.add s3, s0, s4\nreturn s3\n");
+    // A mul whose product another instruction takes is no fusion.
+    CHECK(step(0x6C, 0x6B, binary::I32, localGet(2))
+          == "i32.mul s4, s1, s2\ni32.sub s3, s0, s4\nreturn s3\n");
+}
+
 TEST_CASE("Lowering.materializesConstantsWithoutAnImmediateTwin")
 {
     SECTION("a constant left operand")

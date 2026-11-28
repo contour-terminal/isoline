@@ -417,6 +417,10 @@ ISOLINE_INTERPRETER_OPERATION(I64TruncSatF64S, "i64.trunc_sat_f64_s", Unary, 2, 
 ISOLINE_INTERPRETER_OPERATION(I64TruncSatF64U, "i64.trunc_sat_f64_u", Unary, 2, 0, Numeric, AfterOperands)
 
 // Integer operations whose right operand is a constant, folded into an immediate
+// A mul and the add of its product right after it (MultiplyAddTable): the destination slot, the factors', then
+// the addend's; the sum wraps as the add's does.
+ISOLINE_INTERPRETER_OPERATION(I32MulAdded, "i32.mul.add", MultiplyAdded, 4, 0, Numeric, AfterOperands)
+ISOLINE_INTERPRETER_OPERATION(I64MulAdded, "i64.mul.add", MultiplyAdded, 4, 0, Numeric, AfterOperands)
 ISOLINE_INTERPRETER_OPERATION(I32AddImmediate, "i32.add.imm", BinaryImmediate, 2, 1, Numeric, AfterOperands)
 ISOLINE_INTERPRETER_OPERATION(I32SubImmediate, "i32.sub.imm", BinaryImmediate, 2, 1, Numeric, AfterOperands)
 ISOLINE_INTERPRETER_OPERATION(I32MulImmediate, "i32.mul.imm", BinaryImmediate, 2, 1, Numeric, AfterOperands)

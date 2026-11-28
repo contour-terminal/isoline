@@ -799,6 +799,41 @@ namespace detail
 static_assert(detail::memoryZeroTwinsFitTheirOperations(),
               "a memory-0 twin has another shape than its operation");
 
+/// A mul fused with the add right after it that takes its product: one operation for both, which reads the
+/// factors and the add's other operand, the one below them. Lowering fuses where neither factor is a constant
+/// (a constant right factor folds into the mul's immediate twin instead). Adding a fusion is adding a row and
+/// its operation; its body runs the two instructions' own kernels (multiplyAddOperation()).
+struct MultiplyAddRow
+{
+    binary::Opcode multiply; ///< The mul.
+    binary::Opcode add;      ///< The add of its product.
+    OperationId fused;       ///< The operation of both.
+};
+
+/// The multiply-add fusions: i32 and i64, as a dot product's every step is (shootout-matrix).
+inline constexpr auto MultiplyAddTable = std::to_array<MultiplyAddRow>({
+    { .multiply = binary::Opcode::I32Mul, .add = binary::Opcode::I32Add, .fused = OperationId::I32MulAdded },
+    { .multiply = binary::Opcode::I64Mul, .add = binary::Opcode::I64Add, .fused = OperationId::I64MulAdded },
+});
+
+namespace detail
+{
+    /// Whether each multiply-add row fuses a mul and an add of one type into a MultiplyAdded operation.
+    [[nodiscard]] constexpr bool multiplyAddRowsFitTheirOperations() noexcept
+    {
+        return std::ranges::all_of(MultiplyAddTable, [](MultiplyAddRow const& row) {
+            auto const& multiply = binary::OpcodeTable[std::to_underlying(row.multiply)];
+            auto const& add = binary::OpcodeTable[std::to_underlying(row.add)];
+            return multiply.signature == add.signature
+                   && operationRow(row.fused).form == OperationForm::MultiplyAdded
+                   && operationRow(row.fused).slots == 4 && operationRow(row.fused).immediates == 0;
+        });
+    }
+} // namespace detail
+
+static_assert(detail::multiplyAddRowsFitTheirOperations(),
+              "a multiply-add row fuses instructions of two types");
+
 /// A comparison fused with the br_if or if that consumes its result: one operation for both.
 ///
 /// Lowering fuses an i32 or i64 comparison, or eqz, with the br_if or if right after it, unless the br_if

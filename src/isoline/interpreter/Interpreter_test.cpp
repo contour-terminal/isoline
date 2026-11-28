@@ -73,6 +73,7 @@ using isoline::interpreter::LoweredModule;
 using isoline::interpreter::LoweringRow;
 using isoline::interpreter::LoweringRows;
 using isoline::interpreter::MaximumGrownChunkSlots;
+using isoline::interpreter::MultiplyAddTable;
 using isoline::interpreter::OperationForm;
 using isoline::interpreter::OperationId;
 using isoline::interpreter::OperationTable;
@@ -394,6 +395,34 @@ TEST_CASE("Interpreter.dividesByAConstantAsTheReference")
                 }
             }
         }
+    }
+}
+
+TEST_CASE("Interpreter.multipliesAndAddsAsTheReference")
+{
+    // A mul and the add of its product run fused (MultiplyAddTable): their wrapped sum is the reference's.
+    auto const engine = interpreterOfEachDispatch();
+    auto const i32Step = functionOf({ binary::I32, binary::I32, binary::I32 },
+                                    { binary::I32 },
+                                    {},
+                                    code({ localGet(0), localGet(1), localGet(2), op(0x6C), op(0x6A) }));
+    auto const i64Step = functionOf({ binary::I64, binary::I64, binary::I64 },
+                                    { binary::I64 },
+                                    {},
+                                    code({ localGet(0), localGet(1), localGet(2), op(0x7E), op(0x7C) }));
+    auto reference32 = Harness { i32Step, Reference };
+    auto interpreter32 = Harness { i32Step, engine };
+    auto reference64 = Harness { i64Step, Reference };
+    auto interpreter64 = Harness { i64Step, engine };
+    for (auto const value: std::array<int64_t, 6> {
+             0, 1, -1, 46'341, std::numeric_limits<int32_t>::min(), std::numeric_limits<int64_t>::max() })
+    {
+        INFO(value);
+        auto const narrow = static_cast<int32_t>(value);
+        auto const args32 = std::vector { i32(narrow), i32(narrow), i32(-narrow) };
+        CHECK(interpreter32.result(0, args32) == reference32.result(0, args32));
+        auto const args64 = std::vector { i64(value), i64(value), i64(value - 1) };
+        CHECK(interpreter64.result(0, args64) == reference64.result(0, args64));
     }
 }
 
@@ -1430,6 +1459,23 @@ TEST_CASE("Interpreter.everyOperationAgreesWithTheReference")
                     { params[0] }, results, {}, code({ localGet(0), constant, encodingOf(row.opcode) })),
                 argumentsOf({ params[0].kind }));
         }
+    }
+
+    // Every MultiplyAddTable row: the addend below the factors, three params of the mul's operand type.
+    for (auto const& row: MultiplyAddTable)
+    {
+        INFO(binary::opcodeInfo(row.multiply).text << " with " << binary::opcodeInfo(row.add).text);
+        auto const type =
+            typesOf(binary::signatureInfo(binary::opcodeInfo(row.multiply).signature).paramKinds()).front();
+        agreement.check(functionOf({ type, type, type },
+                                   { type },
+                                   {},
+                                   code({ localGet(0),
+                                          localGet(1),
+                                          localGet(2),
+                                          encodingOf(row.multiply),
+                                          encodingOf(row.add) })),
+                        argumentsOf({ type.kind, type.kind, type.kind }));
     }
 
     // Every FusionTable row: br_if to a block and to a loop, if, each over slots and over a constant.

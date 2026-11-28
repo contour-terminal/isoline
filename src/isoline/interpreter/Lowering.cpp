@@ -508,7 +508,8 @@ namespace
                     return;
                 case OperationForm::Binary:
                 case OperationForm::BinaryImmediate:
-                    if (!lowerAddedLoad(instruction) && !lowerFused(row, instruction))
+                    if (!lowerAddedLoad(instruction) && !lowerMultiplyAdd(instruction)
+                        && !lowerFused(row, instruction))
                         lowerBinary(row);
                     return;
                 case OperationForm::Load: lowerLoad(row, instruction); return;
@@ -784,6 +785,36 @@ namespace
             auto const& access = binary::memoryAccessRowOf(row.opcode);
             auto const result = resultOf(row.added, ValueType { .kind = access.value }, left.slot);
             emit(row.added, { result.slot, leftSource, rightSource }, { load.c });
+            pushResult(result);
+            return true;
+        }
+
+        /// Lowers a mul and the add right after it that takes its product as one operation
+        /// (MultiplyAddTable): the add's other operand is the entry below the factors, and the sum goes where
+        /// the add's would. Neither factor may be a constant: a constant right factor folds into the mul's
+        /// immediate twin, and the left one stays the mul's.
+        /// @return Whether it did; the add is then lowered too.
+        [[nodiscard]] bool lowerMultiplyAdd(binary::Instruction const& instruction)
+        {
+            // A mul is never the body's last instruction, its end (run() requires it), so the next one
+            // exists.
+            auto const& add = _source.body[_position + 1];
+            auto const fusion = std::ranges::find_if(MultiplyAddTable, [&](MultiplyAddRow const& row) {
+                return row.multiply == instruction.opcode && row.add == add.opcode;
+            });
+            // Validation typed the add: its other operand is on the stack, below the factors.
+            if (fusion == MultiplyAddTable.end() || _stack[_stack.size() - 1].kind == EntryKind::Constant
+                || _stack[_stack.size() - 2].kind == EntryKind::Constant)
+                return false;
+            auto right = pop();
+            auto left = pop();
+            auto addend = pop();
+            auto const addendSource = readable(addend);
+            auto const leftSource = readable(left);
+            auto const rightSource = readable(right);
+            ++_position;
+            auto const result = resultOf(fusion->fused, resultTypeOf(fusion->add), addend.slot);
+            emit(fusion->fused, { result.slot, leftSource, rightSource, addendSource }, {});
             pushResult(result);
             return true;
         }
