@@ -45,9 +45,27 @@ namespace
     }
 } // namespace
 
-CodeBuffer::CodeBuffer(std::pmr::memory_resource& memory):
-    _bytes { &memory }, _labels { &memory }, _fixups { &memory }, _data { &memory }
+FaultSiteAdmission faultSiteAdmissionOf(uint64_t offset, std::span<FaultSite const> recorded) noexcept
 {
+    if (offset > std::numeric_limits<uint32_t>::max())
+        return FaultSiteAdmission::PastThirtyTwoBits;
+    if (!recorded.empty() && recorded.back().codeOffset >= offset)
+        return FaultSiteAdmission::NotAfterThePrevious;
+    return FaultSiteAdmission::Admitted;
+}
+
+CodeBuffer::CodeBuffer(std::pmr::memory_resource& memory):
+    _bytes { &memory }, _labels { &memory }, _fixups { &memory }, _data { &memory }, _faultSites { &memory }
+{
+}
+
+void CodeBuffer::recordFaultSite(uint32_t memory, runtime::TrapCode trap, FaultSiteLocation countdown)
+{
+    Require(faultSiteAdmissionOf(offset(), _faultSites) == FaultSiteAdmission::Admitted);
+    _faultSites.push_back(FaultSite { .codeOffset = static_cast<uint32_t>(offset()),
+                                      .memory = memory,
+                                      .trap = trap,
+                                      .stepCountdown = countdown });
 }
 
 CodeLabel CodeBuffer::createLabel()

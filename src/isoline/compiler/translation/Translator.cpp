@@ -834,10 +834,10 @@ namespace
         // -Wmaybe-uninitialized misreads across the switch below.
         auto const value = row.kind == AccessKind::Store ? pop() : ValueId {};
         auto const index = pop();
-        storeCountdownForTrap();
         if (intermediate::staticEndOverflows(offset, row.size))
         {
             // No index fits: a memory64 access past 2^64 - 1 traps, its operands evaluated.
+            storeCountdownForTrap();
             _builder.trap(runtime::TrapCode::OutOfBoundsMemoryAccess);
             _reach = Reach::Unreachable;
             return;
@@ -854,6 +854,15 @@ namespace
             _input.storeAtomicity);
         // The strategy's guard, as its row says: its operation, and whether it compares against the bound.
         auto const& guard = intermediate::strategyGuardRowOf(strategy);
+        // An access that may fault in the guard pages has no trap path to store the countdown on: the fault
+        // handler reads it from the execution state (FaultSite::stepCountdown), so it is stored there first.
+        if (intermediate::faultModeOf(strategy) == FaultMode::MayFault)
+        {
+            if (_storedCountdown != _context[0])
+                storeCountdown();
+        }
+        else
+            storeCountdownForTrap();
         auto const operands = std::array { index, base, bound };
         auto const address =
             emitValue(guard.operation,
@@ -1855,6 +1864,16 @@ std::expected<intermediate::Function, CompileError> translate(TranslationInput c
         return std::unexpected { error };
     }
     return Translation { input, *assignments, memory }.run();
+}
+
+uint64_t memoryAccessesOf(intermediate::Function const& function) noexcept
+{
+    auto accesses = uint64_t { 0 };
+    for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+        if (auto const operation = function.instruction(index).operation;
+            operation == intermediate::Operation::Load || operation == intermediate::Operation::Store)
+            ++accesses;
+    return accesses;
 }
 
 } // namespace isoline::compiler::translation

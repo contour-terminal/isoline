@@ -887,14 +887,14 @@ TEST_CASE("Contract.assignmentsCheckOnWholeModules")
             auto const frameCost = validated->frameCost(codeIndex);
             auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
             auto const frame =
-                allocator.allocate(*after,
+                allocator.allocate(after->function,
                                    *target,
                                    frameCost,
                                    isoline::compiler::CancellationInterruption { cancellation },
                                    *allocationArena);
             REQUIRE(frame.has_value());
             auto const assignment = isoline::compiler::registerallocation::testing::checkAssignment(
-                *before, *after, *target, *frame, frameCost, memory);
+                before->function, after->function, *target, *frame, frameCost, memory);
             CHECK(assignment.has_value());
             ++checked;
         }
@@ -945,7 +945,8 @@ TEST_CASE("Contract.executorDescribesItself")
                                               .frameCosts = {},
                                               .hostScratchValues = {},
                                               .adapterAreaBytes = {},
-                                              .dataRanges = {} }),
+                                              .dataRanges = {},
+                                              .faultSites = {} }),
         memory);
     REQUIRE_FALSE(code.has_value());
     CHECK(code.error() == isoline::execution::CodeMemoryError::ProtectRefused);

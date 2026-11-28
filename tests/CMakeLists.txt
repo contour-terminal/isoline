@@ -1060,7 +1060,8 @@ set(isolineContractRows
     "Contract.Rewrite.substitutionRefusesACycle|resolve\\(to\\) != from"
     "Contract.Rewrite.substitutionReplacesOnce|index < _next\\.size\\(\\) && _next\\[index\\] == from"
     "Contract.Rewrite.dropsNoParameterOfTheEntry|!isDropped\\(value\\)"
-    "Contract.Lowering.foldedOffsetFitsADisplacement|check\\.offset <= Int32Maximum")
+    "Contract.Lowering.foldedOffsetFitsADisplacement|check\\.offset <= Int32Maximum"
+    "Contract.CodeBuffer.oneFaultSitePerInstruction|faultSiteAdmissionOf\\(offset\\(\\), _faultSites\\) == FaultSiteAdmission::Admitted")
 set(isolineContractCases)
 foreach(contract IN LISTS isolineContractRows)
     string(FIND "${contract}" "|" separator)

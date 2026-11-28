@@ -20,6 +20,7 @@
 #include <isoline/binary/Module.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
+#include <isoline/compiler/machine/FoldRules.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
@@ -28,7 +29,6 @@ namespace isoline::compiler::x86_64
 {
 
 using intermediate::BlockId;
-using intermediate::Effect;
 using intermediate::Operation;
 using intermediate::Type;
 using intermediate::ValueId;
@@ -226,11 +226,15 @@ namespace
                || kind == EmitterKind::FloatCompare;
     }
 
-    /// Whether an instruction of @p effect is one a load may be moved across: one that writes nothing and
-    /// moves no memory.
-    [[nodiscard]] constexpr bool letsALoadPass(Effect effect) noexcept
+    /// Per row of machine::FoldRuleTable, a barrier column of @p instructions entries, each -1 (none yet).
+    /// @param instructions The function's instructions.
+    /// @param memory What the columns allocate from.
+    [[nodiscard]] std::array<std::pmr::vector<int64_t>, machine::FoldRuleTable.size()> barrierColumnsOf(
+        uint32_t instructions, std::pmr::memory_resource& memory)
     {
-        return effect == Effect::Pure || effect == Effect::MayTrap;
+        return [&]<std::size_t... Rows>(std::index_sequence<Rows...>) {
+            return std::array { ((void) Rows, std::pmr::vector<int64_t>(instructions, -1, &memory))... };
+        }(std::make_index_sequence<machine::FoldRuleTable.size()> {});
     }
 
     /// What selection decided an instruction is.
@@ -274,7 +278,7 @@ namespace
             _coverage(function.instructionCount(), Coverage::Emitted, &_memory),
             _position(function.instructionCount(), 0, &_memory),
             _blockOf(function.instructionCount(), 0, &_memory),
-            _barrierBefore(function.instructionCount(), -1, &_memory),
+            _barrierBefore { barrierColumnsOf(function.instructionCount(), _memory) },
             _blocks(function.blockCount(), intermediate::Unnumbered, &_memory),
             _predecessors(function.blockCount(), 0, &_memory),
             _leaderStamp(function.blockCount(), intermediate::Unnumbered, &_memory),
@@ -332,7 +336,10 @@ namespace
                 _predecessors[0] = 1;
             for (auto const block: std::views::iota(uint32_t { 0 }, _function.blockCount()))
             {
-                auto barrier = int64_t { -1 };
+                // Per FaultMode, the latest instruction so far a load of it may not pass
+                // (machine::FoldRuleTable).
+                auto barrier = std::array<int64_t, machine::FoldRuleTable.size()> {};
+                barrier.fill(-1);
                 for (auto const [position, index]:
                      core::views::enumerate(_function.block(BlockId { block }).instructions))
                 {
@@ -341,9 +348,14 @@ namespace
                     auto const& instruction = _function.instruction(index);
                     _position[index] = static_cast<uint32_t>(position);
                     _blockOf[index] = block;
-                    _barrierBefore[index] = barrier;
-                    if (!letsALoadPass(intermediate::effectOf(instruction.operation)))
-                        barrier = static_cast<int64_t>(position);
+                    for (auto const& rule: machine::FoldRuleTable)
+                    {
+                        auto const mode = std::to_underlying(rule.faultMode);
+                        _barrierBefore[mode][index] = barrier[mode];
+                        if (!machine::canFoldLoadAcross(intermediate::effectOf(instruction.operation),
+                                                        rule.faultMode))
+                            barrier[mode] = static_cast<int64_t>(position);
+                    }
                     for (auto const [operand, value]:
                          core::views::enumerate(_function.operands(instruction.operands)))
                     {
@@ -456,15 +468,14 @@ namespace
             if (load.operation != Operation::Load || _blockOf[*definition] != _blockOf[user]
                 || _position[*definition] >= _position[user])
                 return std::nullopt;
-            // A load that may fault is a trap site of its own: it stays where translation put it (P7 Task 11
-            // narrows this to the effects a faulting load may pass).
-            if (faultModeOfAddress(_function.operands(load.operands)[0]) == FaultMode::MayFault)
-                return std::nullopt;
             auto const immediates = _function.immediates(load.immediates);
             if (immediates[1] != bytesOf(type) || static_cast<Type>(immediates[3]) != type)
                 return std::nullopt;
-            // The load itself is the latest instruction it may not pass, or one between them is.
-            if (std::cmp_greater(_barrierBefore[user], _position[*definition]))
+            // The load itself is the latest instruction it may not pass, or one between them is: by the rule
+            // of its FaultMode (machine::FoldRuleTable), a load that may fault passing Pure instructions
+            // only.
+            auto const mode = faultModeOfAddress(_function.operands(load.operands)[0]);
+            if (std::cmp_greater(_barrierBefore[std::to_underlying(mode)][user], _position[*definition]))
                 return std::nullopt;
             return definition;
         }
@@ -964,7 +975,18 @@ namespace
         {
             auto const load = definitionOf(operandsOf(index)[position]);
             Require(load.has_value());
-            return addressOf(operandsOf(*load)[0]);
+            return accessAt(operandsOf(*load)[0], immediatesOf(*load)[0]);
+        }
+
+        /// The memory operand of an access of @p memory through @p address (addressOf()): it may fault
+        /// exactly where the address's guard relies on the guard pages, and the encoder records a fault site
+        /// there.
+        [[nodiscard]] MachineOperand accessAt(ValueId address, uint64_t memory)
+        {
+            auto operand = std::get<machine::MemoryOperand>(addressOf(address));
+            operand.faultMode = faultModeOfAddress(address);
+            operand.memory = static_cast<uint32_t>(memory);
+            return operand;
         }
 
         /// The immediate of a constant operand, as the 32-bit field of an operation on @p type takes it.
@@ -1357,14 +1379,15 @@ namespace
         std::pmr::vector<uint32_t> _boundLessSlot; ///< Per value, its bound-less registers in _boundsLess.
         /// The bound-less registers bounds' definitions made, per width (makeBoundsLess()).
         std::pmr::vector<std::array<uint32_t, BoundLessWidths>> _boundsLess;
-        std::pmr::vector<uint32_t> _foldedUses;   ///< Per value, its uses read as immediates.
-        std::pmr::vector<uint32_t> _registers;    ///< Per value, its virtual register, or Unnumbered.
-        std::pmr::vector<uint32_t> _rows;         ///< Per instruction, its row.
-        std::pmr::vector<Coverage> _coverage;     ///< Per instruction, whether a later row emits it.
-        std::pmr::vector<uint32_t> _position;     ///< Per instruction, its position in its block.
-        std::pmr::vector<uint32_t> _blockOf;      ///< Per instruction, its block.
-        std::pmr::vector<int64_t> _barrierBefore; ///< Per instruction, the last position before it a load may
-                                                  ///< not pass; -1 for none.
+        std::pmr::vector<uint32_t> _foldedUses; ///< Per value, its uses read as immediates.
+        std::pmr::vector<uint32_t> _registers;  ///< Per value, its virtual register, or Unnumbered.
+        std::pmr::vector<uint32_t> _rows;       ///< Per instruction, its row.
+        std::pmr::vector<Coverage> _coverage;   ///< Per instruction, whether a later row emits it.
+        std::pmr::vector<uint32_t> _position;   ///< Per instruction, its position in its block.
+        std::pmr::vector<uint32_t> _blockOf;    ///< Per instruction, its block.
+        /// Per FaultMode, per instruction, the last position before it a load of that mode may not pass; -1
+        /// for none.
+        std::array<std::pmr::vector<int64_t>, machine::FoldRuleTable.size()> _barrierBefore;
         std::pmr::vector<uint32_t> _blocks;       ///< Per IR block, its machine block, or Unnumbered.
         std::pmr::vector<uint32_t> _predecessors; ///< Per IR block, its incoming edges.
         std::pmr::vector<uint32_t>
@@ -1707,14 +1730,15 @@ namespace
                 });
                 Require(form != LoadFormTable.end());
                 auto const result = _writer.create(machine::registerClassOf(loaded));
-                _writer.emit(form->form, { _writer.def(result), addressOf(operands[0]) });
+                _writer.emit(form->form, { _writer.def(result), accessAt(operands[0], immediates[0]) });
                 define(index, result);
             }
                 return;
             case EmitterKind::Store: {
                 auto const& form =
                     storeFormOf(_function.typeOf(operands[1]), static_cast<uint8_t>(immediates[1]));
-                _writer.emit(form.form, { addressOf(operands[0]), _writer.use(registerOf(operands[1])) });
+                _writer.emit(form.form,
+                             { accessAt(operands[0], immediates[0]), _writer.use(registerOf(operands[1])) });
             }
                 return;
             case EmitterKind::StoreImmediate: {
@@ -1722,7 +1746,7 @@ namespace
                     storeFormOf(_function.typeOf(operands[1]), static_cast<uint8_t>(immediates[1]));
                 auto const value = storedImmediateOf(form, *constantOf(operands[1]));
                 Require(value.has_value()); // StoredConst matched it
-                _writer.emit(form.immediateForm, { addressOf(operands[0]), immediate(*value) });
+                _writer.emit(form.immediateForm, { accessAt(operands[0], immediates[0]), immediate(*value) });
             }
                 return;
             case EmitterKind::MemoryBase:

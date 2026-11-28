@@ -967,6 +967,7 @@ struct TraceEntry
 {
     Mnemonic mnemonic = Mnemonic::Ud2;         ///< The form.
     std::optional<ConditionCode> condition {}; ///< A jcc's, cmovcc's or setcc's condition.
+    uint64_t offset = 0;                       ///< Where its first byte is in the buffer.
 };
 
 /// Emits encoding rows into a code buffer, recording the first refusal (a compiler bug) and, when given a
@@ -994,6 +995,8 @@ class Assembler
 
     /// Emits @p mnemonic with its explicit @p operands; a ConstantOperand names @p constants' labels in place
     /// of the function's (a jump table's own label).
+    /// A memory operand that may fault (FaultMode::MayFault) records a fault site at the instruction's first
+    /// byte, the step countdown in the execution state (translation stores it before every such access).
     void emit(Mnemonic mnemonic,
               std::span<machine::MachineOperand const> operands,
               std::span<machine::CodeLabel const> constants);
@@ -1025,6 +1028,7 @@ class Assembler
   private:
     void record(Mnemonic mnemonic,
                 std::expected<void, EncodeError> const& encoded,
+                uint64_t offset,
                 std::optional<ConditionCode> condition = std::nullopt);
 
     machine::CodeBuffer* _buffer;

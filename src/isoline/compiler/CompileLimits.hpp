@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <limits>
 
+#include <isoline/compiler/FaultSite.hpp>
+
 namespace isoline::compiler
 {
 
@@ -60,6 +62,14 @@ struct CompileLimits
     /// The hard ceiling on a function's code cap, whatever its shape derives: a quarter of
     /// api::LoadLimits::maxCompileBytes' default.
     uint64_t artifactBytesCeiling = uint64_t { 64 } << 20U;
+
+    /// The artifact's allowance per guest memory access, counted at translation
+    /// (translation::memoryAccessesOf()) and added to its function's cap past the floor and the ceiling: the
+    /// fault site an access may record in guard-page mode, a FaultSite each (20 bytes). It is the same in
+    /// either bounds mode, so a function dense in accesses that compiles with explicit checks is not refused
+    /// under guard pages for its sites. An access takes at least three bytes of its module (its opcode and
+    /// memarg), so the cap stays linear in its size.
+    uint32_t artifactBytesPerMemoryAccess = sizeof(FaultSite);
 
     /// Whether both hold the same caps.
     [[nodiscard]] bool operator==(CompileLimits const&) const = default;

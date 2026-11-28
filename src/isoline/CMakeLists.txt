@@ -576,6 +576,7 @@ if(ISOLINE_TESTING)
         "EnumRows"
         "Exceptions|interpreter"
         "Externs"
+        "FaultSites"
         "FeatureSupport"
         "Features"
         "FixedText"

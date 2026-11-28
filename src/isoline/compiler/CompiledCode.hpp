@@ -7,6 +7,7 @@
 #include <vector>
 
 #include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/FaultSite.hpp>
 
 namespace isoline::compiler
 {
@@ -58,6 +59,10 @@ struct CompiledCode
     /// The runs of code that are data, not instructions (the jump tables), in offset order: what a
     /// disassembler of it skips (CodeMap.hpp).
     std::vector<CodeRange> dataRanges;
+    /// Every instruction whose memory operand may fault in a guard page (BoundsMode::GuardPages), sorted by
+    /// codeOffset, unique, offsets into code: where the fault handler turns a fault into the site's trap.
+    /// Empty in explicit mode.
+    std::vector<FaultSite> faultSites;
 
     /// Whether both are the same code with the same metadata.
     [[nodiscard]] bool operator==(CompiledCode const&) const = default;

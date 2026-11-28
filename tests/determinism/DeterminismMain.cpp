@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-// Prints the digest of each module's compiled code (compiler::testing::digestOf()), for every execution mode
-// and host ABI, one `file<TAB>mode<TAB>abi<TAB>digest` line each: what the two-process determinism check runs
-// twice and compares (CompareRuns.cmake). A second process has another heap and another address-space layout,
-// so an ordering that leaks a pointer into the code shows as a different digest.
+// Prints the digest of each module's compiled code (compiler::testing::digestOf()), for every execution mode,
+// host ABI and bounds mode, one `file<TAB>mode<TAB>abi<TAB>bounds<TAB>sites<TAB>digest` line each: what the
+// two-process determinism check runs twice and compares (CompareRuns.cmake). A second process has another
+// heap and another address-space layout, so an ordering that leaks a pointer into the code, or into its fault
+// sites, shows as a different digest. The guard-page leg compiles under Wasmtime's layout, where every access
+// of a 32-bit memory is a fault site, and prints how many there are, so the check knows it hashed some.
 
 #include <array>
 #include <cstdint>
@@ -19,12 +21,14 @@
 #include <utility>
 
 #include <isoline/Features.hpp>
+#include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/testing/CodeDigest.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/runtime/CountingArena.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
@@ -34,6 +38,23 @@ namespace
 
 using isoline::compiler::machine::OperatingSystemAbi;
 using isoline::runtime::ExecutionMode;
+
+/// One bounds mode the program compiles in.
+struct BoundsLeg
+{
+    isoline::compiler::BoundsMode mode;    ///< Explicit or GuardPages.
+    isoline::runtime::MemoryLayout layout; ///< The layout of GuardPages; {} for Explicit.
+    std::string_view name;                 ///< What its lines print.
+};
+
+/// Explicit checks, and guard pages under Wasmtime's layout (every 32-bit memory access elided).
+constexpr auto BoundsLegs = std::to_array<BoundsLeg>({
+    { .mode = isoline::compiler::BoundsMode::Explicit, .layout = {}, .name = "explicit" },
+    { .mode = isoline::compiler::BoundsMode::GuardPages,
+      .layout = isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 4 } << 30,
+                                                 .guardBytes = uint64_t { 32 } << 20 },
+      .name = "guardpages" },
+});
 
 /// Why a module's digests were not printed.
 enum class DigestRefusal : uint8_t
@@ -78,30 +99,38 @@ static_assert(DigestRefusalTexts.size() == std::to_underlying(DigestRefusal::Com
         return std::unexpected { DigestRefusal::Invalid };
     for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
         for (auto const abi: { OperatingSystemAbi::SystemV, OperatingSystemAbi::Windows })
-        {
-            auto const config =
-                isoline::compiler::CompileConfig { isoline::compiler::machine::TargetDescription {
-                                                       .architecture =
-                                                           isoline::compiler::machine::Architecture::X64,
-                                                       .abi = abi,
-                                                       .features = {} },
-                                                   mode };
-            auto const target = isoline::compiler::x86_64::X64Target::create(config.target);
-            if (!target)
-                return std::unexpected { DigestRefusal::TargetRefused };
-            auto arena =
-                isoline::runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
-            auto const cancellation = isoline::compiler::CompileCancellation {};
-            auto const compiled =
-                isoline::compiler::Compiler { config, *target, arena, cancellation }.compile(**module);
-            if (!compiled)
-                return std::unexpected { DigestRefusal::CompileRefused };
-            std::println("{}\t{}\t{}\t{}",
-                         path,
-                         mode == ExecutionMode::Production ? "production" : "deterministic",
-                         abi == OperatingSystemAbi::SystemV ? "systemv" : "windows",
-                         isoline::compiler::testing::hexOf(isoline::compiler::testing::digestOf(*compiled)));
-        }
+            for (auto const& bounds: BoundsLegs)
+            {
+                auto const config =
+                    isoline::compiler::CompileConfig { isoline::compiler::machine::TargetDescription {
+                                                           .architecture =
+                                                               isoline::compiler::machine::Architecture::X64,
+                                                           .abi = abi,
+                                                           .features = {} },
+                                                       mode,
+                                                       isoline::compiler::SpectreGuard::Enabled,
+                                                       {},
+                                                       bounds.mode,
+                                                       bounds.layout };
+                auto const target = isoline::compiler::x86_64::X64Target::create(config.target);
+                if (!target)
+                    return std::unexpected { DigestRefusal::TargetRefused };
+                auto arena = isoline::runtime::CountingArena { uint64_t { 1 } << 32,
+                                                               *std::pmr::new_delete_resource() };
+                auto const cancellation = isoline::compiler::CompileCancellation {};
+                auto const compiled =
+                    isoline::compiler::Compiler { config, *target, arena, cancellation }.compile(**module);
+                if (!compiled)
+                    return std::unexpected { DigestRefusal::CompileRefused };
+                std::println(
+                    "{}\t{}\t{}\t{}\t{}\t{}",
+                    path,
+                    mode == ExecutionMode::Production ? "production" : "deterministic",
+                    abi == OperatingSystemAbi::SystemV ? "systemv" : "windows",
+                    bounds.name,
+                    compiled->faultSites.size(),
+                    isoline::compiler::testing::hexOf(isoline::compiler::testing::digestOf(*compiled)));
+            }
     return {};
 }
 

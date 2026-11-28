@@ -1825,7 +1825,7 @@ TEST_CASE("Hostile.cancelsAfterTheScanPromptly", "[.perf]")
         auto work = ScanWork {};
         auto const interruption = CancelInside { cancellation, work, arena, at };
         auto outcome = LinearScanAllocator { config.limits, work }.allocate(
-            *selected, *target, module->frameCost(0), interruption, memory);
+            selected->function, *target, module->frameCost(0), interruption, memory);
         auto const returnedAt = std::chrono::steady_clock::now();
         auto result = Allocated { .outcome = outcome,
                                   .returned = interruption.cancelledAt().transform(

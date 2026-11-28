@@ -115,8 +115,9 @@ static_assert(
 /// a trap exits with the countdown the state holds, so the live one must be stored there before it.
 enum class CountdownRule : uint8_t
 {
-    Neutral,  ///< Nothing.
-    TrapSite, ///< May trap: the live countdown must be stored.
+    Neutral, ///< Nothing.
+    /// May trap: the live countdown must be stored, or named to the block's trap paths (TrapsStore).
+    TrapSite,
     /// A trap site. The callee leaves the state holding its countdown, which the caller reloads: the state
     /// stays stored, and the caller's countdown from before the call is stale.
     Call,
@@ -126,7 +127,10 @@ enum class CountdownRule : uint8_t
     /// Names the live countdown to the block's trap sites after it, which store it as they trap
     /// (trapCountdown): a trap site there exits with the right countdown, a call or a read of the state not.
     TrapsStore,
-    /// Reads the stored countdown as its own (pollStored): a trap site whose countdown must be stored.
+    /// Reads the stored countdown as its own (pollStored): a trap site whose countdown must be stored. Also
+    /// every load and store through a pointer a guard-page guard returns (GuardRow::faultMode MayFault),
+    /// though its operation's rule is Neutral: it may fault, and the fault handler raises its trap with the
+    /// countdown the state holds (FaultSite::stepCountdown), with no trap path to store it on.
     ReadsStored,
 };
 
@@ -138,7 +142,8 @@ struct CountdownRuleRow
 };
 
 /// The operations whose rule is not their effect's: every MayTrap operation is a TrapSite and every Call one
-/// a Call; of the rest, these.
+/// a Call; of the rest, these. An operation's rule, not an instruction's: the verifier also holds an access
+/// through a MayFault guard to ReadsStored, whatever its operation's row (CountdownRule::ReadsStored).
 inline constexpr auto CountdownRuleTable = std::to_array<CountdownRuleRow>({
     { .operation = Operation::LoadContext, .rule = CountdownRule::Reloads },
     { .operation = Operation::StoreContext, .rule = CountdownRule::Stores },
@@ -188,7 +193,9 @@ struct VerifierError
 /// typed as its row says, an access's `size` fitting its type (at most as wide, a float exactly as wide,
 /// a sign extension only when narrower); each target a block other than the entry, passed as many
 /// arguments as it has parameters, of their types; every return of the same values' types; and every trap
-/// site (CountdownRule) reached on every path with the live step countdown stored: no poll since the last
+/// site (CountdownRule, and every load or store through a pointer a guard-page guard returns, whose fault the
+/// handler raises with the countdown the state holds) reached on every path with the live step countdown
+/// stored: no poll since the last
 /// store or reload of it (a call leaves the callee's stored), where a block's entry is stored only when every
 /// edge into it leaves it stored (the entry's always is); and every store of the countdown stores the live
 /// one on every path: the result of the last poll or reload, or a block parameter every edge passed the live
@@ -236,8 +243,8 @@ struct VerifierError
                                                                std::span<uint64_t const> memoryMinimumBytes,
                                                                IInterruption const& interruption);
 
-/// verify(function, memoryMinimumBytes, memoryPageSizeLog2s), asking @p interruption as the overload above does:
-/// what a compile's passes run, knowing both the minimums and the page sizes.
+/// verify(function, memoryMinimumBytes, memoryPageSizeLog2s), asking @p interruption as the overload above
+/// does: what a compile's passes run, knowing both the minimums and the page sizes.
 /// @param function The function, however it was built.
 /// @param memoryMinimumBytes Per memory of the module's index space, imports first, its declared minimum.
 /// @param memoryPageSizeLog2s Per memory of the module's index space, imports first, its page size's log2.
