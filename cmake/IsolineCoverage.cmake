@@ -56,7 +56,8 @@ set(ISOLINE_COVERAGE_IGNORE_REGEX "vendor/|_deps/|^/usr/|_test\\.cpp$|/out/|/tes
 ## coverage-totals.json and coverage-html/ in the build tree) over the binaries of
 ## ISOLINE_COVERAGE_BINARIES_FILE, leaving out ISOLINE_COVERAGE_IGNORE_REGEX, and holds it to
 ## coverage-baseline.txt (scripts/coverage-check.py). CI runs the same target, so a local run and CI's
-## measure the same thing. Called once, after
+## measure the same thing. isoline_coverage_report writes the same report without the ratchet (CI's arm64
+## row). Called once, after
 ## isoline_write_coverage_binaries().
 function(isoline_add_coverage_check)
     if(NOT ISOLINE_COVERAGE OR NOT ISOLINE_TESTING)
@@ -78,6 +79,14 @@ function(isoline_add_coverage_check)
                 "-DOUTPUT_DIR=${PROJECT_BINARY_DIR}" "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
                 -P "${PROJECT_SOURCE_DIR}/cmake/IsolineCoverageReport.cmake"
         COMMENT "Reporting coverage and holding it to coverage-baseline.txt"
+        VERBATIM)
+    add_custom_target(isoline_coverage_report
+        COMMAND "${CMAKE_COMMAND}" "-DPROFDATA=${ISOLINE_LLVM_PROFDATA}" "-DCOV=${ISOLINE_LLVM_COV}"
+                "-DPYTHON=${Python3_EXECUTABLE}" "-DOBJECTS_FILE=${ISOLINE_COVERAGE_BINARIES_FILE}"
+                "-DIGNORE_REGEX=${ISOLINE_COVERAGE_IGNORE_REGEX}" "-DPROFILE_DIR=${profileDirectory}"
+                "-DOUTPUT_DIR=${PROJECT_BINARY_DIR}" "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+                -DRATCHET=OFF -P "${PROJECT_SOURCE_DIR}/cmake/IsolineCoverageReport.cmake"
+        COMMENT "Reporting coverage without the ratchet"
         VERBATIM)
     message(STATUS "[isoline] coverage: isoline_coverage_check reports ${profileDirectory} with ${ISOLINE_LLVM_COV}")
 endfunction()
