@@ -196,6 +196,10 @@ ISOLINE_INTERPRETER_OPERATION(MemoryGrow, "memory.grow", Special, 2, 1, Variable
 // runtime::copySegment()). data.drop and elem.drop name their segment only.
 ISOLINE_INTERPRETER_OPERATION(MemoryFill, "memory.fill", Bulk, 3, 1, Variable, Unforwardable)
 ISOLINE_INTERPRETER_OPERATION(MemoryCopy, "memory.copy", Bulk, 3, 1, Variable, Unforwardable)
+// memory.fill and memory.copy within memory 0 of i32 addresses (MemoryZeroTwins): its bytes and size from the
+// registers, which every grow keeps current, rather than through the store; no indices.
+ISOLINE_INTERPRETER_OPERATION(MemoryFillMemory0, "memory.fill.memory0", Bulk, 3, 0, Variable, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(MemoryCopyMemory0, "memory.copy.memory0", Bulk, 3, 0, Variable, Unforwardable)
 ISOLINE_INTERPRETER_OPERATION(MemoryInit, "memory.init", Bulk, 3, 1, Variable, Unforwardable)
 ISOLINE_INTERPRETER_OPERATION(DataDrop, "data.drop", Special, 0, 1, Variable, Unforwardable)
 ISOLINE_INTERPRETER_OPERATION(TableFill, "table.fill", Bulk, 3, 1, Variable, Unforwardable)

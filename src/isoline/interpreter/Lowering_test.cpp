@@ -185,6 +185,30 @@ TEST_CASE("Lowering.foldsImmediateByTheRowsFold")
     CHECK(foldsImmediate(ImmediateFold::SignedDivisor, ValueKind::I32, 2));
 }
 
+TEST_CASE("Lowering.bulkMemoryOfMemoryZeroReadsTheRegisters")
+{
+    using isoline::interpreter::testing::prefixed;
+    // memory.fill and memory.copy within memory 0 of i32 addresses lower to their memory-0 twins
+    // (MemoryZeroTwins), which name no memory; of i64 addresses, to the operations that name it.
+    // The operands: memory.copy's destination, source and count, memory.fill's destination, value and count.
+    auto const bulkOf =
+        [](Bytes const& instruction, binary::AddressType addressType, std::vector<ValueType> operands) {
+            auto module = functionOf(
+                std::move(operands), {}, {}, code({ localGet(0), localGet(1), localGet(2), instruction }));
+            module.memory(binary::Limits { .min = 1, .max = std::nullopt, .addressType = addressType });
+            return listingOf(module);
+        };
+    auto const i32s = std::vector { binary::I32, binary::I32, binary::I32 };
+    CHECK(bulkOf(prefixed(10, { 0, 0 }), binary::AddressType::I32, i32s)
+          == "memory.copy.memory0 s0, s1, s2\nreturn s3\n");
+    CHECK(bulkOf(prefixed(11, { 0 }), binary::AddressType::I32, i32s)
+          == "memory.fill.memory0 s0, s1, s2\nreturn s3\n");
+    CHECK(bulkOf(prefixed(10, { 0, 0 }), binary::AddressType::I64, { binary::I64, binary::I64, binary::I64 })
+              .starts_with("memory.copy s0, s1, s2, #"));
+    CHECK(bulkOf(prefixed(11, { 0 }), binary::AddressType::I64, { binary::I64, binary::I32, binary::I64 })
+              .starts_with("memory.fill s0, s1, s2, #"));
+}
+
 TEST_CASE("Lowering.materializesConstantsWithoutAnImmediateTwin")
 {
     SECTION("a constant left operand")

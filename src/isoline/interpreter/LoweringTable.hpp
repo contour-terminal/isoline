@@ -765,6 +765,40 @@ namespace detail
 static_assert(detail::vectorRowsNameTheirOperations(SimdLaneTable, WideArithmeticTable),
               "a lane or wide-arithmetic row names an operation of another instruction or shape");
 
+/// A bulk operation over memories and its twin for memory 0 of i32 addresses, which reads the memory's bytes
+/// and size from the registers (State::memory0) rather than through the store, and names no memory: lowering
+/// emits the twin where every memory the instruction names is memory 0 and its addresses are i32. Adding a
+/// twin is adding a row, its operation and its body (bulkOperation()).
+struct MemoryZeroTwin
+{
+    OperationId generic; ///< The operation of any memories, which names them by index.
+    OperationId memory0; ///< Its twin within memory 0 of i32 addresses.
+};
+
+/// The memory-0 twins of the bulk operations: memory.fill and memory.copy, the ones guest code runs most.
+inline constexpr auto MemoryZeroTwins = std::to_array<MemoryZeroTwin>({
+    { .generic = OperationId::MemoryFill, .memory0 = OperationId::MemoryFillMemory0 },
+    { .generic = OperationId::MemoryCopy, .memory0 = OperationId::MemoryCopyMemory0 },
+});
+
+namespace detail
+{
+    /// Whether each memory-0 twin is a bulk operation of its generic's slots, with no immediate.
+    [[nodiscard]] constexpr bool memoryZeroTwinsFitTheirOperations() noexcept
+    {
+        return std::ranges::all_of(MemoryZeroTwins, [](MemoryZeroTwin const& twin) {
+            auto const& generic = operationRow(twin.generic);
+            auto const& memory0 = operationRow(twin.memory0);
+            return generic.form == OperationForm::Bulk && memory0.form == OperationForm::Bulk
+                   && memory0.slots == generic.slots && memory0.immediates == 0
+                   && memory0.family == generic.family;
+        });
+    }
+} // namespace detail
+
+static_assert(detail::memoryZeroTwinsFitTheirOperations(),
+              "a memory-0 twin has another shape than its operation");
+
 /// A comparison fused with the br_if or if that consumes its result: one operation for both.
 ///
 /// Lowering fuses an i32 or i64 comparison, or eqz, with the br_if or if right after it, unless the br_if

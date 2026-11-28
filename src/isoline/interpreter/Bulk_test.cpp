@@ -4,6 +4,7 @@
 #include <catch2/generators/catch_generators_range.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -37,6 +38,7 @@ using isoline::binary::Opcode;
 using isoline::binary::testing::Bytes;
 using isoline::binary::testing::code;
 using isoline::binary::testing::i32Const;
+using isoline::binary::testing::i64Const;
 using isoline::binary::testing::localGet;
 using isoline::binary::testing::ModuleBuilder;
 using isoline::interpreter::availableDispatches;
@@ -85,31 +87,52 @@ enum class Large : uint8_t
     Copy, ///< memory.copy of 64 MiB from 0 to CopyShift: overlapping, the destination above.
 };
 
-/// A module of one memory of 64 MiB and a page, and two functions of no params: Large::Fill and Large::Copy.
-[[nodiscard]] ModuleBuilder largeOperations()
+/// A memory the large operations run in, which decides what they lower to.
+struct LargeMemory
+{
+    char const* name;        ///< What the row covers.
+    AddressType addressType; ///< Its address type.
+    uint32_t index;          ///< Its index; a one-page memory 0 precedes a memory of index 1.
+};
+
+/// The memories the large operations run in: memory 0 of i32 addresses takes the memory-0 twins
+/// (MemoryZeroTwins), the others the generic operations, whose granule loop only they run.
+constexpr auto LargeMemories = std::to_array<LargeMemory>({
+    { .name = "memory 0, i32 addresses (the memory-0 twins)", .addressType = AddressType::I32, .index = 0 },
+    { .name = "memory 0, i64 addresses (memory64)", .addressType = AddressType::I64, .index = 0 },
+    { .name = "memory 1, i32 addresses", .addressType = AddressType::I32, .index = 1 },
+});
+
+/// The constant @p value as an address of @p type.
+[[nodiscard]] Bytes addressConstant(AddressType type, uint64_t value)
+{
+    return type == AddressType::I64 ? i64Const(static_cast<int64_t>(value))
+                                    : i32Const(static_cast<int32_t>(value));
+}
+
+/// A module whose memory @p memory holds 64 MiB and a page, and two functions of no params over it:
+/// Large::Fill and Large::Copy.
+[[nodiscard]] ModuleBuilder largeOperations(LargeMemory const& memory)
 {
     auto module = ModuleBuilder {};
     module.type(FuncType {});
-    module.memory(Limits { .min = LargeGranules + 1, .max = std::nullopt, .addressType = AddressType::I32 });
-    module.function(0,
-                    {},
-                    code({ i32Const(0),
-                           i32Const(0xAB),
-                           i32Const(static_cast<int32_t>(LargeBytes)),
-                           prefixed(11, { 0 }) }));
-    module.function(0,
-                    {},
-                    code({ i32Const(static_cast<int32_t>(CopyShift)),
-                           i32Const(0),
-                           i32Const(static_cast<int32_t>(LargeBytes)),
-                           prefixed(10, { 0, 0 }) }));
+    if (memory.index == 1)
+        module.memory(Limits { .min = 1, .max = std::nullopt, .addressType = AddressType::I32 });
+    module.memory(
+        Limits { .min = LargeGranules + 1, .max = std::nullopt, .addressType = memory.addressType });
+    auto const index = memory.index;
+    auto const at = [&memory](uint64_t value) {
+        return addressConstant(memory.addressType, value);
+    };
+    module.function(0, {}, code({ at(0), i32Const(0xAB), at(LargeBytes), prefixed(11, { index }) }));
+    module.function(0, {}, code({ at(CopyShift), at(0), at(LargeBytes), prefixed(10, { index, index }) }));
     return module;
 }
 
-/// The bytes of memory 0 of @p harness.
-[[nodiscard]] std::span<std::byte> memoryOf(Harness& harness)
+/// The bytes of memory @p index of @p harness.
+[[nodiscard]] std::span<std::byte> memoryOf(Harness& harness, uint32_t index = 0)
 {
-    return harness.store().memory(harness.instance().memories.at(0)).bytes();
+    return harness.store().memory(harness.instance().memories.at(index)).bytes();
 }
 
 /// Byte @p index of the pattern the copies start from: no two granules alike.
@@ -176,16 +199,18 @@ struct LargeRun
     uint64_t steps = 0;            ///< Store::used(Limit::Steps).
 };
 
-/// Runs @p operation on @p engine, observed by a counter that interrupts at @p interruptAt, if any.
-[[nodiscard]] LargeRun runLarge(Large operation,
+/// Runs @p operation in @p memory on @p engine, observed by a counter that interrupts at @p interruptAt, if
+/// any.
+[[nodiscard]] LargeRun runLarge(LargeMemory const& memory,
+                                Large operation,
                                 EngineUnderTest engine,
                                 std::optional<PollTrigger> interruptAt)
 {
     auto counter = PollCounter { interruptAt };
-    auto harness = Harness { largeOperations(), engine, StoreLimits {}, &counter };
+    auto harness = Harness { largeOperations(memory), engine, StoreLimits {}, &counter };
     counter.interruptAtTrigger(harness.store().interrupter());
     if (operation == Large::Copy)
-        writePattern(memoryOf(harness));
+        writePattern(memoryOf(harness, memory.index));
     auto run = LargeRun {};
     auto const outcome = harness.outcome(std::to_underlying(operation));
     if (!outcome)
@@ -193,7 +218,7 @@ struct LargeRun
         REQUIRE(std::holds_alternative<isoline::runtime::Trap>(outcome.error()));
         run.trap = std::get<isoline::runtime::Trap>(outcome.error()).code;
     }
-    auto const bytes = memoryOf(harness);
+    auto const bytes = memoryOf(harness, memory.index);
     run.memory.assign(bytes.begin(), bytes.end());
     for (auto const& row: PollSiteTable)
         run.polls.push_back(counter.count(row.site));
@@ -228,36 +253,45 @@ TEST_CASE("Bulk.granulesMatchReference", "[memory]")
     // the last, which a model of their own confirms; and leaves exactly the reference's memory.
     // Memory-bound, so tagged [memory]: it runs apart, under the hard cap of the isoline_test_memory row; at
     // most three 64 MiB memories are live at once.
+    // Each in memory 0 of i32 addresses (the memory-0 twins), of i64 addresses, and in memory 1 (the generic
+    // operations, by index): their granule loops are not one.
     auto const engine = interpreterOfEachDispatch();
-    for (auto const operation: { Large::Fill, Large::Copy })
+    for (auto const& memory: LargeMemories)
     {
-        INFO((operation == Large::Fill ? "memory.fill" : "memory.copy, the destination above the source"));
+        INFO(memory.name);
+        for (auto const operation: { Large::Fill, Large::Copy })
         {
-            auto const reference = runLarge(operation, Reference, std::nullopt);
-            auto const interpreterRun = runLarge(operation, engine, std::nullopt);
-            CHECK_FALSE(interpreterRun.trap.has_value());
-            CHECK(interpreterRun.polls == reference.polls);
-            CHECK(interpreterRun.polls[std::to_underlying(PollSite::BulkGranule)] == LargeGranules);
-            CHECK(interpreterRun.steps == reference.steps);
-            CHECK(firstDifference(interpreterRun.memory, reference.memory) == interpreterRun.memory.size());
-            CHECK(firstDifference(interpreterRun.memory,
-                                  expectedAfter(operation, LargeGranules, interpreterRun.memory.size()))
-                  == interpreterRun.memory.size());
-        }
-        for (auto const k: { uint64_t { 1 }, uint64_t { 513 }, LargeGranules })
-        {
-            INFO("interrupted at granule poll " << k);
-            auto const trigger = PollTrigger { .site = PollSite::BulkGranule, .ordinal = k };
-            auto const reference = runLarge(operation, Reference, trigger);
-            auto const interpreterRun = runLarge(operation, engine, trigger);
-            CHECK(interpreterRun.trap == TrapCode::Interrupted);
-            CHECK(reference.trap == TrapCode::Interrupted);
-            CHECK(interpreterRun.polls == reference.polls);
-            CHECK(interpreterRun.steps == reference.steps);
-            CHECK(firstDifference(interpreterRun.memory,
-                                  expectedAfter(operation, k - 1, interpreterRun.memory.size()))
-                  == interpreterRun.memory.size());
-            CHECK(firstDifference(interpreterRun.memory, reference.memory) == interpreterRun.memory.size());
+            INFO(
+                (operation == Large::Fill ? "memory.fill" : "memory.copy, the destination above the source"));
+            {
+                auto const reference = runLarge(memory, operation, Reference, std::nullopt);
+                auto const interpreterRun = runLarge(memory, operation, engine, std::nullopt);
+                CHECK_FALSE(interpreterRun.trap.has_value());
+                CHECK(interpreterRun.polls == reference.polls);
+                CHECK(interpreterRun.polls[std::to_underlying(PollSite::BulkGranule)] == LargeGranules);
+                CHECK(interpreterRun.steps == reference.steps);
+                CHECK(firstDifference(interpreterRun.memory, reference.memory)
+                      == interpreterRun.memory.size());
+                CHECK(firstDifference(interpreterRun.memory,
+                                      expectedAfter(operation, LargeGranules, interpreterRun.memory.size()))
+                      == interpreterRun.memory.size());
+            }
+            for (auto const k: { uint64_t { 1 }, uint64_t { 513 }, LargeGranules })
+            {
+                INFO("interrupted at granule poll " << k);
+                auto const trigger = PollTrigger { .site = PollSite::BulkGranule, .ordinal = k };
+                auto const reference = runLarge(memory, operation, Reference, trigger);
+                auto const interpreterRun = runLarge(memory, operation, engine, trigger);
+                CHECK(interpreterRun.trap == TrapCode::Interrupted);
+                CHECK(reference.trap == TrapCode::Interrupted);
+                CHECK(interpreterRun.polls == reference.polls);
+                CHECK(interpreterRun.steps == reference.steps);
+                CHECK(firstDifference(interpreterRun.memory,
+                                      expectedAfter(operation, k - 1, interpreterRun.memory.size()))
+                      == interpreterRun.memory.size());
+                CHECK(firstDifference(interpreterRun.memory, reference.memory)
+                      == interpreterRun.memory.size());
+            }
         }
     }
 }
@@ -268,17 +302,21 @@ TEST_CASE("Bulk.stepLimitStopsAtTheSameGranule", "[memory]")
     // stops it at the same granule as the reference, with the same steps taken and the same bytes written.
     auto const engine = interpreterOfEachDispatch();
     auto const limits = StoreLimits { .maxSteps = 100 };
-    auto reference = Harness { largeOperations(), Reference, limits };
-    auto harness = Harness { largeOperations(), engine, limits };
-    CHECK(reference.trap(std::to_underlying(Large::Fill)) == TrapCode::StepLimitExceeded);
-    CHECK(harness.trap(std::to_underlying(Large::Fill)) == TrapCode::StepLimitExceeded);
-    CHECK(harness.store().used(Limit::Steps) == reference.store().used(Limit::Steps));
-    CHECK(harness.store().used(Limit::Steps) == 100);
-    auto const written = memoryOf(harness);
-    CHECK(firstDifference(written, memoryOf(reference)) == written.size());
-    // The entry's poll took one step, each granule's one: 99 granules filled.
-    CHECK(written[(99 * BulkPollBytes) - 1] == std::byte { 0xAB });
-    CHECK(written[99 * BulkPollBytes] == std::byte { 0 });
+    for (auto const& memory: LargeMemories)
+    {
+        INFO(memory.name);
+        auto reference = Harness { largeOperations(memory), Reference, limits };
+        auto harness = Harness { largeOperations(memory), engine, limits };
+        CHECK(reference.trap(std::to_underlying(Large::Fill)) == TrapCode::StepLimitExceeded);
+        CHECK(harness.trap(std::to_underlying(Large::Fill)) == TrapCode::StepLimitExceeded);
+        CHECK(harness.store().used(Limit::Steps) == reference.store().used(Limit::Steps));
+        CHECK(harness.store().used(Limit::Steps) == 100);
+        auto const written = memoryOf(harness, memory.index);
+        CHECK(firstDifference(written, memoryOf(reference, memory.index)) == written.size());
+        // The entry's poll took one step, each granule's one: 99 granules filled.
+        CHECK(written[(99 * BulkPollBytes) - 1] == std::byte { 0xAB });
+        CHECK(written[99 * BulkPollBytes] == std::byte { 0 });
+    }
 }
 
 TEST_CASE("Bulk.boundsCheckedBeforeAnyWrite")
@@ -396,10 +434,10 @@ TEST_CASE("Bulk.everyMemory32OperandIgnoresTheSlotsHighBits")
     constexpr auto High = uint64_t { 0xFFFF'FFFF'0000'0000 };
     struct Row
     {
-        char const* name;  ///< The operation.
-        OperationId id;    ///< Its operation.
-        Bytes instruction; ///< Its instruction, which the lowered body ends with.
-        uint64_t indices;  ///< Its immediate (indexPairWord()).
+        char const* name;                ///< The operation.
+        OperationId id;                  ///< Its operation.
+        Bytes instruction;               ///< Its instruction, which the lowered body ends with.
+        std::optional<uint64_t> indices; ///< Its immediate (indexPairWord()); none for a memory-0 twin.
     };
     auto const rows = std::vector<Row> {
         { .name = "memory.copy",
@@ -414,6 +452,15 @@ TEST_CASE("Bulk.everyMemory32OperandIgnoresTheSlotsHighBits")
           .id = OperationId::MemoryFill,
           .instruction = prefixed(11, { 0 }),
           .indices = 0 },
+        // The memory-0 twins (MemoryZeroTwins), which read memory 0 from the registers.
+        { .name = "memory.copy.memory0",
+          .id = OperationId::MemoryCopyMemory0,
+          .instruction = prefixed(10, { 0, 0 }),
+          .indices = std::nullopt },
+        { .name = "memory.fill.memory0",
+          .id = OperationId::MemoryFillMemory0,
+          .instruction = prefixed(11, { 0 }),
+          .indices = std::nullopt },
     };
     for (auto const& row: rows)
     {
@@ -433,13 +480,12 @@ TEST_CASE("Bulk.everyMemory32OperandIgnoresTheSlotsHighBits")
         // By hand: the operation over s0, s1, s2; return s3.
         auto const byHand = [dispatch, &row](LoweredModule const& lowered) {
             REQUIRE(lowered.functions().front().frameSlots >= 4);
-            return handWritten(lowered,
-                               { headerWord(dispatch, row.id),
-                                 isoline::interpreter::indexPairWord(0, 1),
-                                 2,
-                                 row.indices,
-                                 headerWord(dispatch, OperationId::Return),
-                                 3 });
+            auto const header = headerWord(dispatch, row.id);
+            auto const slots = isoline::interpreter::indexPairWord(0, 1);
+            auto const ret = headerWord(dispatch, OperationId::Return);
+            if (row.indices)
+                return handWritten(lowered, { header, slots, 2, *row.indices, ret, 3 });
+            return handWritten(lowered, { header, slots, 2, ret, 3 });
         };
         auto harness = Harness { module, interpreterUnder(dispatch), byHand };
         // Destination 16, source 0 (of the segment, for memory.init), count 4.

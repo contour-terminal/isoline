@@ -862,28 +862,19 @@ template <OperationId Id>
     return std::span<Slot const, 2> { fp + slot, 2 };
 }
 
-/// A bulk operation (memory.fill, memory.copy, memory.init and the table operations alike): its ranges
-/// checked before anything is written, then its granules, each polled at runtime::PollSite::BulkGranule
-/// through the executor's gate, in the order and with the partial writes of every engine
-/// (runtime::fillItems(), runtime::copyItems(), runtime::copySegment()).
-///
-/// Spectre (docs/interpreter.md): the shared bodies mask their ranges by runtime::rangeMask() once,
-/// after the explicit checks, so that code ahead of a mispredicted check sees empty ranges at the start: a
-/// speculative copy that moved host bytes into the guest's memory would hand them to its next load.
-template <OperationId Id>
-[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow bulkOperation(State& state) noexcept
+/// A bulk operation of the memories, tables and segments its indices name (bulkOperation()).
+template <OperationId Id, typename Poll>
+[[nodiscard]] ISOLINE_INTERPRETER_BODY std::expected<void, runtime::Trap> genericBulkOperation(
+    Context& context,
+    Word const* pc,
+    [[maybe_unused]] Slot* fp,
+    Slot destination,
+    [[maybe_unused]] Slot source,
+    Slot count,
+    Poll& poll) noexcept
 {
-    auto& context = *state.context;
     auto const& instance = *context.instance;
-    auto const* fp = state.fp;
-    auto const indices = immediateOperand<Id, 0>(state.pc);
-    auto const destination = fp[slotOperand<0>(state.pc)];
-    // table.fill reads a reference there instead, of two slots.
-    [[maybe_unused]] auto const source = fp[slotOperand<1>(state.pc)];
-    auto const count = fp[slotOperand<2>(state.pc)];
-    auto poll = [&state]() noexcept {
-        return state.context->gate.poll(runtime::PollSite::BulkGranule, state.stepsLeft);
-    };
+    auto const indices = immediateOperand<Id, 0>(pc);
     auto done = std::expected<void, runtime::Trap> {};
     if constexpr (Id == OperationId::MemoryFill)
     {
@@ -929,7 +920,7 @@ template <OperationId Id>
         done = runtime::fillItems(std::span { table.elements },
                                   narrowToAddressType(destination, type),
                                   narrowToAddressType(count, type),
-                                  loadReference(referenceSlots(fp, slotOperand<1>(state.pc))),
+                                  loadReference(referenceSlots(fp, slotOperand<1>(pc))),
                                   runtime::TrapCode::OutOfBoundsTableAccess,
                                   poll);
     }
@@ -961,6 +952,53 @@ template <OperationId Id>
                                     runtime::TrapCode::OutOfBoundsTableAccess,
                                     poll);
     }
+    return done;
+}
+
+/// A bulk operation (memory.fill, memory.copy, memory.init and the table operations alike): its ranges
+/// checked before anything is written, then its granules, each polled at runtime::PollSite::BulkGranule
+/// through the executor's gate, in the order and with the partial writes of every engine
+/// (runtime::fillItems(), runtime::copyItems(), runtime::copySegment()).
+///
+/// Spectre (docs/interpreter.md): the shared bodies mask their ranges by runtime::rangeMask() once,
+/// after the explicit checks, so that code ahead of a mispredicted check sees empty ranges at the start: a
+/// speculative copy that moved host bytes into the guest's memory would hand them to its next load.
+template <OperationId Id>
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow bulkOperation(State& state) noexcept
+{
+    auto& context = *state.context;
+    auto const* fp = state.fp;
+    auto const destination = fp[slotOperand<0>(state.pc)];
+    // table.fill reads a reference there instead, of two slots.
+    [[maybe_unused]] auto const source = fp[slotOperand<1>(state.pc)];
+    auto const count = fp[slotOperand<2>(state.pc)];
+    // The countdown the polls take, a local of its own: the registers never have their address taken.
+    auto stepsLeft = state.stepsLeft;
+    auto poll = [&context, &stepsLeft]() noexcept {
+        return context.gate.poll(runtime::PollSite::BulkGranule, stepsLeft);
+    };
+    auto done = std::expected<void, runtime::Trap> {};
+    // The memory-0 twins (MemoryZeroTwins): memory 0 of i32 addresses, from the registers; no indices.
+    [[maybe_unused]] auto const memory0 =
+        std::span { state.memory0, static_cast<std::size_t>(state.memory0Size) };
+    if constexpr (Id == OperationId::MemoryFillMemory0)
+        done = runtime::fillItems(memory0,
+                                  static_cast<uint32_t>(destination),
+                                  static_cast<uint32_t>(count),
+                                  static_cast<std::byte>(source),
+                                  runtime::TrapCode::OutOfBoundsMemoryAccess,
+                                  poll);
+    else if constexpr (Id == OperationId::MemoryCopyMemory0)
+        done = runtime::copyItems(std::span<std::byte const> { memory0 },
+                                  static_cast<uint32_t>(source),
+                                  memory0,
+                                  static_cast<uint32_t>(destination),
+                                  static_cast<uint32_t>(count),
+                                  runtime::TrapCode::OutOfBoundsMemoryAccess,
+                                  poll);
+    else
+        done = genericBulkOperation<Id>(context, state.pc, state.fp, destination, source, count, poll);
+    state.stepsLeft = stepsLeft;
     if (!done) [[unlikely]]
         return leaveTrapped(context, state.stepsLeft, done.error());
     return next<Id>(state);

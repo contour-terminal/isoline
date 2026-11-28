@@ -43,6 +43,7 @@ interpreter/Lowering.cpp | FunctionLowering::lowerSpecial | 1 | a throwing inter
 interpreter/Lowering.cpp | FunctionLowering::lowerLaneOperation | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerSimdKernel | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerLoad | 1 | a throwing interface
+interpreter/Lowering.cpp | FunctionLowering::lowerMemoryBulk | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerCall | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerTryTable | 2 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::addSite | 1 | a throwing interface

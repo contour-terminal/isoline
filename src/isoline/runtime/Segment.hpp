@@ -76,6 +76,24 @@ enum class GranuleOrder : uint8_t
     return destination > source ? GranuleOrder::Descending : GranuleOrder::Ascending;
 }
 
+/// forEachGranule() over more than one granule: its loop, apart, so that forEachGranule() stays small enough
+/// to inline into a bulk operation.
+template <GranulePoll Poll, typename Work>
+[[nodiscard]] std::expected<void, Trap> forEachOfGranules(
+    uint64_t count, uint64_t granule, GranuleOrder order, Poll& poll, Work const& work)
+{
+    auto const granules = (count / granule) + (count % granule != 0 ? 1 : 0);
+    for (auto const index: std::views::iota(uint64_t { 0 }, granules))
+    {
+        auto const ordinal = order == GranuleOrder::Ascending ? index : granules - 1 - index;
+        auto const offset = ordinal * granule;
+        if (auto const polled = poll(); !polled)
+            return polled;
+        work(offset, std::min(granule, count - offset));
+    }
+    return {};
+}
+
 /// Runs @p work over the items [0, @p count) in granules of @p granule items, the last one possibly
 /// shorter, polling before each: the bounded unit of work between two polls of a bulk operation.
 /// Nothing is polled when @p count is 0.
@@ -89,15 +107,15 @@ template <GranulePoll Poll, typename Work>
 [[nodiscard]] std::expected<void, Trap> forEachGranule(
     uint64_t count, uint64_t granule, GranuleOrder order, Poll& poll, Work const& work)
 {
-    auto const granules = (count / granule) + (count % granule != 0 ? 1 : 0);
-    for (auto const index: std::views::iota(uint64_t { 0 }, granules))
-    {
-        auto const ordinal = order == GranuleOrder::Ascending ? index : granules - 1 - index;
-        auto const offset = ordinal * granule;
-        if (auto const polled = poll(); !polled)
-            return polled;
-        work(offset, std::min(granule, count - offset));
-    }
+    // One granule at most, as most bulk operations are: its poll and its work, without the loop's arithmetic,
+    // which is most of a short copy's cost beside the copy itself.
+    if (count > granule) [[unlikely]]
+        return forEachOfGranules(count, granule, order, poll, work);
+    if (count == 0)
+        return {};
+    if (auto const polled = poll(); !polled)
+        return polled;
+    work(0, count);
     return {};
 }
 

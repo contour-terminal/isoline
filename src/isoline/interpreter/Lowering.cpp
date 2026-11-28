@@ -560,11 +560,9 @@ namespace
                 case Opcode::GlobalSet: lowerGlobalSet(instruction.a); return;
                 case Opcode::MemorySize: lowerMemorySize(instruction.a); return;
                 case Opcode::MemoryGrow: lowerMemoryGrow(instruction.a); return;
-                case Opcode::MemoryFill:
-                    lowerBulk(OperationId::MemoryFill, indexPairWord(instruction.a, 0));
-                    return;
+                case Opcode::MemoryFill: lowerMemoryBulk(OperationId::MemoryFill, instruction.a, 0); return;
                 case Opcode::MemoryCopy:
-                    lowerBulk(OperationId::MemoryCopy, indexPairWord(instruction.a, instruction.b));
+                    lowerMemoryBulk(OperationId::MemoryCopy, instruction.a, instruction.b);
                     return;
                 case Opcode::MemoryInit:
                     lowerBulk(OperationId::MemoryInit, indexPairWord(instruction.a, instruction.b));
@@ -953,6 +951,24 @@ namespace
             auto source = pop();
             auto destination = pop();
             emit(operation, { readable(destination), readable(source), readable(count) }, { indices });
+        }
+
+        /// Lowers memory.fill or memory.copy, @p operation, of the memories @p first and @p second
+        /// (memory.fill names one): to its memory-0 twin (MemoryZeroTwins) where every memory it names is
+        /// memory 0 and that memory's addresses are i32, to @p operation and its indices otherwise.
+        void lowerMemoryBulk(OperationId operation, uint32_t first, uint32_t second)
+        {
+            auto const twin = std::ranges::find(MemoryZeroTwins, operation, &MemoryZeroTwin::generic);
+            Require(twin != MemoryZeroTwins.end());
+            if (first != 0 || second != 0 || _context.memoryAddressTypes[0] != binary::AddressType::I32)
+            {
+                lowerBulk(operation, indexPairWord(first, second));
+                return;
+            }
+            auto count = pop();
+            auto source = pop();
+            auto destination = pop();
+            emit(twin->memory0, { readable(destination), readable(source), readable(count) }, {});
         }
 
         /// Lowers table.get of @p table: the element at the index, in the index's home slot.
