@@ -47,6 +47,7 @@
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/api/Linker.hpp>
 #include <isoline/component/api/Typed.hpp>
+#include <isoline/component/api/testing/ExtensionWorld.hpp>
 #include <isoline/component/api/testing/StatuslineWorld.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
@@ -77,17 +78,22 @@ using isoline::component::api::UnsatisfiedImport;
 using isoline::component::api::testing::Assignment;
 using isoline::component::api::testing::CommandError;
 using isoline::component::api::testing::CommandOutput;
+using isoline::component::api::testing::ControlError;
 using isoline::component::api::testing::Event;
 using isoline::component::api::testing::EventKinds;
 using isoline::component::api::testing::FontMetrics;
 using isoline::component::api::testing::InputMode;
 using isoline::component::api::testing::LogLevel;
+using isoline::component::api::testing::Pane;
+using isoline::component::api::testing::PaneList;
 using isoline::component::api::testing::Progress;
 using isoline::component::api::testing::ProgressState;
 using isoline::component::api::testing::RenderRequest;
 using isoline::component::api::testing::Size;
 using isoline::component::api::testing::StateSnapshot;
+using isoline::component::api::testing::Surface;
 using isoline::component::api::testing::Tab;
+using isoline::component::api::testing::TabInfo;
 using isoline::component::api::typed::Borrow;
 using isoline::component::api::typed::Case;
 using isoline::component::api::typed::functionType;
@@ -111,69 +117,10 @@ namespace
 {
 
 // The world's types as the host's C++ types (extension.wit): Contour's status-line world's
-// (StatuslineWorld.hpp), and those of the host-owned surface and the control interface.
+// (StatuslineWorld.hpp), and those of the host-owned surface and the control interface (ExtensionWorld.hpp).
 
 /// The event-kinds bits of `title` and `cwd`.
 constexpr auto TitleAndCwd = EventKinds { .bits = 0b11 };
-
-/// host.surface's C++ tag.
-struct Surface
-{
-};
-
-/// control.tab-info.
-struct TabInfo
-{
-    std::string id;
-    std::string title;
-    bool isActive = false;
-
-    bool operator==(TabInfo const&) const = default;
-};
-
-/// control.pane.
-struct Pane
-{
-    std::string id;
-    std::optional<std::string> title;
-    std::vector<TabInfo> tabs;
-
-    bool operator==(Pane const&) const = default;
-};
-
-/// control.control-error.
-using ControlError = std::variant<Case<"bad-request", std::string>,
-                                  Case<"not-found", std::string>,
-                                  Case<"forbidden", Unit>,
-                                  Case<"failed", std::string>>;
-
-/// What control.list-panes answers.
-using PaneList = std::expected<std::vector<Pane>, ControlError>;
-
-} // namespace
-
-namespace isoline::component::api::typed
-{
-
-template <>
-struct Record<TabInfo>
-{
-    static constexpr auto Fields = std::tuple { field("id", &TabInfo::id),
-                                                field("title", &TabInfo::title),
-                                                field("is-active", &TabInfo::isActive) };
-};
-
-template <>
-struct Record<Pane>
-{
-    static constexpr auto Fields =
-        std::tuple { field("id", &Pane::id), field("title", &Pane::title), field("tabs", &Pane::tabs) };
-};
-
-} // namespace isoline::component::api::typed
-
-namespace
-{
 
 namespace typed = isoline::component::api::typed;
 
