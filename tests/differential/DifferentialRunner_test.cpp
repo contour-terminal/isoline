@@ -407,6 +407,23 @@ TEST_CASE("Differential.agreesWithItself")
     requireAgreement(module, seedBytes(1), InterruptionPlan {}, "the perturbed module");
 }
 
+TEST_CASE("Differential.boundsAThrowingModulesSteps")
+{
+    // A module that throws runs with ThrowingModuleSteps, as each throw on a full arena sweeps it (the fuzz
+    // smoke's timeouts, tests/fuzz/regressions/differential/timeout-sweep-per-throw-*.bin); every other, and
+    // one the harness does not compare, with FuzzLimits.
+    CHECK(fuzzLimitsFor(compiled(PerturbedModule)).maxSteps == ThrowingModuleSteps);
+    CHECK(fuzzLimitsFor(
+              compiled(R"((module (tag $tag) (func (export "f") (param exnref) (throw_ref (local.get 0)))))"))
+              .maxSteps
+          == ThrowingModuleSteps);
+    CHECK(fuzzLimitsFor(compiled(R"((module (func (export "f") (result i32) (i32.const 1))))")).maxSteps
+          == FuzzLimits.maxSteps);
+    auto const garbage = std::to_array<std::byte>({ std::byte { 0xFF } });
+    CHECK(fuzzLimitsFor(garbage).maxSteps == FuzzLimits.maxSteps);
+    STATIC_CHECK(ThrowingModuleSteps < FuzzLimits.maxSteps);
+}
+
 TEST_CASE("Differential.boundsTheHostsReentries")
 {
     // Each entry of f calls the re-entering import three times, so that re-entry fans out to 3^8 host calls

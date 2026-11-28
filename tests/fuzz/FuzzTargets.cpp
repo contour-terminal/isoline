@@ -52,9 +52,10 @@ namespace
                   std::span<std::byte const> seed,
                   std::span<differential::ParticipantObservation const> first)
     {
-        auto const runner = differential::DifferentialRunner {
-            differential::everyEngine(), lane, differential::FuzzLimits, differential::interruptionFor(seed)
-        };
+        auto const runner = differential::DifferentialRunner { differential::everyEngine(),
+                                                               lane,
+                                                               differential::fuzzLimitsFor(module),
+                                                               differential::interruptionFor(seed) };
         auto observations = runner.observe(module, seed, first);
         if (!observations)
             return std::unexpected { generatorDivergence(observations.error()) };

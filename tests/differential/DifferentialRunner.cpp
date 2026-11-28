@@ -25,6 +25,7 @@
 #include "RecordingHost.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
+#include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/fastinterpreter/Dispatch.hpp>
 #include <isoline/fastinterpreter/FastInterpreter.hpp>
@@ -391,6 +392,22 @@ std::expected<std::shared_ptr<validate::ValidatedModule const>, Applicability> l
     if (!checkImports((*loaded)->module()))
         return std::unexpected { Applicability::UnsupportedImport };
     return *loaded;
+}
+
+runtime::StoreLimits fuzzLimitsFor(std::span<std::byte const> module)
+{
+    auto limits = FuzzLimits;
+    auto const loaded = loadForComparison(module);
+    if (!loaded)
+        return limits;
+    auto const throws = [](binary::Instruction const& instruction) {
+        return instruction.opcode == binary::Opcode::Throw || instruction.opcode == binary::Opcode::ThrowRef;
+    };
+    if (std::ranges::any_of((*loaded)->module().code, [&](binary::Function const& function) {
+            return std::ranges::any_of(function.body, throws);
+        }))
+        limits.maxSteps = std::min(limits.maxSteps, ThrowingModuleSteps);
+    return limits;
 }
 
 DifferentialRunner::DifferentialRunner(std::vector<Participant> participants,

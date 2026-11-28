@@ -173,7 +173,7 @@ int main(int argc, char const* argv[])
     }
     auto const seed = seedBytes(options->seed);
     auto const runner =
-        DifferentialRunner { everyEngine(), options->lane, FuzzLimits, options->interruptions };
+        DifferentialRunner { everyEngine(), options->lane, fuzzLimitsFor(*module), options->interruptions };
     auto const observations = runner.observe(*module, seed);
     if (!observations)
     {

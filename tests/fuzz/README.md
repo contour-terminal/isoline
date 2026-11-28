@@ -27,7 +27,9 @@ closes with exactly its results; an unconditional branch closes its block next. 
 own and tests and decrements a counter local at its head, leaving through that block at zero, so every branch
 to it is bounded: its back edge, and a br, br_if (a comparison right before it, which the interpreter fuses,
 half the time), br_table, br_on_null or catch clause from inside it. Calls may still recurse, and
-`FuzzLimits.maxSteps` bounds them. A step that would take the body past its budget is rolled back, and the
+`FuzzLimits.maxSteps` bounds them; a module that throws runs with `ThrowingModuleSteps` (10'000) instead, as
+each throw on a full exception arena sweeps it, which charges a step per 4'096 items it visits
+(`fuzzLimitsFor()`). A step that would take the body past its budget is rolled back, and the
 open blocks are closed, so a body holds at most `maxFunctionInstructions()` instructions and a module at most
 `maxModuleBytes()` bytes.
 
