@@ -913,7 +913,8 @@ TEST_CASE("ContourClock.contourStoreCaps")
     // (src/vtextension/wasm/wasmtime/WasmtimeInstance.cpp, wasmtime_store_limiter). The componentized
     // extension makes four core instances and two tables, so those caps refuse it, naming the cap (a P9
     // finding: its store caps must count a component's core instances and tables). Its one memory fits. Under
-    // all three, the second table (the main module's, after the shim's) is the first refusal.
+    // all three, the second table (the main module's, after the shim's) is the first refusal. At exactly four
+    // instances and two tables it instantiates, and one fewer refuses it: the caps P9 raises Contour's to.
     using FailureDetail = decltype(InstantiationFailure {}.detail);
     struct Caps
     {
@@ -939,6 +940,38 @@ TEST_CASE("ContourClock.contourStoreCaps")
                    InstantiationFailure {
                        .kind = InstantiationFailureKind::LimitExceeded,
                        .detail = FailureDetail { isoline::component::ComponentLimit::CoreInstances } } },
+        Caps { .name = "exactly its four core instances (the component store's cap)",
+               .options =
+                   RunOptions { .limits = isoline::component::ComponentLimits { .maxCoreInstances = 4 } },
+               .refusal = std::nullopt },
+        Caps { .name = "three core instances (the component store's cap)",
+               .options =
+                   RunOptions { .limits = isoline::component::ComponentLimits { .maxCoreInstances = 3 } },
+               .refusal =
+                   InstantiationFailure {
+                       .kind = InstantiationFailureKind::LimitExceeded,
+                       .detail = FailureDetail { isoline::component::ComponentLimit::CoreInstances } } },
+        Caps { .name = "exactly its four instances (the engine store's cap)",
+               .options =
+                   RunOptions { .storeLimits = storeLimits([](auto& limits) { limits.maxInstances = 4; }) },
+               .refusal = std::nullopt },
+        Caps { .name = "three instances (the engine store's cap)",
+               .options =
+                   RunOptions { .storeLimits = storeLimits([](auto& limits) { limits.maxInstances = 3; }) },
+               .refusal = coreLimit(isoline::api::Limit::Instances) },
+        Caps { .name = "exactly its two tables",
+               .options =
+                   RunOptions { .storeLimits = storeLimits([](auto& limits) { limits.maxTables = 2; }) },
+               .refusal = std::nullopt },
+        Caps {
+            .name = "P9's raised caps together: four core instances, four instances, two tables, one memory",
+            .options = RunOptions { .storeLimits = storeLimits([](auto& limits) {
+                                        limits.maxInstances = 4;
+                                        limits.maxTables = 2;
+                                        limits.maxMemories = 1;
+                                    }),
+                                    .limits = isoline::component::ComponentLimits { .maxCoreInstances = 4 } },
+            .refusal = std::nullopt },
         Caps { .name = "one instance (the engine store's cap)",
                .options =
                    RunOptions { .storeLimits = storeLimits([](auto& limits) { limits.maxInstances = 1; }) },
