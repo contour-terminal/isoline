@@ -778,9 +778,23 @@ template <OperationId Id>
         address = static_cast<uint32_t>(slot + fp[slotOperand<2>(state.pc)]);
     else if constexpr (Addressing == binary::AddressType::I32)
         address = static_cast<uint32_t>(slot);
-    if (!accessFits<Addressing, Width>(address, offset, size)) [[unlikely]]
-        return trapFlow(runtime::TrapCode::OutOfBoundsMemoryAccess);
-    auto* const bytes = base + maskedOffset<Addressing, Width>(address + offset, size);
+    auto* bytes = base;
+    if constexpr (Addressing == binary::AddressType::I32 && HasOptimizationBarrier)
+    {
+        // One subtraction for the check and the mask (bytesLeftAfter()): the barrier keeps the mask computed
+        // from the data on the path the check lets through.
+        auto const effective = address + offset;
+        auto const left = bytesLeftAfter<Width>(effective, size);
+        if (left < 0) [[unlikely]]
+            return trapFlow(runtime::TrapCode::OutOfBoundsMemoryAccess);
+        bytes += effective & maskOfBytesLeft(left);
+    }
+    else
+    {
+        if (!accessFits<Addressing, Width>(address, offset, size)) [[unlikely]]
+            return trapFlow(runtime::TrapCode::OutOfBoundsMemoryAccess);
+        bytes += maskedOffset<Addressing, Width>(address + offset, size);
+    }
     if constexpr (Vector && Access.access == binary::MemoryAccessKind::Store)
         storeVectorBytes<Access>(bytes, vectorAt(fp, slotOperand<1>(state.pc)), lane);
     else if constexpr (Vector)

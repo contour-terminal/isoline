@@ -23,6 +23,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/interpreter/Bounds.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
 #include <isoline/interpreter/Operations.hpp>
@@ -1055,6 +1056,43 @@ TEST_CASE("Memory.i32AccessMaskIsTheGeneralOnes")
                 INFO("width " << Width << ", offset " << effective << ", size " << size);
                 CHECK(isoline::interpreter::maskedOffset<AddressType::I32, Width>(effective, size)
                       == (effective & isoline::interpreter::accessMask(effective, size, Width)));
+            }
+    };
+    check.template operator()<1>();
+    check.template operator()<2>();
+    check.template operator()<4>();
+    check.template operator()<8>();
+    check.template operator()<16>();
+}
+
+TEST_CASE("Memory.maskOfBytesLeftIsTheAccessMask")
+{
+    // The one subtraction an i32 access's check and mask share (bytesLeftAfter()): negative exactly where the
+    // access does not fit, and the mask spread from it (maskOfBytesLeft()) is accessMask(), all ones or none,
+    // at every width and edge of offsets below 2^33.
+    constexpr auto Four = uint64_t { 1 } << 32U;
+    constexpr auto Eight = uint64_t { 1 } << 33U;
+    auto const check = [&]<uint32_t Width>() {
+        for (auto const size:
+             { uint64_t { 0 }, uint64_t { 1 }, uint64_t { 15 }, uint64_t { 16 }, PageBytes, Four, Eight })
+            for (auto const effective: { uint64_t { 0 },
+                                         uint64_t { 1 },
+                                         size - Width - 1,
+                                         size - Width,
+                                         size - Width + 1,
+                                         size,
+                                         Four - 1,
+                                         Eight - 1 })
+            {
+                if (effective >= Eight)
+                    continue;
+                INFO("width " << Width << ", offset " << effective << ", size " << size);
+                auto const left = isoline::interpreter::bytesLeftAfter<Width>(effective, size);
+                auto const fits = effective + Width <= size;
+                CHECK((left < 0) == !fits);
+                auto const mask = isoline::interpreter::maskOfBytesLeft(left);
+                CHECK(mask == (fits ? ~uint64_t { 0 } : uint64_t { 0 }));
+                CHECK(mask == isoline::interpreter::accessMask(effective, size, Width));
             }
     };
     check.template operator()<1>();

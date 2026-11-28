@@ -221,7 +221,11 @@ the guest chooses; a memory smaller than the access leaves its bytes left after 
 offset below 2^63 (`accessMask()`, `Memory.accessMaskAtTheEdges`, whose rows include the 16-byte width at
 memories of 0, 15, 16 and 17 bytes and offsets near 2^32 and 2^64). A memory of i32 addresses takes the first
 sign alone: its effective offsets stay below 2^33, so the others are never set, and one subtraction and its sign
-spread replace the three (`maskedOffset()`, `Memory.i32AccessMaskIsTheGeneralOnes`). What remains is the
+spread replace the three (`maskedOffset()`, `Memory.i32AccessMaskIsTheGeneralOnes`). Where the compiler has
+an optimization barrier (GCC and Clang), that subtraction is the check too: the access traps where the bytes left
+are negative, and the mask spreads their sign after an empty assembly statement has taken them in a register
+(`bytesLeftAfter()`, `maskOfBytesLeft()`, `barrierValue()`), so the compiler cannot fold it into the branch it
+follows; `scripts/check-spectre-select.py` checks that it survives in every dispatch. What remains is the
 masked access itself, which reads the access's width of bytes at the memory's base: for a memory smaller than
 the access, code ahead of the check reads past its end: `runtime::MaxAccessWidth` bytes past a memory of none,
 whatever its pages. They are the memory's own: a memory of `size` bytes keeps `MaxAccessWidth − min(size,
