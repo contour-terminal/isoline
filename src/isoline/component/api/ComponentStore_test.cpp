@@ -21,6 +21,7 @@
 #include <isoline/component/api/CallError.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/api/Linker.hpp>
+#include <isoline/component/api/Typed.hpp>
 #include <isoline/component/api/testing/ApiFixtures.hpp>
 #include <isoline/component/binary/Component.hpp>
 #include <isoline/component/binary/testing/Builder.hpp>
@@ -1706,6 +1707,102 @@ namespace
     return std::move(*bytes);
 }
 } // namespace
+
+namespace
+{
+/// A component implementing `r` (rep i32): make(rep) -> own<r>, peek(self: borrow<r>) -> u32 (the
+/// representation a borrow lowers to in its implementer), and count(), how often its destructor ran.
+[[nodiscard]] std::string_view guestResourceWithPeek()
+{
+    return R"((component
+            (core module $m
+              (memory (export "mem") 1)
+              (func (export "dtor") (param i32)
+                (i32.store (i32.const 0) (i32.add (i32.load (i32.const 0)) (i32.const 1))))
+              (func (export "count") (result i32) (i32.load (i32.const 0)))
+              (func (export "peek") (param i32) (result i32) (local.get 0)))
+            (core instance $i (instantiate $m))
+            (type $r (resource (rep i32) (dtor (core func $i "dtor"))))
+            (core func $new (canon resource.new $r))
+            (core module $n
+              (import "" "new" (func $new (param i32) (result i32)))
+              (func (export "make") (param i32) (result i32) (call $new (local.get 0))))
+            (core instance $j (instantiate $n (with "" (instance (export "new" (func $new))))))
+            (export $re "r" (type $r))
+            (func (export "make") (param "rep" u32) (result (own $re)) (canon lift (core func $j "make")))
+            (func (export "peek") (param "self" (borrow $re)) (result u32) (canon lift (core func $i "peek")))
+            (func (export "count") (result u32) (canon lift (core func $i "count")))))";
+}
+
+/// Calls the one-handle function @p name of @p instance with @p handle.
+[[nodiscard]] CallResult callWithResource(isoline::component::api::ComponentInstance& instance,
+                                          std::string_view name,
+                                          ResourceValue handle)
+{
+    auto const function = lookup(instance, name);
+    REQUIRE(function.has_value());
+    auto builder = instance.argumentsFor(*function);
+    REQUIRE(builder.has_value());
+    builder->resource(handle);
+    auto const built = builder->finish();
+    REQUIRE(built.has_value());
+    return instance.call(*function, *built);
+}
+} // namespace
+
+TEST_CASE("HostResources.hostBorrowOfAGuestResourceMustBeAlive")
+{
+    // A borrow the host passes into its implementer lowers to the bare representation: one kept past its
+    // own's drop, or one made by hand, would hand the guest a representation it freed.
+    auto harness = ApiHarness {};
+    auto const component = harness.load(componentText(guestResourceWithPeek()));
+    auto store = harness.store();
+    auto instance = instanceOf(store.instantiate(component, Linker { ComponentConfig {} }));
+    auto const made = callWith(instance, "make", { 9 });
+    REQUIRE(made.has_value());
+    auto const own = made->root(0).resource();
+    REQUIRE(instance.hostHolds(own) == 1);
+    auto const borrowOf = [&](uint32_t rep) {
+        return ResourceValue { .type = own.type, .rep = rep, .ownership = Ownership::Borrow };
+    };
+    auto const refused = [&](ResourceValue borrow) {
+        auto const error = failureOf(callWithResource(instance, "peek", borrow));
+        CHECK(error.failure == ComponentCallFailure::ArgumentMismatch);
+        CHECK_FALSE(store.isLockedDown());
+    };
+
+    CHECK(u32Of(callWithResource(instance, "peek", borrowOf(9))) == 9);
+    refused(borrowOf(77)); // forged: the host holds no own of rep 77
+    REQUIRE(store.drop(own).has_value());
+    CHECK(u32Of(callWith(instance, "count")) == 1);
+    refused(borrowOf(9)); // kept past the drop
+    CHECK(u32Of(callWith(instance, "count")) == 1);
+
+    // Typed, the same: a borrow taken of an Own and kept past typed::drop().
+    struct Peeked
+    {
+    };
+    using isoline::component::api::typed::Borrow;
+    using isoline::component::api::typed::Own;
+    using isoline::component::api::typed::TypedFunction;
+    auto typedStore = harness.store();
+    auto typedInstance = instanceOf(typedStore.instantiate(component, Linker { ComponentConfig {} }));
+    auto make = TypedFunction<Own<Peeked>(uint32_t)>::bind(typedInstance, "make");
+    auto peek = TypedFunction<uint32_t(Borrow<Peeked>)>::bind(typedInstance, "peek");
+    REQUIRE(make.has_value());
+    REQUIRE(peek.has_value());
+    auto typedOwn = (*make)(uint32_t { 9 });
+    REQUIRE(typedOwn.has_value());
+    auto const kept = typedOwn->borrow();
+    auto const before = (*peek)(kept);
+    REQUIRE(before.has_value());
+    CHECK(*before == 9);
+    REQUIRE(isoline::component::api::typed::drop(typedStore, *typedOwn).has_value());
+    auto const after = (*peek)(kept);
+    REQUIRE_FALSE(after.has_value());
+    CHECK(after.error().failure == ComponentCallFailure::ArgumentMismatch);
+    CHECK_FALSE(typedStore.isLockedDown());
+}
 
 TEST_CASE("ComponentInstance.exportedModulesAndResources")
 {
