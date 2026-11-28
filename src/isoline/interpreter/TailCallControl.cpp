@@ -44,6 +44,16 @@ std::array<Handler, OperationCount> const& controlHandlers() noexcept
     return Handlers;
 }
 
+Exit trapExit(Word const* /*pc*/,
+              Slot* /*fp*/,
+              Context* context,
+              std::byte* /*memory0*/,
+              uint64_t flow,
+              uint64_t stepsLeft)
+{
+    return leaveTrapFlow(*context, stepsLeft, static_cast<Flow>(flow));
+}
+
 std::span<Word const> tailCallHeaderWords() noexcept
 {
     static auto const words = [] {

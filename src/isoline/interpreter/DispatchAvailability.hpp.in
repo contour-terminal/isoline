@@ -39,10 +39,6 @@ inline constexpr auto TailCallProbeFamilies = std::to_array<std::string_view>({ 
 /// The probe row whose spelling this build's tail calls use; empty when none passed or none was tried.
 inline constexpr auto PassedProbeRow = std::string_view { "@ISOLINE_INTERPRETER_PASSED_PROBE_ROW@" };
 
-/// The cold-call probe row whose convention leaveTrappedWith() is declared with (ISOLINE_INTERPRETER_COLD_CALL);
-/// empty when none passed.
-inline constexpr auto ColdCallRow = std::string_view { "@isolineColdCallRow@" };
-
 /// The compiler the build was configured with, as CMake names it (CMAKE_CXX_COMPILER_ID).
 inline constexpr auto CompilerFamily = std::string_view { "@CMAKE_CXX_COMPILER_ID@" };
 
@@ -59,12 +55,6 @@ inline constexpr auto TailCallSetting = std::string_view { "@ISOLINE_INTERPRETER
 
 // The spelling of a guaranteed tail call, which only the tail-call handler files use.
 @ISOLINE_INTERPRETER_MUSTTAIL_DEFINITION@
-
-// What a cold call that every operation's body may make is declared with (leaveTrappedWith(), Context.hpp): a
-// calling convention under which the callee keeps the caller's registers, where a cold-call probe row passed
-// (ISOLINE_COLD_CALL_PROBE_ROWS), so that a handler whose only call is its trapping path saves and restores
-// no callee-saved register on every run of its hot path.
-@ISOLINE_INTERPRETER_COLD_CALL_DEFINITION@
 
 // What every operation's body is declared with (Operations.hpp), and the call path's steps (Interpreter.cpp):
 // inlined into the dispatch that runs it, always, in the files CMake's forced-body row names (the dispatch files

@@ -51,13 +51,6 @@ function(isoline_write_dispatch_availability header row)
         list(APPEND compiled TailCall)
         set(ISOLINE_INTERPRETER_MUSTTAIL_DEFINITION "#define ISOLINE_INTERPRETER_MUSTTAIL [[${row}]]")
     endif()
-    # Defined everywhere, empty where no cold-call row passed (isolineColdCallRow).
-    if(isolineColdCallRow)
-        set(ISOLINE_INTERPRETER_COLD_CALL_DEFINITION "#define ISOLINE_INTERPRETER_COLD_CALL [[${isolineColdCallRow}]]")
-    else()
-        set(ISOLINE_INTERPRETER_COLD_CALL_DEFINITION
-            "// No convention that keeps the caller's registers: the cold calls are plain ones.\n#define ISOLINE_INTERPRETER_COLD_CALL")
-    endif()
     # The compiled dispatches in the name rows' order, which is the enumerators': the most portable first.
     set(dispatches)
     foreach(nameRow IN LISTS isolineDispatchNameRows)
@@ -230,38 +223,6 @@ function(isoline_probe_tail_call resultVar)
     endforeach()
     set(${resultVar} "" PARENT_SCOPE)
 endfunction()
-
-## @brief Probes each cold-call row in turn (ISOLINE_COLD_CALL_PROBE_ROWS), and sets @p resultVar to the first
-## whose spelling ColdCallProbe.cpp compiles with the target policy's flags and warnings as errors, or to "".
-function(isoline_probe_cold_call resultVar)
-    isoline_target_policy_flags(compileOptions linkOptions)
-    isoline_dispatch_probe_errors(errorOptions)
-    list(APPEND compileOptions ${errorOptions})
-    if(CMAKE_BUILD_TYPE)
-        set(CMAKE_TRY_COMPILE_CONFIGURATION "${CMAKE_BUILD_TYPE}")
-    endif()
-    set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
-    foreach(row IN LISTS ISOLINE_COLD_CALL_PROBE_ROWS)
-        # Probed at every configure, never cached, as the dispatch rows are.
-        try_compile(probePassed
-            SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/ColdCallProbe.cpp"
-            COMPILE_DEFINITIONS ${compileOptions} "-DISOLINE_COLD_CALL_ROW=${row}"
-            CXX_STANDARD 23
-            CXX_STANDARD_REQUIRED ON
-            CXX_EXTENSIONS OFF
-            NO_CACHE)
-        if(probePassed)
-            message(STATUS "[isoline] cold-call probe row ${row}: passed")
-            set(${resultVar} "${row}" PARENT_SCOPE)
-            return()
-        endif()
-        message(STATUS "[isoline] cold-call probe row ${row}: failed")
-    endforeach()
-    set(${resultVar} "" PARENT_SCOPE)
-endfunction()
-
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ColdCallProbe.cpp)
-isoline_probe_cold_call(isolineColdCallRow)
 
 if(ISOLINE_INTERPRETER_DISPATCH_THREADED STREQUAL "AUTO")
     # An edit of the file the probe compiles, or of the spelling it includes, probes again.

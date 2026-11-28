@@ -1251,11 +1251,10 @@ Flow leaveTrapped(Context& context, uint64_t stepsLeft, Trap trap) noexcept
     return leaveAbruptly(context, stepsLeft, Abrupt { trap });
 }
 
-ISOLINE_INTERPRETER_COLD_CALL Flow leaveTrappedWith(Context& context,
-                                                    uint64_t stepsLeft,
-                                                    TrapCode code) noexcept
+Exit leaveTrapFlow(Context& context, uint64_t stepsLeft, Flow flow) noexcept
 {
-    return leaveTrapped(context, stepsLeft, Trap { code });
+    static_cast<void>(leaveTrapped(context, stepsLeft, Trap { trapCodeOf(flow) }));
+    return Exit::Trapped;
 }
 
 Flow leaveAbruptly(Context& context, uint64_t stepsLeft, Abrupt abrupt) noexcept

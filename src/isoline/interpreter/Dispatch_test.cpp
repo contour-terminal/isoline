@@ -179,19 +179,6 @@ TEST_CASE("Dispatch.threadedProbeIsExercised")
         CHECK_FALSE(isAvailable(Dispatch::Threaded));
 }
 
-TEST_CASE("Dispatch.coldCallProbeIsExercised")
-{
-    // Clang has kept the caller's registers across a preserve_most call on x86-64 and AArch64 for a decade,
-    // so a probe that fails there has broken; GCC and MSVC have no such convention, and get a plain call.
-    // clang-cl is Clang behind MSVC's front end, and has it.
-    if (configured::CompilerFamily == "GNU" || configured::CompilerFamily == "MSVC")
-        CHECK(configured::ColdCallRow.empty());
-#if (defined(__x86_64__) || defined(__aarch64__)) && !defined(_WIN32)
-    if (configured::CompilerFamily == "Clang" || configured::CompilerFamily == "AppleClang")
-        CHECK(configured::ColdCallRow == "clang::preserve_most");
-#endif
-}
-
 TEST_CASE("Dispatch.threadedHeaderWordsAreOffsets")
 {
     // Threaded code names an operation by its label's offset from the dispatch's base label, biased, never by

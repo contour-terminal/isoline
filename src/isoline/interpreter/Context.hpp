@@ -3,7 +3,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
+#include <type_traits>
+#include <utility>
 
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/DispatchAvailability.hpp>
@@ -36,21 +39,39 @@ enum class Exit : uint8_t
 };
 
 /// What an operation's body tells the dispatch: go on to the operation at the new pc, or stop.
+///
+/// A body's own trap of a fixed code (an out-of-bounds access, a division by zero) is a Flow of its own, from
+/// FirstTrapFlow on, that names the code (trapFlow()): the body leaves with a value, making no call and
+/// writing nothing, and the dispatch records the trap and commits the countdown once, as it leaves
+/// (exitWith()). A handler or loop whose only call was its trap's then makes none on its hot path, and keeps
+/// its arguments in their registers without saving any.
 enum class Flow : uint8_t
 {
-    Continue, ///< Run the operation the pc points at now.
-    Returned, ///< Stop: the invocation's function returned (Exit::Returned).
-    Trapped,  ///< Stop: it ended abruptly, a trap or an uncaught exception (Exit::Trapped).
+    Continue = 0,      ///< Run the operation the pc points at now.
+    Returned = 1,      ///< Stop: the invocation's function returned (Exit::Returned).
+    Trapped = 2,       ///< Stop: it ended abruptly, recorded already: a trap or an uncaught exception.
+    FirstTrapFlow = 8, ///< Stop with the trap of code (this - FirstTrapFlow), not recorded yet.
 };
 
-/// The Exit a body's stopping Flow ends execution with.
-/// Precondition: @p flow is not Flow::Continue.
-/// @param flow How the body stopped.
-/// @return The Exit.
-[[nodiscard]] constexpr Exit exitOf(Flow flow) noexcept
+/// The Flow a body leaves with for the trap of @p code, which the dispatch records as it leaves.
+/// @param code Why it stops.
+/// @return The Flow.
+[[nodiscard]] constexpr Flow trapFlow(runtime::TrapCode code) noexcept
 {
-    return flow == Flow::Returned ? Exit::Returned : Exit::Trapped;
+    return static_cast<Flow>(std::to_underlying(Flow::FirstTrapFlow) + std::to_underlying(code));
 }
+
+/// The trap code of @p flow, a trap's Flow (trapFlow()).
+/// @param flow The Flow, Flow::FirstTrapFlow or above.
+/// @return Its code.
+[[nodiscard]] constexpr runtime::TrapCode trapCodeOf(Flow flow) noexcept
+{
+    return static_cast<runtime::TrapCode>(std::to_underlying(flow) - std::to_underlying(Flow::FirstTrapFlow));
+}
+
+static_assert(std::to_underlying(runtime::LastTrapCode) + std::to_underlying(Flow::FirstTrapFlow)
+                  <= std::numeric_limits<std::underlying_type_t<Flow>>::max(),
+              "every trap code has a Flow");
 
 /// A tail-call handler: runs the operation at @p pc, then tail-calls the next one's.
 ///
@@ -203,19 +224,28 @@ void dropElementSegment(Context& context, uint32_t segment) noexcept;
 /// @return Flow::Trapped.
 [[nodiscard]] Flow leaveTrapped(Context& context, uint64_t stepsLeft, runtime::Trap trap) noexcept;
 
-/// Stops execution with a trap of @p code and no detail, out of line, as leaveTrapped() does: what an
-/// operation's body calls on its unlikely trapping path, so that the trap is made out of line too, and the
-/// handler or loop that inlines the body keeps no frame slot for it (a Trap passed by value takes one, and,
-/// under -fstack-protector-strong, a canary check on every run of the handler). Declared a cold call
-/// (ISOLINE_INTERPRETER_COLD_CALL): where the compiler has the convention, the callee keeps the handler's
-/// registers, so a handler saves none on its hot path for this call.
+/// Records the trap of @p flow, a trap's Flow (trapFlow()), and commits the countdown, as leaveTrapped()
+/// does: what exitWith() returns for one, called in tail position, so that the dispatch it leaves keeps no
+/// frame for it.
 /// @param context The invocation.
 /// @param stepsLeft The countdown.
-/// @param code Why it stops.
-/// @return Flow::Trapped.
-[[nodiscard]] ISOLINE_INTERPRETER_COLD_CALL Flow leaveTrappedWith(Context& context,
-                                                                  uint64_t stepsLeft,
-                                                                  runtime::TrapCode code) noexcept;
+/// @param flow The trap's Flow.
+/// @return Exit::Trapped.
+[[nodiscard]] Exit leaveTrapFlow(Context& context, uint64_t stepsLeft, Flow flow) noexcept;
+
+/// The Exit a body's stopping Flow ends execution with, leaving the trap a trap's Flow names first
+/// (leaveTrapFlow()): what every dispatch returns once a body stops.
+/// Precondition: @p flow is not Flow::Continue.
+/// @param context The invocation.
+/// @param stepsLeft The countdown, as the body that stopped left it.
+/// @param flow How the body stopped.
+/// @return The Exit.
+[[nodiscard]] inline Exit exitWith(Context& context, uint64_t stepsLeft, Flow flow) noexcept
+{
+    if (flow >= Flow::FirstTrapFlow) [[unlikely]]
+        return leaveTrapFlow(context, stepsLeft, flow);
+    return flow == Flow::Returned ? Exit::Returned : Exit::Trapped;
+}
 
 /// Stops execution with @p abrupt, out of line: commits the countdown to the store, as every way out of
 /// running code does, and records how it ended.

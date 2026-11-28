@@ -23,7 +23,7 @@ Exit runSwitch(State entry) noexcept
 #include <isoline/interpreter/Operations.def>
         }
         if (flow != Flow::Continue) [[unlikely]]
-            return exitOf(flow);
+            return exitWith(*state.context, state.stepsLeft, flow);
     }
 }
 

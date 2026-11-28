@@ -149,15 +149,13 @@ instruction counts from `benchmarks/baseline-instructions.json`.
   calls 461 KB. `libisoline_core.a`'s whole text: 3.40 MB (Clang), 4.33 MB (GCC).
 - **Where a guest is slower than WAMR, and why** (instructions per iteration, callgrind, Clang release,
   tail-call dispatch, after Task 19b's fix round):
-  - *shootout-matrix* (102'131 against WAMR's 79'121): `i32.load` is 55 % of its instructions, and every
-    load carries the Spectre mask (six instructions: the bytes left, two `or`s, the sign test and the
-    `cmov`, which WAMR does not have) and a 64-bit effective address. The handler's six callee-saved
-    registers, saved and restored on every load for its cold trap call alone, are gone
-    (`ISOLINE_INTERPRETER_COLD_CALL`, `clang::preserve_most`: 119'109 before). Switch and Threaded run
-    every load in the one loop function, whose registers are saved once per invocation.
-  - *shootout-ed25519* (55'137'568 against 56'793'636): now below WAMR under Clang's tail calls; GCC's
-    builds, which have no cold-call convention, keep the register saves of every handler with a trap path
-    (64-bit multiplies and their carries, loads and stores).
+  - *shootout-matrix*: `i32.load` was 55 % of its instructions. A load whose address an `i32.add` computes right
+    before it is one operation now (the load's added twin, `LoweringRow::added`), an i32 access's Spectre mask
+    is one sign instead of three (`maskedOffset()`), and a body's fixed trap is a value the dispatch records as
+    it leaves (`trapFlow()`, `exitWith()`), so no handler saves a register for a trap's call. What remains over
+    WAMR is the mask's select and a 64-bit effective address on every load, which WAMR does not compute.
+  - *shootout-ed25519*: 64-bit multiplies and their carries, loads and stores; below WAMR under Clang's tail
+    calls once the trap calls were gone.
   - *shootout-memmove* (32'753'248 against 29'712'058): 71 % is glibc's `memmove`, the same in both; the rest
     is per `memory.copy`, some 144'000 an iteration: the operation's out-of-line body, two out-of-line
     `Store::memory()` lookups, its Spectre-masked ranges, and the bulk loop's `BulkGranule` poll before every

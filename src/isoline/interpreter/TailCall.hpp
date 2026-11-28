@@ -28,12 +28,23 @@ static_assert(sizeof(Handler) == sizeof(Word), "a handler's address is a code wo
 /// tail call skipping over cleanups"), and a noexcept function's terminate scope is one. The body's registers
 /// live in an inner scope and go back into the parameters, so that no local whose address the body took is
 /// alive at the tail call: GCC refuses one (-Wmaybe-musttail-local-addr) wherever the body is not inlined.
+/// Where a handler whose body left with a trap's Flow (trapFlow()) goes: of a handler's own shape, so that
+/// the handler reaches it by a guaranteed tail call with its registers as they are, the Flow in memory0Size's
+/// register, which no handler reads past it. Records the trap and commits the countdown (leaveTrapFlow()).
+/// @param context The invocation.
+/// @param flow The trap's Flow.
+/// @param stepsLeft The countdown.
+/// @return Exit::Trapped.
+[[nodiscard]] Exit trapExit(
+    Word const* pc, Slot* fp, Context* context, std::byte* memory0, uint64_t flow, uint64_t stepsLeft);
+
 template <OperationId Id>
 [[nodiscard]] Exit handler(
     Word const* pc, Slot* fp, Context* context, std::byte* memory0, uint64_t memory0Size, uint64_t stepsLeft)
 {
     // A body that could throw would leave the handler, which is not noexcept, by an exception.
     static_assert(noexcept(operation<Id>(std::declval<State&>())));
+    auto flow = Flow::Continue;
     {
         auto state = State { .pc = pc,
                              .fp = fp,
@@ -41,13 +52,20 @@ template <OperationId Id>
                              .memory0 = memory0,
                              .memory0Size = memory0Size,
                              .stepsLeft = stepsLeft };
-        if (auto const flow = operation<Id>(state); flow != Flow::Continue) [[unlikely]]
-            return exitOf(flow);
+        flow = operation<Id>(state);
         pc = state.pc;
         fp = state.fp;
         memory0 = state.memory0;
         memory0Size = state.memory0Size;
         stepsLeft = state.stepsLeft;
+    }
+    if (flow != Flow::Continue) [[unlikely]]
+    {
+        // A trap's Flow leaves through trapExit(), every register in place but the one it takes the Flow in.
+        if (flow >= Flow::FirstTrapFlow)
+            ISOLINE_INTERPRETER_MUSTTAIL return trapExit(
+                pc, fp, context, memory0, std::to_underlying(flow), stepsLeft);
+        return exitWith(*context, stepsLeft, flow);
     }
     ISOLINE_INTERPRETER_MUSTTAIL return std::bit_cast<Handler>(*pc)(
         pc, fp, context, memory0, memory0Size, stepsLeft);

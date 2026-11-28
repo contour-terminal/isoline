@@ -81,13 +81,6 @@ set(ISOLINE_THREADED_PROBE_FRONTENDS "GNU")
 set(ISOLINE_TAILCALL_PROBE_ROWS "gnu::musttail" "clang::musttail")
 set(ISOLINE_TAILCALL_PROBE_FAMILIES "GNU" "Clang AppleClang")
 
-# The cold-call probe rows (src/isoline/interpreter/CMakeLists.txt): calling conventions under which a callee
-# keeps the caller's registers, so that a handler whose only call is its cold trapping path (leaveTrappedWith())
-# saves no callee-saved register on its hot path. interpreter/ColdCallProbe.cpp is compiled with each spelling,
-# with the target policy's own flags and warnings as errors, and the first that compiles is the build's; where
-# none does (GCC, MSVC, a target the convention does not support), the call is a plain one.
-set(ISOLINE_COLD_CALL_PROBE_ROWS "clang::preserve_most")
-
 # How many times longer than its own TIMEOUT a unit-test area (src/isoline/CMakeLists.txt) may run: 1 where the
 # tests run natively, 4 where CMAKE_CROSSCOMPILING_EMULATOR runs them (qemu, wine), whose slowest area runs about
 # 8 times slower than natively and still ends well within it.

@@ -528,11 +528,10 @@ template <OperationId Id, auto Kernel, typename... Operands>
     auto const result = Kernel(operands...);
     if constexpr (detail::IsExpected<std::remove_cv_t<decltype(result)>>)
     {
-        // A numeric kernel's trap is a code alone (runtime::trap(), numerics/): passed as one, out of line,
-        // so that the handler keeps no Trap in its frame, nor a canary check on every run
-        // (leaveTrappedWith()).
+        // A numeric kernel's trap is a code alone (runtime::trap(), numerics/): left as its Flow, which the
+        // dispatch records, so that the handler keeps no Trap in its frame and makes no call (trapFlow()).
         if (!result) [[unlikely]]
-            return leaveTrappedWith(*state.context, state.stepsLeft, result.error().code);
+            return trapFlow(result.error().code);
         state.fp[destination] = detail::encode(*result);
         return next<Id>(state);
     }
@@ -725,7 +724,7 @@ template <OperationId Id>
     else if constexpr (Addressing == binary::AddressType::I32)
         address = static_cast<uint32_t>(slot);
     if (!accessFits<Addressing, Width>(address, offset, size)) [[unlikely]]
-        return leaveTrappedWith(*state.context, state.stepsLeft, runtime::TrapCode::OutOfBoundsMemoryAccess);
+        return trapFlow(runtime::TrapCode::OutOfBoundsMemoryAccess);
     auto* const bytes = base + maskedOffset<Addressing, Width>(address + offset, size);
     if constexpr (Vector && Access.access == binary::MemoryAccessKind::Store)
         storeVectorBytes<Access>(bytes, vectorAt(fp, slotOperand<1>(state.pc)), lane);
@@ -965,7 +964,7 @@ template <OperationId Id>
         auto const index = elementChecked(narrowToAddressType(fp[slotOperand<IndexOperand>(pc)], type),
                                           table.elements.size());
         if (!index) [[unlikely]]
-            return leaveTrappedWith(context, state.stepsLeft, runtime::TrapCode::OutOfBoundsTableAccess);
+            return trapFlow(runtime::TrapCode::OutOfBoundsTableAccess);
         if constexpr (Id == OperationId::TableGet)
             storeReference(table.elements[*index], referenceSlots(fp, slotOperand<0>(pc)));
         else
@@ -1251,7 +1250,7 @@ template <OperationId Id>
     auto* fp = state.fp;
     auto const* pc = state.pc;
     if constexpr (Id == OperationId::Unreachable)
-        return leaveTrappedWith(*state.context, state.stepsLeft, runtime::TrapCode::Unreachable);
+        return trapFlow(runtime::TrapCode::Unreachable);
     else if constexpr (Id == OperationId::Nop)
         return next<Id>(state);
     else if constexpr (Id == OperationId::Move64)
@@ -1346,7 +1345,7 @@ template <OperationId Id>
     else if constexpr (Id == OperationId::RefAsNonNull)
     {
         if (isNullReference(fp[slotOperand<1>(pc)])) [[unlikely]]
-            return leaveTrappedWith(*state.context, state.stepsLeft, runtime::TrapCode::NullReference);
+            return trapFlow(runtime::TrapCode::NullReference);
         moveSlots(fp, slotOperand<0>(pc), slotOperand<1>(pc), 2);
         return next<Id>(state);
     }

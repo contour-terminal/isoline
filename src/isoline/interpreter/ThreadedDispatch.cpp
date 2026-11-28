@@ -64,7 +64,7 @@ ISOLINE_INTERPRETER_THREADED_FUNCTION Exit threadedDispatch(State entry,
     void* target = nullptr;
 dispatchBase:
     if (flow != Flow::Continue) [[unlikely]]
-        return exitOf(flow);
+        return exitWith(*state.context, state.stepsLeft, flow);
     ISOLINE_INTERPRETER_THREADED_JUMP(target, origin, *state.pc);
 
 // The end of every operation's body: where the build optimizes, the check of its flow and its own jump to the
@@ -72,9 +72,9 @@ dispatchBase:
 // operation, as every value of a label's own check and jump would take a stack slot of its own, at every
 // label (8 KiB in all under ASan, in the frame a host re-entry nests).
 #ifdef __OPTIMIZE__
-    #define ISOLINE_INTERPRETER_THREADED_NEXT    \
-        if (flow != Flow::Continue) [[unlikely]] \
-            return exitOf(flow);                 \
+    #define ISOLINE_INTERPRETER_THREADED_NEXT                       \
+        if (flow != Flow::Continue) [[unlikely]]                    \
+            return exitWith(*state.context, state.stepsLeft, flow); \
         ISOLINE_INTERPRETER_THREADED_JUMP(target, origin, *state.pc)
 #else
     #define ISOLINE_INTERPRETER_THREADED_NEXT __extension__({ goto*(__extension__ && dispatchBase); })
