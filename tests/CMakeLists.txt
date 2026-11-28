@@ -14,6 +14,7 @@ endif()
 add_subdirectory(differential)
 # The module generator and the fuzz targets, on the differential harness.
 add_subdirectory(fuzz)
+add_subdirectory(encoding)
 
 # The spec runner's self-test: a script with wrong assertions the runner must report and fail on.
 # Two are wrong in their values (1 + 2 is not 4, and dividing by zero is no overflow). The rest pin
@@ -797,6 +798,7 @@ set(isolineContractRows
     "Contract.Engine.interpreterDispatchMustBeAvailable|engines::rowOf\\(_config\\.engine\\)->dispatch == engines::DispatchUse::None \\|\\| interpreter::isAvailable\\(_config\\.dispatch\\)"
     "Contract.Engine.knownEngine|engines::rowOf\\(_config\\.engine\\) != nullptr"
     "Contract.Function.moveAssignmentStaysInItsArena|_memory == other\\._memory"
+    "Contract.Registers.registerRowOfARegister|reg\\.number < RegistersPerFile"
     "Contract.Function.removeBlocksKeepsTheEntry|index != 0 && index < _blocks\\.size\\(\\) && \\(!previous \\|\\| \\*previous < index\\)"
     "Contract.Function.removeBlocksLeavesNoEdgeIntoThem|target != Unnumbered"
     "Contract.Rewrite.substitutionRefusesACycle|resolve\\(to\\) != from"
