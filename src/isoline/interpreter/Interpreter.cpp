@@ -521,12 +521,11 @@ class Invocation final: public runtime::IExceptionRoots
         auto* const arguments = state.fp + site.argumentSlot;
         if (site.mode == CallMode::Tail)
             return tailCall(state, *callee, arguments);
-        // Copied: entering the callee's frame grows the frames, which may move them.
-        auto const caller = _frames.back();
         if (auto const polled = _context.gate.poll(PollSite::FunctionEntry, state.stepsLeft); !polled)
             return stopping(state, leaveTrapped(_context, state.stepsLeft, polled.error()));
         if (callee->host != nullptr)
         {
+            auto const& caller = _frames.back();
             if (auto const called =
                     callHost(state.stepsLeft, *callee->host, caller.instanceAddress, arguments, arguments);
                 !called)
@@ -544,13 +543,16 @@ class Invocation final: public runtime::IExceptionRoots
             state.pc += site.words;
             return { .state = state, .flow = Flow::Continue };
         }
+        // What the call needs of the caller's record, read before entering the callee's frame pushes one.
+        auto const callerChunk = _frames.back().chunk;
+        auto const* const callerInstance = _frames.back().instance;
         auto const entered =
-            enterFrame(*callee, arguments, caller.chunk, caller.chunk + 1, state.pc + site.words, arguments);
+            enterFrame(*callee, arguments, callerChunk, callerChunk + 1, state.pc + site.words, arguments);
         if (!entered)
             return stopping(state, leaveTrapped(_context, state.stepsLeft, entered.error()));
         state.pc = callee->function->code.data();
         state.fp = *entered;
-        switchMemory0(state, caller.instance);
+        switchMemory0(state, callerInstance);
         return { .state = state, .flow = Flow::Continue };
     }
 
@@ -560,10 +562,13 @@ class Invocation final: public runtime::IExceptionRoots
         auto const* const results = state.fp + resultSlot;
         if (_frames.size() == 1)
             return stopping(state, leaveReturning(_context, state.stepsLeft, results));
-        auto const ending = _frames.back();
+        // Read before leaveFrame() pops the record.
+        auto const& ending = _frames.back();
         moveSlots(ending.results, results, ending.function->resultSlots);
+        auto const* const returnPc = ending.returnPc;
+        auto const* const from = ending.instance;
         leaveFrame();
-        return resumeCaller(state, ending.returnPc, ending.instance);
+        return resumeCaller(state, returnPc, from);
     }
 
     /// Runs memory.grow from the current frame (growMemory()).
