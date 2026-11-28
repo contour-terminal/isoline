@@ -329,8 +329,44 @@ template <>
 inline constexpr auto ScalarKernel<binary::Opcode::I64TruncSatF64U> = &numerics::truncSaturating<runtime::I64, uint64_t, runtime::F64>;
 // clang-format on
 
+/// The kernel of a BinaryImmediate twin, the instruction's own (ScalarKernel) but for a division's and a
+/// remainder's: their divisor folds only where it cannot trap (LoweringRow::fold), so the twin runs
+/// unchecked.
+template <binary::Opcode Opcode>
+inline constexpr auto FoldedKernel = ScalarKernel<Opcode>;
+
+// clang-format off
+template <>
+inline constexpr auto FoldedKernel<binary::Opcode::I32DivS> = &numerics::divSUnchecked<runtime::I32>;
+template <>
+inline constexpr auto FoldedKernel<binary::Opcode::I32DivU> = &numerics::divUUnchecked<runtime::I32>;
+template <>
+inline constexpr auto FoldedKernel<binary::Opcode::I32RemS> = &numerics::remSUnchecked<runtime::I32>;
+template <>
+inline constexpr auto FoldedKernel<binary::Opcode::I32RemU> = &numerics::remUUnchecked<runtime::I32>;
+template <>
+inline constexpr auto FoldedKernel<binary::Opcode::I64DivS> = &numerics::divSUnchecked<runtime::I64>;
+template <>
+inline constexpr auto FoldedKernel<binary::Opcode::I64DivU> = &numerics::divUUnchecked<runtime::I64>;
+template <>
+inline constexpr auto FoldedKernel<binary::Opcode::I64RemS> = &numerics::remSUnchecked<runtime::I64>;
+template <>
+inline constexpr auto FoldedKernel<binary::Opcode::I64RemU> = &numerics::remUUnchecked<runtime::I64>;
+// clang-format on
+
 namespace detail
 {
+    /// The kernel an operation of @p Form runs for instruction @p Opcode: FoldedKernel for an immediate twin,
+    /// ScalarKernel otherwise.
+    template <OperationForm Form, binary::Opcode Opcode>
+    [[nodiscard]] consteval auto kernelOf() noexcept
+    {
+        if constexpr (Form == OperationForm::BinaryImmediate)
+            return FoldedKernel<Opcode>;
+        else
+            return ScalarKernel<Opcode>;
+    }
+
     /// The operand and result types of a kernel.
     template <typename>
     struct KernelSignature;
@@ -549,9 +585,10 @@ template <OperationId Id>
 {
     constexpr auto RowIndex = detail::numericRowOf(Id);
     static_assert(RowIndex != detail::NoRow, "a numeric operation is some instruction's lowering");
-    constexpr auto Kernel = ScalarKernel<LoweringRows[RowIndex].opcode>;
-    using Signature = detail::SignatureOf<Kernel>;
     constexpr auto Form = operationRow(Id).form;
+    constexpr auto Opcode = LoweringRows[RowIndex].opcode;
+    constexpr auto Kernel = detail::kernelOf<Form, Opcode>();
+    using Signature = detail::SignatureOf<Kernel>;
     auto const* fp = state.fp;
     auto const destination = slotOperand<0>(state.pc);
     auto const left = detail::decode<typename Signature::Left>(fp[slotOperand<1>(state.pc)]);

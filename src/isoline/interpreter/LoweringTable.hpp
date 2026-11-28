@@ -21,6 +21,35 @@
 namespace isoline::interpreter
 {
 
+/// Which constant right operands of a BinaryImmediate row fold into its immediate twin (LoweringRow::fold).
+enum class ImmediateFold : uint8_t
+{
+    Any,           ///< Every constant: the twin computes what the instruction does for any.
+    Divisor,       ///< An unsigned division's: any but 0, by which it traps; the twin never checks.
+    SignedDivisor, ///< A signed division's: any but 0 and -1 (a trap, an overflow or min rem -1); the twin
+                   ///< never checks.
+};
+
+/// Whether a constant right operand @p constant of @p kind folds into a BinaryImmediate row's immediate twin
+/// under the row's @p fold.
+/// @param fold The row's ImmediateFold.
+/// @param kind The operand's value kind: I32 or I64 for a division.
+/// @param constant Its bits, an i32 zero-extended (as lowering holds a constant).
+/// @return Whether it folds.
+[[nodiscard]] constexpr bool foldsImmediate(ImmediateFold fold,
+                                            binary::ValueKind kind,
+                                            uint64_t constant) noexcept
+{
+    auto const minusOne = kind == binary::ValueKind::I32 ? uint64_t { 0xFFFF'FFFF } : ~uint64_t { 0 };
+    switch (fold)
+    {
+        case ImmediateFold::Any: return true;
+        case ImmediateFold::Divisor: return constant != 0;
+        case ImmediateFold::SignedDivisor: return constant != 0 && constant != minusOne;
+    }
+    return false;
+}
+
 /// How lowering translates one instruction.
 ///
 /// A Unary, Binary or BinaryImmediate row is lowered by the table alone: its operands are popped,
@@ -43,6 +72,8 @@ struct LoweringRow
     OperationId added;     ///< For a scalar Load, the twin of memory 0 of i32 addresses whose address is the
                            ///< sum of two slots, the i32.add right before it fused (LoadAdded); otherwise
                            ///< `operation` again.
+    /// For BinaryImmediate, the constants that fold into `immediate`; otherwise Any, unread.
+    ImmediateFold fold = ImmediateFold::Any;
 
     /// Whether both rows lower alike.
     [[nodiscard]] constexpr bool operator==(LoweringRow const&) const = default;
@@ -83,6 +114,23 @@ namespace detail
                  .immediate = immediate,
                  .memory64 = operation,
                  .added = operation };
+    }
+
+    /// The row of a division or remainder, whose constant divisor folds into @p immediate where it cannot
+    /// trap
+    /// (@p fold): the twin runs without the checks (numerics::divUUnchecked() and its siblings).
+    [[nodiscard]] consteval LoweringRow divisionRow(binary::Opcode opcode,
+                                                    OperationId operation,
+                                                    OperationId immediate,
+                                                    ImmediateFold fold) noexcept
+    {
+        return { .opcode = opcode,
+                 .form = OperationForm::BinaryImmediate,
+                 .operation = operation,
+                 .immediate = immediate,
+                 .memory64 = operation,
+                 .added = operation,
+                 .fold = fold };
     }
 
     /// The row of an instruction lowered by code of its own, which emits @p operation for it.
@@ -268,10 +316,18 @@ inline constexpr auto LoweringRows = std::to_array<LoweringRow>({
     detail::foldingRow(binary::Opcode::I32Add, OperationId::I32Add, OperationId::I32AddImmediate),
     detail::foldingRow(binary::Opcode::I32Sub, OperationId::I32Sub, OperationId::I32SubImmediate),
     detail::foldingRow(binary::Opcode::I32Mul, OperationId::I32Mul, OperationId::I32MulImmediate),
-    detail::binaryRow(binary::Opcode::I32DivS, OperationId::I32DivS),
-    detail::binaryRow(binary::Opcode::I32DivU, OperationId::I32DivU),
-    detail::binaryRow(binary::Opcode::I32RemS, OperationId::I32RemS),
-    detail::binaryRow(binary::Opcode::I32RemU, OperationId::I32RemU),
+    detail::divisionRow(binary::Opcode::I32DivS,
+                        OperationId::I32DivS,
+                        OperationId::I32DivSImmediate,
+                        ImmediateFold::SignedDivisor),
+    detail::divisionRow(
+        binary::Opcode::I32DivU, OperationId::I32DivU, OperationId::I32DivUImmediate, ImmediateFold::Divisor),
+    detail::divisionRow(binary::Opcode::I32RemS,
+                        OperationId::I32RemS,
+                        OperationId::I32RemSImmediate,
+                        ImmediateFold::SignedDivisor),
+    detail::divisionRow(
+        binary::Opcode::I32RemU, OperationId::I32RemU, OperationId::I32RemUImmediate, ImmediateFold::Divisor),
     detail::foldingRow(binary::Opcode::I32And, OperationId::I32And, OperationId::I32AndImmediate),
     detail::foldingRow(binary::Opcode::I32Or, OperationId::I32Or, OperationId::I32OrImmediate),
     detail::foldingRow(binary::Opcode::I32Xor, OperationId::I32Xor, OperationId::I32XorImmediate),
@@ -286,10 +342,18 @@ inline constexpr auto LoweringRows = std::to_array<LoweringRow>({
     detail::foldingRow(binary::Opcode::I64Add, OperationId::I64Add, OperationId::I64AddImmediate),
     detail::foldingRow(binary::Opcode::I64Sub, OperationId::I64Sub, OperationId::I64SubImmediate),
     detail::foldingRow(binary::Opcode::I64Mul, OperationId::I64Mul, OperationId::I64MulImmediate),
-    detail::binaryRow(binary::Opcode::I64DivS, OperationId::I64DivS),
-    detail::binaryRow(binary::Opcode::I64DivU, OperationId::I64DivU),
-    detail::binaryRow(binary::Opcode::I64RemS, OperationId::I64RemS),
-    detail::binaryRow(binary::Opcode::I64RemU, OperationId::I64RemU),
+    detail::divisionRow(binary::Opcode::I64DivS,
+                        OperationId::I64DivS,
+                        OperationId::I64DivSImmediate,
+                        ImmediateFold::SignedDivisor),
+    detail::divisionRow(
+        binary::Opcode::I64DivU, OperationId::I64DivU, OperationId::I64DivUImmediate, ImmediateFold::Divisor),
+    detail::divisionRow(binary::Opcode::I64RemS,
+                        OperationId::I64RemS,
+                        OperationId::I64RemSImmediate,
+                        ImmediateFold::SignedDivisor),
+    detail::divisionRow(
+        binary::Opcode::I64RemU, OperationId::I64RemU, OperationId::I64RemUImmediate, ImmediateFold::Divisor),
     detail::foldingRow(binary::Opcode::I64And, OperationId::I64And, OperationId::I64AndImmediate),
     detail::foldingRow(binary::Opcode::I64Or, OperationId::I64Or, OperationId::I64OrImmediate),
     detail::foldingRow(binary::Opcode::I64Xor, OperationId::I64Xor, OperationId::I64XorImmediate),

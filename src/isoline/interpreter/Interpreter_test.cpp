@@ -335,6 +335,68 @@ TEST_CASE("Interpreter.runsArithmeticAndLoops")
     CHECK(Harness { factorial(), engine }.result(0, { i64(0) }) == i64(1));
 }
 
+TEST_CASE("Interpreter.dividesByAConstantAsTheReference")
+{
+    // A constant divisor folds into the operation's immediate twin, which runs unchecked, where it cannot
+    // trap (LoweringRow::fold); where it can (0, and -1 for a signed one), the instruction runs as lowered
+    // from any divisor. Either way, every result and every trap is the reference's, for dividends at the
+    // edges.
+    auto const engine = interpreterOfEachDispatch();
+    struct Width
+    {
+        ValueKind kind;
+        std::array<uint8_t, 4> opcodes; // div_s, div_u, rem_s, rem_u
+        std::vector<int64_t> values;
+    };
+    auto const widths = std::array {
+        Width { .kind = ValueKind::I32,
+                .opcodes = { 0x6D, 0x6E, 0x6F, 0x70 },
+                .values = { 0,
+                            1,
+                            -1,
+                            7,
+                            -7,
+                            139'968,
+                            std::numeric_limits<int32_t>::min(),
+                            std::numeric_limits<int32_t>::max() } },
+        Width { .kind = ValueKind::I64,
+                .opcodes = { 0x7F, 0x80, 0x81, 0x82 },
+                .values = { 0,
+                            1,
+                            -1,
+                            7,
+                            -7,
+                            139'968,
+                            std::numeric_limits<int64_t>::min(),
+                            std::numeric_limits<int64_t>::max() } },
+    };
+    for (auto const& width: widths)
+    {
+        auto const type = ValueType { .kind = width.kind };
+        auto const valueOf = [&](int64_t value) {
+            return width.kind == ValueKind::I32 ? i32(static_cast<int32_t>(value)) : i64(value);
+        };
+        for (auto const opcode: width.opcodes)
+        {
+            for (auto const divisor: width.values)
+            {
+                auto const constant = width.kind == ValueKind::I32 ? i32Const(static_cast<int32_t>(divisor))
+                                                                   : i64Const(divisor);
+                auto const module =
+                    functionOf({ type }, { type }, {}, code({ localGet(0), constant, op(opcode) }));
+                auto reference = Harness { module, Reference };
+                auto interpreter = Harness { module, engine };
+                for (auto const dividend: width.values)
+                {
+                    INFO("opcode " << int { opcode } << ", " << dividend << " by " << divisor);
+                    CHECK(interpreter.outcome(0, { valueOf(dividend) })
+                          == reference.outcome(0, { valueOf(dividend) }));
+                }
+            }
+        }
+    }
+}
+
 TEST_CASE("Interpreter.pollsLikeTheReference")
 {
     auto const engine = interpreterOfEachDispatch();

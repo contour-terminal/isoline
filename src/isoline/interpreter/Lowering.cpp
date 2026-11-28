@@ -749,8 +749,8 @@ namespace
             auto right = pop();
             auto left = pop();
             auto const leftSource = readable(left);
-            auto const folds =
-                row.form == OperationForm::BinaryImmediate && right.kind == EntryKind::Constant;
+            auto const folds = row.form == OperationForm::BinaryImmediate && right.kind == EntryKind::Constant
+                               && foldsImmediate(row.fold, resultTypeOf(row.opcode).kind, right.constant);
             auto const rightSource = folds ? 0 : readable(right);
             auto const result =
                 resultOf(folds ? row.immediate : row.operation, resultTypeOf(row.opcode), left.slot);

@@ -118,6 +118,35 @@ template <typename Box>
     return Box { static_cast<BitsOf<Box>>(lhs.bits * rhs.bits) };
 }
 
+/// div_s by a divisor that cannot trap: neither zero nor -1, as an immediate divisor is only where lowering
+/// folded it (interpreter::LoweringRow::fold). The quotient rounded toward zero.
+template <typename Box>
+[[nodiscard]] constexpr Box divSUnchecked(Box lhs, Box rhs) noexcept
+{
+    return fromSigned<Box>(asSigned(lhs) / asSigned(rhs));
+}
+
+/// div_u by a divisor that cannot trap, which is not zero (divSUnchecked()). The unsigned quotient.
+template <typename Box>
+[[nodiscard]] constexpr Box divUUnchecked(Box lhs, Box rhs) noexcept
+{
+    return Box { static_cast<BitsOf<Box>>(lhs.bits / rhs.bits) };
+}
+
+/// rem_s by a divisor that is neither zero nor -1 (divSUnchecked()): the remainder, signed as the dividend.
+template <typename Box>
+[[nodiscard]] constexpr Box remSUnchecked(Box lhs, Box rhs) noexcept
+{
+    return fromSigned<Box>(asSigned(lhs) % asSigned(rhs));
+}
+
+/// rem_u by a divisor that is not zero (divSUnchecked()): the unsigned remainder.
+template <typename Box>
+[[nodiscard]] constexpr Box remUUnchecked(Box lhs, Box rhs) noexcept
+{
+    return Box { static_cast<BitsOf<Box>>(lhs.bits % rhs.bits) };
+}
+
 /// div_s: the quotient rounded toward zero; traps on a zero divisor, and on min / -1, which overflows.
 template <typename Box>
 [[nodiscard]] constexpr std::expected<Box, runtime::Trap> divS(Box lhs, Box rhs) noexcept
@@ -126,7 +155,7 @@ template <typename Box>
         return runtime::trap(runtime::TrapCode::IntegerDivideByZero);
     if (asSigned(lhs) == std::numeric_limits<SignedOf<Box>>::min() && asSigned(rhs) == -1)
         return runtime::trap(runtime::TrapCode::IntegerOverflow);
-    return fromSigned<Box>(asSigned(lhs) / asSigned(rhs));
+    return divSUnchecked(lhs, rhs);
 }
 
 /// div_u: the unsigned quotient; traps on a zero divisor.
@@ -135,7 +164,7 @@ template <typename Box>
 {
     if (rhs.bits == 0)
         return runtime::trap(runtime::TrapCode::IntegerDivideByZero);
-    return Box { static_cast<BitsOf<Box>>(lhs.bits / rhs.bits) };
+    return divUUnchecked(lhs, rhs);
 }
 
 /// The remainder, signed as the dividend; min rem -1 is 0, where the host would overflow.
@@ -146,7 +175,7 @@ template <typename Box>
         return runtime::trap(runtime::TrapCode::IntegerDivideByZero);
     if (asSigned(rhs) == -1)
         return Box {};
-    return fromSigned<Box>(asSigned(lhs) % asSigned(rhs));
+    return remSUnchecked(lhs, rhs);
 }
 
 /// rem_u: the unsigned remainder; traps on a zero divisor.
@@ -155,7 +184,7 @@ template <typename Box>
 {
     if (rhs.bits == 0)
         return runtime::trap(runtime::TrapCode::IntegerDivideByZero);
-    return Box { static_cast<BitsOf<Box>>(lhs.bits % rhs.bits) };
+    return remUUnchecked(lhs, rhs);
 }
 
 /// and: the bitwise conjunction.

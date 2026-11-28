@@ -53,6 +53,7 @@ using isoline::binary::testing::code;
 using isoline::binary::testing::drop;
 using isoline::binary::testing::encodeU32;
 using isoline::binary::testing::i32Const;
+using isoline::binary::testing::i64Const;
 using isoline::binary::testing::localGet;
 using isoline::binary::testing::localSet;
 using isoline::binary::testing::ModuleBuilder;
@@ -146,6 +147,42 @@ TEST_CASE("Lowering.foldsConstantOperand")
     auto const addFive =
         functionOf({ binary::I32 }, { binary::I32 }, {}, code({ localGet(0), i32Const(5), op(0x6A) }));
     CHECK(listingOf(addFive) == "i32.add.imm s1, s0, #5\nreturn s1\n");
+}
+
+TEST_CASE("Lowering.foldsADivisorThatCannotTrap")
+{
+    auto const byConstant = [](Bytes const& constant, uint8_t opcode, ValueType type) {
+        return listingOf(functionOf({ type }, { type }, {}, code({ localGet(0), constant, op(opcode) })));
+    };
+    // Any divisor but 0 folds into an unsigned division's twin, which runs unchecked.
+    CHECK(byConstant(i32Const(7), 0x70, binary::I32) == "i32.rem_u.imm s1, s0, #7\nreturn s1\n");
+    CHECK(byConstant(i32Const(-1), 0x6E, binary::I32) == "i32.div_u.imm s1, s0, #4294967295\nreturn s1\n");
+    CHECK(byConstant(i64Const(3), 0x80, binary::I64) == "i64.div_u.imm s1, s0, #3\nreturn s1\n");
+    // Any but 0 and -1 into a signed one's: -1 overflows min / -1, and min rem -1 is the host's to overflow.
+    CHECK(byConstant(i32Const(-7), 0x6F, binary::I32) == "i32.rem_s.imm s1, s0, #4294967289\nreturn s1\n");
+    CHECK(byConstant(i64Const(5), 0x7F, binary::I64) == "i64.div_s.imm s1, s0, #5\nreturn s1\n");
+    // A divisor that traps, or overflows, stays the instruction's operand, checked as it runs.
+    CHECK(byConstant(i32Const(0), 0x70, binary::I32) == "const64 s2, #0\ni32.rem_u s1, s0, s2\nreturn s1\n");
+    CHECK(byConstant(i32Const(-1), 0x6D, binary::I32)
+          == "const64 s2, #4294967295\ni32.div_s s1, s0, s2\nreturn s1\n");
+    CHECK(byConstant(i64Const(-1), 0x81, binary::I64)
+          == "const64 s2, #18446744073709551615\ni64.rem_s s1, s0, s2\nreturn s1\n");
+    CHECK(byConstant(i64Const(0), 0x7F, binary::I64) == "const64 s2, #0\ni64.div_s s1, s0, s2\nreturn s1\n");
+}
+
+TEST_CASE("Lowering.foldsImmediateByTheRowsFold")
+{
+    using isoline::interpreter::foldsImmediate;
+    using isoline::interpreter::ImmediateFold;
+    CHECK(foldsImmediate(ImmediateFold::Any, ValueKind::I32, 0));
+    CHECK_FALSE(foldsImmediate(ImmediateFold::Divisor, ValueKind::I32, 0));
+    CHECK(foldsImmediate(ImmediateFold::Divisor, ValueKind::I32, 0xFFFF'FFFF));
+    CHECK_FALSE(foldsImmediate(ImmediateFold::SignedDivisor, ValueKind::I32, 0xFFFF'FFFF));
+    CHECK_FALSE(foldsImmediate(ImmediateFold::SignedDivisor, ValueKind::I64, ~uint64_t { 0 }));
+    // An i32's -1 is not an i64's: the i64 0xFFFF'FFFF is 2^32 - 1, which divides without trapping.
+    CHECK(foldsImmediate(ImmediateFold::SignedDivisor, ValueKind::I64, 0xFFFF'FFFF));
+    CHECK_FALSE(foldsImmediate(ImmediateFold::SignedDivisor, ValueKind::I64, 0));
+    CHECK(foldsImmediate(ImmediateFold::SignedDivisor, ValueKind::I32, 2));
 }
 
 TEST_CASE("Lowering.materializesConstantsWithoutAnImmediateTwin")
