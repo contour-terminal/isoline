@@ -74,6 +74,7 @@ dispatchBase:
     #define ISOLINE_INTERPRETER_THREADED_NEXT                       \
         if (flow != Flow::Continue) [[unlikely]]                    \
             return exitWith(*state.context, state.stepsLeft, flow); \
+        ISOLINE_INTERPRETER_THREADED_PIN(state.pc);                 \
         ISOLINE_INTERPRETER_THREADED_JUMP(target, origin, *state.pc)
 #else
     #define ISOLINE_INTERPRETER_THREADED_NEXT __extension__({ goto*(__extension__ && dispatchBase); })

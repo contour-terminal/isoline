@@ -73,6 +73,11 @@ inline constexpr auto ThreadedHeaderBias = uint64_t { 1 } << 63;
         goto*(target);                                                         \
     })
 
+/// Makes @p pc, the next operation's, a value in a register at this point: the next header is read through
+/// it, after the operation advanced it. Without it GCC keeps the operation's own pc in a second register to
+/// read the header at an offset from it, a move more in every operation (shootout-keccak: one in 12).
+#define ISOLINE_INTERPRETER_THREADED_PIN(pc) __asm__("" : "+r"(pc))
+
 /// Marks the label of the operation whose OperationId is @p id with an empty assembly statement of that
 /// operand: no instruction, but a difference between any two labels' code, so that the compiler merges no two
 /// operations whose bodies compile alike (I32Load and F32Load, say) into one label, and every operation's
