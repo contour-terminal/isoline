@@ -247,6 +247,22 @@ TEST_CASE("Translator.stepCountdownIsALoopParameter")
                         "  jump b1(v3)\n"));
 }
 
+TEST_CASE("Translator.anEdgeStoresTheCountdownForItselfAlone")
+{
+    // (loop (br_if 1 (local.get 0)) (unreachable)): the taken br_if returns, in an edge block of its own
+    // whose return stores the countdown; the continuation's trap stores it again, as the edge's store is no
+    // store on the continuation's path. (Found by the spec suite on compiled code: multi-memory/store2.)
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = { I32 }, .results = {} })
+        .function(0, {}, loop(code({ localGet(0), brIf(1), unreachable() })));
+    auto const translated = translateOf(builder);
+    auto const text = translated->text();
+    INFO(text);
+    CHECK(text.contains("b2():\n"
+                        "  store_context v2 [field=step_countdown]\n"
+                        "  trap [trap=0]\n"));
+}
+
 TEST_CASE("Translator.deterministicCanonicalizes")
 {
     auto const builder = oneFunction(FuncType { .params = { F32, F32 }, .results = { F32 } },

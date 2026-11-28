@@ -323,6 +323,8 @@ namespace
         [[nodiscard]] Outcome branchTable(binary::Instruction const& instruction);
         void emitReturn();
         [[nodiscard]] Outcome fillEdge(BlockId edge, uint32_t depth);
+        /// fillEdge()'s edge itself, without keeping what the path after it knows of the stored countdown.
+        [[nodiscard]] Outcome fillEdgeBlock(BlockId edge, uint32_t depth);
         [[nodiscard]] Outcome forwardEdge(Frame& frame,
                                           BranchKind kind,
                                           std::optional<ValueId> condition,
@@ -1461,6 +1463,16 @@ namespace
     }
 
     Translation::Outcome Translation::fillEdge(BlockId edge, uint32_t depth)
+    {
+        // The edge is a path of its own: a countdown it stores (a return's) is not stored on the path that
+        // goes on after it, whichever branch made the edge (br_if, br_table, br to a loop).
+        auto const stored = _storedCountdown;
+        auto const filled = fillEdgeBlock(edge, depth);
+        _storedCountdown = stored;
+        return filled;
+    }
+
+    Translation::Outcome Translation::fillEdgeBlock(BlockId edge, uint32_t depth)
     {
         switchTo(edge);
         auto& frame = frameAt(depth);
