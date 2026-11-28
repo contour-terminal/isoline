@@ -1193,6 +1193,30 @@ TEST_CASE("ComponentStore.movedWhileBusyIsAContractViolation", "[.contract]")
     FAIL("the store was moved mid-call without a contract violation");
 }
 
+TEST_CASE("ComponentStore.destroyedWhileBusyIsAContractViolation", "[.contract]")
+{
+    // Destroying the store from a host function while its call runs ends the process (ISOLINE_PRECONDITION),
+    // rather than free the state the call returns into. Hidden: CTest runs it alone and expects the report
+    // (isoline_component_contract_store_destroyed_while_busy).
+    ReportedContractChecks const checks;
+    auto harness = ApiHarness {};
+    auto store = std::optional<ComponentStore> {};
+    auto linker = Linker { ComponentConfig {} };
+    require(linker.defineFunction(
+        "f",
+        functionSpec({}, primitive(linker, ValueKind::U32)),
+        hostFunction([&](HostComponentContext&, Values const&, ValueBuilder& results) -> HostResult {
+            store.reset();
+            results.scalar(1);
+            return {};
+        })));
+    store.emplace(harness.store());
+    auto instance = instanceOf(store->instantiate(harness.load(callsHostF()), linker));
+    std::ignore = callWith(instance, "run");
+    std::puts("contract-test: the check let the call through");
+    FAIL("the store was destroyed mid-call without a contract violation");
+}
+
 TEST_CASE("CallError.docsMatchTable")
 {
     // The embedding guide's block is generated from the rows: it fails, printing the block as it should
