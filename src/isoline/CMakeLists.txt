@@ -341,6 +341,7 @@ if(ISOLINE_TESTING)
         "Function"
         "Guards"
         "HeapMemoryAllocator"
+        "HostBoundary"
         "HostCall"
         "HostFunction"
         "HostTarget"

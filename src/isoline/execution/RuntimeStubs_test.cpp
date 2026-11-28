@@ -16,8 +16,8 @@
 
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/machine/HostBoundary.hpp>
 #include <isoline/compiler/translation/MemoryTranslation.hpp>
-#include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/execution/RuntimeStubs.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/numerics/Float.hpp>
@@ -170,8 +170,8 @@ TEST_CASE("RuntimeStubs.tableIsComplete")
 TEST_CASE("RuntimeStubs.boundaryTypesAreWordSized")
 {
     // (amended for P6, 2026-11-26: I8) every stub parameter and result is a 32/64-bit integer or a pointer,
-    // and each is a non-member function: what compiler::x86_64::HostBoundaryFunction states.
-    using isoline::compiler::x86_64::HostBoundaryFunction;
+    // and each is a non-member function: what compiler::machine::HostBoundaryFunction states.
+    using isoline::compiler::machine::HostBoundaryFunction;
     STATIC_CHECK(HostBoundaryFunction<isoline::execution::StubFunction<0>>);
     STATIC_CHECK(HostBoundaryFunction<isoline::execution::StubFunction<1>>);
     STATIC_CHECK(HostBoundaryFunction<isoline::execution::StubFunction<2>>);
