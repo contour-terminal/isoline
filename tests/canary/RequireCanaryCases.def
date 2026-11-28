@@ -28,6 +28,7 @@ ISOLINE_REQUIRE_CANARY_CASE(normalizeAnchorOutOfRange, "normalize-anchor-out-of-
 ISOLINE_REQUIRE_CANARY_CASE(storeDefineNullFunction, "store-define-null-function", contract, "function != nullptr")
 ISOLINE_REQUIRE_CANARY_CASE(threadPreparationOfNothing, "thread-preparation-of-nothing", contract, "_resource != nullptr")
 ISOLINE_REQUIRE_CANARY_CASE(byteReaderOffsetWraps, "byte-reader-offset-wraps", post, "absolute >= _baseOffset")
+ISOLINE_REQUIRE_CANARY_CASE(conventionRowOfAnotherArchitecture, "convention-row-of-another-architecture", require, "static_cast<std::size_t>[(]convention[)] < ConventionTable[.]size[(][)]")
 // The positions a contract-spelled check must be evaluated in (CheckPositions.hpp), both macros.
 ISOLINE_REQUIRE_CANARY_CASE(positionPreconditionFirst, "precondition-first", contract, "entryRounds == 0")
 ISOLINE_REQUIRE_CANARY_CASE(positionPreconditionInBracelessIf, "precondition-in-braceless-if", contract, "ifRounds == 0")

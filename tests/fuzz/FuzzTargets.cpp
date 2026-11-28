@@ -254,10 +254,9 @@ CompileInput splitCompileInput(std::span<std::byte const> input) noexcept
     auto const isSet = [flags](unsigned bit) {
         return ((flags >> bit) & 1U) != 0;
     };
-    auto features = compiler::machine::CpuFeatures {};
-    if (isSet(2))
-        for (auto const feature: std::views::iota(std::size_t { 0 }, compiler::machine::CpuFeatureCount))
-            features = features.with(static_cast<compiler::machine::CpuFeature>(feature));
+    // Every feature of the x86-64 target the fuzzer compiles for: another architecture's would be refused.
+    auto const features = isSet(2) ? compiler::machine::featuresOf(compiler::machine::Architecture::X64)
+                                   : compiler::machine::CpuFeatures {};
     return CompileInput {
         .source = isSet(0) ? CompileSource::Raw : CompileSource::Generated,
         .mode = isSet(1) ? runtime::ExecutionMode::Deterministic : runtime::ExecutionMode::Production,

@@ -571,13 +571,12 @@ namespace
     return false;
 }
 
-/// The x86-64 target of this build's host ABI with every CPU feature, selecting by SelectionTable and
+/// The x86-64 target of this build's host ABI with every x86-64 CPU feature, selecting by SelectionTable and
 /// counting the rows: compile-only, so it runs on every host.
 [[nodiscard]] std::unique_ptr<compiler::x86_64::testing::TableTarget> countingTarget()
 {
-    auto features = compiler::machine::CpuFeatures {};
-    for (auto const feature: std::views::iota(std::size_t { 0 }, compiler::machine::CpuFeatureCount))
-        features = features.with(static_cast<compiler::machine::CpuFeature>(feature));
+    // Every feature of x86-64: another architecture's the x86-64 target refuses.
+    auto const features = compiler::machine::featuresOf(compiler::machine::Architecture::X64);
     auto target = compiler::x86_64::testing::TableTarget::create(
         compiler::machine::TargetDescription { .architecture = compiler::machine::Architecture::X64,
                                                .abi = HostOperatingSystemAbi,
