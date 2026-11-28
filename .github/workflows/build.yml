@@ -641,15 +641,45 @@ jobs:
     name: The extension world's prebuilt guests match their sources
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      # The pinned tools' archives and the clock extension's crates, in the workspace (ignored by git), as the
+      # build jobs keep theirs: the Rust toolchain is 210 MB a run would otherwise download.
+      TOOLS_CACHE: .cache/isoline-tools
+      CRATES_CACHE: .cache/contour-clock-crates
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # The archives only, keyed by the lock file that pins them: a changed row is a new key.
+      - name: Restore the pinned tools' archives
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ env.TOOLS_CACHE }}/downloads
+          key: isoline-extension-tools-${{ runner.os }}-${{ hashFiles('scripts/tools.lock') }}
+      # The crates Contour's Cargo.lock names, which the pinned Contour commit (a row of the lock) fixes.
+      - name: Restore the clock extension's crates
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ env.CRATES_CACHE }}
+          key: contour-clock-crates-${{ runner.os }}-${{ hashFiles('scripts/tools.lock') }}
       - name: Rebuild them with the pinned tools and compare
         # tests/component/extension/build-guests.sh --check: wasm-tools parse of extension.wat, and the C
         # toolchain's build of guest.c, each byte for byte against the committed .wasm.
         run: |
-          fetch() { python3 -I scripts/fetch-tools.py --tool "$1" --cache "$RUNNER_TEMP/isoline-tools"; }
+          fetch() { python3 -I scripts/fetch-tools.py --tool "$1" --cache "$GITHUB_WORKSPACE/$TOOLS_CACHE"; }
           WASM_TOOLS="$(fetch wasm-tools)"
           WIT_BINDGEN="$(fetch wit-bindgen)"
           WASI_SDK="$(dirname "$(dirname "$(fetch wasi-sdk)")")"
           export WASM_TOOLS WIT_BINDGEN WASI_SDK
           tests/component/extension/build-guests.sh --check
+      - name: Rebuild Contour's clock extension with the pinned tools and compare
+        # tests/component/contour-clock/build-clock.sh --check: Contour's clock crate at the commit tools.lock records,
+        # built with the pinned Rust for wasm32-wasip1 and componentized with the pinned adapter, byte for byte
+        # against the committed clock.wasm.
+        run: |
+          fetch() { python3 -I scripts/fetch-tools.py --tool "$1" --cache "$GITHUB_WORKSPACE/$TOOLS_CACHE"; }
+          WASM_TOOLS="$(fetch wasm-tools)"
+          RUST_INSTALLER="$(fetch rust)"
+          RUST_STD_INSTALLER="$(fetch rust-std-wasm32-wasip1)"
+          WASI_ADAPTER="$(fetch wasi-preview1-adapter)"
+          CARGO_REGISTRY_CACHE="$GITHUB_WORKSPACE/$CRATES_CACHE"
+          export WASM_TOOLS RUST_INSTALLER RUST_STD_INSTALLER WASI_ADAPTER CARGO_REGISTRY_CACHE
+          tests/component/contour-clock/build-clock.sh --check
