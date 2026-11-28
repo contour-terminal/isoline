@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <new>
+#include <ranges>
 #include <span>
+#include <utility>
 
 #include <isoline/binary/Types.hpp>
 #include <isoline/interpreter/Code.hpp>
@@ -171,13 +174,28 @@ TEST_CASE("RawValue.refEncodingIsCanonical")
     alignas(Ref) auto second = std::array<std::byte, sizeof(Ref)> {};
     std::memset(first.data(), 0xA5, first.size());
     std::memset(second.data(), 0x5A, second.size());
-    // Field by field, so that the padding keeps the bytes the storage held.
+    // Field by field, then every byte no field holds refilled with the storage's own: a compiler may zero
+    // the whole object when it constructs it (GCC 16 does in an optimized build), padding included.
     auto const build = [](std::span<std::byte, sizeof(Ref)> storage) {
+        auto const pattern = storage[0];
         auto* const reference = ::new (storage.data()) Ref;
         reference->kind = RefKind::Func;
         reference->heap.kind = AbstractHeapType::Func;
         reference->heap.typeIndex = 0;
         reference->address = 7;
+        auto const heap = offsetof(Ref, heap);
+        auto const fields = std::to_array<std::pair<std::size_t, std::size_t>>({
+            { offsetof(Ref, kind), sizeof(Ref::kind) },
+            { heap + offsetof(isoline::binary::HeapType, kind), sizeof(isoline::binary::HeapType::kind) },
+            { heap + offsetof(isoline::binary::HeapType, typeIndex),
+              sizeof(isoline::binary::HeapType::typeIndex) },
+            { offsetof(Ref, address), sizeof(Ref::address) },
+        });
+        for (auto const index: std::views::iota(std::size_t { 0 }, storage.size()))
+            if (std::ranges::none_of(fields, [index](auto const& field) {
+                    return index >= field.first && index < field.first + field.second;
+                }))
+                storage[index] = pattern;
         return reference;
     };
     auto const* const refA = build(first);
