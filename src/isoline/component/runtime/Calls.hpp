@@ -283,22 +283,22 @@ class GuestMemory final: public canonical::IGuestMemoryAccess
 {
   public:
     /// @param store The store holding the memory; outlives this.
-    /// @param memory The memory.
-    /// @param realloc The instance's `realloc`, if its options give one.
+    /// @param memory The memory; outlives this, as the canonical options holding it do.
+    /// @param realloc The instance's `realloc`, if its options give one; outlives this.
     /// @param instance The state of the component instance whose `may_leave` the `realloc` clears; outlives
     ///        this, as the store keeps it.
     /// @param viewing Whether its accesses go through a view of the whole memory (a direct call's).
     /// @param bytes Where a view is renewed from, the store's memoryBytes() of @p memory, which a direct
     ///        call's plan holds and which outlives this; null to look the memory up at each renewal.
     GuestMemory(ComponentStore& store,
-                isoline::api::Memory memory,
-                std::optional<isoline::api::Function> realloc,
+                isoline::api::Memory const& memory,
+                std::optional<isoline::api::Function> const& realloc,
                 ComponentInstanceState& instance,
                 MemoryViewing viewing,
                 isoline::api::MemoryBytes const* bytes = nullptr) noexcept:
         _store { &store },
-        _memory { std::move(memory) },
-        _realloc { std::move(realloc) },
+        _memory { &memory },
+        _realloc { &realloc },
         _instance { &instance },
         _viewing { viewing },
         _bytes { bytes }
@@ -352,8 +352,8 @@ class GuestMemory final: public canonical::IGuestMemoryAccess
     [[nodiscard]] std::span<std::byte> range(uint32_t address, std::size_t length);
 
     ComponentStore* _store;
-    isoline::api::Memory _memory;
-    std::optional<isoline::api::Function> _realloc;
+    isoline::api::Memory const* _memory; ///< Referred to, not copied: a copy counts its link.
+    std::optional<isoline::api::Function> const* _realloc; ///< As _memory.
     ComponentInstanceState* _instance;
     MemoryViewing _viewing;
     isoline::api::MemoryBytes const* _bytes; ///< Where views are renewed from; null to look it up.
