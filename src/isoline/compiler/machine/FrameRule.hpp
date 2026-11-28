@@ -105,8 +105,9 @@ struct StackRule
     /// whole); arm64: 8 and 8 (AAPCS64 preserves the low 64 bits of v8–v15).
     std::array<uint32_t, RegisterClassCount> savedRegisterBytes;
     /// What the prologue saves of the caller's frame pointer, below the return address (x86-64: 8, its
-    /// `push rbp`; arm64: 0 when the frame record is among the saved registers). Counted before the frame is
-    /// aligned, so every call still leaves aligned.
+    /// `push rbp`; arm64: 16, the frame record x29/x30 its first `stp` stores, outside the saved registers:
+    /// AAPCS64 preserves x29, and the link register x30 is the return address a `bl` does not push). Counted
+    /// before the frame is aligned, so every call still leaves aligned.
     uint32_t framePointerBytes;
 
     /// The bytes a prologue saves for @p saved: each register at its class's width.
