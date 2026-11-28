@@ -47,9 +47,9 @@ REPORT_END = "<!-- component-benchmark:end -->"
 
 # The path every ratio is over: Contour's codec.
 BASELINE = "hand-written"
-# The decision rule (D7): above this ratio of typed over hand-written on render, typed host functions lift
-# straight into C++ types (Task 23b, inside P11, per the owner's ruling), and P9 is told before its gate.
-D7_RENDER_LIMIT = 1.5
+# The merge bar (owner's ruling, 2026-11-28): typed over hand-written at most this on every phase before P11
+# merges. Task 23b's direct route (D7's rule) is what holds the typed path to it.
+TYPED_LIMIT = 1.00
 # The A/A spread a path's two medians may differ by before the report flags the core as not quiet.
 AA_SPREAD_LIMIT = 0.02
 # What each wall-time series' t(N) - t(0) is calibrated to, in seconds; the calibration's probe grows until its
@@ -234,7 +234,7 @@ def ratio(values, path):
 
 def reportMarkdown(result):
     """The report's tables: instructions per call and their ratios over the hand-written codec, wall time per
-    call with its A/A spread, and D7's verdict."""
+    call with its A/A spread, and the merge bar's verdict."""
     paths = result["tables"]["paths"]
     phases = result["tables"]["phases"]
     lines = [f"Measured on {result['machine']} with {result['tree']}, callgrind {result['valgrind']}; wall time "
@@ -258,12 +258,11 @@ def reportMarkdown(result):
             lines.append(f"| {engine} | {phase} | {cells} | {worst * 100:.2f} %{flag} |")
     lines += ["", "Wall time per call (median of t(N) − t(0) over N, N calibrated per path).", ""]
     for engine, measured in result["instructions"].items():
-        typedRatio = ratio(measured["render"], "typed")
-        verdict = ("above: typed host functions lift straight into C++ types (Task 23b, inside P11), and P9 is told "
-                   "before its gate" if typedRatio > D7_RENDER_LIMIT
-                   else "within: the typed bindings stay on canonical::Values")
-        lines.append(f"D7 on {engine}: typed / hand-written on render is {typedRatio:.2f}, {verdict} "
-                     f"(limit {D7_RENDER_LIMIT}).")
+        above = [f"{phase} {ratio(measured[phase], 'typed'):.3f}" for phase, _ in phases
+                 if ratio(measured[phase], "typed") > TYPED_LIMIT]
+        verdict = ("every phase within it" if not above
+                   else "above it: " + ", ".join(above) + " (the causes are named below the block)")
+        lines.append(f"The merge bar on {engine}: typed / hand-written at most {TYPED_LIMIT:.2f}; {verdict}.")
     return "\n".join(lines) + "\n"
 
 
