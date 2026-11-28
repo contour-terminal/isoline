@@ -258,6 +258,13 @@ namespace
         /// Pops the newest record. Precondition: the stack is not empty.
         void pop() noexcept { --_size; }
 
+        /// Drops every record, and frees every block but the first, which the next frames pushed reuse.
+        void clear() noexcept
+        {
+            _blocks.resize(std::min(_blocks.size(), std::size_t { 1 }));
+            _size = 0;
+        }
+
       private:
         /// Gives a block's storage back.
         struct BlockDeleter
@@ -275,6 +282,21 @@ namespace
         std::size_t _size = 0;
     };
 } // namespace
+
+/// What an invocation's frame records and slot-chunk list are kept in between invocations: the interpreter's
+/// spare (Interpreter::_spare), empty of records and chunks, with the first block of records and the list's
+/// capacity.
+class InvocationStorage
+{
+  public:
+    std::vector<SlotChunk> chunks; ///< No chunk; the list's capacity.
+    FrameStack frames;             ///< No record; at most one block.
+};
+
+void InvocationStorageDeleter::operator()(InvocationStorage* storage) const noexcept
+{
+    std::default_delete<InvocationStorage> {}(storage);
+}
 
 /// One invocation's execution: its context, its frames and its slot chunks.
 ///
@@ -299,12 +321,16 @@ class Invocation final: public runtime::IExceptionRoots
     /// @param memoryRefreshes The times memory 0 was read again because a memory grew; counted on.
     /// @param dispatch The dispatch the code was lowered for.
     /// @param slotMemory What the slot chunks come from.
+    /// @param spare The interpreter's spare storage, which the invocation takes, where there is one, and
+    /// gives
+    ///        back when it ends.
     Invocation(Store& store,
                runtime::ICodeExecutor& executor,
                uint32_t& depth,
                uint64_t& memoryRefreshes,
                Dispatch dispatch,
-               std::pmr::memory_resource& slotMemory):
+               std::pmr::memory_resource& slotMemory,
+               std::unique_ptr<InvocationStorage, InvocationStorageDeleter>& spare):
         _context { store, *this },
         _executor { executor },
         _depth { depth },
@@ -312,8 +338,15 @@ class Invocation final: public runtime::IExceptionRoots
         _dispatch { dispatch },
         _slotMemory { &slotMemory },
         _stepsLeft { _context.gate.reload() },
+        _spare { spare },
+        _storage { std::move(spare) },
         _rootsRegistration { store, *this }
     {
+        if (_storage != nullptr)
+        {
+            _chunks = std::move(_storage->chunks);
+            _frames = std::move(_storage->frames);
+        }
     }
 
     Invocation(Invocation const&) = delete;
@@ -327,6 +360,13 @@ class Invocation final: public runtime::IExceptionRoots
         _depth -= static_cast<uint32_t>(_frames.size());
         for (auto const index: std::views::iota(std::size_t { 0 }, _frames.size()))
             _context.store.releaseFrame(_frames.at(index).function->frameCost);
+        if (_storage == nullptr)
+            return;
+        _chunks.clear();
+        _frames.clear();
+        _storage->chunks = std::move(_chunks);
+        _storage->frames = std::move(_frames);
+        _spare = std::move(_storage);
     }
 
     /// Invokes @p function, of @p type, with @p args and writes its results to @p results: a module
@@ -1057,6 +1097,10 @@ class Invocation final: public runtime::IExceptionRoots
     Dispatch _dispatch;
     std::pmr::memory_resource* _slotMemory;
     uint64_t _stepsLeft;
+    /// The interpreter's spare storage, which _storage gives back to when the invocation ends.
+    std::unique_ptr<InvocationStorage, InvocationStorageDeleter>& _spare;
+    /// The spare storage the invocation took; null where it found none (it is nested in another).
+    std::unique_ptr<InvocationStorage, InvocationStorageDeleter> _storage;
     std::vector<SlotChunk> _chunks;    ///< The slot chunks, in the order the frames reached them.
     FrameStack _frames;                ///< The active frames, the invocation's own function first.
     std::vector<Value> _hostArguments; ///< A host call's arguments, reused by every host call.
@@ -1130,7 +1174,7 @@ Interpreter::Interpreter(Dispatch dispatch): Interpreter { dispatch, *std::pmr::
 }
 
 Interpreter::Interpreter(Dispatch dispatch, std::pmr::memory_resource& slotMemory):
-    _dispatch { dispatch }, _slotMemory { &slotMemory }
+    _dispatch { dispatch }, _slotMemory { &slotMemory }, _spare { new InvocationStorage {} }
 {
     Require(isAvailable(dispatch));
 }
@@ -1164,7 +1208,7 @@ std::expected<void, Abrupt> Interpreter::invoke(Store& store,
     // The caller's to check: arguments of the function's types, references in this store.
     Require(runtime::checkValues(store, args, type.params).has_value());
     Require(results.size() == type.results.size());
-    return Invocation { store, *this, _depth, _memoryRefreshes, _dispatch, *_slotMemory }.run(
+    return Invocation { store, *this, _depth, _memoryRefreshes, _dispatch, *_slotMemory, _spare }.run(
         function, type, args, results);
 }
 

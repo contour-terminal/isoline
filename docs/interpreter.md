@@ -93,7 +93,10 @@ checked only at checkpoints would let the peak pass it.
 (`callFunction()`), which pushes a frame record of the invocation and returns the callee's registers; the
 same dispatch loop then runs the callee, and a return pops the record and resumes the caller. The records are
 a stack in blocks of 1'024, so a push never copies the records below it (a growing vector would copy 64 MiB at
-once, a million frames deep, with no poll). A million Wasm frames are a million records, on any host stack:
+once, a million frames deep, with no poll). The first block outlives its invocation: the interpreter keeps it, with
+the capacity of the slot-chunk list, for the next one, so a host-to-guest call allocates no records
+(`MemoryBounds.hostToGuestCallsReuseTheFrameRecords`); an invocation nested in another, a host function's
+re-entry, allocates its own. A million Wasm frames are a million records, on any host stack:
 `Calls.deepRecursionDoesNotRecurseOnTheHostStack` runs a million frames deep, alone, under the memory caps and,
 on Linux, a 1 MiB main-thread stack (`tests/stack/StackLimit.cmake`).
 

@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -392,6 +393,45 @@ TEST_CASE("MemoryBounds.positionalInstantiateRefusesHostMemoryBeforeTheStoreChan
     }
     CHECK(store.instantiateByPosition(*module, externs).has_value());
     CHECK(runtime.moduleInstanceCount() == 1);
+}
+
+TEST_CASE("MemoryBounds.hostToGuestCallsReuseTheFrameRecords")
+{
+    // An invocation keeps its first block of frame records (1'024 records, 64 KiB) for the next, so a
+    // host-to-guest call that calls on into Wasm allocates no such block once one call has run: only its slot
+    // chunk (2 KiB) and what the call's API takes. The reference engine has no such records.
+    auto interpreterRows = std::vector<isoline::api::testing::EngineRow> {};
+    std::ranges::copy_if(
+        isoline::api::testing::engineRows(), std::back_inserter(interpreterRows), [](auto const& candidate) {
+            return candidate.engine == isoline::runtime::ExecutionEngine::Interpreter;
+        });
+    auto const row = GENERATE_COPY(from_range(interpreterRows));
+    INFO(row.name);
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = {}, .results = { I32 } });
+    builder.function(0, {}, { 0x10, 0x01 });
+    builder.function(0, {}, { 0x41, 0x2A });
+    builder.exportFunction("f", 0);
+    auto const engine =
+        isoline::api::Engine { isoline::api::testing::contract::configOf(isoline::api::StoreLimits {}, row) };
+    auto allocator = isoline::runtime::HeapMemoryAllocator {};
+    auto store = isoline::api::Store { engine, allocator };
+    auto const module = engine.load(builder.build());
+    REQUIRE(module.has_value());
+    auto const instance = store.instantiateByPosition(*module, {});
+    REQUIRE(instance.has_value());
+    auto const function = instance->function("f");
+    REQUIRE(function.has_value());
+    auto results = std::array<isoline::runtime::Value, 1> {};
+    REQUIRE(store.call(*function, {}, results).has_value());
+    constexpr auto Calls = std::size_t { 16 };
+    auto const scope = AllocationScope {};
+    for ([[maybe_unused]] auto const call: std::views::iota(std::size_t { 0 }, Calls))
+        REQUIRE(store.call(*function, {}, results).has_value());
+    CHECK(results[0] == isoline::runtime::Value { isoline::runtime::I32 { 42 } });
+    auto const perCall = scope.allocatedBytes() / Calls;
+    CAPTURE(perCall);
+    CHECK(perCall < std::size_t { 16 } * 1'024);
 }
 
 TEST_CASE("MemoryBounds.instantiateRefusesHostMemoryWhilePreparing", "[host-memory]")
