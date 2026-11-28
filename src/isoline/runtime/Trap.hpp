@@ -36,10 +36,11 @@ enum class TrapCode : uint8_t
     ExceptionLimitExceeded,
     Interrupted,
     StepLimitExceeded,
+    StackBoundsUnavailable,
 };
 
 /// The last TrapCode enumerator, for checking TrapTable's size.
-inline constexpr auto LastTrapCode = TrapCode::StepLimitExceeded;
+inline constexpr auto LastTrapCode = TrapCode::StackBoundsUnavailable;
 
 /// What the reference interpreter appends to a trap's message.
 enum class TrapDetail : uint8_t
@@ -83,6 +84,10 @@ inline constexpr auto TrapTable = std::to_array<TrapRow>({
     { .code = TrapCode::Interrupted, .specMessage = "interrupted" },
     // The outermost invocation spent StoreLimits::maxSteps: Isoline's, the spec has none.
     { .code = TrapCode::StepLimitExceeded, .specMessage = "step limit exceeded" },
+    // An entry into compiled code refused before anything ran, because the calling thread's stack bounds are
+    // unknown (execution::StackBoundsError::Unavailable), so no native stack limit could be set: Isoline's,
+    // the spec has none. Not an exhaustion: the thread may have stack enough, the system did not say.
+    { .code = TrapCode::StackBoundsUnavailable, .specMessage = "stack bounds unavailable" },
 });
 
 static_assert(

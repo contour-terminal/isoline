@@ -6,6 +6,7 @@
 #include <expected>
 #include <memory>
 #include <memory_resource>
+#include <optional>
 #include <span>
 
 #include <isoline/Features.hpp>
@@ -13,13 +14,19 @@
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
+#include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/execution/CodeMemory.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/execution/StackBounds.hpp>
 #include <isoline/runtime/Limits.hpp>
 
 namespace isoline::api
 {
 
-/// The limits loading a module enforces: one on its size, those decoding enforces, and the fast engine's
-/// compile budget.
+/// The limits loading a module enforces: one on its size, those decoding enforces, and the compile budget
+/// of the fast and the compiled engine.
 ///
 /// They decide whether a module loads, not what its code is, so they are no part of EngineIdentity.
 struct LoadLimits
@@ -31,10 +38,10 @@ struct LoadLimits
     /// The implementation limits of decoding and validation.
     DecodeLimits decode {};
 
-    /// The most bytes the fast engine may hold at once while it lowers a module, its code included; a
-    /// module that needs more is refused (CompileLimitExceeded) at the first byte past it. 256 MiB by
-    /// default, a quarter of Contour's helper data limit. The reference engine lowers nothing, so it
-    /// ignores this limit.
+    /// The most bytes the fast engine may hold at once while it lowers a module, or the compiled engine
+    /// while it compiles one, its code included; a module that needs more is refused
+    /// (CompileLimitExceeded) at the first byte past it. 256 MiB by default, a quarter of Contour's helper
+    /// data limit. The reference engine lowers nothing, so it ignores this limit.
     uint64_t maxCompileBytes = uint64_t { 256 } << 20;
 
     /// Two sets of limits are equal when every limit is.
@@ -50,7 +57,9 @@ struct EngineConfig
     /// closes a set.
     FeatureSet features = FeatureSet::wasm3();
 
-    /// The engine that runs modules' code: the fast interpreter by default.
+    /// The engine that runs modules' code: the fast interpreter by default. The compiled engine
+    /// (ExecutionEngine::Compiled) compiles the WebAssembly language subset compiler::compiledFeatures()
+    /// names, which features must lie within (checked), and needs cpuFeatures.
     ExecutionEngine engine = ExecutionEngine::Fast;
 
     /// The dispatch the fast engine lowers code for and runs it with: one of availableDispatches(), the
@@ -72,8 +81,45 @@ struct EngineConfig
     /// it lives as long as any module, or any instance in any store, that holds code lowered into it.
     std::shared_ptr<std::pmr::memory_resource> loweringMemory = nullptr;
 
+    /// The CPU features the compiled engine's code may use, named by the embedder, never assumed: none
+    /// by default, and a compiled engine given none refuses every load
+    /// (EngineUnavailable{CpuFeaturesNotGiven}). A load checks them against the running CPU (cpuProbe)
+    /// and refuses code that needs one the CPU lacks (EngineUnavailable{MissingCpuFeatures}) rather than
+    /// meet an illegal instruction. The interpreters ignore them.
+    std::optional<compiler::machine::CpuFeatures> cpuFeatures {};
+
+    /// The compiled engine's caps on one module's input (compiler::CompileLimits), past which it refuses
+    /// a module (CompileRefused); the published defaults unless narrowed. The interpreters ignore them.
+    compiler::CompileLimits compile {};
+
+    /// Whether the compiled engine's code clamps checked addresses under misspeculation: Enabled by
+    /// default, as Wasmtime's dynamic heaps are. The interpreters ignore it.
+    compiler::SpectreGuard spectre = compiler::SpectreGuard::Enabled;
+
+    /// Where the compiled engine seals its code for running, once per module; when null, mapped pages
+    /// (execution::PortableCodeMemory). Must be usable from every thread loading on the engine. The
+    /// interpreters ignore it.
+    std::shared_ptr<execution::ICodeMemory> codeMemory = nullptr;
+
+    /// What tells the compiled engine the running CPU's features, against which a load checks
+    /// cpuFeatures; when null, CPUID's (execution::HostCpuFeatureProbe). The interpreters ignore it.
+    std::shared_ptr<execution::ICpuFeatureProbe const> cpuProbe = nullptr;
+
+    /// Where the stack of the thread that creates a store, or invokes in one, ends: what the compiled
+    /// engine sets its native stack limit from, and what Store::create() checks a store's nesting
+    /// against; when null, the system's (execution::ThreadStackBounds).
+    std::shared_ptr<execution::IStackBounds const> stackBounds = nullptr;
+
+    /// The native stack an outermost invocation of compiled code may take below its entry: 1 MiB by
+    /// default. In Deterministic mode it must cover execution::requiredNativeStack() of the store's
+    /// limits (checked for EngineConfig::store at the engine's construction, and for a store's own limits
+    /// by Store::create()), so that a store's static limits always fire before the native one, and the
+    /// invoking thread must have as much stack left. The interpreters ignore it.
+    uint64_t nativeStackBytes = uint64_t { 1 } << 20;
+
     /// What a module this configuration loads depends on: the engine, the mode, the features and, for
-    /// the fast engine alone, the dispatch; not the limits.
+    /// the fast engine alone, the dispatch, for the compiled engine alone the CPU features, the Spectre
+    /// guard and the compile limits; not the limits of loading or of stores.
     /// @return The identity of an engine of this configuration.
     [[nodiscard]] EngineIdentity identity() const noexcept;
 };
@@ -135,7 +181,11 @@ class Engine
     /// @param config Its configuration. Its feature set must be closed (checked: an unclosed set is a
     ///               programming error of the embedder; FeatureSet::withPrerequisites() closes one).
     ///               Its engine must be an ExecutionEngine enumerator (checked), and the fast engine's
-    ///               dispatch one this build compiled (isAvailable(), checked).
+    ///               dispatch one this build compiled (isAvailable(), checked). The compiled engine's
+    ///               features must lie within compiler::compiledFeatures() (checked: every engine refuses
+    ///               the same modules), and in Deterministic mode, on a host with a compiled backend, its
+    ///               nativeStackBytes must cover execution::requiredNativeStack() of config.store
+    ///               (checked).
     explicit Engine(EngineConfig config) noexcept;
 
     /// The configuration it was constructed with.
@@ -143,16 +193,19 @@ class Engine
     [[nodiscard]] EngineConfig const& config() const noexcept { return _config; }
 
     /// Loads a module: checks its size, then decodes and validates it with the engine's features and
-    /// decode limits; the fast engine then lowers it, once, for every store that instantiates it, within
-    /// LoadLimits::maxCompileBytes.
+    /// decode limits; the fast engine then lowers it, and the compiled engine compiles and seals it, once,
+    /// for every store that instantiates it, within LoadLimits::maxCompileBytes.
     ///
     /// Imports are described, never resolved: a module loads whatever it imports. Nothing is thrown:
     /// the host running out of memory is a HostMemoryExhausted refusal.
     /// @param bytes The module's bytes, from the magic number on; not referenced after the call.
     /// @return The module, or why it was refused: ModuleTooLarge before a byte is decoded, else the
-    ///         first decode or validation error, else CompileLimitExceeded where lowering it would
-    ///         exceed the compile budget. isImplementationLimit() tells a refusal a raised limit would
-    ///         lift, and requiredFeature() one a feature would.
+    ///         first decode or validation error, else CompileLimitExceeded where lowering or compiling
+    ///         it would exceed the compile budget; for the compiled engine, EngineUnavailable where it
+    ///         cannot run code here (no backend for the host, no CPU features given, a feature the CPU
+    ///         lacks, executable memory refused) and CompileRefused where the compiler refuses the module.
+    ///         isImplementationLimit() tells a refusal a raised limit would lift, and requiredFeature()
+    ///         one a feature would.
     [[nodiscard]] std::expected<Module, LoadError> load(std::span<std::byte const> bytes) const noexcept;
 
     /// Makes the calling thread ready to run guest code of this engine. A thread calls it before its
@@ -169,7 +222,7 @@ class Engine
     /// The bytes of inaccessible guard every linear memory must have past its end for this engine's
     /// code, which runtime::IMemoryAllocator must provide.
     ///
-    /// Interpreters check every access explicitly, so they need none.
+    /// Every engine checks every access explicitly, the compiled one included, so none needs any.
     /// @return The guard size in bytes; 0 for explicit bounds checks.
     [[nodiscard]] uint64_t requiredGuardBytes() const noexcept;
 

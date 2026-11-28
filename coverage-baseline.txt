@@ -8,6 +8,12 @@
 # these. They are failed preconditions (a Require or core::todo that a validated module never
 # trips).
 #
+# src/isoline/api/ExecutionEngines.cpp (lines 100.00 to 99.26, branches 100.00 to 90.00) and src/isoline/api/Store.cpp (branches
+# 97.56 to 97.20) were lowered when the compiled engine got its row (P5 Task 16). The new uncovered branches are the failing sides of preconditions, which end their contract case's process before it
+# writes a profile (the compiled row's admits(): features outside compiledFeatures(), a Deterministic grant below
+# requiredNativeStack(); Store's constructor requiring its executor), and the side of admits() for a host without a frame rule,
+# which an x86-64 coverage run cannot take. No line or branch lost its coverage.
+#
 # src/isoline/api/CallError.hpp, Imports.cpp, Imports.hpp, Store.cpp and Store.hpp entered the baseline with the backend
 # contract (P3 Task 11): Task 10 added them under the light gate, which runs no coverage. Their uncovered lines were covered
 # then (CallError's equality, resolve() leaving concrete types on both sides to the store, a new host type over the type
@@ -386,14 +392,14 @@ src/isoline/api/CallError.hpp                             100.00 -
 src/isoline/api/Engine.cpp                                100.00 80.76
 src/isoline/api/Engine.hpp                                100.00 -
 src/isoline/api/EngineIdentity.hpp                        100.00 -
-src/isoline/api/ExecutionEngines.cpp                      100.00 100.00
+src/isoline/api/ExecutionEngines.cpp                      99.26 90.00
 src/isoline/api/Extern.cpp                                100.00 66.66
 src/isoline/api/Extern.hpp                                100.00 -
 src/isoline/api/Imports.cpp                               100.00 82.35
 src/isoline/api/Imports.hpp                               100.00 -
 src/isoline/api/Module.cpp                                100.00 91.42
 src/isoline/api/Module.hpp                                100.00 -
-src/isoline/api/Store.cpp                                 99.83 97.56
+src/isoline/api/Store.cpp                                 99.83 97.20
 src/isoline/api/Store.hpp                                 100.00 -
 src/isoline/binary/BodyUnits.hpp                          100.00 -
 src/isoline/binary/BranchHints.cpp                        100.00 100.00
@@ -448,6 +454,7 @@ src/isoline/compiler/machine/CallingConvention.hpp        100.00 -
 src/isoline/compiler/machine/CodeBuffer.cpp               100.00 75.64
 src/isoline/compiler/machine/CodeBuffer.hpp               100.00 80.95
 src/isoline/compiler/machine/FrameRule.hpp                100.00 97.05
+src/isoline/compiler/machine/HostBoundary.hpp             100.00 -
 src/isoline/compiler/machine/Linearize.cpp                99.50 92.24
 src/isoline/compiler/machine/Linearize.hpp                100.00 -
 src/isoline/compiler/machine/Liveness.cpp                 100.00 96.15
@@ -458,6 +465,7 @@ src/isoline/compiler/machine/MachineVerifier.cpp          100.00 94.84
 src/isoline/compiler/machine/Registers.hpp                100.00 75.00
 src/isoline/compiler/machine/Target.hpp                   100.00 100.00
 src/isoline/compiler/machine/TargetDescription.hpp        100.00 -
+src/isoline/compiler/machine/TargetTable.cpp              100.00 100.00
 src/isoline/compiler/optimization/BoundsChecks.cpp        100.00 98.48
 src/isoline/compiler/optimization/ConstantFolding.cpp     97.87 91.30
 src/isoline/compiler/optimization/ControlFlow.cpp         100.00 89.81

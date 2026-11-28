@@ -128,6 +128,11 @@ bool isImplementationLimit(LoadError const& error) noexcept
         bool operator()(ModuleTooLarge const&) const noexcept { return true; }
         bool operator()(HostMemoryExhausted const&) const noexcept { return false; }
         bool operator()(CompileLimitExceeded const&) const noexcept { return true; }
+        bool operator()(CompileRefused const& refused) const noexcept
+        {
+            return compiler::compileErrorRow(refused.error.code).limit == compiler::ImplementationLimit::Yes;
+        }
+        bool operator()(EngineUnavailable const&) const noexcept { return false; }
         bool operator()(binary::DecodeError const& decode) const noexcept
         {
             return binary::isImplementationLimit(decode.code);

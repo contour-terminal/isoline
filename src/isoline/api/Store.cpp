@@ -27,6 +27,7 @@
 #include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
+#include <isoline/execution/StackBounds.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -37,11 +38,41 @@ namespace isoline::api
 
 namespace
 {
-    /// A store's executor for @p config's engine, the fast one running code lowered for its dispatch.
-    [[nodiscard]] std::unique_ptr<runtime::ICodeExecutor> makeExecutor(EngineConfig const& config)
+    /// Where the stacks of a store's threads end: its engine's bounds, else the system's.
+    [[nodiscard]] std::shared_ptr<execution::IStackBounds const> stackBoundsOf(EngineConfig const& config)
+    {
+        if (config.stackBounds != nullptr)
+            return config.stackBounds;
+        return std::make_shared<execution::ThreadStackBounds const>();
+    }
+
+    /// A store's executor for @p config's engine, under the store's effective @p limits.
+    [[nodiscard]] engines::ExecutorOutcome makeExecutor(EngineConfig const& config,
+                                                        StoreLimits const& limits,
+                                                        execution::IStackBounds const& stackBounds)
     {
         // Engine's constructor checked that its engine has a row.
-        return engines::rowOf(config.engine)->executor(config.dispatch);
+        return engines::rowOf(config.engine)
+            ->executor(
+                engines::ExecutorRequest { .config = config, .limits = limits, .stackBounds = stackBounds });
+    }
+
+    /// Whether the calling thread has the native stack a store of @p limits needs on @p config's engine
+    /// (EngineRow::threadStack), above the lowest address @p stackBounds reports.
+    /// @return Nothing; or NativeStackTooSmall. Unknown bounds pass: the compiled engine's executor refuses
+    ///         them itself, and an interpreter runs without them.
+    [[nodiscard]] std::expected<void, StoreError> checkThreadStack(EngineConfig const& config,
+                                                                   StoreLimits const& limits,
+                                                                   execution::IStackBounds const& stackBounds)
+    {
+        auto const lowest = stackBounds.lowestUsableAddress();
+        if (!lowest)
+            return {};
+        auto const here = execution::currentStackAddress();
+        auto const room = here > *lowest ? uint64_t { here - *lowest } : uint64_t { 0 };
+        if (room < engines::rowOf(config.engine)->threadStack(config, limits))
+            return std::unexpected { StoreError::NativeStackTooSmall };
+        return {};
     }
 
     /// Why the host may not define an entity of a value of @p type, if it may not: a concrete heap names
@@ -115,7 +146,36 @@ StoreId::StoreId() noexcept: _serial { nextStoreSerial() }
 {
 }
 
+std::expected<std::unique_ptr<Store>, StoreError> Store::create(Engine const& engine,
+                                                                IMemoryAllocator& allocator,
+                                                                StoreOptions const& options)
+{
+    auto const& config = engine.config();
+    auto const limits = options.limits.value_or(config.store);
+    auto stackBounds = stackBoundsOf(config);
+    if (auto const fits = checkThreadStack(config, limits, *stackBounds); !fits)
+        return std::unexpected { fits.error() };
+    auto executor = makeExecutor(config, limits, *stackBounds);
+    if (!executor)
+        return std::unexpected { executor.error() };
+    return std::unique_ptr<Store> { new Store {
+        engine, allocator, options, std::move(stackBounds), std::move(*executor) } };
+}
+
 Store::Store(Engine const& engine, IMemoryAllocator& allocator, StoreOptions const& options):
+    Store { engine, allocator, options, stackBoundsOf(engine.config()), nullptr }
+{
+    auto executor =
+        makeExecutor(engine.config(), options.limits.value_or(engine.config().store), *_stackBounds);
+    Require(executor.has_value());
+    _executor = std::move(*executor);
+}
+
+Store::Store(Engine const& engine,
+             IMemoryAllocator& allocator,
+             StoreOptions const& options,
+             std::shared_ptr<execution::IStackBounds const> stackBounds,
+             std::unique_ptr<runtime::ICodeExecutor> executor):
     _identity { engine.config().identity() },
     _id { std::make_shared<StoreId>() },
     _runtime { options.limits.value_or(engine.config().store),
@@ -123,8 +183,11 @@ Store::Store(Engine const& engine, IMemoryAllocator& allocator, StoreOptions con
                                         // The engine's guard, never sized from an override (P8: a guard
                                         // derived from maxMemoryBytes must check the effective limits).
                                         .requiredGuardBytes = engine.requiredGuardBytes(),
-                                        .pollObserver = options.observer } },
-    _executor { makeExecutor(engine.config()) },
+                                        .pollObserver = options.observer,
+                                        .dispatchRows =
+                                            engines::rowOf(engine.config().engine)->dispatchRows } },
+    _stackBounds { std::move(stackBounds) },
+    _executor { std::move(executor) },
     _alive { std::make_shared<std::monostate>() }
 {
 }

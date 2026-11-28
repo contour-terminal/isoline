@@ -151,6 +151,11 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME conformance-doc-current
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-conformance.py")
     set_tests_properties(conformance-doc-current PROPERTIES LABELS lint)
+    # The derived spec scripts the compiled engine runs are what scripts/derive-spec-tests.py derives from the
+    # imports they name; and docs/conformance.md pins the compiled engine's deferred skips as their sum.
+    add_test(NAME spec-derived-current
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/derive-spec-tests.py" --check)
+    set_tests_properties(spec-derived-current PROPERTIES LABELS lint)
     add_test(NAME check-conformance-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-conformance_test.py")
     set_tests_properties(check-conformance-selftest PROPERTIES LABELS lint)
@@ -329,7 +334,11 @@ set(isolineContractRows
     "Contract.Store.grantedGrowReachesItsSize|_view\\.bytes == newBytes"
     "Contract.Listing.wholeOperations|row\\.words <= code\\.size\\(\\)"
     "Contract.FastInterpreter.dispatchMustBeAvailable|isAvailable\\(dispatch\\)"
-    "Contract.Engine.fastDispatchMustBeAvailable|engines::rowOf\\(_config\\.engine\\)->dispatch == engines::DispatchUse::None \\|\\| fastinterpreter::isAvailable\\(_config\\.dispatch\\)"
+    # Engine's constructor checks each engine's own precondition through its row (EngineRow::admits).
+    "Contract.Engine.fastDispatchMustBeAvailable|engines::rowOf\\(_config\\.engine\\)->admits\\(_config\\)"
+    "Contract.Engine.compiledRefusesDeferredFeatureSets|engines::rowOf\\(_config\\.engine\\)->admits\\(_config\\)"
+    "Contract.Engine.deterministicCompiledNeedsAFittingGrant|engines::rowOf\\(_config\\.engine\\)->admits\\(_config\\)"
+    "Contract.Store.constructorNeedsAnExecutor|executor\\.has_value\\(\\)"
     "Contract.Engine.knownEngine|engines::rowOf\\(_config\\.engine\\) != nullptr"
     "Contract.Function.moveAssignmentStaysInItsArena|_memory == other\\._memory"
     "Contract.Registers.registerRowOfARegister|reg\\.number < RegistersPerFile"
@@ -337,9 +346,7 @@ set(isolineContractRows
     "Contract.Function.removeBlocksLeavesNoEdgeIntoThem|target != Unnumbered"
     "Contract.Rewrite.substitutionRefusesACycle|resolve\\(to\\) != from"
     "Contract.Rewrite.substitutionReplacesOnce|index < _next\\.size\\(\\) && _next\\[index\\] == from"
-    "Contract.Rewrite.dropsNoParameterOfTheEntry|!isDropped\\(value\\)"
-    # Removed in P5 Task 16, which gives the compiled engine its row of api/ExecutionEngines.cpp.
-    "Contract.Engine.refusesTheCompiledEngine|engines::rowOf\\(_config\\.engine\\) != nullptr")
+    "Contract.Rewrite.dropsNoParameterOfTheEntry|!isDropped\\(value\\)")
 set(isolineContractCases)
 foreach(contract IN LISTS isolineContractRows)
     string(FIND "${contract}" "|" separator)

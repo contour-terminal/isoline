@@ -59,18 +59,18 @@ enum class ExecutorError : uint8_t
     /// The creating thread's stack bounds are unknown (StackBoundsError::Unavailable): no native stack limit
     /// can be set, so no compiled code could run safely.
     StackBoundsUnavailable,
-    /// No compiled backend runs on this host: its architecture has no frame rule row (HostFrameRuleTable).
+    /// No compiled backend runs on this host: its architecture has no row of compiler::machine::targetRows().
     NoBackendForHost,
 };
 
 /// The frame rule of the compiled backend of @p architecture.
 /// @param architecture The architecture.
-/// @return The rule; nullopt where no backend generates code (HostFrameRuleTable).
+/// @return The rule; nullopt where no backend generates code (compiler::machine::targetRows()).
 [[nodiscard]] std::optional<compiler::machine::FrameRule> frameRuleOf(
     compiler::machine::Architecture architecture) noexcept;
 
 /// The frame rule of the compiled backend of this host's architecture.
-/// @return The rule; nullopt where no backend runs (HostFrameRuleTable).
+/// @return The rule; nullopt where no backend runs (compiler::machine::targetRows()).
 [[nodiscard]] std::optional<compiler::machine::FrameRule> hostFrameRule() noexcept;
 
 /// Runs compiled code (CompiledModuleCode) behind runtime::ICodeExecutor, with the published contract of
@@ -86,7 +86,8 @@ enum class ExecutorError : uint8_t
 /// invocation's trap exit finds its own entry stack pointer. Only the outermost invocation starts the depth
 /// count and sets the native stack limit, max(entry − grant, lowest + StubReserve); every entry, nested or
 /// not, first checks that the trampoline, its adapter's area and the stub reserve fit above that limit, and
-/// refuses the call with Trap{CallStackExhausted} before any poll when they do not.
+/// refuses the call with Trap{CallStackExhausted} before any poll when they do not
+/// (Trap{StackBoundsUnavailable} when an outermost entry's thread does not report its stack bounds).
 ///
 /// The embedder's callbacks reached from generated code run on the stack it left: the poll observer
 /// (PollSlow) and the memory allocator a memory.grow calls (MemoryGrow) run within the stub reserve
@@ -133,10 +134,10 @@ class CompiledExecutor final: public runtime::ICodeExecutor
     /// @param function Its address.
     /// @param args Its arguments.
     /// @param results Receives its results.
-    /// @return Nothing, or how it ended abruptly; Trap{CallStackExhausted} before any poll when the entry
-    /// does
-    ///         not fit above the native stack limit, when the calling thread's stack bounds are unknown, or,
-    ///         in Deterministic mode, when an outermost invocation's thread has less than the grant left.
+    /// @return Nothing, or how it ended abruptly; before any poll, Trap{StackBoundsUnavailable} when an
+    ///         outermost invocation's thread has stack bounds the system does not report, and
+    ///         Trap{CallStackExhausted} when the entry does not fit above the native stack limit or, in
+    ///         Deterministic mode, when an outermost invocation's thread has less than the grant left.
     [[nodiscard]] std::expected<void, runtime::Abrupt> invoke(runtime::Store& store,
                                                               runtime::FuncAddr function,
                                                               std::span<runtime::Value const> args,

@@ -22,6 +22,7 @@
 #include <isoline/binary/DecodeError.hpp>
 #include <isoline/binary/Decoder.hpp>
 #include <isoline/cli/FileAccess.hpp>
+#include <isoline/compiler/CompileError.hpp>
 #include <isoline/text/ModuleWriter.hpp>
 #include <isoline/text/TextError.hpp>
 #include <isoline/text/TextLimits.hpp>
@@ -141,6 +142,18 @@ Failure loadFailure(api::LoadError const& error, std::string_view input)
                                                  limit.name,
                                                  tooLarge.limit,
                                                  limit.unit) };
+            },
+            [input](api::CompileRefused const& refused) {
+                return Failure { .refusal = Refusal::EngineRefused,
+                                 .message = std::format("{}: error: the compiler refused it: {}",
+                                                        input,
+                                                        compiler::describe(refused.error)) };
+            },
+            [input](api::EngineUnavailable const& unavailable) {
+                return Failure { .refusal = Refusal::EngineRefused,
+                                 .message = std::format("{}: error: the engine cannot run here: {}",
+                                                        input,
+                                                        api::engineUnavailableRow(unavailable.reason).text) };
             },
             [input](binary::DecodeError const& decode) {
                 return Failure { .refusal = Refusal::ModuleMalformed,

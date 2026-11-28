@@ -250,7 +250,8 @@ TEST_CASE("StackBounds.unknownBoundsRefuseTheEntry")
 {
     // A thread whose stack the system does not report (a sandbox without /proc) gets no native limit: the
     // executor is refused on such a thread with an error of its own, and an entry on one (a thread other than
-    // the one that created it) is refused before any poll, never an abort.
+    // the one that created it) is refused before any poll, never an abort, with a trap that tells it from an
+    // exhausted stack (the thread may have stack enough: the system did not say).
     class UnknownStack final: public isoline::execution::IStackBounds
     {
       public:
@@ -281,7 +282,7 @@ TEST_CASE("StackBounds.unknownBoundsRefuseTheEntry")
         REQUIRE_FALSE(created.has_value());
         CHECK(created.error() == isoline::execution::ExecutorError::StackBoundsUnavailable);
     }
-    SECTION("at an entry: refused before any poll")
+    SECTION("at an entry: refused before any poll, with a reason of its own")
     {
         if (!hostRunsCompiledCode())
             SKIP("the code is x86-64's");
@@ -296,7 +297,7 @@ TEST_CASE("StackBounds.unknownBoundsRefuseTheEntry")
         REQUIRE_FALSE(called.has_value());
         CHECK(called.error()
               == isoline::runtime::Abrupt {
-                  isoline::runtime::Trap { isoline::runtime::TrapCode::CallStackExhausted } });
+                  isoline::runtime::Trap { isoline::runtime::TrapCode::StackBoundsUnavailable } });
         CHECK(instance.store().used(isoline::runtime::Limit::Steps) == 0);
         CHECK(instance.store().budgetState() == isoline::runtime::BudgetState::Settled);
     }

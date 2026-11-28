@@ -1330,7 +1330,7 @@ std::vector<FeatureCase> const& featureCases()
 /// implements is refused naming it (requiredFeature()), or the row's named prerequisite that is off too
 /// (relaxed-simd's module takes a v128 before it reaches a relaxed instruction), and loads once the
 /// engine enables it, so the module is valid otherwise; one Isoline lacks is refused whatever the
-/// features. Both engines are @p engineRow's.
+/// features. Both engines are @p engineRow's, the second of its widest features (EngineRow::widest).
 void checkFeatureCases(EngineRow const& engineRow, ExtensionUse use)
 {
     auto const engineOf = [&](isoline::FeatureSet features) {
@@ -1339,7 +1339,7 @@ void checkFeatureCases(EngineRow const& engineRow, ExtensionUse use)
         return Engine { config };
     };
     auto const extensions = engineOf(extensionFeatures());
-    auto const everything = engineOf(isoline::FeatureSet::all());
+    auto const everything = engineOf(engineRow.widest);
     for (auto const& row: featureCases())
     {
         if (row.use != use)
@@ -1366,7 +1366,8 @@ void checkFeatureCases(EngineRow const& engineRow, ExtensionUse use)
             CHECK(*named == row.named.value_or(*row.feature));
             // Refused because it is off: the engine does not enable what the refusal names.
             CHECK_FALSE(extensionFeatures().has(*named));
-            CHECK(everything.load(bytes).has_value());
+            // An engine whose widest features lack it (the compiled engine's deferred ones) refuses it still.
+            CHECK(everything.load(bytes).has_value() == engineRow.widest.has(*named));
         }
     }
 }

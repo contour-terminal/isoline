@@ -47,6 +47,7 @@ enum class Refusal : uint8_t
     ComponentBinary,     ///< The binary is a component, which needs the component model.
     TextTooLarge,        ///< The module's text would be larger than the text limit.
     PageSizeNotWritable, ///< A memory's page size is one the text format cannot say.
+    EngineRefused,       ///< The engine cannot run the module: the compiler refused it, or the host.
 };
 
 /// One row of Refusals: a refusal, the exit code it ends the run with, and what it means.
@@ -101,6 +102,9 @@ inline constexpr auto Refusals = std::to_array<RefusalRow>({
     { .refusal = Refusal::PageSizeNotWritable,
       .exitCode = ExitCode::InputRejected,
       .meaning = "a page size the text format cannot say" },
+    { .refusal = Refusal::EngineRefused,
+      .exitCode = ExitCode::InputRejected,
+      .meaning = "the engine cannot run the module" },
 });
 
 static_assert(
@@ -109,7 +113,7 @@ static_assert(
         for (auto const& row: Refusals)
             if (static_cast<std::size_t>(row.refusal) != index++)
                 return false;
-        return index == static_cast<std::size_t>(Refusal::PageSizeNotWritable) + 1;
+        return index == static_cast<std::size_t>(Refusal::EngineRefused) + 1;
     }(),
     "Refusals must hold one row per Refusal, at the index of its enumerator");
 

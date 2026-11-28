@@ -9,8 +9,21 @@ target_include_directories(isoline_spectest PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
 target_link_libraries(isoline_spectest PUBLIC isoline::core isoline::text)
 isoline_apply_target_policy(isoline_spectest)
 
-add_executable(isoline_spec_runner SpecRunner.cpp)
+# The runner runs a Deterministic compiled script on a thread of the stack its grant needs
+# (runtime/testing/SmallStackThread.hpp), the platform's half selected as the unit tests select it.
+if(WIN32)
+    set(specSmallStackThread "${PROJECT_SOURCE_DIR}/src/isoline/runtime/testing/SmallStackThreadWindows.cpp")
+else()
+    set(specSmallStackThread "${PROJECT_SOURCE_DIR}/src/isoline/runtime/testing/SmallStackThreadPosix.cpp")
+endif()
+get_property(specSmallStackBytes GLOBAL PROPERTY ISOLINE_SMALL_STACK_BYTES)
+add_executable(isoline_spec_runner SpecRunner.cpp "${specSmallStackThread}")
 target_link_libraries(isoline_spec_runner PRIVATE isoline_spectest)
+target_compile_definitions(isoline_spec_runner PRIVATE ISOLINE_SMALL_STACK_BYTES=${specSmallStackBytes})
+if(NOT WIN32)
+    find_package(Threads REQUIRED)
+    target_link_libraries(isoline_spec_runner PRIVATE Threads::Threads)
+endif()
 # TEST: it is run by ctest alone, so a failing spec file must end it rather than open a dialog.
 isoline_apply_target_policy(isoline_spec_runner TEST)
 
@@ -32,19 +45,26 @@ set(specFeatures_compact-imports all)
 
 ## @brief Registers the test of one imported .wast file on one engine: the reference interpreter as
 ## spec.<source>.<path with / as .> (label spec), the fast one under a dispatch as
-## spec.fast.<dispatch>.<source>.<path> (labels spec and fast). Each fails unless the file's script skips
-## exactly as many commands as files.txt pins, the same on every engine.
-## @param engine reference or fast.
-## @param dispatch The fast engine's dispatch (switch or tailcall); empty for the reference.
-function(isoline_add_spec_test engine dispatch source path skips)
+## spec.fast.<dispatch>.<source>.<path> (labels spec and fast), the compiled one in an execution mode as
+## spec.compiled.<mode>.<source>.<path> (labels spec and compiled). Each fails unless the file's script skips
+## exactly as many commands as files.txt pins, the same on every engine; the compiled engine skips besides
+## the commands on modules its compiler defers (compiled-skips.txt).
+## @param engine reference, fast or compiled.
+## @param variant The fast engine's dispatch (switch or tailcall), the compiled engine's mode (production or
+##                deterministic); empty for the reference.
+function(isoline_add_spec_test engine variant source path skips)
     string(REPLACE "/" "." testName "${source}.${path}")
     set(engineArguments)
     if(engine STREQUAL "reference")
         set(testName "spec.${testName}")
         set(labels spec)
+    elseif(engine STREQUAL "fast")
+        set(testName "spec.${engine}.${variant}.${testName}")
+        set(engineArguments --engine ${engine} --dispatch ${variant})
+        set(labels spec ${engine})
     else()
-        set(testName "spec.${engine}.${dispatch}.${testName}")
-        set(engineArguments --engine ${engine} --dispatch ${dispatch})
+        set(testName "spec.${engine}.${variant}.${testName}")
+        set(engineArguments --engine ${engine} --mode ${variant})
         set(labels spec ${engine})
     endif()
     add_test(NAME ${testName}
@@ -58,6 +78,22 @@ if(NOT specDispatches)
     message(FATAL_ERROR "tests/spec: no fast dispatch is compiled, so no spec.fast.* test would run; "
                         "src/isoline/fastinterpreter/CMakeLists.txt must set ISOLINE_FAST_DISPATCH_NAMES first")
 endif()
+
+# The commands the compiled engine skips beyond files.txt's, per file: those on a module whose compiler
+# refuses a feature it defers to P5b, and on every module importing from one (`<source> <path> <skips>`, a
+# file without a row skips none). docs/conformance.md pins their total.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS compiled-skips.txt)
+file(STRINGS compiled-skips.txt specCompiledSkipRows REGEX "^[^#]" ENCODING UTF-8)
+foreach(entry IN LISTS specCompiledSkipRows)
+    if(NOT entry MATCHES "^([^ ]+) +([^ ]+) +([0-9]+)$")
+        message(FATAL_ERROR "tests/spec/compiled-skips.txt: expected '<source> <path> <skips>', got '${entry}'")
+    endif()
+    set("specCompiledSkips_${CMAKE_MATCH_1}/${CMAKE_MATCH_2}" "${CMAKE_MATCH_3}")
+    list(APPEND specCompiledSkipFiles "${CMAKE_MATCH_1}/${CMAKE_MATCH_2}")
+endforeach()
+# The compiled engine's tests run where a backend generates code for the host (src/isoline/CMakeLists.txt).
+get_property(specHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
+set(specCompiledModes production deterministic)
 
 # One test per imported .wast file and engine, in files.txt's order (isoline_add_spec_test()). An `exclude`
 # row names a file that is deliberately not imported.
@@ -81,4 +117,44 @@ foreach(entry IN LISTS specFiles)
     foreach(dispatch IN LISTS specDispatches)
         isoline_add_spec_test(fast "${dispatch}" "${source}" "${path}" "${skips}")
     endforeach()
+    list(REMOVE_ITEM specCompiledSkipFiles "${source}/${path}")
+    if(specHostRunsCompiledCode)
+        set(compiledSkips "${skips}")
+        if(DEFINED "specCompiledSkips_${source}/${path}")
+            math(EXPR compiledSkips "${skips} + ${specCompiledSkips_${source}/${path}}")
+        endif()
+        foreach(mode IN LISTS specCompiledModes)
+            isoline_add_spec_test(compiled "${mode}" "${source}" "${path}" "${compiledSkips}")
+        endforeach()
+    endif()
+endforeach()
+if(specCompiledSkipFiles)
+    message(FATAL_ERROR "tests/spec/compiled-skips.txt: no files.txt row imports ${specCompiledSkipFiles}")
+endif()
+
+# The derivations the compiled engine runs of imported files that use a feature it defers
+# (scripts/derive-spec-tests.py, tests/spec/derived/files.txt): on the reference interpreter as
+# spec.derived.<source>.<path>, which shows the derivation meaningful, and on the compiled engine in both modes as
+# spec.compiled.<mode>.derived.<source>.<path>; spec-derived-current fails when a derivation is stale.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS derived/files.txt)
+file(STRINGS derived/files.txt specDerivedFiles REGEX "^[^#]" ENCODING UTF-8)
+foreach(entry IN LISTS specDerivedFiles)
+    if(NOT entry MATCHES "^([^ ]+) +([^ ]+) +([0-9]+)$")
+        message(FATAL_ERROR "tests/spec/derived/files.txt: expected '<source> <path> <skips>', got '${entry}'")
+    endif()
+    set(source "${CMAKE_MATCH_1}")
+    set(path "${CMAKE_MATCH_2}")
+    set(skips "${CMAKE_MATCH_3}")
+    string(REPLACE "/" "." derivedName "derived.${source}.${path}")
+    set(derivedArguments "${CMAKE_CURRENT_SOURCE_DIR}/derived/${source}/${path}" "${skips}" --features
+                         "${specFeatures_${source}}")
+    add_test(NAME spec.${derivedName} COMMAND isoline_spec_runner ${derivedArguments})
+    set_tests_properties(spec.${derivedName} PROPERTIES LABELS spec)
+    if(specHostRunsCompiledCode)
+        foreach(mode IN LISTS specCompiledModes)
+            add_test(NAME spec.compiled.${mode}.${derivedName}
+                     COMMAND isoline_spec_runner ${derivedArguments} --engine compiled --mode ${mode})
+            set_tests_properties(spec.compiled.${mode}.${derivedName} PROPERTIES LABELS "spec;compiled")
+        endforeach()
+    endif()
 endforeach()

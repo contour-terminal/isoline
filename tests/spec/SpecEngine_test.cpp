@@ -17,6 +17,7 @@ using isoline::fastinterpreter::availableDispatches;
 using isoline::fastinterpreter::bestDispatch;
 using isoline::fastinterpreter::Dispatch;
 using isoline::runtime::ExecutionEngine;
+using isoline::runtime::ExecutionMode;
 using isoline::spectest::parseOptions;
 using isoline::spectest::SpecEngine;
 
@@ -54,6 +55,26 @@ TEST_CASE("SpecEngine.optionsNameTheEngine")
     }
 }
 
+TEST_CASE("SpecEngine.optionsNameTheMode")
+{
+    // The compiled engine runs in either mode, production unless named; --mode names it for any engine.
+    auto const* const compiledRow = isoline::api::engines::rowOf(ExecutionEngine::Compiled);
+    auto const production = parsed({ "--features", "wasm3", "--engine", "compiled" });
+    REQUIRE(production.has_value());
+    CHECK(production->engine.row == compiledRow);
+    CHECK(production->engine.mode == ExecutionMode::Production);
+    auto const deterministic =
+        parsed({ "--mode", "deterministic", "--engine", "compiled", "--features", "all" });
+    REQUIRE(deterministic.has_value());
+    CHECK(deterministic->engine.row == compiledRow);
+    CHECK(deterministic->engine.mode == ExecutionMode::Deterministic);
+    auto const named = parsed({ "--features", "wasm3", "--mode", "production" });
+    REQUIRE(named.has_value());
+    CHECK(named->engine.mode == ExecutionMode::Production);
+    CHECK(isoline::spectest::modeNamed("deterministic") == ExecutionMode::Deterministic);
+    CHECK_FALSE(isoline::spectest::modeNamed("relaxed").has_value());
+}
+
 TEST_CASE("SpecEngine.refusesWhatNamesNoRun")
 {
     for (auto const& arguments: std::to_array<std::vector<char const*>>({
@@ -69,6 +90,9 @@ TEST_CASE("SpecEngine.refusesWhatNamesNoRun")
              { "--features", "wasm3", "--engine", "fast", "--engine", "fast" },
              { "--features", "wasm3", "--engine", "fast", "--dispatch", "switch", "--dispatch", "switch" },
              { "--features", "wasm3", "--fast" },
+             { "--features", "wasm3", "--mode", "relaxed" },
+             { "--features", "wasm3", "--mode", "production", "--mode", "production" },
+             { "--features", "wasm3", "--engine", "compiled", "--dispatch", "switch" },
          }))
     {
         INFO(arguments.size() << " arguments");

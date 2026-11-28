@@ -50,6 +50,7 @@ namespace
         runtime::TrapCode::CallStackExhausted,
         runtime::TrapCode::ExceptionLimitExceeded,
         runtime::TrapCode::Interrupted,
+        runtime::TrapCode::StackBoundsUnavailable,
     });
 
     struct LaneName

@@ -28,6 +28,9 @@
 #include <isoline/api/testing/RuntimeAccess.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/execution/StackBounds.hpp>
+#include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
 
 using isoline::FeatureSet;
 using isoline::api::Abrupt;
@@ -66,6 +69,7 @@ using isoline::api::Ref;
 using isoline::api::RefKind;
 using isoline::api::Refusal;
 using isoline::api::Store;
+using isoline::api::StoreError;
 using isoline::api::StoreLimits;
 using isoline::api::StoreOptions;
 using isoline::api::Trap;
@@ -1137,4 +1141,194 @@ TEST_CASE("Store.nestingOverrideIsHonoured", "[api]")
     auto plain = Store { engine, allocator };
     CHECK(run(plain).has_value());
     CHECK(entries == Ceiling);
+}
+
+namespace
+{
+
+/// A thread whose stack bounds the system does not report.
+class UnknownStackBounds final: public isoline::api::IStackBounds
+{
+  public:
+    [[nodiscard]] std::expected<std::uintptr_t, isoline::api::StackBoundsError> lowestUsableAddress()
+        const noexcept override
+    {
+        return std::unexpected { isoline::api::StackBoundsError::Unavailable };
+    }
+};
+
+/// A thread whose stack ends @p room bytes below the caller's frame.
+class ShallowStackBounds final: public isoline::api::IStackBounds
+{
+  public:
+    explicit ShallowStackBounds(uint64_t room) noexcept: _room { room } {}
+
+    [[nodiscard]] std::expected<std::uintptr_t, isoline::api::StackBoundsError> lowestUsableAddress()
+        const noexcept override
+    {
+        return isoline::execution::currentStackAddress() - static_cast<std::uintptr_t>(_room);
+    }
+
+  private:
+    uint64_t _room;
+};
+
+/// A thread whose stack ends above the caller's frame: one already past its end.
+class ExhaustedStackBounds final: public isoline::api::IStackBounds
+{
+  public:
+    [[nodiscard]] std::expected<std::uintptr_t, isoline::api::StackBoundsError> lowestUsableAddress()
+        const noexcept override
+    {
+        return isoline::execution::currentStackAddress() + (std::uintptr_t { 64 } << 10U);
+    }
+};
+
+/// A compiled engine's configuration: the features it compiles and the running CPU's own.
+[[nodiscard]] EngineConfig compiledStoreConfig()
+{
+    return EngineConfig { .features = isoline::api::compiledFeatures(),
+                          .engine = ExecutionEngine::Compiled,
+                          .cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features() };
+}
+
+/// The refusal @p created failed with (REQUIRE: it failed).
+[[nodiscard]] StoreError refusalOf(std::expected<std::unique_ptr<Store>, StoreError> const& created)
+{
+    REQUIRE_FALSE(created.has_value());
+    return created.error();
+}
+
+} // namespace
+
+TEST_CASE("Store.createChecksTheNativeStack", "[api]")
+{
+    // Store::create() checks the store's effective limits against the creating thread's stack, for every
+    // engine: maxNestedInvocations nestings of an interpreter must fit, and a Deterministic compiled store's
+    // grant must cover requiredNativeStack() of its own limits.
+    auto allocator = HeapMemoryAllocator {};
+    auto const row = GENERATE(from_range(engineRows()));
+    INFO(row.name);
+    auto config = isoline::api::testing::contract::configOf(StoreLimits {}, row);
+    config.store.maxNestedInvocations = 4;
+    SECTION("limits that fit")
+    {
+        auto const engine = Engine { config };
+        auto const created = Store::create(engine, allocator);
+        REQUIRE(created.has_value());
+        CHECK((*created)->used(Limit::NestedInvocations) == 0);
+    }
+    SECTION("more nestings than the thread holds")
+    {
+        config.stackBounds = std::make_shared<ShallowStackBounds>(uint64_t { 64 } * 1024);
+        auto const engine = Engine { config };
+        auto options = StoreOptions { .limits = config.store };
+        options.limits->maxNestedInvocations = 100;
+        auto const created = Store::create(engine, allocator, options);
+        if (row.engine == ExecutionEngine::Compiled)
+            // A Production compiled store's nestings are bounded by its native limit, which traps wherever
+            // the thread's stack ends: it needs nothing of the thread.
+            CHECK(created.has_value());
+        else
+            CHECK(refusalOf(created) == StoreError::NativeStackTooSmall);
+        // Its engine's own few nestings fit what is left.
+        CHECK(Store::create(engine, allocator).has_value());
+    }
+    SECTION("a thread already past its end")
+    {
+        // Bounds above the caller: no room at all, which nothing but the compiled engine's Production stores,
+        // which need none of the thread, gets past.
+        config.stackBounds = std::make_shared<ExhaustedStackBounds>();
+        auto const engine = Engine { config };
+        auto const created = Store::create(engine, allocator);
+        if (row.engine == ExecutionEngine::Compiled)
+            CHECK(created.has_value());
+        else
+            CHECK(refusalOf(created) == StoreError::NativeStackTooSmall);
+    }
+    SECTION("bounds the system does not report")
+    {
+        config.stackBounds = std::make_shared<UnknownStackBounds>();
+        auto const engine = Engine { config };
+        auto options = StoreOptions { .limits = config.store };
+        options.limits->maxNestedInvocations = std::numeric_limits<uint32_t>::max();
+        auto const created = Store::create(engine, allocator, options);
+        if (row.engine == ExecutionEngine::Compiled)
+            // No native stack limit could be set: no compiled code could run.
+            CHECK(refusalOf(created) == StoreError::StackBoundsUnavailable);
+        else
+            // An interpreter runs without them, unchecked.
+            CHECK(created.has_value());
+    }
+}
+
+TEST_CASE("Store.createChecksTheCompiledGrant", "[api]")
+{
+    if (!isoline::api::hostFrameRule())
+        SKIP("no compiled backend on this host");
+    auto allocator = HeapMemoryAllocator {};
+    auto config = compiledStoreConfig();
+    config.mode = ExecutionMode::Deterministic;
+    config.store = isoline::execution::testing::HarnessLimits;
+    config.nativeStackBytes = isoline::api::requiredNativeStack(*isoline::api::hostFrameRule(), config.store);
+    auto const engine = Engine { config };
+    SECTION("its engine's limits fit its grant")
+    {
+        CHECK(Store::create(engine, allocator).has_value());
+    }
+    SECTION("a store's own limits past its grant")
+    {
+        auto options = StoreOptions { .limits = config.store };
+        options.limits->maxCallDepth += 1;
+        CHECK(refusalOf(Store::create(engine, allocator, options)) == StoreError::NativeStackTooSmall);
+    }
+    SECTION("a grant past what the thread has left")
+    {
+        auto shallow = config;
+        shallow.stackBounds = std::make_shared<ShallowStackBounds>(config.nativeStackBytes / 2);
+        CHECK(refusalOf(Store::create(Engine { shallow }, allocator)) == StoreError::NativeStackTooSmall);
+    }
+    SECTION("a thread whose bounds are unknown")
+    {
+        auto unknown = config;
+        unknown.stackBounds = std::make_shared<UnknownStackBounds>();
+        CHECK(refusalOf(Store::create(Engine { unknown }, allocator)) == StoreError::StackBoundsUnavailable);
+    }
+}
+
+TEST_CASE("Store.compiledStoresKeepDispatchRows", "[api]")
+{
+    // The compiled engine's code calls through the store's dispatch rows; the interpreters' stores keep none.
+    auto allocator = HeapMemoryAllocator {};
+    auto const row = GENERATE(from_range(engineRows()));
+    INFO(row.name);
+    auto const engine = Engine { isoline::api::testing::contract::configOf(StoreLimits {}, row) };
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {}).function(0, {}, {});
+    auto const module = engine.load(builder.build());
+    REQUIRE(module.has_value());
+    auto store = Store { engine, allocator };
+    REQUIRE(store.instantiate(*module, Imports {}).has_value());
+    auto const rows = isoline::api::testing::runtimeOf(store).dispatchView().rows;
+    CHECK((rows > 0) == (row.engine == ExecutionEngine::Compiled));
+}
+
+TEST_CASE("Contract.Store.constructorNeedsAnExecutor", "[.contract]")
+{
+    // The constructor makes the executor Store::create() would refuse with a value: a Deterministic compiled
+    // store whose own limits its grant does not cover. Without a backend, the compiled engine's executor is
+    // refused NoBackendForHost.
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto config = compiledStoreConfig();
+    config.mode = ExecutionMode::Deterministic;
+    config.store = isoline::execution::testing::HarnessLimits;
+    if (auto const rule = isoline::api::hostFrameRule())
+        config.nativeStackBytes = isoline::api::requiredNativeStack(*rule, config.store);
+    auto const engine = Engine { config };
+    auto options = StoreOptions { .limits = config.store };
+    options.limits->maxCallDepth += 1;
+    auto const store = std::make_unique<Store>(engine, allocator, options);
+    CHECK(store->used(Limit::NestedInvocations) == 0);
+    FAIL("SURVIVED: a store whose executor cannot be made");
 }

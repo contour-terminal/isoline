@@ -120,6 +120,19 @@ Limits between(uint64_t min, uint64_t max, AddressType addressType = AddressType
 /// The bytes of one page of the default page size.
 constexpr auto PageBytes = uint64_t { 65'536 };
 
+/// Whether everyKind() has its tag.
+enum class TagUse : uint8_t
+{
+    Omitted,  ///< No tag: for an engine without exception handling.
+    Exported, ///< The tag $e, exported as "e".
+};
+
+/// How an engine of @p features takes everyKind(): with its tag where exception handling is on.
+[[nodiscard]] TagUse tagUseOf(isoline::FeatureSet features) noexcept
+{
+    return features.has(isoline::Feature::ExceptionHandling) ? TagUse::Exported : TagUse::Omitted;
+}
+
 /// One entity of every kind, exported out of ExternKind's order:
 ///
 ///     (module
@@ -128,21 +141,26 @@ constexpr auto PageBytes = uint64_t { 65'536 };
 ///       (func $f (result i32) (global.get $g)) (func $size (result i32) (table.size $t))
 ///       (export "g" (global $g)) (export "e" (tag $e)) (export "f" (func $f)) (export "m" (memory $m))
 ///       (export "t" (table $t)) (export "c" (global $c)) (export "size" (func $size)))
-ModuleBuilder everyKind()
+///
+/// Without its tag (TagUse::Omitted) for an engine that defers exception handling (the compiled one, P5b):
+/// the same module, the tag and its export "e" left out, so every later export is one position earlier.
+ModuleBuilder everyKind(TagUse tags = TagUse::Exported)
 {
     auto builder = ModuleBuilder {};
     builder.type(FuncType { .params = {}, .results = { TypeI32 } })
         .type(FuncType { .params = { TypeI32 }, .results = {} })
         .table(TableType { .element = isoline::binary::FuncRef, .limits = atLeast(2) })
-        .memory(atLeast(1))
-        .tag(1)
-        .global(GlobalType { .type = TypeI32, .mutability = Mutability::Var }, i32Const(5))
+        .memory(atLeast(1));
+    if (tags == TagUse::Exported)
+        builder.tag(1);
+    builder.global(GlobalType { .type = TypeI32, .mutability = Mutability::Var }, i32Const(5))
         .global(GlobalType { .type = TypeI32, .mutability = Mutability::Const }, i32Const(7))
         .function(0, {}, code({ { 0x23, 0x00 } }))       // global.get 0
         .function(0, {}, code({ { 0xFC, 0x10, 0x00 } })) // table.size 0
-        .exportEntity("g", ExternKind::Global, 0)
-        .exportEntity("e", ExternKind::Tag, 0)
-        .exportFunction("f", 0)
+        .exportEntity("g", ExternKind::Global, 0);
+    if (tags == TagUse::Exported)
+        builder.exportEntity("e", ExternKind::Tag, 0);
+    builder.exportFunction("f", 0)
         .exportEntity("m", ExternKind::Memory, 0)
         .exportEntity("t", ExternKind::Table, 0)
         .exportEntity("c", ExternKind::Global, 1)
@@ -163,11 +181,15 @@ struct Fixture
     Engine engine;
     HeapMemoryAllocator allocator;
     std::unique_ptr<Store> store = std::make_unique<Store>(engine, allocator);
+    /// Whether its everyKind() has the tag: only where the engine has exception handling.
+    TagUse tags = tagUseOf(engine.config().features);
 
-    /// Loads and instantiates @p builder's module (everyKind() by default) with @p imports, which must
-    /// succeed.
-    [[nodiscard]] Instance instantiate(ModuleBuilder const& builder = everyKind(),
-                                       Imports const& imports = {}) const
+    /// Loads and instantiates the engine's everyKind() (with its tag where the engine has exception
+    /// handling), which must succeed.
+    [[nodiscard]] Instance instantiate() const { return instantiate(everyKind(tags)); }
+
+    /// Loads and instantiates @p builder's module with @p imports, which must succeed.
+    [[nodiscard]] Instance instantiate(ModuleBuilder const& builder, Imports const& imports = {}) const
     {
         auto const module = engine.load(builder.build());
         REQUIRE(module.has_value());
@@ -233,6 +255,10 @@ Ref nullFunc()
 TEST_CASE("Externs.exportAtFollowsExportOrder", "[api]")
 {
     auto const row = GENERATE(from_range(engineRows()));
+    // Export positions and the tag: everyKind() as exception handling has it (deferred by the compiled
+    // engine).
+    isoline::api::testing::skipUnlessWithin(
+        row, isoline::FeatureSet::none().with(isoline::Feature::ExceptionHandling));
     auto fixture = Fixture { row };
     auto const instance = fixture.instantiate();
 
@@ -270,6 +296,10 @@ TEST_CASE("Externs.exportAtFollowsExportOrder", "[api]")
 TEST_CASE("Externs.exportAtOutOfRange", "[api]")
 {
     auto const row = GENERATE(from_range(engineRows()));
+    // Export positions and the tag: everyKind() as exception handling has it (deferred by the compiled
+    // engine).
+    isoline::api::testing::skipUnlessWithin(
+        row, isoline::FeatureSet::none().with(isoline::Feature::ExceptionHandling));
     auto fixture = Fixture { row };
     auto const instance = fixture.instantiate();
     CHECK(instance.exportAt(6).has_value());
@@ -391,7 +421,9 @@ TEST_CASE("Externs.instanceAfterStoreDeleteIsAnError", "[api]")
     auto const memory = exported(instance.memory("m"));
     auto const global = exported(instance.global("g"));
     auto const table = exported(instance.table("t"));
-    auto const tag = exported(instance.tag("e"));
+    // The tag where the engine has exception handling (the compiled engine defers it, P5b).
+    auto const tag =
+        fixture.tags == TagUse::Exported ? std::optional { exported(instance.tag("e")) } : std::nullopt;
     fixture.store.reset();
 
     // Every operation of the instance reports the deleted store, reading nothing of it.
@@ -417,7 +449,8 @@ TEST_CASE("Externs.instanceAfterStoreDeleteIsAnError", "[api]")
     CHECK_FALSE(memory.isOf(later.id()));
     CHECK_FALSE(global.isOf(later.id()));
     CHECK_FALSE(table.isOf(later.id()));
-    CHECK_FALSE(tag.isOf(later.id()));
+    if (tag)
+        CHECK_FALSE(tag->isOf(later.id()));
     CHECK(errorOf(later.globalValue(global)) == GlobalAccessError::ForeignHandle);
     CHECK(errorOf(later.setGlobal(global, I32 { 1 })) == GlobalAccessError::ForeignHandle);
     CHECK(errorOf(later.tableGet(table, 0)) == TableAccessError::ForeignHandle);
@@ -507,6 +540,8 @@ TEST_CASE("Externs.exnrefReadFromTheStoreEscapes", "[api]")
     auto const row = GENERATE(from_range(engineRows()));
     auto const where =
         GENERATE(StashedIn::Global, StashedIn::Table, StashedIn::InstanceResult, StashedIn::StoreCallResult);
+    isoline::api::testing::skipUnlessWithin(
+        row, isoline::FeatureSet::none().with(isoline::Feature::ExceptionHandling));
     auto config = configOf(ContractLimits {}, row);
     config.store.maxExceptions = 1;
     auto fixture = Fixture { config };
@@ -943,9 +978,11 @@ TEST_CASE("Externs.liveHostHandlesNameTheirStore", "[api]")
     CHECK(&table.store() == &store.id());
     CHECK(&global.store() == &store.id());
     CHECK(memory.store().serial() == store.id().serial());
-    // An instance's handles alike, a tag's included.
+    // An instance's handles alike, a tag's included where the engine has one.
     auto const instance = fixture.instantiate();
-    CHECK(&exported(instance.tag("e")).store() == &store.id());
+    CHECK(&exported(instance.function("f")).store() == &store.id());
+    if (fixture.tags == TagUse::Exported)
+        CHECK(&exported(instance.tag("e")).store() == &store.id());
 }
 
 namespace
@@ -1050,7 +1087,9 @@ TEST_CASE("Externs.positionalCountMismatch", "[api]")
     CHECK(runtimeOf(store).functionCount() == 1);
     CHECK(store.used(Limit::Memories) == memories);
     // A module of no imports takes no externs.
-    CHECK(valueOf(store.instantiateByPosition(loaded(fixture, everyKind()), {})).exportAt(0).has_value());
+    CHECK(valueOf(store.instantiateByPosition(loaded(fixture, everyKind(fixture.tags)), {}))
+              .exportAt(0)
+              .has_value());
 }
 
 TEST_CASE("Externs.positionalForeignImport", "[api]")
@@ -1070,7 +1109,7 @@ TEST_CASE("Externs.positionalForeignImport", "[api]")
     CHECK(calls == 0);
     // A module of another engine is refused first, whatever its externs.
     auto otherConfig = configOf(ContractLimits {}, row);
-    otherConfig.features = isoline::api::FeatureSet::wasm2();
+    otherConfig.features = row.features.without(isoline::Feature::BranchHinting);
     auto const otherEngine = Engine { otherConfig };
     auto const otherModule = otherEngine.load(sameNameTwoTypes().build());
     REQUIRE(otherModule.has_value());
@@ -1083,6 +1122,10 @@ TEST_CASE("Externs.importsDefineEveryKind", "[api]")
     // Imports::define() of an Extern of each kind snapshots its type: resolve() compares it without a
     // store, and the store that made it links it by name.
     auto const row = GENERATE(from_range(engineRows()));
+    // Export positions and the tag: everyKind() as exception handling has it (deferred by the compiled
+    // engine).
+    isoline::api::testing::skipUnlessWithin(
+        row, isoline::FeatureSet::none().with(isoline::Feature::ExceptionHandling));
     auto fixture = Fixture { row };
     auto const exporter = fixture.instantiate();
     auto const exporterModule = loaded(fixture, everyKind());

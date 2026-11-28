@@ -6,6 +6,8 @@
 // fails, when a module given as text does not encode as the oracle's binary does, and when the script skips
 // other than <skips> commands: every skip is pinned in tests/spec/files.txt, so none appears unnoticed.
 
+#include <core/Assert.hpp>
+#include <core/Overloaded.hpp>
 #include <core/Sha256.hpp>
 #include <core/Utils.hpp>
 
@@ -20,6 +22,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <map>
@@ -50,6 +53,11 @@
 #include <isoline/binary/Encoder.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/FeatureSupport.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/execution/StackBounds.hpp>
 #include <isoline/interpreter/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/HostFunction.hpp>
@@ -59,6 +67,7 @@
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/testing/SmallStackThread.hpp>
 #include <isoline/text/TextError.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
@@ -263,11 +272,20 @@ namespace
     class Runner
     {
       public:
-        Runner(FeatureSet features, SpecEngine const& engine):
+        /// A runner of @p engine, whose store keeps @p limits and whose executor is @p executor, made for
+        /// @p config.
+        Runner(FeatureSet features,
+               SpecEngine const& engine,
+               api::EngineConfig config,
+               runtime::StoreLimits const& limits,
+               std::unique_ptr<runtime::ICodeExecutor> executor):
             _features { features },
             _engine { engine },
-            _executor { engine.row->executor(engine.dispatch) },
-            _store { runtime::StoreLimits {}, runtime::StoreServices { .allocator = _allocator } }
+            _config { std::move(config) },
+            _executor { std::move(executor) },
+            _store { limits,
+                     runtime::StoreServices { .allocator = _allocator,
+                                              .dispatchRows = engine.row->dispatchRows } }
         {
             _registered.emplace("spectest", _store.addModuleInstance(makeSpectest(_store)));
         }
@@ -277,7 +295,15 @@ namespace
         {
             if (command.kind == CommandKind::Skip)
                 return Verdict::Skipped;
+            _deferred = std::nullopt;
             auto const outcome = execute(command);
+            if (_deferred)
+            {
+                // A command on a module the compiler defers, or on one importing from it: skipped, with
+                // the reason, whatever its outcome.
+                std::cout << std::format("{}:{}: skipped: {}\n", location, command.line, *_deferred);
+                return Verdict::Skipped;
+            }
             if (outcome)
                 return Verdict::Passed;
             std::cout << std::format("{}:{}: {}\n", location, command.line, outcome.error());
@@ -395,11 +421,14 @@ namespace
 
         /// Resolves a module's imports against the registered modules, in import order.
         [[nodiscard]] std::expected<std::vector<ExternValue>, Failure> resolveImports(
-            binary::Module const& module) const
+            binary::Module const& module)
         {
             auto resolved = std::vector<ExternValue> {};
             for (auto const& import: module.imports)
             {
+                if (auto const deferred = _deferredRegistered.find(binary::importModuleOf(module, import));
+                    deferred != _deferredRegistered.end())
+                    return std::unexpected { defer(deferred->second) };
                 auto const exporter = _registered.find(binary::importModuleOf(module, import));
                 auto const value =
                     exporter == _registered.end() ? std::nullopt : exportOf(exporter->second, import.name);
@@ -424,13 +453,25 @@ namespace
             auto const imports = resolveImports(module->module());
             if (!imports)
                 return std::unexpected { imports.error() };
-            auto code =
-                _engine.row->code(*module,
-                                  api::engines::CodeRequest { .dispatch = _engine.dispatch,
-                                                              .budget = api::LoadLimits {}.maxCompileBytes });
+            auto code = _engine.row->code(*module, _config);
             if (!code)
+            {
+                // The compiler refuses a feature it defers by use (P5 Decision "Scope of the compiled
+                // language"): the module, and every command on it, skips.
+                if (auto const* const refused = std::get_if<api::CompileRefused>(&code.error());
+                    refused != nullptr
+                    && refused->error.code == compiler::CompileErrorCode::UnsupportedFeature
+                    && refused->error.feature)
+                {
+                    // A deferral is of a feature the compiler does not compile: one it compiles refused so is
+                    // a compiler bug, never a skip.
+                    Require(!compiler::compiledFeatures().has(*refused->error.feature));
+                    return std::unexpected { defer(std::format("compiler: {} deferred to P5b",
+                                                               featureRow(*refused->error.feature).name)) };
+                }
                 return std::unexpected { harnessFailure(
-                    std::format("lowering refused the module at function {}", code.error().codeIndex)) };
+                    std::format("the engine refused the module: {}", describeRefusal(code.error()))) };
+            }
             auto const instance =
                 runtime::instantiate(_store, *_executor, std::move(module), std::move(*code), *imports);
             if (instance)
@@ -473,14 +514,32 @@ namespace
         [[nodiscard]] Outcome defineModule(Command const& command)
         {
             _current = std::nullopt; // the commands after a module that failed fail too
+            _currentDeferred = std::nullopt;
             auto module = loadModule(command);
             if (!module)
                 return std::unexpected { describeFailure(module.error()) };
             if (command.name)
                 _definitions[*command.name] = *module;
-            auto const instance = instantiateModule(std::move(*module));
+            return becomeCurrent(command, instantiateModule(std::move(*module)));
+        }
+
+        /// Makes @p instance current, and names it as @p command does; a deferred one is current, and named,
+        /// as deferred, so that the commands on it skip too.
+        [[nodiscard]] Outcome becomeCurrent(Command const& command,
+                                            std::expected<uint32_t, Failure> const& instance)
+        {
+            if (command.name)
+                _deferredNamed.erase(*command.name);
             if (!instance)
+            {
+                if (_deferred)
+                {
+                    _currentDeferred = _deferred;
+                    if (command.name)
+                        _deferredNamed[*command.name] = *_deferred;
+                }
                 return std::unexpected { describeFailure(instance.error()) };
+            }
             _current = *instance;
             if (command.name)
                 _named[*command.name] = *instance;
@@ -503,21 +562,20 @@ namespace
         [[nodiscard]] Outcome instantiateDefinition(Command const& command)
         {
             _current = std::nullopt; // the commands after an instance that failed fail too
+            _currentDeferred = std::nullopt;
             auto const definition = _definitions.find(command.definition);
             if (definition == _definitions.end())
                 return std::unexpected { std::format("no module definition named {}", command.definition) };
-            auto const instance = instantiateModule(definition->second);
-            if (!instance)
-                return std::unexpected { describeFailure(instance.error()) };
-            _current = *instance;
-            if (command.name)
-                _named[*command.name] = *instance;
-            return {};
+            return becomeCurrent(command, instantiateModule(definition->second));
         }
 
-        [[nodiscard]] std::expected<uint32_t, Failure> instanceNamed(
-            std::optional<std::string> const& name) const
+        [[nodiscard]] std::expected<uint32_t, Failure> instanceNamed(std::optional<std::string> const& name)
         {
+            if (auto const deferred = name ? _deferredNamed.find(*name) : _deferredNamed.end();
+                deferred != _deferredNamed.end())
+                return std::unexpected { defer(deferred->second) };
+            if (!name && _currentDeferred)
+                return std::unexpected { defer(*_currentDeferred) };
             if (!name)
             {
                 if (!_current)
@@ -533,8 +591,15 @@ namespace
         [[nodiscard]] Outcome registerModule(Command const& command)
         {
             auto const instance = instanceNamed(command.name);
+            if (!instance && _deferred)
+            {
+                // What imports from a deferred module is deferred too.
+                _deferredRegistered[command.text] = *_deferred;
+                return std::unexpected { instance.error().message };
+            }
             if (!instance)
                 return std::unexpected { instance.error().message };
+            _deferredRegistered.erase(command.text);
             _registered[command.text] = *instance;
             return {};
         }
@@ -582,8 +647,37 @@ namespace
             });
         }
 
+        /// Records that the command in progress is on a module the compiler defers, for @p reason.
+        /// @return The failure the command's step reports.
+        [[nodiscard]] Failure defer(std::string reason)
+        {
+            _deferred = reason;
+            return harnessFailure(std::move(reason));
+        }
+
+        /// A refusal of an engine's code, as a failure report says it.
+        [[nodiscard]] static std::string describeRefusal(api::LoadError const& error)
+        {
+            return std::visit(
+                core::Overloaded {
+                    [](api::CompileLimitExceeded const& exceeded) {
+                        return std::format("{} at function {}",
+                                           api::compileLimitRow(exceeded.kind).name,
+                                           exceeded.codeIndex);
+                    },
+                    [](api::CompileRefused const& refused) { return compiler::describe(refused.error); },
+                    [](api::EngineUnavailable const& unavailable) {
+                        return std::string { api::engineUnavailableRow(unavailable.reason).text };
+                    },
+                    [](api::HostMemoryExhausted const&) { return std::string { "host memory exhausted" }; },
+                    [](auto const&) { return std::string { "an error only loading reports" }; },
+                },
+                error);
+        }
+
         FeatureSet _features;
         SpecEngine _engine;
+        api::EngineConfig _config; ///< What the engine's code is made under.
         std::unique_ptr<runtime::ICodeExecutor> _executor;
         runtime::HeapMemoryAllocator _allocator;
         runtime::Store _store;
@@ -591,6 +685,12 @@ namespace
         std::map<std::string, uint32_t, std::less<>> _named;
         std::map<std::string, uint32_t, std::less<>> _registered;
         std::map<std::string, std::shared_ptr<validate::ValidatedModule const>, std::less<>> _definitions;
+        /// Why the command in progress skips: it is on a module the compiler defers; none when it runs.
+        std::optional<std::string> _deferred;
+        std::optional<std::string> _currentDeferred; ///< Why the current module is deferred, if it is.
+        /// The names of deferred instances, and of deferred registered modules, with why each is.
+        std::map<std::string, std::string, std::less<>> _deferredNamed;
+        std::map<std::string, std::string, std::less<>> _deferredRegistered;
     };
 
     /// The commands of a script, and the oracle its modules given as text are checked against.
@@ -821,6 +921,42 @@ namespace
         return {};
     }
 
+    /// The engine configuration a run's code is made under: the command line's features, engine, dispatch and
+    /// mode, the running CPU's features, and in Deterministic mode a grant of the default store limits'
+    /// requiredNativeStack() (P5 R9), which the run's thread holds (runOnThread()).
+    [[nodiscard]] api::EngineConfig configOf(RunOptions const& options)
+    {
+        auto config = api::EngineConfig {};
+        config.features = options.features;
+        config.engine = options.engine.row->engine;
+        config.dispatch = options.engine.dispatch;
+        config.mode = options.engine.mode;
+        config.cpuFeatures = execution::HostCpuFeatureProbe {}.features();
+        if (auto const rule = execution::hostFrameRule();
+            rule && options.engine.mode == runtime::ExecutionMode::Deterministic)
+            config.nativeStackBytes = execution::requiredNativeStack(*rule, runtime::StoreLimits {});
+        return config;
+    }
+
+    /// Runs @p run on a thread with the stack the run's engine needs (EngineRow::threadStack()) and a MiB
+    /// besides; on the calling thread when it needs none.
+    /// @return What @p run returned; 2 when no such thread could run.
+    [[nodiscard]] int runOnThread(RunOptions const& options, std::function<int()> const& run)
+    {
+        auto const needed = options.engine.row->threadStack(configOf(options), runtime::StoreLimits {});
+        if (needed == 0)
+            return run();
+        auto status = 2;
+        auto const ran = runtime::testing::runOnSmallStack(
+            static_cast<std::size_t>(needed + (uint64_t { 1 } << 20)), [&] { status = run(); });
+        if (!ran)
+        {
+            std::cerr << "isoline_spec_runner: no thread of the stack the run needs\n";
+            return 2;
+        }
+        return status;
+    }
+
     /// Runs the script in @p directory: `<name>.wast` against `<name>.oracle`.
     /// @param directory The directory of one imported .wast file.
     /// @param expectedSkips How many of its commands are skipped.
@@ -841,7 +977,19 @@ namespace
             return script.error().status;
         }
 
-        auto runner = Runner { options.features, options.engine };
+        auto config = configOf(options);
+        auto const limits = runtime::StoreLimits {};
+        auto const bounds = execution::ThreadStackBounds {};
+        auto executor = options.engine.row->executor(
+            api::engines::ExecutorRequest { .config = config, .limits = limits, .stackBounds = bounds });
+        if (!executor)
+        {
+            std::cerr << std::format("isoline_spec_runner: the engine made no executor (error {})\n",
+                                     std::to_underlying(executor.error()));
+            return 2;
+        }
+        auto runner =
+            Runner { options.features, options.engine, std::move(config), limits, std::move(*executor) };
         auto counts = std::array<std::size_t, 3> {};
         auto const location = scriptPath.string();
         for (auto const [ordinal, command]: core::views::enumerate(script->commands))
@@ -910,12 +1058,15 @@ int main(int argc, char const* argv[])
         if (!options)
             std::cerr << "isoline_spec_runner: " << options.error() << '\n';
         std::cerr << "usage: isoline_spec_runner <directory> <expected skips> --features <wasm2|wasm3|all>"
-                     " [--engine <reference|fast>] [--dispatch <switch|tailcall>]\n";
+                     " [--engine <reference|fast|compiled>] [--dispatch <switch|tailcall>]"
+                     " [--mode <production|deterministic>]\n";
         return 2;
     }
     try
     {
-        return isoline::spectest::runDirectory(arguments[1], *expectedSkips, *options);
+        return isoline::spectest::runOnThread(*options, [&] {
+            return isoline::spectest::runDirectory(arguments[1], *expectedSkips, *options);
+        });
     }
     catch (std::exception const& error)
     {

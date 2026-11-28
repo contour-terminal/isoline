@@ -142,6 +142,65 @@ Suite paths are relative to the source's `test/` directory.
 | Custom page sizes | [custom-page-sizes](https://github.com/WebAssembly/custom-page-sizes) (phase 3) | the proposal at the pinned commit | `custom-page-sizes` | `core/custom-page-sizes/*.wast` |
 | Compact import section | [compact-import-section](https://github.com/WebAssembly/compact-import-section) (phase 4) | the proposal at the pinned commit | `compact-imports` | `core/compact-import-section/*.wast` |
 
+## The compiled engine
+
+The optimising compiler (`ExecutionEngine::Compiled`, x86-64) runs the whole suite too, in both execution
+modes: CTest registers `spec.compiled.production.<source>.<path>` and `spec.compiled.deterministic.<source>.<path>`
+(labels `spec` and `compiled`) for every imported file, on hosts with a compiled backend (an
+`isolineCompiledArchitectures` row of `src/isoline/CMakeLists.txt`, `compiler::machine::targetRows()`). The
+runner drives the compiler below the API, so the compiler refuses a module by its use of a feature, not by
+the feature set it was validated with: a module it refuses `UnsupportedFeature`, and every command on it or on
+a module importing from it, is skipped with the reason `compiler: <feature> deferred to P5b`.
+`tests/spec/compiled-skips.txt` pins those skips per file beside `files.txt`'s; every other refusal, and every
+failed command, fails the file. In Deterministic mode the runner grants each outermost invocation
+`requiredNativeStack()` of the default store limits and runs the script on a thread that holds it.
+
+**Implementation limits.** The compiled engine compiles the subset `compiler::compiledFeatures()` names: every
+feature of the table above but 128-bit SIMD, relaxed SIMD, tail calls, typed function references, exception
+handling and wide arithmetic, which roadmap row P5b completes. An embedder's `api::Engine` of the compiled
+engine is constructed with features within that subset (checked), so it decodes and validates exactly the
+modules the other engines do with those features. Its own caps are `compiler::CompileLimits`, each refused with
+a named `CompileRefused`: `maxFunctionInstructions` of 4'000'000 IR instructions per function, the block
+parameter, branch argument, pool and live-set caps, and the artifact cap of max(64 KiB, 4 bytes per module byte
++ 1'024 bytes per function + 4 bytes per `br_table` label).
+
+**Pinned totals**, for each mode alike, over the 248 imported files:
+
+| Mode | Commands passed | Skipped: the GC cut's | Skipped: deferred to P5b | Failed |
+|---|---|---|---|---|
+| Production | 39'158 | 36 | 25'486 | 0 |
+| Deterministic | 39'158 | 36 | 25'486 | 0 |
+
+**Derived scripts.** A file whose deferred skips are a few fields of a module that is otherwise in scope runs on
+compiled code as a derivation too: `scripts/derive-spec-tests.py` strips the fields that use typed function
+references or exception handling (and what names them, the commands on them, and the later commands on a module
+whose stripped action they depend on) from the verbatim import, and imports the result with the pinned oracle
+into `tests/spec/derived/<source>/<path>/`, each with a provenance header naming the upstream file and its
+SHA-256. `tests/spec/derived/files.txt` lists them; CTest runs each on the reference interpreter
+(`spec.derived.*`, which shows the stripped script still means what it asserts) and on the compiled engine in
+both modes (`spec.compiled.<mode>.derived.*`), and `spec-derived-current` fails when a derivation is stale or
+this page's totals are not `files.txt`'s and `compiled-skips.txt`'s sums. The ten derived files run 627
+commands in each mode, none skipped:
+
+| Derived file | Commands |
+|---|---|
+| `wasm3 core/br_table` (the Spectre clamp of `br_table`) | 174 |
+| `wasm3 core/imports` | 212 |
+| `wasm3 core/instance` | 20 |
+| `wasm3 core/linking` | 131 |
+| `wasm3 core/ref_is_null` | 12 |
+| `wasm3 core/unreached-valid` | 12 |
+| `wasm3 core/table` | 43 |
+| `wasm3 core/bulk-memory/table-sub` | 3 |
+| `wasm3 core/ref` | 13 |
+| `wasm3 custom/name/name_annot` | 7 |
+
+**Uncovered in scope.** Every other file with deferred skips is about a deferred proposal as a whole (SIMD,
+relaxed SIMD, tail calls, typed function references' own instructions, exception handling, wide arithmetic),
+except two, which no stripping keeps meaningful: `wasm3 core/type-equivalence` (its modules are typed
+references and recursive types throughout) and `compact-imports core/compact-import-section/imports-compact`
+(a compact import group's items are named by position, so dropping its tags renumbers every later import).
+
 ## The GC cut
 
 Isoline has typed function references but no garbage collection. The language it accepts is exactly

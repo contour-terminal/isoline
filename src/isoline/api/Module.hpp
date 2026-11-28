@@ -15,6 +15,7 @@
 #include <isoline/api/EngineIdentity.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/binary/DecodeError.hpp>
+#include <isoline/compiler/CompileError.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/validate/ValidationError.hpp>
 
@@ -156,18 +157,104 @@ struct CompileLimitExceeded
     bool operator==(CompileLimitExceeded const&) const = default;
 };
 
+/// A module the compiled engine refused to compile, for a reason other than its compile budget (which is
+/// CompileLimitExceeded) or the host's memory (HostMemoryExhausted): a feature the compiler defers to P5b
+/// (UnsupportedFeature), or one of its own caps (CompileLimits, compiler::CompileErrorTable).
+struct CompileRefused
+{
+    compiler::CompileError error; ///< Why, and where.
+
+    /// Two refusals are equal when their errors are.
+    bool operator==(CompileRefused const&) const = default;
+};
+
+/// Why an engine cannot run code on this host, as configured.
+enum class EngineUnavailableReason : uint8_t
+{
+    /// No compiled backend generates code for this host's architecture (compiler::machine::targetRows()).
+    NoBackendForHost,
+    /// The compiled engine was given no CPU features (EngineConfig::cpuFeatures): the embedder names them,
+    /// the engine never assumes them.
+    CpuFeaturesNotGiven,
+    /// The CPU the engine runs on lacks a feature EngineConfig::cpuFeatures names (EngineConfig::cpuProbe),
+    /// so its code would meet an illegal instruction.
+    MissingCpuFeatures,
+    /// The system refused executable memory for the code (EngineConfig::codeMemory).
+    CodeMemoryRefused,
+    /// The host's compiled backend refused this host's target description (an operating-system ABI it has no
+    /// host convention for).
+    TargetRefused,
+};
+
+/// One row of EngineUnavailableTable: a reason, and how messages name it.
+struct EngineUnavailableRow
+{
+    EngineUnavailableReason reason; ///< The reason, at its enumerator's index.
+    std::string_view text;          ///< What a message says of it.
+};
+
+/// Every EngineUnavailableReason, in enumerator order.
+inline constexpr auto EngineUnavailableTable = std::to_array<EngineUnavailableRow>({
+    { .reason = EngineUnavailableReason::NoBackendForHost,
+      .text = "no compiled backend generates code for this host" },
+    { .reason = EngineUnavailableReason::CpuFeaturesNotGiven,
+      .text = "the compiled engine was given no CPU features" },
+    { .reason = EngineUnavailableReason::MissingCpuFeatures,
+      .text = "the CPU lacks a feature the engine was given" },
+    { .reason = EngineUnavailableReason::CodeMemoryRefused, .text = "the system refused executable memory" },
+    { .reason = EngineUnavailableReason::TargetRefused,
+      .text = "the compiled backend does not serve this host's target" },
+});
+
+static_assert(
+    [] {
+        auto index = std::size_t { 0 };
+        for (auto const& row: EngineUnavailableTable)
+            if (static_cast<std::size_t>(row.reason) != index++)
+                return false;
+        return index == static_cast<std::size_t>(EngineUnavailableReason::TargetRefused) + 1;
+    }(),
+    "EngineUnavailableTable must hold one row per EngineUnavailableReason, in enumerator order");
+
+/// The row of @p reason.
+/// @param reason A reason.
+/// @return Its EngineUnavailableTable row.
+[[nodiscard]] constexpr EngineUnavailableRow const& engineUnavailableRow(
+    EngineUnavailableReason reason) noexcept
+{
+    return EngineUnavailableTable[static_cast<std::size_t>(reason)];
+}
+
+/// A module the engine could compile but cannot run here: no fault of the module's, the same refusal for
+/// every module until the configuration or the host changes.
+struct EngineUnavailable
+{
+    EngineUnavailableReason reason = EngineUnavailableReason::NoBackendForHost; ///< Why.
+
+    /// Two refusals are equal when their reasons are.
+    bool operator==(EngineUnavailable const&) const = default;
+};
+
 /// Why Engine::load() refused a module: too large to decode, the host out of memory, malformed, invalid,
-/// or too large to lower.
-using LoadError =
-    std::variant<ModuleTooLarge, HostMemoryExhausted, DecodeError, ValidationError, CompileLimitExceeded>;
+/// too large to lower or to compile, refused by the compiler, or not runnable by the engine on this host.
+using LoadError = std::variant<ModuleTooLarge,
+                               HostMemoryExhausted,
+                               DecodeError,
+                               ValidationError,
+                               CompileLimitExceeded,
+                               CompileRefused,
+                               EngineUnavailable>;
 
 /// Whether @p error refuses a module only for an implementation limit rather than for being malformed or
 /// invalid, which no limits change. Raising LoadLimits lifts ModuleTooLarge, a decode or validation limit,
 /// and a CompileLimitExceeded of CompileLimit::Budget; the other compile limits are the fast engine's own
-/// bounds, which no LoadLimits raise (the reference engine loads such a module).
+/// bounds, which no LoadLimits raise (the reference engine loads such a module), and a CompileRefused of a
+/// cap is the compiled engine's (EngineConfig::compile raises most). A feature the compiler defers, and an
+/// engine unavailable on the host, are no limits.
 /// @param error Why the module was refused.
-/// @return Whether a ModuleTooLarge or a CompileLimitExceeded, or a decode or validation error whose row
-///         is an implementation limit (binary::isImplementationLimit(), validate::isImplementationLimit()).
+/// @return Whether a ModuleTooLarge or a CompileLimitExceeded, a CompileRefused whose code is an
+///         implementation limit (compiler::CompileErrorTable), or a decode or validation error whose row
+///         is one (binary::isImplementationLimit(), validate::isImplementationLimit()).
 [[nodiscard]] bool isImplementationLimit(LoadError const& error) noexcept;
 
 /// The feature an engine must enable to get past @p error, when the module uses one it lacks.
@@ -178,7 +265,8 @@ using LoadError =
 ///         prerequisites) gets the module past that point, where another may be named.
 [[nodiscard]] std::optional<Feature> requiredFeature(LoadError const& error) noexcept;
 
-/// A module an Engine loaded: decoded, validated, described, and for the fast engine lowered.
+/// A module an Engine loaded: decoded, validated, described, and lowered for the fast engine or compiled for
+/// the compiled one.
 ///
 /// Its imports are only described, never resolved: a module loads whatever it imports, and whether
 /// they are satisfied is a question for instantiation. A module is immutable and cheap to copy, every
@@ -198,8 +286,9 @@ class Module
     /// @param key The passkey only an Engine has.
     /// @param validated The module, decoded and validated (checked: not null).
     /// @param engine The identity of the engine that loaded it.
-    /// @param code What the engine made of @p validated to run it: the fast engine's lowered module; null
-    ///             for the reference engine, which runs the validated module itself.
+    /// @param code What the engine made of @p validated to run it: the fast engine's lowered module, the
+    ///             compiled engine's sealed code; null for the reference engine, which runs the validated
+    ///             module itself.
     Module(Key key,
            std::shared_ptr<validate::ValidatedModule const> validated,
            EngineIdentity const& engine,
@@ -244,9 +333,10 @@ class Module
     /// Deleted: the identity of a temporary module would dangle at the end of the expression.
     [[nodiscard]] EngineIdentity const& engine() const&& = delete;
 
-    /// What its engine made of it to run it, which every store instantiating it shares: lowered once,
-    /// when it was loaded.
-    /// @return The fast engine's lowered module; null for the reference engine.
+    /// What its engine made of it to run it, which every store instantiating it shares: lowered, or
+    /// compiled and sealed, once, when it was loaded.
+    /// @return The fast engine's lowered module, the compiled engine's execution::CompiledModuleCode; null
+    ///         for the reference engine.
     [[nodiscard]] std::shared_ptr<runtime::ModuleCode const> const& code() const noexcept;
 
   private:

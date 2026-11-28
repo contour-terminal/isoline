@@ -26,6 +26,7 @@ target_sources(isoline_core
         machine/Liveness.cpp
         machine/MachineFunction.cpp
         machine/MachineVerifier.cpp
+        machine/TargetTable.cpp
         optimization/BoundsChecks.cpp
         optimization/ConstantFolding.cpp
         optimization/ControlFlow.cpp
@@ -73,6 +74,7 @@ target_sources(isoline_core
             machine/Registers.hpp
             machine/Target.hpp
             machine/TargetDescription.hpp
+            machine/TargetTable.hpp
             optimization/FoldingTable.hpp
             optimization/PassTable.hpp
             optimization/Rewrite.hpp

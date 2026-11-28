@@ -378,6 +378,23 @@ TEST_CASE("Verbs.loadFailure")
         tooManySlots.message
         == "a.wat: error: lowering the module-level records needs 5000000000 slots, past the frame slots of "
            "4294967295 slots");
+    // The compiled engine's refusals: the verbs load with the reference engine, an embedder's may not.
+    auto const deferred = loadFailure(isoline::api::CompileRefused { isoline::compiler::CompileError {
+                                          .code = isoline::compiler::CompileErrorCode::UnsupportedFeature,
+                                          .feature = isoline::Feature::Simd,
+                                          .function = 2 } },
+                                      "a.wat");
+    CHECK(deferred.refusal == Refusal::EngineRefused);
+    CHECK(deferred.message
+          == "a.wat: error: the compiler refused it: feature not supported by the compiler: simd in function "
+             "2");
+    auto const unavailable = loadFailure(
+        isoline::api::EngineUnavailable { .reason =
+                                              isoline::api::EngineUnavailableReason::MissingCpuFeatures },
+        "a.wat");
+    CHECK(unavailable.refusal == Refusal::EngineRefused);
+    CHECK(unavailable.message
+          == "a.wat: error: the engine cannot run here: the CPU lacks a feature the engine was given");
 }
 
 TEST_CASE("Verbs.readmeListsEveryRefusal")

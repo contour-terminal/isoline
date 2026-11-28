@@ -28,6 +28,15 @@
 namespace isoline::execution::testing
 {
 
+namespace
+{
+    /// The rounding mode a store set up by @p options switches through: its own, else the C library's.
+    [[nodiscard]] runtime::IRoundingMode* roundingModeOf(InstanceOptions const& options) noexcept
+    {
+        return options.roundingMode != nullptr ? options.roundingMode : &runtime::libraryRoundingMode();
+    }
+} // namespace
+
 std::shared_ptr<validate::ValidatedModule const> moduleOf(std::string_view wat)
 {
     auto const bytes = text::compileText(wat, text::TextLimits {});
@@ -92,6 +101,7 @@ CompiledInstance::CompiledInstance(std::shared_ptr<validate::ValidatedModule con
     _store { _options.limits,
              runtime::StoreServices { .allocator = _allocator,
                                       .pollObserver = _options.observer,
+                                      .roundingMode = roundingModeOf(_options),
                                       .dispatchRows = runtime::DispatchRows::Kept } }
 {
     auto const& bounds = _options.bounds != nullptr ? *_options.bounds : _threadBounds;
@@ -192,9 +202,10 @@ ReferenceRun runReference(std::shared_ptr<validate::ValidatedModule const> const
                           InstanceOptions const& options)
 {
     auto allocator = runtime::HeapMemoryAllocator {};
-    auto store = runtime::Store {
-        options.limits, runtime::StoreServices { .allocator = allocator, .pollObserver = options.observer }
-    };
+    auto store = runtime::Store { options.limits,
+                                  runtime::StoreServices { .allocator = allocator,
+                                                           .pollObserver = options.observer,
+                                                           .roundingMode = roundingModeOf(options) } };
     auto interpreter = interpreter::ReferenceInterpreter {};
     auto const imports = options.imports ? options.imports(store) : std::vector<runtime::ExternValue> {};
     auto const instantiated = runtime::instantiate(store, interpreter, module, imports);
