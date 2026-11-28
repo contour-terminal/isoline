@@ -14,9 +14,10 @@ spread of 2 % or more between the two medians says the machine was not quiet, an
 (exit status 3).
 
 The bar (published, not blocking: the owner's ruling is that a miss is tuned in a follow-up): the geomean over
-the shootout guests of the best interpreter dispatch's time over wamr-contour's is at most 1.00; the switch
-dispatch's (Clang and GCC) at most 1.25. The micro-kernels are reported apart, and the SIMD guest has no
-WAMR column.
+the shootout guests of the best interpreter dispatch's time over wamr-contour's is at most 1.00, and every
+dispatch row's (threaded and tailcall, by Clang and by GCC) is below 1.00 (Task 19b); the switch dispatch's
+(Clang and GCC), which no GNU-compatible build makes its best, at most 1.25. The micro-kernels are reported
+apart, and the SIMD guest has no WAMR column.
 
 Every C and C++ build of the runners takes the one flag table (FLAG_TABLE), recorded in benchmark.json with
 the compilers' versions; `build` configures the trees with it.
@@ -126,8 +127,9 @@ class Runner:
 
     kind is isoline, wamr or wasmtime (how the command is formed and its output read); build is the tree its
     binary comes from (empty for the pinned Wasmtime); arguments follow the guest and the iterations. Its
-    roles are baseline (wamr-contour, the denominator), best (a candidate for the bar's best dispatch),
-    secondary (held to the secondary target) or information. simd says whether it runs the SIMD guest."""
+    roles are baseline (wamr-contour, the denominator), best (a dispatch row: a candidate for the bar's best
+    dispatch, and held to the bar on its own), secondary (held to the secondary target: Switch, which no GNU-
+    compatible build makes its best dispatch) or information. simd says whether it runs the SIMD guest."""
     name: str
     kind: str
     build: str
@@ -143,8 +145,14 @@ WAMR_BINARY = "benchmarks/wamr/wamr-{variant}/isoline-benchmark-wamr"
 RUNNERS = (
     Runner("isoline-interpreter-tailcall", "isoline", "clang", ("--engine", "interpreter", "--dispatch", "tailcall"),
            ("best",), True),
+    Runner("isoline-interpreter-tailcall-gcc", "isoline", "gcc", ("--engine", "interpreter", "--dispatch", "tailcall"),
+           ("best",), True),
+    Runner("isoline-interpreter-threaded", "isoline", "clang", ("--engine", "interpreter", "--dispatch", "threaded"),
+           ("best",), True),
+    Runner("isoline-interpreter-threaded-gcc", "isoline", "gcc", ("--engine", "interpreter", "--dispatch", "threaded"),
+           ("best",), True),
     Runner("isoline-interpreter-switch", "isoline", "clang", ("--engine", "interpreter", "--dispatch", "switch"),
-           ("best", "secondary"), True),
+           ("secondary",), True),
     Runner("isoline-interpreter-switch-gcc", "isoline", "gcc", ("--engine", "interpreter", "--dispatch", "switch"),
            ("secondary",), True),
     Runner("isoline-reference", "isoline", "clang", ("--engine", "reference"), ("information",), True),
@@ -385,7 +393,8 @@ def barVerdict(kernels, runners, minimum=BAR_MINIMUM_SHOOTOUT_GUESTS):
     ratios over fewer than minimum shootout guests gets no geomean, and the verdict says why ("refused")."""
     baseline = next((r.name for r in runners if "baseline" in r.roles), None)
     result = {"baseline": baseline, "bar": BAR, "secondary_target": SECONDARY_TARGET, "minimum": minimum,
-              "guests": {}, "geomeans": {}, "best": None, "met": None, "secondary": {}, "refused": []}
+              "guests": {}, "geomeans": {}, "best": None, "met": None, "dispatches": {}, "secondary": {},
+              "refused": []}
     if baseline is None:
         result["refused"].append("no baseline runner (wamr-contour) ran")
         return result
@@ -405,6 +414,9 @@ def barVerdict(kernels, runners, minimum=BAR_MINIMUM_SHOOTOUT_GUESTS):
         best = min(candidates, key=candidates.get)
         result["best"] = best
         result["met"] = candidates[best] <= BAR
+    # Every dispatch row ahead of the baseline, not only the best (the owner's ruling, Task 19b).
+    for name, value in candidates.items():
+        result["dispatches"][name] = {"geomean": value, "met": value < BAR}
     for runner in runners:
         if "secondary" in runner.roles and runner.name in result["geomeans"]:
             value = result["geomeans"][runner.name]
@@ -639,6 +651,10 @@ def reportMarkdown(result, instructions=None):
         lines.append(f"**Bar** (geomean over the {gate['guests'][gate['best']]} shootout guests of the best "
                      f"dispatch over {baseline}, at most {gate['bar']:.2f}): {gate['best']} at "
                      f"{gate['geomeans'][gate['best']]:.4f}, {verdict}.")
+    for name, row in gate.get("dispatches", {}).items():
+        verdict = "met" if row["met"] else "missed"
+        lines.append(f"**Dispatch row** (geomean over {gate['guests'][name]} shootout guests over {baseline}, below "
+                     f"{gate['bar']:.2f}): {name} at {row['geomean']:.4f}, {verdict}.")
     for refusal in gate.get("refused", []):
         lines.append(f"**No bar verdict**: {refusal}.")
     for name, secondary in gate["secondary"].items():
