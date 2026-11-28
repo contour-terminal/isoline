@@ -566,13 +566,13 @@ class LoweredModule final: public runtime::ModuleCode
     /// @return ExecutionEngine::Interpreter.
     [[nodiscard]] runtime::ExecutionEngine engine() const noexcept override;
 
-    /// The defined functions' code.
+    /// The defined functions' code. Inline: every call by code index reads it.
     /// @return The functions, by code index.
-    [[nodiscard]] std::span<LoweredFunction const> functions() const noexcept;
+    [[nodiscard]] std::span<LoweredFunction const> functions() const noexcept { return _functions; }
 
-    /// The dispatch the code was lowered for.
+    /// The dispatch the code was lowered for. Inline: every invocation checks it.
     /// @return The dispatch.
-    [[nodiscard]] Dispatch dispatch() const noexcept;
+    [[nodiscard]] Dispatch dispatch() const noexcept { return _dispatch; }
 
     /// The execution mode the code was lowered in.
     /// @return The mode.

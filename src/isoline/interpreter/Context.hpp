@@ -131,13 +131,6 @@ struct Context
     std::optional<runtime::Abrupt> abrupt;
 };
 
-/// What out-of-line code leaves: the registers, and whether to go on.
-struct OutOfLineStep
-{
-    State state;                ///< The registers after it.
-    Flow flow = Flow::Continue; ///< Whether to go on.
-};
-
 /// One call, as its operation names it (CallTable).
 struct CallSite
 {
@@ -151,59 +144,77 @@ struct CallSite
     uint64_t table = 0;        ///< Table: the table's index in the module.
 };
 
+/// Runs @p step, an out-of-line step (callFunction() and its siblings below, runOutOfLine()), on a copy of
+/// the registers @p state, and takes the copy's registers back. A step updates the registers it is given in
+/// place and returns only the flow, which comes back in a register where a whole step's registers would come
+/// back through memory; the copy is what has its address taken, never the dispatch loop's own registers,
+/// which a taken address would keep in memory across every call the loop makes.
+/// @param state The registers; left as the step leaves them.
+/// @param step The step.
+/// @param arguments What the step takes after the registers.
+/// @return The step's flow.
+template <typename Step, typename... Arguments>
+[[nodiscard]] inline Flow runStep(State& state, Step step, Arguments const&... arguments) noexcept
+{
+    auto registers = state;
+    auto const flow = step(registers, arguments...);
+    state = registers;
+    return flow;
+}
+
 /// Calls the function @p site names, out of line, from the frame the registers @p state are of: the
 /// executor resolves the callee (a table element or a reference is checked, and traps, before anything
 /// else), then enters it through its one frame-entry routine, or runs a host function through
 /// runtime::callHostFunction(). A Wasm callee's frame begins at the arguments; a tail call's replaces the
 /// caller's.
-/// @param state The registers, pc at the call operation.
+/// @param state The registers, pc at the call operation; left at the callee's first operation, or at the
+///        operation after the call once a host function returned.
 /// @param site The call.
-/// @return The registers of the callee's first operation, or of the operation after the call once a host
-///         function returned; or how execution stops.
-[[nodiscard]] OutOfLineStep callFunction(State state, CallSite const& site) noexcept;
+/// @return Flow::Continue, or how execution stops.
+[[nodiscard]] Flow callFunction(State& state, CallSite const& site) noexcept;
 
 /// Returns from the current frame, out of line: its results, at @p resultSlot, go to where its caller
 /// passed the arguments, and the caller goes on after its call; the invocation's own function stops
 /// execution instead (Flow::Returned, Context::results).
-/// @param state The registers of the returning frame.
+/// @param state The registers of the returning frame; left at the caller's.
 /// @param resultSlot The first slot of its results.
-/// @return The registers of the caller, or how execution stops.
-[[nodiscard]] OutOfLineStep returnFromFunction(State state, uint32_t resultSlot) noexcept;
+/// @return Flow::Continue, or how execution stops.
+[[nodiscard]] Flow returnFromFunction(State& state, uint32_t resultSlot) noexcept;
 
 /// Runs memory.grow of memory @p memory of the current frame's instance, out of line: grows it through the
 /// store (runtime::Store::growMemory()) by the pages in slot @p deltaSlot, writes the old size in pages, or
 /// -1 of the memory's address type where the grow was refused, to slot @p resultSlot, and reads memory 0 into
 /// the registers again where any memory grew. The pc stays at the operation.
-/// @param state The registers.
+/// @param state The registers; memory 0 read again where a memory grew.
 /// @param resultSlot The slot of the result.
 /// @param deltaSlot The slot of the pages to add.
 /// @param memory The memory's index in the module.
-/// @return The registers after it; it always goes on.
-[[nodiscard]] OutOfLineStep growMemory(State state,
-                                       uint32_t resultSlot,
-                                       uint32_t deltaSlot,
-                                       uint32_t memory) noexcept;
+/// @return Flow::Continue: it always goes on.
+[[nodiscard]] Flow growMemory(State& state,
+                              uint32_t resultSlot,
+                              uint32_t deltaSlot,
+                              uint32_t memory) noexcept;
 
 /// Runs throw, out of line: allocates an exception of tag @p tag of the current frame's instance, its payload
 /// the tag's params' values from slot @p payloadSlot on, through runtime::Store::addException() with the
 /// countdown committed before and reloaded after (a full arena sweeps, which polls), then unwinds it from the
 /// operation (throwReference()). Traps with what the allocation traps with: ExceptionLimitExceeded, or a
 /// sweep's poll's.
-/// @param state The registers, pc at the throw.
+/// @param state The registers, pc at the throw; left at the operation a catch goes on at.
 /// @param payloadSlot The first slot of the payload.
 /// @param tag The tag's index in the module.
-/// @return The registers at the operation a catch goes on at; or how execution stops.
-[[nodiscard]] OutOfLineStep throwException(State state, uint32_t payloadSlot, uint32_t tag) noexcept;
+/// @return Flow::Continue, or how execution stops.
+[[nodiscard]] Flow throwException(State& state, uint32_t payloadSlot, uint32_t tag) noexcept;
 
 /// Runs throw_ref, out of line: traps with NullExceptionReference where the exnref in slot @p referenceSlot
 /// is null; else unwinds its exception from the operation, frame by frame, until a catch clause takes it, as
 /// the reference interpreter does: counting the labels, clauses and frames it passes and polling at
 /// runtime::PollSite::Unwind at every runtime::UnwindPollItems of them; an exception no frame of the
 /// invocation catches ends it, as runtime::Thrown.
-/// @param state The registers, pc at the throw_ref.
+/// @param state The registers, pc at the throw_ref; left at the operation a catch goes on at.
 /// @param referenceSlot The first slot of the exnref.
-/// @return The registers at the operation a catch goes on at; or how execution stops.
-[[nodiscard]] OutOfLineStep throwReference(State state, uint32_t referenceSlot) noexcept;
+/// @return Flow::Continue, or how execution stops.
+[[nodiscard]] Flow throwReference(State& state, uint32_t referenceSlot) noexcept;
 
 /// Drops data segment @p segment of the current frame's instance, as data.drop does, out of line: the
 /// instance is the store's to change, which the registers reach only as const.

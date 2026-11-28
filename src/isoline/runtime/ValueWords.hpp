@@ -2,7 +2,10 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <span>
+#include <type_traits>
+#include <variant>
 
 #include <isoline/binary/Types.hpp>
 #include <isoline/runtime/Value.hpp>
@@ -28,5 +31,40 @@ void encodeWords(Value const& value, std::span<uint64_t, 2> words) noexcept;
 /// @param words The two words.
 /// @return The value.
 [[nodiscard]] Value decodeWords(binary::ValueType const& type, std::span<uint64_t const, 2> words) noexcept;
+
+/// A number's first word, as encodeWords() writes it: its bits, zero-extended (its second word is 0). Inline,
+/// as every call between the host and the guest moves its numbers through it.
+/// @param value Any value.
+/// @return The word; none for a vector or a reference, whose encoding takes both words.
+[[nodiscard]] inline std::optional<uint64_t> numberWord(Value const& value) noexcept
+{
+    return std::visit(
+        []<typename T>(T const& alternative) -> std::optional<uint64_t> {
+            if constexpr (std::is_same_v<T, V128> || std::is_same_v<T, Ref>)
+                return std::nullopt;
+            else
+                return uint64_t { alternative.bits };
+        },
+        value);
+}
+
+/// The number of kind @p kind whose first word encodeWords() wrote as @p word (numberWord()). Inline, as
+/// numberWord() is.
+/// @param kind Its value kind.
+/// @param word Its first word.
+/// @return The number; none for V128 and Ref, which decodeWords() reads from both words.
+[[nodiscard]] inline std::optional<Value> numberOf(binary::ValueKind kind, uint64_t word) noexcept
+{
+    switch (kind)
+    {
+        case binary::ValueKind::I32: return I32 { static_cast<uint32_t>(word) };
+        case binary::ValueKind::I64: return I64 { word };
+        case binary::ValueKind::F32: return F32 { static_cast<uint32_t>(word) };
+        case binary::ValueKind::F64: return F64 { word };
+        case binary::ValueKind::V128:
+        case binary::ValueKind::Ref: break;
+    }
+    return std::nullopt;
+}
 
 } // namespace isoline::runtime

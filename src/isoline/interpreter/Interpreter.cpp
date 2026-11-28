@@ -32,7 +32,7 @@
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Trap.hpp>
-#include <isoline/runtime/ValueCheck.hpp>
+#include <isoline/runtime/ValueWords.hpp>
 
 namespace isoline::interpreter
 {
@@ -118,6 +118,13 @@ namespace
     {
         for (auto const index: std::views::iota(std::size_t { 0 }, types.size()))
         {
+            // A number is its one slot (runtime::numberOf()), read here without the codec's call.
+            if (auto number = runtime::numberOf(types[index].kind, *slots))
+            {
+                values[index] = *std::move(number);
+                ++slots;
+                continue;
+            }
             auto const width = slotWidth(slotClassOf(types[index]));
             values[index] = loadValue(types[index], std::span { slots, width });
             slots += width;
@@ -132,6 +139,12 @@ namespace
     {
         for (auto const index: std::views::iota(std::size_t { 0 }, types.size()))
         {
+            // A number is its one slot (runtime::numberWord()), written here without the codec's call.
+            if (auto const number = runtime::numberWord(values[index]))
+            {
+                *slots++ = *number;
+                continue;
+            }
             auto const width = slotWidth(slotClassOf(types[index]));
             storeValue(values[index], std::span { slots, width });
             slots += width;
@@ -254,7 +267,8 @@ namespace
     /// and a record stays where it is until it is popped. The blocks are kept for the frames entered later,
     /// and freed when the stack ends. A block is allocated, not initialized: a record is constructed where
     /// it is pushed, so an invocation's start writes one record, not a whole block of defaults (64 KiB, the
-    /// most of a host-to-guest call's work while it did).
+    /// most of a host-to-guest call's work while it did). The newest record's address is kept: a call and a
+    /// return read the newest several times, which would otherwise find its block each time.
     class FrameStack
     {
       public:
@@ -269,10 +283,10 @@ namespace
         [[nodiscard]] std::size_t size() const noexcept { return _size; }
 
         /// The newest record. Precondition: the stack is not empty.
-        [[nodiscard]] Frame& back() noexcept { return at(_size - 1); }
+        [[nodiscard]] Frame& back() noexcept { return *_newest; }
 
         /// The newest record. Precondition: the stack is not empty.
-        [[nodiscard]] Frame const& back() const noexcept { return at(_size - 1); }
+        [[nodiscard]] Frame const& back() const noexcept { return *_newest; }
 
         /// The record @p index from the oldest.
         [[nodiscard]] Frame& at(std::size_t index) noexcept
@@ -291,18 +305,27 @@ namespace
         {
             if (_size == _blocks.size() * FrameBlockSize) [[unlikely]]
                 grow();
-            std::construct_at(&_blocks[_size / FrameBlockSize][_size % FrameBlockSize], frame);
+            _newest = std::construct_at(&_blocks[_size / FrameBlockSize][_size % FrameBlockSize], frame);
             ++_size;
         }
 
         /// Pops the newest record. Precondition: the stack is not empty.
-        void pop() noexcept { --_size; }
+        void pop() noexcept
+        {
+            --_size;
+            // The record below the popped one is beside it, unless the popped one began its block.
+            if (_size % FrameBlockSize != 0)
+                --_newest;
+            else
+                _newest = _size == 0 ? nullptr : &at(_size - 1);
+        }
 
         /// Drops every record, and frees every block but the first, which the next frames pushed reuse.
         void clear() noexcept
         {
             _blocks.resize(std::min(_blocks.size(), std::size_t { 1 }));
             _size = 0;
+            _newest = nullptr;
         }
 
       private:
@@ -323,6 +346,7 @@ namespace
 
         std::vector<Block> _blocks;
         std::size_t _size = 0;
+        Frame* _newest = nullptr; ///< The newest record; null while the stack is empty.
     };
 } // namespace
 
@@ -487,7 +511,7 @@ class Invocation final: public runtime::IExceptionRoots
     }
 
     /// Runs throw from the current frame (throwException()).
-    [[nodiscard]] OutOfLineStep throwFrom(State state, uint32_t payloadSlot, uint32_t tag) noexcept
+    [[nodiscard]] Flow throwFrom(State& state, uint32_t payloadSlot, uint32_t tag) noexcept
     {
         auto& store = _context.store;
         auto const address = _context.instance->tags[tag];
@@ -504,16 +528,15 @@ class Invocation final: public runtime::IExceptionRoots
         _throwOffset.reset();
         state.stepsLeft = _context.gate.reload();
         if (!exception)
-            return stopping(state, leaveTrapped(_context, state.stepsLeft, exception.error()));
+            return leaveTrapped(_context, state.stepsLeft, exception.error());
         return unwind(state, *exception, siteAt(*_frames.back().function, offset));
     }
 
     /// Runs throw_ref from the current frame (throwReference()).
-    [[nodiscard]] OutOfLineStep throwReferenceFrom(State state, uint32_t referenceSlot) noexcept
+    [[nodiscard]] Flow throwReferenceFrom(State& state, uint32_t referenceSlot) noexcept
     {
         if (isNullReference(state.fp[referenceSlot]))
-            return stopping(
-                state, leaveTrapped(_context, state.stepsLeft, Trap { TrapCode::NullExceptionReference }));
+            return leaveTrapped(_context, state.stepsLeft, Trap { TrapCode::NullExceptionReference });
         auto const reference = loadReference(std::span<Slot const, 2> { state.fp + referenceSlot, 2 });
         // Validation typed it an exnref, and every exnref from a host is checked.
         ISOLINE_INVARIANT(reference.kind == runtime::RefKind::Exn);
@@ -522,57 +545,64 @@ class Invocation final: public runtime::IExceptionRoots
     }
 
     /// Calls what @p site names from the current frame (callFunction()).
-    [[nodiscard]] OutOfLineStep call(State state, CallSite const& site) noexcept
+    [[nodiscard]] Flow call(State& state, CallSite const& site) noexcept
     {
         // An indirect callee is resolved, and its traps raised, before anything else: before the frame a
         // tail call replaces ends, and before the FunctionEntry poll.
         auto const callee = resolve(state, site);
         if (!callee)
-            return stopping(state, leaveTrapped(_context, state.stepsLeft, callee.error()));
+            return leaveTrapped(_context, state.stepsLeft, callee.error());
         auto* const arguments = state.fp + site.argumentSlot;
         if (site.mode == CallMode::Tail)
             return tailCall(state, *callee, arguments);
         if (auto const polled = _context.gate.poll(PollSite::FunctionEntry, state.stepsLeft); !polled)
-            return stopping(state, leaveTrapped(_context, state.stepsLeft, polled.error()));
+            return leaveTrapped(_context, state.stepsLeft, polled.error());
         if (callee->host != nullptr)
-        {
-            auto const& caller = _frames.back();
-            if (auto const called =
-                    callHost(state.stepsLeft, *callee->host, caller.instanceAddress, arguments, arguments);
-                !called)
-            {
-                // An exception the host threw goes on in the caller, from the call's site.
-                if (auto const* thrown = std::get_if<runtime::Thrown>(&called.error()))
-                    return unwind(
-                        state,
-                        thrown->exception,
-                        siteAt(*caller.function, static_cast<std::size_t>(state.pc - _context.code)));
-                return stopping(state, leaveAbruptly(_context, state.stepsLeft, called.error()));
-            }
-            // The host may have grown a memory, directly or through a guest it invoked.
-            refreshMemory0(state);
-            state.pc += site.words;
-            return { .state = state, .flow = Flow::Continue };
-        }
+            return callHostFrom(state, *callee->host, site, arguments);
         // What the call needs of the caller's record, read before entering the callee's frame pushes one.
         auto const callerChunk = _frames.back().chunk;
         auto const* const callerInstance = _frames.back().instance;
         auto const entered =
             enterFrame(*callee, arguments, callerChunk, callerChunk + 1, state.pc + site.words, arguments);
         if (!entered)
-            return stopping(state, leaveTrapped(_context, state.stepsLeft, entered.error()));
+            return leaveTrapped(_context, state.stepsLeft, entered.error());
         state.pc = callee->function->code.data();
         state.fp = *entered;
         switchMemory0(state, callerInstance);
-        return { .state = state, .flow = Flow::Continue };
+        return Flow::Continue;
+    }
+
+    /// Calls the host function @p host from the current frame, @p site's call, its arguments (and results) at
+    /// @p arguments: apart from call(), so that a call of a Wasm callee does not reserve the host call's
+    /// state on the host stack.
+    [[nodiscard]] Flow callHostFrom(State& state,
+                                    FunctionInstance const& host,
+                                    CallSite const& site,
+                                    Slot* arguments) noexcept
+    {
+        auto const& caller = _frames.back();
+        if (auto const called = callHost(state.stepsLeft, host, caller.instanceAddress, arguments, arguments);
+            !called)
+        {
+            // An exception the host threw goes on in the caller, from the call's site.
+            if (auto const* thrown = std::get_if<runtime::Thrown>(&called.error()))
+                return unwind(state,
+                              thrown->exception,
+                              siteAt(*caller.function, static_cast<std::size_t>(state.pc - _context.code)));
+            return leaveAbruptly(_context, state.stepsLeft, called.error());
+        }
+        // The host may have grown a memory, directly or through a guest it invoked.
+        refreshMemory0(state);
+        state.pc += site.words;
+        return Flow::Continue;
     }
 
     /// Returns from the current frame (returnFromFunction()).
-    [[nodiscard]] OutOfLineStep returnFrom(State state, uint32_t resultSlot) noexcept
+    [[nodiscard]] Flow returnFrom(State& state, uint32_t resultSlot) noexcept
     {
         auto const* const results = state.fp + resultSlot;
         if (_frames.size() == 1)
-            return stopping(state, leaveReturning(_context, state.stepsLeft, results));
+            return leaveReturning(_context, state.stepsLeft, results);
         // Read before leaveFrame() pops the record.
         auto const& ending = _frames.back();
         moveSlots(ending.results, results, ending.function->resultSlots);
@@ -583,10 +613,7 @@ class Invocation final: public runtime::IExceptionRoots
     }
 
     /// Runs memory.grow from the current frame (growMemory()).
-    [[nodiscard]] OutOfLineStep grow(State state,
-                                     uint32_t resultSlot,
-                                     uint32_t deltaSlot,
-                                     uint32_t memory) noexcept
+    [[nodiscard]] Flow grow(State& state, uint32_t resultSlot, uint32_t deltaSlot, uint32_t memory) noexcept
     {
         auto const address = _context.instance->memories[memory];
         auto const addressType = _context.store.memory(address).type.limits.addressType;
@@ -596,7 +623,7 @@ class Invocation final: public runtime::IExceptionRoots
         state.fp[resultSlot] = narrowToAddressType(grown, addressType);
         // Whatever grew, memory 0 may be the memory that did, under another index too.
         refreshMemory0(state);
-        return { .state = state, .flow = Flow::Continue };
+        return Flow::Continue;
     }
 
     /// The current frame's instance, as the store holds it: what a drop changes.
@@ -801,9 +828,9 @@ class Invocation final: public runtime::IExceptionRoots
 
     /// Goes on in the frame now current at @p returnPc, after the call that left it, whose registers held
     /// the memory 0 of @p from, current (switchMemory0()): memory 0 is the caller's again.
-    [[nodiscard]] ISOLINE_INTERPRETER_BODY OutOfLineStep resumeCaller(State state,
-                                                                      Word const* returnPc,
-                                                                      ModuleInstance const* from) noexcept
+    [[nodiscard]] ISOLINE_INTERPRETER_BODY Flow resumeCaller(State& state,
+                                                             Word const* returnPc,
+                                                             ModuleInstance const* from) noexcept
     {
         auto const& caller = _frames.back();
         state.pc = returnPc;
@@ -811,7 +838,7 @@ class Invocation final: public runtime::IExceptionRoots
         _context.instance = caller.instance;
         _context.code = caller.function->code.data();
         switchMemory0(state, from);
-        return { .state = state, .flow = Flow::Continue };
+        return Flow::Continue;
     }
 
     /// Reads memory 0 of the current frame's instance into the registers @p state: its bytes and size, or
@@ -866,14 +893,14 @@ class Invocation final: public runtime::IExceptionRoots
     /// Tail-calls @p callee, whose arguments are at @p arguments: the current frame ends first, its charge
     /// given back, and the callee enters in its place. A Wasm callee's frame replaces it, at its first slot,
     /// so neither the depth nor the slots grow; a host callee runs, and its results are the frame's.
-    [[nodiscard]] OutOfLineStep tailCall(State state, Callee const& callee, Slot* arguments) noexcept
+    [[nodiscard]] Flow tailCall(State& state, Callee const& callee, Slot* arguments) noexcept
     {
         auto const ending = _frames.back();
         if (callee.host == nullptr)
             moveSlots(ending.fp, arguments, callee.function->paramSlots);
         leaveFrame();
         if (auto const polled = _context.gate.poll(PollSite::FunctionEntry, state.stepsLeft); !polled)
-            return stopping(state, leaveTrapped(_context, state.stepsLeft, polled.error()));
+            return leaveTrapped(_context, state.stepsLeft, polled.error());
         if (callee.host != nullptr)
         {
             // A host callee is called by the instance whose frame it replaces.
@@ -885,7 +912,7 @@ class Invocation final: public runtime::IExceptionRoots
                 // call it went on after, or ends the invocation where there is none.
                 auto const* thrown = std::get_if<runtime::Thrown>(&called.error());
                 if (thrown == nullptr || _frames.empty())
-                    return stopping(state, leaveAbruptly(_context, state.stepsLeft, called.error()));
+                    return leaveAbruptly(_context, state.stepsLeft, called.error());
                 auto const& caller = *_frames.back().function;
                 return unwind(
                     state,
@@ -893,7 +920,7 @@ class Invocation final: public runtime::IExceptionRoots
                     siteBefore(caller, static_cast<std::size_t>(ending.returnPc - caller.code.data())));
             }
             if (_frames.empty())
-                return stopping(state, leaveReturning(_context, state.stepsLeft, ending.results));
+                return leaveReturning(_context, state.stepsLeft, ending.results);
             // The host may have grown a memory, directly or through a guest it invoked.
             refreshMemory0(state);
             return resumeCaller(state, ending.returnPc, ending.instance);
@@ -908,11 +935,11 @@ class Invocation final: public runtime::IExceptionRoots
         auto* const results = _frames.empty() ? nullptr : ending.results;
         auto const entered = enterFrame(callee, ending.fp, ending.chunk, target, ending.returnPc, results);
         if (!entered)
-            return stopping(state, leaveTrapped(_context, state.stepsLeft, entered.error()));
+            return leaveTrapped(_context, state.stepsLeft, entered.error());
         state.pc = callee.function->code.data();
         state.fp = *entered;
         switchMemory0(state, ending.instance);
-        return { .state = state, .flow = Flow::Continue };
+        return Flow::Continue;
     }
 
     /// Runs the host function @p function, its arguments in slots from @p arguments, its results to slots
@@ -950,7 +977,7 @@ class Invocation final: public runtime::IExceptionRoots
     /// runtime::UnwindPollItems of them, in their order.
     /// @return The registers where the catching clause goes on; or how execution stops: a poll's trap, or the
     ///         exception, uncaught by every frame of the invocation (runtime::Thrown).
-    [[nodiscard]] OutOfLineStep unwind(State state, ExnAddr exception, SiteRecord const& site) noexcept
+    [[nodiscard]] Flow unwind(State& state, ExnAddr exception, SiteRecord const& site) noexcept
     {
         auto const tag = _context.store.exception(exception).tag;
         // The instance whose memory 0 the registers hold, which the catching frame's replaces.
@@ -979,13 +1006,13 @@ class Invocation final: public runtime::IExceptionRoots
                 auto const& record = function.handlers[handler];
                 // The labels out to the try_table's, its own included.
                 if (auto const passing = pass(depth - record.labelDepth + 1); !passing)
-                    return stopping(state, leaveTrapped(_context, state.stepsLeft, passing.error()));
+                    return leaveTrapped(_context, state.stepsLeft, passing.error());
                 auto const clauses =
                     std::span { function.catches }.subspan(record.clausesBegin, record.clausesCount);
                 for (auto const& clause: clauses)
                 {
                     if (auto const passing = pass(1); !passing)
-                        return stopping(state, leaveTrapped(_context, state.stepsLeft, passing.error()));
+                        return leaveTrapped(_context, state.stepsLeft, passing.error());
                     if (!binary::catchesByTag(clause.kind) || frame.instance->tags[clause.tag] == tag)
                         return takeCatch(state, clause, exception, from);
                 }
@@ -994,14 +1021,12 @@ class Invocation final: public runtime::IExceptionRoots
             }
             // The rest of its labels, then the frame, which ends.
             if (auto const passing = pass(uint64_t { depth } + 1); !passing)
-                return stopping(state, leaveTrapped(_context, state.stepsLeft, passing.error()));
+                return leaveTrapped(_context, state.stepsLeft, passing.error());
             auto const ending = _frames.back();
             leaveFrame();
             if (_frames.empty())
-                return stopping(state,
-                                leaveAbruptly(_context,
-                                              state.stepsLeft,
-                                              Abrupt { runtime::Thrown { .exception = exception } }));
+                return leaveAbruptly(
+                    _context, state.stepsLeft, Abrupt { runtime::Thrown { .exception = exception } });
             auto const& caller = *_frames.back().function;
             current = &siteBefore(caller, static_cast<std::size_t>(ending.returnPc - caller.code.data()));
         }
@@ -1010,10 +1035,10 @@ class Invocation final: public runtime::IExceptionRoots
     /// Takes @p clause of the current frame for @p exception: hands its label the payload and the exnref the
     /// clause's kind gives it, in the label's slots, makes the registers the frame's, memory 0 included where
     /// the registers held @p from's, and goes on at the label (polling first for a loop's) or returns.
-    [[nodiscard]] OutOfLineStep takeCatch(State state,
-                                          CatchRecord const& clause,
-                                          ExnAddr exception,
-                                          ModuleInstance const* from) noexcept
+    [[nodiscard]] Flow takeCatch(State& state,
+                                 CatchRecord const& clause,
+                                 ExnAddr exception,
+                                 ModuleInstance const* from) noexcept
     {
         auto const& frame = _frames.back();
         auto* slots = frame.fp + clause.resultSlot;
@@ -1037,10 +1062,10 @@ class Invocation final: public runtime::IExceptionRoots
         if (clause.poll == LoopPoll::Yes)
         {
             if (auto const polled = _context.gate.poll(PollSite::LoopBackEdge, state.stepsLeft); !polled)
-                return stopping(state, leaveTrapped(_context, state.stepsLeft, polled.error()));
+                return leaveTrapped(_context, state.stepsLeft, polled.error());
         }
         state.pc = _context.code + clause.target;
-        return { .state = state, .flow = Flow::Continue };
+        return Flow::Continue;
     }
 
     // --- Exception roots ---
@@ -1180,12 +1205,6 @@ class Invocation final: public runtime::IExceptionRoots
         return std::unexpected { Abrupt { trap } };
     }
 
-    /// The registers @p state and the stopping @p flow, which left the context already.
-    [[nodiscard]] static OutOfLineStep stopping(State state, Flow flow) noexcept
-    {
-        return { .state = state, .flow = flow };
-    }
-
     Context _context;
     runtime::ICodeExecutor& _executor;
     uint32_t& _depth;
@@ -1211,27 +1230,27 @@ class Invocation final: public runtime::IExceptionRoots
     runtime::ExceptionRootsRegistration _rootsRegistration; ///< Last, so that it ends first.
 };
 
-OutOfLineStep callFunction(State state, CallSite const& site) noexcept
+Flow callFunction(State& state, CallSite const& site) noexcept
 {
     return state.context->invocation.call(state, site);
 }
 
-OutOfLineStep returnFromFunction(State state, uint32_t resultSlot) noexcept
+Flow returnFromFunction(State& state, uint32_t resultSlot) noexcept
 {
     return state.context->invocation.returnFrom(state, resultSlot);
 }
 
-OutOfLineStep throwException(State state, uint32_t payloadSlot, uint32_t tag) noexcept
+Flow throwException(State& state, uint32_t payloadSlot, uint32_t tag) noexcept
 {
     return state.context->invocation.throwFrom(state, payloadSlot, tag);
 }
 
-OutOfLineStep throwReference(State state, uint32_t referenceSlot) noexcept
+Flow throwReference(State& state, uint32_t referenceSlot) noexcept
 {
     return state.context->invocation.throwReferenceFrom(state, referenceSlot);
 }
 
-OutOfLineStep growMemory(State state, uint32_t resultSlot, uint32_t deltaSlot, uint32_t memory) noexcept
+Flow growMemory(State& state, uint32_t resultSlot, uint32_t deltaSlot, uint32_t memory) noexcept
 {
     return state.context->invocation.grow(state, resultSlot, deltaSlot, memory);
 }
@@ -1307,8 +1326,9 @@ std::expected<void, Abrupt> Interpreter::invoke(Store& store,
     // The invocation's scope, its nesting limit and its step budget, is the entry's to open.
     Require(store.invocationDepth() > 0);
     auto const& type = store.functionType(function);
-    // The caller's to check: arguments of the function's types, references in this store.
-    Require(runtime::checkValues(store, args, type.params).has_value());
+    // Its callers check the arguments' types and references (runtime::invokeChecked(); the start function
+    // has none), once per entry: here, the shape the slots are written in.
+    Require(args.size() == type.params.size());
     Require(results.size() == type.results.size());
     return Invocation { store, *this, _depth, _memoryRefreshes, _dispatch, *_slotMemory, _spare }.run(
         function, type, args, results);

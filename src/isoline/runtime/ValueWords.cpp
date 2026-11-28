@@ -33,6 +33,12 @@ namespace
 
 void encodeWords(Value const& value, std::span<uint64_t, 2> words) noexcept
 {
+    if (auto const number = numberWord(value))
+    {
+        words[0] = *number;
+        words[1] = 0;
+        return;
+    }
     std::visit(
         [words]<typename T>(T const& alternative) {
             if constexpr (std::is_same_v<T, V128>)
@@ -45,26 +51,16 @@ void encodeWords(Value const& value, std::span<uint64_t, 2> words) noexcept
                 words[0] = tagOf(alternative);
                 words[1] = alternative.address;
             }
-            else
-            {
-                words[0] = uint64_t { alternative.bits };
-                words[1] = 0;
-            }
         },
         value);
 }
 
 Value decodeWords(binary::ValueType const& type, std::span<uint64_t const, 2> words) noexcept
 {
-    switch (type.kind)
-    {
-        case binary::ValueKind::I32: return I32 { static_cast<uint32_t>(words[0]) };
-        case binary::ValueKind::I64: return I64 { words[0] };
-        case binary::ValueKind::F32: return F32 { static_cast<uint32_t>(words[0]) };
-        case binary::ValueKind::F64: return F64 { words[0] };
-        case binary::ValueKind::V128: return V128 { .lanes = { words[0], words[1] } };
-        case binary::ValueKind::Ref: break;
-    }
+    if (auto number = numberOf(type.kind, words[0]))
+        return *std::move(number);
+    if (type.kind == binary::ValueKind::V128)
+        return V128 { .lanes = { words[0], words[1] } };
     return referenceOf(words[0], words[1]);
 }
 

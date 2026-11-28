@@ -1060,9 +1060,7 @@ template <OperationId Id>
         site.operandSlot = slotOperand<1>(state.pc);
     if constexpr (callImmediates(Row.callee) == 2)
         site.table = immediateOperand<Id, 1>(state.pc);
-    auto const step = callFunction(state, site);
-    state = step.state;
-    return step.flow;
+    return runStep(state, callFunction, site);
 }
 
 /// The numerics kernel a dedicated vector operator runs inline: the same function numerics' table holds for
@@ -1282,9 +1280,7 @@ template <OperationId Id>
     }
     else if constexpr (Id == OperationId::Return)
     {
-        auto const step = returnFromFunction(state, slotOperand<0>(pc));
-        state = step.state;
-        return step.flow;
+        return runStep(state, returnFromFunction, slotOperand<0>(pc));
     }
     else if constexpr (Id == OperationId::GlobalGet)
     {
@@ -1359,11 +1355,11 @@ template <OperationId Id>
     }
     else if constexpr (Id == OperationId::MemoryGrow)
     {
-        auto const step = growMemory(state,
-                                     slotOperand<0>(pc),
-                                     slotOperand<1>(pc),
-                                     static_cast<uint32_t>(immediateOperand<Id, 0>(pc)));
-        state = step.state;
+        static_cast<void>(runStep(state,
+                                  growMemory,
+                                  slotOperand<0>(pc),
+                                  slotOperand<1>(pc),
+                                  static_cast<uint32_t>(immediateOperand<Id, 0>(pc))));
         return next<Id>(state);
     }
     else if constexpr (Id == OperationId::Select64 || Id == OperationId::Select128)
@@ -1389,16 +1385,12 @@ template <OperationId Id>
         return branchTable(state);
     else if constexpr (Id == OperationId::Throw)
     {
-        auto const step =
-            throwException(state, slotOperand<0>(pc), static_cast<uint32_t>(immediateOperand<Id, 0>(pc)));
-        state = step.state;
-        return step.flow;
+        return runStep(
+            state, throwException, slotOperand<0>(pc), static_cast<uint32_t>(immediateOperand<Id, 0>(pc)));
     }
     else if constexpr (Id == OperationId::ThrowRef)
     {
-        auto const step = throwReference(state, slotOperand<0>(pc));
-        state = step.state;
-        return step.flow;
+        return runStep(state, throwReference, slotOperand<0>(pc));
     }
     else
         static_assert(detail::NoOperation<Id>, "every operation of Operations.def has a body");

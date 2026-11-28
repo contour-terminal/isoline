@@ -28,14 +28,14 @@ namespace
 #define ISOLINE_INTERPRETER_OPERATION(Name, Text, Form, Slots, Immediates, Family, Result) \
     case OperationId::Name: flow = outOfLineCase<OperationId::Name>(state); break;
 
-OutOfLineStep runOutOfLine(State state, OperationId operation) noexcept
+Flow runOutOfLine(State& state, OperationId operation) noexcept
 {
     auto flow = Flow::Continue;
     switch (operation)
     {
 #include <isoline/interpreter/Operations.def>
     }
-    return { .state = state, .flow = flow };
+    return flow;
 }
 
 #undef ISOLINE_INTERPRETER_OPERATION

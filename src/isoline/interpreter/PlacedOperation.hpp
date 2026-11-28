@@ -24,11 +24,7 @@ template <OperationId Id>
     if constexpr (familyRow(operationRow(Id).family).placement == SwitchPlacement::Inline)
         return operation<Id>(state);
     else
-    {
-        auto const step = runOutOfLine(state, Id);
-        state = step.state;
-        return step.flow;
-    }
+        return runStep(state, runOutOfLine, Id);
 }
 
 } // namespace isoline::interpreter

@@ -133,16 +133,6 @@ runtime::ExecutionEngine LoweredModule::engine() const noexcept
     return runtime::ExecutionEngine::Interpreter;
 }
 
-std::span<LoweredFunction const> LoweredModule::functions() const noexcept
-{
-    return _functions;
-}
-
-Dispatch LoweredModule::dispatch() const noexcept
-{
-    return _dispatch;
-}
-
 runtime::ExecutionMode LoweredModule::mode() const noexcept
 {
     return _mode;

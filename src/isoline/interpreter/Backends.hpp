@@ -23,10 +23,11 @@ namespace isoline::interpreter
 /// (SwitchPlacement::OutOfLine), in a translation unit of its own (SwitchDispatchCold.cpp), so that its
 /// body adds nothing to the loops' frames or code.
 /// Precondition: @p operation is one of those, and the one at State::pc.
-/// @param state The registers, by value, so that the loop's never have their address taken.
+/// @param state The registers, left after it: a copy of the loop's (runStep()), so that the loop's never have
+///        their address taken.
 /// @param operation The operation, which the loop knows: its header word names it only under Switch.
-/// @return The registers after it, and whether to go on.
-[[nodiscard]] OutOfLineStep runOutOfLine(State state, OperationId operation) noexcept;
+/// @return Whether to go on.
+[[nodiscard]] Flow runOutOfLine(State& state, OperationId operation) noexcept;
 
 /// Runs Threaded code from @p state until it returns or traps: one function, in which each operation's body
 /// ends in a jump to the next one's label, at its header word's offset from the function's base label
