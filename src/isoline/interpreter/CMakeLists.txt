@@ -293,6 +293,18 @@ if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU" OR (NOT CMAKE_CXX_COMPILER
     # its PIC twin copies them (cmake/IsolinePicTwins.cmake).
     set_property(SOURCE ${isolineDispatchSources} TARGET_DIRECTORY isoline_core
                  APPEND PROPERTY COMPILE_OPTIONS ${isolineDispatchFrameOptions})
+    # GCC's SLP vectorizer packs the registers (State) into vector registers and unpacks them around every
+    # operation, in every dispatch: vector moves on every dispatch, and a dispatch tail too large to duplicate
+    # (issue #21). The scalar dispatch files' registers are kept scalars; the files that hold the SIMD bodies
+    # (isolineSimdDispatchSources: the switch and threaded dispatches' out-of-line families, and the tail-call
+    # SIMD handlers) keep the vectorizer, which lane-wise code may want.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        set(isolineSimdDispatchSources SwitchDispatchCold.cpp TailCallSimd.cpp)
+        set(isolineScalarDispatchSources ${isolineDispatchSources})
+        list(REMOVE_ITEM isolineScalarDispatchSources ${isolineSimdDispatchSources})
+        set_property(SOURCE ${isolineScalarDispatchSources} TARGET_DIRECTORY isoline_core
+                     APPEND PROPERTY COMPILE_OPTIONS -fno-tree-slp-vectorize)
+    endif()
 endif()
 
 target_sources(isoline_core
