@@ -279,6 +279,7 @@ isoline_apply_language_features(isoline_core)
 
 add_subdirectory(numerics)
 add_subdirectory(compiler)
+add_subdirectory(execution)
 add_subdirectory(interpreter)
 add_subdirectory(text)
 add_subdirectory(cli)
@@ -352,11 +353,24 @@ if(ISOLINE_TESTING)
         list(APPEND isolineTestSources runtime/testing/ContractViolationHandler.cpp)
         set_source_files_properties(runtime/testing/ContractViolationHandler.cpp PROPERTIES SKIP_LINTING ON)
     endif()
+    # The compiled-code harness (execution/testing/CompileOne.hpp) and the platform's half of the page
+    # protection the code memory tests read (execution/testing/PageProtection.hpp), one row per platform.
+    list(APPEND isolineTestSources execution/testing/CompileOne.cpp)
+    if(ISOLINE_TARGET_WINDOWS)
+        list(APPEND isolineTestSources execution/testing/PageProtectionWindows.cpp)
+        set_source_files_properties(execution/testing/PageProtectionWindows.cpp
+            PROPERTIES COMPILE_DEFINITIONS "NOMINMAX;WIN32_LEAN_AND_MEAN")
+    elseif(ISOLINE_TARGET_APPLE)
+        list(APPEND isolineTestSources execution/testing/PageProtectionMacOS.cpp)
+    else()
+        list(APPEND isolineTestSources execution/testing/PageProtectionLinux.cpp)
+    endif()
     # The encoding oracle's samples (compiler/x86_64/EncodingSamples.hpp): test support, built into the unit
     # tests and tests/encoding's isoline_encoding_samples, never into the library.
     list(APPEND isolineTestSources compiler/x86_64/EncodingSamples.cpp)
     add_executable(isoline_test ${isolineTestSources})
-    target_link_libraries(isoline_test PRIVATE isoline::core Catch2::Catch2WithMain)
+    # The text format, which the compiled-code suites build their modules from (execution/testing/CompileOne.hpp).
+    target_link_libraries(isoline_test PRIVATE isoline::core isoline::text Catch2::Catch2WithMain)
     # The stack of the tests' small threads (SmallStackBytes): the host-stack row's, above.
     target_compile_definitions(isoline_test PRIVATE ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes})
     if(NOT WIN32)
@@ -391,6 +405,7 @@ if(ISOLINE_TESTING)
         "Calls|300|interpreter"
         "Code|interpreter"
         "CodeBuffer"
+        "CodeMemory"
         "CompileCancellation"
         "CompileConfig"
         "CompileError"
@@ -399,6 +414,7 @@ if(ISOLINE_TESTING)
         "Contract"
         "Contracts"
         "CountingArena"
+        "CpuFeatureProbe"
         "CpuFeatures"
         "DecodeError"
         "Decoder"
@@ -459,6 +475,7 @@ if(ISOLINE_TESTING)
         "Registers"
         "Relaxed"
         "Rewrite"
+        "RuntimeStubs"
         "Segment"
         "Selector|600"
         "Simd|300|interpreter"
@@ -466,12 +483,14 @@ if(ISOLINE_TESTING)
         "SlotCodec|interpreter"
         "SpillSlots"
         "StableVector"
+        "StackBounds"
         "Store"
         "Subtyping"
         "Tables|interpreter"
         "Target|1200"
         "TargetDescription"
         "Threads"
+        "Trampoline"
         "Translator|300"
         "Trap"
         "TypeCanon"
