@@ -104,6 +104,91 @@ Rulings made while building, each binding for what follows:
   embedder bounds what an extension passes to one host call (Contour's `maxHostCallBytes`) apart from what it
   holds in all (`maxLiveValueBytes`, Contour's `maxRenderBytes`); a breach traps `HostCallBytes`.
 
+## Measured against Contour's codec
+
+Contour's extension host speaks to an extension's core module through a hand-written canonical ABI codec
+(`src/vtextension/CanonicalAbi.hpp` on its `feature/out-of-process-extension-host` branch at 54387ba81). Before
+P9 moves it onto component calls, `benchmarks/component` measures what that costs: the C guest of
+`tests/component/extension` (`guest.wasm`) driven through `load`, `update(title(…))` and `render(120, 1)` by
+three paths over the same guest code, the component's main core module.
+
+- **dynamic**: `ComponentInstance::call` on `canonical::Values`, the host functions `IHostComponentFunction`s.
+- **typed**: `TypedFunction` and `makeTypedHostFunction`, D7's typed layer over the dynamic one.
+- **hand-written**: Contour's codec transcribed (`HandWrittenCodec.hpp`, its changes listed there) and its
+  `Instance` calls, over the main core module instantiated alone in an `api::Store`.
+
+One `HostServices` answers every host call on every path, and `ExtensionBench.allPathsAgree` holds the three to
+the same answers, logs and render bytes. `benchmarks/component/measure.py` takes P4's method
+(`scripts/benchmark.py`): each number is a difference of two whole-process runs, at N calls of the phase and at
+none, so the process start, the component's load and the calls the phase follows cancel. Instruction counts
+(callgrind, (I(N) − I(0)) / N, at the plan's N: one load, 1 000 updates, 1 000 renders) are the primary result,
+being deterministic on a shared machine; wall time is the median of paired t(N) − t(0) on one pinned core, run
+twice for its A/A spread.
+
+<!-- component-benchmark:begin -->
+Measured on x86_64 Linux with clang-release, callgrind valgrind-3.27.1; wall time pinned to core 23, 10 pairs per series, twice (A/A).
+
+| engine | phase | N | dynamic | typed | hand-written | dynamic / hand-written | typed / hand-written |
+|---|---|---:|---:|---:|---:|---:|---:|
+| reference | load | 1 | 440,479 | 444,206 | 290,707 | 1.52 | 1.53 |
+| reference | update | 1,000 | 40,244 | 40,294 | 26,588 | 1.51 | 1.52 |
+| reference | render | 1,000 | 31,044 | 31,566 | 19,798 | 1.57 | 1.59 |
+
+Instructions per call (callgrind, N calls less none, over N).
+
+| engine | phase | dynamic | typed | hand-written | worst A/A |
+|---|---|---:|---:|---:|---:|
+| reference | load | 37.71 µs | 38.04 µs | 23.61 µs | 0.71 % |
+| reference | update | 3.54 µs | 3.52 µs | 2.09 µs | 1.52 % |
+| reference | render | 2.79 µs | 2.84 µs | 1.52 µs | 0.33 % |
+
+Wall time per call (median of t(N) − t(0) over N, N calibrated per path).
+
+D7 on reference: typed / hand-written on render is 1.59, above: typed host functions lift straight into C++ types (Task 23b, inside P11), and P9 is told before its gate (limit 1.5).
+<!-- component-benchmark:end -->
+
+The ratios are of the codec and the call machinery alone, and so an upper bound on what P9 pays: Contour's
+`Instance::guarded()` arms and disarms the watchdog's deadline around every call, which P9 keeps on either path,
+and neither path here does it. Only the reference interpreter is on this branch, so its rows are the only ones:
+the plan's Interpreter (P4) and Compiled (P7) rows join `Engines` when those engines land, and `measure.py run`
+measures them unchanged. A faster engine shrinks the guest's share, which is the same on every path, and makes
+the ratios larger.
+
+Where a render's instructions go, from callgrind's self cost per function at N less at 0 (`callgrind_annotate`).
+Of the hand-written path's 19 798, the core calls of `render` and `cabi_post_render` (the interpreter and the
+core runtime) take 17 009, the heap 1 739, the codec 329 and the rest 721. The typed path's excess of 11 768
+over it is:
+
+| Where | Instructions |
+|---|---:|
+| the arguments' `ValueBuilder`: its arena, a node per scalar, `finish` | 3 744 |
+| the call's bookkeeping: the scan for owns, lowering, post-return delivery, scopes | 2 308 |
+| the result's lift: `canonical::liftFlat` and its walk, less the codec's 67 | 2 065 |
+| the heap: the argument and result `Values` each call allocates (3 661 against 1 739) | 1 922 |
+| the core entry: the component's invocation scope and polls around the same core calls | 1 294 |
+| the rest: library code, the typed layer, the harness | 714 |
+| the hand-written codec, which the typed path does not run | −279 |
+
+`TypeOf<std::vector<T>>::read` read a list of integers element by element through `ValueView` until this task (8 000
+instructions for a 44-byte render, which put typed at 1.98); it reads one in a single copy now. `BlockWriter`
+zeroed its 4 KiB buffer for every string or list it lowered (about 4 100 instructions each, in `update`'s title and
+`load`'s strings); its buffer is allocated at the first write now, unzeroed.
+
+`load`'s component paths do more than the codec's work: wit-component's shim routes the host calls whose results
+need `cabi_realloc` (`log`, `state` and `run-command`) through a `call_indirect` trampoline each, where the
+hand-written path's host functions are the main module's imports.
+
+**D7's rule triggers.** Typed over hand-written on `render` is 1.59, above 1.5 (dynamic alone is 1.57), and wall
+time agrees (about 1.9 ×). So, as the rule says, typed host functions and exports lift straight into C++ types,
+without a `canonical::Values` between: by the owner's ruling that is **Task 23b, inside P11**, whose bar is
+typed / hand-written at most 1.00 before P11 merges. P9 is told before its gate (spec §10: at most 1.02 ×
+Wasmtime): today its extension calls cost about 1.5 to 1.6 × what Contour's codec costs.
+
+The hand-written path runs one core instance where the component runs three (wit-component's shim and fixup
+beside the main module), a cost of instantiation that no measured call pays. Rerun with
+`python3 -I benchmarks/component/measure.py run` on a `clang-release` tree, then `report --doc` to rewrite the
+block above.
+
 ## From bytes to a call
 
 1. `Component::load` decodes the bytes under the decode caps, validates the result (each embedded core

@@ -65,6 +65,8 @@ endif()
 
 if(ISOLINE_TESTING)
     add_subdirectory(tests)
+    # The extension benchmark: its runner, and the tests that keep its call paths in agreement.
+    add_subdirectory(benchmarks/component)
     # Once every directory has added its test binaries.
     isoline_write_coverage_binaries()
     # A coverage build's report and ratchet, which reads that list.
