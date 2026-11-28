@@ -273,7 +273,7 @@ are inlined into the call):
 
 | Flavour | Builds measured | Reference | Interpreter | Published (reference, interpreter) | Small thread |
 |---|---|---|---|---|---|
-| release | clang-release; gcc-release (GCC 14, CI) | 1'472; 2'192 | 2'464, 2'464, 2'384; 3'104, 3'088 | 3'328, 4'864 | 512 KiB |
+| release | clang-release; gcc-release (GCC 14, CI); GCC 14 arm64 (scripts/arm64-podman.sh, qemu); clang-aarch64-cross-release (qemu) | 1'472; 2'192; 2'768; 1'504 | 2'464, 2'464, 2'384; 3'104, 3'088; 3'024 (Switch only); 2'288, 2'320 | 4'352, 4'864 | 512 KiB |
 | release-s390x | gcc-s390x (qemu) | 3'232 | 4'056 | 4'864, 6'144 | 2 MiB |
 | debug | gcc-debug; clangcl-cross-debug (wine); clang-aarch64-cross (qemu); msvc-debug, real cl.exe (wine) | 3'712; 5'344; 4'784; 8'592 | 3'344, 3'440; 4'992, 5'168; 4'656, 4'752; 8'352 (Switch only) | 13'056, 12'544 | 3 MiB |
 | address | clang-asan | 8'096 | 7'104, 7'424 | 12'288, 11'264 | 3 MiB |
