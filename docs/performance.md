@@ -7,15 +7,19 @@ else edits them.
 
 ## The bar
 
-On the reference machine (the owner's Linux x86-64 desktop): every dispatch row, `isoline-interpreter-<dispatch>`
-built by Clang and by GCC (switch, threaded and tailcall), has a geomean over the 19 shootout guests of its time per
-iteration over `wamr-contour`'s below 1.00, measured on a quiet machine (A/A below 2 %); the best of them is the bar
-line. The owner's ruling (Task 19b) holds Switch to it too: every row ahead of Contour's WAMR. The micro-kernels are
-reported apart, and the SIMD micro-kernel has no WAMR column, as Contour's WAMR is built without SIMD. The bar line
-states how many shootout guests it is computed over, and a run with ratios over fewer than all 19
-(`BAR_MINIMUM_SHOOTOUT_GUESTS`) gets no bar verdict, only the reason. Every tree a run takes binaries from carries
-the commit it was built from (`benchmark.py build`'s stamp), which `run` checks against the checkout and records.
-Wasmtime's numbers are information: being at or above Wasmtime is the compiler's bar, from P5.
+On the reference machine (the owner's Linux x86-64 desktop), each **blocking row**, the dispatch a build ships,
+is strictly below 1.00 against `wamr-contour` on **each** of the 19 shootout guests, and in its host→guest round
+trip: a cell counts only where its ratio plus its A/A spread is below 1.00, measured on a quiet machine. The
+blocking rows (the owner's ruling, Task 19b): `isoline-interpreter-tailcall` (Clang), `-tailcall-gcc` (GCC 15
+and later, measured with GCC 16) and `-threaded-gcc14` (GCC 14 and earlier, which has no guaranteed tail call;
+built in a container with a static C++ runtime and run on the host), and, measured under Wine, MSVC's Switch.
+The other dispatch rows (switch under Clang and GCC, threaded under Clang and GCC 16) no build makes its best
+(`bestDispatch()`): they are tested as every dispatch is, and published only. Each row also reports its geomean
+and its worst cell. A row with ratios over fewer than all 19 guests (`BAR_MINIMUM_SHOOTOUT_GUESTS`) gets no
+verdict, only the reason. Every tree a run takes binaries from carries the commit it was built from
+(`benchmark.py build`'s stamp), which `run` checks against the checkout and records. The micro-kernels are
+reported apart, and the SIMD micro-kernel has no WAMR column. Wasmtime's numbers are information: being at or
+above Wasmtime is the compiler's bar, from P5.
 
 ## The guests
 

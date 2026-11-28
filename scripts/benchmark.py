@@ -13,10 +13,11 @@ instantiation and process start) is published as the cold-start row. Every serie
 spread of 2 % or more between the two medians says the machine was not quiet, and the run is to be repeated
 (exit status 3).
 
-The bar (published, not blocking: the owner's ruling is that a miss is tuned in a follow-up): the geomean over
-the shootout guests of the best interpreter dispatch's time over wamr-contour's is at most 1.00, and every
-dispatch row's (switch, threaded and tailcall, by Clang and by GCC) is below 1.00 (Task 19b). The micro-kernels
-are reported apart, and the SIMD guest has no WAMR column.
+The bar (the owner's ruling, Task 19b): every blocking row, the dispatch a build ships (tail calls under Clang
+and GCC 15+, the threaded dispatch under GCC 14; RUNNERS), is strictly below 1.00 over wamr-contour on each of
+the 19 shootout guests, a cell counting only where its ratio plus its A/A spread is; and so is its host→guest
+round trip. The other dispatch rows are published only. The micro-kernels are reported apart, and the SIMD
+guest has no WAMR column.
 
 Every C and C++ build of the runners takes the one flag table (FLAG_TABLE), recorded in benchmark.json with
 the compilers' versions; `build` configures the trees with it.
@@ -101,13 +102,25 @@ def flagsFor(stage, machine=None):
             if row.stage in (stage, "both") and (not row.machines or machine in row.machines)]
 
 
+# Every tree's targets, where its row names none: the Isoline runner and the WAMR runners.
+ALL_TARGETS = ("isoline-benchmark", "isoline-benchmark-simd-lanes", "wamr-contour", "wamr-classic", "wamr-default")
+
+
 @dataclasses.dataclass(frozen=True)
 class Build:
-    """A build tree of the runners: its compilers and where `build` puts it."""
+    """A build tree of the runners: its compilers and where `build` puts it.
+
+    container is the image (podman) the tree is configured and built in, empty for the host; cmake is the CMake
+    it runs there. linkFlags are added to the flag table's: a container's tree links its C++ runtime statically,
+    so that its binaries run on the host beside every other runner's. targets are what `build` builds."""
     name: str
     cCompiler: str
     cxxCompiler: str
     directory: pathlib.Path
+    container: str = ""
+    cmake: str = "cmake"
+    linkFlags: tuple = ()
+    targets: tuple = ALL_TARGETS
 
 
 # The compiler checks CMake runs at configure (try_compile, the ABI detection among them) take the Release
@@ -116,10 +129,34 @@ class Build:
 TRY_COMPILE_RELEASE = "-DCMAKE_TRY_COMPILE_CONFIGURATION=Release"
 
 # The trees `build` configures with the flag table, one per compiler.
+# GCC 14, the last GCC without guaranteed tail calls, whose builds ship the threaded dispatch: in a container,
+# since the host has none, with the CMake the repository requires (the image's is older).
+GCC14_CONTAINER = "localhost/core-cpp-ub24"
+GCC14_CMAKE = str(ROOT / "out" / "p04-t19b-cmake" / "cmake-3.31.6-linux-x86_64" / "bin" / "cmake")
+
 BUILDS = (
     Build("clang", "clang", "clang++", ROOT / "out" / "benchmark-clang"),
     Build("gcc", "gcc", "g++", ROOT / "out" / "benchmark-gcc"),
+    Build("gcc14", "gcc-14", "g++-14", ROOT / "out" / "benchmark-gcc14", container=GCC14_CONTAINER,
+          cmake=GCC14_CMAKE, linkFlags=("-static-libstdc++", "-static-libgcc"), targets=("isoline-benchmark",)),
 )
+
+
+def buildNamed(name):
+    """The row of BUILDS named @p name."""
+    return next(build for build in BUILDS if build.name == name)
+
+
+def inBuild(build, command):
+    """@p command as it runs for @p build: on the host, or in its container, the checkout mounted at its own
+    path, with the row's CMake for a command named cmake."""
+    if not build.container:
+        return list(command)
+    command = [build.cmake if command[0] == "cmake" else command[0], *command[1:]]
+    # No SELinux relabel of the checkout (:Z), which every run would repeat over the whole tree while the host's
+    # builds write to it: the container reads and writes the checkout with labelling off.
+    return ["podman", "run", "--rm", "--security-opt", "label=disable", "-v", f"{ROOT}:{ROOT}", "-w", str(ROOT),
+            build.container, *command]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -128,33 +165,40 @@ class Runner:
 
     kind is isoline, wamr or wasmtime (how the command is formed and its output read); build is the tree its
     binary comes from (empty for the pinned Wasmtime); arguments follow the guest and the iterations. Its
-    roles are baseline (wamr-contour, the denominator), best (a dispatch row: a candidate for the bar's best
-    dispatch, and held to the bar on its own, Switch's included: every dispatch row, the owner's ruling) or information. simd says whether it runs the SIMD guest."""
+    roles are baseline (a denominator), blocking (a dispatch row a build ships, held to the bar: every
+    shootout guest's ratio plus its A/A spread below 1.00, the owner's ruling), published (a dispatch row no
+    build makes its best, published only) or information. simd says whether it runs the SIMD guest; against
+    is the baseline a dispatch row's ratios are over."""
     name: str
     kind: str
     build: str
     arguments: tuple
     roles: tuple
     simd: bool
+    against: str = "wamr-contour"
 
 
 ISOLINE_BINARY = "benchmarks/isoline-benchmark"
 WAMR_BINARY = "benchmarks/wamr/wamr-{variant}/isoline-benchmark-wamr"
 
-# The runner table. Adding a runner is adding a row.
+# The runner table. Adding a runner is adding a row. The blocking rows are the dispatch each build ships: tail
+# calls under Clang and under GCC 15 and later (GCC 16 here), the threaded dispatch under GCC 14 and earlier; Switch
+# is MSVC's. A dispatch no build makes its best (bestDispatch()) is published only.
 RUNNERS = (
     Runner("isoline-interpreter-tailcall", "isoline", "clang", ("--engine", "interpreter", "--dispatch", "tailcall"),
-           ("best",), True),
+           ("blocking",), True),
     Runner("isoline-interpreter-tailcall-gcc", "isoline", "gcc", ("--engine", "interpreter", "--dispatch", "tailcall"),
-           ("best",), True),
+           ("blocking",), True),
     Runner("isoline-interpreter-threaded", "isoline", "clang", ("--engine", "interpreter", "--dispatch", "threaded"),
-           ("best",), True),
+           ("published",), True),
     Runner("isoline-interpreter-threaded-gcc", "isoline", "gcc", ("--engine", "interpreter", "--dispatch", "threaded"),
-           ("best",), True),
+           ("published",), True),
+    Runner("isoline-interpreter-threaded-gcc14", "isoline", "gcc14",
+           ("--engine", "interpreter", "--dispatch", "threaded"), ("blocking",), True),
     Runner("isoline-interpreter-switch", "isoline", "clang", ("--engine", "interpreter", "--dispatch", "switch"),
-           ("best",), True),
+           ("published",), True),
     Runner("isoline-interpreter-switch-gcc", "isoline", "gcc", ("--engine", "interpreter", "--dispatch", "switch"),
-           ("best",), True),
+           ("published",), True),
     Runner("isoline-reference", "isoline", "clang", ("--engine", "reference"), ("information",), True),
     Runner("wamr-contour", "wamr", "clang", ("contour",), ("baseline",), False),
     Runner("wamr-classic", "wamr", "clang", ("classic",), ("information",), False),
@@ -162,8 +206,10 @@ RUNNERS = (
     Runner("wasmtime", "wasmtime", "", (), ("information",), True),
 )
 
-# The bar (spec §9): the geomean over the shootout guests of the best dispatch over wamr-contour, and of every
-# dispatch row on its own (below it). Published, never an exit status (the owner's ruling).
+# The runner every table's ratios are over: Contour's WAMR, which ships.
+TABLE_BASELINE = "wamr-contour"
+# The bar (spec §9, as the owner ruled in Task 19b): every blocking row strictly below it on each shootout guest,
+# its ratio plus its A/A spread. Published, never an exit status: the merge gate reads it.
 BAR = 1.00
 # The A/A spread a runner's two medians may differ by before the run is repeated.
 AA_SPREAD_LIMIT = 0.02
@@ -385,36 +431,47 @@ def ratiosOver(kernels, runner, baseline, group="shootout"):
     return ratios
 
 
+def cellSpread(entry, runner, baseline):
+    """The A/A spread a ratio of @p runner over @p baseline in one guest's @p entry carries: the larger of the
+    two runners' own (0 where a run measured none)."""
+    times = entry["runners"]
+    return max(times[runner].get("aa_spread", 0.0), times[baseline].get("aa_spread", 0.0))
+
+
 def barVerdict(kernels, runners, minimum=BAR_MINIMUM_SHOOTOUT_GUESTS):
-    """The bar over the shootout guests: the geomean of each best-role runner (a dispatch row) over the baseline,
-    each held to the bar on its own; the best dispatch is the best-role runner of the lowest geomean.
-    Micro-kernels do not enter; a guest the baseline did not run (the SIMD one) has no ratio. A runner with
-    ratios over fewer than minimum shootout guests gets no geomean, and the verdict says why ("refused")."""
-    baseline = next((r.name for r in runners if "baseline" in r.roles), None)
-    result = {"baseline": baseline, "bar": BAR, "minimum": minimum, "guests": {}, "geomeans": {}, "best": None,
-              "met": None, "dispatches": {}, "refused": []}
-    if baseline is None:
-        result["refused"].append("no baseline runner (wamr-contour) ran")
-        return result
+    """The bar over the shootout guests (the owner's ruling): every blocking row below 1.00 on each guest, a cell
+    counting only where its ratio over the row's baseline plus its A/A spread is below BAR. Each dispatch row
+    (blocking or published) gets its cells, its geomean and its worst cell; a blocking row is met where every
+    cell is, and the bar where every blocking row run is. Micro-kernels do not enter; a guest the baseline did
+    not run (the SIMD one) has no cell. A row with cells in fewer than minimum shootout guests gets no verdict,
+    and the verdict says why ("refused")."""
+    names = {r.name for r in runners}
+    result = {"bar": BAR, "minimum": minimum, "rows": {}, "met": None, "refused": []}
     for runner in runners:
-        if "best" not in runner.roles:
+        role = next((role for role in ("blocking", "published") if role in runner.roles), None)
+        if role is None:
             continue
-        ratios = ratiosOver(kernels, runner.name, baseline)
-        result["guests"][runner.name] = len(ratios)
+        if runner.against not in names:
+            result["refused"].append(f"{runner.name}: its baseline {runner.against} did not run")
+            continue
+        ratios = ratiosOver(kernels, runner.name, runner.against)
         if len(ratios) < minimum:
             result["refused"].append(f"{runner.name} has ratios over {len(ratios)} shootout guests, fewer than "
                                      f"the {minimum} the bar is computed over")
             continue
-        result["geomeans"][runner.name] = geomean(ratios.values())
-    candidates = {r.name: result["geomeans"][r.name] for r in runners
-                  if "best" in r.roles and r.name in result["geomeans"]}
-    if candidates:
-        best = min(candidates, key=candidates.get)
-        result["best"] = best
-        result["met"] = candidates[best] <= BAR
-    # Every dispatch row ahead of the baseline, not only the best (the owner's ruling, Task 19b).
-    for name, value in candidates.items():
-        result["dispatches"][name] = {"geomean": value, "met": value < BAR}
+        cells = {}
+        for guest, ratio in sorted(ratios.items()):
+            spread = cellSpread(kernels[guest], runner.name, runner.against)
+            cells[guest] = {"ratio": ratio, "spread": spread, "met": ratio + spread < BAR}
+        worst = max(cells, key=lambda guest: cells[guest]["ratio"] + cells[guest]["spread"])
+        result["rows"][runner.name] = {"role": role, "against": runner.against, "guests": len(cells),
+                                       "geomean": geomean(ratios.values()), "worst": worst, "cells": cells,
+                                       "met": all(cell["met"] for cell in cells.values())}
+    blocking = [row["met"] for row in result["rows"].values() if row["role"] == "blocking"]
+    if blocking and not result["refused"]:
+        result["met"] = all(blocking)
+    elif blocking:
+        result["met"] = False if not all(blocking) else None
     return result
 
 
@@ -564,10 +621,11 @@ def commandFactory(trees, wasmtime):
     return commandOf
 
 
-def compilerVersion(compiler):
-    """The first line of compiler --version, or why there is none."""
+def compilerVersion(build, compiler):
+    """The first line of compiler --version where @p build runs it, or why there is none."""
     try:
-        completed = subprocess.run([compiler, "--version"], capture_output=True, text=True, check=False)
+        completed = subprocess.run(inBuild(build, [compiler, "--version"]), capture_output=True, text=True,
+                                   check=False)
     except OSError as error:
         return f"unavailable: {error}"
     return completed.stdout.splitlines()[0] if completed.stdout else f"unavailable: {completed.stderr.strip()}"
@@ -583,7 +641,8 @@ def provenance(guests):
         "machine": {"system": platform.system(), "machine": platform.machine(), "processor": platform.processor()},
         "flags": [dataclasses.asdict(flag) for flag in FLAG_TABLE],
         "flags_used": {"compile": flagsFor("compile"), "link": flagsFor("link")},
-        "compilers": {build.name: {"c": compilerVersion(build.cCompiler), "cxx": compilerVersion(build.cxxCompiler)}
+        "compilers": {build.name: {"c": compilerVersion(build, build.cCompiler),
+                                   "cxx": compilerVersion(build, build.cxxCompiler)}
                       for build in BUILDS},
         "guest_compiler": guestCompiler,
         "guests": {guest.file: {"sha256": guest.sha256, "features": guest.features} for guest in guests},
@@ -637,18 +696,21 @@ def reportMarkdown(result, instructions=None):
     kernels = result["kernels"]
     runners = result["runners"]
     gate = result["bar"]
-    baseline = gate["baseline"]
+    baseline = gate.get("baseline", TABLE_BASELINE)
     lines = [f"Measured {result.get('date', '')} on {result['provenance']['machine']['machine']}, "
              f"{result['runs']} pairs per runner and guest, by `scripts/benchmark.py run`.", ""]
-    if gate["best"] is not None:
-        verdict = "met" if gate["met"] else "missed (a follow-up tunes it)"
-        lines.append(f"**Bar** (geomean over the {gate['guests'][gate['best']]} shootout guests of the best "
-                     f"dispatch over {baseline}, at most {gate['bar']:.2f}): {gate['best']} at "
-                     f"{gate['geomeans'][gate['best']]:.4f}, {verdict}.")
-    for name, row in gate.get("dispatches", {}).items():
-        verdict = "met" if row["met"] else "missed"
-        lines.append(f"**Dispatch row** (geomean over {gate['guests'][name]} shootout guests over {baseline}, below "
-                     f"{gate['bar']:.2f}): {name} at {row['geomean']:.4f}, {verdict}.")
+    if "rows" in gate:
+        verdict = {True: "met", False: "missed", None: "no verdict"}[gate["met"]]
+        lines.append(f"**Bar** (every blocking row below {gate['bar']:.2f} on each shootout guest, its ratio plus its "
+                     f"A/A spread): {verdict}.")
+        for name, row in gate["rows"].items():
+            worst = row["cells"][row["worst"]]
+            missed = sum(1 for cell in row["cells"].values() if not cell["met"])
+            state = ("met" if row["met"] else f"missed in {missed} of {row['guests']}") if row["role"] == "blocking" \
+                else "published"
+            lines.append(f"**{row['role'].capitalize()} row** {name} over {row['against']}: geomean "
+                         f"{row['geomean']:.4f} over {row['guests']} shootout guests, worst {row['worst']} at "
+                         f"{worst['ratio']:.4f} (+{worst['spread'] * 100:.1f} % A/A), {state}.")
     for refusal in gate.get("refused", []):
         lines.append(f"**No bar verdict**: {refusal}.")
     lines += ["", "Each cell is the median time per iteration (the median of t(N) - t(0), over the runner's own N, "
@@ -864,9 +926,44 @@ def commandCalls(arguments):
     return 0
 
 
+# The instruction ratio every blocking cell is tuned below before a timed run: instructions undershoot time.
+INSTRUCTION_TARGET = 0.95
+
+
+def instructionMatrix(counts, runners):
+    """The blocking rows' instruction ratios over each row's baseline, of @p counts (a baseline-instructions.json):
+    ({runner: {guest: ratio}} over the shootout guests and the round trip, [(runner, guest, ratio)] of the cells
+    at or above INSTRUCTION_TARGET, the worst first)."""
+    rows = {}
+    for runner in runners:
+        if "blocking" not in runner.roles or runner.name not in counts or runner.against not in counts:
+            continue
+        own = counts[runner.name]
+        base = counts[runner.against]
+        rows[runner.name] = {guest: own[guest] / base[guest] for guest in sorted(own)
+                             if guest in base and (guest.startswith("shootout-") or guest == CALL_INSTRUCTION_ROW)}
+    misses = sorted(((runner, guest, ratio) for runner, cells in rows.items() for guest, ratio in cells.items()
+                     if ratio >= INSTRUCTION_TARGET), key=lambda miss: -miss[2])
+    return rows, misses
+
+
+def mergedInstructions(baseline, measured):
+    """@p baseline with the runners of @p measured replaced by their new counts."""
+    return {**baseline, **measured}
+
+
 def commandInstructions(arguments):
     """callgrind on every runner of INSTRUCTION_KINDS and guest at INSTRUCTION_ITERATIONS less at 0: --update
-    writes the baseline, --compare fails on a kernel that moved by more than the tolerance."""
+    writes the measured runners into the baseline, --compare fails on a kernel that moved by more than the
+    tolerance; --matrix measures nothing and prints the blocking rows' ratios (instructionMatrix())."""
+    if arguments.matrix:
+        rows, misses = instructionMatrix(json.loads(INSTRUCTIONS_BASELINE.read_text()), RUNNERS)
+        for runner, cells in rows.items():
+            print(f"{runner}: " + ", ".join(f"{guest.removeprefix('shootout-')} {ratio:.3f}"
+                                            for guest, ratio in cells.items()))
+        for runner, guest, ratio in misses:
+            print(f"at or above {INSTRUCTION_TARGET:.2f}: {runner} {guest} {ratio:.3f}")
+        return 1 if misses else 0
     guests = checkGuests()
     guestsByFile = {guest.file: guest for guest in guests}
     runners, guests = selected(arguments, guests)
@@ -897,7 +994,9 @@ def commandInstructions(arguments):
         measured[runner.name][CALL_INSTRUCTION_ROW] = callInstructions(calls[CALL_INSTRUCTION_INVOCATIONS + 1],
                                                                        calls[1])
     if arguments.update:
-        INSTRUCTIONS_BASELINE.write_text(json.dumps(measured, indent=2, sort_keys=True) + "\n")
+        baseline = json.loads(INSTRUCTIONS_BASELINE.read_text()) if INSTRUCTIONS_BASELINE.is_file() else {}
+        INSTRUCTIONS_BASELINE.write_text(json.dumps(mergedInstructions(baseline, measured), indent=2,
+                                                    sort_keys=True) + "\n")
         print(f"wrote {INSTRUCTIONS_BASELINE}")
         return 0
     baseline = json.loads(INSTRUCTIONS_BASELINE.read_text()) if INSTRUCTIONS_BASELINE.is_file() else {}
@@ -926,26 +1025,31 @@ def commandReport(arguments):
     return 0
 
 
-def commandBuild(arguments):
-    """Configures and builds every tree of BUILDS with the flag table: ISOLINE_BENCHMARKS on, no tests."""
+def configureCommand(build, jobs, paceScheduler, wamrArchive):
+    """The CMake configure of @p build's tree with the flag table: ISOLINE_BENCHMARKS on, no tests."""
     compileFlags = " ".join(flagsFor("compile"))
-    linkFlags = " ".join(flagsFor("link"))
-    for build in BUILDS:
-        configure = ["cmake", "-S", str(ROOT), "-B", str(build.directory), "-G", "Ninja",
-                     "-DCMAKE_BUILD_TYPE=Release", TRY_COMPILE_RELEASE, f"-DCMAKE_C_COMPILER={build.cCompiler}",
-                     f"-DCMAKE_CXX_COMPILER={build.cxxCompiler}", f"-DCMAKE_C_FLAGS_RELEASE={compileFlags}",
-                     f"-DCMAKE_CXX_FLAGS_RELEASE={compileFlags}", f"-DCMAKE_EXE_LINKER_FLAGS={linkFlags}",
-                     "-DISOLINE_BENCHMARKS=ON", "-DISOLINE_TESTING=OFF",
-                     f"-DISOLINE_BENCHMARK_WAMR_JOBS={arguments.jobs}"]
-        if arguments.pace_scheduler:
-            configure.append(f"-DPACE_SCHEDULER={arguments.pace_scheduler}")
-        if arguments.wamr_archive:
-            configure.append(f"-DISOLINE_BENCHMARK_WAMR_ARCHIVE={arguments.wamr_archive}")
-        subprocess.run(configure, check=True)
-        targets = ["isoline-benchmark", "isoline-benchmark-simd-lanes", "wamr-contour", "wamr-classic", "wamr-default"]
-        stamp = sourceStamp()
-        subprocess.run(["cmake", "--build", str(build.directory), "-j", str(arguments.jobs), "--target", *targets],
+    linkFlags = " ".join([*flagsFor("link"), *build.linkFlags])
+    configure = ["cmake", "-S", str(ROOT), "-B", str(build.directory), "-G", "Ninja",
+                 "-DCMAKE_BUILD_TYPE=Release", TRY_COMPILE_RELEASE, f"-DCMAKE_C_COMPILER={build.cCompiler}",
+                 f"-DCMAKE_CXX_COMPILER={build.cxxCompiler}", f"-DCMAKE_C_FLAGS_RELEASE={compileFlags}",
+                 f"-DCMAKE_CXX_FLAGS_RELEASE={compileFlags}", f"-DCMAKE_EXE_LINKER_FLAGS={linkFlags}",
+                 "-DISOLINE_BENCHMARKS=ON", "-DISOLINE_TESTING=OFF", f"-DISOLINE_BENCHMARK_WAMR_JOBS={jobs}"]
+    if paceScheduler and not build.container:
+        configure.append(f"-DPACE_SCHEDULER={paceScheduler}")
+    if wamrArchive:
+        configure.append(f"-DISOLINE_BENCHMARK_WAMR_ARCHIVE={wamrArchive}")
+    return inBuild(build, configure)
+
+
+def commandBuild(arguments):
+    """Configures and builds every tree of BUILDS (or of --builds) with the flag table, and stamps each."""
+    names = [name for name in arguments.builds.split(",") if name] if arguments.builds else [b.name for b in BUILDS]
+    for build in (buildNamed(name) for name in names):
+        subprocess.run(configureCommand(build, arguments.jobs, arguments.pace_scheduler, arguments.wamr_archive),
                        check=True)
+        stamp = sourceStamp()
+        subprocess.run(inBuild(build, ["cmake", "--build", str(build.directory), "-j", str(arguments.jobs),
+                                       "--target", *build.targets]), check=True)
         writeStamp(build.directory, stamp)
     return 0
 
@@ -958,6 +1062,7 @@ def main(argv=None):
     build.add_argument("--jobs", type=int, default=2)
     build.add_argument("--pace-scheduler", default="")
     build.add_argument("--wamr-archive", default="")
+    build.add_argument("--builds", default="", help="the trees to build, by name (default: every one)")
 
     def common(command):
         command.add_argument("--runners", default="")
@@ -986,6 +1091,7 @@ def main(argv=None):
     mode = instructions.add_mutually_exclusive_group(required=True)
     mode.add_argument("--update", action="store_true")
     mode.add_argument("--compare", action="store_true")
+    mode.add_argument("--matrix", action="store_true")
 
     merge = commands.add_parser("merge", help="splice re-measured guests into a run, its bar and A/A again")
     merge.add_argument("base", help="the run's benchmark.json")

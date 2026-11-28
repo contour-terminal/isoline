@@ -147,8 +147,8 @@ class BenchmarkTest(unittest.TestCase):
         kernels["simd"] = {"group": "micro", "runners": {"isoline-interpreter-tailcall": {"median": 50.0}}}
         runners = [benchmark.runnerNamed("isoline-interpreter-tailcall"), benchmark.runnerNamed("wamr-contour")]
         verdict = benchmark.barVerdict(kernels, runners, minimum=2)
-        self.assertAlmostEqual(verdict["geomeans"]["isoline-interpreter-tailcall"], 0.9)
-        self.assertEqual(verdict["guests"]["isoline-interpreter-tailcall"], 2)
+        self.assertAlmostEqual(verdict["rows"]["isoline-interpreter-tailcall"]["geomean"], 0.9)
+        self.assertEqual(verdict["rows"]["isoline-interpreter-tailcall"]["guests"], 2)
         self.assertTrue(verdict["met"])
         self.assertEqual(set(benchmark.ratiosOver(kernels, "isoline-interpreter-tailcall", "wamr-contour")),
                          {"k0", "k1"})
@@ -165,44 +165,55 @@ class BenchmarkTest(unittest.TestCase):
     def test_geomean_bar(self):
         # The cube root of 0.8 × 1.1 × 1.0 = 0.88.
         self.assertAlmostEqual(benchmark.geomean([0.8, 1.1, 1.0]), 0.9583, places=4)
-        kernels = kernelsOf([0.8, 1.1, 1.0])
-        for name, entry in kernelsOf([1.1, 1.3, 1.2], runner="isoline-interpreter-switch").items():
-            kernels[name]["runners"].update({k: v for k, v in entry["runners"].items() if k != "wamr-contour"})
+        # A geomean below 1.00 is not the bar: every cell of a blocking row is (the owner's ruling).
+        runners = [benchmark.runnerNamed("isoline-interpreter-tailcall"), benchmark.runnerNamed("wamr-contour")]
+        verdict = benchmark.barVerdict(kernelsOf([0.8, 1.1, 0.9]), runners, minimum=3)
+        row = verdict["rows"]["isoline-interpreter-tailcall"]
+        self.assertAlmostEqual(row["geomean"], benchmark.geomean([0.8, 1.1, 0.9]))
+        self.assertEqual(row["worst"], "k1")
+        self.assertFalse(row["met"])
+        self.assertFalse(verdict["met"])
+        self.assertTrue(benchmark.barVerdict(kernelsOf([0.8, 0.95, 0.9]), runners, minimum=3)["met"])
+        # A cell counts only where its ratio plus its A/A spread (the larger of the two runners') is below 1.00.
+        kernels = kernelsOf([0.8, 0.95, 0.9])
+        kernels["k1"]["runners"]["wamr-contour"]["aa_spread"] = 0.06
+        verdict = benchmark.barVerdict(kernels, runners, minimum=3)
+        self.assertAlmostEqual(verdict["rows"]["isoline-interpreter-tailcall"]["cells"]["k1"]["spread"], 0.06)
+        self.assertFalse(verdict["met"])
+        kernels["k1"]["runners"]["wamr-contour"]["aa_spread"] = 0.04
+        self.assertTrue(benchmark.barVerdict(kernels, runners, minimum=3)["met"])
+
+    def test_only_the_blocking_rows_decide_the_bar(self):
+        # The rows a build ships are blocking; a dispatch no build makes its best is published, however slow.
+        kernels = kernelsOf([0.8, 0.9, 0.9])
         for name, entry in kernelsOf([1.3, 1.3, 1.3], runner="isoline-interpreter-switch-gcc").items():
             kernels[name]["runners"].update({k: v for k, v in entry["runners"].items() if k != "wamr-contour"})
-        verdict = benchmark.barVerdict(kernels, list(benchmark.RUNNERS), minimum=3)
-        self.assertEqual(verdict["best"], "isoline-interpreter-tailcall")
-        self.assertAlmostEqual(verdict["geomeans"]["isoline-interpreter-tailcall"], 0.9583, places=4)
+        ran = [benchmark.runnerNamed(name) for name in
+               ("isoline-interpreter-tailcall", "isoline-interpreter-switch-gcc", "wamr-contour")]
+        # A blocking row that did not run leaves the bar without a verdict.
+        self.assertIsNone(benchmark.barVerdict(kernels, list(benchmark.RUNNERS), minimum=3)["met"])
+        verdict = benchmark.barVerdict(kernels, ran, minimum=3)
+        self.assertEqual(verdict["rows"]["isoline-interpreter-switch-gcc"]["role"], "published")
+        self.assertFalse(verdict["rows"]["isoline-interpreter-switch-gcc"]["met"])
         self.assertTrue(verdict["met"])
-        # Switch is a dispatch row as every other, held to the bar on its own.
-        self.assertNotIn("secondary", verdict)
-        self.assertFalse(verdict["dispatches"]["isoline-interpreter-switch"]["met"])
-        self.assertFalse(verdict["dispatches"]["isoline-interpreter-switch-gcc"]["met"])
-        self.assertTrue(verdict["dispatches"]["isoline-interpreter-tailcall"]["met"])
-        self.assertFalse(benchmark.barVerdict(kernelsOf([1.2, 1.1]), list(benchmark.RUNNERS), minimum=2)["met"])
-
-    def test_every_dispatch_row_is_held_to_the_bar(self):
-        # Each best-role runner is a dispatch row, held to the bar on its own: below 1.00, whichever is best.
-        kernels = kernelsOf([0.8, 0.9, 1.0])
-        for name, entry in kernelsOf([1.0, 1.0, 1.0], runner="isoline-interpreter-threaded-gcc").items():
-            kernels[name]["runners"].update({k: v for k, v in entry["runners"].items() if k != "wamr-contour"})
-        verdict = benchmark.barVerdict(kernels, list(benchmark.RUNNERS), minimum=3)
-        self.assertEqual(set(verdict["dispatches"]), {"isoline-interpreter-tailcall", "isoline-interpreter-threaded-gcc"})
-        self.assertTrue(verdict["dispatches"]["isoline-interpreter-tailcall"]["met"])
-        self.assertFalse(verdict["dispatches"]["isoline-interpreter-threaded-gcc"]["met"])
-        self.assertEqual(verdict["best"], "isoline-interpreter-tailcall")
         for entry in kernels.values():
             for row in entry["runners"].values():
                 row.update({"iterations": 10, "cold_start": 0.01})
         report = benchmark.reportMarkdown({
-            "kernels": kernels, "runners": [r.name for r in benchmark.RUNNERS], "bar": verdict, "runs": 1, "aa": {},
+            "kernels": kernels, "runners": [r.name for r in ran], "bar": verdict, "runs": 1, "aa": {},
             "provenance": {"machine": {"machine": "x86_64"}, "flags": []}})
-        self.assertIn("**Dispatch row** (geomean over 3 shootout guests over wamr-contour, below 1.00): "
-                      "isoline-interpreter-threaded-gcc at 1.0000, missed.", report)
-        # Every dispatch the interpreter compiles has a row under each compiler that builds it.
-        names = {r.name for r in benchmark.RUNNERS if "best" in r.roles}
-        self.assertEqual(names, {f"isoline-interpreter-{d}{c}" for d in ("switch", "threaded", "tailcall")
-                                 for c in ("", "-gcc")})
+        self.assertIn("**Bar** (every blocking row below 1.00 on each shootout guest, its ratio plus its A/A spread): "
+                      "met.", report)
+        self.assertIn("**Published row** isoline-interpreter-switch-gcc over wamr-contour: geomean 1.3000 over 3 "
+                      "shootout guests, worst k0 at 1.3000 (+0.0 % A/A), published.", report)
+        # The shipped dispatch of each build is the blocking row: tail calls under Clang and GCC 16, the threaded
+        # dispatch under GCC 14.
+        self.assertEqual({r.name for r in benchmark.RUNNERS if "blocking" in r.roles},
+                         {"isoline-interpreter-tailcall", "isoline-interpreter-tailcall-gcc",
+                          "isoline-interpreter-threaded-gcc14"})
+        self.assertEqual({r.name for r in benchmark.RUNNERS if "published" in r.roles},
+                         {f"isoline-interpreter-{d}{c}" for d, c in (("switch", ""), ("switch", "-gcc"),
+                                                                     ("threaded", ""), ("threaded", "-gcc"))})
 
     def test_run_refuses_a_tree_built_from_another_commit(self):
         # Every tree carries the source it was built from (build's stamp); run takes binaries only from trees of
@@ -233,7 +244,7 @@ class BenchmarkTest(unittest.TestCase):
         runners = [benchmark.runnerNamed("isoline-interpreter-tailcall"), benchmark.runnerNamed("wamr-contour")]
         verdict = benchmark.barVerdict(kernelsOf([0.5] * 18), runners)
         self.assertIsNone(verdict["met"])
-        self.assertEqual(verdict["geomeans"], {})
+        self.assertEqual(verdict["rows"], {})
         self.assertEqual(verdict["refused"], ["isoline-interpreter-tailcall has ratios over 18 shootout guests, "
                                               "fewer than the 19 the bar is computed over"])
         verdict = benchmark.barVerdict(kernelsOf([0.5] * 19), runners)
@@ -243,7 +254,8 @@ class BenchmarkTest(unittest.TestCase):
         for entry in result["kernels"].values():
             for row in entry["runners"].values():
                 row.update({"iterations": 10, "cold_start": 0.01})
-        self.assertIn("**Bar** (geomean over the 19 shootout guests", benchmark.reportMarkdown(result))
+        self.assertIn("**Blocking row** isoline-interpreter-tailcall over wamr-contour: geomean 0.5000 over 19",
+                      benchmark.reportMarkdown(result))
         result["bar"] = benchmark.barVerdict(kernelsOf([0.5] * 18), runners)
         self.assertIn("**No bar verdict**: isoline-interpreter-tailcall has ratios over 18",
                       benchmark.reportMarkdown(result))
@@ -402,6 +414,43 @@ class BenchmarkTest(unittest.TestCase):
         lines = benchmark.instructionsMarkdown(instructions, "wamr-contour")
         self.assertIn("| a.wasm | 100 (0.50×) | 200 |", lines)
         self.assertIn("| b.wasm | – | 100 |", lines)
+
+    def test_a_container_build_runs_in_its_image(self):
+        # GCC 14 is not the host's compiler: its tree is configured and built in a container, with the C++
+        # runtime linked statically, so that its binaries run on the host beside every other runner's.
+        gcc14 = benchmark.buildNamed("gcc14")
+        command = benchmark.inBuild(gcc14, ["cmake", "--version"])
+        self.assertEqual(command[:3], ["podman", "run", "--rm"])
+        self.assertIn(gcc14.container, command)
+        self.assertEqual(command[-2:], [gcc14.cmake, "--version"])
+        self.assertEqual(benchmark.inBuild(benchmark.buildNamed("clang"), ["cmake", "--version"]),
+                         ["cmake", "--version"])
+        configure = benchmark.configureCommand(gcc14, jobs=4, paceScheduler="", wamrArchive="")
+        self.assertIn("-DCMAKE_CXX_COMPILER=g++-14", configure)
+        linker = next(argument for argument in configure if argument.startswith("-DCMAKE_EXE_LINKER_FLAGS="))
+        self.assertIn("-static-libstdc++", linker)
+        self.assertIn("-pie", linker)
+        self.assertEqual(benchmark.buildNamed("gcc14").targets, ("isoline-benchmark",))
+        self.assertEqual(benchmark.runnerNamed("isoline-interpreter-threaded-gcc14").build, "gcc14")
+
+    def test_instruction_matrix(self):
+        # The blocking rows' instruction ratios over their baselines, per shootout guest and for the round trip;
+        # a cell at or above the target (instructions undershoot time) is a miss to tune.
+        counts = {"wamr-contour": {"shootout-a": 100, "shootout-b": 100, "micro-c": 100,
+                                   benchmark.CALL_INSTRUCTION_ROW: 1000},
+                  "isoline-interpreter-tailcall": {"shootout-a": 90, "shootout-b": 96, "micro-c": 500,
+                                                   benchmark.CALL_INSTRUCTION_ROW: 1500},
+                  "isoline-interpreter-switch": {"shootout-a": 200, "shootout-b": 200}}
+        rows, misses = benchmark.instructionMatrix(counts, list(benchmark.RUNNERS))
+        self.assertEqual(set(rows), {"isoline-interpreter-tailcall"})
+        self.assertEqual(rows["isoline-interpreter-tailcall"],
+                         {"shootout-a": 0.9, "shootout-b": 0.96, benchmark.CALL_INSTRUCTION_ROW: 1.5})
+        self.assertEqual(misses, [("isoline-interpreter-tailcall", benchmark.CALL_INSTRUCTION_ROW, 1.5),
+                                  ("isoline-interpreter-tailcall", "shootout-b", 0.96)])
+        self.assertEqual(benchmark.INSTRUCTION_TARGET, 0.95)
+        # --update merges the runners it measured into the baseline, keeping the others.
+        self.assertEqual(benchmark.mergedInstructions({"a": {"x": 1}, "b": {"x": 2}}, {"b": {"x": 3}}),
+                         {"a": {"x": 1}, "b": {"x": 3}})
 
     def test_runner_commands(self):
         commandOf = benchmark.commandFactory({"clang": pathlib.Path("/c"), "gcc": pathlib.Path("/g")},
