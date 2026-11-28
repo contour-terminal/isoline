@@ -144,10 +144,10 @@ struct CallSite
     uint64_t table = 0;        ///< Table: the table's index in the module.
 };
 
-/// Runs @p step, an out-of-line step (callFunction() and its siblings below, runOutOfLine()), on a copy of
-/// the registers @p state, and takes the copy's registers back. A step updates the registers it is given in
-/// place and returns only the flow, which comes back in a register where a whole step's registers would come
-/// back through memory; the copy is what has its address taken, never the dispatch loop's own registers,
+/// Runs @p step, an out-of-line step (callFunction() and its siblings below, runOutOfLine<Id>()), on a copy
+/// of the registers @p state, and takes the copy's registers back. A step updates the registers it is given
+/// in place and returns only the flow, which comes back in a register where a whole step's registers would
+/// come back through memory; the copy is what has its address taken, never the dispatch loop's own registers,
 /// which a taken address would keep in memory across every call the loop makes.
 /// @param state The registers; left as the step leaves them.
 /// @param step The step.

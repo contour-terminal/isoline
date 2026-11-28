@@ -19,15 +19,17 @@ namespace isoline::interpreter
 /// @return How it stopped.
 [[nodiscard]] Exit runSwitch(State entry) noexcept;
 
-/// Runs the operation at State::pc whose family the switch and threaded dispatches place out of line
-/// (SwitchPlacement::OutOfLine), in a translation unit of its own (SwitchDispatchCold.cpp), so that its
-/// body adds nothing to the loops' frames or code.
-/// Precondition: @p operation is one of those, and the one at State::pc.
+/// Runs operation @p Id at State::pc, one whose family the switch and threaded dispatches place out of line
+/// (SwitchPlacement::OutOfLine): a function of its own per operation, defined in a translation unit of its
+/// own (SwitchDispatchCold.cpp, which instantiates it for every operation), so that its body adds nothing to
+/// the loops' frames or code, and its call saves only the registers its own body needs, where one switch over
+/// every such operation saved every register its largest one did (a memory.copy: 30 instructions a call).
+/// Precondition: @p Id is one of those, and the one at State::pc.
 /// @param state The registers, left after it: a copy of the loop's (runStep()), so that the loop's never have
 ///        their address taken.
-/// @param operation The operation, which the loop knows: its header word names it only under Switch.
 /// @return Whether to go on.
-[[nodiscard]] Flow runOutOfLine(State& state, OperationId operation) noexcept;
+template <OperationId Id>
+[[nodiscard]] Flow runOutOfLine(State& state) noexcept;
 
 /// Runs Threaded code from @p state until it returns or traps: one function, in which each operation's body
 /// ends in a jump to the next one's label, at its header word's offset from the function's base label

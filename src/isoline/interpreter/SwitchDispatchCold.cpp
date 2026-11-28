@@ -4,40 +4,27 @@
 #include <isoline/interpreter/Backends.hpp>
 #include <isoline/interpreter/Operations.hpp>
 
-// The switch dispatch's cold families (SwitchPlacement::OutOfLine), in a translation unit of their own:
-// their bodies stay out of the loop's frame and code.
+// The switch and threaded dispatches' cold families (SwitchPlacement::OutOfLine), in a translation unit of
+// their own: their bodies stay out of the loops' frames and code.
 
 namespace isoline::interpreter
 {
 
-namespace
+template <OperationId Id>
+Flow runOutOfLine(State& state) noexcept
 {
-    /// The case of operation @p Id: its body, for an operation the switch places out of line.
-    template <OperationId Id>
-    [[nodiscard]] Flow outOfLineCase(State& state) noexcept
-    {
-        if constexpr (familyRow(operationRow(Id).family).placement == SwitchPlacement::OutOfLine)
-            return operation<Id>(state);
-        else
-            // The loops run every other operation inline (placedOperation()).
-            core::unreachable(); // uncovered(inline-operation)
-    }
-} // namespace
-
-// The case of every row of Operations.def, defined outside the switch so that only the rows are inside it.
-#define ISOLINE_INTERPRETER_OPERATION(Name, Text, Form, Slots, Immediates, Family, Result) \
-    case OperationId::Name: flow = outOfLineCase<OperationId::Name>(state); break;
-
-Flow runOutOfLine(State& state, OperationId operation) noexcept
-{
-    auto flow = Flow::Continue;
-    switch (operation)
-    {
-#include <isoline/interpreter/Operations.def>
-    }
-    return flow;
+    if constexpr (familyRow(operationRow(Id).family).placement == SwitchPlacement::OutOfLine)
+        return operation<Id>(state);
+    else
+        // The loops run every other operation inline (placedOperation()).
+        core::unreachable(); // uncovered(inline-operation)
 }
 
+// The step of every row of Operations.def, instantiated here, where its body is: the loops see only the
+// declaration (Backends.hpp), and call it.
+#define ISOLINE_INTERPRETER_OPERATION(Name, Text, Form, Slots, Immediates, Family, Result) \
+    template Flow runOutOfLine<OperationId::Name>(State & state) noexcept;
+#include <isoline/interpreter/Operations.def>
 #undef ISOLINE_INTERPRETER_OPERATION
 
 } // namespace isoline::interpreter
