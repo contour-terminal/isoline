@@ -68,7 +68,8 @@ while building it are folded in.
   instances keep the core contract, callable after a trap. An embedder drops the store and instantiates
   afresh.
 - **D7, a dynamic API, typed on top.** `component::api` works on `canonical::Values`; `api::typed` maps C++
-  types to component types by one `TypeOf<T>` row each. A WIT generator is P14's.
+  types to component types by one `TypeOf<T>` row each, and lowers and lifts those without handles straight
+  between C++ and the callee's core values and memory ("The direct route" below). A WIT generator is P14's.
 - **D8, linking by name and semver.** An import matches a definition of its exact name; else the highest
   semver-compatible version (the major from 1.0.0, the major and minor for 0.M.x, `0.0.N` only itself,
   pre-releases exactly, build metadata ignored); else an interface its instance import `implements`. An
@@ -113,7 +114,7 @@ P9 moves it onto component calls, `benchmarks/component` measures what that cost
 three paths over the same guest code, the component's main core module.
 
 - **dynamic**: `ComponentInstance::call` on `canonical::Values`, the host functions `IHostComponentFunction`s.
-- **typed**: `TypedFunction` and `makeTypedHostFunction`, D7's typed layer over the dynamic one.
+- **typed**: `TypedFunction` and `makeTypedHostFunction`, D7's typed layer, on its direct route (below).
 - **hand-written**: Contour's codec transcribed (`HandWrittenCodec.hpp`, its changes listed there) and its
   `Instance` calls, over the main core module instantiated alone in an `api::Store`.
 
@@ -126,26 +127,43 @@ being deterministic on a shared machine; wall time is the median of paired t(N) 
 twice for its A/A spread.
 
 <!-- component-benchmark:begin -->
-Measured on x86_64 Linux with clang-release, callgrind valgrind-3.27.1; wall time pinned to core 23, 10 pairs per series, twice (A/A).
+Measured on x86_64 Linux with clang-release, callgrind valgrind-3.27.1; wall time pinned to core 5, 6 pairs per series, twice (A/A).
 
 | engine | phase | N | dynamic | typed | hand-written | dynamic / hand-written | typed / hand-written |
 |---|---|---:|---:|---:|---:|---:|---:|
-| reference | load | 1 | 440,479 | 444,206 | 290,707 | 1.52 | 1.53 |
-| reference | update | 1,000 | 40,244 | 40,294 | 26,588 | 1.51 | 1.52 |
-| reference | render | 1,000 | 31,044 | 31,566 | 19,798 | 1.57 | 1.59 |
+| reference | load | 1 | 427,509 | 288,784 | 290,707 | 1.47 | 0.99 |
+| reference | update | 1,000 | 39,691 | 26,451 | 26,588 | 1.49 | 0.99 |
+| reference | render | 1,000 | 30,751 | 19,776 | 19,798 | 1.55 | 1.00 |
 
 Instructions per call (callgrind, N calls less none, over N).
 
 | engine | phase | dynamic | typed | hand-written | worst A/A |
 |---|---|---:|---:|---:|---:|
-| reference | load | 37.71 µs | 38.04 µs | 23.61 µs | 0.71 % |
-| reference | update | 3.54 µs | 3.52 µs | 2.09 µs | 1.52 % |
-| reference | render | 2.79 µs | 2.84 µs | 1.52 µs | 0.33 % |
+| reference | load | 38.36 µs | 25.71 µs | 25.12 µs | 5.90 % (not quiet) |
+| reference | update | 3.78 µs | 2.33 µs | 2.25 µs | 6.54 % (not quiet) |
+| reference | render | 3.06 µs | 1.76 µs | 1.76 µs | 1.42 % |
 
 Wall time per call (median of t(N) − t(0) over N, N calibrated per path).
 
-D7 on reference: typed / hand-written on render is 1.59, above: typed host functions lift straight into C++ types (Task 23b, inside P11), and P9 is told before its gate (limit 1.5).
+The merge bar on reference: typed / hand-written at most 1.00; every phase within it.
 <!-- component-benchmark:end -->
+
+Cycles per call (`perf stat -e cycles:u`, Zen 5, pinned to a core whose SMT sibling was idle, typed and
+hand-written interleaved, each series twice), as the median over six layouts of one build (-ffunction-sections,
+lld: plain, functions and loops aligned to 64, and four `--shuffle-sections` seeds), since one layout alone moves
+update's ratio by up to 4 %:
+
+| engine | phase | typed / hand-written, median | across the six layouts | worst A/A |
+|---|---|---:|---:|---:|
+| reference | update | 1.022 | 0.996 to 1.044 | 1.2 % |
+| reference | render | 1.017 | 0.997 to 1.048 | 6.7 % (not quiet) |
+
+The instructions are within the bar, the cycles not yet: the typed path is front-end bound (dispatch slots
+starved of ops 1.1 to 1.2 times the codec's, op-cache misses 1.1 to 1.3 times), and about half of the extra
+stalls land in the guest's own interpreter. Task 23b's third and fourth rounds took the locked instructions off
+a lift (`chargeLocal()`), moved the Values route and every error constructor out of line (`ISOLINE_COLD`),
+grouped the hot steps (`ISOLINE_HOT`), renewed the memory view from the plan's `api::MemoryBytes` and slimmed
+`GuestMemory::reallocate`: the layout medians went from 1.028 to 1.022 (update) and 1.029 to 1.017 (render).
 
 The ratios are of the codec and the call machinery alone, and so an upper bound on what P9 pays: Contour's
 `Instance::guarded()` arms and disarms the watchdog's deadline around every call, which P9 keeps on either path,
@@ -154,35 +172,66 @@ the plan's Interpreter (P4) and Compiled (P7) rows join `Engines` when those eng
 measures them unchanged. A faster engine shrinks the guest's share, which is the same on every path, and makes
 the ratios larger.
 
-Where a render's instructions go, from callgrind's self cost per function at N less at 0 (`callgrind_annotate`).
-Of the hand-written path's 19 798, the core calls of `render` and `cabi_post_render` (the interpreter and the
-core runtime) take 17 009, the heap 1 739, the codec 329 and the rest 721. The typed path's excess of 11 768
-over it is:
+**The direct route (Task 23b).** D7's rule triggered at 1.59 on `render`, and by the owner's ruling typed /
+hand-written at most 1.00 on every phase blocks P11's merge. A typed signature whose values hold no handle
+builds no `canonical::Values` either way now. Each `TypeOf` row carries its footprint, flattening and scratch
+depth, computed from the C++ type at compile time (`api/TypedAbi.hpp`), and a lower, store, lift and load of
+its own. `Typed.directShapesAreTheCanonicalLayouts` holds every row to `canonical::computeLayouts()`, and
+`Typed.directRoutesMeetTheCanonicalOnes` holds each route to the canonical one in both directions.
 
-| Where | Instructions |
-|---|---:|
-| the arguments' `ValueBuilder`: its arena, a node per scalar, `finish` | 3 744 |
-| the call's bookkeeping: the scan for owns, lowering, post-return delivery, scopes | 2 308 |
-| the result's lift: `canonical::liftFlat` and its walk, less the codec's 67 | 2 065 |
-| the heap: the argument and result `Values` each call allocates (3 661 against 1 739) | 1 922 |
-| the core entry: the component's invocation scope and polls around the same core calls | 1 294 |
-| the rest: library code, the typed layer, the harness | 714 |
-| the hand-written codec, which the typed path does not run | −279 |
+- **Exports.** `TypedFunction::bind()` makes the call's plan once: a `runtime::DirectPlan` row (flat or
+  indirect parameters and result, whether `post-return` runs), checked against the function's canonical
+  flattening. The plan names the lifted function and its store, which each call checks it is given with (a
+  precondition) and then calls without looking the function up again. The binding reserves the scratch
+  buffers its values nest to. Each call runs `runtime::canonLiftDirect()`, with `canonLift()`'s task (where
+  the plan needs one), invocation scope, re-checks (after the lift as before `post-return`) and lockdown, and
+  it allocates nothing beyond the C++ result.
+- **Host functions.** A `canon lower` asks its host callee for a direct route once
+  (`IHostCallee::directFor()`). A typed host function takes callers of its own type, lifts, runs and lowers
+  itself, and charges its call cap within the store's budget.
+- **One unit for the caps.** A lift charges a value as a `canonical::Values` holding it would: its node, a
+  string's or a list's range, a root per value of the call, and the bytes it holds (`api/TypedAbi.hpp`'s
+  `NodeBytes`). So `FunctionTypeSpec::maxCallBytes` and `maxLiveValueBytes` admit the same arguments on both
+  routes, which `Typed.directRouteHoldsTheCallCap` checks at each edge. A value's fixed part is counted, and
+  charged once per call; strings, lists, maps and a case's payload are charged as they are lifted, before
+  anything is allocated. The intended divergences: a string transcoded to UTF-8 is charged at its UTF-8 (and
+  at its source and the UTF-8's bound while it is transcoded), where a `Values` keeps the guest's encoding;
+  a list element or a map entry whose C++ form is larger than its `Values` form (a `std::map` node) is charged
+  at the larger; the `Values` route's growth slack is charged only where a cap leaves room for it; and a host
+  function's result is charged on the `Values` route, whose builder holds a copy of it, and not on the direct
+  route, which lowers the host's own object and holds no copy.
+- **Strings and lists** are copied once, between guest memory and the C++ object. A host string checked
+  before the call is stored without decoding (`canonical::storeValidString()`), and ASCII is checked eight
+  bytes at a time. Buffers come from the store's `canonical::ScratchPool`, which `BlockWriter` leases too:
+  no lowered string or list allocates one. The pool keeps at most `MaxKeptBuffers` (16, 64 KiB) between
+  calls, a cap rather than a charge: what it keeps follows the depth the types nest to, not what a guest
+  passes, and a lease past the cap is a buffer of its own, freed as it ends.
+- **Owns and borrows** keep the `Values` route, whose handle tables track them. An export's arguments on the
+  direct route are the embedder's C++ objects, never lifted values, so they hold none of the store's
+  live-bytes budget.
 
-`TypeOf<std::vector<T>>::read` read a list of integers element by element through `ValueView` until this task (8 000
-instructions for a 44-byte render, which put typed at 1.98); it reads one in a single copy now. `BlockWriter`
-zeroed its 4 KiB buffer for every string or list it lowered (about 4 100 instructions each, in `update`'s title and
-`load`'s strings); its buffer is allocated at the first write now, unzeroed.
+**Where the typed path stands.** At or below 1.00 on every phase in instructions: load 0.997, update
+0.997, render 0.998. Wall time, measured while the machine was not quiet (the block's A/A), reads 1.03 to
+1.05, and waits on a quiet run. Round 2 of Task 23b's fixes took the last 1.5 to 2.6 % by removing work the
+canonical ABI does not require of this route, never a check it does:
 
-`load`'s component paths do more than the codec's work: wit-component's shim routes the host calls whose results
-need `cabi_realloc` (`log`, `state` and `run-command`) through a `call_indirect` trampoline each, where the
-hand-written path's host functions are the main module's imports.
-
-**D7's rule triggers.** Typed over hand-written on `render` is 1.59, above 1.5 (dynamic alone is 1.57), and wall
-time agrees (about 1.9 ×). So, as the rule says, typed host functions and exports lift straight into C++ types,
-without a `canonical::Values` between: by the owner's ruling that is **Task 23b, inside P11**, whose bar is
-typed / hand-written at most 1.00 before P11 merges. P9 is told before its gate (spec §10: at most 1.02 ×
-Wasmtime): today its extension calls cost about 1.5 to 1.6 × what Contour's codec costs.
+- **The task, as data.** A plan carries `needsTask` (`runtime::needsTaskOf()`), decided from the function's
+  type: a call keeps a `Task` only where something may observe it, a handle (a borrow lent to it, a handle
+  naming it) or an async call's built-ins (P12's `task.return`, `context.get` and `set`, backpressure). A
+  direct plan's type holds no handle and is sync, so it pushes none; the handle operations of such a call
+  are a contract violation if ever asked for (`runtime::NoHandleOps`, checked by a contract test).
+- **No indirect calls on render or update.** `runtime::DirectCall`'s steps are inline, and the caller's
+  lower and lift are called directly, templates rather than `CallbackRef`s. Guest memory is a view of the
+  whole memory (`IGuestMemoryAccess`'s, `MemoryViewing::Whole`): reads, writes and its size are inline
+  copies and bounds, looked up once per call segment, renewed after each `realloc` and dropped after the
+  callee or a host body, which may grow it. A host call keeps two virtual calls (the core's host function,
+  then the typed one), and each `realloc` one, a guest call either way.
+- **Cheaper bookkeeping.** The invocation scope of a call the store outlives keeps no alive-token
+  (`api::BoundInvocationScope`); the plan names its function and its instance's state, so a call looks up
+  neither; the store's re-check, a range check, a list's checks and a poll granule are inline in their
+  common case; a variant's case is chosen by a chain of comparisons rather than `std::visit` or an
+  outcome held aside; and the hottest few helpers and the call's own layers are inlined
+  (`ISOLINE_ALWAYS_INLINE`, `isoline/Inline.hpp`, spelled per compiler).
 
 The hand-written path runs one core instance where the component runs three (wit-component's shim and fixup
 beside the main module), a cost of instantiation that no measured call pays. Rerun with
