@@ -34,12 +34,18 @@ inline constexpr uint64_t CompileFunctionOverheadBytes = uint64_t { 64 } * 1024;
 /// @return The bytes.
 [[nodiscard]] uint64_t compileReservationOf(uint64_t units) noexcept;
 
-/// The cap on a module's code: max(artifactBytesFloor, artifactBytesPerModuleByte × @p sourceBytes), and
-/// never past what a 32-bit code offset addresses (CompiledCode's offsets).
+/// The cap on a module's code: max(artifactBytesFloor, artifactBytesPerModuleByte × @p sourceBytes +
+/// artifactBytesPerFunction × @p functions + artifactBytesPerSwitchTarget × @p switchTargets), and never past
+/// what a 32-bit code offset addresses (CompiledCode's offsets).
 /// @param limits The caps.
 /// @param sourceBytes The module's size (validate::ValidatedModule::sourceBytes()).
+/// @param functions The functions of its code section.
+/// @param switchTargets The labels of all its br_tables, each one's default included.
 /// @return The bytes.
-[[nodiscard]] uint64_t artifactCapOf(CompileLimits const& limits, uint64_t sourceBytes) noexcept;
+[[nodiscard]] uint64_t artifactCapOf(CompileLimits const& limits,
+                                     uint64_t sourceBytes,
+                                     uint64_t functions,
+                                     uint64_t switchTargets) noexcept;
 
 /// What one function of a module is selected with: everything a compile shares across its functions.
 struct FunctionInput

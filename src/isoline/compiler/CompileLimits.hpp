@@ -49,11 +49,25 @@ struct CompileLimits
     uint64_t maxLiveSetBits = uint64_t { 1 } << 31U;
     /// The artifact's cap per byte of the module (ValidatedModule's source bytes), checked after each
     /// function, refused ArtifactTooLarge: the module's code may not exceed
-    /// max(artifactBytesFloor, artifactBytesPerModuleByte × source bytes).
+    /// max(artifactBytesFloor, artifactBytesPerModuleByte × source bytes + artifactBytesPerFunction ×
+    /// functions + artifactBytesPerSwitchTarget × br_table labels).
     uint32_t artifactBytesPerModuleByte = 4;
 
     /// The artifact's cap for a small module, below which artifactBytesPerModuleByte does not reach.
     uint64_t artifactBytesFloor = uint64_t { 64 } * 1024;
+
+    /// The artifact's allowance per function of the code section, beside artifactBytesPerModuleByte: what any
+    /// function's code takes whatever its body (its prologue's checks, the entry poll's slow path saving its
+    /// arguments, its entry adapter), which a module of many small functions needs past what its few bytes
+    /// each allow (the spec suite's names.wast: 7'584 bytes, 480 functions). A function costs at least four
+    /// bytes of the module, so the cap stays linear in its size.
+    uint32_t artifactBytesPerFunction = 1024;
+
+    /// The artifact's allowance per br_table label, its default included, beside the others: the jump table
+    /// entry each takes (4 bytes), which a module of large tables needs past what its label bytes allow (the
+    /// spec suite's br_table.wast: one table of 15'675 labels, a byte each). A label takes at least a byte of
+    /// its module, so the cap stays linear in its size.
+    uint32_t artifactBytesPerSwitchTarget = 4;
 
     /// Whether both hold the same caps.
     [[nodiscard]] bool operator==(CompileLimits const&) const = default;

@@ -364,6 +364,8 @@ TEST_CASE("Compiler.checksTheArtifactPerFunction")
     auto config = hostConfig(ExecutionMode::Production, {});
     config.limits.artifactBytesFloor = 1;
     config.limits.artifactBytesPerModuleByte = 0;
+    config.limits.artifactBytesPerFunction = 0;
+    config.limits.artifactBytesPerSwitchTarget = 0;
     auto const compiled = compileOf(Mixed, config);
     REQUIRE_FALSE(compiled.has_value());
     CHECK(compiled.error().code == CompileErrorCode::ArtifactTooLarge);
@@ -371,10 +373,22 @@ TEST_CASE("Compiler.checksTheArtifactPerFunction")
     CHECK(compiled.error().limit == 1);
     SECTION("the cap scales with the module")
     {
-        CHECK(isoline::compiler::artifactCapOf(isoline::compiler::CompileLimits {}, 1'000)
-              == uint64_t { 64 } * 1024);
-        CHECK(isoline::compiler::artifactCapOf(isoline::compiler::CompileLimits {}, 100'000) == 400'000);
-        CHECK(isoline::compiler::artifactCapOf(isoline::compiler::CompileLimits {}, uint64_t { 1 } << 40)
+        auto const defaults = isoline::compiler::CompileLimits {};
+        CHECK(isoline::compiler::artifactCapOf(defaults, 1'000, 0, 0) == uint64_t { 64 } * 1024);
+        CHECK(isoline::compiler::artifactCapOf(defaults, 100'000, 0, 0) == 400'000);
+        CHECK(isoline::compiler::artifactCapOf(defaults, uint64_t { 1 } << 40, 0, 0)
+              == std::numeric_limits<uint32_t>::max());
+        // Each function adds its allowance: names.wast's 7'584 bytes and 480 functions get 30'336 + 491'520.
+        CHECK(isoline::compiler::artifactCapOf(defaults, 7'584, 480, 0) == 521'856);
+        CHECK(isoline::compiler::artifactCapOf(defaults, 1'000, 10, 0) == uint64_t { 64 } * 1024);
+        CHECK(isoline::compiler::artifactCapOf(defaults, uint64_t { 1 } << 40, uint64_t { 1 } << 40, 0)
+              == std::numeric_limits<uint32_t>::max());
+        CHECK(isoline::compiler::artifactCapOf(defaults, 0, uint64_t { 1 } << 40, 0)
+              == std::numeric_limits<uint32_t>::max());
+        // Each br_table label adds its jump table entry: 19'096 bytes, 72 functions and 15'716 labels get
+        // 76'384 + 73'728 + 62'864.
+        CHECK(isoline::compiler::artifactCapOf(defaults, 19'096, 72, 15'716) == 212'976);
+        CHECK(isoline::compiler::artifactCapOf(defaults, 0, 0, uint64_t { 1 } << 40)
               == std::numeric_limits<uint32_t>::max());
     }
     SECTION("the trampoline and the adapters count too")
@@ -384,6 +398,8 @@ TEST_CASE("Compiler.checksTheArtifactPerFunction")
         auto tight = hostConfig(ExecutionMode::Production, {});
         tight.limits.artifactBytesFloor = fits->trampolineOffset;
         tight.limits.artifactBytesPerModuleByte = 0;
+        tight.limits.artifactBytesPerFunction = 0;
+        tight.limits.artifactBytesPerSwitchTarget = 0;
         auto const refused = compileOf(Mixed, tight);
         REQUIRE_FALSE(refused.has_value());
         CHECK(refused.error().code == CompileErrorCode::ArtifactTooLarge);
