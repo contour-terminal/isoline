@@ -49,6 +49,17 @@ enum class Applicability : uint8_t
 [[nodiscard]] std::expected<std::shared_ptr<validate::ValidatedModule const>, Applicability>
 loadForComparison(std::span<std::byte const> module);
 
+/// The step budget of a generated module that throws (a throw or a throw_ref in a body), in place of
+/// FuzzLimits.maxSteps: every throw on a full exception arena sweeps it, and a sweep charges one step per
+/// SweepPollItems items it visits, so a throw-dense module's steps buy far more work than any other's (the
+/// fuzz smoke's timeouts, tests/fuzz/regressions/differential/timeout-sweep-per-throw-*.bin).
+inline constexpr auto ThrowingModuleSteps = uint64_t { 10'000 };
+
+/// The limits a generated module runs with: FuzzLimits, with ThrowingModuleSteps where it throws.
+/// @param module The module's bytes; one the harness does not compare gets FuzzLimits.
+/// @return The limits of every participant's store.
+[[nodiscard]] runtime::StoreLimits fuzzLimitsFor(std::span<std::byte const> module);
+
 /// How a run is watched: with a poll observer (which counts the polls, and interrupts as planned), or
 /// without, through the executors' unobserved fast paths. The steps of both are compared.
 enum class ObservationMode : uint8_t
