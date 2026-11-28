@@ -68,15 +68,19 @@ component/canonical/LiftLower.cpp | Lowerer::enterList | 1 | allocates (std::bad
 component/canonical/LiftLower.cpp | Lowerer::lowerPacked | 2 | a throwing interface
 component/canonical/LiftLower.cpp | liftAll | 1 | a throwing interface
 component/canonical/LiftLower.cpp | builderTrap | 1 | a throwing interface
+component/canonical/LiftLower.cpp | listTrap | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/canonical/LiftLower.cpp | BlockWriter::put | 1 | a throwing interface
 component/canonical/LiftLower.cpp | liftFlat | 3 | a throwing interface
 component/canonical/LiftLower.cpp | load | 1 | a throwing interface
 component/canonical/LiftLower.cpp | lowerFlat | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 component/canonical/LiftLower.cpp | store | 1 | a throwing interface
 component/canonical/Strings.cpp | StringStore::run | 1 | a throwing interface
+component/canonical/Strings.cpp | StringStore::copyDirectly | 1 | a throwing interface
 component/canonical/Strings.cpp | transcodeRow | 1 | a throwing interface
-component/canonical/Strings.cpp | liftString | 1 | a throwing interface
 component/canonical/Strings.cpp | storeString | 1 | a throwing interface
+component/canonical/Strings.cpp | checkString | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/canonical/Strings.cpp | copyString | 1 | a throwing interface
+component/canonical/Strings.cpp | storeValidString | 2 | a throwing interface
 component/canonical/Trap.cpp | Trap::message | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/canonical/Values.cpp | Values::root | 1 | a throwing interface
 component/canonical/Values.cpp | ValueView::scalarBits | 1 | a throwing interface

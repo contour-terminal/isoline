@@ -584,16 +584,7 @@ namespace
                                                       uint32_t length,
                                                       ElementFootprint const& element)
     {
-        auto const bytes = uint64_t { length } * element.size;
-        if (bytes > MaxListByteLength)
-            return std::unexpected { trapOf(
-                TrapCode::OutOfBounds,
-                std::format("a list of {} elements of {} bytes, more than the {} a "
-                            "list spans",
-                            length,
-                            element.size,
-                            MaxListByteLength)) };
-        return checkRange(address, bytes, element.alignment, context.memory->size());
+        return canonical::checkList(context, address, length, element.size, element.alignment);
     }
 
     /// The values a lift builds as it walks the types: a scalar per leaf, begin() and end() per compound.
@@ -1162,7 +1153,7 @@ namespace
 // -------------------------------------------------------------------------------------------------
 // BulkPolls, BlockWriter, builderTrap
 
-std::expected<void, Trap> BulkPolls::copied(IGuestMemoryAccess& memory, uint64_t bytes)
+std::expected<void, Trap> BulkPolls::pollGranules(IGuestMemoryAccess& memory, uint64_t bytes)
 {
     _sincePoll += bytes;
     while (_sincePoll >= isoline::api::BulkPollBytes)
@@ -1172,6 +1163,21 @@ std::expected<void, Trap> BulkPolls::copied(IGuestMemoryAccess& memory, uint64_t
             return polled;
     }
     return {};
+}
+
+std::expected<void, Trap> listTrap(
+    LiftContext& context, uint32_t address, uint32_t length, uint64_t elementSize, uint32_t alignment)
+{
+    Require(context.memory != nullptr);
+    auto const bytes = uint64_t { length } * elementSize;
+    if (bytes > MaxListByteLength)
+        return std::unexpected { trapOf(TrapCode::OutOfBounds,
+                                        std::format("a list of {} elements of {} bytes, more than the {} a "
+                                                    "list spans",
+                                                    length,
+                                                    elementSize,
+                                                    MaxListByteLength)) };
+    return checkRange(address, bytes, alignment, context.memory->size());
 }
 
 Trap builderTrap(LiftContext const& context, ValueError const& error)

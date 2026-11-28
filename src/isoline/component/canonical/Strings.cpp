@@ -108,11 +108,12 @@ namespace
     class StringStore
     {
       public:
-        StringStore(LiftContext& context, StringValue const& value) noexcept:
+        StringStore(LiftContext& context, StringValue const& value, SourceText source) noexcept:
             _context { &context },
             _value { value },
             _simple { value.simpleEncoding() },
-            _units { codeUnitsOf(value.encoding, value.taggedCodeUnits) }
+            _units { codeUnitsOf(value.encoding, value.taggedCodeUnits) },
+            _source { source }
         {
         }
 
@@ -170,6 +171,9 @@ namespace
             auto block = reallocate(memory(), 0, 0, alignment, size);
             if (!block)
                 return std::unexpected { std::move(block.error()) };
+            // Text known valid and copied as it is goes straight from its bytes, a granule at a time.
+            if (_source == SourceText::Valid && (_simple != SimpleEncoding::Latin1 || unitSize != 2))
+                return copyDirectly(*block).transform([&] { return std::pair { *block, _units }; });
             auto writer = BlockWriter { *_context, *block, size };
             auto written = std::expected<void, Trap> {};
             if (_simple != SimpleEncoding::Latin1)
@@ -357,6 +361,26 @@ namespace
             return {};
         }
 
+        /// Writes the source's bytes into @p block as they are, in api::BulkPollBytes granules, each
+        /// polled: for text known valid, which needs no decoding. Precondition (checked): @p block is one a
+        /// checked `realloc` returned, which a memory that only grows keeps in bounds; so only a poll fails.
+        [[nodiscard]] std::expected<void, Trap> copyDirectly(uint32_t block)
+        {
+            auto const bytes = _value.bytes;
+            auto copied = std::size_t { 0 };
+            while (copied < bytes.size())
+            {
+                auto const count = std::min<std::size_t>(bytes.size() - copied, isoline::api::BulkPollBytes);
+                auto const written =
+                    memory().write(static_cast<uint32_t>(block + copied), bytes.subspan(copied, count));
+                Require(written.has_value());
+                if (auto polled = polls(count); !polled)
+                    return polled;
+                copied += count;
+            }
+            return {};
+        }
+
         /// Encodes the source's code points from @p source on with @p encode, then flushes.
         template <typename Encode>
         [[nodiscard]] std::expected<void, Trap> encodeRest(CodePointReader& source,
@@ -410,6 +434,7 @@ namespace
         StringValue _value;
         SimpleEncoding _simple;
         uint32_t _units;
+        SourceText _source; ///< Whether the source's bytes are known to be text: then a copy decodes none.
     };
 
 } // namespace
@@ -423,25 +448,28 @@ TranscodeRow const& transcodeRow(StringEncoding from, SimpleEncoding fromSimple,
     return *row;
 }
 
-std::expected<void, Trap> liftString(LiftContext& context,
-                                     ValueBuilder& builder,
+std::expected<uint64_t, Trap> checkString(LiftContext& context, uint32_t address, uint32_t taggedCodeUnits)
+{
+    Require(context.memory != nullptr);
+    auto const byteLength = stringByteLength(context.encoding, taggedCodeUnits);
+    if (byteLength > MaxStringByteLength)
+        return std::unexpected { tooLong(byteLength) };
+    if (auto inRange = checkRange(address, byteLength, alignmentOf(context.encoding), context.memory->size());
+        !inRange)
+        return std::unexpected { std::move(inRange.error()) };
+    return byteLength;
+}
+
+std::expected<void, Trap> copyString(LiftContext& context,
                                      uint32_t address,
-                                     uint32_t taggedCodeUnits)
+                                     uint32_t taggedCodeUnits,
+                                     std::span<std::byte> bytes)
 {
     Require(context.memory != nullptr);
     auto& memory = *context.memory;
-    auto const byteLength = stringByteLength(context.encoding, taggedCodeUnits);
     auto const simple = simpleEncodingOf(context.encoding, taggedCodeUnits);
-    if (byteLength > MaxStringByteLength)
-        return std::unexpected { tooLong(byteLength) };
-    if (auto inRange = checkRange(address, byteLength, alignmentOf(context.encoding), memory.size());
-        !inRange)
-        return inRange;
-    auto const bytes = LiftSteps::encodedString(builder, context.encoding, taggedCodeUnits);
-    if (auto const& refused = builder.error(); refused)
-        return std::unexpected { builderTrap(context, *refused) };
-    // Copied in granules straight into the values, each validated as far as it holds whole code points,
-    // then the store polled: a string of any length ends within a granule of an interrupt.
+    // Copied in granules, each validated as far as it holds whole code points, then the store polled: a
+    // string of any length ends within a granule of an interrupt.
     auto reader = CodePointReader { bytes, simple };
     auto copied = std::size_t { 0 };
     while (copied < bytes.size())
@@ -451,6 +479,8 @@ std::expected<void, Trap> liftString(LiftContext& context,
             !read)
             return read;
         copied += count;
+        // ASCII, the common case, needs no decoding, only a look at each byte's high bit.
+        reader.skipAscii(copied);
         if (auto decoded = decodeUpTo(reader, copied, bytes.size(), simple, [](char32_t /*codePoint*/) {});
             !decoded)
             return decoded;
@@ -460,13 +490,36 @@ std::expected<void, Trap> liftString(LiftContext& context,
     return {};
 }
 
+std::expected<void, Trap> liftString(LiftContext& context,
+                                     ValueBuilder& builder,
+                                     uint32_t address,
+                                     uint32_t taggedCodeUnits)
+{
+    if (auto checked = checkString(context, address, taggedCodeUnits); !checked)
+        return std::unexpected { std::move(checked.error()) };
+    // Straight into the values' storage.
+    auto const bytes = LiftSteps::encodedString(builder, context.encoding, taggedCodeUnits);
+    if (auto const& refused = builder.error(); refused)
+        return std::unexpected { builderTrap(context, *refused) };
+    return copyString(context, address, taggedCodeUnits, bytes);
+}
+
 std::expected<std::pair<uint32_t, uint32_t>, Trap> storeString(LiftContext& context, StringValue const& value)
 {
     Require(context.memory != nullptr);
     if (value.bytes.size() > MaxStringByteLength)
         return std::unexpected { tooLong(value.bytes.size()) };
     auto const& row = transcodeRow(value.encoding, value.simpleEncoding(), context.encoding);
-    return StringStore { context, value }.run(row.function);
+    return StringStore { context, value, SourceText::Unchecked }.run(row.function);
+}
+
+std::expected<std::pair<uint32_t, uint32_t>, Trap> storeValidString(LiftContext& context,
+                                                                    StringValue const& value)
+{
+    Require(context.memory != nullptr);
+    Require(value.bytes.size() <= MaxStringByteLength);
+    auto const& row = transcodeRow(value.encoding, value.simpleEncoding(), context.encoding);
+    return StringStore { context, value, SourceText::Valid }.run(row.function);
 }
 
 } // namespace isoline::component::canonical
