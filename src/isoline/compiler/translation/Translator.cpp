@@ -1428,6 +1428,13 @@ namespace
     {
         auto const index = pop();
         auto const labels = binary::labelsOf(_code, instruction);
+        // No target but the default: whatever the index, a branch to it. A switch of no cases would leave the
+        // allocator an edge out of a block whose terminator reads a register.
+        if (labels.size() == 1)
+        {
+            static_cast<void>(index);
+            return branch(labels.front());
+        }
         // One edge block per distinct target, made once however often the table names it.
         if (_edgeStamps.size() < _frames.size())
         {

@@ -445,3 +445,20 @@ TEST_CASE("Compiler.reservationSaturates")
     CHECK(isoline::compiler::compileReservationOf(std::numeric_limits<uint64_t>::max())
           == std::numeric_limits<uint64_t>::max());
 }
+
+TEST_CASE("Compiler.compilesABrTableOfOnlyItsDefault")
+{
+    // A br_table with no targets but its default is an unconditional branch through a switch of one entry
+    // (found by the derived spec script of br_table.wast on compiled code): it compiles in both modes.
+    constexpr auto OnlyDefault = std::string_view { R"((module
+  (func (param i32) (result i32)
+    (block (br_table 0 (local.get 0)) (return (i32.const 21)))
+    (i32.const 22)))
+)" };
+    for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
+    {
+        auto const compiled = compileOf(OnlyDefault, hostConfig(mode, {}));
+        INFO((compiled ? std::string {} : isoline::compiler::describe(compiled.error())));
+        CHECK(compiled.has_value());
+    }
+}
