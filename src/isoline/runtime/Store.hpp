@@ -597,12 +597,21 @@ class Store
     /// @copydoc memory(MemAddr) const
     [[nodiscard]] MemoryInstance& memory(MemAddr address);
 
-    /// The global at @p address. Precondition (checked): the address exists.
+    /// The global at @p address. Precondition (checked): the address exists. Defined inline: an interpreter's
+    /// every global.get and global.set looks its global up here (a C guest's stack pointer, in every call).
     /// @param address The global's address.
     /// @return The global instance.
-    [[nodiscard]] GlobalInstance const& global(GlobalAddr address) const;
+    [[nodiscard]] GlobalInstance const& global(GlobalAddr address) const
+    {
+        Require(address < _globals.size());
+        return _globals[address];
+    }
     /// @copydoc global(GlobalAddr) const
-    [[nodiscard]] GlobalInstance& global(GlobalAddr address);
+    [[nodiscard]] GlobalInstance& global(GlobalAddr address)
+    {
+        Require(address < _globals.size());
+        return _globals[address];
+    }
 
     /// The tag at @p address. Precondition (checked): the address exists.
     /// @param address The tag's address.

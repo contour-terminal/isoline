@@ -687,16 +687,6 @@ MemoryInstance& Store::memory(MemAddr address)
     return at(_memories, address);
 }
 
-GlobalInstance const& Store::global(GlobalAddr address) const
-{
-    return at(_globals, address);
-}
-
-GlobalInstance& Store::global(GlobalAddr address)
-{
-    return at(_globals, address);
-}
-
 TagInstance const& Store::tag(TagAddr address) const
 {
     return at(_tags, address);
