@@ -373,6 +373,13 @@ if(ISOLINE_TESTING)
     target_link_libraries(isoline_test PRIVATE isoline::core isoline::text Catch2::Catch2WithMain)
     # The stack of the tests' small threads (SmallStackBytes): the host-stack row's, above.
     target_compile_definitions(isoline_test PRIVATE ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes})
+    # A function the tests need called, never inlined (the stack painting's calibration): the attribute each
+    # compiler frontend spells it with, MSVC's (and clang-cl's) or GCC's and Clang's.
+    if(MSVC)
+        target_compile_definitions(isoline_test PRIVATE "ISOLINE_TEST_NOINLINE=__declspec(noinline)")
+    else()
+        target_compile_definitions(isoline_test PRIVATE "ISOLINE_TEST_NOINLINE=[[gnu::noinline]]")
+    endif()
     if(NOT WIN32)
         find_package(Threads REQUIRED)
         target_link_libraries(isoline_test PRIVATE Threads::Threads)
