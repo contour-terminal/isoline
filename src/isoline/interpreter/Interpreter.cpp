@@ -34,6 +34,14 @@
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/ValueWords.hpp>
 
+// An automatic variable that C++26 leaves indeterminate until it is initialized ([[indeterminate]]), where
+// the compiler knows the attribute; elsewhere the variable is as it always was.
+#if __has_cpp_attribute(indeterminate)
+    #define ISOLINE_INTERPRETER_INDETERMINATE [[indeterminate]]
+#else
+    #define ISOLINE_INTERPRETER_INDETERMINATE
+#endif
+
 namespace isoline::interpreter
 {
 
@@ -446,13 +454,13 @@ class Invocation final: public runtime::IExceptionRoots
     /// @param spare The interpreter's spare storage, which the invocation takes, where there is one, and
     /// gives
     ///        back when it ends.
-    Invocation(Store& store,
-               runtime::ICodeExecutor& executor,
-               uint32_t& depth,
-               uint64_t& memoryRefreshes,
-               Dispatch dispatch,
-               std::pmr::memory_resource& slotMemory,
-               std::unique_ptr<InvocationStorage, InvocationStorageDeleter>& spare):
+    ISOLINE_INTERPRETER_BODY Invocation(Store& store,
+                                        runtime::ICodeExecutor& executor,
+                                        uint32_t& depth,
+                                        uint64_t& memoryRefreshes,
+                                        Dispatch dispatch,
+                                        std::pmr::memory_resource& slotMemory,
+                                        std::unique_ptr<InvocationStorage, InvocationStorageDeleter>& spare):
         _context { store, *this },
         _executor { executor },
         _depth { depth },
@@ -1398,8 +1406,13 @@ std::expected<void, Abrupt> Interpreter::invoke(Store& store,
     // has none), once per entry: here, the shape the slots are written in.
     Require(args.size() == type.params.size());
     Require(results.size() == type.results.size());
-    return Invocation { store, *this, _depth, _memoryRefreshes, _dispatch, *_slotMemory, _spare }.run(
-        function, type, args, results);
+    // Indeterminate, not erroneous, until its constructor ran: C++26 makes an automatic object's bytes
+    // erroneous before it is initialized, which GCC 16 implements by zero-filling every one first, a 288-byte
+    // memset per entry here; the constructor initializes every member the invocation reads.
+    Invocation invocation ISOLINE_INTERPRETER_INDETERMINATE {
+        store, *this, _depth, _memoryRefreshes, _dispatch, *_slotMemory, _spare
+    };
+    return invocation.run(function, type, args, results);
 }
 
 } // namespace isoline::interpreter
