@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <core/Assert.hpp>
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <optional>
 #include <ranges>
@@ -88,6 +91,27 @@ class CodePointReader
     /// The bytes read so far.
     /// @return The offset of the next code point.
     [[nodiscard]] std::size_t position() const noexcept { return _position; }
+
+    /// Reads past the ASCII code points that start the rest of the first @p available bytes, eight at a time:
+    /// each of them is one valid byte in UTF-8 and in Latin-1. Nothing for UTF-16.
+    /// @param available The bytes there are to read so far (checked: at most the string's).
+    void skipAscii(std::size_t available) noexcept
+    {
+        Require(available <= _bytes.size());
+        if (_encoding == SimpleEncoding::Utf16)
+            return;
+        constexpr auto HighBits = uint64_t { 0x8080'8080'8080'8080 };
+        while (available - _position >= sizeof(uint64_t))
+        {
+            auto word = uint64_t { 0 };
+            std::memcpy(&word, _bytes.data() + _position, sizeof(word));
+            if ((word & HighBits) != 0)
+                break;
+            _position += sizeof(word);
+        }
+        while (_position < available && byteAt(_position) < AsciiEnd)
+            ++_position;
+    }
 
   private:
     static constexpr auto ContinuationFirst = uint8_t { 0x80 };

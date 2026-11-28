@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <span>
 #include <utility>
 
 #include <isoline/component/canonical/LiftLower.hpp>
@@ -18,9 +19,6 @@ namespace isoline::component::canonical
 /// string lowered into one is held to it too, so that every worst-case size below fits a 32-bit
 /// `realloc` (REALLOC_I32_MAX > 3 × 2^27 and 2 × 2^28).
 inline constexpr auto MaxStringByteLength = (uint32_t { 1 } << 28U) - 1;
-
-/// The most bytes a list lifted from guest memory spans (definitions.py's MAX_LIST_BYTE_LENGTH).
-inline constexpr auto MaxListByteLength = (uint32_t { 1 } << 28U) - 1;
 
 /// One row of StringEncodingTable: a `string-encoding` option and how its strings lie in memory.
 struct StringEncodingRow
@@ -103,6 +101,38 @@ inline constexpr auto TranscodeTable = std::to_array<TranscodeRow>({
                                                SimpleEncoding fromSimple,
                                                StringEncoding to);
 
+/// The checks of a string's lift before anything is allocated for it (definitions.py's
+/// load_string_from_range): its length first, then its alignment and its bounds in 64-bit arithmetic.
+/// @param context The lifting side; it has a memory (checked).
+/// @param address The string's first byte.
+/// @param taggedCodeUnits Its tagged code units.
+/// @return Its bytes in the context's encoding; or OutOfBounds past MaxStringByteLength or the memory's
+///         end, or UnalignedPointer.
+/// @throws std::bad_alloc When the trap's message cannot be stored.
+[[nodiscard]] std::expected<uint64_t, Trap> checkString(LiftContext& context,
+                                                        uint32_t address,
+                                                        uint32_t taggedCodeUnits);
+
+/// Copies the string checkString() admitted into @p bytes, as many as it returned: in api::BulkPollBytes
+/// granules, polling after each, and validated in the context's encoding as they arrive.
+/// @param context The lifting side; it has a memory (checked).
+/// @param address The string's first byte.
+/// @param taggedCodeUnits Its tagged code units.
+/// @param bytes Where its bytes go, in the context's encoding.
+/// @return Nothing; or InvalidEncoding, or the trap of a read or a poll.
+/// @throws std::bad_alloc When a trap's message cannot be stored.
+[[nodiscard]] std::expected<void, Trap> copyString(LiftContext& context,
+                                                   uint32_t address,
+                                                   uint32_t taggedCodeUnits,
+                                                   std::span<std::byte> bytes);
+
+/// Whether a string's bytes are known to be text in their encoding.
+enum class SourceText : uint8_t
+{
+    Unchecked, ///< Not known: a copy validates them as it goes.
+    Valid,     ///< Checked before (storeValidString()).
+};
+
 /// Lifts the string of @p taggedCodeUnits at @p address, in the context's encoding (definitions.py's
 /// load_string_from_range), as the next value of @p builder: its bytes are copied once, straight into
 /// the values' storage, and kept in their encoding (D4).
@@ -136,5 +166,16 @@ inline constexpr auto TranscodeTable = std::to_array<TranscodeRow>({
 /// @throws std::bad_alloc When a trap's message cannot be stored.
 [[nodiscard]] std::expected<std::pair<uint32_t, uint32_t>, Trap> storeString(LiftContext& context,
                                                                              StringValue const& value);
+
+/// storeString() of a string whose bytes are known to be text in their encoding and at most
+/// MaxStringByteLength long (checked), as a host checks its own before a call: a copy into a destination of
+/// the same encoding writes them as they are, decoding none; a transcoding decodes them as storeString()
+/// does.
+/// @param context The lowering side; it has a memory (checked).
+/// @param value The string.
+/// @return As storeString().
+/// @throws std::bad_alloc When a trap's message cannot be stored.
+[[nodiscard]] std::expected<std::pair<uint32_t, uint32_t>, Trap> storeValidString(LiftContext& context,
+                                                                                  StringValue const& value);
 
 } // namespace isoline::component::canonical

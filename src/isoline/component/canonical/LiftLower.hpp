@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -74,9 +75,21 @@ class BulkPolls
     /// @param memory The memory whose poll() reaches the store.
     /// @param bytes The bytes.
     /// @return Nothing, or the trap a poll ended in (Interrupted, or the step charge's).
-    [[nodiscard]] std::expected<void, Trap> copied(IGuestMemoryAccess& memory, uint64_t bytes);
+    [[nodiscard]] std::expected<void, Trap> copied(IGuestMemoryAccess& memory, uint64_t bytes)
+    {
+        // The common case inline: no granule completed.
+        if (bytes < isoline::api::BulkPollBytes - _sincePoll)
+        {
+            _sincePoll += bytes;
+            return {};
+        }
+        return pollGranules(memory, bytes);
+    }
 
   private:
+    /// copied() once @p bytes complete a granule: polls once for each.
+    [[nodiscard]] std::expected<void, Trap> pollGranules(IGuestMemoryAccess& memory, uint64_t bytes);
+
     uint64_t _sincePoll = 0; ///< The bytes counted since the last poll.
 };
 
@@ -177,6 +190,35 @@ struct LiftContext
 /// @return LiveValueBytes.
 /// @throws std::bad_alloc When the trap's message cannot be stored.
 [[nodiscard]] Trap builderTrap(LiftContext const& context, ValueError const& error);
+
+/// The most bytes a list lifted from guest memory spans (definitions.py's MAX_LIST_BYTE_LENGTH).
+inline constexpr auto MaxListByteLength = (uint32_t { 1 } << 28U) - 1;
+
+/// checkList() for a list it does not admit: its precondition (checked), then its trap.
+/// @return As checkList().
+/// @throws std::bad_alloc When the trap's message cannot be stored.
+[[nodiscard]] std::expected<void, Trap> listTrap(
+    LiftContext& context, uint32_t address, uint32_t length, uint64_t elementSize, uint32_t alignment);
+
+/// definitions.py's load_list_from_range's checks, in order and in 64-bit arithmetic: the list's bytes at
+/// most MaxListByteLength, its block aligned and in the context's memory. The common case inline.
+/// @param context The lifting side; it has a memory (checked).
+/// @param address The list's first element.
+/// @param length Its elements.
+/// @param elementSize The bytes of one.
+/// @param alignment Their alignment, a power of two (checked).
+/// @return Nothing, or OutOfBounds or UnalignedPointer.
+/// @throws std::bad_alloc When the trap's message cannot be stored.
+[[nodiscard]] inline std::expected<void, Trap> checkList(
+    LiftContext& context, uint32_t address, uint32_t length, uint64_t elementSize, uint32_t alignment)
+{
+    auto const bytes = uint64_t { length } * elementSize;
+    if (context.memory != nullptr && bytes <= MaxListByteLength && std::has_single_bit(alignment)
+        && address % alignment == 0 && address <= context.memory->size()
+        && bytes <= context.memory->size() - address)
+        return {};
+    return listTrap(context, address, length, elementSize, alignment);
+}
 
 /// Writes bytes into a block of guest memory in order, through a buffer: one write() per BufferBytes,
 /// and the context's BulkPolls counts every byte written. No view of guest memory is kept: a `realloc`
