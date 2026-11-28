@@ -1095,6 +1095,7 @@ set(isolineContractRows
     "Contract.Function.moveAssignmentStaysInItsArena|_memory == other\\._memory"
     "Contract.Registers.registerRowOfARegister|reg\\.number < RegistersPerFile"
     "Contract.Arm64Conventions.conventionRowOfAnotherArchitecture|found != ConventionRows\\.end\\(\\)"
+    "Contract.Immediates.synthesisOfAValuePastTheWidth|\\(value & ~maskOf\\(width\\)\\) == 0"
     "Contract.Function.removeBlocksKeepsTheEntry|index != 0 && index < _blocks\\.size\\(\\) && \\(!previous \\|\\| \\*previous < index\\)"
     "Contract.Function.removeBlocksLeavesNoEdgeIntoThem|target != Unnumbered"
     "Contract.Rewrite.substitutionRefusesACycle|resolve\\(to\\) != from"

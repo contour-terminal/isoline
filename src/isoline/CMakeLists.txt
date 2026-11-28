@@ -612,6 +612,7 @@ if(ISOLINE_TESTING)
         "HostFunction"
         "HostTarget"
         "Hostile|600"
+        "Immediates"
         "Imports"
         "Instantiate"
         "InstructionCache"
