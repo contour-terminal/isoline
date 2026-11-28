@@ -23,7 +23,12 @@ std::expected<void, std::string> run(std::span<std::byte const> input)
 {
     auto const verdict = isoline::fuzz::runText(input);
     if (!verdict)
-        return std::unexpected { std::format("bound broken: {}\n", verdict.error()) };
+        return std::unexpected { std::format(
+            "isoline_text_fuzzer: BOUND BROKEN: the lowering of the "
+            "compiled text broke a published bound: {}\n"
+            "isoline_text_fuzzer: under libFuzzer, the \"Test unit written to\" line below names this input "
+            "(docs/fuzzing.md, \"Triage\")\n",
+            verdict.error()) };
     return {};
 }
 

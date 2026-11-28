@@ -73,6 +73,6 @@ int main(int argc, char* argv[])
             ++inputs;
         }
     }
-    std::println("{} inputs passed", inputs);
+    std::println("{}: {} inputs replayed, none a finding", name, inputs);
     return ExitPassed;
 }
