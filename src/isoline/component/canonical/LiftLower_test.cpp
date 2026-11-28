@@ -48,6 +48,7 @@ using isoline::component::canonical::outOfBounds;
 using isoline::component::canonical::Ownership;
 using isoline::component::canonical::ResourceTypeIndex;
 using isoline::component::canonical::ResourceValue;
+using isoline::component::canonical::ScratchPool;
 using isoline::component::canonical::store;
 using isoline::component::canonical::StringEncoding;
 using isoline::component::canonical::Trap;
@@ -636,6 +637,90 @@ TEST_CASE("Lists.inVariantFlat")
     CHECK(std::holds_alternative<I64>(flat[1]));
     CHECK(std::get<I32>(flat[2]).bits == 3);
     CHECK(equalValues(lifted(context, { variant }, flat), values));
+}
+
+TEST_CASE("ScratchPool.leasesAreReused")
+{
+    // A buffer given back is the next one leased; a new one is allocated only while every buffer is leased,
+    // whatever order the leases end in.
+    auto pool = ScratchPool {};
+    CHECK(pool.size() == 0);
+    auto const* first = [&] {
+        auto const lease = pool.lease();
+        CHECK(lease.bytes().size() == ScratchPool::BufferBytes);
+        return lease.bytes().data();
+    }();
+    CHECK(pool.size() == 1);
+    {
+        auto const again = pool.lease();
+        CHECK(again.bytes().data() == first);
+        auto const second = pool.lease();
+        CHECK(second.bytes().data() != first);
+        CHECK(pool.size() == 2);
+        auto moved = std::optional<ScratchPool::Lease> { pool.lease() };
+        auto kept = ScratchPool::Lease { std::move(*moved) };
+        moved.reset(); // the moved-from lease gives nothing back
+        CHECK(pool.size() == 3);
+    }
+    {
+        auto const one = pool.lease();
+        auto const two = pool.lease();
+        auto const three = pool.lease();
+        CHECK(pool.size() == 3);
+    }
+    pool.reserve(5);
+    CHECK(pool.size() == 5);
+    pool.reserve(2);
+    CHECK(pool.size() == 5);
+}
+
+TEST_CASE("ScratchPool.keepsAtMostItsCap")
+{
+    // The pool keeps at most MaxKeptBuffers between leases: one more lease at once is a buffer of its own,
+    // freed as it ends, and a reservation past the cap holds only the cap.
+    constexpr auto Cap = ScratchPool::MaxKeptBuffers;
+    auto pool = ScratchPool {};
+    {
+        auto leases = std::vector<ScratchPool::Lease> {};
+        leases.reserve(Cap + 2);
+        for ([[maybe_unused]] auto const index: std::views::iota(std::size_t { 0 }, Cap + 2))
+            leases.push_back(pool.lease());
+        CHECK(pool.size() == Cap + 2);
+        leases.pop_back();
+        CHECK(pool.size() == Cap + 1);
+    }
+    CHECK(pool.size() == Cap);
+    pool.reserve(Cap + 5);
+    CHECK(pool.size() == Cap);
+    // The kept buffers serve as many leases at once, allocating none.
+    {
+        auto leases = std::vector<ScratchPool::Lease> {};
+        leases.reserve(Cap);
+        for ([[maybe_unused]] auto const index: std::views::iota(std::size_t { 0 }, Cap))
+            leases.push_back(pool.lease());
+        CHECK(pool.size() == Cap);
+    }
+}
+
+TEST_CASE("Lists.writersLeaseTheContextsScratch")
+{
+    // Every string and list a lower writes goes through a buffer leased from the context's pool and given
+    // back: lowering them again and again allocates no new buffer.
+    auto side = Side {};
+    auto const string = side.primitive(ValueKind::String);
+    auto const list = side.compound(ValueKind::List, { side.primitive(ValueKind::U8) });
+    auto const values = side.build({ string, list }, [](ValueBuilder& builder) {
+        builder.string("title");
+        builder.begin(3);
+        for (auto const element: { 1, 2, 3 })
+            builder.scalar(static_cast<uint64_t>(element));
+        builder.end();
+    });
+    auto context = side.context();
+    CHECK(side.scratch().size() == 0);
+    for ([[maybe_unused]] auto const round: std::views::iota(0, 3))
+        std::ignore = lowered(context, { string, list }, values);
+    CHECK(side.scratch().size() == 1);
 }
 
 TEST_CASE("Lists.scalarsInOneCopy")

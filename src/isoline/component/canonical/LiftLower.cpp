@@ -1190,15 +1190,56 @@ BlockWriter::BlockWriter(LiftContext& context, uint32_t block, uint32_t size) no
     ISOLINE_PRECONDITION(context.memory != nullptr);
 }
 
+ScratchPool::Lease::~Lease()
+{
+    if (_pool == nullptr)
+        return;
+    // A buffer past those the pool keeps is freed; the others are kept, which never grows the free list:
+    // grow() reserved room for every buffer.
+    if (_pool->_held > MaxKeptBuffers)
+        --_pool->_held;
+    else
+        _pool->_free.push_back(std::move(_buffer));
+}
+
+ScratchPool::~ScratchPool()
+{
+    ISOLINE_PRECONDITION(_free.size() == _held);
+}
+
+void ScratchPool::grow()
+{
+    _free.reserve(_held + 1);
+    _free.push_back(std::make_unique_for_overwrite<std::byte[]>(BufferBytes));
+    ++_held;
+}
+
+ScratchPool::Lease ScratchPool::lease()
+{
+    if (_free.empty())
+        grow();
+    auto buffer = std::move(_free.back());
+    _free.pop_back();
+    return Lease { *this, std::move(buffer) };
+}
+
+void ScratchPool::reserve(std::size_t count)
+{
+    // Only the free buffers can be added to: a leased one is held, and counted, already.
+    while (_held < std::min(count, MaxKeptBuffers))
+        grow();
+}
+
 std::expected<void, Trap> BlockWriter::put(std::span<std::byte const> bytes)
 {
     Require(bytes.size() <= _size - offset());
-    if (!_buffer && !bytes.empty())
-        _buffer = std::make_unique_for_overwrite<std::byte[]>(BufferBytes);
+    if (!_lease && !bytes.empty())
+        _lease.emplace(_context->scratch.lease());
     while (!bytes.empty())
     {
+        auto const buffer = _lease->bytes();
         auto const count = std::min(bytes.size(), BufferBytes - _filled);
-        std::ranges::copy(bytes.first(count), _buffer.get() + _filled);
+        std::ranges::copy(bytes.first(count), buffer.begin() + static_cast<std::ptrdiff_t>(_filled));
         _filled += count;
         bytes = bytes.subspan(count);
         if (_filled == BufferBytes)
@@ -1218,7 +1259,7 @@ std::expected<void, Trap> BlockWriter::flush()
     auto const count = std::exchange(_filled, 0);
     auto const address = static_cast<uint32_t>(_block + _flushed);
     _flushed += count;
-    if (auto written = memory.write(address, std::span { _buffer.get(), count }); !written)
+    if (auto written = memory.write(address, _lease->bytes().first(count)); !written)
         return written;
     return _context->polls.copied(memory, count);
 }

@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include <isoline/api/Types.hpp>
@@ -79,6 +80,77 @@ class BulkPolls
     uint64_t _sincePoll = 0; ///< The bytes counted since the last poll.
 };
 
+/// The host buffers one store's lifts and lowers reuse: a lease takes a buffer of BufferBytes, unzeroed,
+/// and gives it back when it ends, so that a call allocates none once the pool holds as many buffers as
+/// were ever leased at once (Task 23b). Leases may end in any order. One thread at a time, as its store.
+class ScratchPool
+{
+  public:
+    /// The bytes of each buffer.
+    static constexpr auto BufferBytes = std::size_t { 4096 };
+    /// The most buffers the pool keeps between leases (Task 23b, M7): capped, not charged to the store's
+    /// budget, since what it keeps is no guest's doing but the depth its types nest to, which maxTypeDepth
+    /// bounds only as an embedder sets it. A lease past them is a buffer of its own, freed as it ends.
+    static constexpr auto MaxKeptBuffers = std::size_t { 16 };
+
+    /// One buffer, the pool's again when the lease ends.
+    class Lease
+    {
+      public:
+        Lease(Lease&& other) noexcept:
+            _pool { std::exchange(other._pool, nullptr) }, _buffer { std::move(other._buffer) }
+        {
+        }
+        Lease(Lease const&) = delete;
+        Lease& operator=(Lease const&) = delete;
+        Lease& operator=(Lease&&) = delete;
+        ~Lease();
+
+        /// The buffer: BufferBytes, whatever a previous lease left in them.
+        [[nodiscard]] std::span<std::byte> bytes() const noexcept { return { _buffer.get(), BufferBytes }; }
+
+      private:
+        friend class ScratchPool;
+
+        Lease(ScratchPool& pool, std::unique_ptr<std::byte[]> buffer) noexcept:
+            _pool { &pool }, _buffer { std::move(buffer) }
+        {
+        }
+
+        ScratchPool* _pool;
+        std::unique_ptr<std::byte[]> _buffer;
+    };
+
+    ScratchPool() = default;
+    ScratchPool(ScratchPool const&) = delete;
+    ScratchPool& operator=(ScratchPool const&) = delete;
+    ScratchPool(ScratchPool&&) = delete;
+    ScratchPool& operator=(ScratchPool&&) = delete;
+    /// Precondition (checked): no lease outlives the pool.
+    ~ScratchPool();
+
+    /// A buffer: one given back before, or a new one when every buffer is leased.
+    /// @return Its lease.
+    /// @throws std::bad_alloc When a new buffer cannot be allocated.
+    [[nodiscard]] Lease lease();
+
+    /// Holds at least @p count buffers, so that as many leases at once allocate nothing: what a binding
+    /// whose values nest that deep reserves once. At most MaxKeptBuffers.
+    /// @param count The buffers.
+    /// @throws std::bad_alloc When the buffers cannot be allocated.
+    void reserve(std::size_t count);
+
+    /// The buffers the pool holds, leased or not: at most MaxKeptBuffers once no lease past them is held.
+    [[nodiscard]] std::size_t size() const noexcept { return _held; }
+
+  private:
+    /// Allocates one more buffer into the free ones.
+    void grow();
+
+    std::vector<std::unique_ptr<std::byte[]>> _free {}; ///< Those not leased; capacity for all of them.
+    std::size_t _held = 0;                              ///< Every buffer, leased or not.
+};
+
 /// What one side of a canonical lift or lower works with: its types and their layouts, its memory and
 /// string encoding (the canonical options), the store's live-bytes budget, and its handle table.
 ///
@@ -93,8 +165,9 @@ struct LiftContext
     StringEncoding encoding; ///< The side's `string-encoding` option, which strings lift and lower in.
     /// The budget lifted values are charged to: the store's.
     std::shared_ptr<LiveBytesBudget> budget;
-    HandleOps& handles; ///< The side's handle table.
-    BulkPolls polls {}; ///< The bytes the call copied since its last poll.
+    HandleOps& handles;   ///< The side's handle table.
+    ScratchPool& scratch; ///< The buffers its writers lease: the store's.
+    BulkPolls polls {};   ///< The bytes the call copied since its last poll.
 };
 
 /// The trap of a ValueBuilder's refusal during a lift: LiveValueBytes when the budget refused; any other
@@ -107,15 +180,16 @@ struct LiftContext
 
 /// Writes bytes into a block of guest memory in order, through a buffer: one write() per BufferBytes,
 /// and the context's BulkPolls counts every byte written. No view of guest memory is kept: a `realloc`
-/// between two writes may move or grow the memory. The buffer is allocated at the first put(), unzeroed:
-/// every byte of it written is read only after it is written, and zeroing 4 KiB per lowered string or list
-/// cost more than lowering a short one. It is not charged: one per block being lowered, as many as the
-/// nesting the type's depth cap allows, as the stack buffer it replaces was.
+/// between two writes may move or grow the memory. The buffer is leased from the context's ScratchPool at
+/// the first put(), unzeroed: every byte of it written is read only after it is written, and neither
+/// zeroing 4 KiB nor allocating them per lowered string or list may cost more than lowering a short one. It
+/// is not charged: one per block being lowered, as many as the nesting the type's depth cap allows, as the
+/// stack buffer it replaces was.
 class BlockWriter
 {
   public:
     /// The bytes one write() copies at most.
-    static constexpr auto BufferBytes = std::size_t { 4096 };
+    static constexpr auto BufferBytes = ScratchPool::BufferBytes;
 
     /// A writer at the start of a block.
     /// @param context The lowering side; it has a memory (checked).
@@ -149,9 +223,9 @@ class BlockWriter
     LiftContext* _context;
     uint32_t _block;
     uint32_t _size;
-    uint64_t _flushed = 0;                ///< The offset the buffer's first byte goes to.
-    std::size_t _filled = 0;              ///< The bytes buffered.
-    std::unique_ptr<std::byte[]> _buffer; ///< BufferBytes, unzeroed; allocated at the first put().
+    uint64_t _flushed = 0;                       ///< The offset the buffer's first byte goes to.
+    std::size_t _filled = 0;                     ///< The bytes buffered.
+    std::optional<ScratchPool::Lease> _lease {}; ///< BufferBytes, unzeroed; leased at the first put().
 };
 
 /// Lifts values of @p types from core values (definitions.py's lift_flat_values): flat when their
