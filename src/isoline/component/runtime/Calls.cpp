@@ -438,14 +438,14 @@ std::span<std::byte> GuestMemory::range(uint32_t address, std::size_t length)
     // One look-up of the memory: the core store bounds the range as checkRange() does, in 64-bit
     // arithmetic, but an empty range is in it wherever it starts. Only that and a refusal ask its size.
     if (length != 0)
-        if (auto range = _store->coreStore().memoryRange(_memory, address, length))
+        if (auto range = _store->coreStore().memoryRange(*_memory, address, length))
             return *range;
     return {};
 }
 
 void GuestMemory::renewViewFromStore() noexcept
 {
-    auto const whole = _store->coreStore().memoryView(_memory);
+    auto const whole = _store->coreStore().memoryView(*_memory);
     ISOLINE_INVARIANT(whole.has_value()); // the options' memory is the store's
     view(*whole);
 }
@@ -479,7 +479,7 @@ std::expected<uint32_t, Trap> GuestMemory::reallocate(uint32_t old,
                                                       uint32_t alignment,
                                                       uint32_t newSize)
 {
-    Require(_realloc.has_value());
+    Require(_realloc->has_value());
     if (_store->state() == StoreState::LockedDown)
         return std::unexpected { trapOf(TrapCode::CannotEnter) };
     auto const args = std::to_array<isoline::api::Value>({ isoline::api::I32 { old },
@@ -489,7 +489,7 @@ std::expected<uint32_t, Trap> GuestMemory::reallocate(uint32_t old,
     auto result = std::array<isoline::api::Value, 1> {};
     {
         auto const cleared = MayLeaveCleared { *_instance };
-        auto const called = _store->coreStore().call(*_realloc, args, result);
+        auto const called = _store->coreStore().call(**_realloc, args, result);
         // The realloc may have grown and moved the memory, whether it returned or trapped.
         dropView();
         if (!called)
@@ -524,7 +524,7 @@ uint64_t GuestMemory::sizeAccess()
     renewView();
     if (hasView())
         return size();
-    auto const size = _store->coreStore().memorySize(_memory);
+    auto const size = _store->coreStore().memorySize(*_memory);
     Require(size.has_value());
     return size->bytes;
 }
@@ -619,11 +619,12 @@ std::expected<void, CallError> LoweredFunction::run(std::span<isoline::api::Valu
     auto lends = SubtaskInProgress { resources.instances() };
     auto handles = ResourceOperations { resources, _caller.instance, *_caller.bindings, &lends.subtask };
     auto memory = memoryOf(*_store, _options, _store->instanceState(_caller.instance), MemoryViewing::None);
+    auto const budget = argumentBudget();
     auto context = canonical::LiftContext { .arena = *_caller.arena,
                                             .layouts = _caller.layouts->all(),
                                             .memory = memory ? &*memory : nullptr,
                                             .encoding = _options.encoding,
-                                            .budget = argumentBudget(),
+                                            .budget = budget,
                                             .handles = handles,
                                             .scratch = _store->scratch() };
 

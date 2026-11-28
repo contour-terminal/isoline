@@ -176,8 +176,9 @@ struct LiftContext
     /// reaches memory (checked).
     IGuestMemoryAccess* memory;
     StringEncoding encoding; ///< The side's `string-encoding` option, which strings lift and lower in.
-    /// The budget lifted values are charged to: the store's.
-    std::shared_ptr<LiveBytesBudget> budget;
+    /// The budget lifted values are charged to: the store's, or a host call's within it; it outlives the
+    /// context, which refers to it rather than counting a reference of its own each call.
+    std::shared_ptr<LiveBytesBudget> const& budget;
     HandleOps& handles;   ///< The side's handle table.
     ScratchPool& scratch; ///< The buffers its writers lease: the store's.
     BulkPolls polls {};   ///< The bytes the call copied since its last poll.
