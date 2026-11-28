@@ -15,6 +15,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <expected>
 #include <format>
@@ -219,6 +220,15 @@ class Borrow
 
 namespace detail
 {
+    /// Whether @p T is one of the integer types a list packs its elements as (u8 … s64), which a list of T
+    /// reads in one copy. Not bool or char, whose elements' values a copy would not check, nor the floats,
+    /// whose NaNs a copy would not canonicalize.
+    template <typename T>
+    inline constexpr bool IsPackedInteger =
+        std::is_same_v<T, uint8_t> || std::is_same_v<T, int8_t> || std::is_same_v<T, uint16_t>
+        || std::is_same_v<T, int16_t> || std::is_same_v<T, uint32_t> || std::is_same_v<T, int32_t>
+        || std::is_same_v<T, uint64_t> || std::is_same_v<T, int64_t>;
+
     /// What the bindings reach of Own and Borrow; not for embedders.
     struct HandleAccess
     {
@@ -815,16 +825,34 @@ struct TypeOf<std::vector<T>>
     {
         if (view.kind() != types::ValueKind::List)
             return std::nullopt;
-        auto elements = std::vector<T> {};
-        elements.reserve(view.childCount());
-        for (auto const element: view.children())
+        if constexpr (detail::IsPackedInteger<T>)
         {
-            auto value = TypeOf<T>::read(element);
-            if (!value)
+            // The elements are packed at their width in host order (ValueView::packedElementBytes()): one
+            // copy, once the first element proves them of T's type; every element of a list is of one type.
+            auto const count = view.childCount();
+            if (count == 0)
+                return std::vector<T> {};
+            if (!TypeOf<T>::read(view.child(0)))
                 return std::nullopt;
-            elements.push_back(std::move(*value));
+            auto const packed = view.packedElementBytes();
+            Require(packed.size() == count * sizeof(T));
+            auto elements = std::vector<T>(count);
+            std::memcpy(elements.data(), packed.data(), packed.size());
+            return elements;
         }
-        return elements;
+        else
+        {
+            auto elements = std::vector<T> {};
+            elements.reserve(view.childCount());
+            for (auto const element: view.children())
+            {
+                auto value = TypeOf<T>::read(element);
+                if (!value)
+                    return std::nullopt;
+                elements.push_back(std::move(*value));
+            }
+            return elements;
+        }
     }
 
     template <typename Match>

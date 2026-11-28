@@ -7,6 +7,7 @@
 #include <expected>
 #include <format>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -1530,6 +1531,39 @@ TEST_CASE("Typed.readsRefuseOtherTypes")
     bytes[0] = std::byte { 0xFF };
     auto const invalid = valueOf(strings->finish());
     CHECK_FALSE(TypeOf<std::string>::read(invalid.root(0)));
+}
+
+TEST_CASE("Typed.integerListsReadInOneCopy")
+{
+    // A list of integers reads its packed elements in one copy, each at its width: the same values the
+    // elements read one by one, and none for a list of another element type, whatever its element count.
+    auto linker = Linker { ComponentConfig {} };
+    auto const bytes = std::vector<uint8_t> { 0, 1, 0x7F, 0x80, 0xFF };
+    CHECK(TypeOf<std::vector<uint8_t>>::read(valuesOf(linker, bytes).root(0)) == bytes);
+    auto const signedWords = std::vector<int32_t> { -1, 0, 1, std::numeric_limits<int32_t>::min() };
+    CHECK(TypeOf<std::vector<int32_t>>::read(valuesOf(linker, signedWords).root(0)) == signedWords);
+    auto const wide = std::vector<uint64_t> { 1, uint64_t { 1 } << 40 };
+    CHECK(TypeOf<std::vector<uint64_t>>::read(valuesOf(linker, wide).root(0)) == wide);
+    auto const signedBytes = std::vector<int8_t> { -128, -1, 0, 127 };
+    CHECK(TypeOf<std::vector<int8_t>>::read(valuesOf(linker, signedBytes).root(0)) == signedBytes);
+    auto const halves = std::vector<uint16_t> { 0, 0x1234, 0xFFFF };
+    CHECK(TypeOf<std::vector<uint16_t>>::read(valuesOf(linker, halves).root(0)) == halves);
+    auto const signedHalves = std::vector<int16_t> { -32768, -1, 32767 };
+    CHECK(TypeOf<std::vector<int16_t>>::read(valuesOf(linker, signedHalves).root(0)) == signedHalves);
+    auto const signedWide =
+        std::vector<int64_t> { std::numeric_limits<int64_t>::min(), -1, int64_t { 1 } << 50 };
+    CHECK(TypeOf<std::vector<int64_t>>::read(valuesOf(linker, signedWide).root(0)) == signedWide);
+    CHECK(TypeOf<std::vector<uint8_t>>::read(valuesOf(linker, std::vector<uint8_t> {}).root(0))
+          == std::vector<uint8_t> {});
+
+    // Of another width, or another signedness at the same width: none.
+    auto const words = valuesOf(linker, std::vector<uint32_t> { 1, 2 });
+    CHECK_FALSE(TypeOf<std::vector<uint8_t>>::read(words.root(0)));
+    CHECK_FALSE(TypeOf<std::vector<uint64_t>>::read(words.root(0)));
+    CHECK_FALSE(TypeOf<std::vector<int32_t>>::read(words.root(0)));
+    auto const quads = valuesOf(linker, std::vector<uint8_t> { 1, 2, 3, 4, 5, 6, 7, 8 });
+    CHECK_FALSE(TypeOf<std::vector<uint32_t>>::read(quads.root(0)));
+    CHECK_FALSE(TypeOf<std::vector<uint64_t>>::read(quads.root(0)));
 }
 
 TEST_CASE("Typed.hostFunctionChecksArguments")
