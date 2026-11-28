@@ -307,6 +307,11 @@ class PeakResource final: public std::pmr::memory_resource
     uint64_t _allocations = 0;
 };
 
+/// What the interpreter keeps of the slot memory once an invocation ended, for its next one: the invocation's
+/// first chunk, where it is of FirstChunkSlots (Interpreter.cpp's InvocationStorage); nothing where a larger
+/// chunk replaced it.
+constexpr auto KeptChunkBytes = FirstChunkSlots * sizeof(isoline::interpreter::Slot);
+
 /// The most bytes one invocation's slot chunks may hold, its frames active at once taking @p activeSlots
 /// slots: docs/interpreter.md's bound, 2 × A + min(2 × A, MaximumGrownChunkSlots) + FirstChunkSlots
 /// slots.
@@ -781,10 +786,10 @@ TEST_CASE("Calls.newChunkCopiesOnlyTheArguments")
     CHECK(harness.result(0, { i32(3), i32(4) }) == i32(18));
     CHECK(harness.result(0, { i32(3), i32(4) }) == reference.result(0, { i32(3), i32(4) }));
     CHECK(harness.store().used(Limit::Steps) == reference.store().used(Limit::Steps));
-    // f0's chunk and f1's, of f1's own size, for each of the two invocations: f2's frame begins at its
-    // argument, low in f1's frame, and fits in f1's chunk.
-    CHECK(memory.allocations() == 4);
-    CHECK(memory.held() == 0);
+    // f0's chunk once, kept for the second invocation, and f1's, of f1's own size, for each of the two: f2's
+    // frame begins at its argument, low in f1's frame, and fits in f1's chunk.
+    CHECK(memory.allocations() == 3);
+    CHECK(memory.held() == KeptChunkBytes);
     // f1's frame over the whole of f0's: a bound on the frames active at once.
     auto const active = frameSlotsOf(harness, 0) + frameSlotsOf(harness, 1) + frameSlotsOf(harness, 2);
     CHECK(memory.peak() <= chunkBytesBound(active));
@@ -796,10 +801,10 @@ TEST_CASE("Calls.newChunkCopiesOnlyTheArguments")
     CHECK(replacing.result(4, { i32(3), i32(4) }) == i32(51));
     CHECK(replacing.result(4, { i32(3), i32(4) })
           == Harness { module, Reference }.result(4, { i32(3), i32(4) }));
-    // f4's chunk, f1's, and f3's in its place, in each of the two invocations; the second f1 allocates
-    // nothing.
-    CHECK(replaced.allocations() == 6);
-    CHECK(replaced.held() == 0);
+    // f4's chunk once, kept for the second invocation, and f1's and f3's in its place in each of the two;
+    // the second f1 allocates nothing.
+    CHECK(replaced.allocations() == 5);
+    CHECK(replaced.held() == KeptChunkBytes);
 }
 
 TEST_CASE("Calls.deepRecursionDoesNotRecurseOnTheHostStack", "[.memory]")
@@ -820,7 +825,7 @@ TEST_CASE("Calls.deepRecursionDoesNotRecurseOnTheHostStack", "[.memory]")
     CHECK(outcome.error() == Abrupt { Trap { TrapCode::CallStackExhausted } });
     CHECK(guest.entries() == Value { I32 { Depth } });
     CHECK(guest.store().chargedStackValues() == 0);
-    CHECK(memory.held() == 0);
+    CHECK(memory.held() == KeptChunkBytes);
     CHECK(memory.peak() <= chunkBytesBound(uint64_t { Depth } * frameSlotsOf(guest.harness(), 0)));
 }
 
@@ -854,7 +859,8 @@ TEST_CASE("Calls.tailChainKeepsOneChunk")
         auto const active =
             frameSlotsOf(harness, Steps - 1) + (driverSlots ? frameSlotsOf(harness, Steps) : 0);
         CHECK(memory.peak() <= chunkBytesBound(active));
-        CHECK(memory.held() == 0);
+        // The first chunk is kept where the entry's frame fit in FirstChunkSlots.
+        CHECK(memory.held() <= KeptChunkBytes);
     }
 }
 
@@ -972,8 +978,10 @@ TEST_CASE("Calls.nestedInvocationsHoldSmallChunks")
     auto const levels = StoreLimits {}.maxNestedInvocations;
     CHECK(guest.run(static_cast<int32_t>(levels) - 1)
           == std::vector<Value> { i32(static_cast<int32_t>(levels) - 1) });
+    // The outermost invocation's first chunk is kept; the nested ones, which take no spare storage, free
+    // theirs.
     CHECK(memory.allocations() == levels);
-    CHECK(memory.held() == 0);
+    CHECK(memory.held() == KeptChunkBytes);
     CHECK(memory.peak() <= levels * chunkBytesBound(frameSlotsOf(guest.harness(), 0)));
     CHECK(memory.peak() == levels * FirstChunkSlots * sizeof(isoline::interpreter::Slot));
 }

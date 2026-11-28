@@ -153,7 +153,9 @@ in it) takes that chunk instead, replacing it where it is too small, so a chain 
 holds one chunk, not one per frame (`Calls.tailChainKeepsOneChunk`). An invocation's first chunk holds at least
 `FirstChunkSlots` (256) slots, and every later one at least twice the one before it, up to
 `MaximumGrownChunkSlots` (65'536), and at least its first frame's slots. A chunk is kept for the frames entered
-later and freed when the invocation ends; a chunk too small for the frame that needs it is replaced, every chunk
+later and freed when the invocation ends, but for a first chunk of `FirstChunkSlots`, which the interpreter keeps
+for its next invocation, as it keeps the first block of frame records: a host's every call into the guest would
+otherwise allocate and free one; a chunk too small for the frame that needs it is replaced, every chunk
 after it freed first.
 
 The bound, per invocation in progress, with A the slots of its frames active at once (each frame's whole

@@ -332,8 +332,10 @@ namespace
 class InvocationStorage
 {
   public:
-    std::vector<SlotChunk> chunks; ///< No chunk; the list's capacity.
-    FrameStack frames;             ///< No record; at most one block.
+    /// At most the first chunk, of FirstChunkSlots, for the next invocation's first frames; the list's
+    /// capacity.
+    std::vector<SlotChunk> chunks;
+    FrameStack frames; ///< No record; at most one block.
 };
 
 void InvocationStorageDeleter::operator()(InvocationStorage* storage) const noexcept
@@ -348,7 +350,8 @@ void InvocationStorageDeleter::operator()(InvocationStorage* storage) const noex
 /// frame's slots are in a chunk: a callee's frame begins at its arguments, in its caller's chunk, where the
 /// whole frame fits there, and at the start of the next chunk otherwise, its arguments copied there once (a
 /// tail callee alone in its chunk takes that chunk). A chunk holds the frame's slots and at least
-/// chunkSlotsAt() its index, is kept for the frames entered later, and is freed when the invocation ends; a
+/// chunkSlotsAt() its index, is kept for the frames entered later, and is freed when the invocation ends (the
+/// first, of FirstChunkSlots, is kept for the next invocation that takes the spare storage); a
 /// chunk too small for the frame that needs it is replaced, and every chunk after it freed. The bound this
 /// keeps is docs/interpreter.md's: 2 × A + min(2 × A, MaximumGrownChunkSlots) + FirstChunkSlots slots
 /// per invocation, A the slots of its frames active at once.
@@ -405,7 +408,12 @@ class Invocation final: public runtime::IExceptionRoots
             _context.store.releaseFrame(_frames.at(index).function->frameCost);
         if (_storage == nullptr)
             return;
-        _chunks.clear();
+        // The first chunk stays for the next invocation where it is of the first chunk's size: a host's every
+        // call into the guest would otherwise allocate and free it (2 KiB at most is kept).
+        auto const keep =
+            std::size_t { !_chunks.empty() && _chunks.front().count() == FirstChunkSlots ? 1U : 0U };
+        while (_chunks.size() > keep)
+            _chunks.pop_back();
         _frames.clear();
         _storage->chunks = std::move(_chunks);
         _storage->frames = std::move(_frames);
