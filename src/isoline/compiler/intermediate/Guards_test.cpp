@@ -198,3 +198,41 @@ TEST_CASE("Guards.rootGuardOfANonGuardIsItself")
     CHECK(isoline::compiler::intermediate::rootGuardOf(operations[0]) == Operation::I32Add);
     CHECK(isoline::compiler::intermediate::rootGuardOf(operations[1]) != Operation::I32Add);
 }
+
+TEST_CASE("Guards.memoryIndexAtTheEdges")
+{
+    // checkMemoryIndex compares the zero-extended index alone, and adds the offset after.
+    for (auto const& edge: isoline::compiler::intermediate::testing::MemoryIndexGuardEdges)
+    {
+        INFO("index " << edge.index << " offset " << edge.offset << " bound " << edge.bound);
+        auto const guarded =
+            isoline::compiler::intermediate::guardMemoryIndex(edge.index, edge.offset, edge.bound);
+        if (edge.outcome == EdgeOutcome::Traps)
+            CHECK_FALSE(guarded.has_value());
+        else
+            CHECK(guarded == std::optional { edge.fits });
+    }
+}
+
+TEST_CASE("Guards.onlyTheGuardPageGuardsMayFault")
+{
+    // The three guards of guard pages may fault, and only loads and stores take their pointers; every other
+    // guard and use is as it was.
+    using isoline::compiler::FaultMode;
+    using isoline::compiler::intermediate::FaultingRoot;
+    using isoline::compiler::intermediate::GuardedUseTable;
+    using isoline::compiler::intermediate::GuardTable;
+    using isoline::compiler::intermediate::Operation;
+    for (auto const& row: GuardTable)
+    {
+        auto const guardPages = row.operation == Operation::CheckMemoryIndex
+                                || row.operation == Operation::ClampAddress
+                                || row.operation == Operation::UnguardedAddress;
+        CHECK((row.faultMode == FaultMode::MayFault) == guardPages);
+        if (guardPages)
+            CHECK(row.serves == Operation::CheckMemory);
+    }
+    for (auto const& row: GuardedUseTable)
+        CHECK((row.faultingRoot == FaultingRoot::Admitted)
+              == (row.operation == Operation::Load || row.operation == Operation::Store));
+}

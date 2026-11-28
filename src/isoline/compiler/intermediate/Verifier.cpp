@@ -21,9 +21,11 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/binary/Types.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/MemoryStretches.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 
 namespace isoline::compiler::intermediate
 {
@@ -129,11 +131,13 @@ namespace
       public:
         Verification(Function const& function,
                      std::span<uint64_t const> memoryMinimumBytes,
+                     std::span<uint8_t const> memoryPageSizeLog2s,
                      IInterruption const* interruption):
             _function { function },
             _interruption { interruption },
             _poll { interruption },
             _memoryMinimumBytes { memoryMinimumBytes },
+            _memoryPageSizeLog2s { memoryPageSizeLog2s },
             _definitions(function.valueCount(), Definition {}, &function.memory()),
             _isListed(function.instructionCount(), false, &function.memory()),
             _spans(function.valueCount(), GuardSpan {}, &function.memory()),
@@ -379,6 +383,8 @@ namespace
         [[nodiscard]] std::expected<void, VerifierErrorCode> checkGuard(Instruction const& instruction) const
         {
             auto const row = guardRowOf(instruction.operation);
+            if (row && row->faultMode == FaultMode::MayFault)
+                return checkFaultingGuard(instruction, *row);
             if (!row || row->bound != GuardBound::MemoryMinimum)
                 return {};
             auto const memory = immediateOf(instruction, ImmediateField::Memory).value_or(0);
@@ -386,6 +392,26 @@ namespace
             auto const size = immediateOf(instruction, ImmediateField::Span).value_or(0);
             if (memory >= _memoryMinimumBytes.size()
                 || !liesWithin(offset, size, _memoryMinimumBytes[memory]))
+                return std::unexpected { VerifierErrorCode::UnguardedAddress };
+            return {};
+        }
+
+        /// A guard whose access faults in the guard pages (GuardRow::faultMode MayFault) guards a 32-bit
+        /// memory of 64 KiB pages by its I32 index (a memory whose page size the verifier was not given
+        /// admits none), and its offset + span lies within the largest guard a layout has
+        /// (runtime::MaximumGuardBytes), so every folded offset fits a signed 32-bit displacement.
+        [[nodiscard]] std::expected<void, VerifierErrorCode> checkFaultingGuard(
+            Instruction const& instruction, GuardRow const& row) const
+        {
+            auto const operands = _function.operands(instruction.operands);
+            auto const offset = immediateOf(instruction, ImmediateField::Offset).value_or(0);
+            auto const span = immediateOf(instruction, ImmediateField::Span).value_or(0);
+            auto const memory = immediateOf(instruction, ImmediateField::Memory).value_or(0);
+            // checkOperands() ran first: the instruction has its row's operands, the index among them.
+            if (_function.typeOf(operands[row.indexOperand]) != Type::I32
+                || !liesWithin(offset, span, runtime::MaximumGuardBytes)
+                || memory >= _memoryPageSizeLog2s.size()
+                || _memoryPageSizeLog2s[memory] != binary::DefaultPageSizeLog2)
                 return std::unexpected { VerifierErrorCode::UnguardedAddress };
             return {};
         }
@@ -400,7 +426,13 @@ namespace
                 return {};
             auto const unguarded = std::unexpected { VerifierErrorCode::UnguardedAddress };
             auto const span = guardSpanOf(_function.operands(instruction.operands)[use->operand]);
-            if (!span || rootGuardOf(_function.instruction(span->root).operation) != use->guard)
+            auto const rootOperation =
+                span ? _function.instruction(span->root).operation : Operation::Removed;
+            if (!span || rootGuardOf(rootOperation) != use->guard)
+                return unguarded;
+            // A pointer the guard pages guard reaches a load or a store only (FaultingRoot).
+            if (guardRowOf(rootOperation)->faultMode == FaultMode::MayFault
+                && use->faultingRoot == FaultingRoot::Refused)
                 return unguarded;
             if (auto const field = scopeFieldOf(use->scope))
             {
@@ -1060,6 +1092,7 @@ namespace
         /// changes nothing a phase checks).
         mutable InterruptionPoll _poll;
         std::span<uint64_t const> _memoryMinimumBytes; ///< Per memory, its declared minimum in bytes.
+        std::span<uint8_t const> _memoryPageSizeLog2s; ///< Per memory, its page size's log2.
         std::pmr::vector<Definition> _definitions;
         std::pmr::vector<bool> _isListed;
         /// Per value, where its guardAddress chain leads, worked out once by guardSpanOf(): what keeps the
@@ -1087,14 +1120,29 @@ std::expected<void, VerifierError> verify(Function const& function)
 std::expected<void, VerifierError> verify(Function const& function,
                                           std::span<uint64_t const> memoryMinimumBytes)
 {
-    return Verification { function, memoryMinimumBytes, nullptr }.run();
+    return verify(function, memoryMinimumBytes, std::span<uint8_t const> {});
+}
+
+std::expected<void, VerifierError> verify(Function const& function,
+                                          std::span<uint64_t const> memoryMinimumBytes,
+                                          std::span<uint8_t const> memoryPageSizeLog2s)
+{
+    return Verification { function, memoryMinimumBytes, memoryPageSizeLog2s, nullptr }.run();
 }
 
 std::expected<WalkControl, VerifierError> verify(Function const& function,
                                                  std::span<uint64_t const> memoryMinimumBytes,
                                                  IInterruption const& interruption)
 {
-    auto verification = Verification { function, memoryMinimumBytes, &interruption };
+    return verify(function, memoryMinimumBytes, {}, interruption);
+}
+
+std::expected<WalkControl, VerifierError> verify(Function const& function,
+                                                 std::span<uint64_t const> memoryMinimumBytes,
+                                                 std::span<uint8_t const> memoryPageSizeLog2s,
+                                                 IInterruption const& interruption)
+{
+    auto verification = Verification { function, memoryMinimumBytes, memoryPageSizeLog2s, &interruption };
     return verification.run().transform([&] { return verification.control(); });
 }
 

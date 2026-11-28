@@ -127,7 +127,13 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
     auto target = X64Target::create(descriptionOf(options));
     REQUIRE(target.has_value());
     selected->target.emplace(std::move(*target));
-    auto const config = CompileConfig { descriptionOf(options), options.translation.mode, options.spectre };
+    auto const config =
+        CompileConfig { descriptionOf(options),
+                        options.translation.mode,
+                        options.spectre,
+                        {},
+                        options.translation.guardLayout ? BoundsMode::GuardPages : BoundsMode::Explicit,
+                        options.translation.guardLayout.value_or(runtime::MemoryLayout {}) };
     auto const cancellation = CompileCancellation {};
     auto const interruption = CancellationInterruption { cancellation };
     auto const& module = *selected->translated->module;
@@ -144,6 +150,7 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
                                                               : std::span<uint64_t const> {} };
     if (options.optimization == Optimization::Passes)
     {
+        auto const pageSizes = optimization::memoryPageSizeLog2sOf(module, selected->translated->memory);
         auto passContext =
             optimization::PassContext { .module = module,
                                         .config = config,
@@ -151,7 +158,8 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
                                         .memory = selected->translated->memory,
                                         .verification = optimization::Verification::AfterEachPass,
                                         .codeIndex = options.translation.codeIndex,
-                                        .memoryMinimumBytes = minimums };
+                                        .memoryMinimumBytes = minimums,
+                                        .memoryPageSizeLog2s = pageSizes };
         auto const optimized =
             optimization::runPasses(*selected->translated->function, passContext, optimization::PassTable);
         REQUIRE(optimized.has_value());

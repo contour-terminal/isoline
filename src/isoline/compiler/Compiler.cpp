@@ -56,6 +56,7 @@ namespace
         ModuleState(validate::ValidatedModule const& module, std::pmr::memory_resource& arena):
             index { module.module(), arena },
             minimums { optimization::memoryMinimumBytesOf(module, arena) },
+            pageSizes { optimization::memoryPageSizeLog2sOf(module, arena) },
             buffer { arena },
             labels { &arena }
         {
@@ -63,6 +64,7 @@ namespace
 
         translation::ModuleIndex index;
         std::pmr::vector<uint64_t> minimums;
+        std::pmr::vector<uint8_t> pageSizes;
         machine::CodeBuffer buffer;
         std::pmr::vector<machine::CodeLabel> labels;
     };
@@ -306,6 +308,7 @@ namespace
                                                .target = _target,
                                                .cancellation = _cancellation,
                                                .memoryMinimumBytes = state.minimums,
+                                               .memoryPageSizeLog2s = state.pageSizes,
                                                .verification = BuildVerification,
                                                .importedFunctions = importedFunctionsOf(_module.module()),
                                                .codeIndex = codeIndex };
@@ -463,14 +466,19 @@ uint64_t artifactCapOf(CompileLimits const& limits,
 std::expected<machine::MachineFunction, CompileError> selectFunction(FunctionInput const& input,
                                                                      std::pmr::memory_resource& memory)
 {
-    auto translated =
-        translation::translate(translation::TranslationInput { .module = input.module,
-                                                               .index = input.index,
-                                                               .codeIndex = input.codeIndex,
-                                                               .mode = input.config.mode,
-                                                               .limits = input.config.limits,
-                                                               .cancellation = input.cancellation },
-                               memory);
+    auto translated = translation::translate(
+        translation::TranslationInput {
+            .module = input.module,
+            .index = input.index,
+            .codeIndex = input.codeIndex,
+            .mode = input.config.mode,
+            .limits = input.config.limits,
+            .cancellation = input.cancellation,
+            .boundsMode = input.config.boundsMode,
+            .layout = input.config.layout,
+            .storeAtomicity = runtime::storeFaultAtomicityOf(
+                machine::platformArchitectureOf(input.config.target.architecture)) },
+        memory);
     auto const interruption = CancellationInterruption { input.cancellation };
     auto const selection = machine::SelectionContext { .config = input.config,
                                                        .module = input.module,
@@ -486,7 +494,8 @@ std::expected<machine::MachineFunction, CompileError> selectFunction(FunctionInp
                                                   .memory = memory,
                                                   .verification = input.verification,
                                                   .codeIndex = input.codeIndex,
-                                                  .memoryMinimumBytes = input.memoryMinimumBytes };
+                                                  .memoryMinimumBytes = input.memoryMinimumBytes,
+                                                  .memoryPageSizeLog2s = input.memoryPageSizeLog2s };
         return optimization::runPasses(function, passes, optimization::PassTable)
             .and_then([&] { return input.target.select(function, selection); })
             .and_then([&](machine::MachineFunction&& selected)

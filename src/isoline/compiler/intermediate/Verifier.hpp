@@ -213,6 +213,18 @@ struct VerifierError
 [[nodiscard]] std::expected<void, VerifierError> verify(Function const& function,
                                                         std::span<uint64_t const> memoryMinimumBytes);
 
+/// verify(), knowing each memory's declared minimum and its page size: a guard-page guard
+/// (GuardRow::faultMode MayFault) serves a memory of 64 KiB pages only, as runtime::boundsStrategyFor()
+/// decides (spec §7). Without the page sizes every such guard is refused (UnguardedAddress), as every
+/// inBoundsAddress is without minimums.
+/// @param function The function, however it was built.
+/// @param memoryMinimumBytes Per memory of the module's index space, imports first, its declared minimum.
+/// @param memoryPageSizeLog2s Per memory of the module's index space, imports first, its page size's log2.
+/// @return As verify().
+[[nodiscard]] std::expected<void, VerifierError> verify(Function const& function,
+                                                        std::span<uint64_t const> memoryMinimumBytes,
+                                                        std::span<uint8_t const> memoryPageSizeLog2s);
+
 /// verify(function, memoryMinimumBytes), asking @p interruption every InterruptionPoll::Interval instructions
 /// whether to go on, so that a cancelled compile stops verifying a large function promptly.
 /// @param function The function, however it was built.
@@ -222,6 +234,18 @@ struct VerifierError
 ///         there, the rest unchecked); or the first fault.
 [[nodiscard]] std::expected<WalkControl, VerifierError> verify(Function const& function,
                                                                std::span<uint64_t const> memoryMinimumBytes,
+                                                               IInterruption const& interruption);
+
+/// verify(function, memoryMinimumBytes, memoryPageSizeLog2s), asking @p interruption as the overload above does:
+/// what a compile's passes run, knowing both the minimums and the page sizes.
+/// @param function The function, however it was built.
+/// @param memoryMinimumBytes Per memory of the module's index space, imports first, its declared minimum.
+/// @param memoryPageSizeLog2s Per memory of the module's index space, imports first, its page size's log2.
+/// @param interruption Asked whether to go on.
+/// @return As the overload above.
+[[nodiscard]] std::expected<WalkControl, VerifierError> verify(Function const& function,
+                                                               std::span<uint64_t const> memoryMinimumBytes,
+                                                               std::span<uint8_t const> memoryPageSizeLog2s,
                                                                IInterruption const& interruption);
 
 } // namespace isoline::compiler::intermediate

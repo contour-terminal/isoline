@@ -751,6 +751,7 @@ TEST_CASE("Compiler.selectionStopsInTheReleaseOfTheIr")
         auto memory = std::pmr::monotonic_buffer_resource {};
         auto const index = isoline::compiler::translation::ModuleIndex { module->module(), memory };
         auto const minimums = isoline::compiler::optimization::memoryMinimumBytesOf(*module, memory);
+        auto const pageSizes = isoline::compiler::optimization::memoryPageSizeLog2sOf(*module, memory);
         auto const input =
             isoline::compiler::FunctionInput { .module = *module,
                                                .index = index,
@@ -758,6 +759,7 @@ TEST_CASE("Compiler.selectionStopsInTheReleaseOfTheIr")
                                                .target = target,
                                                .cancellation = cancellation,
                                                .memoryMinimumBytes = minimums,
+                                               .memoryPageSizeLog2s = pageSizes,
                                                .verification =
                                                    isoline::compiler::optimization::Verification::AtEnd,
                                                .importedFunctions = 0,

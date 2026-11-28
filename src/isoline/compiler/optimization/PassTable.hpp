@@ -79,10 +79,13 @@ enum class PassStatistic : uint8_t
     LoadsForwarded,
     /// checkMemory widened to the bytes of its window's later checks of its index and memory.
     ChecksWidened,
+    /// checkMemoryIndex a dominating checkMemoryIndex of the same index proved, become clampAddress
+    /// (SpectreGuard::Enabled) or unguardedAddress (Disabled) of its own address.
+    IndexChecksProvedByDominator,
 };
 
 /// The last PassStatistic enumerator.
-inline constexpr auto LastPassStatistic = PassStatistic::ChecksWidened;
+inline constexpr auto LastPassStatistic = PassStatistic::IndexChecksProvedByDominator;
 
 /// How many PassStatistic enumerators there are.
 inline constexpr auto PassStatisticCount = std::size_t { std::to_underlying(LastPassStatistic) } + 1;
@@ -103,6 +106,7 @@ inline constexpr auto PassStatisticTable = std::to_array<PassStatisticRow>({
       .name = "checks-moved-from-dominating-address" },
     { .statistic = PassStatistic::LoadsForwarded, .name = "loads-forwarded" },
     { .statistic = PassStatistic::ChecksWidened, .name = "checks-widened" },
+    { .statistic = PassStatistic::IndexChecksProvedByDominator, .name = "index-checks-proved-by-dominator" },
 });
 
 static_assert(
@@ -150,6 +154,9 @@ struct PassContext
     /// (memoryMinimumBytesOf()): what EliminateBoundsChecks proves a constant index against and the verifier
     /// holds inBoundsAddress to. Empty proves nothing: every such check stays.
     std::span<uint64_t const> memoryMinimumBytes {};
+    /// Per memory of the module's index space, imports first, its page size's log2
+    /// (memoryPageSizeLog2sOf()): what the verifier holds the guard-page guards to. Empty admits none.
+    std::span<uint8_t const> memoryPageSizeLog2s {};
     PassStatistics statistics {}; ///< What the passes counted; runPasses() adds to it.
 };
 
@@ -159,6 +166,12 @@ struct PassContext
 /// @param module The module.
 /// @param memory What the result allocates from.
 [[nodiscard]] std::pmr::vector<uint64_t> memoryMinimumBytesOf(validate::ValidatedModule const& module,
+                                                              std::pmr::memory_resource& memory);
+
+/// Every memory's page size as its log2, imports first, for PassContext::memoryPageSizeLog2s.
+/// @param module The module.
+/// @param memory What the result allocates from.
+[[nodiscard]] std::pmr::vector<uint8_t> memoryPageSizeLog2sOf(validate::ValidatedModule const& module,
                                                               std::pmr::memory_resource& memory);
 
 /// What a pass ends with: nothing, or Cancelled; what runPasses() ends with may also be

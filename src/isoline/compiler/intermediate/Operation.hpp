@@ -193,6 +193,7 @@ enum class OperandSignature : uint8_t
     Store,             ///< A Pointer, then the value stored.
     StoreReference,    ///< A Pointer, then the Ref stored.
     CheckMemory,       ///< The index (I32 or I64), the memory's base (Pointer) and bound (I64).
+    IndexBase,         ///< The index (I32 or I64), then the memory's base (Pointer).
     Base,              ///< A memory's base (Pointer): an address no guard returned, which no access takes.
     ConditionIndex,    ///< An I32 condition, then an index (I32 or I64): a trap's subject.
     RefIndex,          ///< A Ref, then an index (I32 or I64): a trap's subject.
@@ -249,6 +250,9 @@ inline constexpr auto OperandSignatureTable = std::to_array<OperandSignatureRow>
     { .signature = OperandSignature::CheckMemory,
       .types = { OperandType::Integer, OperandType::Pointer, OperandType::I64 },
       .count = 3 },
+    { .signature = OperandSignature::IndexBase,
+      .types = { OperandType::Integer, OperandType::Pointer },
+      .count = 2 },
     { .signature = OperandSignature::Base, .types = { OperandType::Pointer }, .count = 1 },
     { .signature = OperandSignature::ConditionIndex,
       .types = { OperandType::I32, OperandType::Integer },
@@ -450,17 +454,19 @@ inline constexpr auto ImmediateFieldTable = std::to_array<ImmediateFieldRow>({
 /// The immediate layouts of Operations.def's ImmediateSchema column: the rows of ImmediateSchemaTable.
 enum class ImmediateSchema : uint8_t
 {
-    None,         ///< No immediates.
-    Value,        ///< {value}: a constant.
-    Heap,         ///< {heap}: ref.null.
-    Function,     ///< {function}: ref.func, call, call_import.
-    Memory,       ///< {memory}: memoryBase, memoryBound.
-    MemoryAccess, ///< {memory, offset, span}: checkMemory, inBoundsAddress.
-    Load,         ///< {memory, size, extension, type}: load, whose result is a numeric type.
-    StoreAccess,  ///< {memory, size}: store, of its value's width or narrower.
-    Offset,       ///< {offset}: guardAddress.
-    TableCheck,   ///< {table, trap}: checkTable.
-    Table,        ///< {table}: tableSize.
+    None,     ///< No immediates.
+    Value,    ///< {value}: a constant.
+    Heap,     ///< {heap}: ref.null.
+    Function, ///< {function}: ref.func, call, call_import.
+    Memory,   ///< {memory}: memoryBase, memoryBound.
+    /// {memory, offset, span}: checkMemory, checkMemoryIndex, clampAddress, unguardedAddress,
+    /// inBoundsAddress.
+    MemoryAccess,
+    Load,        ///< {memory, size, extension, type}: load, whose result is a numeric type.
+    StoreAccess, ///< {memory, size}: store, of its value's width or narrower.
+    Offset,      ///< {offset}: guardAddress.
+    TableCheck,  ///< {table, trap}: checkTable.
+    Table,       ///< {table}: tableSize.
     /// {table, kind_offset, heap_kind_offset, heap_type_index_offset, address_offset}: loadTableElement and
     /// storeTableElement, which read and write a table element's fields one by one at these offsets.
     TableElement,

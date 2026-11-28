@@ -864,6 +864,7 @@ TEST_CASE("Contract.assignmentsCheckOnWholeModules")
         auto const validated = moduleOf(program.wat);
         auto const index = isoline::compiler::translation::ModuleIndex { validated->module(), memory };
         auto const minimums = isoline::compiler::optimization::memoryMinimumBytesOf(*validated, memory);
+        auto const pageSizes = isoline::compiler::optimization::memoryPageSizeLog2sOf(*validated, memory);
         for (auto const codeIndex:
              std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(validated->module().code.size())))
         {
@@ -874,6 +875,7 @@ TEST_CASE("Contract.assignmentsCheckOnWholeModules")
                 .target = *target,
                 .cancellation = cancellation,
                 .memoryMinimumBytes = minimums,
+                .memoryPageSizeLog2s = pageSizes,
                 .verification = isoline::compiler::optimization::Verification::AfterEachPass,
                 .importedFunctions = 0,
                 .codeIndex = codeIndex

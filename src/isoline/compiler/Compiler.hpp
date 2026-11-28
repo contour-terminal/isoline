@@ -380,6 +380,7 @@ struct FunctionInput
     machine::ITarget const& target;               ///< What for.
     CompileCancellation const& cancellation;      ///< Polled throughout.
     std::span<uint64_t const> memoryMinimumBytes; ///< optimization::memoryMinimumBytesOf()'s.
+    std::span<uint8_t const> memoryPageSizeLog2s; ///< optimization::memoryPageSizeLog2sOf()'s.
     optimization::Verification verification;      ///< When the passes verify.
     uint32_t importedFunctions = 0;               ///< The functions the module imports.
     uint32_t codeIndex = 0;                       ///< The function, by its code-section index.

@@ -1815,6 +1815,7 @@ TEST_CASE("Hostile.cancelsAfterTheScanPromptly", "[.perf]")
                                                .target = *target,
                                                .cancellation = cancellation,
                                                .memoryMinimumBytes = minimums,
+                                               .memoryPageSizeLog2s = {},
                                                .verification =
                                                    isoline::compiler::optimization::Verification::AtEnd,
                                                .importedFunctions = 0,

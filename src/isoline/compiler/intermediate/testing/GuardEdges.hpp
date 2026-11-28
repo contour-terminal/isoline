@@ -76,6 +76,32 @@ inline constexpr auto MemoryGuardEdges = std::to_array<MemoryGuardEdge>({
     { Type::I64, 1, 0, 8, 8, EdgeOutcome::Traps, 0 },
 });
 
+/// One input of checkMemoryIndex and clampAddress: a 32-bit memory's index against its bound, the offset
+/// added after the compare (the guard holds it).
+struct MemoryIndexGuardEdge
+{
+    uint64_t index;      ///< The index register's bits, high half included.
+    uint64_t offset;     ///< The static offset, within the guard.
+    uint64_t bound;      ///< The memory's bytes.
+    EdgeOutcome outcome; ///< Whether the index is below the bound.
+    uint64_t fits;       ///< index + offset when it fits; 0 otherwise.
+};
+
+/// checkMemoryIndex's edges: the last index in bounds and the first past it, whatever the offset; an index
+/// whose register carries high bits; an empty memory; the largest offset a guard holds (2^31 - 8).
+inline constexpr auto MemoryIndexGuardEdges = std::to_array<MemoryIndexGuardEdge>({
+    { 0, 0, detail::Page, EdgeOutcome::Fits, 0 },
+    { detail::Page - 1, 0, detail::Page, EdgeOutcome::Fits, detail::Page - 1 },
+    { detail::Page - 1, 4'096, detail::Page, EdgeOutcome::Fits, detail::Page - 1 + 4'096 },
+    { detail::Page, 0, detail::Page, EdgeOutcome::Traps, 0 },
+    { detail::Page, 8, detail::Page, EdgeOutcome::Traps, 0 },
+    { 0xFFFF'FFFF'0000'0004, 8, detail::Page, EdgeOutcome::Fits, 12 },
+    { 0xFFFF'FFFF'FFFF'FFFE, 0, detail::Page, EdgeOutcome::Traps, 0 },
+    { 0, 0, 0, EdgeOutcome::Traps, 0 },
+    { 0xFFFF'FFFF, 0, detail::All, EdgeOutcome::Fits, 0xFFFF'FFFF },
+    { 0, 0x7FFF'FFF8, detail::Page, EdgeOutcome::Fits, 0x7FFF'FFF8 },
+});
+
 /// One input of checkTable.
 struct TableGuardEdge
 {
