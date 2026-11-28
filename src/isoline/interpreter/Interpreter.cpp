@@ -331,13 +331,16 @@ namespace
             return _blocks[index / FrameBlockSize][index % FrameBlockSize];
         }
 
-        /// Pushes @p frame, starting a block where the newest is full (grow(), out of line).
-        ISOLINE_INTERPRETER_BODY void push(Frame const& frame)
+        /// Pushes a record, the newest now, and returns its storage, for the caller to construct the record
+        /// in: beside the one below, unless it begins a block (firstOfNextBlock()).
+        [[nodiscard]] ISOLINE_INTERPRETER_BODY Frame* push()
         {
-            if (_size == _blocks.size() * FrameBlockSize) [[unlikely]]
-                grow();
-            _newest = std::construct_at(&_blocks[_size / FrameBlockSize][_size % FrameBlockSize], frame);
+            if (_size % FrameBlockSize == 0) [[unlikely]]
+                _newest = firstOfNextBlock();
+            else
+                ++_newest;
             ++_size;
+            return _newest;
         }
 
         /// Pops the newest record. Precondition: the stack is not empty.
@@ -360,6 +363,16 @@ namespace
         }
 
       private:
+        /// The storage of the first record of the block after the newest record's: an invocation's first
+        /// frame's, or one past a full block's; the block is allocated where it is not kept from before
+        /// (grow()).
+        [[nodiscard]] Frame* firstOfNextBlock()
+        {
+            if (_size == _blocks.size() * FrameBlockSize)
+                grow();
+            return _blocks[_size / FrameBlockSize].get();
+        }
+
         /// Starts a block, for a push into a full newest one.
         void grow() { _blocks.push_back(Block { std::allocator<Frame> {}.allocate(FrameBlockSize) }); }
 
@@ -381,16 +394,24 @@ namespace
     };
 } // namespace
 
-/// What an invocation's frame records and slot-chunk list are kept in between invocations: the interpreter's
-/// spare (Interpreter::_spare), empty of records and chunks, with the first block of records and the list's
-/// capacity.
+/// What an invocation keeps its frame records, slot chunks and host-call buffers in. Between invocations it
+/// is the interpreter's spare (Interpreter::_spare), empty of records, with the first block of records, at
+/// most the first chunk, and the buffers' capacity: the next outermost invocation runs in it as it is, so
+/// that entering and leaving the guest moves none of it. An invocation nested in another has one of its own.
 class InvocationStorage
 {
   public:
-    /// At most the first chunk, of FirstChunkSlots, for the next invocation's first frames; the list's
-    /// capacity.
+    /// The slot chunks, in the order the frames reached them; between invocations, at most the first, of
+    /// FirstChunkSlots, for the next invocation's first frames.
     std::vector<SlotChunk> chunks;
-    FrameStack frames; ///< No record; at most one block.
+    FrameStack frames;                ///< The active frames, the invocation's own function first.
+    std::vector<Value> hostArguments; ///< A host call's arguments, reused by every host call.
+    std::vector<Value> hostResults;   ///< A host call's results, reused by every host call.
+    /// The values a sweep reads (Invocation::appendExceptionRoots()), decoded afresh by each sweep into the
+    /// same buffer, which comes from the slot memory, as the frames' slots it decodes do. Made at the first
+    /// sweep: an allocator-aware container of MSVC's debug library allocates a proxy from its allocator when
+    /// it is made, which an invocation that never sweeps must not take from the slot memory.
+    std::optional<std::pmr::vector<Value>> rootValues;
 };
 
 void InvocationStorageDeleter::operator()(InvocationStorage* storage) const noexcept
@@ -440,14 +461,19 @@ class Invocation final: public runtime::IExceptionRoots
         _slotMemory { &slotMemory },
         _stepsLeft { _context.gate.reload() },
         _spare { spare },
-        _storage { std::move(spare) },
+        _origin { spare != nullptr ? StorageOrigin::Spare : StorageOrigin::Nested },
+        _storage {
+            spare != nullptr
+                ? std::move(spare)
+                : std::unique_ptr<InvocationStorage, InvocationStorageDeleter> { new InvocationStorage {} }
+        },
+        _chunks { storageIn(_storage).chunks },
+        _frames { storageIn(_storage).frames },
+        _hostArguments { storageIn(_storage).hostArguments },
+        _hostResults { storageIn(_storage).hostResults },
+        _rootValues { storageIn(_storage).rootValues },
         _rootsRegistration { store, *this }
     {
-        if (_storage != nullptr)
-        {
-            _chunks = std::move(_storage->chunks);
-            _frames = std::move(_storage->frames);
-        }
     }
 
     Invocation(Invocation const&) = delete;
@@ -461,7 +487,7 @@ class Invocation final: public runtime::IExceptionRoots
         _depth -= static_cast<uint32_t>(_frames.size());
         for (auto const index: std::views::iota(std::size_t { 0 }, _frames.size()))
             _context.store.releaseFrame(_frames.at(index).function->frameCost);
-        if (_storage == nullptr)
+        if (_origin == StorageOrigin::Nested)
             return;
         // The first chunk stays for the next invocation where it is of the first chunk's size: a host's every
         // call into the guest would otherwise allocate and free it (2 KiB at most is kept).
@@ -470,8 +496,6 @@ class Invocation final: public runtime::IExceptionRoots
         while (_chunks.size() > keep)
             _chunks.pop_back();
         _frames.clear();
-        _storage->chunks = std::move(_chunks);
-        _storage->frames = std::move(_frames);
         _spare = std::move(_storage);
     }
 
@@ -753,14 +777,15 @@ class Invocation final: public runtime::IExceptionRoots
         if (auto const charged = _context.store.chargeFrame(function.frameCost); !charged)
             return std::unexpected { charged.error() };
         auto const [fp, chunk] = place(function, arguments, argumentsChunk, target);
-        _frames.push(Frame { .function = &function,
-                             .module = callee.module,
-                             .instance = callee.instance,
-                             .instanceAddress = callee.instanceAddress,
-                             .fp = fp,
-                             .results = results != nullptr ? results : fp,
-                             .returnPc = returnPc,
-                             .chunk = chunk });
+        std::construct_at(_frames.push(),
+                          Frame { .function = &function,
+                                  .module = callee.module,
+                                  .instance = callee.instance,
+                                  .instanceAddress = callee.instanceAddress,
+                                  .fp = fp,
+                                  .results = results != nullptr ? results : fp,
+                                  .returnPc = returnPc,
+                                  .chunk = chunk });
         ++_depth;
         initializeLocals(*callee.instance, function, fp);
         _context.instance = callee.instance;
@@ -1243,21 +1268,33 @@ class Invocation final: public runtime::IExceptionRoots
     Dispatch _dispatch;
     std::pmr::memory_resource* _slotMemory;
     uint64_t _stepsLeft;
+    /// The storage @p storage holds. Precondition (checked): it holds one.
+    [[nodiscard]] static InvocationStorage& storageIn(
+        std::unique_ptr<InvocationStorage, InvocationStorageDeleter> const& storage)
+    {
+        Require(storage != nullptr);
+        return *storage;
+    }
+
+    /// Where an invocation's storage came from, and so where it goes when the invocation ends.
+    enum class StorageOrigin : uint8_t
+    {
+        Spare,  ///< The interpreter's spare: given back to it.
+        Nested, ///< Its own, the spare being in use by an invocation it is nested in: freed.
+    };
+
     /// The interpreter's spare storage, which _storage gives back to when the invocation ends.
     std::unique_ptr<InvocationStorage, InvocationStorageDeleter>& _spare;
-    /// The spare storage the invocation took; null where it found none (it is nested in another).
+    StorageOrigin _origin;
+    /// What the invocation runs in: the spare it took, or its own (_origin).
     std::unique_ptr<InvocationStorage, InvocationStorageDeleter> _storage;
-    std::vector<SlotChunk> _chunks;    ///< The slot chunks, in the order the frames reached them.
-    FrameStack _frames;                ///< The active frames, the invocation's own function first.
-    std::vector<Value> _hostArguments; ///< A host call's arguments, reused by every host call.
-    std::vector<Value> _hostResults;   ///< A host call's results, reused by every host call.
+    std::vector<SlotChunk>& _chunks;                     ///< _storage's.
+    FrameStack& _frames;                                 ///< _storage's.
+    std::vector<Value>& _hostArguments;                  ///< _storage's.
+    std::vector<Value>& _hostResults;                    ///< _storage's.
+    std::optional<std::pmr::vector<Value>>& _rootValues; ///< _storage's.
     /// While a throw allocates its exception: the code offset of the throw, the newest frame's site.
     std::optional<std::size_t> _throwOffset;
-    /// The values a sweep reads (appendExceptionRoots()), decoded afresh by each sweep into the same buffer,
-    /// which comes from the slot memory, as the frames' slots it decodes do. Made at the first sweep: an
-    /// allocator-aware container of MSVC's debug library allocates a proxy from its allocator when it is
-    /// made, which an invocation that never sweeps must not take from the slot memory.
-    mutable std::optional<std::pmr::vector<Value>> _rootValues;
     runtime::ExceptionRootsRegistration _rootsRegistration; ///< Last, so that it ends first.
 };
 
