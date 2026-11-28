@@ -14,6 +14,12 @@ option(ISOLINE_FETCH_DEPS
        "Fetch a dependency (Catch2) with CPM when neither the parent project nor find_package() provides it"
        OFF)
 
+option(ISOLINE_FUZZING
+       "Build the libFuzzer targets of tests/fuzz, and instrument Isoline's own targets for them (Clang)" OFF)
+if(ISOLINE_FUZZING AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR "ISOLINE_FUZZING needs Clang: libFuzzer is part of its compiler runtime.")
+endif()
+
 set(ISOLINE_SANITIZE "" CACHE STRING
     "Sanitizer mode for Isoline's own targets: empty, address (ASan + UBSan) or thread")
 set_property(CACHE ISOLINE_SANITIZE PROPERTY STRINGS "" address thread)

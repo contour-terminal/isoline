@@ -4,3 +4,6 @@
 
 # WebAssembly modules are binary.
 *.wasm binary
+
+# Fuzz inputs are bytes, whatever their extension: a text input too, which the text target reads byte for byte.
+tests/fuzz/regressions/** binary

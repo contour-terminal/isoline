@@ -248,3 +248,5 @@ CheckOptions:
   readability-identifier-naming.VariableCase: camelBack
   readability-identifier-naming.GlobalVariableCase: camelBack
   # No Hungarian notation: no g/s_/k prefixes. Globals are plain camelBack.
+  # libFuzzer calls its targets' entry points by LLVMFuzzerInitialize and LLVMFuzzerTestOneInput (tests/fuzz).
+  readability-identifier-naming.FunctionIgnoredRegexp: 'LLVMFuzzer(Initialize|TestOneInput)'
