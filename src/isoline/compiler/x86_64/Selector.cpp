@@ -109,12 +109,13 @@ namespace
         { Type::F64, 8, Mnemonic::MovsdMR },
     });
 
-    /// Whether @p row's emitter is an integer comparison's, which CompareIntoBranch and CompareIntoSelect
-    /// fold.
-    [[nodiscard]] constexpr bool isIntegerComparison(Operation operation) noexcept
+    /// Whether @p operation's baseline row in @p table emits an integer comparison, which CompareIntoBranch
+    /// and CompareIntoSelect fold.
+    [[nodiscard]] constexpr bool isIntegerComparison(std::span<SelectionRow const> table,
+                                                     Operation operation) noexcept
     {
         auto const& range = RowsByOperation[static_cast<std::size_t>(operation)];
-        auto const kind = SelectionTable[range.end - 1].emitter.kind;
+        auto const kind = table[range.end - 1].emitter.kind;
         return kind == EmitterKind::Compare || kind == EmitterKind::TestZero;
     }
 
@@ -140,11 +141,13 @@ namespace
                           machine::SelectionContext const& context,
                           machine::CpuFeatures features,
                           CallConventions conventions,
+                          std::span<SelectionRow const> table,
                           SelectionStatistics& statistics):
             _function { function },
             _context { context },
             _features { features },
             _conventions { conventions },
+            _table { table },
             _statistics { statistics },
             _memory { context.memory },
             _machine { context.memory },
@@ -297,7 +300,7 @@ namespace
             if (!definition || _uses[std::to_underlying(value)] != 1)
                 return std::nullopt;
             auto const& compare = _function.instruction(*definition);
-            if (!isIntegerComparison(compare.operation) || _blockOf[*definition] != _blockOf[user])
+            if (!isIntegerComparison(_table, compare.operation) || _blockOf[*definition] != _blockOf[user])
                 return std::nullopt;
             return definition;
         }
@@ -389,7 +392,7 @@ namespace
                     auto const& range = RowsByOperation[static_cast<std::size_t>(operation)];
                     for (auto const rowIndex: std::views::iota(range.begin, range.end))
                     {
-                        auto const& row = SelectionTable[rowIndex];
+                        auto const& row = _table[rowIndex];
                         if (!hasRequirement(row))
                             continue;
                         auto const match = matches(row.pattern, index);
@@ -464,7 +467,7 @@ namespace
                         return polled;
                     if (_coverage[index] == Coverage::Folded || isFoldedConstant(index))
                         continue;
-                    auto const& row = SelectionTable[_rows[index]];
+                    auto const& row = _table[_rows[index]];
                     ++_statistics.hits[static_cast<std::size_t>(row.row)];
                     emitRow(row, index);
                 }
@@ -594,7 +597,7 @@ namespace
             auto const& instruction = _function.instruction(compare);
             auto const operands = operandsOf(compare);
             auto const& range = RowsByOperation[static_cast<std::size_t>(instruction.operation)];
-            auto const& baseline = SelectionTable[range.end - 1].emitter;
+            auto const& baseline = _table[range.end - 1].emitter;
             auto const type = _function.typeOf(operands[0]);
             if (baseline.kind == EmitterKind::TestZero)
             {
@@ -604,7 +607,7 @@ namespace
             }
             if (fitsImmediate(operands[1], type))
             {
-                auto const& immediateRow = SelectionTable[range.begin].emitter;
+                auto const& immediateRow = _table[range.begin].emitter;
                 Require(immediateRow.kind == EmitterKind::CompareImmediate);
                 auto const value = immediateOperand(operands[1], type);
                 _writer.emit(fitsByte(value) ? immediateRow.alternate : immediateRow.form,
@@ -752,6 +755,7 @@ namespace
         machine::SelectionContext const& _context;
         machine::CpuFeatures _features;
         CallConventions _conventions;
+        std::span<SelectionRow const> _table;
         SelectionStatistics& _statistics;
         std::pmr::memory_resource& _memory;
         machine::MachineFunction _machine;
@@ -1326,7 +1330,7 @@ namespace
                 auto const& compareInstruction = _function.instruction(*compare);
                 auto const compareOperands = operandsOf(*compare);
                 auto const& range = RowsByOperation[static_cast<std::size_t>(compareInstruction.operation)];
-                auto const& baseline = SelectionTable[range.end - 1].emitter;
+                auto const& baseline = _table[range.end - 1].emitter;
                 auto const compareType = _function.typeOf(compareOperands[0]);
                 auto form = baseline.form;
                 auto left = _writer.use(registerOf(compareOperands[0]));
@@ -1335,7 +1339,7 @@ namespace
                 {
                     if (fitsImmediate(compareOperands[1], compareType))
                     {
-                        auto const& immediateRow = SelectionTable[range.begin].emitter;
+                        auto const& immediateRow = _table[range.begin].emitter;
                         auto const value = immediateOperand(compareOperands[1], compareType);
                         form = fitsByte(value) ? immediateRow.alternate : immediateRow.form;
                         right = immediate(value);
@@ -1476,7 +1480,7 @@ namespace
 std::expected<machine::MachineFunction, CompileError> Selector::select(
     intermediate::Function const& function, machine::SelectionContext const& context)
 {
-    return FunctionSelection { function, context, _features, _conventions, _statistics }.run();
+    return FunctionSelection { function, context, _features, _conventions, _table, _statistics }.run();
 }
 
 } // namespace isoline::compiler::x86_64
