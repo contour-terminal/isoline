@@ -68,6 +68,16 @@ function(isoline_write_dispatch_availability header row)
         set(ISOLINE_INTERPRETER_THREADED_FUNCTION_DEFINITION
             "#define ISOLINE_INTERPRETER_THREADED_FUNCTION [[gnu::noinline]]")
     endif()
+    # Forced only in an optimized build without sanitizers or coverage: there every body's locals share the
+    # frame's slots, while a sanitizer's redzones, coverage's counters or an unoptimized build give each its
+    # own, and a loop with every body inlined would take a frame of hundreds of KiB (a host re-entry nests one
+    # per level).
+    if(isolineCompilerFrontend STREQUAL "GNU" AND CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$"
+       AND NOT ISOLINE_SANITIZE AND NOT ISOLINE_COVERAGE)
+        set(ISOLINE_INTERPRETER_BODY_DEFINITION "#define ISOLINE_INTERPRETER_BODY [[gnu::always_inline]] inline")
+    else()
+        set(ISOLINE_INTERPRETER_BODY_DEFINITION "#define ISOLINE_INTERPRETER_BODY inline")
+    endif()
     list(TRANSFORM ISOLINE_THREADED_PROBE_FRONTENDS PREPEND "\"" OUTPUT_VARIABLE frontends)
     list(TRANSFORM frontends APPEND "\"")
     list(JOIN frontends ", " ISOLINE_INTERPRETER_THREADED_PROBE_FRONTENDS)

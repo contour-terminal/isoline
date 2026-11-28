@@ -19,7 +19,7 @@ namespace isoline::interpreter
 /// @param state The registers; pc is left at the operation that runs next.
 /// @return Flow::Continue to go on, or how execution stops.
 template <OperationId Id>
-[[nodiscard]] inline Flow placedOperation(State& state) noexcept
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow placedOperation(State& state) noexcept
 {
     if constexpr (familyRow(operationRow(Id).family).placement == SwitchPlacement::Inline)
         return operation<Id>(state);

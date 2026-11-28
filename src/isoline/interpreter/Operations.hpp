@@ -21,6 +21,7 @@
 #include <isoline/interpreter/Bounds.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Context.hpp>
+#include <isoline/interpreter/DispatchAvailability.hpp>
 #include <isoline/interpreter/LittleEndian.hpp>
 #include <isoline/interpreter/LoweringTable.hpp>
 #include <isoline/interpreter/SlotCodec.hpp>
@@ -35,8 +36,9 @@
 #include <isoline/runtime/Value.hpp>
 
 // The body of every operation, written once: operation<Id>(State&), which every dispatch instantiates,
-// the switch and threaded ones in their loops (placedOperation()) and the tail-call backend in its handlers. A body reads its operands after the
-// header word at State::pc, and leaves pc at the operation that runs next.
+// the switch and threaded ones in their loops (placedOperation()) and the tail-call backend in its handlers.
+// A body reads its operands after the header word at State::pc, and leaves pc at the operation that runs
+// next.
 //
 // Nothing here names an operation's semantics twice. A numeric operation runs its instruction's kernel
 // (ScalarKernel, by the opcode LoweringRows lowers to it); a fused comparison and branch runs its
@@ -481,7 +483,7 @@ template <OperationId Id, uint32_t Index>
 
 /// Goes on with the operation after @p Id's.
 template <OperationId Id>
-[[nodiscard]] inline Flow next(State& state) noexcept
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow next(State& state) noexcept
 {
     state.pc += operationRow(Id).words;
     return Flow::Continue;
@@ -489,7 +491,7 @@ template <OperationId Id>
 
 /// Polls at a loop back-edge, as every transfer to a loop label does.
 /// @return Flow::Continue to go on, or what leaving with the poll's trap gives.
-[[nodiscard]] inline Flow pollBackEdge(State& state) noexcept
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow pollBackEdge(State& state) noexcept
 {
     if (auto const polled = state.context->gate.poll(runtime::PollSite::LoopBackEdge, state.stepsLeft);
         !polled) [[unlikely]]
@@ -499,7 +501,7 @@ template <OperationId Id>
 
 /// Jumps to @p target, a branch's target word (BranchTargetMask), polling first where @p Poll says so.
 template <LoopPoll Poll>
-[[nodiscard]] inline Flow branchTo(State& state, Word target) noexcept
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow branchTo(State& state, Word target) noexcept
 {
     if constexpr (Poll == LoopPoll::Yes)
     {
@@ -519,7 +521,9 @@ inline void moveSlots(Slot* fp, uint32_t destination, uint32_t source, uint64_t 
 
 /// Writes what @p Kernel gives for @p operands to slot @p destination, and goes on; or leaves with its trap.
 template <OperationId Id, auto Kernel, typename... Operands>
-[[nodiscard]] inline Flow applyKernel(State& state, uint32_t destination, Operands... operands) noexcept
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow applyKernel(State& state,
+                                                        uint32_t destination,
+                                                        Operands... operands) noexcept
 {
     auto const result = Kernel(operands...);
     if constexpr (detail::IsExpected<std::remove_cv_t<decltype(result)>>)
@@ -539,7 +543,7 @@ template <OperationId Id, auto Kernel, typename... Operands>
 /// A numeric operation: its instruction's kernel over its operand slots, or over its left operand's slot and
 /// its immediate, into its destination slot.
 template <OperationId Id>
-[[nodiscard]] inline Flow numericOperation(State& state) noexcept
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow numericOperation(State& state) noexcept
 {
     constexpr auto RowIndex = detail::numericRowOf(Id);
     static_assert(RowIndex != detail::NoRow, "a numeric operation is some instruction's lowering");
@@ -579,8 +583,8 @@ using MemoryWord = std::conditional_t<
 /// width fit 64 bits and one comparison decides. A memory of i64 addresses (memory64) adds the two with a
 /// check for the carry, and compares the width against what is left.
 ///
-/// A predicate and no std::optional of the offset: GCC keeps an optional's value and flag in memory across the
-/// unlikely branch, and reads them back as one 16-byte load, which no store forwards (issue #21).
+/// A predicate and no std::optional of the offset: GCC keeps an optional's value and flag in memory across
+/// the unlikely branch, and reads them back as one 16-byte load, which no store forwards (issue #21).
 template <binary::AddressType Addressing, uint32_t Width>
 [[nodiscard]] constexpr bool accessFits(uint64_t address, uint64_t offset, uint64_t size) noexcept
 {
@@ -595,8 +599,8 @@ template <binary::AddressType Addressing, uint32_t Width>
 /// memory of @p size bytes.
 ///
 /// Spectre (docs/interpreter.md): the offset is masked by accessMask(), a data-dependent select computed from
-/// the same bound as the check but not from its outcome, which the compiler knows on the path the branch takes
-/// and would fold away.
+/// the same bound as the check but not from its outcome, which the compiler knows on the path the branch
+/// takes and would fold away.
 template <uint32_t Width>
 [[nodiscard]] constexpr uint64_t maskedOffset(uint64_t effective, uint64_t size) noexcept
 {
@@ -687,7 +691,7 @@ inline void storeVectorBytes(std::byte* bytes, runtime::V128 vector, [[maybe_unu
 /// @param lane The lane a lane access reads or writes; ignored by any other.
 /// @return Flow::Continue, or what leaving with OutOfBoundsMemoryAccess gives.
 template <OperationId Id>
-[[nodiscard]] inline Flow accessMemory(
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow accessMemory(
     State& state, std::byte* base, uint64_t size, uint64_t offset, [[maybe_unused]] uint8_t lane) noexcept
 {
     constexpr auto Row = LoweringRows[detail::memoryRowOf(Id)];
@@ -742,7 +746,7 @@ template <OperationId Id>
 /// A load or store of memory 0 (a Load or Store row's operation): its access to the registers' memory 0, at
 /// the lane its second immediate names where it is a lane access.
 template <OperationId Id>
-[[nodiscard]] inline Flow memoryOperation(State& state) noexcept
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow memoryOperation(State& state) noexcept
 {
     auto lane = uint8_t { 0 };
     if constexpr (operationRow(Id).immediates == 2)
@@ -782,7 +786,7 @@ namespace detail
 /// A load or store of a memory other than memory 0 (LoadIndexed, StoreIndexed): its memory 0 twin's access,
 /// to the memory's bytes as the store holds them now.
 template <OperationId Id>
-[[nodiscard]] inline Flow indexedMemoryOperation(State& state) noexcept
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow indexedMemoryOperation(State& state) noexcept
 {
     auto const named = indexedAccessOf(immediateOperand<Id, 1>(state.pc));
     auto const bytes = state.context->store.memory(state.context->instance->memories[named.memory]).bytes();
@@ -815,7 +819,7 @@ template <OperationId Id>
 /// after the explicit checks, so that code ahead of a mispredicted check sees empty ranges at the start: a
 /// speculative copy that moved host bytes into the guest's memory would hand them to its next load.
 template <OperationId Id>
-[[nodiscard]] inline Flow bulkOperation(State& state) noexcept
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow bulkOperation(State& state) noexcept
 {
     auto& context = *state.context;
     auto const& instance = *context.instance;
@@ -914,7 +918,7 @@ template <OperationId Id>
 /// read and written as 32 bits (narrowToAddressType()); an element read or written at the index
 /// elementChecked() masks, or OutOfBoundsTableAccess.
 template <OperationId Id>
-[[nodiscard]] inline Flow tableOperation(State& state) noexcept
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow tableOperation(State& state) noexcept
 {
     auto& context = *state.context;
     auto* fp = state.fp;
@@ -958,7 +962,7 @@ template <OperationId Id>
 /// A comparison fused with the br_if or if that consumes its result (FusionTable): br_if branches when the
 /// comparison holds, if continues at its target when it does not; to a loop label it polls first.
 template <OperationId Id>
-[[nodiscard]] inline Flow fusedBranch(State& state) noexcept
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow fusedBranch(State& state) noexcept
 {
     constexpr auto Fusion = FusionTable[detail::fusionRowOf(Id)];
     constexpr auto Kernel = ScalarKernel<Fusion.compare>;
@@ -985,7 +989,7 @@ template <OperationId Id>
 /// br_if, br_on_null and br_on_non_null (ConditionalBranchTable): when its condition holds it moves the
 /// label's values where it has to, polls to a loop label, and branches.
 template <OperationId Id>
-[[nodiscard]] inline Flow conditionalBranch(State& state) noexcept
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow conditionalBranch(State& state) noexcept
 {
     constexpr auto Branch = ConditionalBranchTable[detail::conditionalBranchRowOf(Id)];
     constexpr auto Loop = Id == Branch.branchLoop || Id == Branch.moveLoop ? LoopPoll::Yes : LoopPoll::No;
@@ -1008,7 +1012,7 @@ template <OperationId Id>
 
 /// br_table: the index chooses a label's record, the default's for an index past the others; the record
 /// names the target, where the values go, and whether the label is a loop's.
-[[nodiscard]] inline Flow branchTable(State& state) noexcept
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow branchTable(State& state) noexcept
 {
     constexpr auto Id = OperationId::BrTable;
     constexpr auto Words = operationRow(Id).words;
@@ -1028,7 +1032,7 @@ template <OperationId Id>
 /// A call (CallTable): names the callee as its row says, and calls it out of line (callFunction()), which
 /// leaves the registers at the callee's first operation, or after the call once a host function returned.
 template <OperationId Id>
-[[nodiscard]] inline Flow callOperation(State& state) noexcept
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow callOperation(State& state) noexcept
 {
     constexpr auto Row = CallTable[detail::callRowOf(Id)];
     auto site = CallSite { .callee = Row.callee,
@@ -1091,7 +1095,7 @@ namespace detail
 /// extract_lane of the lane its immediate names into a scalar slot, widened as the row says and a 32-bit
 /// scalar zero-extended, or a replace_lane of that lane by the scalar slot's low bits.
 template <OperationId Id>
-[[nodiscard]] inline Flow laneOperation(State& state) noexcept
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow laneOperation(State& state) noexcept
 {
     constexpr auto Row = SimdLaneTable[detail::simdLaneRowOf(Id)];
     using Lane = MemoryWord<Row.laneBytes>;
@@ -1131,7 +1135,7 @@ template <OperationId Id>
 /// word holds, a dedicated operator through its inline kernel, or i8x16.shuffle. Every operand is read before
 /// the result is written, as the result's slots are the first operand's.
 template <OperationId Id>
-[[nodiscard]] inline Flow simdOperation(State& state) noexcept
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow simdOperation(State& state) noexcept
 {
     auto* const fp = state.fp;
     auto const* pc = state.pc;
@@ -1205,7 +1209,7 @@ inline constexpr auto WideKernel<binary::Opcode::I64MulWideU> = &numerics::mulWi
 /// A wide-arithmetic operation (WideArithmeticTable): its kernel over its operands' slots, the result's low
 /// half to its destination slot and the high half to the slot after it, once every operand is read.
 template <OperationId Id>
-[[nodiscard]] inline Flow wideOperation(State& state) noexcept
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow wideOperation(State& state) noexcept
 {
     constexpr auto Kernel = WideKernel<WideArithmeticTable[detail::wideArithmeticRowOf(Id)].opcode>;
     auto* const fp = state.fp;
@@ -1227,7 +1231,7 @@ template <OperationId Id>
 /// operations, the drops, the reference operations, unconditional branches, if, br_table, return, throw and
 /// throw_ref.
 template <OperationId Id>
-[[nodiscard]] inline Flow specialOperation(State& state) noexcept
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow specialOperation(State& state) noexcept
 {
     auto* fp = state.fp;
     auto const* pc = state.pc;
@@ -1392,7 +1396,7 @@ template <OperationId Id>
 /// @param state The registers; pc is left at the operation that runs next.
 /// @return Flow::Continue to go on, or how execution stops.
 template <OperationId Id>
-[[nodiscard]] inline Flow operation(State& state) noexcept
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow operation(State& state) noexcept
 {
     if constexpr (detail::wideArithmeticRowOf(Id) != detail::NoRow)
         return wideOperation<Id>(state);
