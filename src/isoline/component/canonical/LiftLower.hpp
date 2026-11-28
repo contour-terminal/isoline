@@ -107,7 +107,10 @@ struct LiftContext
 
 /// Writes bytes into a block of guest memory in order, through a buffer: one write() per BufferBytes,
 /// and the context's BulkPolls counts every byte written. No view of guest memory is kept: a `realloc`
-/// between two writes may move or grow the memory.
+/// between two writes may move or grow the memory. The buffer is allocated at the first put(), unzeroed:
+/// every byte of it written is read only after it is written, and zeroing 4 KiB per lowered string or list
+/// cost more than lowering a short one. It is not charged: one per block being lowered, as many as the
+/// nesting the type's depth cap allows, as the stack buffer it replaces was.
 class BlockWriter
 {
   public:
@@ -146,9 +149,9 @@ class BlockWriter
     LiftContext* _context;
     uint32_t _block;
     uint32_t _size;
-    uint64_t _flushed = 0;   ///< The offset the buffer's first byte goes to.
-    std::size_t _filled = 0; ///< The bytes buffered.
-    std::array<std::byte, BufferBytes> _buffer {};
+    uint64_t _flushed = 0;                ///< The offset the buffer's first byte goes to.
+    std::size_t _filled = 0;              ///< The bytes buffered.
+    std::unique_ptr<std::byte[]> _buffer; ///< BufferBytes, unzeroed; allocated at the first put().
 };
 
 /// Lifts values of @p types from core values (definitions.py's lift_flat_values): flat when their
