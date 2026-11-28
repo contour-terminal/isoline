@@ -139,8 +139,8 @@ struct StateSnapshot
 struct CommandOutput
 {
     int32_t exitCode = 0;
-    std::vector<uint8_t> standardOutput;
-    std::vector<uint8_t> standardError;
+    std::vector<uint8_t> standardOutput {};
+    std::vector<uint8_t> standardError {};
 };
 
 /// host.command-error.
