@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <memory_resource>
 #include <span>
 
@@ -58,6 +59,17 @@ inline constexpr auto SlotBytesPerValue = uint64_t { 2 * sizeof(Slot) };
 ///
 /// An instance is not thread-safe: its depth counter belongs to one thread at a time. Threads that execute
 /// concurrently each use an interpreter of their own.
+/// What an invocation's frame records and slot-chunk list are kept in between invocations (Interpreter.cpp).
+class InvocationStorage;
+
+/// Destroys an InvocationStorage, which only Interpreter.cpp defines.
+struct InvocationStorageDeleter
+{
+    /// Destroys @p storage.
+    /// @param storage The storage; may be null.
+    void operator()(InvocationStorage* storage) const noexcept;
+};
+
 class Interpreter final: public runtime::ICodeExecutor
 {
   public:
@@ -116,6 +128,12 @@ class Interpreter final: public runtime::ICodeExecutor
 
     /// What memoryRefreshes() reports.
     uint64_t _memoryRefreshes = 0;
+
+    /// The storage the last invocation that ended left for the next: its first block of frame records and the
+    /// capacity of its slot-chunk list, so that a host-to-guest call allocates neither. An invocation takes
+    /// it while it runs; one nested in it (a host function's re-entry) finds none and allocates its own, and
+    /// gives nothing back. Never the slot chunks themselves: those an invocation frees when it ends.
+    std::unique_ptr<InvocationStorage, InvocationStorageDeleter> _spare;
 };
 
 } // namespace isoline::interpreter
