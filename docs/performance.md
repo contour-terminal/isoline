@@ -7,14 +7,15 @@ else edits them.
 
 ## The bar
 
-On the reference machine (the owner's Linux x86-64 desktop): the geomean, over the 19 shootout guests, of
-`isoline-interpreter-<best dispatch>`'s time per iteration over `wamr-contour`'s is at most 1.00. The secondary target:
-`isoline-interpreter-switch`, built by Clang and by GCC, at most 1.25 over `wamr-contour`. Both are
-published, not blocking: a miss is tuned in a follow-up. The micro-kernels are reported apart, and the SIMD
-micro-kernel has no WAMR column, as Contour's WAMR is built without SIMD. The bar line states how many
-shootout guests it is computed over, and a run with ratios over fewer than all 19
-(`BAR_MINIMUM_SHOOTOUT_GUESTS`) gets no bar verdict, only the reason. Wasmtime's numbers are
-information: being at or above Wasmtime is the compiler's bar, from P5.
+On the reference machine (the owner's Linux x86-64 desktop): every dispatch row, `isoline-interpreter-<dispatch>`
+built by Clang and by GCC (switch, threaded and tailcall), has a geomean over the 19 shootout guests of its time per
+iteration over `wamr-contour`'s below 1.00, measured on a quiet machine (A/A below 2 %); the best of them is the bar
+line. The owner's ruling (Task 19b) holds Switch to it too: every row ahead of Contour's WAMR. The micro-kernels are
+reported apart, and the SIMD micro-kernel has no WAMR column, as Contour's WAMR is built without SIMD. The bar line
+states how many shootout guests it is computed over, and a run with ratios over fewer than all 19
+(`BAR_MINIMUM_SHOOTOUT_GUESTS`) gets no bar verdict, only the reason. Every tree a run takes binaries from carries
+the commit it was built from (`benchmark.py build`'s stamp), which `run` checks against the checkout and records.
+Wasmtime's numbers are information: being at or above Wasmtime is the compiler's bar, from P5.
 
 ## The guests
 

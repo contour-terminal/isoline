@@ -174,10 +174,59 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(verdict["best"], "isoline-interpreter-tailcall")
         self.assertAlmostEqual(verdict["geomeans"]["isoline-interpreter-tailcall"], 0.9583, places=4)
         self.assertTrue(verdict["met"])
-        self.assertEqual(set(verdict["secondary"]), {"isoline-interpreter-switch", "isoline-interpreter-switch-gcc"})
-        self.assertTrue(verdict["secondary"]["isoline-interpreter-switch"]["met"])
-        self.assertFalse(verdict["secondary"]["isoline-interpreter-switch-gcc"]["met"])
+        # Switch is a dispatch row as every other, held to the bar on its own.
+        self.assertNotIn("secondary", verdict)
+        self.assertFalse(verdict["dispatches"]["isoline-interpreter-switch"]["met"])
+        self.assertFalse(verdict["dispatches"]["isoline-interpreter-switch-gcc"]["met"])
+        self.assertTrue(verdict["dispatches"]["isoline-interpreter-tailcall"]["met"])
         self.assertFalse(benchmark.barVerdict(kernelsOf([1.2, 1.1]), list(benchmark.RUNNERS), minimum=2)["met"])
+
+    def test_every_dispatch_row_is_held_to_the_bar(self):
+        # Each best-role runner is a dispatch row, held to the bar on its own: below 1.00, whichever is best.
+        kernels = kernelsOf([0.8, 0.9, 1.0])
+        for name, entry in kernelsOf([1.0, 1.0, 1.0], runner="isoline-interpreter-threaded-gcc").items():
+            kernels[name]["runners"].update({k: v for k, v in entry["runners"].items() if k != "wamr-contour"})
+        verdict = benchmark.barVerdict(kernels, list(benchmark.RUNNERS), minimum=3)
+        self.assertEqual(set(verdict["dispatches"]), {"isoline-interpreter-tailcall", "isoline-interpreter-threaded-gcc"})
+        self.assertTrue(verdict["dispatches"]["isoline-interpreter-tailcall"]["met"])
+        self.assertFalse(verdict["dispatches"]["isoline-interpreter-threaded-gcc"]["met"])
+        self.assertEqual(verdict["best"], "isoline-interpreter-tailcall")
+        for entry in kernels.values():
+            for row in entry["runners"].values():
+                row.update({"iterations": 10, "cold_start": 0.01})
+        report = benchmark.reportMarkdown({
+            "kernels": kernels, "runners": [r.name for r in benchmark.RUNNERS], "bar": verdict, "runs": 1, "aa": {},
+            "provenance": {"machine": {"machine": "x86_64"}, "flags": []}})
+        self.assertIn("**Dispatch row** (geomean over 3 shootout guests over wamr-contour, below 1.00): "
+                      "isoline-interpreter-threaded-gcc at 1.0000, missed.", report)
+        # Every dispatch the interpreter compiles has a row under each compiler that builds it.
+        names = {r.name for r in benchmark.RUNNERS if "best" in r.roles}
+        self.assertEqual(names, {f"isoline-interpreter-{d}{c}" for d in ("switch", "threaded", "tailcall")
+                                 for c in ("", "-gcc")})
+
+    def test_run_refuses_a_tree_built_from_another_commit(self):
+        # Every tree carries the source it was built from (build's stamp); run takes binaries only from trees of
+        # the checkout's own commit and state, and records both in the JSON.
+        head = {"commit": "a" * 40, "dirty": False}
+        with tempfile.TemporaryDirectory() as directory:
+            trees = {"clang": pathlib.Path(directory) / "c", "gcc": pathlib.Path(directory) / "g"}
+            for tree in trees.values():
+                benchmark.writeStamp(tree, head)
+            runners = [benchmark.runnerNamed("isoline-interpreter-tailcall"),
+                       benchmark.runnerNamed("isoline-interpreter-threaded-gcc")]
+            self.assertEqual(benchmark.checkStamps(trees, runners, head),
+                             {"source": head, "trees": {"clang": head, "gcc": head}})
+            benchmark.writeStamp(trees["gcc"], {"commit": "b" * 40, "dirty": False})
+            with self.assertRaises(benchmark.Refused):
+                benchmark.checkStamps(trees, runners, head)
+            # A tree only a runner not selected comes from is not checked.
+            self.assertEqual(set(benchmark.checkStamps(trees, runners[:1], head)["trees"]), {"clang"})
+            benchmark.writeStamp(trees["clang"], {"commit": "a" * 40, "dirty": True})
+            with self.assertRaises(benchmark.Refused):
+                benchmark.checkStamps(trees, runners[:1], head)
+            (trees["clang"] / benchmark.STAMP_FILE).unlink()
+            with self.assertRaises(benchmark.Refused):
+                benchmark.checkStamps(trees, runners[:1], head)
 
     def test_bar_refuses_too_few_shootout_guests(self):
         self.assertEqual(benchmark.BAR_MINIMUM_SHOOTOUT_GUESTS, 19)
@@ -364,6 +413,11 @@ class BenchmarkTest(unittest.TestCase):
         wamr = str(pathlib.Path("/c") / "benchmarks/wamr/wamr-contour/isoline-benchmark-wamr")
         self.assertEqual(commandOf(benchmark.runnerNamed("isoline-interpreter-switch-gcc"), g, 5, 1),
                          [isoline, path, "5", "--engine", "interpreter", "--dispatch", "switch"])
+        self.assertEqual(commandOf(benchmark.runnerNamed("isoline-interpreter-threaded"), g, 5, 1),
+                         [str(pathlib.Path("/c") / "benchmarks/isoline-benchmark"), path, "5", "--engine",
+                          "interpreter", "--dispatch", "threaded"])
+        self.assertEqual(commandOf(benchmark.runnerNamed("isoline-interpreter-tailcall-gcc"), g, 5, 1),
+                         [isoline, path, "5", "--engine", "interpreter", "--dispatch", "tailcall"])
         self.assertEqual(commandOf(benchmark.runnerNamed("wamr-contour"), g, 5, 3),
                          [wamr, path, "5", "--invocations", "3"])
         self.assertEqual(commandOf(benchmark.runnerNamed("wasmtime"), g, 5, 1),

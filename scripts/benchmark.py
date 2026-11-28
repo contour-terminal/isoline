@@ -14,12 +14,14 @@ spread of 2 % or more between the two medians says the machine was not quiet, an
 (exit status 3).
 
 The bar (published, not blocking: the owner's ruling is that a miss is tuned in a follow-up): the geomean over
-the shootout guests of the best interpreter dispatch's time over wamr-contour's is at most 1.00; the switch
-dispatch's (Clang and GCC) at most 1.25. The micro-kernels are reported apart, and the SIMD guest has no
-WAMR column.
+the shootout guests of the best interpreter dispatch's time over wamr-contour's is at most 1.00, and every
+dispatch row's (switch, threaded and tailcall, by Clang and by GCC) is below 1.00 (Task 19b). The micro-kernels
+are reported apart, and the SIMD guest has no WAMR column.
 
 Every C and C++ build of the runners takes the one flag table (FLAG_TABLE), recorded in benchmark.json with
 the compilers' versions; `build` configures the trees with it.
+`build` stamps each tree with the commit it was built from and whether the checkout was dirty (STAMP_FILE);
+`run` refuses a tree whose stamp is not the checkout's, and records the source and every tree's stamp.
 
 Usage: python3 -I scripts/benchmark.py build [--jobs N] [--pace-scheduler HOST:PORT]
        python3 -I scripts/benchmark.py run [--runners a,b,...] [--guests a,b,...] [--runs 10] [--core 2]
@@ -126,8 +128,8 @@ class Runner:
 
     kind is isoline, wamr or wasmtime (how the command is formed and its output read); build is the tree its
     binary comes from (empty for the pinned Wasmtime); arguments follow the guest and the iterations. Its
-    roles are baseline (wamr-contour, the denominator), best (a candidate for the bar's best dispatch),
-    secondary (held to the secondary target) or information. simd says whether it runs the SIMD guest."""
+    roles are baseline (wamr-contour, the denominator), best (a dispatch row: a candidate for the bar's best
+    dispatch, and held to the bar on its own, Switch's included: every dispatch row, the owner's ruling) or information. simd says whether it runs the SIMD guest."""
     name: str
     kind: str
     build: str
@@ -143,10 +145,16 @@ WAMR_BINARY = "benchmarks/wamr/wamr-{variant}/isoline-benchmark-wamr"
 RUNNERS = (
     Runner("isoline-interpreter-tailcall", "isoline", "clang", ("--engine", "interpreter", "--dispatch", "tailcall"),
            ("best",), True),
+    Runner("isoline-interpreter-tailcall-gcc", "isoline", "gcc", ("--engine", "interpreter", "--dispatch", "tailcall"),
+           ("best",), True),
+    Runner("isoline-interpreter-threaded", "isoline", "clang", ("--engine", "interpreter", "--dispatch", "threaded"),
+           ("best",), True),
+    Runner("isoline-interpreter-threaded-gcc", "isoline", "gcc", ("--engine", "interpreter", "--dispatch", "threaded"),
+           ("best",), True),
     Runner("isoline-interpreter-switch", "isoline", "clang", ("--engine", "interpreter", "--dispatch", "switch"),
-           ("best", "secondary"), True),
+           ("best",), True),
     Runner("isoline-interpreter-switch-gcc", "isoline", "gcc", ("--engine", "interpreter", "--dispatch", "switch"),
-           ("secondary",), True),
+           ("best",), True),
     Runner("isoline-reference", "isoline", "clang", ("--engine", "reference"), ("information",), True),
     Runner("wamr-contour", "wamr", "clang", ("contour",), ("baseline",), False),
     Runner("wamr-classic", "wamr", "clang", ("classic",), ("information",), False),
@@ -154,10 +162,9 @@ RUNNERS = (
     Runner("wasmtime", "wasmtime", "", (), ("information",), True),
 )
 
-# The bar (spec §9): the geomean over the shootout guests of the best dispatch over wamr-contour, and of each
-# secondary runner over it. Published, never an exit status (the owner's ruling).
+# The bar (spec §9): the geomean over the shootout guests of the best dispatch over wamr-contour, and of every
+# dispatch row on its own (below it). Published, never an exit status (the owner's ruling).
 BAR = 1.00
-SECONDARY_TARGET = 1.25
 # The A/A spread a runner's two medians may differ by before the run is repeated.
 AA_SPREAD_LIMIT = 0.02
 AA_VERDICT_REPEAT = "repeat on a quieter machine"
@@ -379,18 +386,18 @@ def ratiosOver(kernels, runner, baseline, group="shootout"):
 
 
 def barVerdict(kernels, runners, minimum=BAR_MINIMUM_SHOOTOUT_GUESTS):
-    """The bar and the secondary target over the shootout guests: the geomean of each best-role and
-    secondary-role runner over the baseline; the best dispatch is the best-role runner of the lowest geomean.
+    """The bar over the shootout guests: the geomean of each best-role runner (a dispatch row) over the baseline,
+    each held to the bar on its own; the best dispatch is the best-role runner of the lowest geomean.
     Micro-kernels do not enter; a guest the baseline did not run (the SIMD one) has no ratio. A runner with
     ratios over fewer than minimum shootout guests gets no geomean, and the verdict says why ("refused")."""
     baseline = next((r.name for r in runners if "baseline" in r.roles), None)
-    result = {"baseline": baseline, "bar": BAR, "secondary_target": SECONDARY_TARGET, "minimum": minimum,
-              "guests": {}, "geomeans": {}, "best": None, "met": None, "secondary": {}, "refused": []}
+    result = {"baseline": baseline, "bar": BAR, "minimum": minimum, "guests": {}, "geomeans": {}, "best": None,
+              "met": None, "dispatches": {}, "refused": []}
     if baseline is None:
         result["refused"].append("no baseline runner (wamr-contour) ran")
         return result
     for runner in runners:
-        if "best" not in runner.roles and "secondary" not in runner.roles:
+        if "best" not in runner.roles:
             continue
         ratios = ratiosOver(kernels, runner.name, baseline)
         result["guests"][runner.name] = len(ratios)
@@ -405,10 +412,9 @@ def barVerdict(kernels, runners, minimum=BAR_MINIMUM_SHOOTOUT_GUESTS):
         best = min(candidates, key=candidates.get)
         result["best"] = best
         result["met"] = candidates[best] <= BAR
-    for runner in runners:
-        if "secondary" in runner.roles and runner.name in result["geomeans"]:
-            value = result["geomeans"][runner.name]
-            result["secondary"][runner.name] = {"geomean": value, "met": value <= SECONDARY_TARGET}
+    # Every dispatch row ahead of the baseline, not only the best (the owner's ruling, Task 19b).
+    for name, value in candidates.items():
+        result["dispatches"][name] = {"geomean": value, "met": value < BAR}
     return result
 
 
@@ -639,12 +645,12 @@ def reportMarkdown(result, instructions=None):
         lines.append(f"**Bar** (geomean over the {gate['guests'][gate['best']]} shootout guests of the best "
                      f"dispatch over {baseline}, at most {gate['bar']:.2f}): {gate['best']} at "
                      f"{gate['geomeans'][gate['best']]:.4f}, {verdict}.")
+    for name, row in gate.get("dispatches", {}).items():
+        verdict = "met" if row["met"] else "missed"
+        lines.append(f"**Dispatch row** (geomean over {gate['guests'][name]} shootout guests over {baseline}, below "
+                     f"{gate['bar']:.2f}): {name} at {row['geomean']:.4f}, {verdict}.")
     for refusal in gate.get("refused", []):
         lines.append(f"**No bar verdict**: {refusal}.")
-    for name, secondary in gate["secondary"].items():
-        verdict = "met" if secondary["met"] else "missed"
-        lines.append(f"**Secondary target** (over {gate['guests'][name]} shootout guests, at most "
-                     f"{gate['secondary_target']:.2f}): {name} at {secondary['geomean']:.4f}, {verdict}.")
     lines += ["", "Each cell is the median time per iteration (the median of t(N) - t(0), over the runner's own N, "
               f"in parentheses), and its ratio over {baseline}'s.", ""]
     for group, title in (("shootout", "Shootout guests"), ("micro", "Micro-kernels")):
@@ -738,6 +744,46 @@ def compareInstructions(baseline, measured, tolerance=INSTRUCTION_TOLERANCE):
     return moved
 
 
+# ---- the source stamp ------------------------------------------------------------------------------------
+
+# Where build records, in each tree, the source the tree was built from; run refuses a tree of another.
+STAMP_FILE = "isoline-benchmark-stamp.json"
+
+
+def sourceStamp(git=None):
+    """The checkout's source: HEAD's commit, and whether tracked files differ from it (dirty)."""
+    def runGit(*arguments):
+        return subprocess.run(["git", "-C", str(ROOT), *arguments], capture_output=True, text=True,
+                              check=True).stdout
+    git = git or runGit
+    return {"commit": git("rev-parse", "HEAD").strip(),
+            "dirty": bool(git("status", "--porcelain", "--untracked-files=no").strip())}
+
+
+def writeStamp(tree, stamp):
+    """Records @p stamp as the source the tree at @p tree was built from."""
+    pathlib.Path(tree).mkdir(parents=True, exist_ok=True)
+    (pathlib.Path(tree) / STAMP_FILE).write_text(json.dumps(stamp, indent=2) + "\n")
+
+
+def checkStamps(trees, runners, source):
+    """The stamps of the trees the selected runners take binaries from, checked against @p source, the checkout
+    now: a tree without a stamp, or built from another commit or another state of the tracked files (a dirty
+    stamp or checkout that is not the other's), is refused, as its binaries are not the source's. Returns what
+    benchmark.json records: the source and each tree's stamp."""
+    stamps = {}
+    for build in sorted({runner.build for runner in runners if runner.build}):
+        path = pathlib.Path(trees[build]) / STAMP_FILE
+        if not path.is_file():
+            raise Refused(f"{trees[build]} has no {STAMP_FILE}: build it with `benchmark.py build`")
+        stamp = json.loads(path.read_text())
+        if stamp != source:
+            raise Refused(f"{trees[build]} was built from {stamp}, not from the checkout's {source}: "
+                          "build it again with `benchmark.py build`")
+        stamps[build] = stamp
+    return {"source": source, "trees": stamps}
+
+
 # ---- the commands ----------------------------------------------------------------------------------------
 
 def treesOf(arguments):
@@ -769,6 +815,7 @@ def selected(arguments, guests):
 def commandRun(arguments):
     guests = checkGuests()
     runners, guests = selected(arguments, guests)
+    stamps = checkStamps(treesOf(arguments), runners, sourceStamp())
     wasmtime = wasmtimePath() if any(r.kind == "wasmtime" for r in runners) else None
     timer = Timer(commandFactory(treesOf(arguments), wasmtime), ProcessExecutor(), time.monotonic,
                   [part.format(core=arguments.core) for part in PIN_COMMAND])
@@ -783,7 +830,7 @@ def commandRun(arguments):
     aa = aaVerdict(spreadsOf(kernels, runners)) if not arguments.no_aa else {}
     result = {"schema": 1, "date": time.strftime("%Y-%m-%d"), "runs": arguments.runs,
               "runners": [r.name for r in runners], "kernels": kernels, "aa": aa,
-              "bar": barVerdict(kernels, runners), "provenance": provenance(guests)}
+              "bar": barVerdict(kernels, runners), "provenance": {**provenance(guests), "source": stamps}}
     pathlib.Path(arguments.json).parent.mkdir(parents=True, exist_ok=True)
     pathlib.Path(arguments.json).write_text(json.dumps(result, indent=2) + "\n")
     print(f"wrote {arguments.json}", file=sys.stderr)
@@ -896,8 +943,10 @@ def commandBuild(arguments):
             configure.append(f"-DISOLINE_BENCHMARK_WAMR_ARCHIVE={arguments.wamr_archive}")
         subprocess.run(configure, check=True)
         targets = ["isoline-benchmark", "isoline-benchmark-simd-lanes", "wamr-contour", "wamr-classic", "wamr-default"]
+        stamp = sourceStamp()
         subprocess.run(["cmake", "--build", str(build.directory), "-j", str(arguments.jobs), "--target", *targets],
                        check=True)
+        writeStamp(build.directory, stamp)
     return 0
 
 
