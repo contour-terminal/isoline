@@ -441,7 +441,7 @@ class Store
 
     /// The limits the store was constructed with.
     /// @return Its StoreLimits.
-    [[nodiscard]] StoreLimits const& limits() const noexcept;
+    [[nodiscard]] StoreLimits const& limits() const noexcept { return _limits; }
 
     /// How much of @p limit the store holds: what an embedder reads before adding to a budget the
     /// guests share. StackValues reads the static costs of the frames in progress (chargeFrame()),
@@ -638,7 +638,7 @@ class Store
     /// and size it returned when the generation was last read. Like the rest of the store, it is read and
     /// changed by the one thread that uses the store at a time.
     /// @return The generation.
-    [[nodiscard]] uint64_t memoryGeneration() const noexcept;
+    [[nodiscard]] uint64_t memoryGeneration() const noexcept { return _memoryGeneration; }
 
     /// Where memoryGeneration() is kept: for generated code (P5), which loads the generation itself rather
     /// than calling memoryGeneration(). The address is stable for the store's lifetime (a store is neither
