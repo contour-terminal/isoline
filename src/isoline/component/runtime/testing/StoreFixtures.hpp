@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -696,6 +697,48 @@ inline constexpr auto LiftFailureExports = std::to_array<std::string_view>({
         std::ignore = root.exportItem(
             std::string { name }, Sort::Func, root.aliasExport(aInstance, std::string { name }, Sort::Func));
     return root.build();
+}
+
+/// A component exporting `get: func() -> string`, lifted in UTF-16 from a module that fills @p codeUnits
+/// code units of U+6161 (three bytes in UTF-8, the most one UTF-16 unit takes) and returns them: the longest
+/// conversion to UTF-8 per byte a lift does.
+/// @param codeUnits The string's code units.
+/// @return Its bytes.
+[[nodiscard]] inline std::vector<std::byte> longUtf16Getter(uint32_t codeUnits)
+{
+    constexpr auto PageBytes = uint64_t { 65536 };
+    constexpr auto At = uint32_t { 16 }; // the string; its pointer and length at 0
+    auto const bytes = uint64_t { codeUnits } * 2;
+    auto builder = binary::testing::ComponentBuilder {};
+    auto const core =
+        builder.coreInstantiate(builder.coreModule(coreModule(std::format(R"((module
+      (memory (export "mem") {})
+      (func (export "realloc") (param i32 i32 i32 i32) (result i32) (i32.const 0))
+      (func (export "get") (result i32)
+        (memory.fill (i32.const {}) (i32.const 0x61) (i32.const {}))
+        (i32.store (i32.const 0) (i32.const {}))
+        (i32.store (i32.const 4) (i32.const {}))
+        (i32.const 0))))",
+                                                                          ((At + bytes) / PageBytes) + 1,
+                                                                          At,
+                                                                          bytes,
+                                                                          At,
+                                                                          codeUnits))),
+                                {});
+    auto const options = std::vector {
+        option(binary::CanonOptionKind::Memory,
+               builder.aliasCoreExport(core, "mem", binary::CoreSort::Memory)),
+        option(binary::CanonOptionKind::Realloc,
+               builder.aliasCoreExport(core, "realloc", binary::CoreSort::Func)),
+        option(binary::CanonOptionKind::Utf16),
+    };
+    std::ignore =
+        builder.exportItem("get",
+                           binary::Sort::Func,
+                           builder.canonLift(builder.aliasCoreExport(core, "get", binary::CoreSort::Func),
+                                             options,
+                                             functionType(builder, {}, binary::PrimitiveValueType::String)));
+    return builder.build();
 }
 
 } // namespace isoline::component::runtime::testing

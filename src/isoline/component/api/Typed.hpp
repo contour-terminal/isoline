@@ -3,10 +3,12 @@
 
 // Typed C++ bindings over the embedding API (P9): component values as C++ values, host functions as
 // noexcept callables, exports as typed function objects, and resources as move-only owns and copyable
-// borrows. Every conversion goes through canonical::Values (one copy each way), driven by one TypeOf row
-// per C++ type: type() interns its component type in a linker's arena, write() gives a ValueBuilder its
-// steps, read() takes a ValueView apart (iterating children()), and matches() checks a type of another
-// arena, such as a component's, against it.
+// borrows, driven by one TypeOf row per C++ type: type() interns its component type in a linker's arena,
+// and matches() checks a type of another arena, such as a component's, against it. A signature whose values
+// hold no handle takes the direct route (D7's rule, TypedAbi.hpp): shape(), flattening(), lower(), store(),
+// lift() and load() move a value straight between C++ and the callee's core values and memory. One holding
+// an own or a borrow goes through canonical::Values, whose handle tables track them: write() gives a
+// ValueBuilder its steps, and read() takes a ValueView apart (iterating children()).
 
 #include <core/Assert.hpp>
 
@@ -33,12 +35,15 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/Inline.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/component/Limits.hpp>
 #include <isoline/component/api/CallError.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/api/Linker.hpp>
+#include <isoline/component/api/TypedAbi.hpp>
 #include <isoline/component/canonical/Layout.hpp>
+#include <isoline/component/canonical/LiftLower.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/types/TypeArena.hpp>
@@ -655,6 +660,399 @@ namespace detail
         canonical::Values const* _values;
     };
 
+    // ---- the direct route (TypedAbi.hpp): each row's shape, flattening, checks, lowering and lift
+
+    /// Whether @p T's row lowers and lifts directly, without a canonical::Values: every row but the
+    /// handles', and every compound of rows that do. A value that crosses a call as a handle takes the
+    /// Values route, whose handle tables track it.
+    template <typename T>
+    concept IsDirectRow = requires { TypeOf<T>::shape(); };
+
+    /// Whether a payload lowers and lifts directly: none (Unit), or a direct row.
+    template <typename T>
+    concept IsDirectPayload = std::is_same_v<T, Unit> || IsDirectRow<T>;
+
+    /// The footprint of a payload: none for Unit.
+    template <typename T>
+    [[nodiscard]] consteval Shape payloadShape() noexcept
+    {
+        if constexpr (std::is_same_v<T, Unit>)
+            return Shape {};
+        else
+            return TypeOf<T>::shape();
+    }
+
+    /// The flattening of a payload: none for Unit.
+    template <typename T>
+    [[nodiscard]] consteval auto payloadFlattening() noexcept
+    {
+        if constexpr (std::is_same_v<T, Unit>)
+            return std::array<CoreValueKind, 0> {};
+        else
+            return TypeOf<T>::flattening();
+    }
+
+    /// The scratch buffers a payload's lowering or lift leases at once at most: none for Unit.
+    template <typename T>
+    [[nodiscard]] consteval std::size_t payloadScratchDepth() noexcept
+    {
+        if constexpr (std::is_same_v<T, Unit>)
+            return 0;
+        else
+            return TypeOf<T>::scratchDepth();
+    }
+
+    /// Whether @p value may cross a call (a char is a scalar value, a string UTF-8, an enum one of its
+    /// cases, a flags value none of its bits past its labels, a list at most 2^32 - 1 long): what the
+    /// Values route's builder refuses otherwise, before the call begins.
+    template <typename T>
+    [[nodiscard]] bool isValidPayload(T const& value) noexcept
+    {
+        if constexpr (std::is_same_v<T, Unit>)
+            return true;
+        else
+            return TypeOf<T>::isValid(value);
+    }
+
+    /// Lowers a payload into flat core values: nothing for Unit.
+    template <typename T>
+    [[nodiscard]] std::expected<void, Trap> lowerPayload(Lowering& lowering, T const& value, FlatWriter& out)
+    {
+        if constexpr (std::is_same_v<T, Unit>)
+            return {};
+        else
+            return TypeOf<T>::lower(lowering, value, out);
+    }
+
+    /// Stores a payload at @p at, its footprint: nothing for Unit.
+    template <typename T>
+    [[nodiscard]] std::expected<void, Trap> storePayload(Lowering& lowering,
+                                                         T const& value,
+                                                         std::span<std::byte> at)
+    {
+        if constexpr (std::is_same_v<T, Unit>)
+            return {};
+        else
+            return TypeOf<T>::store(lowering, value, at);
+    }
+
+    /// Lifts a payload from flat core values, counting its value's bytes: Unit for none.
+    template <typename T>
+    [[nodiscard]] std::expected<T, Trap> liftPayload(Lifting& lifting, FlatReader& in)
+    {
+        if constexpr (std::is_same_v<T, Unit>)
+            return Unit {};
+        else
+        {
+            lifting.count(TypeOf<T>::valueBytes());
+            return TypeOf<T>::lift(lifting, in);
+        }
+    }
+
+    /// Loads a payload from @p at, its footprint, counting its value's bytes: Unit for none.
+    template <typename T>
+    [[nodiscard]] std::expected<T, Trap> loadPayload(Lifting& lifting, std::span<std::byte const> at)
+    {
+        if constexpr (std::is_same_v<T, Unit>)
+            return Unit {};
+        else
+        {
+            lifting.count(TypeOf<T>::valueBytes());
+            return TypeOf<T>::load(lifting, at);
+        }
+    }
+
+    /// Lifts one value of each of @p Ts in order, @p liftOne lifting the I-th (called as
+    /// `liftOne.template operator()<I, T>()`), and stops at the first trap.
+    template <typename... Ts, typename LiftOne>
+    [[nodiscard]] std::expected<std::tuple<Ts...>, Trap> liftEach(LiftOne const& liftOne)
+    {
+        auto values = std::tuple<std::optional<Ts>...> {};
+        auto failure = std::optional<Trap> {};
+        [&]<std::size_t... Index>(std::index_sequence<Index...>) {
+            // Unused for no values, whose fold expands to nothing.
+            [[maybe_unused]] auto const one = [&]<std::size_t I>() {
+                if (failure)
+                    return;
+                using T = std::tuple_element_t<I, std::tuple<Ts...>>;
+                auto value = liftOne.template operator()<I, T>();
+                if (value)
+                    std::get<I>(values).emplace(std::move(*value));
+                else
+                    failure = std::move(value.error());
+            };
+            (one.template operator()<Index>(), ...);
+        }(std::index_sequence_for<Ts...> {});
+        if (failure)
+            return std::unexpected { std::move(*failure) };
+        return std::apply([](auto&... value) { return std::tuple<Ts...> { std::move(*value)... }; }, values);
+    }
+
+    /// Runs @p step for each of @p Ts's indices in order, and stops at the first trap.
+    template <std::size_t Count, typename Step>
+    [[nodiscard]] std::expected<void, Trap> forEachIndex(Step const& step)
+    {
+        auto failure = std::optional<Trap> {};
+        [&]<std::size_t... Index>(std::index_sequence<Index...>) {
+            [[maybe_unused]] auto const one = [&]<std::size_t I>() {
+                if (failure)
+                    return;
+                if (auto done = step.template operator()<I>(); !done)
+                    failure = std::move(done.error());
+            };
+            (one.template operator()<Index>(), ...);
+        }(std::make_index_sequence<Count> {});
+        if (failure)
+            return std::unexpected { std::move(*failure) };
+        return {};
+    }
+
+    /// Lowers a list's @p count elements into a block the side's `realloc` allocates (store_list_into_range),
+    /// @p storeOne storing the I-th at the footprint it is given, zeroed first; the elements go through a
+    /// scratch buffer, one write per buffer, so no element straddles a write.
+    /// @return The block's address and @p count.
+    template <typename StoreOne>
+    [[nodiscard]] std::expected<std::pair<uint32_t, uint32_t>, Trap> lowerElements(Lowering& lowering,
+                                                                                   std::size_t count,
+                                                                                   Shape element,
+                                                                                   StoreOne const& storeOne)
+    {
+        auto const block = allocate(lowering, uint64_t { count } * element.size, element.alignment);
+        if (!block)
+            return std::unexpected { block.error() };
+        auto const length = static_cast<uint32_t>(count);
+        // No component type is empty: an element takes a byte at least.
+        Require(element.size != 0);
+        if (count == 0)
+            return std::pair { *block, length };
+        auto const lease = lowering.context.scratch.lease();
+        auto const perBuffer = canonical::ScratchPool::BufferBytes / element.size;
+        auto written = std::size_t { 0 };
+        while (written < count)
+        {
+            auto const elements = std::min(perBuffer, count - written);
+            auto const buffer = lease.bytes().first(elements * element.size);
+            std::ranges::fill(buffer, std::byte {});
+            for (auto const index: std::views::iota(std::size_t { 0 }, elements))
+            {
+                if (auto stored =
+                        storeOne(written + index, buffer.subspan(index * element.size, element.size));
+                    !stored)
+                    return std::unexpected { std::move(stored.error()) };
+            }
+            auto const address = static_cast<uint32_t>(*block + (written * element.size));
+            if (auto flushed = writeBlock(lowering, address, buffer); !flushed)
+                return std::unexpected { std::move(flushed.error()) };
+            written += elements;
+        }
+        return std::pair { *block, length };
+    }
+
+    /// Lifts a list's @p length elements from @p address (load_list_from_range), checked whole first, then
+    /// read a scratch buffer at a time, @p loadOne loading each element from its footprint in order.
+    template <typename LoadOne>
+    [[nodiscard]] std::expected<void, Trap> liftElements(
+        Lifting& lifting, uint32_t address, uint32_t length, Shape element, LoadOne const& loadOne)
+    {
+        // No component type is empty: an element takes a byte at least.
+        Require(element.size != 0);
+        auto const lease = lifting.context().scratch.lease();
+        auto const perBuffer = canonical::ScratchPool::BufferBytes / element.size;
+        auto read = std::size_t { 0 };
+        while (read < length)
+        {
+            auto const elements = std::min<std::size_t>(perBuffer, length - read);
+            auto const buffer = lease.bytes().first(elements * element.size);
+            if (auto copied =
+                    readBlock(lifting, static_cast<uint32_t>(address + (read * element.size)), buffer);
+                !copied)
+                return copied;
+            for (auto const index: std::views::iota(std::size_t { 0 }, elements))
+            {
+                if (auto loaded = loadOne(
+                        std::span<std::byte const> { buffer.subspan(index * element.size, element.size) });
+                    !loaded)
+                    return loaded;
+            }
+            read += elements;
+        }
+        return {};
+    }
+
+    /// A string's or a list's pointer and length from flat core values.
+    [[nodiscard]] inline std::pair<uint32_t, uint32_t> liftPair(FlatReader& in) noexcept
+    {
+        auto const pointer = static_cast<uint32_t>(in.next());
+        return { pointer, static_cast<uint32_t>(in.next()) };
+    }
+
+    /// A string's or a list's pointer and length from memory.
+    [[nodiscard]] inline std::pair<uint32_t, uint32_t> loadPair(std::span<std::byte const> at) noexcept
+    {
+        return { static_cast<uint32_t>(littleEndianBits(at.first(4))),
+                 static_cast<uint32_t>(littleEndianBits(at.subspan(4, 4))) };
+    }
+
+    /// Writes a pointer and a length as flat core values.
+    inline void lowerPair(FlatWriter& out, std::pair<uint32_t, uint32_t> pair) noexcept
+    {
+        out.push(CoreValueKind::I32, pair.first);
+        out.push(CoreValueKind::I32, pair.second);
+    }
+
+    /// Writes a pointer and a length into memory.
+    inline void storePair(std::span<std::byte> at, std::pair<uint32_t, uint32_t> pair) noexcept
+    {
+        putLittleEndian(at.first(4), pair.first);
+        putLittleEndian(at.subspan(4, 4), pair.second);
+    }
+
+    /// The footprint and flattening a string or a list has: a pointer and a length.
+    inline constexpr auto PairShape = Shape { .size = 8, .alignment = 4 };
+    inline constexpr auto PairFlattening = std::array { CoreValueKind::I32, CoreValueKind::I32 };
+
+    /// The rows of the cases of a variant, an option or a result: the payloads @p Payloads, in order,
+    /// with the case index @p index of @p value. Lowered: the discriminant, the case's payload, the slots
+    /// joined; stored: the discriminant, the payload at its offset; lifted and loaded in reverse.
+    template <typename... Payloads>
+    struct CasesRow
+    {
+        static constexpr auto Count = sizeof...(Payloads);
+        static constexpr auto Shapes = std::array<Shape, Count> { payloadShape<Payloads>()... };
+        static constexpr auto Flattening = variantFlattening(payloadFlattening<Payloads>()...);
+        static constexpr auto Footprint = casesShape(Shapes);
+        static constexpr auto PayloadOffset = payloadOffset(Shapes);
+        static constexpr auto DiscriminantBytes = discriminantBytes(Count);
+
+        /// Whether case @p Index's payload flattens to the first of the joined slots as they are: then its
+        /// slots need no conversion, only the rest of them zero.
+        template <std::size_t Index>
+        [[nodiscard]] static consteval bool fillsJoinedSlots() noexcept
+        {
+            constexpr auto Payload =
+                payloadFlattening<std::tuple_element_t<Index, std::tuple<Payloads...>>>();
+            for (auto const slot: std::views::iota(std::size_t { 0 }, Payload.size()))
+            {
+                if (Payload[slot] != Flattening[1 + slot])
+                    return false;
+            }
+            return true;
+        }
+
+        /// Lowers case @p Index, whose payload @p lowerOne lowers (lower_flat_variant): the discriminant, the
+        /// payload, its slots given the joined types where theirs differ, and the rest of them zero.
+        template <std::size_t Index, typename LowerOne>
+        [[nodiscard]] static std::expected<void, Trap> lowerCase(FlatWriter& out, LowerOne const& lowerOne)
+        {
+            out.push(CoreValueKind::I32, Index);
+            auto const first = out.written();
+            if (auto lowered = lowerOne(); !lowered)
+                return lowered;
+            constexpr auto Joined = std::span { Flattening }.subspan(1);
+            if constexpr (fillsJoinedSlots<Index>())
+            {
+                constexpr auto Filled =
+                    payloadFlattening<std::tuple_element_t<Index, std::tuple<Payloads...>>>().size();
+                for (auto const kind: Joined.subspan(Filled))
+                    out.push(kind, 0);
+            }
+            else
+                out.join(first, Joined);
+            return {};
+        }
+
+        /// Calls @p perCase for case @p index (checked: one of the cases), as
+        /// `perCase.template operator()<Index>()`, and returns what it returns: a chain of comparisons, with
+        /// no outcome held aside and moved.
+        template <typename PerCase>
+        [[nodiscard]] static auto withCase(std::size_t index, PerCase const& perCase)
+        {
+            Require(index < Count);
+            return caseFrom<0>(index, perCase);
+        }
+
+      private:
+        /// withCase() from case @p First on.
+        template <std::size_t First, typename PerCase>
+        [[nodiscard]] static auto caseFrom(std::size_t index, PerCase const& perCase)
+        {
+            if constexpr (First + 1 == Count)
+                return perCase.template operator()<First>();
+            else
+            {
+                if (index == First)
+                    return perCase.template operator()<First>();
+                return caseFrom<First + 1>(index, perCase);
+            }
+        }
+
+      public:
+        /// Stores case @p index, whose payload @p storeOne stores at the footprint it is given.
+        template <typename StoreOne>
+        [[nodiscard]] static std::expected<void, Trap> store(std::size_t index,
+                                                             std::span<std::byte> at,
+                                                             StoreOne const& storeOne)
+        {
+            putLittleEndian(at.first(DiscriminantBytes), index);
+            return storeOne(at.subspan(PayloadOffset));
+        }
+
+        /// The case index a lift reads, checked against the cases.
+        [[nodiscard]] static std::expected<std::size_t, Trap> liftedCase(FlatReader& in)
+        {
+            auto const discriminant = static_cast<uint32_t>(in.next());
+            if (discriminant >= Count)
+                return std::unexpected { invalidDiscriminant(discriminant, Count) };
+            return discriminant;
+        }
+
+        /// The case index a load reads, checked against the cases.
+        [[nodiscard]] static std::expected<std::size_t, Trap> loadedCase(std::span<std::byte const> at)
+        {
+            auto const discriminant = littleEndianBits(at.first(DiscriminantBytes));
+            if (discriminant >= Count)
+                return std::unexpected { invalidDiscriminant(discriminant, Count) };
+            return static_cast<std::size_t>(discriminant);
+        }
+
+        /// Lifts the payload of case @p Index from its slots, then skips past the slots it left unused.
+        template <std::size_t Index>
+        [[nodiscard]] static auto liftCase(Lifting& lifting, FlatReader& in)
+        {
+            using Payload = std::tuple_element_t<Index, std::tuple<Payloads...>>;
+            auto const first = in.position();
+            auto payload = liftPayload<Payload>(lifting, in);
+            if (payload)
+                in.skipTo(first + Flattening.size() - 1);
+            return payload;
+        }
+
+        /// Loads the payload of case @p Index.
+        template <std::size_t Index>
+        [[nodiscard]] static auto loadCase(Lifting& lifting, std::span<std::byte const> at)
+        {
+            using Payload = std::tuple_element_t<Index, std::tuple<Payloads...>>;
+            return loadPayload<Payload>(lifting, at.subspan(PayloadOffset, Shapes[Index].size));
+        }
+    };
+
+    /// The rows of values side by side, a tuple's or a record's: their footprints, offsets and flattening.
+    template <typename... Ts>
+    struct FieldsRow
+    {
+        static constexpr auto Shapes = std::array<Shape, sizeof...(Ts)> { TypeOf<Ts>::shape()... };
+        static constexpr auto Footprint = fieldsShape(Shapes);
+        static constexpr auto Offsets = fieldOffsets(Shapes);
+        static constexpr auto Flattening = concatenated(TypeOf<Ts>::flattening()...);
+
+        /// The footprint of field @p Index within @p at, the fields' own.
+        template <std::size_t Index, typename Bytes>
+        [[nodiscard]] static auto fieldAt(Bytes at) noexcept
+        {
+            return at.subspan(Offsets[Index], Shapes[Index].size);
+        }
+    };
+
     /// The scalar rows: a C++ arithmetic type and its primitive kind.
     template <typename T, ValueKind Kind>
     struct ScalarRow
@@ -665,6 +1063,94 @@ namespace detail
         [[nodiscard]] static std::expected<TypeId, LinkerError> type(Context& context)
         {
             return context.primitive(Kind);
+        }
+
+        /// The core type it flattens to.
+        [[nodiscard]] static consteval CoreValueKind coreKind() noexcept
+        {
+            if constexpr (std::is_same_v<T, float>)
+                return CoreValueKind::F32;
+            else if constexpr (std::is_same_v<T, double>)
+                return CoreValueKind::F64;
+            else if constexpr (sizeof(T) == 8)
+                return CoreValueKind::I64;
+            else
+                return CoreValueKind::I32;
+        }
+
+        [[nodiscard]] static consteval Shape shape() noexcept
+        {
+            return Shape { .size = sizeof(T), .alignment = sizeof(T) };
+        }
+
+        [[nodiscard]] static consteval auto flattening() noexcept { return std::array { coreKind() }; }
+
+        /// The scratch buffers its lowering or lift leases at once at most.
+        [[nodiscard]] static consteval std::size_t scratchDepth() noexcept { return 0; }
+
+        /// The bytes a lift charges for one value besides what it holds: its node (detail::NodeBytes).
+        [[nodiscard]] static consteval uint64_t valueBytes() noexcept { return NodeBytes; }
+
+        [[nodiscard]] static bool isValid(T const& value) noexcept
+        {
+            if constexpr (std::is_same_v<T, char32_t>)
+                return isScalarValue(value);
+            else
+                return true;
+        }
+
+        /// Its bits as it is lowered: a bool as 0 or 1, a NaN canonical, a signed integer sign-extended
+        /// (lower_flat_signed), of which a core value or memory takes the low bits.
+        [[nodiscard]] static uint64_t loweredBits(T value) noexcept
+        {
+            if constexpr (std::is_same_v<T, bool>)
+                return value ? 1 : 0;
+            else if constexpr (std::is_floating_point_v<T>)
+                return canonicalBits(value);
+            else if constexpr (std::is_signed_v<T>)
+                return static_cast<uint64_t>(static_cast<int64_t>(value));
+            else
+                return static_cast<uint64_t>(value);
+        }
+
+        /// Its value from the low bits of @p bits: an integer wraps to its width, a bool is any nonzero
+        /// value, a NaN is canonicalized, a char traps past U+10FFFF and on surrogates.
+        [[nodiscard]] static std::expected<T, Trap> fromBits(uint64_t bits)
+        {
+            if constexpr (std::is_same_v<T, bool>)
+                return static_cast<uint32_t>(bits) != 0;
+            else if constexpr (std::is_same_v<T, float>)
+                return std::bit_cast<float>(canonicalBits(std::bit_cast<float>(static_cast<uint32_t>(bits))));
+            else if constexpr (std::is_same_v<T, double>)
+                return std::bit_cast<double>(canonicalBits(std::bit_cast<double>(bits)));
+            else if constexpr (std::is_same_v<T, char32_t>)
+                return charOf(static_cast<uint32_t>(bits));
+            else
+                return static_cast<T>(static_cast<std::make_unsigned_t<T>>(bits));
+        }
+
+        [[nodiscard]] static std::expected<void, Trap> lower(Lowering&, T const& value, FlatWriter& out)
+        {
+            out.push(coreKind(), loweredBits(value));
+            return {};
+        }
+
+        [[nodiscard]] static std::expected<void, Trap> store(Lowering&,
+                                                             T const& value,
+                                                             std::span<std::byte> at)
+        {
+            putLittleEndian(at.first(sizeof(T)), loweredBits(value));
+            return {};
+        }
+
+        [[nodiscard]] static std::expected<T, Trap> lift(Lifting&, FlatReader& in)
+        {
+            return fromBits(in.next());
+        }
+
+        [[nodiscard]] static std::expected<T, Trap> load(Lifting&, std::span<std::byte const> at)
+        {
+            return fromBits(littleEndianBits(at.first(sizeof(T))));
         }
 
         static void write(canonical::ValueBuilder& builder, T const& value) { builder.scalar(bitsOf(value)); }
@@ -775,6 +1261,51 @@ struct TypeOf<std::string>
         return context.primitive(types::ValueKind::String);
     }
 
+    // constexpr, not consteval as the templated rows': a row of no template is emitted whether used or not,
+    // so its tests call these at run time.
+    [[nodiscard]] static constexpr detail::Shape shape() noexcept { return detail::PairShape; }
+    [[nodiscard]] static constexpr auto flattening() noexcept { return detail::PairFlattening; }
+    /// One: the buffer its lowering writes through.
+    [[nodiscard]] static constexpr std::size_t scratchDepth() noexcept { return 1; }
+    /// Its node and range; its bytes are charged as it is lifted.
+    [[nodiscard]] static constexpr uint64_t valueBytes() noexcept
+    {
+        return detail::NodeBytes + detail::RangeBytes;
+    }
+
+    [[nodiscard]] static bool isValid(std::string const& value) noexcept
+    {
+        return detail::isStringValue(value);
+    }
+
+    [[nodiscard]] static std::expected<void, detail::Trap> lower(detail::Lowering& lowering,
+                                                                 std::string const& value,
+                                                                 detail::FlatWriter& out)
+    {
+        return detail::storeText(lowering, value).transform([&](auto pair) { detail::lowerPair(out, pair); });
+    }
+
+    [[nodiscard]] static std::expected<void, detail::Trap> store(detail::Lowering& lowering,
+                                                                 std::string const& value,
+                                                                 std::span<std::byte> at)
+    {
+        return detail::storeText(lowering, value).transform([&](auto pair) { detail::storePair(at, pair); });
+    }
+
+    [[nodiscard]] static std::expected<std::string, detail::Trap> lift(detail::Lifting& lifting,
+                                                                       detail::FlatReader& in)
+    {
+        auto const [pointer, units] = detail::liftPair(in);
+        return detail::loadText(lifting, pointer, units);
+    }
+
+    [[nodiscard]] static std::expected<std::string, detail::Trap> load(detail::Lifting& lifting,
+                                                                       std::span<std::byte const> at)
+    {
+        auto const [pointer, units] = detail::loadPair(at);
+        return detail::loadText(lifting, pointer, units);
+    }
+
     static void write(canonical::ValueBuilder& builder, std::string const& value) { builder.string(value); }
 
     [[nodiscard]] static std::optional<std::string> read(canonical::ValueView view)
@@ -811,6 +1342,145 @@ struct TypeOf<std::vector<T>>
     [[nodiscard]] static std::expected<types::TypeId, LinkerError> type(Context& context)
     {
         return detail::compoundType<T>(context, types::ValueKind::List);
+    }
+
+    [[nodiscard]] static consteval detail::Shape shape() noexcept
+        requires(detail::IsDirectRow<T> && TypeOf<T>::shape().size <= canonical::ScratchPool::BufferBytes)
+    {
+        return detail::PairShape;
+    }
+
+    [[nodiscard]] static consteval auto flattening() noexcept { return detail::PairFlattening; }
+
+    /// None for integers, copied straight; else one for the elements, and what an element leases.
+    [[nodiscard]] static consteval std::size_t scratchDepth() noexcept
+    {
+        if constexpr (detail::IsPackedInteger<T>)
+            return 0;
+        else
+            return 1 + TypeOf<T>::scratchDepth();
+    }
+
+    /// Its node and range; its elements are charged as it is lifted.
+    [[nodiscard]] static consteval uint64_t valueBytes() noexcept
+    {
+        return detail::NodeBytes + detail::RangeBytes;
+    }
+
+    [[nodiscard]] static bool isValid(std::vector<T> const& value) noexcept
+    {
+        return value.size() <= std::numeric_limits<uint32_t>::max()
+               && std::ranges::all_of(value, [](T const& element) { return TypeOf<T>::isValid(element); });
+    }
+
+    /// Lowers the list into a block (store_list_into_range): a list of integers in host order straight
+    /// from its elements, a granule at a time; any other element by element through a scratch buffer.
+    [[nodiscard]] ISOLINE_HOT static std::expected<std::pair<uint32_t, uint32_t>, detail::Trap> lowerList(
+        detail::Lowering& lowering, std::vector<T> const& value)
+    {
+        if constexpr (detail::IsPackedInteger<T> && std::endian::native == std::endian::little)
+        {
+            auto const bytes = std::as_bytes(std::span { value });
+            auto const block = detail::allocate(lowering, bytes.size(), sizeof(T));
+            if (!block)
+                return std::unexpected { block.error() };
+            auto written = std::size_t { 0 };
+            while (written < bytes.size())
+            {
+                auto const count = std::min<std::size_t>(bytes.size() - written, isoline::api::BulkPollBytes);
+                if (auto copied = detail::writeBlock(
+                        lowering, static_cast<uint32_t>(*block + written), bytes.subspan(written, count));
+                    !copied)
+                    return std::unexpected { std::move(copied.error()) };
+                written += count;
+            }
+            return std::pair { *block, static_cast<uint32_t>(value.size()) };
+        }
+        else
+            return detail::lowerElements(
+                lowering, value.size(), TypeOf<T>::shape(), [&](std::size_t index, std::span<std::byte> at) {
+                    return TypeOf<T>::store(lowering, value[index], at);
+                });
+    }
+
+    /// Lifts the list at @p pointer of @p length elements (load_list_from_range): checked whole, then
+    /// charged, before a byte of it is allocated; a list of integers read straight into its elements.
+    [[nodiscard]] ISOLINE_HOT static std::expected<std::vector<T>, detail::Trap> liftList(
+        detail::Lifting& lifting, uint32_t pointer, uint32_t length)
+    {
+        constexpr auto Element = TypeOf<T>::shape();
+        if (auto inRange =
+                canonical::checkList(lifting.context(), pointer, length, Element.size, Element.alignment);
+            !inRange)
+            return std::unexpected { std::move(inRange.error()) };
+        // As a Values holds them, integers packed at their width and other elements as values; or the
+        // vector's own elements, where those are larger.
+        constexpr auto ElementBytes = detail::IsPackedInteger<T>
+                                          ? uint64_t { sizeof(T) }
+                                          : std::max<uint64_t>(TypeOf<T>::valueBytes(), sizeof(T));
+        if (auto charged = lifting.charge(uint64_t { length } * ElementBytes); !charged)
+            return std::unexpected { std::move(charged.error()) };
+        if constexpr (detail::IsPackedInteger<T>)
+        {
+            auto elements = std::vector<T>(length);
+            auto const bytes = std::as_writable_bytes(std::span { elements });
+            auto read = std::size_t { 0 };
+            while (read < bytes.size())
+            {
+                auto const count = std::min<std::size_t>(bytes.size() - read, isoline::api::BulkPollBytes);
+                if (auto copied = detail::readBlock(
+                        lifting, static_cast<uint32_t>(pointer + read), bytes.subspan(read, count));
+                    !copied)
+                    return std::unexpected { std::move(copied.error()) };
+                read += count;
+            }
+            if constexpr (std::endian::native != std::endian::little)
+                for (auto& element: elements)
+                    element = std::byteswap(element);
+            return elements;
+        }
+        else
+        {
+            auto elements = std::vector<T> {};
+            elements.reserve(length);
+            auto lifted =
+                detail::liftElements(lifting, pointer, length, Element, [&](std::span<std::byte const> at) {
+                    return TypeOf<T>::load(lifting, at).transform([&](T element) {
+                        elements.push_back(std::move(element));
+                    });
+                });
+            if (!lifted)
+                return std::unexpected { std::move(lifted.error()) };
+            return elements;
+        }
+    }
+
+    [[nodiscard]] static std::expected<void, detail::Trap> lower(detail::Lowering& lowering,
+                                                                 std::vector<T> const& value,
+                                                                 detail::FlatWriter& out)
+    {
+        return lowerList(lowering, value).transform([&](auto pair) { detail::lowerPair(out, pair); });
+    }
+
+    [[nodiscard]] static std::expected<void, detail::Trap> store(detail::Lowering& lowering,
+                                                                 std::vector<T> const& value,
+                                                                 std::span<std::byte> at)
+    {
+        return lowerList(lowering, value).transform([&](auto pair) { detail::storePair(at, pair); });
+    }
+
+    [[nodiscard]] static std::expected<std::vector<T>, detail::Trap> lift(detail::Lifting& lifting,
+                                                                          detail::FlatReader& in)
+    {
+        auto const [pointer, length] = detail::liftPair(in);
+        return liftList(lifting, pointer, length);
+    }
+
+    [[nodiscard]] static std::expected<std::vector<T>, detail::Trap> load(detail::Lifting& lifting,
+                                                                          std::span<std::byte const> at)
+    {
+        auto const [pointer, length] = detail::loadPair(at);
+        return liftList(lifting, pointer, length);
     }
 
     static void write(canonical::ValueBuilder& builder, std::vector<T> const& value)
@@ -881,6 +1551,75 @@ struct TypeOf<std::optional<T>>
         return detail::compoundType<T>(context, types::ValueKind::Option);
     }
 
+    using Cases = detail::CasesRow<Unit, T>;
+
+    [[nodiscard]] static consteval detail::Shape shape() noexcept
+        requires detail::IsDirectRow<T>
+    {
+        return Cases::Footprint;
+    }
+
+    [[nodiscard]] static consteval auto flattening() noexcept { return Cases::Flattening; }
+
+    [[nodiscard]] static consteval std::size_t scratchDepth() noexcept { return TypeOf<T>::scratchDepth(); }
+
+    /// Its node; a payload is charged with its case.
+    [[nodiscard]] static consteval uint64_t valueBytes() noexcept { return detail::NodeBytes; }
+
+    [[nodiscard]] static bool isValid(std::optional<T> const& value) noexcept
+    {
+        return !value || TypeOf<T>::isValid(*value);
+    }
+
+    [[nodiscard]] static std::expected<void, detail::Trap> lower(detail::Lowering& lowering,
+                                                                 std::optional<T> const& value,
+                                                                 detail::FlatWriter& out)
+    {
+        if (!value)
+            return Cases::template lowerCase<0>(out, [] { return std::expected<void, detail::Trap> {}; });
+        return Cases::template lowerCase<1>(out, [&] { return TypeOf<T>::lower(lowering, *value, out); });
+    }
+
+    [[nodiscard]] static std::expected<void, detail::Trap> store(detail::Lowering& lowering,
+                                                                 std::optional<T> const& value,
+                                                                 std::span<std::byte> at)
+    {
+        return Cases::store(
+            value ? 1 : 0, at, [&](std::span<std::byte> payload) -> std::expected<void, detail::Trap> {
+                if (!value)
+                    return {};
+                return TypeOf<T>::store(lowering, *value, payload.first(TypeOf<T>::shape().size));
+            });
+    }
+
+    [[nodiscard]] static std::expected<std::optional<T>, detail::Trap> lift(detail::Lifting& lifting,
+                                                                            detail::FlatReader& in)
+    {
+        auto const index = Cases::liftedCase(in);
+        if (!index)
+            return std::unexpected { std::move(index.error()) };
+        if (*index == 0)
+            return Cases::template liftCase<0>(lifting, in).transform([](Unit) {
+                return std::optional<T> {};
+            });
+        return Cases::template liftCase<1>(lifting, in).transform([](T value) {
+            return std::optional<T> { std::move(value) };
+        });
+    }
+
+    [[nodiscard]] static std::expected<std::optional<T>, detail::Trap> load(detail::Lifting& lifting,
+                                                                            std::span<std::byte const> at)
+    {
+        auto const index = Cases::loadedCase(at);
+        if (!index)
+            return std::unexpected { std::move(index.error()) };
+        if (*index == 0)
+            return std::optional<T> {};
+        return Cases::template loadCase<1>(lifting, at).transform([](T value) {
+            return std::optional<T> { std::move(value) };
+        });
+    }
+
     static void write(canonical::ValueBuilder& builder, std::optional<T> const& value)
     {
         builder.begin(value ? 1 : 0);
@@ -926,6 +1665,68 @@ struct TypeOf<std::tuple<Ts...>>
         return detail::compoundType<Ts...>(context, types::ValueKind::Tuple);
     }
 
+    using Fields = detail::FieldsRow<Ts...>;
+
+    [[nodiscard]] static consteval detail::Shape shape() noexcept
+        requires(detail::IsDirectRow<Ts> && ...)
+    {
+        return Fields::Footprint;
+    }
+
+    [[nodiscard]] static consteval auto flattening() noexcept { return Fields::Flattening; }
+
+    [[nodiscard]] static consteval std::size_t scratchDepth() noexcept
+    {
+        return std::max({ std::size_t { 0 }, TypeOf<Ts>::scratchDepth()... });
+    }
+
+    /// Its node and its fields'.
+    [[nodiscard]] static consteval uint64_t valueBytes() noexcept
+    {
+        return (detail::NodeBytes + ... + TypeOf<Ts>::valueBytes());
+    }
+
+    [[nodiscard]] static bool isValid(std::tuple<Ts...> const& value) noexcept
+    {
+        return std::apply([](auto const&... element) { return (TypeOf<Ts>::isValid(element) && ...); },
+                          value);
+    }
+
+    [[nodiscard]] static std::expected<void, detail::Trap> lower(detail::Lowering& lowering,
+                                                                 std::tuple<Ts...> const& value,
+                                                                 detail::FlatWriter& out)
+    {
+        return detail::forEachIndex<sizeof...(Ts)>([&]<std::size_t I>() {
+            return TypeOf<std::tuple_element_t<I, std::tuple<Ts...>>>::lower(
+                lowering, std::get<I>(value), out);
+        });
+    }
+
+    [[nodiscard]] static std::expected<void, detail::Trap> store(detail::Lowering& lowering,
+                                                                 std::tuple<Ts...> const& value,
+                                                                 std::span<std::byte> at)
+    {
+        return detail::forEachIndex<sizeof...(Ts)>([&]<std::size_t I>() {
+            return TypeOf<std::tuple_element_t<I, std::tuple<Ts...>>>::store(
+                lowering, std::get<I>(value), Fields::template fieldAt<I>(at));
+        });
+    }
+
+    [[nodiscard]] static std::expected<std::tuple<Ts...>, detail::Trap> lift(detail::Lifting& lifting,
+                                                                             detail::FlatReader& in)
+    {
+        return detail::liftEach<Ts...>(
+            [&]<std::size_t, typename U>() { return TypeOf<U>::lift(lifting, in); });
+    }
+
+    [[nodiscard]] static std::expected<std::tuple<Ts...>, detail::Trap> load(detail::Lifting& lifting,
+                                                                             std::span<std::byte const> at)
+    {
+        return detail::liftEach<Ts...>([&]<std::size_t I, typename U>() {
+            return TypeOf<U>::load(lifting, Fields::template fieldAt<I>(at));
+        });
+    }
+
     static void write(canonical::ValueBuilder& builder, std::tuple<Ts...> const& value)
     {
         builder.begin(sizeof...(Ts));
@@ -966,6 +1767,81 @@ struct TypeOf<std::expected<T, E>>
     [[nodiscard]] static std::expected<types::TypeId, LinkerError> type(Context& context)
     {
         return detail::compoundType<T, E>(context, types::ValueKind::Result);
+    }
+
+    using Cases = detail::CasesRow<T, E>;
+
+    [[nodiscard]] static consteval detail::Shape shape() noexcept
+        requires(detail::IsDirectPayload<T> && detail::IsDirectPayload<E>)
+    {
+        return Cases::Footprint;
+    }
+
+    [[nodiscard]] static consteval auto flattening() noexcept { return Cases::Flattening; }
+
+    [[nodiscard]] static consteval std::size_t scratchDepth() noexcept
+    {
+        return std::max(detail::payloadScratchDepth<T>(), detail::payloadScratchDepth<E>());
+    }
+
+    /// Its node; a payload is charged with its case.
+    [[nodiscard]] static consteval uint64_t valueBytes() noexcept { return detail::NodeBytes; }
+
+    [[nodiscard]] static bool isValid(std::expected<T, E> const& value) noexcept
+    {
+        return value ? detail::isValidPayload<T>(*value) : detail::isValidPayload<E>(value.error());
+    }
+
+    [[nodiscard]] static std::expected<void, detail::Trap> lower(detail::Lowering& lowering,
+                                                                 std::expected<T, E> const& value,
+                                                                 detail::FlatWriter& out)
+    {
+        if (value)
+            return Cases::template lowerCase<0>(
+                out, [&] { return detail::lowerPayload<T>(lowering, *value, out); });
+        return Cases::template lowerCase<1>(
+            out, [&] { return detail::lowerPayload<E>(lowering, value.error(), out); });
+    }
+
+    [[nodiscard]] static std::expected<void, detail::Trap> store(detail::Lowering& lowering,
+                                                                 std::expected<T, E> const& value,
+                                                                 std::span<std::byte> at)
+    {
+        return Cases::store(value ? 0 : 1, at, [&](std::span<std::byte> payload) {
+            return value ? detail::storePayload<T>(lowering, *value, payload.first(Cases::Shapes[0].size))
+                         : detail::storePayload<E>(
+                               lowering, value.error(), payload.first(Cases::Shapes[1].size));
+        });
+    }
+
+    [[nodiscard]] static std::expected<std::expected<T, E>, detail::Trap> lift(detail::Lifting& lifting,
+                                                                               detail::FlatReader& in)
+    {
+        auto const index = Cases::liftedCase(in);
+        if (!index)
+            return std::unexpected { std::move(index.error()) };
+        if (*index == 0)
+            return Cases::template liftCase<0>(lifting, in).transform([](T value) {
+                return std::expected<T, E> { std::move(value) };
+            });
+        return Cases::template liftCase<1>(lifting, in).transform([](E error) {
+            return std::expected<T, E> { std::unexpect, std::move(error) };
+        });
+    }
+
+    [[nodiscard]] static std::expected<std::expected<T, E>, detail::Trap> load(detail::Lifting& lifting,
+                                                                               std::span<std::byte const> at)
+    {
+        auto const index = Cases::loadedCase(at);
+        if (!index)
+            return std::unexpected { std::move(index.error()) };
+        if (*index == 0)
+            return Cases::template loadCase<0>(lifting, at).transform([](T value) {
+                return std::expected<T, E> { std::move(value) };
+            });
+        return Cases::template loadCase<1>(lifting, at).transform([](E error) {
+            return std::expected<T, E> { std::unexpect, std::move(error) };
+        });
     }
 
     static void write(canonical::ValueBuilder& builder, std::expected<T, E> const& value)
@@ -1020,6 +1896,108 @@ struct TypeOf<std::map<K, V>>
     [[nodiscard]] static std::expected<types::TypeId, LinkerError> type(Context& context)
     {
         return detail::compoundType<K, V>(context, types::ValueKind::Map);
+    }
+
+    using Entry = detail::FieldsRow<K, V>;
+
+    [[nodiscard]] static consteval detail::Shape shape() noexcept
+        requires(detail::IsDirectRow<K> && detail::IsDirectRow<V>
+                 && detail::fieldsShape(std::array { TypeOf<K>::shape(), TypeOf<V>::shape() }).size
+                        <= canonical::ScratchPool::BufferBytes)
+    {
+        return detail::PairShape;
+    }
+
+    [[nodiscard]] static consteval auto flattening() noexcept { return detail::PairFlattening; }
+
+    [[nodiscard]] static consteval std::size_t scratchDepth() noexcept
+    {
+        return 1 + std::max(TypeOf<K>::scratchDepth(), TypeOf<V>::scratchDepth());
+    }
+
+    /// Its node; its entries are charged as it is lifted.
+    [[nodiscard]] static consteval uint64_t valueBytes() noexcept { return detail::NodeBytes; }
+
+    [[nodiscard]] static bool isValid(std::map<K, V> const& value) noexcept
+    {
+        return value.size() <= std::numeric_limits<uint32_t>::max()
+               && std::ranges::all_of(value, [](auto const& entry) {
+                      return TypeOf<K>::isValid(entry.first) && TypeOf<V>::isValid(entry.second);
+                  });
+    }
+
+    /// Lowers the map as the list of its entries' tuples, in key order.
+    [[nodiscard]] static std::expected<std::pair<uint32_t, uint32_t>, detail::Trap> lowerMap(
+        detail::Lowering& lowering, std::map<K, V> const& value)
+    {
+        auto entry = value.begin();
+        return detail::lowerElements(
+            lowering, value.size(), Entry::Footprint, [&](std::size_t, std::span<std::byte> at) {
+                auto const& [key, mapped] = *entry++;
+                return TypeOf<K>::store(lowering, key, Entry::template fieldAt<0>(at)).and_then([&] {
+                    return TypeOf<V>::store(lowering, mapped, Entry::template fieldAt<1>(at));
+                });
+            });
+    }
+
+    /// Lifts the map at @p pointer of @p length entries, a key given twice keeping its last value.
+    [[nodiscard]] static std::expected<std::map<K, V>, detail::Trap> liftMap(detail::Lifting& lifting,
+                                                                             uint32_t pointer,
+                                                                             uint32_t length)
+    {
+        if (auto inRange = canonical::checkList(
+                lifting.context(), pointer, length, Entry::Footprint.size, Entry::Footprint.alignment);
+            !inRange)
+            return std::unexpected { std::move(inRange.error()) };
+        // As a Values holds them, a value per key and per value; or the map's own node per entry, where
+        // that is larger.
+        constexpr auto EntryBytes =
+            std::max<uint64_t>(TypeOf<K>::valueBytes() + TypeOf<V>::valueBytes(),
+                               sizeof(typename std::map<K, V>::value_type) + detail::MapNodeOverheadBytes);
+        if (auto charged = lifting.charge(uint64_t { length } * EntryBytes); !charged)
+            return std::unexpected { std::move(charged.error()) };
+        auto entries = std::map<K, V> {};
+        auto lifted = detail::liftElements(
+            lifting, pointer, length, Entry::Footprint, [&](std::span<std::byte const> at) {
+                return detail::liftEach<K, V>([&]<std::size_t I, typename U>() {
+                           return TypeOf<U>::load(lifting, Entry::template fieldAt<I>(at));
+                       })
+                    .transform([&](std::tuple<K, V> entry) {
+                        entries.insert_or_assign(std::move(std::get<0>(entry)),
+                                                 std::move(std::get<1>(entry)));
+                    });
+            });
+        if (!lifted)
+            return std::unexpected { std::move(lifted.error()) };
+        return entries;
+    }
+
+    [[nodiscard]] static std::expected<void, detail::Trap> lower(detail::Lowering& lowering,
+                                                                 std::map<K, V> const& value,
+                                                                 detail::FlatWriter& out)
+    {
+        return lowerMap(lowering, value).transform([&](auto pair) { detail::lowerPair(out, pair); });
+    }
+
+    [[nodiscard]] static std::expected<void, detail::Trap> store(detail::Lowering& lowering,
+                                                                 std::map<K, V> const& value,
+                                                                 std::span<std::byte> at)
+    {
+        return lowerMap(lowering, value).transform([&](auto pair) { detail::storePair(at, pair); });
+    }
+
+    [[nodiscard]] static std::expected<std::map<K, V>, detail::Trap> lift(detail::Lifting& lifting,
+                                                                          detail::FlatReader& in)
+    {
+        auto const [pointer, length] = detail::liftPair(in);
+        return liftMap(lifting, pointer, length);
+    }
+
+    [[nodiscard]] static std::expected<std::map<K, V>, detail::Trap> load(detail::Lifting& lifting,
+                                                                          std::span<std::byte const> at)
+    {
+        auto const [pointer, length] = detail::loadPair(at);
+        return liftMap(lifting, pointer, length);
     }
 
     static void write(canonical::ValueBuilder& builder, std::map<K, V> const& value)
@@ -1084,6 +2062,17 @@ namespace detail
         using Tuple = std::tuple<Members...>;
 
         static constexpr bool HoldsOwn = (TypeOf<Members>::HoldsOwn || ...);
+        /// Whether every field lowers and lifts directly.
+        static constexpr bool IsDirect = (IsDirectRow<Members> && ...);
+        /// The fields' footprints, offsets and flattening, for the direct route.
+        using Direct = FieldsRow<Members...>;
+
+        /// Lifts one value per field in order (liftEach()).
+        template <typename LiftOne>
+        [[nodiscard]] static std::expected<Tuple, Trap> liftAll(LiftOne const& liftOne)
+        {
+            return liftEach<Members...>(liftOne);
+        }
 
         template <typename Context>
         [[nodiscard]] static std::expected<TypeId, LinkerError> type(Context& context,
@@ -1139,6 +2128,98 @@ struct TypeOf<T>
         return Fields::type(context, detail::RecordLabels<T>);
     }
 
+    /// The type of the field at @p Index.
+    template <std::size_t Index>
+    using FieldType = std::remove_cvref_t<decltype(std::get<Index>(Record<T>::Fields))>::Value;
+
+    static constexpr auto FieldCount = std::tuple_size_v<typename Fields::Tuple>;
+
+    [[nodiscard]] static consteval detail::Shape shape() noexcept
+        requires Fields::IsDirect
+    {
+        return Fields::Direct::Footprint;
+    }
+
+    [[nodiscard]] static consteval auto flattening() noexcept { return Fields::Direct::Flattening; }
+
+    [[nodiscard]] static consteval std::size_t scratchDepth() noexcept
+    {
+        return std::apply(
+            [](auto const&... fields) {
+                return std::max(
+                    { std::size_t { 0 },
+                      TypeOf<typename std::remove_cvref_t<decltype(fields)>::Value>::scratchDepth()... });
+            },
+            Record<T>::Fields);
+    }
+
+    /// Its node and its fields'.
+    [[nodiscard]] static consteval uint64_t valueBytes() noexcept
+    {
+        return std::apply(
+            [](auto const&... fields) {
+                return (detail::NodeBytes + ...
+                        + TypeOf<typename std::remove_cvref_t<decltype(fields)>::Value>::valueBytes());
+            },
+            Record<T>::Fields);
+    }
+
+    [[nodiscard]] static bool isValid(T const& value) noexcept
+    {
+        return std::apply(
+            [&](auto const&... fields) {
+                return (TypeOf<typename std::remove_cvref_t<decltype(fields)>::Value>::isValid(
+                            value.*fields.member)
+                        && ...);
+            },
+            Record<T>::Fields);
+    }
+
+    [[nodiscard]] static std::expected<void, detail::Trap> lower(detail::Lowering& lowering,
+                                                                 T const& value,
+                                                                 detail::FlatWriter& out)
+    {
+        return detail::forEachIndex<FieldCount>([&]<std::size_t I>() {
+            return TypeOf<FieldType<I>>::lower(lowering, value.*std::get<I>(Record<T>::Fields).member, out);
+        });
+    }
+
+    [[nodiscard]] static std::expected<void, detail::Trap> store(detail::Lowering& lowering,
+                                                                 T const& value,
+                                                                 std::span<std::byte> at)
+    {
+        return detail::forEachIndex<FieldCount>([&]<std::size_t I>() {
+            return TypeOf<FieldType<I>>::store(lowering,
+                                               value.*std::get<I>(Record<T>::Fields).member,
+                                               Fields::Direct::template fieldAt<I>(at));
+        });
+    }
+
+    /// The record of @p values, one per field.
+    [[nodiscard]] static T recordOf(Fields::Tuple values)
+    {
+        auto record = T {};
+        [&]<std::size_t... Index>(std::index_sequence<Index...>) {
+            ((record.*std::get<Index>(Record<T>::Fields).member = std::move(std::get<Index>(values))), ...);
+        }(std::make_index_sequence<FieldCount> {});
+        return record;
+    }
+
+    [[nodiscard]] static std::expected<T, detail::Trap> lift(detail::Lifting& lifting, detail::FlatReader& in)
+    {
+        return Fields::liftAll([&]<std::size_t, typename U>() { return TypeOf<U>::lift(lifting, in); })
+            .transform(&recordOf);
+    }
+
+    [[nodiscard]] static std::expected<T, detail::Trap> load(detail::Lifting& lifting,
+                                                             std::span<std::byte const> at)
+    {
+        return Fields::liftAll([&]<std::size_t I, typename U>() {
+                   return TypeOf<U>::load(lifting, Fields::Direct::template fieldAt<I>(at));
+               })
+            .transform(&recordOf);
+    }
+
     static void write(canonical::ValueBuilder& builder, T const& value)
     {
         builder.begin(std::tuple_size_v<typename Fields::Tuple>);
@@ -1186,6 +2267,64 @@ struct TypeOf<E>
         return detail::compoundType<>(context, types::ValueKind::Enum, Enum<E>::Labels);
     }
 
+    static constexpr auto Count = Enum<E>::Labels.size();
+    static constexpr auto DiscriminantBytes = detail::discriminantBytes(Count);
+
+    [[nodiscard]] static consteval detail::Shape shape() noexcept
+    {
+        return detail::Shape { .size = DiscriminantBytes, .alignment = DiscriminantBytes };
+    }
+
+    [[nodiscard]] static consteval auto flattening() noexcept
+    {
+        return std::array { detail::CoreValueKind::I32 };
+    }
+
+    [[nodiscard]] static consteval std::size_t scratchDepth() noexcept { return 0; }
+
+    /// Its node.
+    [[nodiscard]] static consteval uint64_t valueBytes() noexcept { return detail::NodeBytes; }
+
+    [[nodiscard]] static bool isValid(E value) noexcept
+    {
+        return static_cast<uint64_t>(std::to_underlying(value)) < Count;
+    }
+
+    /// The enumerator of case @p index, checked against the cases.
+    [[nodiscard]] static std::expected<E, detail::Trap> caseOf(uint64_t index)
+    {
+        if (index >= Count)
+            return std::unexpected { detail::invalidDiscriminant(index, Count) };
+        return static_cast<E>(index);
+    }
+
+    [[nodiscard]] static std::expected<void, detail::Trap> lower(detail::Lowering&,
+                                                                 E value,
+                                                                 detail::FlatWriter& out)
+    {
+        out.push(detail::CoreValueKind::I32, static_cast<uint64_t>(std::to_underlying(value)));
+        return {};
+    }
+
+    [[nodiscard]] static std::expected<void, detail::Trap> store(detail::Lowering&,
+                                                                 E value,
+                                                                 std::span<std::byte> at)
+    {
+        detail::putLittleEndian(at.first(DiscriminantBytes),
+                                static_cast<uint64_t>(std::to_underlying(value)));
+        return {};
+    }
+
+    [[nodiscard]] static std::expected<E, detail::Trap> lift(detail::Lifting&, detail::FlatReader& in)
+    {
+        return caseOf(static_cast<uint32_t>(in.next()));
+    }
+
+    [[nodiscard]] static std::expected<E, detail::Trap> load(detail::Lifting&, std::span<std::byte const> at)
+    {
+        return caseOf(detail::littleEndianBits(at.first(DiscriminantBytes)));
+    }
+
     static void write(canonical::ValueBuilder& builder, E value)
     {
         builder.scalar(static_cast<uint64_t>(std::to_underlying(value)));
@@ -1217,6 +2356,71 @@ struct TypeOf<F>
     [[nodiscard]] static std::expected<types::TypeId, LinkerError> type(Context& context)
     {
         return detail::compoundType<>(context, types::ValueKind::Flags, Flags<F>::Labels);
+    }
+
+    static constexpr auto Count = Flags<F>::Labels.size();
+    /// The bits its labels have.
+    static constexpr auto Mask = static_cast<uint32_t>((uint64_t { 1 } << Count) - 1);
+
+    [[nodiscard]] static consteval detail::Shape shape() noexcept
+    {
+        if constexpr (Count == 0)
+            return detail::Shape {};
+        else if constexpr (Count <= 8)
+            return detail::Shape { .size = 1, .alignment = 1 };
+        else if constexpr (Count <= 16)
+            return detail::Shape { .size = 2, .alignment = 2 };
+        else
+            return detail::Shape { .size = 4, .alignment = 4 };
+    }
+
+    [[nodiscard]] static consteval auto flattening() noexcept
+    {
+        if constexpr (Count == 0)
+            return std::array<detail::CoreValueKind, 0> {};
+        else
+            return std::array { detail::CoreValueKind::I32 };
+    }
+
+    [[nodiscard]] static consteval std::size_t scratchDepth() noexcept { return 0; }
+
+    /// Its node.
+    [[nodiscard]] static consteval uint64_t valueBytes() noexcept { return detail::NodeBytes; }
+
+    [[nodiscard]] static bool isValid(F const& value) noexcept
+    {
+        return (uint64_t { value.bits } >> Count) == 0;
+    }
+
+    [[nodiscard]] static std::expected<void, detail::Trap> lower(detail::Lowering&,
+                                                                 F const& value,
+                                                                 detail::FlatWriter& out)
+    {
+        if constexpr (Count != 0)
+            out.push(detail::CoreValueKind::I32, value.bits);
+        return {};
+    }
+
+    [[nodiscard]] static std::expected<void, detail::Trap> store(detail::Lowering&,
+                                                                 F const& value,
+                                                                 std::span<std::byte> at)
+    {
+        detail::putLittleEndian(at.first(shape().size), value.bits);
+        return {};
+    }
+
+    /// Unknown flag bits are ignored (definitions.py's unpack_flags_from_int).
+    [[nodiscard]] static std::expected<F, detail::Trap> lift(detail::Lifting&, detail::FlatReader& in)
+    {
+        if constexpr (Count == 0)
+            return F { 0 };
+        else
+            return F { static_cast<uint32_t>(in.next()) & Mask };
+    }
+
+    [[nodiscard]] static std::expected<F, detail::Trap> load(detail::Lifting&, std::span<std::byte const> at)
+    {
+        return F { static_cast<uint32_t>(detail::littleEndianBits(at.first(shape().size))) & Mask };
     }
 
     static void write(canonical::ValueBuilder& builder, F const& value) { builder.scalar(value.bits); }
@@ -1261,6 +2465,105 @@ struct TypeOf<std::variant<Cases...>>
     {
         return detail::compoundType<typename Cases::Payload...>(
             context, types::ValueKind::Variant, Variant<Value>::Labels);
+    }
+
+    using Row = detail::CasesRow<typename Cases::Payload...>;
+
+    /// The alternative at @p Index.
+    template <std::size_t Index>
+    using Alternative = std::variant_alternative_t<Index, Value>;
+
+    [[nodiscard]] static consteval detail::Shape shape() noexcept
+        requires(detail::IsDirectPayload<typename Cases::Payload> && ...)
+    {
+        return Row::Footprint;
+    }
+
+    [[nodiscard]] static consteval auto flattening() noexcept { return Row::Flattening; }
+
+    [[nodiscard]] static consteval std::size_t scratchDepth() noexcept
+    {
+        return std::max({ std::size_t { 0 }, detail::payloadScratchDepth<typename Cases::Payload>()... });
+    }
+
+    /// Its node; a payload is charged with its case.
+    [[nodiscard]] static consteval uint64_t valueBytes() noexcept { return detail::NodeBytes; }
+
+    /// The payload of case @p I, which @p value holds: every caller dispatched on value.index() first.
+    /// Spelled so the compiler knows the alternative is there (no -Wnull-dereference from std::get_if),
+    /// and with no check or throw on the direct route, as std::get would add.
+    /// @param value A variant whose index() is @p I.
+    /// @return The case's payload.
+    template <std::size_t I>
+    [[nodiscard]] static auto const& heldPayload(Value const& value) noexcept
+    {
+        auto const* const alternative = std::get_if<I>(&value);
+        if (alternative == nullptr)
+            std::unreachable(); // uncovered(unreachable)
+        return alternative->value;
+    }
+
+    [[nodiscard]] static bool isValid(Value const& value) noexcept
+    {
+        // By its index, as the direct route's lowering dispatches: no visit through a table of functions.
+        return !value.valueless_by_exception() && Row::withCase(value.index(), [&]<std::size_t I>() {
+            return detail::isValidPayload<typename Alternative<I>::Payload>(heldPayload<I>(value));
+        });
+    }
+
+    [[nodiscard]] static std::expected<void, detail::Trap> lower(detail::Lowering& lowering,
+                                                                 Value const& value,
+                                                                 detail::FlatWriter& out)
+    {
+        return Row::withCase(value.index(), [&]<std::size_t I>() {
+            return Row::template lowerCase<I>(out, [&] {
+                return detail::lowerPayload<typename Alternative<I>::Payload>(
+                    lowering, heldPayload<I>(value), out);
+            });
+        });
+    }
+
+    [[nodiscard]] static std::expected<void, detail::Trap> store(detail::Lowering& lowering,
+                                                                 Value const& value,
+                                                                 std::span<std::byte> at)
+    {
+        return Row::store(value.index(), at, [&](std::span<std::byte> payload) {
+            return Row::withCase(value.index(), [&]<std::size_t I>() {
+                using Payload = Alternative<I>::Payload;
+                return detail::storePayload<Payload>(
+                    lowering, heldPayload<I>(value), payload.first(detail::payloadShape<Payload>().size));
+            });
+        });
+    }
+
+    /// The value of case @p index, whose payload @p payloadOf gives for the case it is called with.
+    template <typename PayloadOf>
+    [[nodiscard]] static std::expected<Value, detail::Trap> valueOfCase(std::size_t index,
+                                                                        PayloadOf const& payloadOf)
+    {
+        return Row::withCase(index, [&]<std::size_t I>() -> std::expected<Value, detail::Trap> {
+            return payloadOf.template operator()<I>().transform([](auto payload) {
+                return Value { std::in_place_index<I>, Alternative<I> { std::move(payload) } };
+            });
+        });
+    }
+
+    [[nodiscard]] static std::expected<Value, detail::Trap> lift(detail::Lifting& lifting,
+                                                                 detail::FlatReader& in)
+    {
+        auto const index = Row::liftedCase(in);
+        if (!index)
+            return std::unexpected { std::move(index.error()) };
+        return valueOfCase(*index, [&]<std::size_t I>() { return Row::template liftCase<I>(lifting, in); });
+    }
+
+    [[nodiscard]] static std::expected<Value, detail::Trap> load(detail::Lifting& lifting,
+                                                                 std::span<std::byte const> at)
+    {
+        auto const index = Row::loadedCase(at);
+        if (!index)
+            return std::unexpected { std::move(index.error()) };
+        return valueOfCase(*index, [&]<std::size_t I>() { return Row::template loadCase<I>(lifting, at); });
     }
 
     static void write(canonical::ValueBuilder& builder, Value const& value)
@@ -1345,6 +2648,98 @@ namespace detail
 
         static constexpr bool HasResult = !std::is_void_v<Result> && !std::is_same_v<Result, Unit>;
 
+        /// Whether its values lower and lift directly, without a canonical::Values (TypedAbi.hpp): every
+        /// parameter and the result of a direct row, and a parameter tuple or result that spills to memory
+        /// no larger than a scratch buffer, through which it is written or read.
+        [[nodiscard]] static consteval bool isDirect() noexcept
+        {
+            if constexpr (!(IsDirectRow<Params> && ...))
+                return false;
+            else if constexpr (!HasResult)
+                return parametersFit();
+            else if constexpr (!IsDirectRow<Result>)
+                return false;
+            else
+                return parametersFit()
+                       && (TypeOf<Result>::flattening().size() <= canonical::MaxFlatResults
+                           || TypeOf<Result>::shape().size <= canonical::ScratchPool::BufferBytes);
+        }
+
+        /// Whether the parameters fit flat, or their tuple a scratch buffer.
+        [[nodiscard]] static consteval bool parametersFit() noexcept
+        {
+            return parameterFlattening().size() <= canonical::MaxFlatParams
+                   || FieldsRow<Params...>::Footprint.size <= canonical::ScratchPool::BufferBytes;
+        }
+
+        /// The parameters' flattenings, concatenated.
+        [[nodiscard]] static consteval auto parameterFlattening() noexcept
+        {
+            return concatenated(TypeOf<Params>::flattening()...);
+        }
+
+        /// The core signature a `canon lift` of it has (definitions.py's flatten_functype): the parameters
+        /// flat up to MaxFlatParams, else one pointer; the result flat up to MaxFlatResults, else one
+        /// pointer. For a direct signature only.
+        /// @throws std::bad_alloc When it cannot be stored.
+        [[nodiscard]] static canonical::CoreSignature coreSignature()
+        {
+            auto signature = canonical::CoreSignature {};
+            constexpr auto Parameters = parameterFlattening();
+            if constexpr (Parameters.size() > canonical::MaxFlatParams)
+                signature.params = { CoreValueKind::I32 };
+            else
+                signature.params.assign(Parameters.begin(), Parameters.end());
+            if constexpr (HasResult)
+            {
+                constexpr auto Results = TypeOf<Result>::flattening();
+                if constexpr (Results.size() > canonical::MaxFlatResults)
+                    signature.results = { CoreValueKind::I32 };
+                else
+                    signature.results.assign(Results.begin(), Results.end());
+            }
+            return signature;
+        }
+
+        /// The core arguments a `canon lift` of it takes: its flattened parameters, or one pointer.
+        [[nodiscard]] static consteval std::size_t coreParameterCount() noexcept
+        {
+            constexpr auto Count = parameterFlattening().size();
+            return Count > canonical::MaxFlatParams ? 1 : Count;
+        }
+
+        /// The core results a `canon lift` of it returns: its flattened result, one pointer, or none.
+        [[nodiscard]] static consteval std::size_t coreResultCount() noexcept
+        {
+            if constexpr (HasResult)
+                return std::min<std::size_t>(TypeOf<Result>::flattening().size(), canonical::MaxFlatResults);
+            else
+                return 0;
+        }
+
+        /// The scratch buffers one call leases at once at most: what its values lease, and one more for a
+        /// parameter tuple or a result in memory. For a direct signature only.
+        [[nodiscard]] static consteval std::size_t scratchDepth() noexcept
+        {
+            [[maybe_unused]] constexpr auto Spills =
+                parameterFlattening().size() > canonical::MaxFlatParams ? 1U : 0U;
+            auto depth = std::max({ std::size_t { 0 }, (TypeOf<Params>::scratchDepth() + Spills)... });
+            if constexpr (HasResult)
+            {
+                constexpr auto ResultSpills =
+                    TypeOf<Result>::flattening().size() > canonical::MaxFlatResults ? 1U : 0U;
+                depth = std::max(depth, TypeOf<Result>::scratchDepth() + ResultSpills);
+            }
+            return depth;
+        }
+
+        /// The bytes a lift of the parameters charges besides what they hold: each one's value and root, as a
+        /// Values of them takes (TypedAbi.hpp's NodeBytes). For a direct signature only.
+        [[nodiscard]] static consteval uint64_t parameterValueBytes() noexcept
+        {
+            return (uint64_t { 0 } + ... + (TypeOf<Params>::valueBytes() + RootBytes));
+        }
+
         /// Whether @p X is what a host body may return: the result, or it or a HostFailure.
         template <typename X>
         static constexpr bool IsBodyResult =
@@ -1417,12 +2812,80 @@ namespace detail
     class TypedHostFunction;
 
     template <typename Result, typename... Params, typename F>
-    class TypedHostFunction<Result(Params...), F> final: public IHostComponentFunction
+    class TypedHostFunction<Result(Params...), F> final:
+        public IHostComponentFunction,
+        public IDirectHostComponentFunction
     {
       public:
         using Traits = SignatureTraits<Result(Params...)>;
 
         explicit TypedHostFunction(F body): _body { std::move(body) } {}
+
+        /// The direct route (D7's rule), for a signature whose values all lower and lift directly.
+        [[nodiscard]] IDirectHostComponentFunction* direct() noexcept override
+        {
+            if constexpr (Traits::isDirect())
+                return this;
+            else
+                return nullptr;
+        }
+
+        [[nodiscard]] bool takes(types::TypeArena const& arena,
+                                 types::FunctionTypeInfo const& type) const override
+        {
+            return Traits::isDirect() && Traits::matches(StructuralMatch { arena }, type);
+        }
+
+        /// Lifts the arguments straight into Params, runs the body, and lowers its result straight into the
+        /// caller; a result that is no value of its type (a surrogate char, text that is not UTF-8) is
+        /// HostFailure{ResultMismatch}, as the Values route's builder finds it.
+        [[nodiscard]] ISOLINE_HOT std::expected<void, runtime::CallError> call(
+            HostComponentContext& context, runtime::DirectHostCall& call) noexcept override
+        {
+            if constexpr (Traits::isDirect())
+            {
+                auto lifting = Lifting { call.context, call.budget, call.callCap };
+                lifting.count(Traits::parameterValueBytes());
+                auto values = liftParameters(lifting, call.args);
+                if (!values)
+                    return std::unexpected { runtime::CallError { std::move(values.error()) } };
+                if (auto settled = lifting.settle(); !settled)
+                    return std::unexpected { runtime::CallError { std::move(settled.error()) } };
+                auto outcome = std::apply(
+                    [&](auto&... value) { return outcomeOf(context, std::move(value)...); }, *values);
+                if (!outcome)
+                    return std::unexpected { runtime::CallError { outcome.error() } };
+                // A host that swallowed a trap of a nested call must not lower into a store that locked down.
+                if (auto checked = runtime::recheckStore(call.store); !checked)
+                    return checked;
+                // The body may have run guest code, which may have grown and moved the caller's memory.
+                if (call.context.memory != nullptr)
+                    call.context.memory->dropView();
+                if constexpr (Traits::HasResult)
+                {
+                    if (!TypeOf<Result>::isValid(*outcome))
+                        return std::unexpected { runtime::CallError {
+                            isoline::api::HostFailure { .kind = isoline::api::HostFailureKind::ResultMismatch,
+                                                        .code = 0,
+                                                        .mismatch = std::nullopt } } };
+                    auto lowering = Lowering { call.context };
+                    return lowerResult(lowering, call, *outcome).transform_error([](Trap&& trap) {
+                        return runtime::CallError { std::move(trap) };
+                    });
+                }
+                else
+                    return {};
+            }
+            else
+            // uncovered-begin(unreachable)
+            {
+                std::ignore = context;
+                std::ignore = call;
+                Require(false); // direct() gave no route
+                return {};
+            }
+            // uncovered-end(unreachable)
+        }
 
         [[nodiscard]] std::expected<void, isoline::api::HostFailure> call(
             HostComponentContext& context,
@@ -1483,6 +2946,97 @@ namespace detail
                 std::ignore = invoke(context, std::move(values)...);
                 return {};
             }
+        }
+
+        /// What the body returns, without the Values route's builder: the result (Unit for none), or its
+        /// failure.
+        using Stored = std::conditional_t<Traits::HasResult, Result, Unit>;
+
+        [[nodiscard]] std::expected<Stored, isoline::api::HostFailure> outcomeOf(
+            HostComponentContext& context, Params&&... values) noexcept
+        {
+            // Every branch returns, so that no statement after the chain is dead to MSVC (C4702).
+            using Outcome = decltype(invoke(context, std::move(values)...));
+            if constexpr (std::is_void_v<Outcome>)
+            {
+                invoke(context, std::move(values)...);
+                return Stored {};
+            }
+            else if constexpr (!std::is_same_v<Outcome, Result>)
+            {
+                auto outcome = invoke(context, std::move(values)...);
+                if (!outcome)
+                    return std::unexpected { outcome.error() };
+                if constexpr (Traits::HasResult)
+                    return std::move(*outcome);
+                else
+                    return Stored {};
+            }
+            else if constexpr (Traits::HasResult)
+                return invoke(context, std::move(values)...);
+            else
+            {
+                std::ignore = invoke(context, std::move(values)...);
+                return Stored {};
+            }
+        }
+
+        /// The parameters laid out as a tuple, as they spill to memory past MaxFlatParams core values.
+        using ParameterFields = FieldsRow<Params...>;
+
+        /// Lifts the arguments (lift_flat_values): flat, or from the tuple the one core value points at.
+        [[nodiscard]] static std::expected<std::tuple<Params...>, Trap> liftParameters(
+            Lifting& lifting, std::span<isoline::api::Value const> args)
+        {
+            if constexpr (Traits::parameterFlattening().size() <= canonical::MaxFlatParams)
+            {
+                auto in = FlatReader { args };
+                return liftEach<Params...>(
+                    [&]<std::size_t, typename U>() { return TypeOf<U>::lift(lifting, in); });
+            }
+            else
+            {
+                constexpr auto Footprint = ParameterFields::Footprint;
+                auto& context = lifting.context();
+                auto const address = static_cast<uint32_t>(bitsOfCore(args[0]));
+                if (auto inRange = canonical::checkRange(
+                        address, Footprint.size, Footprint.alignment, context.memory->size());
+                    !inRange)
+                    return std::unexpected { std::move(inRange.error()) };
+                return withBuffer<Footprint.size>(context.scratch, [&](std::span<std::byte> buffer) {
+                    return readBlock(lifting, address, buffer).and_then([&] {
+                        return liftEach<Params...>([&]<std::size_t I, typename U>() {
+                            return TypeOf<U>::load(
+                                lifting,
+                                std::span<std::byte const> { ParameterFields::template fieldAt<I>(buffer) });
+                        });
+                    });
+                });
+            }
+        }
+
+        /// Lowers @p result into the caller (lower_flat_values): flat, or at the result pointer, checked.
+        [[nodiscard]] static std::expected<void, Trap> lowerResult(Lowering& lowering,
+                                                                   runtime::DirectHostCall const& call,
+                                                                   Stored const& result)
+            requires Traits::HasResult
+        {
+            if (!call.resultPointer)
+            {
+                auto out = FlatWriter { call.results };
+                return TypeOf<Result>::lower(lowering, result, out);
+            }
+            constexpr auto Footprint = TypeOf<Result>::shape();
+            auto& context = lowering.context;
+            if (auto inRange = canonical::checkRange(
+                    *call.resultPointer, Footprint.size, Footprint.alignment, context.memory->size());
+                !inRange)
+                return inRange;
+            return withBuffer<Footprint.size>(context.scratch, [&](std::span<std::byte> buffer) {
+                return TypeOf<Result>::store(lowering, result, buffer).and_then([&] {
+                    return writeBlock(lowering, *call.resultPointer, buffer);
+                });
+            });
         }
 
         /// Writes the body's result; one holding an empty own is no value of its type.
@@ -1608,7 +3162,9 @@ template <typename R>
     return dropped;
 }
 
-/// A function an instance exports, called with C++ values: ComponentInstance::call() through Values.
+/// A function an instance exports, called with C++ values: on the direct route
+/// (ComponentInstance::callDirect()) for a signature without handles, else ComponentInstance::call() through
+/// Values.
 template <typename Signature>
 class TypedFunction;
 
@@ -1642,7 +3198,11 @@ class TypedFunction<Result(Params...)>
         Require(type != nullptr && arena != nullptr);
         if (!Traits::matches(BoundMatch<Resources...> { *arena, instance, function, resources }, *type))
             return std::nullopt;
-        return TypedFunction { instance, function };
+        auto typed = TypedFunction { instance, function };
+        // The lowering plan, decided once: a call of a direct signature to a lifted function checks it alone.
+        if constexpr (Traits::isDirect())
+            typed._plan = instance.planDirect(function, Traits::coreSignature(), Traits::scratchDepth());
+        return typed;
     }
 
     /// Calls the function with @p args, each converted to its parameter's type. An argument holding an own
@@ -1655,7 +3215,26 @@ class TypedFunction<Result(Params...)>
     ///         be built (a surrogate char, the live-bytes budget).
     template <typename... Args>
         requires(sizeof...(Args) == sizeof...(Params) && (detail::IsArgumentFor<Params, Args> && ...))
-    [[nodiscard]] std::expected<Result, ComponentCallError> operator()(Args&&... args)
+    [[nodiscard]] ISOLINE_HOT std::expected<Result, ComponentCallError> operator()(Args&&... args)
+    {
+        if constexpr (Traits::isDirect())
+        {
+            if (_plan)
+                return callDirect(*_plan, std::forward<Args>(args)...);
+        }
+        return callValues(std::forward<Args>(args)...);
+    }
+
+  private:
+    TypedFunction(ComponentInstance instance, ComponentFunction function) noexcept:
+        _instance { std::move(instance) }, _function { std::move(function) }
+    {
+    }
+
+    /// A call on the canonical::Values route: the arguments built into Values, the result read back. Out
+    /// of line, as a call with a plan never takes it.
+    template <typename... Args>
+    [[nodiscard]] ISOLINE_COLD std::expected<Result, ComponentCallError> callValues(Args&&... args)
     {
         auto arguments = std::forward_as_tuple(std::forward<Args>(args)...);
         auto const anyEmpty = [&]<std::size_t... Index>(std::index_sequence<Index...>) {
@@ -1725,20 +3304,161 @@ class TypedFunction<Result(Params...)>
             return Result {};
     }
 
-  private:
-    TypedFunction(ComponentInstance instance, ComponentFunction function) noexcept:
-        _instance { std::move(instance) }, _function { std::move(function) }
-    {
-    }
-
     template <typename T>
     static void writeArgument(canonical::ValueBuilder& builder, T const& value)
     {
         TypeOf<T>::write(builder, value);
     }
 
+    /// An argument as its parameter's type: a reference to one of that type, else converted once.
+    template <typename P, typename A>
+    using Converted = std::conditional_t<std::is_same_v<std::remove_cvref_t<A>, P>, P const&, P>;
+
+    /// The parameters' tuple, laid out as a tuple type is.
+    using ParameterFields = detail::FieldsRow<Params...>;
+
+    /// A call on the direct route (D7's rule): the arguments checked as the Values route's builder checks
+    /// them, then lowered straight into the callee's core values and memory, and the result lifted straight
+    /// out of them, as @p plan says.
+    template <typename... Args>
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE std::expected<Result, ComponentCallError> callDirect(
+        runtime::DirectPlan const& plan, Args&&... args)
+    {
+        auto const arguments = std::tuple<Converted<Params, Args>...> { std::forward<Args>(args)... };
+        auto const valid = std::apply(
+            [](auto const&... argument) { return (TypeOf<Params>::isValid(argument) && ...); }, arguments);
+        if (!valid)
+            return std::unexpected { callError(
+                ComponentCallFailure::ArgumentMismatch,
+                canonical::ValueError { .code = canonical::ValueErrorCode::InvalidValue,
+                                        .path = {},
+                                        .detail = "an argument no value of its parameter's type is" }) };
+        auto coreArgs = std::array<isoline::api::Value, Traits::coreParameterCount()> {};
+        auto coreResults = std::array<isoline::api::Value, Traits::coreResultCount()> {};
+        auto lower = [&](canonical::LiftContext& context) -> std::expected<void, runtime::CallError> {
+            auto lowering = detail::Lowering { context };
+            return lowerArguments(lowering, plan, arguments, coreArgs)
+                .transform_error([](detail::Trap&& trap) { return runtime::CallError { std::move(trap) }; });
+        };
+        auto result = std::optional<std::conditional_t<Traits::HasResult, Result, Unit>> {};
+        auto lift =
+            [&]([[maybe_unused]] canonical::LiftContext& context) -> std::expected<void, runtime::CallError> {
+            if constexpr (Traits::HasResult)
+            {
+                auto lifting = detail::Lifting { context, *context.budget };
+                lifting.count(TypeOf<Result>::valueBytes() + detail::RootBytes);
+                auto lifted = liftResult(lifting, plan, coreResults);
+                if (!lifted)
+                    return std::unexpected { runtime::CallError { std::move(lifted.error()) } };
+                if (auto settled = lifting.settle(); !settled)
+                    return std::unexpected { runtime::CallError { std::move(settled.error()) } };
+                result.emplace(std::move(*lifted));
+                return {};
+            }
+            else
+                return {};
+        };
+        if (auto called =
+                _instance.callDirect(_function,
+                                     plan,
+                                     runtime::DirectValues { .args = coreArgs, .results = coreResults },
+                                     lower,
+                                     lift);
+            !called)
+            return std::unexpected { std::move(called.error()) };
+        if constexpr (Traits::HasResult)
+            return std::move(*result);
+        else if constexpr (std::is_void_v<Result>)
+            return {};
+        else
+            return Result {};
+    }
+
+    /// Lowers @p arguments: flat, or as a tuple in a block the callee's `realloc` allocates, whose
+    /// address is the one core value (lower_flat_values).
+    template <typename Arguments>
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE static std::expected<void, detail::Trap> lowerArguments(
+        detail::Lowering& lowering,
+        runtime::DirectPlan const& plan,
+        Arguments const& arguments,
+        std::span<isoline::api::Value> flat)
+    {
+        // No parameter, no core value: nothing to lower, and no flat[0] for GCC's -Wnull-dereference to see.
+        if constexpr (sizeof...(Params) == 0)
+        {
+            std::ignore = lowering;
+            std::ignore = plan;
+            std::ignore = arguments;
+            std::ignore = flat;
+            return {};
+        }
+        else
+        {
+            if (plan.parameters() == runtime::Passing::Flat)
+            {
+                auto out = detail::FlatWriter { flat };
+                return detail::forEachIndex<sizeof...(Params)>([&]<std::size_t I>() {
+                    return TypeOf<std::tuple_element_t<I, std::tuple<Params...>>>::lower(
+                        lowering, std::get<I>(arguments), out);
+                });
+            }
+            if constexpr (ParameterFields::Footprint.size <= canonical::ScratchPool::BufferBytes)
+            {
+                constexpr auto Footprint = ParameterFields::Footprint;
+                auto const block = detail::allocate(lowering, Footprint.size, Footprint.alignment);
+                if (!block)
+                    return std::unexpected { block.error() };
+                flat[0] = isoline::api::I32 { *block };
+                return detail::withBuffer<Footprint.size>(
+                    lowering.context.scratch, [&](std::span<std::byte> buffer) {
+                        return detail::forEachIndex<sizeof...(Params)>([&]<std::size_t I>() {
+                                   return TypeOf<std::tuple_element_t<I, std::tuple<Params...>>>::store(
+                                       lowering,
+                                       std::get<I>(arguments),
+                                       ParameterFields::template fieldAt<I>(buffer));
+                               })
+                            .and_then([&] { return detail::writeBlock(lowering, *block, buffer); });
+                    });
+            }
+            else
+            // uncovered-begin(unreachable)
+            {
+                Require(false); // isDirect() holds every spilled tuple to a scratch buffer
+                return {};
+            }
+            // uncovered-end(unreachable)
+        }
+    }
+
+    /// Lifts the result: flat, or from the tuple the one core value points at (lift_flat_values).
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE static std::expected<Result, detail::Trap> liftResult(
+        detail::Lifting& lifting, runtime::DirectPlan const& plan, std::span<isoline::api::Value const> flat)
+        requires Traits::HasResult
+    {
+        if (plan.result() == runtime::Passing::Flat)
+        {
+            auto in = detail::FlatReader { flat };
+            return TypeOf<Result>::lift(lifting, in);
+        }
+        constexpr auto Footprint = TypeOf<Result>::shape();
+        auto const address = static_cast<uint32_t>(detail::bitsOfCore(flat[0]));
+        // Aligned, then in bounds: the read checks those as checkRange() does, with its trap.
+        if (address % Footprint.alignment != 0)
+            return std::unexpected { canonical::trapOf(
+                canonical::TrapCode::UnalignedPointer, address, Footprint.alignment) };
+        return detail::withBuffer<Footprint.size>(
+            lifting.context().scratch, [&](std::span<std::byte> buffer) {
+                return detail::readUnchecked(lifting, address, buffer).and_then([&] {
+                    return TypeOf<Result>::load(lifting, std::span<std::byte const> { buffer });
+                });
+            });
+    }
+
     ComponentInstance _instance;
     ComponentFunction _function;
+    /// The lowering plan of the direct route; none for the canonical::Values route: a signature holding a
+    /// handle, or a host function an instance re-exports.
+    std::optional<runtime::DirectPlan> _plan {};
 };
 
 /// The host's own table of the objects its resources stand for: each insert gives a representation (a

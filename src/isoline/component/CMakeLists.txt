@@ -96,6 +96,11 @@ if(ISOLINE_TESTING)
     target_link_libraries(isoline_component_test PRIVATE isoline::component isoline::component_text isoline::text
                           Catch2::Catch2WithMain)
     isoline_apply_target_policy(isoline_component_test TEST)
+    # Typed_test.cpp instantiates every TypeOf row's direct route for many types: more sections than an MSVC
+    # object file holds by default.
+    if(MSVC)
+        set_source_files_properties(api/Typed_test.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
+    endif()
     # The deep-nesting call tests run on threads of a measured stack size (runtime/testing/StackThread.hpp).
     if(WIN32)
         target_sources(isoline_component_test PRIVATE runtime/testing/StackThreadWindows.cpp)
@@ -114,4 +119,32 @@ if(ISOLINE_TESTING)
     isoline_add_contract_test(NAME isoline_component_contract_store_moved_while_busy SPELLING contract
                               CHECK "[^\n]*isBusyState[^\n]*"
                               COMMAND isoline_component_test "ComponentStore.movedWhileBusyIsAContractViolation")
+    # A direct call given another function's plan is a contract violation (ComponentInstance::callDirect()).
+    isoline_add_contract_test(NAME isoline_component_contract_direct_plan_of_another_function SPELLING contract
+                              CHECK "[^\n]*plan[.]lifted[^\n]*"
+                              COMMAND isoline_component_test
+                                      "Typed.directCallWithAnotherFunctionsPlanIsAContractViolation")
+    # A direct call that observes the task it may not have is a contract violation (runtime::NoHandleOps).
+    isoline_add_contract_test(NAME isoline_component_contract_direct_call_observes_no_task SPELLING contract
+                              CHECK "false"
+                              COMMAND isoline_component_test
+                                      "Typed.directCallObservingATaskIsAContractViolation")
+    # A direct call's lowering or lifting that calls into the store is a contract violation
+    # (runtime::ComponentStore::enterCall(), runtime::CallerCode).
+    isoline_add_contract_test(NAME isoline_component_contract_direct_caller_code_reenters SPELLING require
+                              CHECK "[^\n]*_callerCode == CallerCode::Outside[^\n]*"
+                              COMMAND isoline_component_test
+                                      "Typed.directCallerCodeReenteringIsAContractViolation")
+    # A drop or a host resource made from a direct call's lowering or lifting: the same contract.
+    isoline_add_contract_test(NAME isoline_component_contract_direct_caller_code_drops SPELLING require
+                              CHECK "[^\n]*_callerCode == CallerCode::Outside[^\n]*"
+                              COMMAND isoline_component_test "Typed.directCallerCodeDroppingIsAContractViolation")
+    isoline_add_contract_test(NAME isoline_component_contract_direct_caller_code_makes_host_resource
+                              SPELLING require CHECK "[^\n]*_callerCode == CallerCode::Outside[^\n]*"
+                              COMMAND isoline_component_test
+                                      "Typed.directCallerCodeMakingAHostResourceIsAContractViolation")
+    # Destroying a store inside one of its own calls is a contract violation (~ComponentStore).
+    isoline_add_contract_test(NAME isoline_component_contract_store_destroyed_while_busy SPELLING contract
+                              CHECK "[^\n]*isBusy[(][)][^\n]*"
+                              COMMAND isoline_component_test "ComponentStore.destroyedWhileBusyIsAContractViolation")
 endif()

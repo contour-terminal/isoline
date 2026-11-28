@@ -12,6 +12,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <string>
 #include <utility>
 
 #include <isoline/api/Types.hpp>
@@ -486,6 +487,34 @@ std::expected<void, Trap> copyString(LiftContext& context,
             return decoded;
         if (auto polled = context.polls.copied(memory, count); !polled)
             return polled;
+    }
+    return {};
+}
+
+std::expected<void, Trap> appendValidUtf8(StringValue const& value,
+                                          std::string& out,
+                                          BulkPolls& polls,
+                                          IGuestMemoryAccess& memory)
+{
+    auto const simple = value.simpleEncoding();
+    Require(out.capacity() - out.size() >= utf8ByteBound(simple, value.bytes.size()));
+    auto reader = CodePointReader { value.bytes, simple };
+    auto converted = std::size_t { 0 };
+    while (converted < value.bytes.size())
+    {
+        auto const available =
+            std::min<std::size_t>(value.bytes.size(), converted + isoline::api::BulkPollBytes);
+        auto const decoded =
+            decodeUpTo(reader, available, value.bytes.size(), simple, [&](char32_t codePoint) {
+                // Bound first: GCC 14 reads a view of the temporary as dangling (-Wdangling-reference).
+                auto const encoded = encodeUtf8(codePoint);
+                for (auto const byte: encoded.view())
+                    out.push_back(static_cast<char>(byte));
+            });
+        Require(decoded.has_value()); // copyString() validated it
+        if (auto polled = polls.copied(memory, reader.position() - converted); !polled)
+            return polled;
+        converted = reader.position();
     }
     return {};
 }

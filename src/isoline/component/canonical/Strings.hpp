@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <expected>
 #include <span>
+#include <string>
 #include <utility>
 
 #include <isoline/component/canonical/LiftLower.hpp>
@@ -125,6 +126,19 @@ inline constexpr auto TranscodeTable = std::to_array<TranscodeRow>({
                                                    uint32_t address,
                                                    uint32_t taggedCodeUnits,
                                                    std::span<std::byte> bytes);
+
+/// Appends the UTF-8 of @p value, text that copyString() validated, to @p out, polling @p polls for every
+/// api::BulkPollBytes of @p value's bytes it converts: a long string's conversion ends within a granule of an
+/// interrupt, as its copy does. @p out is to have room for utf8ByteBound() more bytes, so it never grows.
+/// @param value The string; its bytes are text in its encoding (checked).
+/// @param out Where its UTF-8 goes.
+/// @param polls The call's polls.
+/// @param memory The memory whose poll() reaches the store.
+/// @return Nothing, or the trap a poll ended in; @p out then holds what was converted.
+[[nodiscard]] std::expected<void, Trap> appendValidUtf8(StringValue const& value,
+                                                        std::string& out,
+                                                        BulkPolls& polls,
+                                                        IGuestMemoryAccess& memory);
 
 /// Whether a string's bytes are known to be text in their encoding.
 enum class SourceText : uint8_t

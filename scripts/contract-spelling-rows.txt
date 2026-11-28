@@ -81,6 +81,7 @@ component/canonical/Strings.cpp | storeString | 1 | a throwing interface
 component/canonical/Strings.cpp | checkString | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/canonical/Strings.cpp | copyString | 1 | a throwing interface
 component/canonical/Strings.cpp | storeValidString | 2 | a throwing interface
+component/canonical/Strings.cpp | appendValidUtf8 | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 component/canonical/Trap.cpp | Trap::message | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/canonical/Values.cpp | Values::root | 1 | a throwing interface
 component/canonical/Values.cpp | ValueView::scalarBits | 1 | a throwing interface

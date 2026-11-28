@@ -1309,8 +1309,9 @@ TEST_CASE("Extension.hostCallBytesCapped")
 TEST_CASE("Extension.hostCallWithinTheStoresCap")
 {
     // A host call's arguments count against the store's cap as well as their own: 50 KiB, within the
-    // call's 64 KiB, passes a store of 100 KiB that holds paint's own 50 KiB argument, and traps
-    // LiveValueBytes at the store's limit, not HostCallBytes.
+    // call's 64 KiB, passes a store of 40 KiB, and traps LiveValueBytes at the store's limit, not
+    // HostCallBytes. paint's own argument is the embedder's C++ object, lowered straight into the guest
+    // (the typed layer's direct route): no lifted value, so it holds none of the store's budget.
     auto const engine = GENERATE(from_range(Engines));
     auto const& fixture = GENERATE(from_range(Fixtures));
     INFO(fixture.name);
@@ -1318,7 +1319,7 @@ TEST_CASE("Extension.hostCallWithinTheStoresCap")
                               engine,
                               RunOptions { .host = HostOptions { .maxCallBytes = uint64_t { 64 } << 10 },
                                            .limits = ComponentLimits { .maxLiveValueBytes =
-                                                                           uint64_t { 100 } << 10 } } };
+                                                                           uint64_t { 40 } << 10 } } };
     auto instance = run.instance();
     auto exports = exportsOf(instance);
     CHECK(valueOf(exports.load(noConfig())) == TitleAndCwd);
@@ -1326,7 +1327,7 @@ TEST_CASE("Extension.hostCallWithinTheStoresCap")
     CHECK(trapOf(painted) == TrapCode::LiveValueBytes);
     auto const* const trap = std::get_if<Trap>(&painted.error().detail);
     REQUIRE(trap != nullptr);
-    CHECK(trap->message() == "live value bytes exceed the limit of 102400");
+    CHECK(trap->message() == "live value bytes exceed the limit of 40960");
     CHECK(extensionErrorOf(painted.error()) == ExtensionError::OutputTooLarge);
 }
 
