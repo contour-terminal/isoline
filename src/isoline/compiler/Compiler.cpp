@@ -261,6 +261,11 @@ namespace
                     .allocate(function, _target, _module.frameCost(codeIndex), _cancellation, _arena)
                     .and_then([&](machine::FrameLayout const& frame) {
                         return _target.encode(function, frame, labels, state.buffer);
+                    })
+                    .transform_error([&](CompileError error) {
+                        // Allocation and encoding know no code index: the function they refused is this one.
+                        error.function = codeIndex;
+                        return error;
                     });
             });
         }

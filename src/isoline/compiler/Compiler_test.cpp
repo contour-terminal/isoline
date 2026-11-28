@@ -462,3 +462,22 @@ TEST_CASE("Compiler.compilesABrTableOfOnlyItsDefault")
         CHECK(compiled.has_value());
     }
 }
+
+TEST_CASE("Compiler.namesTheFunctionAllocationRefused")
+{
+    // Register allocation knows no code index; its refusals (here its live-set cap) name the function the
+    // compiler was compiling, as every other stage's do.
+    auto config = hostConfig(ExecutionMode::Production, {});
+    config.limits.maxLiveSetBits = 1;
+    auto const compiled = compileOf(R"((module
+  (func)
+  (func (param i32) (result i32) (local i32)
+    (loop $l (local.set 1 (i32.add (local.get 1) (local.get 0)))
+      (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))
+    (local.get 1)))
+)",
+                                    config);
+    REQUIRE_FALSE(compiled.has_value());
+    CHECK(compiled.error().code == CompileErrorCode::LiveSetTooLarge);
+    CHECK(compiled.error().function == 1);
+}
