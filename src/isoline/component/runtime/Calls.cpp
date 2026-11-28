@@ -376,23 +376,31 @@ std::expected<void, CallError> callComponentFunction(ComponentStore& store,
     return outcome;
 }
 
+std::span<std::byte> GuestMemory::range(uint32_t address, std::size_t length)
+{
+    // One look-up of the memory: the core store bounds the range as checkRange() does, in 64-bit
+    // arithmetic, but an empty range is in it wherever it starts. Only that and a refusal ask its size.
+    if (length != 0)
+        if (auto range = _store->coreStore().memoryRange(_memory, address, length))
+            return *range;
+    return {};
+}
+
 std::expected<void, Trap> GuestMemory::read(uint32_t address, std::span<std::byte> out)
 {
-    if (auto inRange = canonical::checkRange(address, out.size(), 1, size()); !inRange)
-        return inRange;
-    auto range = _store->coreStore().memoryRange(_memory, address, out.size());
-    Require(range.has_value()); // checked above, and no guest code ran since
-    std::ranges::copy(*range, out.begin());
+    auto const range = this->range(address, out.size());
+    if (range.size() != out.size() || out.empty())
+        return canonical::checkRange(address, out.size(), 1, size());
+    std::ranges::copy(range, out.begin());
     return {};
 }
 
 std::expected<void, Trap> GuestMemory::write(uint32_t address, std::span<std::byte const> bytes)
 {
-    if (auto inRange = canonical::checkRange(address, bytes.size(), 1, size()); !inRange)
-        return inRange;
-    auto range = _store->coreStore().memoryRange(_memory, address, bytes.size());
-    Require(range.has_value());
-    std::ranges::copy(bytes, range->begin());
+    auto const range = this->range(address, bytes.size());
+    if (range.size() != bytes.size() || bytes.empty())
+        return canonical::checkRange(address, bytes.size(), 1, size());
+    std::ranges::copy(bytes, range.begin());
     return {};
 }
 

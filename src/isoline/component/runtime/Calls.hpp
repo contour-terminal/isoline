@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -147,6 +148,9 @@ class GuestMemory final: public canonical::IGuestMemoryAccess
     [[nodiscard]] uint64_t size() override;
 
   private:
+    /// The @p length bytes at @p address, when they lie in the memory and are not empty; else none.
+    [[nodiscard]] std::span<std::byte> range(uint32_t address, std::size_t length);
+
     ComponentStore* _store;
     isoline::api::Memory _memory;
     std::optional<isoline::api::Function> _realloc;

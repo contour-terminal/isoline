@@ -1313,6 +1313,16 @@ TEST_CASE("Calls.guestMemoryChecksEveryAccess")
     CHECK(memory.read(65534, two).has_value());
     CHECK(trapIn(memory.read(65535, two)).code == TrapCode::OutOfBounds);
     CHECK(trapIn(memory.write(65535, two)).code == TrapCode::OutOfBounds);
+    // Past the end, an empty range is out of bounds as well; at the end it is in.
+    CHECK(memory.read(65536, {}).has_value());
+    CHECK(memory.write(65536, {}).has_value());
+    CHECK(trapIn(memory.read(65537, {})) == isoline::component::canonical::outOfBounds(65537, 0, 65536));
+    CHECK(trapIn(memory.write(65537, {})) == isoline::component::canonical::outOfBounds(65537, 0, 65536));
+    CHECK(trapIn(memory.read(65535, two)) == isoline::component::canonical::outOfBounds(65535, 2, 65536));
+    // What is written is what is read back.
+    CHECK(memory.write(100, std::array { std::byte { 7 }, std::byte { 9 } }).has_value());
+    CHECK(memory.read(100, two).has_value());
+    CHECK(two == std::array { std::byte { 7 }, std::byte { 9 } });
     CHECK(memory.reallocate(0, 0, 1, 8)
           == std::expected<uint32_t, isoline::component::canonical::Trap> { 64 });
     {
