@@ -360,9 +360,9 @@ Shadow stacks can also go off between the save and the trap: glibc's permissive 
 arm64's row also carries both sequences encoded (`ArmGcsSaveCode`, `ArmGcsUnwindCode`), one instruction word
 per line of text, which the arm64 backend emits as they are. The encoding oracle holds the words to the text:
 `isoline_arm64_samples` prints them with each branch's label resolved to its distance, and
-`scripts/check-encodings.py --architecture arm64` has llvm-mc (`-mattr=+gcs`) read them back
-(`encoding-oracle-arm64`, label `oracle`; `tests/encoding/arm64.golden` is the cached agreement the unit tests
-check offline). Until the backend emits them, `execution/testing/ShadowStackCode.hpp` runs them as a
+`scripts/check-encodings.py --architecture arm64-sequences` has llvm-mc (`+gcs`) read them back
+(`encoding-oracle.arm64-sequences`, label `oracle`; `tests/encoding/arm64-sequences.golden` is the cached
+agreement the unit tests check offline). Until the backend emits them, `execution/testing/ShadowStackCode.hpp` runs them as a
 trampoline and its trap exit would, 40 frames deep.
 
 **Landing pads.** Every address reached indirectly starts with `endbr64`: the trampoline (the host calls it

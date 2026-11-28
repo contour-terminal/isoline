@@ -727,11 +727,13 @@ jobs:
             out/fuzz/differential-guard*
           if-no-files-found: ignore
 
-  # The x86-64 encoding oracle (tests/encoding, scripts/check-encodings.py): llvm-mc must read every sample of
-  # Encodings.def as the instruction it is meant to be. Only bin/llvm-mc of the pinned LLVM release is
+  # The encoding oracles (tests/encoding, scripts/check-encodings.py): llvm-mc must read every sample of
+  # x86-64's and arm64's Encodings.def as the instruction it is meant to be, and choose arm64's canonical
+  # logical-immediate encodings. Only bin/llvm-mc of the pinned LLVM release is
   # extracted, and the extracted tree is cached by the lock, so the ~2 GB archive is fetched once per change
   # of scripts/tools.lock. A failed fetch or check fails the job, and --no-tests=error fails it when the
-  # oracle's test is not registered: it never passes by running nothing.
+  # oracles' tests are not registered: they never pass by running nothing. (The job keeps its name, which
+  # branch protection may require.)
   # The label is matched whole: ctest -L takes a regular expression, and oracle-nightly (tests/fuzz) is another.
   linux-encoding-oracle:
     name: Linux x86-64 encodings (llvm-mc oracle)
@@ -772,7 +774,7 @@ jobs:
           -DISOLINE_LLVM_MC="$ISOLINE_LLVM_MC"
       - name: Build
         run: cmake --build --preset clang-release --target isoline_encoding_samples isoline_arm64_samples
-      - name: Check every encoding against llvm-mc
+      - name: Check every encoding of both tables against llvm-mc
         run: ctest --test-dir out/clang-release -L "^oracle$" --no-tests=error --output-on-failure
 
   # arm64 from an x86-64 host, as a developer runs it locally (docs/cross-compiling.md): the cross toolchain

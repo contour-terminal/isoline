@@ -479,9 +479,11 @@ if(ISOLINE_TESTING)
     else()
         list(APPEND isolineTestSources execution/testing/PageProtectionLinux.cpp)
     endif()
-    # The encoding oracle's samples (compiler/x86_64/EncodingSamples.hpp, compiler/machine/ShadowStackSamples.hpp):
-    # test support, built into the unit tests and tests/encoding's samples programs, never into the library.
-    list(APPEND isolineTestSources compiler/x86_64/EncodingSamples.cpp compiler/machine/ShadowStackSamples.cpp)
+    # The encoding oracles' samples (compiler/x86_64/EncodingSamples.hpp, compiler/arm64/EncodingSamples.hpp,
+    # compiler/machine/ShadowStackSamples.hpp): test support, built into the unit tests and tests/encoding's
+    # samples programs, never into the library.
+    list(APPEND isolineTestSources compiler/x86_64/EncodingSamples.cpp compiler/arm64/EncodingSamples.cpp
+                compiler/machine/ShadowStackSamples.cpp)
     # The platform row's test helpers (platform/testing/), one file per seam (cmake/IsolinePlatform.cmake).
     isoline_platform_sources(test "${ISOLINE_PLATFORM_SYSTEM}" "${ISOLINE_PLATFORM_ARCHITECTURE}"
                              isolinePlatformTestSources)
@@ -551,6 +553,8 @@ if(ISOLINE_TESTING)
         "AlternateSignalStack"
         "AlternateStack"
         "Arm64Conventions"
+        "Arm64Encoder|300"
+        "Arm64EncodingSamples"
         "Arm64Registers"
         "BodyUnits"
         "BoundsChecks|300"

@@ -3,9 +3,11 @@
 
 // arm64's register file, its calling conventions and its frame rule, as rows. A register is the machine
 // layer's PhysicalRegister numbered as the hardware encodes it (x0 is General 0, x30 General 30, v0 Float 0),
-// so that the encoder writes the number it is given into the instruction word's register fields. Number 31
-// is the stack pointer in some operand slots and the zero register in others; which one an operand names is
-// its slot's role (the encoding table's, Task 5), never the number's.
+// so that the encoder writes the number it is given into the instruction word's register fields. The
+// hardware encodes both the stack pointer and the zero register as 31, by the operand slot; here they are two
+// registers, General 31 the stack pointer and General 32 the zero register (no register of the file, so that
+// nothing allocates it), so that an operand says which one it means and the encoder refuses the one its slot
+// cannot name (Encoder.hpp; P6 Review Focus 1).
 //
 // GeneralRegisterTable names each General register, the role it has in generated code (P6 Decision
 // "Register file") and whether AAPCS64 preserves it across a call: x16/x17 (IP0/IP1) are the scratch
@@ -31,8 +33,8 @@
 namespace isoline::compiler::arm64
 {
 
-/// A general-purpose register, by its hardware number. Number 31 is the stack pointer or the zero register,
-/// as the operand slot it is encoded in says.
+/// A general-purpose register, by its hardware number; the zero register, which the hardware encodes as 31
+/// too, past them.
 enum class GeneralRegister : uint8_t
 {
     X0,
@@ -64,9 +66,10 @@ enum class GeneralRegister : uint8_t
     X26,
     X27,
     X28,
-    FramePointer,       ///< x29.
-    LinkRegister,       ///< x30.
-    StackPointerOrZero, ///< 31: sp or xzr, by the operand slot.
+    FramePointer, ///< x29.
+    LinkRegister, ///< x30.
+    StackPointer, ///< 31 in a slot that names the stack pointer: sp (wsp).
+    Zero,         ///< xzr (wzr): 31 in a slot that names the zero register; no row of the file.
 };
 
 /// A SIMD and floating-point register, by its hardware number.
@@ -279,7 +282,7 @@ inline constexpr auto GeneralRegisterTable = std::to_array<RegisterRow>({
       .name = "x30",
       .role = RegisterRole::LinkRegister,
       .calleeSaved = CalleeSaved::No },
-    { .reg = GeneralRegister::StackPointerOrZero,
+    { .reg = GeneralRegister::StackPointer,
       .name = "sp",
       .role = RegisterRole::StackPointer,
       .calleeSaved = CalleeSaved::No },

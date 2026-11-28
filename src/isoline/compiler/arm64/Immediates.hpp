@@ -159,7 +159,8 @@ enum class SynthesisRule : uint8_t
     LogicalThenMovk,  ///< orr of the nearest logical immediate, then a movk per halfword it gets wrong.
 };
 
-/// An instruction of a synthesized constant (mapped to Encodings.def rows in Task 5).
+/// An instruction of a synthesized constant: an Encodings.def row of each width (encodeSynthesis(),
+/// Encoder.hpp).
 enum class SynthesisOperation : uint8_t
 {
     Movz,         ///< halfword << shift, every other bit zero.

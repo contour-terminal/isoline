@@ -612,7 +612,7 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME ctest-shards-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/ctest-shards_test.py")
     set_tests_properties(ctest-shards-selftest PROPERTIES LABELS lint)
-    # The x86-64 encoding oracle's checker, against a fake llvm-mc: every way a disassembly must fail it.
+    # The encoding oracles' checker, against a fake llvm-mc: every way a disassembly must fail it, per triple.
     add_test(NAME check-encodings-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-encodings_test.py")
     set_tests_properties(check-encodings-selftest PROPERTIES LABELS lint)

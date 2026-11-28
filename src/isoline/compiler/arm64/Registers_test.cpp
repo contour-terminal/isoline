@@ -188,7 +188,7 @@ TEST_CASE("Arm64Registers.tableIsComplete")
     CHECK(roleOf(GeneralRegister::X28) == RegisterRole::ExecutionState);
     CHECK(roleOf(GeneralRegister::FramePointer) == RegisterRole::FramePointer);
     CHECK(roleOf(GeneralRegister::LinkRegister) == RegisterRole::LinkRegister);
-    CHECK(roleOf(GeneralRegister::StackPointerOrZero) == RegisterRole::StackPointer);
+    CHECK(roleOf(GeneralRegister::StackPointer) == RegisterRole::StackPointer);
 }
 
 TEST_CASE("Arm64Registers.x18IsNeverAllocatable")

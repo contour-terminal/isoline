@@ -67,9 +67,9 @@ void requireArm64()
 TEST_CASE("ShadowStack.gcsRowMatchesTheOracle")
 {
     // The row's words are what llvm-mc -mattr=+gcs reads as the row's text, a branch's label resolved to its
-    // distance: the cached agreement (tests/encoding/arm64.golden, which the oracle ctest
-    // encoding-oracle-arm64 checks against llvm-mc and rewrites only on agreement).
-    auto stream = std::ifstream { ISOLINE_SOURCE_DIR "/tests/encoding/arm64.golden" };
+    // distance: the cached agreement (tests/encoding/arm64-sequences.golden, which the oracle
+    // ctest encoding-oracle.arm64-sequences checks against llvm-mc and rewrites only on agreement).
+    auto stream = std::ifstream { ISOLINE_SOURCE_DIR "/tests/encoding/arm64-sequences.golden" };
     REQUIRE(stream.good());
     auto golden = std::vector<std::string> {};
     for (auto line = std::string {}; std::getline(stream, line);)
