@@ -226,12 +226,6 @@ TypeId Store::typeCount() const noexcept
     return static_cast<TypeId>(_types.size());
 }
 
-binary::FuncType const& Store::type(TypeId id) const
-{
-    Require(id < _types.size());
-    return *_types[id];
-}
-
 std::expected<FuncAddr, LimitExceeded> Store::addHostFunction(binary::FuncType type,
                                                               std::shared_ptr<IHostFunction> function)
 {
@@ -652,21 +646,6 @@ GrowthRecord const& Store::growthRecord() const noexcept
     return _growthRecord;
 }
 
-FunctionInstance const& Store::function(FuncAddr address) const
-{
-    return at(_functions, address);
-}
-
-FunctionInstance& Store::function(FuncAddr address)
-{
-    return at(_functions, address);
-}
-
-binary::FuncType const& Store::functionType(FuncAddr address) const
-{
-    return type(function(address).typeId);
-}
-
 TableInstance const& Store::table(TableAddr address) const
 {
     return at(_tables, address);
@@ -696,16 +675,6 @@ ExceptionInstance const& Store::exception(ExnAddr address) const
 {
     Require(isLiveException(address));
     return _exceptions[address].instance;
-}
-
-ModuleInstance const& Store::moduleInstance(uint32_t address) const
-{
-    return at(_moduleInstances, address);
-}
-
-ModuleInstance& Store::moduleInstance(uint32_t address)
-{
-    return at(_moduleInstances, address);
 }
 
 std::expected<uint64_t, Refusal> Store::growMemory(MemAddr address, uint64_t deltaPages)

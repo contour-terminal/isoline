@@ -334,10 +334,15 @@ class Store
     /// @return 1 + its params + its results.
     [[nodiscard]] static uint64_t typeUnits(binary::FuncType const& type) noexcept;
 
-    /// The type with TypeId @p id. Precondition (checked): it exists.
+    /// The type with TypeId @p id. Precondition (checked): it exists. Defined inline, as the lookups every
+    /// call from the host or between guests makes are (function(), functionType(), moduleInstance()).
     /// @param id The type's identity.
     /// @return The type, in store form; the reference stays valid as long as the store.
-    [[nodiscard]] binary::FuncType const& type(TypeId id) const;
+    [[nodiscard]] binary::FuncType const& type(TypeId id) const
+    {
+        Require(id < _types.size());
+        return *_types[id];
+    }
 
     /// Adds a host function, interning its type (internType()).
     ///
@@ -571,17 +576,29 @@ class Store
     /// @return The record.
     [[nodiscard]] GrowthRecord const& growthRecord() const noexcept;
 
-    /// The function at @p address. Precondition (checked): the address exists.
+    /// The function at @p address. Precondition (checked): the address exists. Defined inline: every call
+    /// from the host and every direct call between guests looks its callee up here.
     /// @param address The function's address.
     /// @return The function instance.
-    [[nodiscard]] FunctionInstance const& function(FuncAddr address) const;
+    [[nodiscard]] FunctionInstance const& function(FuncAddr address) const
+    {
+        Require(address < _functions.size());
+        return _functions[address];
+    }
     /// @copydoc function(FuncAddr) const
-    [[nodiscard]] FunctionInstance& function(FuncAddr address);
+    [[nodiscard]] FunctionInstance& function(FuncAddr address)
+    {
+        Require(address < _functions.size());
+        return _functions[address];
+    }
 
     /// The type of the function at @p address. Precondition (checked): the address exists.
     /// @param address The function's address.
     /// @return Its type, in store form.
-    [[nodiscard]] binary::FuncType const& functionType(FuncAddr address) const;
+    [[nodiscard]] binary::FuncType const& functionType(FuncAddr address) const
+    {
+        return type(function(address).typeId);
+    }
 
     /// The table at @p address. Precondition (checked): the address exists.
     /// @param address The table's address.
@@ -623,12 +640,21 @@ class Store
     /// @return The exception instance.
     [[nodiscard]] ExceptionInstance const& exception(ExnAddr address) const;
 
-    /// The module instance at @p address. Precondition (checked): the address exists.
+    /// The module instance at @p address. Precondition (checked): the address exists. Defined inline: a call
+    /// between guests finds its callee's instance here.
     /// @param address The module instance's address.
     /// @return The module instance.
-    [[nodiscard]] ModuleInstance const& moduleInstance(uint32_t address) const;
+    [[nodiscard]] ModuleInstance const& moduleInstance(uint32_t address) const
+    {
+        Require(address < _moduleInstances.size());
+        return _moduleInstances[address];
+    }
     /// @copydoc moduleInstance(uint32_t) const
-    [[nodiscard]] ModuleInstance& moduleInstance(uint32_t address);
+    [[nodiscard]] ModuleInstance& moduleInstance(uint32_t address)
+    {
+        Require(address < _moduleInstances.size());
+        return _moduleInstances[address];
+    }
 
     /// Grows a memory by @p deltaPages zeroed pages, as memory.grow does, and charges them against
     /// StoreLimits::maxMemoryBytes.
