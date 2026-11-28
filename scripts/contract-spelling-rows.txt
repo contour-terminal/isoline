@@ -23,8 +23,8 @@ binary/NameSection.cpp | byIndex | 1 | allocates (std::bad_alloc reaches the P17
 binary/NameSection.cpp | writeValidName | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/NameSection.cpp | encodeNameSection | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/TypeCanon.cpp | canonicalTypeIds | 1 | a throwing interface
-interpreter/Code.cpp | tailCallHeaderOperations | 1 | a throwing interface
-interpreter/Code.cpp | headerWord | 1 | a throwing interface
+interpreter/Code.cpp | publishedHeaderOperations | 1 | a throwing interface
+interpreter/Code.cpp | publishedHeaderWord | 1 | a throwing interface
 interpreter/Code.cpp | operationOfHeader | 1 | a throwing interface
 interpreter/Code.cpp | operationExtent | 2 | a throwing interface
 interpreter/Code.cpp | LoweredModule::LoweredModule | 1 | a throwing interface
@@ -62,6 +62,7 @@ interpreter/Lowering.cpp | loweringReservation | 1 | a throwing interface
 interpreter/Lowering.cpp | lower | 3 | a throwing interface
 interpreter/SlotCodec.cpp | nullSlots | 1 | a throwing interface
 interpreter/TailCallControl.cpp | tailCallHeaderWords | 2 | a throwing interface
+interpreter/ThreadedDispatch.cpp | threadedHeaderWords | 2 | a throwing interface
 reference/Numerics.cpp | operand | 1 | a throwing interface
 reference/Numerics.cpp | rowOf | 1 | a throwing interface
 reference/ReferenceInterpreter.cpp | Machine::run | 3 | allocates (std::bad_alloc reaches the P17 boundary)

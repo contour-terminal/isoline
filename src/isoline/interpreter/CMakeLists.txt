@@ -13,20 +13,64 @@ set(isolineTailCallFamilyFiles
     TailCallControl.cpp TailCallNumeric.cpp TailCallMemory.cpp TailCallSimd.cpp TailCallExceptions.cpp)
 set(isolineTailCallUnavailableFiles TailCallUnavailable.cpp)
 
+# The threaded dispatch's file, compiled only where the threaded probe passes (ThreadedProbe.cpp is the file it
+# compiles, never part of a build); where it does not, ThreadedUnavailable.cpp stands in for its entry points.
+set(isolineThreadedFiles ThreadedDispatch.cpp)
+set(isolineThreadedUnavailableFiles ThreadedUnavailable.cpp)
+
+# The compiler's front end, as the threaded probe rows name it (ISOLINE_THREADED_PROBE_FRONTENDS): what CMake
+# says, or GNU for a GCC or Clang that does not say (CMake sets CMAKE_CXX_COMPILER_FRONTEND_VARIANT for Clang and,
+# in newer releases, for GCC).
+if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT)
+    set(isolineCompilerFrontend "${CMAKE_CXX_COMPILER_FRONTEND_VARIANT}")
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set(isolineCompilerFrontend GNU)
+else()
+    set(isolineCompilerFrontend "${CMAKE_CXX_COMPILER_ID}")
+endif()
+
 # The dispatch names: each Dispatch enumerator, then how command lines and test names spell it. The one
 # source of both: DispatchAvailability.hpp's DispatchNames, and the names of the compiled dispatches the spec
 # tests run (ISOLINE_INTERPRETER_DISPATCH_NAMES, below).
-set(isolineDispatchNameRows "Switch|switch" "TailCall|tailcall")
+set(isolineDispatchNameRows "Switch|switch" "Threaded|threaded" "TailCall|tailcall")
 
 ## @brief Writes a DispatchAvailability.hpp from the template to @p header, for @p row, the tail-call probe
-## row that passed or is being probed, or "" for none.
+## row that passed or is being probed, or "" for none, and isolineThreadedPassed, whether the threaded probe
+## passed.
 function(isoline_write_dispatch_availability header row)
-    set(ISOLINE_INTERPRETER_DISPATCHES "Dispatch::Switch")
-    set(ISOLINE_INTERPRETER_MUSTTAIL_DEFINITION "// No guaranteed tail call: TailCall is not compiled.")
+    set(compiled Switch)
+    if(isolineThreadedPassed)
+        list(APPEND compiled Threaded)
+    endif()
+    # Defined everywhere, so that TailCall.hpp, an installed header, reads alike in every build (the public
+    # header checks compile it alone): where no row passed it is empty, and no TailCall*.cpp is compiled, whose
+    # TailCallControl.cpp refuses a build without a passed row.
+    set(ISOLINE_INTERPRETER_MUSTTAIL_DEFINITION
+        "// No guaranteed tail call: TailCall is not compiled, and the handlers' header reads as plain calls.\n#define ISOLINE_INTERPRETER_MUSTTAIL")
     if(row)
-        string(APPEND ISOLINE_INTERPRETER_DISPATCHES ", Dispatch::TailCall")
+        list(APPEND compiled TailCall)
         set(ISOLINE_INTERPRETER_MUSTTAIL_DEFINITION "#define ISOLINE_INTERPRETER_MUSTTAIL [[${row}]]")
     endif()
+    # The compiled dispatches in the name rows' order, which is the enumerators': the most portable first.
+    set(dispatches)
+    foreach(nameRow IN LISTS isolineDispatchNameRows)
+        string(REPLACE "|" ";" fields "${nameRow}")
+        list(GET fields 0 enumerator)
+        if(enumerator IN_LIST compiled)
+            list(APPEND dispatches "Dispatch::${enumerator}")
+        endif()
+    endforeach()
+    list(JOIN dispatches ", " ISOLINE_INTERPRETER_DISPATCHES)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        set(ISOLINE_INTERPRETER_THREADED_FUNCTION_DEFINITION
+            "#define ISOLINE_INTERPRETER_THREADED_FUNCTION [[gnu::noinline, gnu::noclone]]")
+    else()
+        set(ISOLINE_INTERPRETER_THREADED_FUNCTION_DEFINITION
+            "#define ISOLINE_INTERPRETER_THREADED_FUNCTION [[gnu::noinline]]")
+    endif()
+    list(TRANSFORM ISOLINE_THREADED_PROBE_FRONTENDS PREPEND "\"" OUTPUT_VARIABLE frontends)
+    list(TRANSFORM frontends APPEND "\"")
+    list(JOIN frontends ", " ISOLINE_INTERPRETER_THREADED_PROBE_FRONTENDS)
     set(ISOLINE_INTERPRETER_PASSED_PROBE_ROW "${row}")
     # Each item quoted with a prefix and a suffix, never a regex that can match an empty string: some CMake
     # releases (the CI runners') refuse one even where it matched a whole item first.
@@ -47,36 +91,16 @@ function(isoline_write_dispatch_availability header row)
     configure_file("${isolineInterpreterAvailabilityTemplate}" "${header}" @ONLY)
 endfunction()
 
-## @brief Probes each tail-call row of this compiler's family in turn, and sets @p resultVar to the first that
-## compiles the real TailCallControl.cpp with the target policy's flags and warnings as errors, or to "" when
-## none does. A compiler no row names is not probed at all: MSVC has no guaranteed tail call, and an attribute
-## it does not know compiles into plain calls, so its build is pinned to Switch by the rows themselves.
-function(isoline_probe_tail_call resultVar)
-    isoline_target_policy_flags(compileOptions linkOptions)
-    # Warnings as errors, an unknown attribute's included, which the policy may mute: a compiler that does
-    # not know a row's spelling ignores it and compiles plain calls, which are no tail calls at all. clang-cl
-    # takes Clang's own -W options beside MSVC's /WX.
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-        list(APPEND compileOptions -Werror -Werror=attributes)
-    elseif(MSVC)
-        list(APPEND compileOptions /WX -Werror=unknown-attributes)
-    else()
-        list(APPEND compileOptions -Werror -Werror=unknown-attributes)
-    endif()
-    # The build's own configuration, so that the probe compiles at the build's optimization level. A
-    # multi-config generator has none to name; its probe compiles unoptimized, which is the stricter case: a
-    # tail call that is guaranteed there (no call inlined away, every local in memory) is guaranteed optimized.
-    if(CMAKE_BUILD_TYPE)
-        set(CMAKE_TRY_COMPILE_CONFIGURATION "${CMAKE_BUILD_TYPE}")
-    endif()
-    # core-cpp's headers, by the paths its build interface names (or an installed package's plain ones).
+## @brief Sets @p includesVar and @p linksVar to what a dispatch probe's try_compile needs of core-cpp: its
+## headers' include directories, by the paths its build interface names, or, for an imported core::base (an
+## installed core-cpp, or a consumer's), the LINK_LIBRARIES that bring its usage requirements.
+function(isoline_dispatch_probe_core includesVar linksVar)
     get_target_property(coreBase core::base ALIASED_TARGET)
     if(NOT coreBase)
         set(coreBase core::base)
     endif()
-    # An imported core::base (an installed core-cpp, or a consumer's) brings its usage requirements through
-    # LINK_LIBRARIES; an in-tree one, which try_compile cannot link, by its include directories, which it may
-    # also leave to a target it links (then none are named here, and its headers are found as installed).
+    # An in-tree core::base, which try_compile cannot link, brings its include directories, which it may also
+    # leave to a target it links (then none are named here, and its headers are found as installed).
     set(coreLinks "")
     get_target_property(coreImported ${coreBase} IMPORTED)
     if(coreImported)
@@ -90,6 +114,81 @@ function(isoline_probe_tail_call resultVar)
         list(TRANSFORM coreIncludes REPLACE "^\\$<BUILD_INTERFACE:(.*)>$" "\\1")
         list(FILTER coreIncludes EXCLUDE REGEX "^\\$<")
     endif()
+    set(${includesVar} "${coreIncludes}" PARENT_SCOPE)
+    set(${linksVar} "${coreLinks}" PARENT_SCOPE)
+endfunction()
+
+## @brief The warnings-as-errors options a dispatch probe adds to the target policy's into @p optionsVar: an
+## unknown attribute's included, which the policy may mute, since a compiler that does not know an attribute
+## ignores it. clang-cl takes Clang's own -W options beside MSVC's /WX.
+function(isoline_dispatch_probe_errors optionsVar)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        set(${optionsVar} -Werror -Werror=attributes PARENT_SCOPE)
+    elseif(MSVC)
+        set(${optionsVar} /WX -Werror=unknown-attributes PARENT_SCOPE)
+    else()
+        set(${optionsVar} -Werror -Werror=unknown-attributes PARENT_SCOPE)
+    endif()
+endfunction()
+
+## @brief Sets @p resultVar to whether the threaded probe passes: whether ThreadedProbe.cpp, labels as values
+## spelled as ThreadedDispatch.cpp spells them, compiles with the target policy's flags (-Wpedantic among them)
+## and warnings as errors. A front end no threaded probe row names is not probed at all.
+function(isoline_probe_threaded resultVar)
+    set(${resultVar} OFF PARENT_SCOPE)
+    if(NOT isolineCompilerFrontend IN_LIST ISOLINE_THREADED_PROBE_FRONTENDS)
+        message(STATUS "[isoline] threaded probe: not probed (front end ${isolineCompilerFrontend})")
+        return()
+    endif()
+    isoline_target_policy_flags(compileOptions linkOptions)
+    isoline_dispatch_probe_errors(errorOptions)
+    list(APPEND compileOptions ${errorOptions})
+    if(CMAKE_BUILD_TYPE)
+        set(CMAKE_TRY_COMPILE_CONFIGURATION "${CMAKE_BUILD_TYPE}")
+    endif()
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+    # The probe's own DispatchAvailability.hpp, which Threaded.hpp includes for the function's attributes.
+    set(probeInclude "${PROJECT_BINARY_DIR}/dispatch-probe/threaded/include")
+    set(isolineThreadedPassed ON)
+    isoline_write_dispatch_availability("${probeInclude}/isoline/interpreter/DispatchAvailability.hpp" "")
+    # Probed at every configure, never cached, as the tail-call rows are.
+    try_compile(probePassed
+        SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/ThreadedProbe.cpp"
+        CMAKE_FLAGS "-DINCLUDE_DIRECTORIES=${probeInclude};${PROJECT_SOURCE_DIR}/src"
+        COMPILE_DEFINITIONS ${compileOptions}
+        CXX_STANDARD 23
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+        OUTPUT_VARIABLE probeOutput
+        NO_CACHE)
+    if(probePassed)
+        message(STATUS "[isoline] threaded probe: passed")
+        file(REMOVE "${PROJECT_BINARY_DIR}/dispatch-probe/threaded/output.log")
+        set(${resultVar} ON PARENT_SCOPE)
+    else()
+        message(STATUS "[isoline] threaded probe: failed")
+        file(WRITE "${PROJECT_BINARY_DIR}/dispatch-probe/threaded/output.log" "${probeOutput}")
+    endif()
+endfunction()
+
+## @brief Probes each tail-call row of this compiler's family in turn, and sets @p resultVar to the first that
+## compiles the real TailCallControl.cpp with the target policy's flags and warnings as errors, or to "" when
+## none does. A compiler no row names is not probed at all: MSVC has no guaranteed tail call, and an attribute
+## it does not know compiles into plain calls, so its build is pinned to Switch by the rows themselves.
+function(isoline_probe_tail_call resultVar)
+    isoline_target_policy_flags(compileOptions linkOptions)
+    # Warnings as errors: a compiler that does not know a row's spelling ignores it and compiles plain calls,
+    # which are no tail calls at all.
+    isoline_dispatch_probe_errors(errorOptions)
+    list(APPEND compileOptions ${errorOptions})
+    # The build's own configuration, so that the probe compiles at the build's optimization level. A
+    # multi-config generator has none to name; its probe compiles unoptimized, which is the stricter case: a
+    # tail call that is guaranteed there (no call inlined away, every local in memory) is guaranteed optimized.
+    if(CMAKE_BUILD_TYPE)
+        set(CMAKE_TRY_COMPILE_CONFIGURATION "${CMAKE_BUILD_TYPE}")
+    endif()
+    # core-cpp's headers, by the paths its build interface names (or an installed package's plain ones).
+    isoline_dispatch_probe_core(coreIncludes coreLinks)
     set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
     foreach(row families IN ZIP_LISTS ISOLINE_TAILCALL_PROBE_ROWS ISOLINE_TAILCALL_PROBE_FAMILIES)
         string(REPLACE " " ";" families "${families}")
@@ -125,6 +224,16 @@ function(isoline_probe_tail_call resultVar)
     set(${resultVar} "" PARENT_SCOPE)
 endfunction()
 
+if(ISOLINE_INTERPRETER_DISPATCH_THREADED STREQUAL "AUTO")
+    # An edit of the file the probe compiles, or of the spelling it includes, probes again.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ThreadedProbe.cpp Threaded.hpp Dispatch.hpp)
+    isoline_probe_threaded(isolineThreadedPassed)
+elseif(ISOLINE_INTERPRETER_DISPATCH_THREADED STREQUAL "OFF")
+    set(isolineThreadedPassed OFF)
+else()
+    message(FATAL_ERROR "ISOLINE_INTERPRETER_DISPATCH_THREADED must be AUTO or OFF, not '${ISOLINE_INTERPRETER_DISPATCH_THREADED}'.")
+endif()
+
 if(ISOLINE_INTERPRETER_DISPATCH_TAILCALL STREQUAL "AUTO")
     # An edit of the file the probe compiles, of the handler it instantiates or of the bodies and registers
     # the handler holds, probes again.
@@ -142,14 +251,19 @@ isoline_write_dispatch_availability("${isolineInterpreterAvailabilityHeader}" "$
 # sources. Switch is portable C++ and always the first row.
 set(isolineDispatchSources SwitchDispatch.cpp SwitchDispatchCold.cpp)
 set(isolineCompiledDispatches Switch)
+if(isolineThreadedPassed)
+    list(APPEND isolineDispatchSources ${isolineThreadedFiles})
+    list(APPEND isolineCompiledDispatches Threaded)
+else()
+    list(APPEND isolineDispatchSources ${isolineThreadedUnavailableFiles})
+endif()
 if(isolineTailCallRow)
-    message(STATUS "[isoline] interpreter dispatches: Switch TailCall (${isolineTailCallRow})")
     list(APPEND isolineDispatchSources ${isolineTailCallFamilyFiles})
     list(APPEND isolineCompiledDispatches TailCall)
 else()
-    message(STATUS "[isoline] interpreter dispatches: Switch")
     list(APPEND isolineDispatchSources ${isolineTailCallUnavailableFiles})
 endif()
+message(STATUS "[isoline] interpreter dispatches: ${isolineCompiledDispatches} (tail calls: ${isolineTailCallRow})")
 # The names of the compiled dispatches, as the spec runner's --dispatch takes them, for the tests that run
 # each one (tests/spec/CMakeLists.txt).
 set(isolineDispatchNames)
@@ -206,7 +320,9 @@ target_sources(isoline_core
             LoweringTable.hpp
             Operations.def
             Operations.hpp
+            PlacedOperation.hpp
             SlotCodec.hpp
             TailCall.hpp
+            Threaded.hpp
             "${isolineInterpreterAvailabilityHeader}")
 

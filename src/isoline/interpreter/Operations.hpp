@@ -34,8 +34,8 @@
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 
-// The body of every operation, written once: operation<Id>(State&), which both dispatches instantiate,
-// the switch in its cases and the tail-call backend in its handlers. A body reads its operands after the
+// The body of every operation, written once: operation<Id>(State&), which every dispatch instantiates,
+// the switch and threaded ones in their loops (placedOperation()) and the tail-call backend in its handlers. A body reads its operands after the
 // header word at State::pc, and leaves pc at the operation that runs next.
 //
 // Nothing here names an operation's semantics twice. A numeric operation runs its instruction's kernel

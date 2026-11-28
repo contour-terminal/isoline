@@ -55,6 +55,7 @@ namespace
     };
     constexpr auto InterpreterParticipantNames = std::to_array<InterpreterParticipantName>({
         { .dispatch = interpreter::Dispatch::Switch, .name = "interpreter.switch" },
+        { .dispatch = interpreter::Dispatch::Threaded, .name = "interpreter.threaded" },
         { .dispatch = interpreter::Dispatch::TailCall, .name = "interpreter.tailcall" },
     });
 

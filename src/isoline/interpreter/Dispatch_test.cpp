@@ -4,6 +4,7 @@
 #include <catch2/generators/catch_generators_range.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <expected>
 #include <ranges>
@@ -21,6 +22,7 @@
 #include <isoline/interpreter/DispatchAvailability.hpp>
 #include <isoline/interpreter/Listing.hpp>
 #include <isoline/interpreter/Lowering.hpp>
+#include <isoline/interpreter/Threaded.hpp>
 #include <isoline/interpreter/testing/Engines.hpp>
 #include <isoline/interpreter/testing/Lowering.hpp>
 #include <isoline/runtime/Abrupt.hpp>
@@ -49,6 +51,7 @@ using isoline::interpreter::OperationCount;
 using isoline::interpreter::OperationFamilyTable;
 using isoline::interpreter::operationOfHeader;
 using isoline::interpreter::OperationTable;
+using isoline::interpreter::ThreadedHeaderBias;
 using isoline::interpreter::Word;
 using isoline::interpreter::testing::functionOf;
 using isoline::interpreter::testing::Harness;
@@ -92,13 +95,23 @@ TEST_CASE("Dispatch.bestIsAvailable")
     REQUIRE_FALSE(available.empty());
     CHECK(std::ranges::find(available, bestDispatch()) != available.end());
     CHECK(available.front() == Dispatch::Switch);
-    CHECK((bestDispatch() == Dispatch::TailCall) == isAvailable(Dispatch::TailCall));
+    // From the most portable to the fastest: Switch < Threaded < TailCall, each listed once.
+    CHECK(std::ranges::is_sorted(
+        available, std::ranges::less {}, [](Dispatch dispatch) { return std::to_underlying(dispatch); }));
+    CHECK(std::ranges::adjacent_find(available) == available.end());
+    // The fastest compiled: the first of TailCall, Threaded, available, or Switch.
+    auto const fastestFirst = std::to_array({ Dispatch::TailCall, Dispatch::Threaded });
+    auto const fastest =
+        std::ranges::find_if(fastestFirst, [](Dispatch dispatch) { return isAvailable(dispatch); });
+    auto const expectedBest = fastest == fastestFirst.end() ? Dispatch::Switch : *fastest;
+    CHECK(bestDispatch() == expectedBest);
 }
 
 TEST_CASE("Dispatch.namesSpellEveryDispatch")
 {
     // Every name spells its dispatch, compiled or not; no other name spells one.
     CHECK(isoline::interpreter::dispatchNamed("switch") == Dispatch::Switch);
+    CHECK(isoline::interpreter::dispatchNamed("threaded") == Dispatch::Threaded);
     CHECK(isoline::interpreter::dispatchNamed("tailcall") == Dispatch::TailCall);
     CHECK_FALSE(isoline::interpreter::dispatchNamed("Switch").has_value());
     CHECK_FALSE(isoline::interpreter::dispatchNamed("").has_value());
@@ -150,11 +163,41 @@ TEST_CASE("Dispatch.probeRowsAreExercised")
         CHECK(passed.empty());
 }
 
+TEST_CASE("Dispatch.threadedProbeIsExercised")
+{
+    // Every front end with labels as values, the GNU-compatible compilers', gets the threaded dispatch: GCC
+    // and Clang have had them for decades, so a probe that fails there has broken, not found the compiler
+    // wanting. A front end no row names, MSVC's and clang-cl's, is not probed, and gets none.
+    auto const probed = std::ranges::find(configured::ThreadedProbeFrontends, configured::CompilerFrontend)
+                        != configured::ThreadedProbeFrontends.end();
+    CHECK(std::ranges::find(configured::ThreadedProbeFrontends, std::string_view { "GNU" })
+          != configured::ThreadedProbeFrontends.end());
+    CHECK(isAvailable(Dispatch::Threaded) == (probed && configured::ThreadedSetting == "AUTO"));
+    if (configured::CompilerFrontend == "MSVC")
+        CHECK_FALSE(isAvailable(Dispatch::Threaded));
+}
+
+TEST_CASE("Dispatch.threadedHeaderWordsAreOffsets")
+{
+    // Threaded code names an operation by its label's offset from the dispatch's base label, biased, never by
+    // an address: every offset lies within the one function's code (here, far less than 64 MiB from its base
+    // label), so the words are alike in every process wherever the library is loaded.
+    if (!isAvailable(Dispatch::Threaded))
+        SKIP("Threaded is not compiled");
+    constexpr auto Reach = Word { 64 } << 20;
+    for (auto const& row: OperationTable)
+    {
+        INFO(row.name);
+        auto const offset = headerWord(Dispatch::Threaded, row.id) - ThreadedHeaderBias;
+        CHECK((offset < Reach || offset > ~Reach));
+    }
+}
+
 TEST_CASE("Dispatch.everyOperationHasOneHeaderWord")
 {
-    // Switch code names an operation by its OperationId, TailCall code by its handler's address: one handler
-    // per operation, distinct, and at no address an OperationId is, so a header names its operation under
-    // either dispatch.
+    // Switch code names an operation by its OperationId, Threaded code by its label's biased offset, TailCall
+    // code by its handler's address: one label or handler per operation, distinct, and none an OperationId,
+    // so a header names its operation under every dispatch.
     for (auto const dispatch: availableDispatches())
     {
         auto words = std::set<Word> {};
@@ -189,7 +232,8 @@ TEST_CASE("Dispatch.everyFamilyHasARow")
 
 TEST_CASE("Dispatch.threadedCodeListsAlike")
 {
-    // The same module lowered for every dispatch lists alike; only TailCall's header words differ.
+    // The same module lowered for every dispatch lists alike; only the header words of Threaded and
+    // TailCall code differ.
     auto const dispatch = GENERATE(from_range(availableDispatches()));
     auto const module = validated(functionOf({ binary::I32 },
                                              { binary::I32 },

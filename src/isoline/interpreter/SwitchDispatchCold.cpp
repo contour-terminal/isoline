@@ -19,7 +19,7 @@ namespace
         if constexpr (familyRow(operationRow(Id).family).placement == SwitchPlacement::OutOfLine)
             return operation<Id>(state);
         else
-            // The loop runs every other operation inline (runSwitch()).
+            // The loops run every other operation inline (placedOperation()).
             core::unreachable(); // uncovered(inline-operation)
     }
 } // namespace
@@ -28,10 +28,10 @@ namespace
 #define ISOLINE_INTERPRETER_OPERATION(Name, Text, Form, Slots, Immediates, Family, Result) \
     case OperationId::Name: flow = outOfLineCase<OperationId::Name>(state); break;
 
-OutOfLineStep runOutOfLine(State state) noexcept
+OutOfLineStep runOutOfLine(State state, OperationId operation) noexcept
 {
     auto flow = Flow::Continue;
-    switch (static_cast<OperationId>(*state.pc))
+    switch (operation)
     {
 #include <isoline/interpreter/Operations.def>
     }

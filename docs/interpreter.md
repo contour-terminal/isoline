@@ -4,6 +4,34 @@ The interpreter runs code lowered once, at load, from a validated module into op
 slots. This document grows with it; its sections state the design decisions an embedder or a contributor
 can rely on.
 
+## The dispatches
+
+How the interpreter moves from one operation to the next is a `Dispatch`, chosen when a module is loaded, as
+lowering writes each operation's header word for it. Every dispatch runs every module alike; they differ in speed
+and in what a compiler must offer. Each is a row: of `isolineDispatchNameRows` (`interpreter/CMakeLists.txt`),
+which names it on command lines and in test names, and of the probe rows of `cmake/IsolineOptions.cmake`, which
+decide where it is compiled. `bestDispatch()` is the last compiled of the three, in this order:
+
+| Dispatch | Header word | Compiled | Where the bodies run |
+|---|---|---|---|
+| `switch` | the `OperationId` | everywhere | one loop over a switch (`SwitchDispatch.cpp`) |
+| `threaded` | the label's offset from the base label, biased by 2^63 | where the labels-as-values probe passes: GNU-compatible front ends, never MSVC's or clang-cl's | one function, a label per operation, each body ending in a computed goto (`ThreadedDispatch.cpp`) |
+| `tailcall` | the handler's address | where a guaranteed-tail-call probe row passes: Clang, GCC 15 and later without sanitizers | a handler per operation, each ending in a guaranteed tail call (`TailCall*.cpp`) |
+
+**One source of bodies.** Every dispatch runs the bodies `operation<Id>()` of `Operations.hpp`, one per row of
+`Operations.def`. The switch and threaded dispatches, which run every operation in one function, share each
+operation's step (`placedOperation()`): its body inline, or, for a family `OperationFamilyTable` places out of
+line, a call into `SwitchDispatchCold.cpp`, so that the cold families add nothing to the loops' frames.
+
+**The threaded dispatch is position-independent.** Its header words hold offsets, never addresses, so lowered
+code is alike in every process. They come from the dispatch function itself: a one-time call publishes every
+label's offset from the base label and runs nothing (`threadedHeaderWords()`). Lowering never sees a label. The
+function is of external linkage, never inlined, and never cloned (GCC's `noclone`; Clang specializes no function
+of external linkage), so that one copy of its labels exists, at the offsets it published. Labels as values are
+spelled once, in `Threaded.hpp`, with `__extension__`, so that `-Wpedantic` stays an error for everything else;
+the probe compiles `ThreadedProbe.cpp`, which includes that same spelling, with the target policy's warnings as
+errors.
+
 ## The lowering arena and the compile budget
 
 Lowering charges every byte it allocates to the module's compile budget, through a lowering arena

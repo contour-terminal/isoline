@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// isoline-benchmark <module.wasm> <iterations> [--engine interpreter|reference] [--dispatch switch|tailcall]
+// isoline-benchmark <module.wasm> <iterations> [--engine interpreter|reference] [--dispatch
+// switch|threaded|tailcall]
 //                   [--invocations <count>]
 //
 // Loads a benchmark guest (benchmarks/guests) on one Isoline engine, calls its run(iterations) <count> times
@@ -59,7 +60,7 @@ struct Arguments
 /// The usage line.
 constexpr auto Usage =
     std::string_view { "usage: isoline-benchmark <module.wasm> <iterations> [--engine interpreter|reference] "
-                       "[--dispatch switch|tailcall] [--invocations <count>]\n" };
+                       "[--dispatch switch|threaded|tailcall] [--invocations <count>]\n" };
 
 /// @p text as a whole unsigned 32-bit number, or nothing.
 std::optional<uint32_t> numberOf(std::string_view text)
