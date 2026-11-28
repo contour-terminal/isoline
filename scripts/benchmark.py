@@ -35,7 +35,9 @@ Usage: python3 -I scripts/benchmark.py build [--jobs N] [--pace-scheduler HOST:P
 """
 
 import argparse
+import concurrent.futures
 import dataclasses
+import functools
 import hashlib
 import json
 import math
@@ -66,11 +68,13 @@ REPORT_END = "<!-- benchmark:end -->"
 @dataclasses.dataclass(frozen=True)
 class Flag:
     """One flag of every C and C++ build of the runners: where it goes (compile, link or both), the machines
-    it applies to (empty: every one, as platform.machine() names them), and why."""
+    it applies to (empty: every one, as platform.machine() names them), why, and the compiler family whose
+    builds take it (gnu: GCC and Clang; msvc: cl.exe)."""
     flag: str
     stage: str
     machines: tuple
     reason: str
+    family: str = "gnu"
 
 
 # The flag table: the one set of flags every runner's C and C++ code is built with, Isoline's and WAMR's alike,
@@ -78,7 +82,8 @@ class Flag:
 # nothing aimed at the building machine (no -march=native), so the binaries are what a distribution would
 # ship; then Contour's production hardening (cmake/ProductionBuild.cmake at Contour 8c3afaa0c, the rows of a
 # Linux build), which Contour's WAMR is built with. _FORTIFY_SOURCE is undefined first, as a toolchain may
-# predefine another level.
+# predefine another level. MSVC's rows are CMake's release flags (which a flag row replaces) and the same
+# file's rows of a Windows build; MSVC has no LTO without /GL, which no row sets, and /GS is its default.
 FLAG_TABLE = (
     Flag("-O2", "compile", (), "the release optimization level distributions build with"),
     Flag("-DNDEBUG", "compile", (), "assertions off, as in a release"),
@@ -92,14 +97,24 @@ FLAG_TABLE = (
     Flag("-pie", "link", (), "Contour's hardening: a position-independent executable"),
     Flag("-Wl,-z,relro", "link", (), "Contour's hardening: read-only relocations"),
     Flag("-Wl,-z,now", "link", (), "Contour's hardening: bind every symbol at load"),
+    Flag("/O2", "compile", (), "the release optimization level, CMake's for MSVC", "msvc"),
+    Flag("/Ob2", "compile", (), "inline any suitable function, CMake's release row for MSVC", "msvc"),
+    Flag("/DNDEBUG", "compile", (), "assertions off, as in a release", "msvc"),
+    Flag("/Gw", "compile", (), "Contour's Windows rows: a section per global datum", "msvc"),
+    Flag("/Gy", "compile", (), "Contour's Windows rows: a section per function", "msvc"),
+    Flag("/guard:cf", "both", (), "Contour's Windows hardening: control-flow guard", "msvc"),
+    Flag("/OPT:REF", "link", (), "Contour's Windows rows: drop unreferenced sections", "msvc"),
+    Flag("/OPT:ICF", "link", (), "Contour's Windows rows: fold identical sections", "msvc"),
+    Flag("/CETCOMPAT", "link", (), "Contour's Windows hardening: CET shadow stack compatible", "msvc"),
 )
 
 
-def flagsFor(stage, machine=None):
-    """The flag table's flags of a compile or a link on machine (default: this one), in the table's order."""
+def flagsFor(stage, machine=None, family="gnu"):
+    """The flag table's flags of a compile or a link on machine (default: this one) by a compiler of family,
+    in the table's order."""
     machine = machine or platform.machine()
     return [row.flag for row in FLAG_TABLE
-            if row.stage in (stage, "both") and (not row.machines or machine in row.machines)]
+            if row.family == family and row.stage in (stage, "both") and (not row.machines or machine in row.machines)]
 
 
 # Every tree's targets, where its row names none: the Isoline runner and the WAMR runners.
@@ -112,7 +127,14 @@ class Build:
 
     container is the image (podman) the tree is configured and built in, empty for the host; cmake is the CMake
     it runs there. linkFlags are added to the flag table's: a container's tree links its C++ runtime statically,
-    so that its binaries run on the host beside every other runner's. targets are what `build` builds."""
+    so that its binaries run on the host beside every other runner's. targets are what `build` builds.
+
+    A cross build names its toolchain file (whose compilers it then takes; cCompiler and cxxCompiler are what
+    reports their versions, in the tree, with --version for a GNU one), its flag family, cacheVariables it is
+    configured with, and how its binaries run here: the launcher in the tree that runs a binary, the binaries'
+    suffix, a session command run once before the tree's binaries are timed or counted, and the counter of
+    INSTRUCTION_COUNTERS. "{tree}" in launcher, session and the compilers stands for the tree's directory;
+    versions are extra (name, command) rows of the provenance's compiler versions."""
     name: str
     cCompiler: str
     cxxCompiler: str
@@ -121,6 +143,14 @@ class Build:
     cmake: str = "cmake"
     linkFlags: tuple = ()
     targets: tuple = ALL_TARGETS
+    toolchain: str = ""
+    family: str = "gnu"
+    cacheVariables: tuple = ()
+    launcher: str = ""
+    suffix: str = ""
+    session: tuple = ()
+    counter: str = "callgrind"
+    versions: tuple = ()
 
 
 # The compiler checks CMake runs at configure (try_compile, the ABI detection among them) take the Release
@@ -134,17 +164,42 @@ TRY_COMPILE_RELEASE = "-DCMAKE_TRY_COMPILE_CONFIGURATION=Release"
 GCC14_CONTAINER = "localhost/core-cpp-ub24"
 GCC14_CMAKE = str(ROOT / "out" / "p04-t19b-cmake" / "cmake-3.31.6-linux-x86_64" / "bin" / "cmake")
 
+# MSVC, timed under wine on this host (the owner's ruling): Microsoft's cl.exe through msvc-wine, the static
+# C runtime, so that no runtime DLL is looked up; Switch is the dispatch MSVC builds. Its WAMR runner is built
+# with the same compiler and flags, and is its rows' baseline. The tree's wine-run.sh (the toolchain's test
+# emulator) runs a binary in the tree's own prefix; one wineserver kept alive for the session (after any
+# running one has gone) serves every process, which then neither starts nor counts its own.
+MSVC_TOOLCHAIN = str(ROOT / "cmake" / "toolchains" / "windows-msvc-wine-cross.cmake")
+MSVC_SESSION = ("env", "WINEPREFIX={tree}/wineprefix", "sh", "-c", "wineserver -w; wineserver -p60")
+
 BUILDS = (
     Build("clang", "clang", "clang++", ROOT / "out" / "benchmark-clang"),
     Build("gcc", "gcc", "g++", ROOT / "out" / "benchmark-gcc"),
     Build("gcc14", "gcc-14", "g++-14", ROOT / "out" / "benchmark-gcc14", container=GCC14_CONTAINER,
           cmake=GCC14_CMAKE, linkFlags=("-static-libstdc++", "-static-libgcc"), targets=("isoline-benchmark",)),
+    Build("msvc", "{tree}/msvc-wine-bin/cl", "{tree}/msvc-wine-bin/cl", ROOT / "out" / "benchmark-msvc",
+          targets=("isoline-benchmark", "wamr-contour"), toolchain=MSVC_TOOLCHAIN, family="msvc",
+          cacheVariables=("CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",), launcher="{tree}/wine-run.sh",
+          suffix=".exe", session=MSVC_SESSION, counter="perf", versions=(("wine", ("wine", "--version")),)),
 )
 
 
 def buildNamed(name):
     """The row of BUILDS named @p name."""
     return next(build for build in BUILDS if build.name == name)
+
+
+def inTree(text, tree):
+    """@p text of a build row with "{tree}" standing for the tree's directory @p tree."""
+    return text.replace("{tree}", str(tree))
+
+
+def startSessions(trees, runners):
+    """Runs the session command of each build the runners take binaries from, once, before any is run."""
+    for name in sorted({runner.build for runner in runners if runner.build}):
+        build = buildNamed(name)
+        if build.session:
+            subprocess.run([inTree(part, trees[name]) for part in build.session], check=True)
 
 
 def inBuild(build, command):
@@ -168,7 +223,7 @@ class Runner:
     roles are baseline (a denominator), blocking (a dispatch row a build ships, held to the bar: every
     shootout guest's ratio plus its A/A spread below 1.00, the owner's ruling), published (a dispatch row no
     build makes its best, published only) or information. simd says whether it runs the SIMD guest; against
-    is the baseline a dispatch row's ratios are over."""
+    is the baseline a dispatch row's ratios are over (a build's own WAMR, where it has one)."""
     name: str
     kind: str
     build: str
@@ -183,7 +238,7 @@ WAMR_BINARY = "benchmarks/wamr/wamr-{variant}/isoline-benchmark-wamr"
 
 # The runner table. Adding a runner is adding a row. The blocking rows are the dispatch each build ships: tail
 # calls under Clang and under GCC 15 and later (GCC 16 here), the threaded dispatch under GCC 14 and earlier; Switch
-# is MSVC's. A dispatch no build makes its best (bestDispatch()) is published only.
+# is MSVC's, over the WAMR built alike. A dispatch no build makes its best (bestDispatch()) is published only.
 RUNNERS = (
     Runner("isoline-interpreter-tailcall", "isoline", "clang", ("--engine", "interpreter", "--dispatch", "tailcall"),
            ("blocking",), True),
@@ -199,8 +254,11 @@ RUNNERS = (
            ("published",), True),
     Runner("isoline-interpreter-switch-gcc", "isoline", "gcc", ("--engine", "interpreter", "--dispatch", "switch"),
            ("published",), True),
+    Runner("isoline-interpreter-switch-msvc", "isoline", "msvc", ("--engine", "interpreter", "--dispatch", "switch"),
+           ("blocking",), True, against="wamr-contour-msvc"),
     Runner("isoline-reference", "isoline", "clang", ("--engine", "reference"), ("information",), True),
     Runner("wamr-contour", "wamr", "clang", ("contour",), ("baseline",), False),
+    Runner("wamr-contour-msvc", "wamr", "msvc", ("contour",), ("baseline",), False),
     Runner("wamr-classic", "wamr", "clang", ("classic",), ("information",), False),
     Runner("wamr-default", "wamr", "clang", ("default",), ("information",), False),
     Runner("wasmtime", "wasmtime", "", (), ("information",), True),
@@ -610,25 +668,34 @@ def commandFactory(trees, wasmtime):
                 raise Refused("Wasmtime's command line calls run() once")
             return [str(wasmtime), "run", "-C", "cache=n", "--invoke", "run", path, str(iterations)]
         tree = pathlib.Path(trees[runner.build])
+        build = buildNamed(runner.build)
         if runner.kind == "isoline":
-            command = [str(tree / ISOLINE_BINARY), path, str(iterations), *runner.arguments]
+            command = [str(tree / (ISOLINE_BINARY + build.suffix)), path, str(iterations), *runner.arguments]
         else:
-            command = [str(tree / WAMR_BINARY.format(variant=runner.arguments[0])), path, str(iterations)]
+            command = [str(tree / (WAMR_BINARY.format(variant=runner.arguments[0]) + build.suffix)), path,
+                       str(iterations)]
         if invocations != 1:
             command += ["--invocations", str(invocations)]
-        return command
+        return [inTree(build.launcher, tree), *command] if build.launcher else command
 
     return commandOf
 
 
-def compilerVersion(build, compiler):
-    """The first line of compiler --version where @p build runs it, or why there is none."""
+def toolVersion(build, command):
+    """The first line @p command prints where @p build runs it (its banner: cl.exe prints it on standard error),
+    or why there is none."""
     try:
-        completed = subprocess.run(inBuild(build, [compiler, "--version"]), capture_output=True, text=True,
-                                   check=False)
+        completed = subprocess.run(inBuild(build, [inTree(part, build.directory) for part in command]),
+                                   capture_output=True, text=True, check=False)
     except OSError as error:
         return f"unavailable: {error}"
-    return completed.stdout.splitlines()[0] if completed.stdout else f"unavailable: {completed.stderr.strip()}"
+    lines = [line.strip() for line in (completed.stdout + completed.stderr).splitlines() if line.strip()]
+    return lines[0] if lines else f"unavailable: {command[0]} printed nothing"
+
+
+def compilerVersion(build, compiler):
+    """The version of @p build's @p compiler: its --version under GCC and Clang, its banner under MSVC."""
+    return toolVersion(build, [compiler] if build.family == "msvc" else [compiler, "--version"])
 
 
 def provenance(guests):
@@ -642,7 +709,8 @@ def provenance(guests):
         "flags": [dataclasses.asdict(flag) for flag in FLAG_TABLE],
         "flags_used": {"compile": flagsFor("compile"), "link": flagsFor("link")},
         "compilers": {build.name: {"c": compilerVersion(build, build.cCompiler),
-                                   "cxx": compilerVersion(build, build.cxxCompiler)}
+                                   "cxx": compilerVersion(build, build.cxxCompiler),
+                                   **{name: toolVersion(build, command) for name, command in build.versions}}
                       for build in BUILDS},
         "guest_compiler": guestCompiler,
         "guests": {guest.file: {"sha256": guest.sha256, "features": guest.features} for guest in guests},
@@ -777,13 +845,43 @@ def callgrindInstructions(output):
     raise Refused("callgrind wrote no summary line")
 
 
-def kernelInstructions(atN, at0):
-    """The instructions of the kernel alone: a run at INSTRUCTION_ITERATIONS less one at 0, which leaves out
-    the process start, the load and the lowering."""
+def perfInstructions(output):
+    """The user-space instruction count of a `perf stat -x,` output file's instructions:u row."""
+    for line in output.splitlines():
+        fields = line.split(",")
+        if len(fields) > 2 and fields[2].startswith("instructions"):
+            return int(fields[0])
+    raise Refused("perf stat wrote no instructions row")
+
+
+def kernelInstructions(atN, at0, iterations=INSTRUCTION_ITERATIONS):
+    """The instructions of one kernel iteration: a run at @p iterations less one at 0, which leaves out the
+    process start, the load and the lowering, over the iterations; rounded to a whole instruction."""
     if atN < at0:
-        raise Refused(f"the run at {INSTRUCTION_ITERATIONS} iterations counted fewer instructions ({atN}) than "
+        raise Refused(f"the run at {iterations} iterations counted fewer instructions ({atN}) than "
                       f"the one at 0 ({at0})")
-    return atN - at0
+    return round((atN - at0) / iterations)
+
+
+@dataclasses.dataclass(frozen=True)
+class Counter:
+    """How a build's processes are counted: the command put in front of a runner's ({out}: the file it writes),
+    how that file is read, and the iterations of a kernel row's counted run (a counter whose process start
+    varies by a few hundred instructions runs more, so that the kernel's count is exact to well below 1 %)."""
+    command: tuple
+    read: object
+    iterations: int
+
+
+# The instruction counters, by Build.counter: callgrind, exact, where valgrind runs the binary; the CPU's
+# user-space instruction counter (perf) for one it cannot, as a Windows binary under wine. Its own process alone
+# (--no-inherit): wine's helper processes are no part of the kernel.
+INSTRUCTION_COUNTERS = {
+    "callgrind": Counter(("valgrind", "--tool=callgrind", "--callgrind-out-file={out}"), callgrindInstructions,
+                         INSTRUCTION_ITERATIONS),
+    "perf": Counter(("perf", "stat", "--no-inherit", "-x,", "-e", "instructions:u", "-o", "{out}"), perfInstructions,
+                    10),
+}
 
 
 def callInstructions(atMany, atOne, invocations=CALL_INSTRUCTION_INVOCATIONS):
@@ -878,6 +976,7 @@ def commandRun(arguments):
     guests = checkGuests()
     runners, guests = selected(arguments, guests)
     stamps = checkStamps(treesOf(arguments), runners, sourceStamp())
+    startSessions(treesOf(arguments), runners)
     wasmtime = wasmtimePath() if any(r.kind == "wasmtime" for r in runners) else None
     timer = Timer(commandFactory(treesOf(arguments), wasmtime), ProcessExecutor(), time.monotonic,
                   [part.format(core=arguments.core) for part in PIN_COMMAND])
@@ -911,6 +1010,7 @@ def commandCalls(arguments):
     guests = {guest.file: guest for guest in checkGuests()}
     runners, _ = selected(arguments, [])
     commandOf = commandFactory(treesOf(arguments), None)
+    startSessions(treesOf(arguments), runners)
     executor = ProcessExecutor()
     calls = {}
     for runner in runners:
@@ -953,9 +1053,10 @@ def mergedInstructions(baseline, measured):
 
 
 def commandInstructions(arguments):
-    """callgrind on every runner of INSTRUCTION_KINDS and guest at INSTRUCTION_ITERATIONS less at 0: --update
-    writes the measured runners into the baseline, --compare fails on a kernel that moved by more than the
-    tolerance; --matrix measures nothing and prints the blocking rows' ratios (instructionMatrix())."""
+    """callgrind on every runner of INSTRUCTION_KINDS and guest at INSTRUCTION_ITERATIONS less at 0, --jobs
+    processes at once: --update writes the measured runners into the baseline, --compare fails on a kernel that
+    moved by more than the tolerance; --matrix measures nothing and prints the blocking rows' ratios
+    (instructionMatrix())."""
     if arguments.matrix:
         rows, misses = instructionMatrix(json.loads(INSTRUCTIONS_BASELINE.read_text()), RUNNERS)
         for runner, cells in rows.items():
@@ -968,31 +1069,38 @@ def commandInstructions(arguments):
     guestsByFile = {guest.file: guest for guest in guests}
     runners, guests = selected(arguments, guests)
     commandOf = commandFactory(treesOf(arguments), None)
-    measured = {}
     scratch = ROOT / "out" / "benchmark-callgrind"
     scratch.mkdir(parents=True, exist_ok=True)
+    # Every callgrind process is one job of a table: (runner, row, its two points (count, command)). The kernel
+    # rows run at INSTRUCTION_ITERATIONS and at 0, the call row at CALL_INSTRUCTION_INVOCATIONS + 1 calls and
+    # at one; each point is its own process, so that --jobs runs them side by side.
+    rows = []
+    runners = [runner for runner in runners
+               if runner.kind in INSTRUCTION_KINDS and runner.name not in INSTRUCTION_EXCLUDED]
     for runner in runners:
-        if runner.kind not in INSTRUCTION_KINDS or runner.name in INSTRUCTION_EXCLUDED:
-            continue
+        iterations = INSTRUCTION_COUNTERS[buildNamed(runner.build).counter].iterations
         for guest in [g for g in guests if runner.simd or not g.simd]:
-            counts = {}
-            for iterations in (INSTRUCTION_ITERATIONS, 0):
-                out = scratch / f"{runner.name}.{guest.name}.{iterations}.callgrind"
-                command = ["valgrind", "--tool=callgrind", f"--callgrind-out-file={out}",
-                           *commandOf(runner, guest, iterations, 1)]
-                subprocess.run(command, capture_output=True, check=True)
-                counts[iterations] = callgrindInstructions(out.read_text())
-            measured.setdefault(runner.name, {})[guest.name] = kernelInstructions(counts[INSTRUCTION_ITERATIONS],
-                                                                                  counts[0])
-        calls = {}
-        for invocations in (CALL_INSTRUCTION_INVOCATIONS + 1, 1):
-            out = scratch / f"{runner.name}.{CALL_INSTRUCTION_ROW}.{invocations}.callgrind"
-            command = ["valgrind", "--tool=callgrind", f"--callgrind-out-file={out}",
-                       *commandOf(runner, guestsByFile[CALLS_GUEST], 0, invocations)]
-            subprocess.run(command, capture_output=True, check=True)
-            calls[invocations] = callgrindInstructions(out.read_text())
-        measured[runner.name][CALL_INSTRUCTION_ROW] = callInstructions(calls[CALL_INSTRUCTION_INVOCATIONS + 1],
-                                                                       calls[1])
+            rows.append((runner, guest.name, functools.partial(kernelInstructions, iterations=iterations),
+                         [(points, commandOf(runner, guest, points, 1)) for points in (iterations, 0)]))
+        rows.append((runner, CALL_INSTRUCTION_ROW, callInstructions,
+                     [(invocations, commandOf(runner, guestsByFile[CALLS_GUEST], 0, invocations))
+                      for invocations in (CALL_INSTRUCTION_INVOCATIONS + 1, 1)]))
+    startSessions(treesOf(arguments), runners)
+
+    def count(runner, row, point, command):
+        counter = INSTRUCTION_COUNTERS[buildNamed(runner.build).counter]
+        out = scratch / f"{runner.name}.{row}.{point}.count"
+        subprocess.run([*(part.replace("{out}", str(out)) for part in counter.command), *command],
+                       capture_output=True, check=True)
+        return counter.read(out.read_text())
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, arguments.jobs)) as pool:
+        futures = [(runner, row, combine, [pool.submit(count, runner, row, point, command)
+                                           for point, command in points])
+                   for runner, row, combine, points in rows]
+        measured = {}
+        for runner, row, combine, counts in futures:
+            measured.setdefault(runner.name, {})[row] = combine(*(future.result() for future in counts))
     if arguments.update:
         baseline = json.loads(INSTRUCTIONS_BASELINE.read_text()) if INSTRUCTIONS_BASELINE.is_file() else {}
         INSTRUCTIONS_BASELINE.write_text(json.dumps(mergedInstructions(baseline, measured), indent=2,
@@ -1027,12 +1135,14 @@ def commandReport(arguments):
 
 def configureCommand(build, jobs, paceScheduler, wamrArchive):
     """The CMake configure of @p build's tree with the flag table: ISOLINE_BENCHMARKS on, no tests."""
-    compileFlags = " ".join(flagsFor("compile"))
-    linkFlags = " ".join([*flagsFor("link"), *build.linkFlags])
+    compileFlags = " ".join(flagsFor("compile", family=build.family))
+    linkFlags = " ".join([*flagsFor("link", family=build.family), *build.linkFlags])
+    compilers = ([f"-DCMAKE_TOOLCHAIN_FILE={build.toolchain}"] if build.toolchain else
+                 [f"-DCMAKE_C_COMPILER={build.cCompiler}", f"-DCMAKE_CXX_COMPILER={build.cxxCompiler}"])
     configure = ["cmake", "-S", str(ROOT), "-B", str(build.directory), "-G", "Ninja",
-                 "-DCMAKE_BUILD_TYPE=Release", TRY_COMPILE_RELEASE, f"-DCMAKE_C_COMPILER={build.cCompiler}",
-                 f"-DCMAKE_CXX_COMPILER={build.cxxCompiler}", f"-DCMAKE_C_FLAGS_RELEASE={compileFlags}",
-                 f"-DCMAKE_CXX_FLAGS_RELEASE={compileFlags}", f"-DCMAKE_EXE_LINKER_FLAGS={linkFlags}",
+                 "-DCMAKE_BUILD_TYPE=Release", TRY_COMPILE_RELEASE, *compilers,
+                 f"-DCMAKE_C_FLAGS_RELEASE={compileFlags}", f"-DCMAKE_CXX_FLAGS_RELEASE={compileFlags}",
+                 f"-DCMAKE_EXE_LINKER_FLAGS={linkFlags}", *(f"-D{variable}" for variable in build.cacheVariables),
                  "-DISOLINE_BENCHMARKS=ON", "-DISOLINE_TESTING=OFF", f"-DISOLINE_BENCHMARK_WAMR_JOBS={jobs}"]
     if paceScheduler and not build.container:
         configure.append(f"-DPACE_SCHEDULER={paceScheduler}")
@@ -1088,6 +1198,8 @@ def main(argv=None):
 
     instructions = commands.add_parser("instructions", help="callgrind instruction counts of isoline-benchmark")
     common(instructions)
+    instructions.add_argument("--jobs", type=int, default=os.cpu_count() or 1,
+                              help="how many callgrind processes run at once (default: one per CPU)")
     mode = instructions.add_mutually_exclusive_group(required=True)
     mode.add_argument("--update", action="store_true")
     mode.add_argument("--compare", action="store_true")

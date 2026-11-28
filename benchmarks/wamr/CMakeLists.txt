@@ -49,6 +49,18 @@ if(ISOLINE_BENCHMARK_WAMR_ARCHIVE)
     set(isolineWamrUrl "${ISOLINE_BENCHMARK_WAMR_ARCHIVE}")
 endif()
 
+# The variables of this tree each WAMR runner's tree takes too, where set: a cross build's toolchain, and what
+# the msvc-wine toolchain chose for this tree (its install, versions and wine prefix, so that the runners' tools
+# and tests share this tree's prefix), and the C runtime it links. Adding one is adding a row.
+set(isolineWamrForwardedVariables CMAKE_TOOLCHAIN_FILE CMAKE_MSVC_RUNTIME_LIBRARY MSVC_WINE_ROOT
+    MSVC_WINE_TOOLSET_VERSION MSVC_WINE_SDK_VERSION MSVC_WINE_PREFIX)
+set(isolineWamrForwarded "")
+foreach(variable IN LISTS isolineWamrForwardedVariables)
+    if(DEFINED ${variable})
+        list(APPEND isolineWamrForwarded "-D${variable}=${${variable}}")
+    endif()
+endforeach()
+
 foreach(variant IN LISTS isolineWamrVariants)
     if(isolineWamrVariant_${variant}_patched)
         set(patchCommand "${CMAKE_COMMAND}" -D "GIT_EXECUTABLE=${GIT_EXECUTABLE}"
@@ -84,7 +96,8 @@ foreach(variant IN LISTS isolineWamrVariants)
                             "-DISOLINE_WAMR_VARIANT=${variant}"
                             "-DISOLINE_WAMR_OPTIONS_FILE=${isolineWamrVariant_${variant}_options}"
                             "-DISOLINE_WAMR_OPTIONS_VARIABLE=${isolineWamrVariant_${variant}_optionsVariable}"
+                            ${isolineWamrForwarded}
                         BUILD_COMMAND "${CMAKE_COMMAND}" --build . --target isoline-benchmark-wamr ${isolineWamrParallel}
                         INSTALL_COMMAND ""
-                        BUILD_BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/wamr-${variant}/isoline-benchmark-wamr")
+                        BUILD_BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/wamr-${variant}/isoline-benchmark-wamr${CMAKE_EXECUTABLE_SUFFIX}")
 endforeach()

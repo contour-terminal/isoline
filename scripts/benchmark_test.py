@@ -207,10 +207,12 @@ class BenchmarkTest(unittest.TestCase):
         self.assertIn("**Published row** isoline-interpreter-switch-gcc over wamr-contour: geomean 1.3000 over 3 "
                       "shootout guests, worst k0 at 1.3000 (+0.0 % A/A), published.", report)
         # The shipped dispatch of each build is the blocking row: tail calls under Clang and GCC 16, the threaded
-        # dispatch under GCC 14.
+        # dispatch under GCC 14, Switch under MSVC (over the WAMR MSVC builds).
         self.assertEqual({r.name for r in benchmark.RUNNERS if "blocking" in r.roles},
                          {"isoline-interpreter-tailcall", "isoline-interpreter-tailcall-gcc",
-                          "isoline-interpreter-threaded-gcc14"})
+                          "isoline-interpreter-threaded-gcc14", "isoline-interpreter-switch-msvc"})
+        self.assertEqual(benchmark.runnerNamed("isoline-interpreter-switch-msvc").against, "wamr-contour-msvc")
+        self.assertEqual(benchmark.runnerNamed("wamr-contour-msvc").build, "msvc")
         self.assertEqual({r.name for r in benchmark.RUNNERS if "published" in r.roles},
                          {f"isoline-interpreter-{d}{c}" for d, c in (("switch", ""), ("switch", "-gcc"),
                                                                      ("threaded", ""), ("threaded", "-gcc"))})
@@ -334,7 +336,17 @@ class BenchmarkTest(unittest.TestCase):
         self.assertNotIn("-march=native", [row["flag"] for row in recorded["flags"]])
         self.assertEqual(set(recorded["compilers"]), {build.name for build in benchmark.BUILDS})
         for versions in recorded["compilers"].values():
-            self.assertEqual(set(versions), {"c", "cxx"})
+            self.assertLessEqual({"c", "cxx"}, set(versions))
+        # The MSVC row is timed under wine, whose version is recorded beside the compiler's.
+        self.assertIn("wine", recorded["compilers"]["msvc"])
+        # Each family takes its own rows: MSVC none of GCC's and Clang's, and they none of MSVC's.
+        msvc = benchmark.flagsFor("compile", "x86_64", family="msvc")
+        self.assertEqual(msvc[:3], ["/O2", "/Ob2", "/DNDEBUG"])
+        self.assertIn("/guard:cf", msvc)
+        self.assertNotIn("-O2", msvc)
+        self.assertNotIn("/O2", compile)
+        self.assertEqual(benchmark.flagsFor("link", "x86_64", family="msvc"),
+                         ["/guard:cf", "/OPT:REF", "/OPT:ICF", "/CETCOMPAT"])
         self.assertIn("wasi-sdk", recorded["guest_compiler"])
         self.assertEqual(recorded["wamr"]["commit"], "25bd7eb63e828e4bd242cc9b38d260b4b31c6605")
         self.assertEqual(len(recorded["guests"]), 25)
@@ -432,6 +444,49 @@ class BenchmarkTest(unittest.TestCase):
         self.assertIn("-pie", linker)
         self.assertEqual(benchmark.buildNamed("gcc14").targets, ("isoline-benchmark",))
         self.assertEqual(benchmark.runnerNamed("isoline-interpreter-threaded-gcc14").build, "gcc14")
+
+    def test_a_cross_build_takes_its_toolchain_and_launcher(self):
+        # MSVC's tree is configured with its toolchain file and its family's flags, and its binaries run through
+        # the tree's wine launcher, with their suffix.
+        msvc = benchmark.buildNamed("msvc")
+        configure = benchmark.configureCommand(msvc, jobs=4, paceScheduler="", wamrArchive="")
+        self.assertIn(f"-DCMAKE_TOOLCHAIN_FILE={benchmark.MSVC_TOOLCHAIN}", configure)
+        self.assertFalse(any(argument.startswith("-DCMAKE_CXX_COMPILER=") for argument in configure))
+        self.assertIn("-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded", configure)
+        self.assertIn("-DCMAKE_CXX_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG /Gw /Gy /guard:cf", configure)
+        self.assertEqual(msvc.targets, ("isoline-benchmark", "wamr-contour"))
+        commandOf = benchmark.commandFactory({"msvc": pathlib.Path("/m")}, None)
+        g = guest("shootout-fib2.wasm")
+        path = str(benchmark.GUESTS / "shootout-fib2.wasm")
+        self.assertEqual(commandOf(benchmark.runnerNamed("isoline-interpreter-switch-msvc"), g, 5, 1),
+                         [str(pathlib.Path("/m")) + "/wine-run.sh",
+                          str(pathlib.Path("/m") / "benchmarks/isoline-benchmark.exe"), path, "5", "--engine",
+                          "interpreter", "--dispatch", "switch"])
+        self.assertEqual(commandOf(benchmark.runnerNamed("wamr-contour-msvc"), g, 0, 3)[1:],
+                         [str(pathlib.Path("/m") / "benchmarks/wamr/wamr-contour/isoline-benchmark-wamr.exe"), path,
+                          "0", "--invocations", "3"])
+        # Its session keeps one wineserver for the tree's prefix, once any running one has gone.
+        self.assertEqual([benchmark.inTree(part, "/m") for part in msvc.session][:2],
+                         ["env", "WINEPREFIX=/m/wineprefix"])
+        self.assertEqual(msvc.counter, "perf")
+
+    def test_instruction_counters(self):
+        # A kernel row is the count at the counter's iterations less the one at 0, per iteration.
+        self.assertEqual(benchmark.kernelInstructions(1500, 500), 1000)
+        self.assertEqual(benchmark.kernelInstructions(10_000_500, 500, iterations=10), 1_000_000)
+        with self.assertRaises(benchmark.Refused):
+            benchmark.kernelInstructions(400, 500, iterations=10)
+        # perf stat -x, writes CSV: the count, the unit, the event.
+        perf = "# started on Sat Nov 28 23:00:00 2026\n\n7387923,,instructions:u,4396836,100.00,,\n"
+        self.assertEqual(benchmark.perfInstructions(perf), 7387923)
+        with self.assertRaises(benchmark.Refused):
+            benchmark.perfInstructions("# started\n")
+        self.assertEqual(benchmark.callgrindInstructions("events: Ir\nsummary: 1234\n"), 1234)
+        # Every build names a counter of the table; one whose process start varies runs more iterations.
+        for build in benchmark.BUILDS:
+            self.assertIn(build.counter, benchmark.INSTRUCTION_COUNTERS)
+        self.assertEqual(benchmark.INSTRUCTION_COUNTERS["callgrind"].iterations, benchmark.INSTRUCTION_ITERATIONS)
+        self.assertGreater(benchmark.INSTRUCTION_COUNTERS["perf"].iterations, 1)
 
     def test_instruction_matrix(self):
         # The blocking rows' instruction ratios over their baselines, per shootout guest and for the round trip;
