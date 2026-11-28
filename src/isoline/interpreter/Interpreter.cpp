@@ -70,8 +70,46 @@ namespace
     /// library call costs more than.
     inline constexpr auto ShortSlotRun = std::size_t { 4 };
 
-    /// Moves @p count slots from @p source to @p destination, which may overlap: one by one where they are
-    /// few (ShortSlotRun), through memmove otherwise.
+    /// Moves exactly @p Count slots from @p source to @p destination, which may overlap: every slot read
+    /// before any is written, in straight-line code.
+    template <std::size_t Count>
+    ISOLINE_INTERPRETER_BODY void moveShortRun(Slot* destination, Slot const* source) noexcept
+    {
+        auto const moved = [source]<std::size_t... Index>(std::index_sequence<Index...>) {
+            return std::array<Slot, Count> { source[Index]... };
+        }(std::make_index_sequence<Count> {});
+        std::ranges::copy(moved, destination);
+    }
+
+    /// Sets exactly @p Count slots, @p slots, to zero, in straight-line code.
+    template <std::size_t Count>
+    ISOLINE_INTERPRETER_BODY void zeroShortRun(std::span<Slot, Count> slots) noexcept
+    {
+        std::ranges::fill(slots, Slot { 0 });
+    }
+
+    /// Runs @p run<N>() for N == @p count, which is at most ShortSlotRun: one comparison chain the compiler
+    /// turns into a jump to the straight-line code of that count, where a loop of guarded steps kept every
+    /// guard (GCC does not unroll it), even for a count of zero.
+    template <typename Run>
+    ISOLINE_INTERPRETER_BODY void runShortRun(std::size_t count, Run const& run) noexcept
+    {
+        // None and one, the counts most calls have, are tested first, ahead of the jump to the others.
+        if (count == 0)
+            return;
+        if (count == 1)
+        {
+            run.template operator()<1>();
+            return;
+        }
+        [&]<std::size_t... Count>(std::index_sequence<Count...>) {
+            static_cast<void>(
+                ((count == Count + 2 ? (run.template operator()<Count + 2>(), true) : false) || ...));
+        }(std::make_index_sequence<ShortSlotRun - 1> {});
+    }
+
+    /// Moves @p count slots from @p source to @p destination, which may overlap: in straight-line code where
+    /// they are few (ShortSlotRun), through memmove otherwise.
     ISOLINE_INTERPRETER_BODY void moveSlots(Slot* destination, Slot const* source, std::size_t count) noexcept
     {
         if (count > ShortSlotRun) [[unlikely]]
@@ -79,18 +117,13 @@ namespace
             std::memmove(destination, source, count * sizeof(Slot));
             return;
         }
-        // Read before written, as the ranges may overlap; a loop of ShortSlotRun steps, each guarded, which
-        // the compiler unrolls rather than turning into a library call of count elements.
-        auto moved = std::array<Slot, ShortSlotRun> {};
-        for (auto const index: std::views::iota(std::size_t { 0 }, ShortSlotRun))
-            if (index < count)
-                moved[index] = source[index];
-        for (auto const index: std::views::iota(std::size_t { 0 }, ShortSlotRun))
-            if (index < count)
-                destination[index] = moved[index];
+        runShortRun(count, [destination, source]<std::size_t Count>() noexcept {
+            moveShortRun<Count>(destination, source);
+        });
     }
 
-    /// Sets @p slots to zero: one by one where they are few (ShortSlotRun), through memset otherwise.
+    /// Sets @p slots to zero: in straight-line code where they are few (ShortSlotRun), through memset
+    /// otherwise.
     ISOLINE_INTERPRETER_BODY void zeroSlots(std::span<Slot> slots) noexcept
     {
         if (slots.size() > ShortSlotRun) [[unlikely]]
@@ -98,10 +131,8 @@ namespace
             std::ranges::fill(slots, Slot { 0 });
             return;
         }
-        // A loop of ShortSlotRun steps, each guarded, as moveSlots() runs.
-        for (auto const index: std::views::iota(std::size_t { 0 }, ShortSlotRun))
-            if (index < slots.size())
-                slots[index] = 0;
+        runShortRun(slots.size(),
+                    [slots]<std::size_t Count>() noexcept { zeroShortRun(slots.template first<Count>()); });
     }
 
     /// Fills @p slots, pair by pair, with @p pair: a run of reference locals with their null.
