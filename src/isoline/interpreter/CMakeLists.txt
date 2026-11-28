@@ -289,6 +289,12 @@ if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU" OR (NOT CMAKE_CXX_COMPILER
     else()
         set(isolineDispatchFrameOptions "$<IF:${isolineOptimized},-Wframe-larger-than=4096,-fstack-usage>")
     endif()
+    # GCC's SLP vectorizer packs the registers (State) into vector registers and unpacks them around every
+    # operation, in every dispatch: vector moves on every dispatch, and a dispatch tail too large to duplicate
+    # (issue #21). The loops' registers are scalars; they are kept so.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        list(APPEND isolineDispatchFrameOptions -fno-tree-slp-vectorize)
+    endif()
     # Source properties are per directory: these are the ones of isoline_core's, which compiles the files, and
     # its PIC twin copies them (cmake/IsolinePicTwins.cmake).
     set_property(SOURCE ${isolineDispatchSources} TARGET_DIRECTORY isoline_core
