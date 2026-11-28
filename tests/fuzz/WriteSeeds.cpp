@@ -5,7 +5,7 @@
 // shapes scaled down (Seeds.hpp) and modules of the generator; for the text target, the generator's modules
 // in the text format. <max-len> is the target's -max_len, from CI's target table: a seed longer than it would
 // never be mutated whole, so writing one is an error, which keeps the seeds and the table in step. Exits with
-// 0, or 2 on a usage or file error or an overlong seed.
+// 0, or 2 on a usage or file error or an overlong seed. -h and --help print its usage (FuzzTools.hpp).
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -24,6 +24,7 @@
 #include <system_error>
 #include <vector>
 
+#include "FuzzTools.hpp"
 #include "Seeds.hpp"
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/text/ModuleWriter.hpp>
@@ -33,7 +34,7 @@ namespace
 {
 
 constexpr auto ExitWritten = 0;
-constexpr auto ExitUsage = 2;
+using isoline::fuzz::ExitUsage;
 
 /// The generated seeds of each target.
 constexpr auto GeneratedSeedCount = uint32_t { 64 };
@@ -114,24 +115,24 @@ constexpr auto SeedWriters = std::to_array<SeedWriter>({
 
 int main(int argc, char const* argv[])
 {
-    auto const arguments = std::span<char const* const> { argv, static_cast<std::size_t>(argc) }.subspan(1);
+    constexpr auto Tool = isoline::fuzz::FuzzTool::SeedWriter;
+    auto const parsed = isoline::fuzz::parseToolCommandLine(Tool, isoline::fuzz::argumentsOf(argc, argv));
+    if (!parsed)
+        return isoline::fuzz::reportEarlyExit(parsed.error());
+    auto const& arguments = *parsed;
+    auto const target = std::string_view { arguments[0] };
+    auto const row = std::ranges::find(SeedWriters, target, &SeedWriter::target);
+    if (row == SeedWriters.end())
+        return isoline::fuzz::reportEarlyExit(isoline::fuzz::commandLineRefusal(
+            Tool, std::format("TARGET must be load or text, not \"{}\".", target)));
     auto maxLength = std::size_t { 0 };
-    auto const usage = [] {
-        std::println(stderr, "usage: isoline-fuzz-seeds <load|text> <directory> <max-len>");
-        return ExitUsage;
-    };
-    if (arguments.size() != 3)
-        return usage();
     auto const length = std::string_view { arguments[2] };
     if (auto const [end, error] = std::from_chars(length.data(), length.data() + length.size(), maxLength);
         error != std::errc {} || end != length.data() + length.size())
-        return usage();
-    auto const target = std::string_view { arguments[0] };
+        return isoline::fuzz::reportEarlyExit(isoline::fuzz::commandLineRefusal(
+            Tool, std::format("MAX_LEN must be a whole number of bytes, not \"{}\".", length)));
     auto const directory = std::filesystem::path { arguments[1] };
     std::filesystem::create_directories(directory);
-    auto const row = std::ranges::find(SeedWriters, target, &SeedWriter::target);
-    if (row == SeedWriters.end())
-        return usage();
     auto const written = row->write(directory, maxLength);
     if (!written)
     {

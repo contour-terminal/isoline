@@ -1,27 +1,36 @@
 // SPDX-License-Identifier: Apache-2.0
 // isoline_text_fuzzer: compiles each input as the text format and gives what compiles to the load target
-// (FuzzTargets.hpp's runText()); traps when the lowering breaks one of its published bounds. A reader that is
-// not linear in its source shows as a timeout or past the RSS limit.
+// (FuzzTargets.hpp's runText()); a lowering that breaks one of its published bounds is a finding. A reader
+// that is not linear in its source shows as a timeout or past the RSS limit.
 #include <cstddef>
-#include <cstdint>
-#include <cstdio>
-#include <print>
+#include <expected>
+#include <format>
 #include <span>
+#include <string>
 
 #include "FuzzTargets.hpp"
+#include "FuzzerEntry.hpp"
 
-extern "C" int LLVMFuzzerInitialize(int* /*argc*/, char*** /*argv*/)
+namespace
 {
-    return 0;
+
+std::expected<void, std::string> initialize()
+{
+    return {};
 }
 
-extern "C" int LLVMFuzzerTestOneInput(uint8_t const* data, std::size_t size)
+std::expected<void, std::string> run(std::span<std::byte const> input)
 {
-    auto const verdict = isoline::fuzz::runText(std::as_bytes(std::span { data, size }));
+    auto const verdict = isoline::fuzz::runText(input);
     if (!verdict)
-    {
-        std::println(stderr, "bound broken: {}", verdict.error());
-        __builtin_trap();
-    }
-    return 0;
+        return std::unexpected { std::format("bound broken: {}\n", verdict.error()) };
+    return {};
 }
+
+} // namespace
+
+isoline::fuzz::FuzzerEntry const isoline::fuzz::thisFuzzer {
+    .tool = isoline::fuzz::FuzzTool::TextFuzzer,
+    .initialize = &initialize,
+    .run = &run,
+};
