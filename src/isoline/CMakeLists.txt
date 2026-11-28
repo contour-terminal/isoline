@@ -494,6 +494,7 @@ if(ISOLINE_TESTING)
         "Arm64Registers"
         "BodyUnits"
         "BoundsChecks|300"
+        "BranchLayout|300"
         "BranchHints"
         "Bulk|interpreter"
         "ByteReader"

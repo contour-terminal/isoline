@@ -327,6 +327,16 @@ enum class ConditionCode : uint8_t
 /// How many condition codes there are.
 inline constexpr auto ConditionCodeCount = std::size_t { 16 };
 
+/// The condition that holds exactly when @p condition does not: eq ↔ ne, hs ↔ lo, …, gt ↔ le (the encoding's
+/// low bit flipped).
+/// @return It; nullopt for al and nv, which both always hold and so have no inverse.
+[[nodiscard]] constexpr std::optional<ConditionCode> inverse(ConditionCode condition) noexcept
+{
+    if (condition >= ConditionCode::Always)
+        return std::nullopt;
+    return static_cast<ConditionCode>(std::to_underlying(condition) ^ 1U);
+}
+
 /// Why encode() refused an instruction.
 enum class EncodeError : uint8_t
 {
@@ -415,6 +425,16 @@ static_assert(
     auto const& row = SynthesisMnemonicTable[std::to_underlying(step.operation)];
     return step.width == OperandWidth::W32 ? row.word : row.doubleword;
 }
+
+/// How many explicit operands a synthesis step's row has: the destination, then a halfword and its index,
+/// or the zero register and a bit mask.
+inline constexpr auto SynthesisOperandCount = std::size_t { 3 };
+
+/// The explicit operands of @p step's row (mnemonicOf()) writing @p destination.
+/// @param step The step.
+/// @param destination The register (Require: neither the stack pointer nor the zero register).
+[[nodiscard]] std::array<machine::MachineOperand, SynthesisOperandCount> synthesisOperands(
+    SynthesisStep const& step, GeneralRegister destination) noexcept;
 
 /// Encodes the steps of a synthesized constant (synthesizeConstant()) into @p destination, each by its own
 /// row: a W32 step writes the W register, which zero-extends into the X register's upper word.
