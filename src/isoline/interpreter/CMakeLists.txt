@@ -337,13 +337,16 @@ if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU" OR (NOT CMAKE_CXX_COMPILER
     # (issue #21). The scalar dispatch files' registers are kept scalars; the files that hold the SIMD bodies
     # (isolineSimdDispatchSources: the switch and threaded dispatches' out-of-line families, and the tail-call
     # SIMD handlers) keep the vectorizer, which lane-wise code may want.
+    set(isolineSimdDispatchSources SwitchDispatchCold.cpp TailCallSimd.cpp)
+    set(isolineScalarDispatchSources ${isolineDispatchSources})
+    list(REMOVE_ITEM isolineScalarDispatchSources ${isolineSimdDispatchSources})
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-        set(isolineSimdDispatchSources SwitchDispatchCold.cpp TailCallSimd.cpp)
-        set(isolineScalarDispatchSources ${isolineDispatchSources})
-        list(REMOVE_ITEM isolineScalarDispatchSources ${isolineSimdDispatchSources})
-        set_property(SOURCE ${isolineScalarDispatchSources} TARGET_DIRECTORY isoline_core
-                     APPEND PROPERTY COMPILE_OPTIONS -fno-tree-slp-vectorize)
+        set(isolineNoSlpOption -fno-tree-slp-vectorize)
+    else()
+        set(isolineNoSlpOption -fno-slp-vectorize)
     endif()
+    set_property(SOURCE ${isolineScalarDispatchSources} TARGET_DIRECTORY isoline_core
+                 APPEND PROPERTY COMPILE_OPTIONS ${isolineNoSlpOption})
     # The forced-body row: the files whose operation bodies and call steps are always inlined
     # (ISOLINE_INTERPRETER_BODY, DispatchAvailability.hpp): the dispatch files and the call path's
     # (Interpreter.cpp), in an optimized build without sanitizers or coverage only. There every body's locals

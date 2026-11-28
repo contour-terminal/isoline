@@ -28,10 +28,13 @@ namespace isoline::interpreter
 
 static_assert(std::is_same_v<Word, uint64_t>, "a header word is what Threaded.hpp computes");
 
-ISOLINE_INTERPRETER_THREADED_FUNCTION Exit threadedDispatch(State state,
+ISOLINE_INTERPRETER_THREADED_FUNCTION Exit threadedDispatch(State entry,
                                                             ThreadedPublication* publish,
                                                             void const* publishedBase) noexcept
 {
+    // The registers in a local of the function's own, not the parameter, as the switch loop keeps them
+    // (SwitchDispatch.cpp): Clang keeps a by-value parameter passed in memory in that memory.
+    auto state = entry;
     if (publish != nullptr) [[unlikely]]
     {
         // The labels by OperationId, in one table rather than an expression per operation, whose every value

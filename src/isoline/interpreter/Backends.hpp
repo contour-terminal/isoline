@@ -13,11 +13,11 @@
 namespace isoline::interpreter
 {
 
-/// Runs Switch code from @p state until it returns or traps: a loop over a switch on each operation's
+/// Runs Switch code from @p entry until it returns or traps: a loop over a switch on each operation's
 /// OperationId (SwitchDispatch.cpp).
-/// @param state The registers: pc at the function's first operation.
+/// @param entry The registers: pc at the function's first operation.
 /// @return How it stopped.
-[[nodiscard]] Exit runSwitch(State state) noexcept;
+[[nodiscard]] Exit runSwitch(State entry) noexcept;
 
 /// Runs the operation at State::pc whose family the switch and threaded dispatches place out of line
 /// (SwitchPlacement::OutOfLine), in a translation unit of its own (SwitchDispatchCold.cpp), so that its
@@ -48,7 +48,7 @@ struct ThreadedPublication
 };
 
 /// The threaded dispatch's one function, which runThreaded() and threadedHeaderWords() enter: runs Threaded
-/// code from @p state; or, where @p publish is not null, writes every operation's header word and its base
+/// code from @p entry; or, where @p publish is not null, writes every operation's header word and its base
 /// label's address into it and runs nothing, so that the offsets code holds are those of the labels this
 /// function jumps to.
 ///
@@ -58,11 +58,11 @@ struct ThreadedPublication
 /// @p publishedBase, once per call: a copy an optimizer made all the same (link-time optimization, say) ends
 /// the process rather than jump by another copy's offsets. Precondition: Threaded is available
 /// (ThreadedDispatch.cpp defines it).
-/// @param state The registers: pc at the function's first operation; ignored when publishing.
+/// @param entry The registers: pc at the function's first operation; ignored when publishing.
 /// @param publish Where to publish the header words and the base label, or null to run.
 /// @param publishedBase The base label the header words were published with; ignored when publishing.
 /// @return How it stopped; Exit::Returned when it published.
-[[nodiscard]] Exit threadedDispatch(State state,
+[[nodiscard]] Exit threadedDispatch(State entry,
                                     ThreadedPublication* publish,
                                     void const* publishedBase) noexcept;
 
