@@ -243,16 +243,19 @@ jobs:
           find tests/spec -name '*.wasm' -size -256k -print0 | while IFS= read -r -d '' module; do
             cp "$module" "out/fuzz/seeds/load/spec-$(sha256sum < "$module" | cut -c1-16).wasm"
           done
-          mkdir -p out/fuzz/seeds/differential
+          mkdir -p out/fuzz/seeds/differential out/fuzz/seeds/compile
       - name: Fuzz
         # Five minutes per target and active lane, side by side on the runner's cores, from the committed inputs
         # (tests/fuzz/regressions/<target>) and the generated seeds. One row per run: its name, its target, its
-        # inputs, its -max_len, and the lane the differential target runs (empty: every active lane). Lane 2 is
-        # inactive until P5 (FuzzTargets.hpp's DifferentialLanes): it has no row.
+        # inputs, its -max_len, and the lane the differential target runs (empty: every active lane). Both lanes
+        # are active since P5 (FuzzTargets.hpp's DifferentialLanes), each with the compiled participant on this
+        # x86-64 runner; the compile target feeds the Compiler alone.
         run: |
           mkdir -p out/fuzz
           runs=(
             "differential|isoline_differential_fuzzer|differential|8192|deterministic"
+            "differential-production|isoline_differential_fuzzer|differential|8192|production"
+            "compile|isoline_compile_fuzzer|compile|262144|"
             "load|isoline_load_fuzzer|load|262144|"
             "text|isoline_text_fuzzer|text|262144|"
           )

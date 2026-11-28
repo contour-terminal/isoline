@@ -12,8 +12,11 @@
 #include <vector>
 
 #include "ModuleGenerator.hpp"
+#include <DifferentialRunner.hpp>
 #include <Observation.hpp>
+#include <isoline/compiler/CompileError.hpp>
 #include <isoline/fastinterpreter/Lowering.hpp>
+#include <isoline/runtime/ExecutionMode.hpp>
 
 // What each fuzz target does with one input, apart from libFuzzer's entry point, so that the unit tests run
 // the same code on chosen inputs and the targets stay one call each (DifferentialFuzzer.cpp, LoadFuzzer.cpp,
@@ -39,32 +42,67 @@ struct DifferentialInput
 /// @return The seed and the entropy.
 [[nodiscard]] DifferentialInput splitDifferentialInput(std::span<std::byte const> input) noexcept;
 
-/// Whether a lane is worth fuzzing yet.
+/// Whether a lane is worth fuzzing.
 enum class LaneActivity : uint8_t
 {
-    InactiveUntilP5, ///< Identical to an active lane until another engine lowers it otherwise.
-    Active,          ///< Fuzzed: by default, in campaigns and in CI's smoke run.
+    Inactive, ///< Identical to an active lane, until an engine lowers it otherwise: no campaign, no smoke
+              ///< run.
+    Active,   ///< Fuzzed: by default, in campaigns and in CI's smoke run.
 };
 
-/// One lane of the differential target: whether it is fuzzed, and why.
+/// The generator modes lane 1's modules come in: every feature, and the compiled engine's alone, so that the
+/// compiled participant runs on half of them rather than refusing nearly all.
+inline constexpr auto DeterministicGeneratorModes =
+    std::to_array<GeneratorMode>({ GeneratorMode::Harness, GeneratorMode::Compiled });
+
+/// The generator mode lane 2's modules come in: the compiled engine's features, since the interpreters lower
+/// Production as they lower Deterministic.
+inline constexpr auto ProductionGeneratorModes = std::to_array<GeneratorMode>({ GeneratorMode::Compiled });
+
+/// One lane of the differential target: whether it is fuzzed, how its modules are generated, and why.
 struct DifferentialLaneRow
 {
     differential::Lane lane;
     LaneActivity activity;
+    /// What its modules do with their NaNs: lane 2's are canonicalized, so it compares them exactly.
+    NanPolicy nans;
+    /// The generator modes its modules come in, one picked per input by its seed (generatorModeFor()).
+    std::span<GeneratorMode const> modes;
     std::string_view reason;
 };
 
-/// Every lane, in Lane order. Lane 2 (Production) lowers exactly as lane 1 until P5's compiler lowers
-/// Production otherwise (DifferentialRunner.hpp), so it takes no campaign hours and no CI smoke run until
-/// then; P5 makes it Active.
+/// Every lane, in Lane order (P5 Decision "Differential lanes"). Lane 2 is active since P5's compiler lowers
+/// Production otherwise: without canonicalizing a NaN.
 inline constexpr auto DifferentialLanes = std::to_array<DifferentialLaneRow>({
     { .lane = differential::Lane::Deterministic,
       .activity = LaneActivity::Active,
-      .reason = "lane 1: every engine of P4" },
+      .nans = NanPolicy::Raw,
+      .modes = DeterministicGeneratorModes,
+      .reason = "lane 1: every engine, every observable exactly, NaN payloads included" },
     { .lane = differential::Lane::Production,
-      .activity = LaneActivity::InactiveUntilP5,
-      .reason = "lane 2 lowers as lane 1 until P5's compiler lowers Production otherwise" },
+      .activity = LaneActivity::Active,
+      .nans = NanPolicy::Canonicalize,
+      .modes = ProductionGeneratorModes,
+      .reason =
+          "lane 2: the compiled engine lowers Production otherwise; its modules' NaNs are canonicalized, "
+          "so it compares exactly" },
 });
+
+static_assert(
+    [] {
+        auto index = std::size_t { 0 };
+        for (auto const& row: DifferentialLanes)
+            if (static_cast<std::size_t>(row.lane) != index++)
+                return false;
+        return true;
+    }(),
+    "DifferentialLanes holds one row per Lane, at the index of its enumerator");
+
+/// The generator mode of the input of @p seed in @p row's lane: one of its modes, by the seed's high half.
+/// @param row The lane.
+/// @param seed The input's argument seed.
+/// @return The mode.
+[[nodiscard]] GeneratorMode generatorModeFor(DifferentialLaneRow const& row, uint64_t seed) noexcept;
 
 /// The lanes a differential run compares.
 enum class LaneSelection : uint8_t
@@ -74,18 +112,39 @@ enum class LaneSelection : uint8_t
     Production,    ///< Lane 2 alone, active or not.
 };
 
-/// The generator limits the differential target builds its modules with: the defaults.
+/// The generator limits the differential target builds its modules with: the defaults, with each lane's
+/// NanPolicy.
 inline constexpr auto DifferentialGeneratorLimits = GeneratorLimits {};
 
-/// Generates a module from @p input and runs it on every engine of the build, in the selected lanes, under
-/// differential::FuzzLimits, with the interruption plan the seed asks for (differential::interruptionFor()).
-/// A generated module that does not validate is the generator's divergence: participant "generator", field
+/// Whether a run's verdict on a module of @p mode is a finding: a Finding, and an Inconclusive one of
+/// GeneratorMode::Compiled, whose modules are within the compiled engine's features.
+/// @param mode The module's generator mode.
+/// @param verdict The run's verdict.
+/// @return Whether it is.
+[[nodiscard]] bool isFindingFor(GeneratorMode mode, differential::Verdict verdict) noexcept;
+
+/// The module a differential input generates in @p row's lane: of its NanPolicy and its generator mode for
+/// the input's seed (generatorModeFor()).
+/// @param input The input, split.
+/// @param row The lane.
+/// @return The module's bytes.
+[[nodiscard]] std::vector<std::byte> differentialModule(DifferentialInput const& input,
+                                                        DifferentialLaneRow const& row);
+
+/// How many of a lane's runs the differential target observes: one in eight (P5 Decision "Differential
+/// lanes"), since the observer forces the slow path of every poll, and the rest keep the fast paths fuzzed.
+inline constexpr auto DifferentialObservers = differential::ObserverPlan { .observedOneIn = 8 };
+
+/// Generates a module from @p input for each selected lane (its row's NanPolicy and generator mode) and runs
+/// it on every engine of the build for the lane, under differential::FuzzLimits, with the interruption plan
+/// the seed asks for (differential::interruptionFor()) on the runs DifferentialObservers observes. A
+/// generated module that does not validate is the generator's divergence: participant "generator", field
 /// "validation".
 /// @param input The fuzzer's bytes (splitDifferentialInput()).
 /// @param lanes The lanes.
-/// @return Nothing, or the first divergence.
-[[nodiscard]] std::expected<void, differential::Divergence> runDifferential(std::span<std::byte const> input,
-                                                                            LaneSelection lanes);
+/// @return The most severe verdict of the lanes (never Finding), or the first divergence.
+[[nodiscard]] std::expected<differential::Verdict, differential::Divergence> runDifferential(
+    std::span<std::byte const> input, LaneSelection lanes);
 
 /// How a module fed to the load target ended.
 enum class LoadVerdict : uint8_t
@@ -140,5 +199,67 @@ inline constexpr auto TextModuleBytes = std::size_t { 4 } << 20;
 /// @param bytes The source.
 /// @return Refused when the text does not compile, else runLoad()'s verdict or the bound broken.
 [[nodiscard]] std::expected<LoadVerdict, std::string> runText(std::span<std::byte const> bytes);
+
+/// Where the compile target's module comes from.
+enum class CompileSource : uint8_t
+{
+    Generated, ///< generateModule() of the input's rest, in GeneratorMode::Compiled.
+    Raw,       ///< The input's rest itself, through load: decoded and validated with every feature.
+};
+
+/// What a compile target input asks for: its first byte's bits, then the module's bytes or entropy.
+struct CompileInput
+{
+    CompileSource source = CompileSource::Generated; ///< Bit 0.
+    runtime::ExecutionMode mode =
+        runtime::ExecutionMode::Production; ///< Bit 1: Production, or Deterministic.
+    /// Bit 2: the target's CPU features, the x86-64 baseline or every CpuFeature (code that is compiled
+    /// only, never run, may use them all).
+    compiler::machine::CpuFeatures features {};
+    NanPolicy nans = NanPolicy::Raw;        ///< Bit 3: what a generated module does with its NaNs.
+    std::span<std::byte const> moduleBytes; ///< The rest: the module, or its entropy.
+};
+
+/// Splits a compile target input (an empty one is a generated module of empty entropy).
+/// @param input The fuzzer's bytes.
+/// @return What it asks for.
+[[nodiscard]] CompileInput splitCompileInput(std::span<std::byte const> input) noexcept;
+
+/// How a module fed to the compile target ended.
+enum class CompileVerdict : uint8_t
+{
+    Invalid,  ///< Raw bytes that do not decode or validate.
+    Refused,  ///< Raw bytes the compiler refused as it may: a deferred feature, a limit, a budget.
+    Compiled, ///< The compiler compiled it.
+};
+
+/// The compile errors a raw module may be refused with but that are a compiler bug all the same: a frame the
+/// published frame rule does not bound (P5 Decision "Native frames are bounded"), a cancellation nobody
+/// asked for, a target refused after it was made, and a pass that left a function ill-formed. A generated
+/// module, of the compiled engine's features and far within every limit, must compile: any error is one.
+inline constexpr auto RawCompileFindings = std::to_array<compiler::CompileErrorCode>({
+    compiler::CompileErrorCode::FrameTooLarge,
+    compiler::CompileErrorCode::Cancelled,
+    compiler::CompileErrorCode::UnsupportedTarget,
+    compiler::CompileErrorCode::InternalVerificationFailed,
+});
+
+/// Whether a compile error of a module from @p source is a finding: any for a generated module, one of
+/// RawCompileFindings for raw bytes.
+/// @param source Where the module came from.
+/// @param code The error.
+/// @return Whether it is.
+[[nodiscard]] bool isCompileFinding(CompileSource source, compiler::CompileErrorCode code) noexcept;
+
+/// The compile budget the compile target compiles within: api::LoadLimits::maxCompileBytes' default, which
+/// the fuzzer's RSS limit (2 GiB) holds with room for its own.
+inline constexpr auto CompileFuzzBudget = uint64_t { 256 } << 20;
+
+/// Compiles the module @p input asks for (splitCompileInput()) for this build's x86-64 target, through the
+/// Compiler alone: nothing is sealed or run, so it runs on every host.
+/// @param input The fuzzer's bytes.
+/// @return The verdict; or, for a compile error that is a finding (RawCompileFindings, or any for a generated
+///         module), the error as text.
+[[nodiscard]] std::expected<CompileVerdict, std::string> runCompile(std::span<std::byte const> input);
 
 } // namespace isoline::fuzz

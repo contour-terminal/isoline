@@ -60,11 +60,70 @@ inline constexpr auto EveryLane = std::to_array<Lane>({ Lane::Deterministic, Lan
 [[nodiscard]] std::expected<std::vector<std::byte>, std::string> readModule(
     std::filesystem::path const& path);
 
-/// The corpus modules of @p directory: every `<seed>.wasm`, by ascending seed.
+/// A corpus module: its file, its seed, and what its floats may carry, which picks lane 2's rule (LaneRules).
+struct CorpusModule
+{
+    std::filesystem::path path; ///< Its `<seed>.wasm`.
+    uint64_t seed;              ///< Its argument seed.
+    ModuleNans nans;            ///< What its floats may carry.
+};
+
+/// The corpus modules of @p directory: every `<seed>.wasm`, by ascending seed, each of @p nans.
 /// @param directory The corpus directory.
-/// @return Each module's path and seed.
-[[nodiscard]] std::vector<std::pair<std::filesystem::path, uint64_t>> corpusModules(
+/// @param nans What every module's floats may carry: the generated corpus's carry any NaN.
+/// @return Each module.
+[[nodiscard]] std::vector<CorpusModule> corpusModules(std::filesystem::path const& directory,
+                                                      ModuleNans nans);
+
+/// What a regression was found under: the lane, and what its module's floats may carry, which a replay must
+/// compare it by, or lose what lane 2 found on a canonicalized module.
+struct RegressionPolicy
+{
+    Lane lane;       ///< The lane it diverged in.
+    ModuleNans nans; ///< What its module's floats may carry.
+};
+
+/// The policy file of a regression module `<seed>.wasm`: `<seed>.policy` beside it.
+/// @param module The module's path.
+/// @return The policy's path.
+[[nodiscard]] std::filesystem::path policyPathOf(std::filesystem::path const& module);
+
+/// A policy as its file holds it: `lane <deterministic|production>` and `nans <arbitrary|canonical>`, a line
+/// each.
+/// @param policy The policy.
+/// @return The text.
+[[nodiscard]] std::string describe(RegressionPolicy const& policy);
+
+/// The policy a file's text holds (describe()).
+/// @param text The text.
+/// @return The policy; or what is wrong with the text.
+[[nodiscard]] std::expected<RegressionPolicy, std::string> parsePolicy(std::string_view text);
+
+/// The policy of regression module @p module, from its policy file.
+/// @param module The module's path.
+/// @return The policy; or why it could not be read.
+[[nodiscard]] std::expected<RegressionPolicy, std::string> readPolicy(std::filesystem::path const& module);
+
+/// The regression modules of @p directory: every `<seed>.wasm`, by ascending seed, each of its policy's nans.
+/// @param directory The regression directory.
+/// @return Each module; or the first whose policy file is missing or wrong.
+[[nodiscard]] std::expected<std::vector<CorpusModule>, std::string> regressionModules(
     std::filesystem::path const& directory);
+
+/// What a ModuleNans is named on a command line and in a policy file: arbitrary or canonical.
+/// @param name The name.
+/// @return The value, or none.
+[[nodiscard]] std::optional<ModuleNans> nansNamed(std::string_view name) noexcept;
+
+/// The name of @p nans: arbitrary or canonical.
+/// @param nans The value.
+/// @return The name.
+[[nodiscard]] std::string_view nameOf(ModuleNans nans) noexcept;
+
+/// The name of @p lane: deterministic or production.
+/// @param lane The lane.
+/// @return The name.
+[[nodiscard]] std::string_view nameOf(Lane lane) noexcept;
 
 /// Whether a call agreed with the oracle, or why it was not compared.
 enum class OracleVerdict : uint8_t
@@ -105,9 +164,6 @@ struct OracleComparison
 [[nodiscard]] std::vector<OracleComparison> compareWithOracle(WasmtimeOracle const& oracle,
                                                               std::span<std::byte const> module,
                                                               std::span<std::byte const> seed);
-
-/// A corpus module: its file and its seed.
-using CorpusModule = std::pair<std::filesystem::path, uint64_t>;
 
 /// The modules of shard @p shard of @p shards: a contiguous run of @p modules, the shards together covering
 /// each module once.
@@ -166,10 +222,12 @@ struct ReplayTally
 /// @param modules The modules.
 /// @param scope How much of them lane 2 and the oracle take.
 /// @param oracle Wasmtime, or null to leave it out.
+/// @param participants The engines of each lane: every engine of the build unless a test plants one.
 /// @return What it counted.
 [[nodiscard]] ReplayTally replayCorpus(std::span<CorpusModule const> modules,
                                        ReplayScope const& scope,
-                                       WasmtimeOracle const* oracle);
+                                       WasmtimeOracle const* oracle,
+                                       std::vector<Participant> (*participants)(Lane) = &everyEngine);
 
 /// A replay's counts as text, one line per kind of count.
 /// @param tally The counts.

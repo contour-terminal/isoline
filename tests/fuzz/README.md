@@ -1,12 +1,13 @@
 # Fuzz targets
 
-Three libFuzzer targets, and the module generator the differential one is driven by. What each target does
-with one input lives in `FuzzTargets.hpp`, a library the unit tests share, so the entry points
-(`DifferentialFuzzer.cpp`, `LoadFuzzer.cpp`, `TextFuzzer.cpp`) are one call each.
+Four libFuzzer targets, and the module generator the differential and compile ones are driven by. What each
+target does with one input lives in `FuzzTargets.hpp`, a library the unit tests share, so the entry points
+(`DifferentialFuzzer.cpp`, `CompileFuzzer.cpp`, `LoadFuzzer.cpp`, `TextFuzzer.cpp`) are one call each.
 
 | Target | Input | Finds |
 |---|---|---|
-| `isoline_differential_fuzzer` | an argument seed (8 bytes, little-endian), then the generator's entropy | any observable on which an engine differs from the reference, in every active lane (`DifferentialRunner.hpp`) |
+| `isoline_differential_fuzzer` | an argument seed (8 bytes, little-endian), then the generator's entropy | any observable on which an engine (the compiled one included, on x86-64) differs from the reference, in every active lane (`DifferentialRunner.hpp`) |
+| `isoline_compile_fuzzer` | a flag byte (bit 0 raw bytes, else a generated module; bit 1 Deterministic; bit 2 every CPU feature; bit 3 canonicalized NaNs), then the module or the generator's entropy | crashes and assertions in the compiler; a generated module it refuses; a raw one refused for a compiler bug (`RawCompileFindings`); a compile past the RSS limit or the timeout |
 | `isoline_load_fuzzer` | a binary module | crashes in the decoder, validator and lowering; a lowering past its published bounds (code words, work, the arena's peak); a lowering that is not linear, as a timeout or past the RSS limit |
 | `isoline_text_fuzzer` | a module in the text format | crashes in the text reader; what it compiles goes on to the load target |
 
@@ -47,11 +48,29 @@ same module, that the generated modules reach every row of the cut, every `Opera
 lowers to and every `PollSite`, that each kind of branch reaches a loop, that the oracle mode imports nothing,
 and the bound on the output.
 
+Two generator modes and a NaN policy serve the compiled engine. `GeneratorMode::Compiled` keeps a module within
+`CompiledGeneratorFeatures`, `GeneratorFeatures` without every feature the compiler defers (no vector, tag,
+exception, tail call, typed reference or wide arithmetic), so that the compiled participant runs it rather than
+refusing it. `NanPolicy::Canonicalize` canonicalizes a float only where it reaches a sink, and only when its bits
+may be an engine's (a NaN-producing operation's result, or a block's): a store, a `global.set` or `local.set`
+(so every local holds exact bits), a call's argument, a return or a branch out of the function, a
+reinterpretation, and copysign's sign. Seven instructions leave the value unless it is a NaN, and the positive
+canonical NaN when it is. Loads, reinterpretations, abs, neg, copysign, variables and constants are bit-exact and
+stay as they are, so an operation feeds another and a load feeds an operation (a compiler's memory-operand
+rows), as in code nobody canonicalized; a float operation is also written now and then as a statement
+`store(a, op(x, load(b)))` on memory 0, so that those rows and the operation-into-store shape are reached.
+
 ## Lanes
 
-`DifferentialLanes` (`FuzzTargets.hpp`) says which lanes are fuzzed. Lane 2 (Production) lowers exactly as lane
-1 until P5's compiler lowers it otherwise, so it is inactive until then: no campaign hours, no CI smoke run.
-`ISOLINE_FUZZ_LANE=production` still runs it on request.
+`DifferentialLanes` (`FuzzTargets.hpp`) says which lanes are fuzzed and how their modules are generated. Both
+are active. Lane 1 (Deterministic) generates with `NanPolicy::Raw`, in the harness's mode or the compiled one
+(the seed's high half picks), and compares every observable exactly. Lane 2 (Production), where the compiled
+engine leaves a NaN as the CPU made it, generates in the compiled mode with `NanPolicy::Canonicalize`, and so
+compares exactly too: no `NanPayload` verdict exists on its inputs. On any other module, the corpus's, lane 2
+tolerates a difference solely in NaN-valued float results, globals and memory words (`Comparison.hpp`'s `LaneRules`): a spec module that stores 0 / 0 stores the CPU's NaN in Production. A
+compiled participant that refuses a deferred feature makes a run `Inconclusive`, never a pass of a finding. The
+target observes one run in eight (`DifferentialObservers`), by its seed: the observer forces every poll down the
+slow path, and the other seven keep the fast paths fuzzed.
 
 ## Running
 
@@ -83,7 +102,7 @@ Every finding becomes a committed input and a unit test in the task that owns th
 
 - **Inputs.** `regressions/<target>/` holds each target's committed inputs: seeds and minimized findings.
   `FuzzRegressions.everyInputPasses` runs every one of them in the unit run, and the smoke job starts from them.
-- **A divergence.** `isoline-fuzz-module <input> tests/differential/regressions` (which never overwrites) writes the module the input
-  generates as `<seed>.wasm`, the form of a differential regression, which `isoline-differential-replay`
+- **A divergence.** `isoline-fuzz-module <input> tests/differential/regressions [deterministic|production]`
+  (which never overwrites) writes the module the input generates in the lane as `<seed>.wasm`, the form of a differential regression, which `isoline-differential-replay`
   replays and `CorpusReplay.everyRegressionAgrees` keeps checking. Minimize it with `shrink-predicate.py`
   (its docstring has the command line).

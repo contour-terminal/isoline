@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "Corpus.hpp"
 
+#include <core/Utils.hpp>
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -62,6 +64,20 @@ namespace
         { .lane = Lane::Deterministic, .name = "deterministic" },
         { .lane = Lane::Production, .name = "production" },
     });
+
+    struct NansName
+    {
+        ModuleNans nans;
+        std::string_view name;
+    };
+    constexpr auto NansNames = std::to_array<NansName>({
+        { .nans = ModuleNans::Arbitrary, .name = "arbitrary" },
+        { .nans = ModuleNans::Canonical, .name = "canonical" },
+    });
+
+    /// The keys of a policy file, in its order.
+    constexpr auto LaneKey = std::string_view { "lane" };
+    constexpr auto NansKey = std::string_view { "nans" };
 
     [[nodiscard]] bool endsOnOwnLimit(CallOutcome const& outcome,
                                       runtime::GrowthRecord const& growth) noexcept
@@ -149,6 +165,86 @@ InterruptionPlan interruptionFor(std::span<std::byte const> seed) noexcept
     return InterruptionPlan { .interruptAtPoll = poll, .exportPick = stream.next() };
 }
 
+std::string_view nameOf(Lane lane) noexcept
+{
+    return std::ranges::find(LaneNames, lane, &LaneName::lane)->name;
+}
+
+std::optional<ModuleNans> nansNamed(std::string_view name) noexcept
+{
+    auto const row = std::ranges::find(NansNames, name, &NansName::name);
+    if (row == NansNames.end())
+        return std::nullopt;
+    return row->nans;
+}
+
+std::string_view nameOf(ModuleNans nans) noexcept
+{
+    return std::ranges::find(NansNames, nans, &NansName::nans)->name;
+}
+
+std::filesystem::path policyPathOf(std::filesystem::path const& module)
+{
+    auto path = module;
+    path.replace_extension(".policy");
+    return path;
+}
+
+std::string describe(RegressionPolicy const& policy)
+{
+    return std::format("{} {}\n{} {}\n", LaneKey, nameOf(policy.lane), NansKey, nameOf(policy.nans));
+}
+
+std::expected<RegressionPolicy, std::string> parsePolicy(std::string_view text)
+{
+    auto lane = std::optional<Lane> {};
+    auto nans = std::optional<ModuleNans> {};
+    for (auto const line: std::views::split(text, '\n'))
+    {
+        auto const entry = std::string_view { line.begin(), line.end() };
+        if (entry.empty())
+            continue;
+        auto const space = entry.find(' ');
+        auto const key = entry.substr(0, space);
+        auto const value = space == std::string_view::npos ? std::string_view {} : entry.substr(space + 1);
+        if (key == LaneKey && !lane)
+            lane = laneNamed(value);
+        else if (key == NansKey && !nans)
+            nans = nansNamed(value);
+        else
+            return std::unexpected { std::format("unknown or repeated line '{}'", entry) };
+        if ((key == LaneKey && !lane) || (key == NansKey && !nans))
+            return std::unexpected { std::format("no such value: '{}'", entry) };
+    }
+    if (!lane || !nans)
+        return std::unexpected { std::string { "it needs a lane line and a nans line" } };
+    return RegressionPolicy { .lane = *lane, .nans = *nans };
+}
+
+std::expected<RegressionPolicy, std::string> readPolicy(std::filesystem::path const& module)
+{
+    auto const path = policyPathOf(module);
+    if (!std::filesystem::is_regular_file(path))
+        return std::unexpected { std::format("{}: no policy file {}", module.string(), path.string()) };
+    auto const text = core::readFileAsString(path);
+    return parsePolicy(text).transform_error(
+        [&](std::string const& error) { return std::format("{}: {}", path.string(), error); });
+}
+
+std::expected<std::vector<CorpusModule>, std::string> regressionModules(
+    std::filesystem::path const& directory)
+{
+    auto modules = corpusModules(directory, ModuleNans::Arbitrary);
+    for (auto& module: modules)
+    {
+        auto const policy = readPolicy(module.path);
+        if (!policy)
+            return std::unexpected { policy.error() };
+        module.nans = policy->nans;
+    }
+    return modules;
+}
+
 std::optional<Lane> laneNamed(std::string_view name) noexcept
 {
     auto const row = std::ranges::find(LaneNames, name, &LaneName::name);
@@ -203,9 +299,9 @@ std::expected<std::vector<std::byte>, std::string> readModule(std::filesystem::p
     return bytes;
 }
 
-std::vector<std::pair<std::filesystem::path, uint64_t>> corpusModules(std::filesystem::path const& directory)
+std::vector<CorpusModule> corpusModules(std::filesystem::path const& directory, ModuleNans nans)
 {
-    auto modules = std::vector<std::pair<std::filesystem::path, uint64_t>> {};
+    auto modules = std::vector<CorpusModule> {};
     auto error = std::error_code {};
     for (auto const& entry: std::filesystem::directory_iterator { directory, error })
     {
@@ -215,9 +311,9 @@ std::vector<std::pair<std::filesystem::path, uint64_t>> corpusModules(std::files
         auto seed = uint64_t {};
         auto const [end, parsed] = std::from_chars(stem.data(), stem.data() + stem.size(), seed);
         if (parsed == std::errc {} && end == stem.data() + stem.size())
-            modules.emplace_back(entry.path(), seed);
+            modules.push_back(CorpusModule { .path = entry.path(), .seed = seed, .nans = nans });
     }
-    std::ranges::sort(modules, {}, &std::pair<std::filesystem::path, uint64_t>::second);
+    std::ranges::sort(modules, {}, &CorpusModule::seed);
     return modules;
 }
 
@@ -307,18 +403,18 @@ namespace
                           Lane lane,
                           Divergence const& divergence)
     {
-        auto const& [path, seed] = module;
-        tally.divergences.push_back(
-            std::format("{}: {} diverges in {}: expected {}, got {}\n  reproduce: "
-                        "isoline-differential-replay {} {} --lane {}",
-                        path.string(),
-                        divergence.participant,
-                        divergence.field,
-                        divergence.expected,
-                        divergence.actual,
-                        path.string(),
-                        seed,
-                        lane == Lane::Deterministic ? "deterministic" : "production"));
+        auto const& [path, seed, nans] = module;
+        tally.divergences.push_back(std::format("{}: {} diverges in {}: expected {}, got {}\n  reproduce: "
+                                                "isoline-differential-replay {} {} --lane {} --nans {}",
+                                                path.string(),
+                                                divergence.participant,
+                                                divergence.field,
+                                                divergence.expected,
+                                                divergence.actual,
+                                                path.string(),
+                                                seed,
+                                                nameOf(lane),
+                                                nameOf(nans)));
     }
 
     /// The first participant's observation in @p mode.
@@ -332,13 +428,15 @@ namespace
 
 ReplayTally replayCorpus(std::span<CorpusModule const> modules,
                          ReplayScope const& scope,
-                         WasmtimeOracle const* oracle)
+                         WasmtimeOracle const* oracle,
+                         std::vector<Participant> (*participants)(Lane))
 {
     auto tally = ReplayTally {};
-    auto const participants = everyEngine();
+    auto const firstParticipants = participants(Lane::Deterministic);
+    auto const secondParticipants = participants(Lane::Production);
     for (auto const& entry: modules)
     {
-        auto const& [path, seed] = entry;
+        auto const& [path, seed, nans] = entry;
         auto const module = readModule(path);
         if (!module)
         {
@@ -347,7 +445,7 @@ ReplayTally replayCorpus(std::span<CorpusModule const> modules,
         }
         auto const bytes = seedBytes(seed);
         auto const plan = interruptionFor(bytes);
-        auto const first = DifferentialRunner { participants, Lane::Deterministic, FuzzLimits, plan };
+        auto const first = DifferentialRunner { firstParticipants, Lane::Deterministic, FuzzLimits, plan };
         auto const observations = first.observe(*module, bytes);
         if (!observations)
         {
@@ -361,7 +459,7 @@ ReplayTally replayCorpus(std::span<CorpusModule const> modules,
         if (auto const* observed = firstIn(*observations, ObservationMode::Observed);
             observed != nullptr && observed->observation)
             tally.reach.add(*observed->observation);
-        if (auto const outcome = first.compare(*module, bytes, *observations); !outcome)
+        if (auto const outcome = first.compare(*module, bytes, *observations, nans); !outcome)
             recordDivergence(tally, entry, Lane::Deterministic, outcome.error());
         if (!isSampled(seed, scope))
             continue;
@@ -371,10 +469,10 @@ ReplayTally replayCorpus(std::span<CorpusModule const> modules,
         auto const reference =
             std::vector<ParticipantObservation> { *firstIn(*observations, ObservationMode::Unobserved),
                                                   *firstIn(*observations, ObservationMode::Observed) };
-        auto const second = DifferentialRunner { participants, Lane::Production, FuzzLimits, plan };
+        auto const second = DifferentialRunner { secondParticipants, Lane::Production, FuzzLimits, plan };
         if (auto const secondObservations = second.observe(*module, bytes, reference))
         {
-            if (auto const outcome = second.compare(*module, bytes, *secondObservations); !outcome)
+            if (auto const outcome = second.compare(*module, bytes, *secondObservations, nans); !outcome)
                 recordDivergence(tally, entry, Lane::Production, outcome.error());
         }
         if (oracle == nullptr)

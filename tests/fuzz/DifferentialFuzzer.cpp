@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // isoline_differential_fuzzer: generates a module from each input (ModuleGenerator.hpp) and runs it on every
-// engine of the build, in every active lane (FuzzTargets.hpp's DifferentialLanes) or the one a non-empty
-// ISOLINE_FUZZ_LANE names (deterministic, production), and traps after printing the first divergence. A
-// finding's module is `isoline-fuzz-module <input> <directory>`.
+// engine of the build for the lane, the compiled one included where the host runs it, in every active lane
+// (FuzzTargets.hpp's DifferentialLanes) or the one a non-empty ISOLINE_FUZZ_LANE names (deterministic,
+// production), and traps after printing the first divergence: a Finding. A NanPayload or Inconclusive verdict
+// passes. A finding's module is `isoline-fuzz-module <input> <directory>`.
 #include <core/Environment.hpp>
 
 #include <cstddef>

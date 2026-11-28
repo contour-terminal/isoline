@@ -1,8 +1,12 @@
 # Differential testing
 
-The differential harness runs one module on every engine of the build: the reference interpreter, and the
-fast interpreter under each compiled dispatch. It compares everything each engine observes, exactly. The
-first participant is the expected one.
+The differential harness runs one module on every engine of the build: the reference interpreter, the fast
+interpreter under each compiled dispatch, and, on a host that runs compiled code, the compiled engine in the
+lane's mode, on a thread of the stack its grant needs (`compiledParticipant()`). It compares everything each
+engine observes, exactly, but where a lane's rule tolerates the NaN values of results, globals and memory
+words (`LaneRules`: lane 2 on a module whose NaNs are not canonicalized). The first participant is the expected one. A run's
+verdict is `Agree`, `NanPayload`, `Inconclusive` (the compiled engine refused a feature it defers) or a
+`Finding`, a `Divergence`.
 
 For each call it compares the following, in this order (`Comparison.hpp`'s `ObservationFields`):
 
@@ -17,7 +21,8 @@ For each call it compares the following, in this order (`Comparison.hpp`'s `Obse
 - the calls into the recording host.
 
 The instantiation is compared the same way. Each participant runs twice: once unobserved, through the
-engines' fast paths, and once with a poll observer. An `InterruptionPlan` adds one more call to the
+engines' fast paths, and once with a poll observer, on the runs an `ObserverPlan` observes (every run, but in the
+fuzzer, which observes one in eight by the seed). An `InterruptionPlan` adds one more call to the
 observed run, after every complete one: an export the seed picks, interrupted at its k-th poll. The
 interrupt is never lowered, so that call is the last, and every call before it keeps its polls.
 
@@ -75,16 +80,22 @@ Every divergence is reported with a reproducer. The replay prints each engine's 
 lowered listing, and it exits with 1 on a divergence:
 
 ```sh
-out/clang-release/tests/differential/isoline-differential-replay out/corpus/differential/<seed>.wasm <seed>
+out/clang-release/tests/differential/isoline-differential-replay out/corpus/differential/<seed>.wasm <seed> \
+    --nans arbitrary
 ```
+
+A module's NaN policy picks lane 2's rule and has no default: a corpus module's is `arbitrary`, and a
+regression's is recorded beside it, in `<seed>.policy` (`lane <deterministic|production>`, `nans
+<arbitrary|canonical>`), which the replay reads, so a module lane 2 found canonicalized is compared exactly
+again. `isoline-fuzz-module` writes both files.
 
 `wasm-tools shrink` minimizes the module while it still diverges, with `tests/fuzz/shrink-predicate.py`
 as the predicate. Set `ISOLINE_FIELD` to keep the minimization on one field:
 
 ```sh
 ISOLINE_REPLAY=out/clang-release/tests/differential/isoline-differential-replay ISOLINE_SEED=<seed> \
-    ISOLINE_FIELD=steps wasm-tools shrink tests/fuzz/shrink-predicate.py <seed>.wasm -o regressions/<seed>.wasm
+    ISOLINE_NANS=arbitrary ISOLINE_FIELD=steps wasm-tools shrink tests/fuzz/shrink-predicate.py <seed>.wasm -o regressions/<seed>.wasm
 ```
 
 The fix lands in the code that owns it, with a unit test of its own. The minimized module is committed
-to `regressions/`.
+to `regressions/` with its `<seed>.policy`.

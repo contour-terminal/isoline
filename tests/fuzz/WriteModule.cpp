@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-// isoline-fuzz-module <input> <directory>
+// isoline-fuzz-module <input> <directory> [deterministic|production]
 //
-// Writes the module a differential fuzzer input generates as <directory>/<seed>.wasm, where <seed> is the
+// Writes the module a differential fuzzer input generates in the lane (lane 1 unless one is named: each lane
+// generates with its own NaN policy and modes, FuzzTargets.hpp's DifferentialLanes) as
+// <directory>/<seed>.wasm, and its lane and NaN policy as <directory>/<seed>.policy, where <seed> is the
 // input's argument seed: the form of tests/differential/regressions/, which isoline-differential-replay and
 // CorpusReplay.everyRegressionAgrees replay with that seed. Prints the path written. Never overwrites a file.
 // Exits with 0, or 2 on a usage or file error, or when the file exists.
@@ -11,13 +13,16 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <print>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "FuzzTargets.hpp"
 #include "ModuleGenerator.hpp"
+#include <Corpus.hpp>
 
 namespace
 {
@@ -30,9 +35,16 @@ constexpr auto ExitUsage = 2;
 int main(int argc, char const* argv[])
 {
     auto const arguments = std::span<char const* const> { argv, static_cast<std::size_t>(argc) }.subspan(1);
-    if (arguments.size() != 2)
+    if (arguments.size() != 2 && arguments.size() != 3)
     {
-        std::println(stderr, "usage: isoline-fuzz-module <input> <directory>");
+        std::println(stderr, "usage: isoline-fuzz-module <input> <directory> [deterministic|production]");
+        return ExitUsage;
+    }
+    auto const lane = arguments.size() == 3 ? isoline::differential::laneNamed(arguments[2])
+                                            : std::optional { isoline::differential::Lane::Deterministic };
+    if (!lane)
+    {
+        std::println(stderr, "isoline-fuzz-module: '{}' names no lane", arguments[2]);
         return ExitUsage;
     }
     auto file = std::ifstream { arguments[0], std::ios::binary };
@@ -45,10 +57,11 @@ int main(int argc, char const* argv[])
     for (auto const character: std::vector<char> { std::istreambuf_iterator<char> { file }, {} })
         input.push_back(static_cast<std::byte>(character));
     auto const split = isoline::fuzz::splitDifferentialInput(input);
-    auto const module =
-        isoline::fuzz::generateModule(split.moduleEntropy, isoline::fuzz::DifferentialGeneratorLimits);
+    auto const& row = isoline::fuzz::DifferentialLanes[std::to_underlying(*lane)];
+    auto const module = isoline::fuzz::differentialModule(split, row);
     auto const path = std::filesystem::path { arguments[1] } / std::format("{}.wasm", split.seed);
-    if (std::filesystem::exists(path))
+    auto const policyPath = isoline::differential::policyPathOf(path);
+    if (std::filesystem::exists(path) || std::filesystem::exists(policyPath))
     {
         std::println(
             stderr, "isoline-fuzz-module: '{}' exists already; it is not overwritten", path.string());
@@ -59,6 +72,19 @@ int main(int argc, char const* argv[])
     if (!output)
     {
         std::println(stderr, "isoline-fuzz-module: cannot write '{}'", path.string());
+        return ExitUsage;
+    }
+    // The lane and the NaN policy it generated with, which every replay compares the module by.
+    auto const policy = isoline::differential::describe(isoline::differential::RegressionPolicy {
+        .lane = *lane,
+        .nans = row.nans == isoline::fuzz::NanPolicy::Canonicalize
+                    ? isoline::differential::ModuleNans::Canonical
+                    : isoline::differential::ModuleNans::Arbitrary });
+    auto policyOutput = std::ofstream { policyPath, std::ios::binary };
+    policyOutput << policy;
+    if (!policyOutput)
+    {
+        std::println(stderr, "isoline-fuzz-module: cannot write '{}'", policyPath.string());
         return ExitUsage;
     }
     std::println("{}", path.string());

@@ -46,6 +46,7 @@ set_tests_properties(isoline_fuzz_oracle PROPERTIES LABELS oracle-nightly SKIP_R
 set(isolineFuzzTargets
     "isoline_differential_fuzzer|DifferentialFuzzer.cpp|differential"
     "isoline_load_fuzzer|LoadFuzzer.cpp|load"
+    "isoline_compile_fuzzer|CompileFuzzer.cpp|compile"
     "isoline_text_fuzzer|TextFuzzer.cpp|text")
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT MSVC)
     foreach(row IN LISTS isolineFuzzTargets)
