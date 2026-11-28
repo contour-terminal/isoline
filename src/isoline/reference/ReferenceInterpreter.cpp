@@ -206,11 +206,11 @@ namespace
         }
 
         /// Appends its operand and locals stacks: every operand and local of its active frames.
-        /// @param ranges Receives them.
-        void appendExceptionRoots(std::vector<std::span<Value const>>& ranges) const override
+        /// @param roots Receives them.
+        void appendExceptionRoots(runtime::ExceptionRoots& roots) const override
         {
-            ranges.emplace_back(_values);
-            ranges.emplace_back(_locals);
+            roots.ranges.emplace_back(_values);
+            roots.ranges.emplace_back(_locals);
         }
 
         /// Invokes @p function with @p args and writes its results to @p results.

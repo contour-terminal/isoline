@@ -447,13 +447,28 @@ std::expected<void, Trap> Store::sweepExceptions(std::span<Value const> pending)
         }
         return scanned;
     };
-    _exceptionRootRanges.clear();
+    _sweepRoots.ranges.clear();
+    _sweepRoots.opaqueItems = 0;
     auto const* registration = _exceptionRoots;
     while (registration != nullptr)
     {
-        registration->_roots->appendExceptionRoots(_exceptionRootRanges);
+        registration->_roots->appendExceptionRoots(_sweepRoots);
         registration = registration->_next;
     }
+    // The items the roots count rather than hand out are visited all the same, as many polls as reading
+    // them one by one takes: one at every multiple of SweepPollItems among their visit indices. A poll's
+    // outcome depends on its index alone, so where among the roots they are visited changes nothing.
+    auto const visitOpaque = [&](uint64_t count) -> Swept {
+        auto const first = (visited + SweepPollItems - 1) / SweepPollItems;
+        auto const end = (visited + count + SweepPollItems - 1) / SweepPollItems;
+        visited += count;
+        for ([[maybe_unused]] auto const index: std::views::iota(first, end))
+        {
+            if (auto const polled = poll(PollSite::Sweep); !polled)
+                return polled;
+        }
+        return {};
+    };
     auto arena = std::views::iota(ExnAddr { 0 }, static_cast<ExnAddr>(_exceptions.size()));
 
     // Marks the roots, then what they reach through payloads, with no recursion.
@@ -472,14 +487,14 @@ std::expected<void, Trap> Store::sweepExceptions(std::span<Value const> pending)
         }
         return {};
     };
-    auto const marked =
-        scan(pending, markValue)
-            .and_then([&] { return scan(_globals, markGlobal); })
-            .and_then([&] { return scan(exnTables, markReference); })
-            .and_then(scanKeptSegments)
-            .and_then([&] { return scan(_exceptionRootRanges | std::views::join, markValue); })
-            .and_then([&] { return scan(arena, markSlot); })
-            .and_then(trace);
+    auto const marked = scan(pending, markValue)
+                            .and_then([&] { return scan(_globals, markGlobal); })
+                            .and_then([&] { return scan(exnTables, markReference); })
+                            .and_then(scanKeptSegments)
+                            .and_then([&] { return scan(_sweepRoots.ranges | std::views::join, markValue); })
+                            .and_then([&] { return visitOpaque(_sweepRoots.opaqueItems); })
+                            .and_then([&] { return scan(arena, markSlot); })
+                            .and_then(trace);
     if (!marked)
         return marked;
 

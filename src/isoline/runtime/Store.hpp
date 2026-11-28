@@ -65,15 +65,25 @@ class ExceptionRootsRegistration;
 /// throw traps, and how many items it visits decides its step charge (PollSite::Sweep): every operand
 /// and every local of every active frame, of every invocation in progress. None is pruned as dead,
 /// however an engine knows it to be.
+/// What the registered holders give a sweep: the values it reads, and how many more it visits without
+/// reading them. A value of a type that holds no exnref (a number, a vector) refers to no exception, so a
+/// holder may count it instead of handing it out; it is visited, and charged, all the same.
+struct ExceptionRoots
+{
+    std::vector<std::span<Value const>> ranges; ///< The ranges of values the sweep reads.
+    uint64_t opaqueItems = 0;                   ///< The items it visits without reading them: no exnref.
+};
+
 class IExceptionRoots
 {
   public:
     virtual ~IExceptionRoots() = default;
 
-    /// Appends the ranges of values the holder keeps: every operand and local of its active frames.
-    /// They must stay unchanged while the sweep runs, which no guest code does.
-    /// @param ranges Receives the ranges.
-    virtual void appendExceptionRoots(std::vector<std::span<Value const>>& ranges) const = 0;
+    /// Appends the values the holder keeps: every operand and local of its active frames, as ranges, or
+    /// as a count where a value's type holds no exnref (ExceptionRoots::opaqueItems). They must stay
+    /// unchanged while the sweep runs, which no guest code does.
+    /// @param roots Receives them.
+    virtual void appendExceptionRoots(ExceptionRoots& roots) const = 0;
 };
 
 /// Registers an IExceptionRoots with a store for as long as it lives, so that a sweep keeps what the
@@ -721,8 +731,8 @@ class Store
     std::deque<TagInstance> _tags;
     std::deque<ExceptionEntry> _exceptions; ///< The exception arena, by ExnAddr.
     std::vector<ExnAddr> _freeExceptions;   ///< The Free slots, highest first: the lowest on top.
-    /// A sweep's ranges of executor values (IExceptionRoots), kept to reuse its capacity.
-    std::vector<std::span<Value const>> _exceptionRootRanges;
+    /// A sweep's executor values (IExceptionRoots), kept to reuse its ranges' capacity.
+    ExceptionRoots _sweepRoots;
     ExceptionRootsRegistration* _exceptionRoots = nullptr; ///< The registered roots' list; non-owning.
     std::vector<uint8_t> _exceptionMarks;    ///< A sweep's mark per slot, kept to reuse its capacity.
     std::vector<ExnAddr> _exceptionWorklist; ///< A sweep's mark stack, kept to reuse its capacity.

@@ -367,7 +367,9 @@ host, from the call its caller's caller went on after. One no frame of the invoc
 **The roots are the reference's values.** P3's contract is every operand and every local of every active frame,
 and a sweep charges a step per `SweepPollItems` values it visits, so the executor registers an `IExceptionRoots`
 whose `appendExceptionRoots()` hands the store as many values as the reference interpreter's operand and locals
-stacks hold at the same instruction, with the same exnrefs among them:
+stacks hold at the same instruction, with the same exnrefs among them. Only the references are decoded; every
+number and vector, which holds no exnref, is counted instead (`ExceptionRoots::opaqueItems`), and the sweep visits
+and charges those all the same, so a frame of numbers costs a sweep a count, not a decode per value:
 
 - the locals of every frame, decoded by the module's own parameter and local declarations;
 - the operands of every frame, decoded from its site's operand tree: the throwing frame's below the payload, every

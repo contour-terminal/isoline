@@ -343,13 +343,19 @@ class HeldRoots final: public isoline::runtime::IExceptionRoots
     /// @param held The values it keeps.
     explicit HeldRoots(std::vector<Value> held): _held { std::move(held) } {}
 
-    void appendExceptionRoots(std::vector<std::span<Value const>>& ranges) const override
+    /// @param held The values it hands out.
+    /// @param opaque How many more it keeps of a type that holds no exnref, which it only counts.
+    HeldRoots(std::vector<Value> held, uint64_t opaque): _held { std::move(held) }, _opaque { opaque } {}
+
+    void appendExceptionRoots(isoline::runtime::ExceptionRoots& roots) const override
     {
-        ranges.emplace_back(_held);
+        roots.ranges.emplace_back(_held);
+        roots.opaqueItems += _opaque;
     }
 
   private:
     std::vector<Value> _held;
+    uint64_t _opaque = 0;
 };
 
 /// A store of 16 exceptions and a tag of one i32 param.
@@ -549,6 +555,66 @@ TEST_CASE("Store.sweepChargesItsItems")
     CHECK(sweep.counter.count(PollSite::Sweep) == MeteredSweep::Polls);
     CHECK(store.used(Limit::Steps) == MeteredSweep::Polls);
     CHECK(store.liveExceptions() == 1);
+}
+
+TEST_CASE("Store.sweepChargesCountedRootsAsItReadsThem")
+{
+    // A holder may count the values of a type that holds no exnref instead of handing them out: the sweep
+    // takes the polls reading them would, after values handed out and before the arena's slots alike.
+    auto const pollsOf = [](HeldRoots const& roots) {
+        auto counter = isoline::runtime::testing::PollCounter { std::nullopt };
+        auto allocator = HeapMemoryAllocator {};
+        auto store = Store { StoreLimits { .maxExceptions = 2 },
+                             StoreServices { .allocator = allocator, .pollObserver = &counter } };
+        auto const tag = store.addTag(store.internType(FuncType {})).value();
+        auto const invocation = InvocationScope { store };
+        auto const registration = isoline::runtime::ExceptionRootsRegistration { store, roots };
+        REQUIRE(store.addException(tag, {}).has_value());
+        REQUIRE(store.addException(tag, {}).has_value());
+        REQUIRE(store.addException(tag, {}).has_value());
+        return counter.count(PollSite::Sweep);
+    };
+    constexpr auto Granule = isoline::runtime::SweepPollItems;
+    for (auto const& [handed, counted]:
+         std::to_array<std::pair<uint64_t, uint64_t>>({ { 0, 0 },
+                                                        { 0, 1 },
+                                                        { 1, Granule - 1 },
+                                                        { 1, Granule },
+                                                        { 3, 2 * Granule },
+                                                        { Granule, Granule + 7 } }))
+    {
+        INFO(handed << " handed out, " << counted << " counted");
+        auto const values = [](uint64_t count) {
+            return std::vector<Value>(count, I32 { .bits = 1 });
+        };
+        auto const read = pollsOf(HeldRoots { values(handed + counted) });
+        CHECK(pollsOf(HeldRoots { values(handed), counted }) == read);
+        // A poll before every SweepPollItems of the roots and the 2 arena slots, the first included.
+        CHECK(read == (handed + counted + 2 + Granule - 1) / Granule);
+    }
+}
+
+TEST_CASE("Store.interruptEndsASweepWithinCountedRoots")
+{
+    // The polls of counted roots are polls as every other: an interrupt observed at the second, which falls
+    // within them, ends the sweep there, and the allocation reports Interrupted with nothing reclaimed.
+    auto counter = isoline::runtime::testing::PollCounter { isoline::runtime::testing::PollTrigger {
+        .site = PollSite::Sweep, .ordinal = 2 } };
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits { .maxExceptions = 2 },
+                         StoreServices { .allocator = allocator, .pollObserver = &counter } };
+    counter.interruptAtTrigger(store.interrupter());
+    auto const tag = store.addTag(store.internType(FuncType {})).value();
+    auto const invocation = InvocationScope { store };
+    auto const roots = HeldRoots { {}, 3 * isoline::runtime::SweepPollItems };
+    auto const registration = isoline::runtime::ExceptionRootsRegistration { store, roots };
+    REQUIRE(store.addException(tag, {}).has_value());
+    REQUIRE(store.addException(tag, {}).has_value());
+    auto const added = store.addException(tag, {});
+    REQUIRE_FALSE(added.has_value());
+    CHECK(added.error() == Trap { TrapCode::Interrupted });
+    CHECK(counter.count(PollSite::Sweep) == 2);
+    CHECK(store.liveExceptions() == 2);
 }
 
 TEST_CASE("Store.interruptEndsASweepWithinOneGranule")

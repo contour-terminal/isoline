@@ -450,11 +450,12 @@ class Invocation final: public runtime::IExceptionRoots
     /// Appends the values the reference interpreter's operand and locals stacks hold where a throw of this
     /// invocation allocates its exception (Store::addException(), the only place a sweep runs while guest
     /// code does): every local of every frame, and every operand its site's operand tree names (OperandNode),
-    /// the throwing frame's below the payload, every other frame's below its call's arguments. They are
-    /// decoded into a scratch buffer of the slot memory, reserved to their exact number: never more values
-    /// than the frames' stack charge.
-    /// @param ranges Receives the one range of them.
-    void appendExceptionRoots(std::vector<std::span<Value const>>& ranges) const override
+    /// the throwing frame's below the payload, every other frame's below its call's arguments. A reference
+    /// is decoded into a scratch buffer of the slot memory, reserved to the values' number: never more values
+    /// than the frames' stack charge. Every other value (a number, a vector) holds no exnref, so it is only
+    /// counted (runtime::ExceptionRoots::opaqueItems): the sweep visits it all the same, unread.
+    /// @param roots Receives the one range of references, and the count of the rest.
+    void appendExceptionRoots(runtime::ExceptionRoots& roots) const override
     {
         // A sweep runs only under no host function, so only within a throw of the innermost frame: the
         // invocation's registration outlives its frames, but no sweep reaches it without one.
@@ -468,11 +469,13 @@ class Invocation final: public runtime::IExceptionRoots
             _rootValues.emplace(_slotMemory);
         _rootValues->clear();
         _rootValues->reserve(count);
+        auto opaque = uint64_t { 0 };
         forEachFrameSite([&](Frame const& frame, SiteRecord const& site) {
-            appendLocals(frame);
-            appendOperands(frame, site);
+            appendLocals(frame, opaque);
+            appendOperands(frame, site, opaque);
         });
-        ranges.emplace_back(*_rootValues);
+        roots.ranges.emplace_back(*_rootValues);
+        roots.opaqueItems += opaque;
     }
 
     /// Runs throw from the current frame (throwException()).
@@ -1079,14 +1082,21 @@ class Invocation final: public runtime::IExceptionRoots
     }
 
     /// Appends the locals of @p frame to the roots' scratch buffer, the params first.
-    void appendLocals(Frame const& frame) const
+    void appendLocals(Frame const& frame, uint64_t& opaque) const
     {
         auto const& source = sourceOf(frame);
         auto const* slots =
-            appendValues(frame.instance->module->types[source.typeIndex].params, frame.fp, *_rootValues);
+            appendRoots(frame.instance->module->types[source.typeIndex].params, frame.fp, opaque);
         for (auto const& run: source.locals)
         {
             auto const width = slotWidth(slotClassOf(run.type));
+            if (run.type.kind != binary::ValueKind::Ref)
+            {
+                // A run of numbers or vectors: counted whole, none decoded.
+                opaque += run.count;
+                slots += std::size_t { run.count } * width;
+                continue;
+            }
             for ([[maybe_unused]] auto const local: std::views::iota(uint32_t { 0 }, run.count))
             {
                 _rootValues->push_back(loadValue(run.type, std::span { slots, width }));
@@ -1095,9 +1105,34 @@ class Invocation final: public runtime::IExceptionRoots
         }
     }
 
+    /// Appends a root of @p type in @p slots to the roots' scratch buffer where it is a reference, or counts
+    /// it in @p opaque where it holds no exnref (appendExceptionRoots()).
+    void appendRoot(binary::ValueType type, std::span<Slot const> slots, uint64_t& opaque) const
+    {
+        if (type.kind == binary::ValueKind::Ref)
+            _rootValues->push_back(loadValue(type, slots));
+        else
+            ++opaque;
+    }
+
+    /// Appends the roots of @p types from consecutive slots from @p slots, as appendRoot() does each.
+    /// @return The slot after the last value's.
+    Slot const* appendRoots(std::span<binary::ValueType const> types,
+                            Slot const* slots,
+                            uint64_t& opaque) const
+    {
+        for (auto const& type: types)
+        {
+            auto const width = slotWidth(slotClassOf(type));
+            appendRoot(type, std::span { slots, width }, opaque);
+            slots += width;
+        }
+        return slots;
+    }
+
     /// Appends the operands of @p frame that @p site's operand tree names to the roots' scratch buffer: a
     /// slot's value, a forwarded local's, a constant's, or a run of a function type's results or params.
-    void appendOperands(Frame const& frame, SiteRecord const& site) const
+    void appendOperands(Frame const& frame, SiteRecord const& site, uint64_t& opaque) const
     {
         auto const& function = *frame.function;
         auto const& types = frame.instance->module->types;
@@ -1110,22 +1145,21 @@ class Invocation final: public runtime::IExceptionRoots
             {
                 case OperandNodeKind::Slot:
                 case OperandNodeKind::Local:
-                    _rootValues->push_back(
-                        loadValue(type, std::span { frame.fp + node.source, slotWidth(slotClassOf(type)) }));
+                    appendRoot(
+                        type, std::span { frame.fp + node.source, slotWidth(slotClassOf(type)) }, opaque);
                     break;
                 case OperandNodeKind::Constant:
-                    _rootValues->push_back(
-                        loadValue(type, std::span { &function.constants[node.source], 1 }));
+                    appendRoot(type, std::span { &function.constants[node.source], 1 }, opaque);
                     break;
                 case OperandNodeKind::Results:
-                    appendValues(std::span { types[node.typeOrSignature].results }.first(node.count),
-                                 frame.fp + node.source,
-                                 *_rootValues);
+                    appendRoots(std::span { types[node.typeOrSignature].results }.first(node.count),
+                                frame.fp + node.source,
+                                opaque);
                     break;
                 case OperandNodeKind::Params:
-                    appendValues(std::span { types[node.typeOrSignature].params }.first(node.count),
-                                 frame.fp + node.source,
-                                 *_rootValues);
+                    appendRoots(std::span { types[node.typeOrSignature].params }.first(node.count),
+                                frame.fp + node.source,
+                                opaque);
                     break;
             }
         }
