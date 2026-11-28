@@ -68,14 +68,16 @@ add_library(isoline::core ALIAS isoline_core)
 # (-Wframe-larger-than=4096, interpreter/CMakeLists.txt). A row is the flavour, then the reference's, the
 # interpreter's and the small thread's bytes. A flavour may have a row of its own for one target architecture,
 # "<flavour>-<target>", which that target's builds take instead: s390x's ABI gives every frame a 160-byte
-# register save area, so its frames are larger than any other target's.
+# register save area, so its frames are larger than any other target's; arm64's address build has one, as ASan
+# grows its frames past x86-64's.
 set(isolineNestingRows
     "release|4352|4864|524288"
     "release-s390x|4864|6144|2097152"
-    "debug|13056|12544|3145728"
-    "address|12288|11264|3145728"
-    "thread|10752|9728|3145728"
-    "coverage|7424|7168|2097152")
+    "debug|13056|13056|3145728"
+    "address|12288|11520|3145728"
+    "address-arm64|15360|23808|5242880"
+    "thread|10752|10496|3145728"
+    "coverage|7424|7424|2097152")
 # The flavour: an instrumented build's (address, thread, coverage) first, then an optimized single-config GCC
 # or Clang build's (release); every other is debug, a multi-config generator's included, which may build
 # unoptimized, and MSVC's, whose frames no option bounds.
@@ -94,7 +96,8 @@ endif()
 # the suffix of its flavours' rows. A build for that target takes the flavour's row with the suffix when there
 # is one; chosen by the macros, as the float control row is, so that a cross build chooses right.
 set(isolineNestingTargets
-    "__s390x__|s390x")
+    "__s390x__|s390x"
+    "__aarch64__|arm64")
 list(TRANSFORM isolineNestingRows REPLACE "\\|.*$" "" OUTPUT_VARIABLE isolineNestingFlavours)
 foreach(target IN LISTS isolineNestingTargets)
     string(REPLACE "|" ";" fields "${target}")
@@ -118,7 +121,7 @@ endforeach()
 if(NOT ISOLINE_NESTING_FLAVOUR)
     message(FATAL_ERROR "[isoline] no host-stack row for the build flavour '${isolineNestingFlavour}'")
 endif()
-message(STATUS "[isoline] host-stack row: ${ISOLINE_NESTING_FLAVOUR}")
+message(STATUS "[isoline] host-stack row: ${ISOLINE_NESTING_FLAVOUR}, ${isolineHostArchitecture}")
 configure_file(runtime/NestedInvocationBytes.hpp.in
                "${PROJECT_BINARY_DIR}/include/isoline/runtime/NestedInvocationBytes.hpp" @ONLY)
 # The optimization barrier (runtime/OptimizationBarrier.hpp): an empty GNU assembly statement on a GNU-compatible
