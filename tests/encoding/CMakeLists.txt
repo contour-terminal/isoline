@@ -1,23 +1,26 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# The x86-64 encoding oracle's samples: every row of src/isoline/compiler/x86_64/Encodings.def, encoded and
-# rendered as the text it is meant to be, one `hex<TAB>intended<TAB>row` line per sample.
-# scripts/check-encodings.py has llvm-mc disassemble the hex and compares its text with the intended one;
-# x86_64.golden is the cached copy of that agreement, which Encoder.matchesTheCachedAgreement checks offline.
+# The encoding oracles' samples: every row of src/isoline/compiler/x86_64/Encodings.def (`--target x86_64`)
+# and of src/isoline/compiler/arm64/Encodings.def (`--target arm64`), encoded and rendered as the text it is
+# meant to be, one `hex<TAB>intended<TAB>row` line per sample. scripts/check-encodings.py has llvm-mc
+# disassemble the hex and compares its text with the intended one; x86_64.golden and arm64.golden are the
+# cached copies of that agreement, which Encoder.matchesTheCachedAgreement and
+# Arm64Encoder.matchesTheCachedAgreement check offline.
 add_executable(isoline_encoding_samples
     EncodingSamplesMain.cpp
-    "${PROJECT_SOURCE_DIR}/src/isoline/compiler/x86_64/EncodingSamples.cpp")
+    "${PROJECT_SOURCE_DIR}/src/isoline/compiler/x86_64/EncodingSamples.cpp"
+    "${PROJECT_SOURCE_DIR}/src/isoline/compiler/arm64/EncodingSamples.cpp")
 target_link_libraries(isoline_encoding_samples PRIVATE isoline::core)
 isoline_apply_target_policy(isoline_encoding_samples TEST)
 
-# The oracle itself (label oracle, so `ctest -L oracle` runs it alone), registered wherever an llvm-mc is at
+# The oracles themselves, one per triple (label oracle, so `ctest -L oracle` runs them alone), registered wherever an llvm-mc is at
 # hand: -DISOLINE_LLVM_MC=<path>, or else the pinned one when scripts/fetch-tools.py has fetched it into its
 # cache (`fetch-tools.py --tool llvm-mc`; nothing is downloaded at configure time). The offline ctest never
 # needs it. An llvm-mc that is given must be usable: a path that names nothing, or no Python to run the
 # checker, fails the configure rather than leave a CI lane with no oracle to run. A cross build's samples run
 # under its emulator, so the oracle runs on native trees only.
 set(ISOLINE_LLVM_MC "" CACHE FILEPATH
-    "llvm-mc for the x86-64 encoding oracle (tests/encoding); empty: the pinned one, once fetch-tools.py fetched it")
+    "llvm-mc for the encoding oracles (tests/encoding); empty: the pinned one, once fetch-tools.py fetched it")
 find_package(Python3 COMPONENTS Interpreter)
 set(isolineLlvmMc "${ISOLINE_LLVM_MC}")
 if(ISOLINE_LLVM_MC)
@@ -40,18 +43,28 @@ elseif(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
     endif()
 endif()
 if(isolineLlvmMc)
-    message(STATUS "The x86-64 encoding oracle (ctest -L oracle) runs ${isolineLlvmMc}")
-    add_test(NAME encoding-oracle
+    message(STATUS "The encoding oracles (ctest -L oracle) run ${isolineLlvmMc}")
+    add_test(NAME encoding-oracle.x86_64
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-encodings.py"
+                     --triple x86_64
                      --samples "$<TARGET_FILE:isoline_encoding_samples>"
                      --llvm-mc "${isolineLlvmMc}"
                      --golden "${CMAKE_CURRENT_SOURCE_DIR}/x86_64.golden")
-    set_tests_properties(encoding-oracle PROPERTIES LABELS oracle)
     # The disassembler on the same samples: what it reads in the encoder's bytes is what llvm-mc reads.
     add_test(NAME disassembler-oracle
              COMMAND ${CMAKE_COMMAND} "-DSAMPLES=$<TARGET_FILE:isoline_encoding_samples>"
                      "-DPYTHON=${Python3_EXECUTABLE}" "-DCHECKER=${PROJECT_SOURCE_DIR}/scripts/check-encodings.py"
                      "-DLLVM_MC=${isolineLlvmMc}" "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/decoded-samples.txt"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/RunDisassemblerOracle.cmake")
-    set_tests_properties(disassembler-oracle PROPERTIES LABELS oracle)
+    # arm64's, which also has llvm-mc assemble every logical immediate of LogicalImmediates.def and checks it
+    # chooses the row's canonical encoding.
+    add_test(NAME encoding-oracle.arm64
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-encodings.py"
+                     --triple aarch64
+                     --samples "$<TARGET_FILE:isoline_encoding_samples>"
+                     --llvm-mc "${isolineLlvmMc}"
+                     --golden "${CMAKE_CURRENT_SOURCE_DIR}/arm64.golden"
+                     --logical-immediates
+                         "${PROJECT_SOURCE_DIR}/src/isoline/compiler/arm64/LogicalImmediates.def")
+    set_tests_properties(encoding-oracle.x86_64 encoding-oracle.arm64 disassembler-oracle PROPERTIES LABELS oracle)
 endif()

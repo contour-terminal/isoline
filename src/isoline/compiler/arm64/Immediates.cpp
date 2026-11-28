@@ -50,13 +50,16 @@ namespace
         return static_cast<uint16_t>(value >> (16 * index));
     }
 
+    /// The forms of a first instruction, widest first: what formsOf() returns a suffix of.
+    constexpr auto FirstInstructionForms = std::to_array({ OperandWidth::X64, OperandWidth::W32 });
+
     /// The forms a first instruction may take for a register of @p target: its own width, then, for X64,
     /// the W form, whose result the instruction zero-extends (so that `movn w0, …` or `orr w0, wzr, …` writes
     /// a 64-bit constant whose upper word is zero).
     [[nodiscard]] constexpr std::span<OperandWidth const> formsOf(OperandWidth target) noexcept
     {
-        static constexpr auto Forms = std::to_array({ OperandWidth::X64, OperandWidth::W32 });
-        return target == OperandWidth::X64 ? std::span { Forms } : std::span { Forms }.subspan(1);
+        auto const forms = std::span { FirstInstructionForms };
+        return target == OperandWidth::X64 ? forms : forms.subspan(1);
     }
 
     /// What a movz or movn of @p form leaves in halfword @p index of the register, before any movk: zero for
@@ -150,10 +153,10 @@ namespace
     /// What LogicalThenMovk searches, built once: @p form's table against a register of @p target.
     [[nodiscard]] std::span<PartialAgreement const> partialAgreements(OperandWidth form, OperandWidth target)
     {
-        static auto const wideInWide = buildPartialAgreements(OperandWidth::X64, OperandWidth::X64);
-        static auto const wordInWide = buildPartialAgreements(OperandWidth::W32, OperandWidth::X64);
         if (target == OperandWidth::W32)
             return {}; // two halfwords: an agreement in both is the value itself
+        static auto const wideInWide = buildPartialAgreements(OperandWidth::X64, OperandWidth::X64);
+        static auto const wordInWide = buildPartialAgreements(OperandWidth::W32, OperandWidth::X64);
         return form == OperandWidth::X64 ? wideInWide : wordInWide;
     }
 

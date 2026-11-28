@@ -1,15 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# isoline::compiler::arm64: arm64's register file, its calling conventions and its frame rule, and its
-# immediates: the logical-immediate table, constant synthesis, fmov's and add/sub's immediates. Built on
-# every host, as x86-64's backend is: the compiler generates code for every target wherever it runs.
+# isoline::compiler::arm64: arm64's register file, its calling conventions and its frame rule, its
+# immediates (the logical-immediate table, constant synthesis, fmov's and add/sub's immediates) and its
+# table-driven encoder. Built on every host, as x86-64's backend is: the compiler generates code for every
+# target wherever it runs.
 target_sources(isoline_core
     PRIVATE
+        Encoder.cpp
         Immediates.cpp
         Registers.cpp
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
+            Encoder.hpp
+            EncodingFields.hpp
+            Encodings.def
             Immediates.hpp
             LogicalImmediates.def
             Registers.hpp)
@@ -17,11 +22,13 @@ target_sources(isoline_core
 # The generator of LogicalImmediates.def, from decodeLogicalImmediate() alone (a header function, so it links
 # nothing of the library): `--output <file>` writes the table, `--check <file>` compares. The table is
 # checked in rather than generated at build time, so that a cross build needs no host tool; the ctest
-# logical-immediates.uptodate (under a cross build's emulator) keeps the two equal.
-add_executable(isoline_generate_logical_immediates tools/GenerateLogicalImmediates.cpp)
-target_include_directories(isoline_generate_logical_immediates PRIVATE "${PROJECT_SOURCE_DIR}/src")
-isoline_apply_target_policy(isoline_generate_logical_immediates)
+# logical-immediates.uptodate (under a cross build's emulator) keeps the two equal. Test support, so built
+# with the tests alone. llvm-mc's agreement with every row is the arm64 encoding oracle's
+# (tests/encoding, scripts/check-encodings.py --logical-immediates).
 if(ISOLINE_TESTING)
+    add_executable(isoline_generate_logical_immediates tools/GenerateLogicalImmediates.cpp)
+    target_include_directories(isoline_generate_logical_immediates PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    isoline_apply_target_policy(isoline_generate_logical_immediates)
     add_test(NAME logical-immediates.uptodate
              COMMAND isoline_generate_logical_immediates --check
                      "${CMAKE_CURRENT_SOURCE_DIR}/LogicalImmediates.def")

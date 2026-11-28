@@ -433,9 +433,10 @@ if(ISOLINE_TESTING)
     else()
         list(APPEND isolineTestSources execution/testing/PageProtectionLinux.cpp)
     endif()
-    # The encoding oracle's samples (compiler/x86_64/EncodingSamples.hpp): test support, built into the unit
-    # tests and tests/encoding's isoline_encoding_samples, never into the library.
-    list(APPEND isolineTestSources compiler/x86_64/EncodingSamples.cpp)
+    # The encoding oracles' samples (compiler/x86_64/EncodingSamples.hpp, compiler/arm64/EncodingSamples.hpp):
+    # test support, built into the unit tests and tests/encoding's isoline_encoding_samples, never into the
+    # library.
+    list(APPEND isolineTestSources compiler/x86_64/EncodingSamples.cpp compiler/arm64/EncodingSamples.cpp)
     add_executable(isoline_test ${isolineTestSources})
     # The text format, which the compiled-code suites build their modules from (execution/testing/CompileOne.hpp).
     target_link_libraries(isoline_test PRIVATE isoline::core isoline::text Catch2::Catch2WithMain)
@@ -488,6 +489,8 @@ if(ISOLINE_TESTING)
     set(isolineTestDefaultTimeout 120)
     set(isolineTestAreas
         "Arm64Conventions"
+        "Arm64Encoder|300"
+        "Arm64EncodingSamples"
         "Arm64Registers"
         "BodyUnits"
         "BoundsChecks|300"

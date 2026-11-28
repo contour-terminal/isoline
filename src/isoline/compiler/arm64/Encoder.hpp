@@ -1,0 +1,429 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+// arm64's instruction encoder, driven by one table. Each row of Encodings.def is an instruction form: its
+// base word, the fields its explicit operands go into, what each operand names (OperandRole) and how it is
+// spelled, its operand width, and its llvm-mc syntax. encode() interprets a row for the operands it is given,
+// with no code of any one instruction: it checks each operand against its slot (a register 31 the slot cannot
+// name, an immediate outside its field, a misaligned or out-of-range offset), ORs it into its field, and
+// records a branch to a label as a CodeBuffer fixup (Branch26, Branch19, Branch14). What it refuses, it
+// refuses by EncodeError, never by emitting something else.
+//
+// The operand width is a row's, never a register's: an X register written by a W row (`movn w0, …`) is the
+// zero-extension the row means, which is why encodeSynthesis() takes each step's own width (P6 Task 4
+// review).
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <optional>
+#include <ranges>
+#include <span>
+#include <string_view>
+#include <utility>
+
+#include <isoline/compiler/arm64/EncodingFields.hpp>
+#include <isoline/compiler/arm64/Immediates.hpp>
+#include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/MachineFunction.hpp>
+
+namespace isoline::compiler::arm64
+{
+
+/// An instruction form of the encoding table: one enumerator per row of Encodings.def, in its order.
+enum class Mnemonic : uint8_t
+{
+#define ISOLINE_ARM64_ENCODING(mnemonic, baseWord, rowFields, rowRoles, width, spelling, alias, text) \
+    mnemonic,
+#include <isoline/compiler/arm64/Encodings.def>
+#undef ISOLINE_ARM64_ENCODING
+};
+
+/// The most explicit operands an instruction form has.
+inline constexpr auto MaximumExplicitOperands = std::size_t { 5 };
+
+namespace fields
+{
+    /// The Fields column as an array: what `(Destination, FirstSource)` expands to.
+    template <typename... Uses>
+    [[nodiscard]] constexpr std::array<FieldUse, sizeof...(Uses)> uses(Uses... used) noexcept
+    {
+        return { used... };
+    }
+
+// Each row's fields, named after its mnemonic.
+#define ISOLINE_ARM64_ENCODING(rowMnemonic, baseWord, rowFields, rowRoles, width, spelling, alias, text) \
+    inline constexpr auto rowMnemonic = uses rowFields;
+#include <isoline/compiler/arm64/Encodings.def>
+#undef ISOLINE_ARM64_ENCODING
+} // namespace fields
+
+namespace roles
+{
+    /// The OperandRoles column as an array: what `(ZeroX, StackX)` expands to.
+    template <typename... Slots>
+    [[nodiscard]] constexpr std::array<OperandSlot, sizeof...(Slots)> slots(Slots... operands) noexcept
+    {
+        return { operands... };
+    }
+
+// Each row's operand slots, named after its mnemonic.
+#define ISOLINE_ARM64_ENCODING(rowMnemonic, baseWord, rowFields, rowRoles, width, spelling, alias, text) \
+    inline constexpr auto rowMnemonic = slots rowRoles;
+#include <isoline/compiler/arm64/Encodings.def>
+#undef ISOLINE_ARM64_ENCODING
+} // namespace roles
+
+/// One instruction form: a row of Encodings.def.
+struct EncodingRow
+{
+    Mnemonic mnemonic;                  ///< The form; equal to the row's index.
+    std::string_view name;              ///< The mnemonic's name.
+    uint32_t baseWord;                  ///< The instruction word with every field zero.
+    std::span<FieldUse const> fields;   ///< The fields it uses: its operands', in order, and fixed ones.
+    std::span<OperandSlot const> slots; ///< Its explicit operands.
+    RowWidth width;                     ///< The operand width its sf bit selects.
+    OracleSpelling spelling;            ///< How llvm-mc is asked to disassemble it.
+    PrintedAlias alias;                 ///< The alias llvm-mc prints it as, by its meaning; or None.
+    std::string_view llvmTemplate;      ///< Its llvm-mc syntax, {n} naming the n-th explicit operand.
+};
+
+/// Every instruction form, in Mnemonic order.
+inline constexpr auto EncodingTable = std::to_array<EncodingRow>({
+#define ISOLINE_ARM64_ENCODING(                                                              \
+    rowMnemonic, rowBaseWord, rowFields, rowRoles, rowWidth, rowSpelling, rowAlias, rowText) \
+    EncodingRow { .mnemonic = Mnemonic::rowMnemonic,                                         \
+                  .name = #rowMnemonic,                                                      \
+                  .baseWord = (rowBaseWord),                                                 \
+                  .fields = fields::rowMnemonic,                                             \
+                  .slots = roles::rowMnemonic,                                               \
+                  .width = RowWidth::rowWidth,                                               \
+                  .spelling = OracleSpelling::rowSpelling,                                   \
+                  .alias = PrintedAlias::rowAlias,                                           \
+                  .llvmTemplate = (rowText) },
+#include <isoline/compiler/arm64/Encodings.def>
+#undef ISOLINE_ARM64_ENCODING
+});
+
+/// How many rows the encoding table has: one per Mnemonic.
+inline constexpr auto MnemonicCount = EncodingTable.size();
+
+/// The row of @p mnemonic.
+[[nodiscard]] constexpr EncodingRow const& encodingRow(Mnemonic mnemonic) noexcept
+{
+    return EncodingTable[std::to_underlying(mnemonic)];
+}
+
+/// The field explicit operand @p operand of @p row goes into (Require: below its slot count).
+[[nodiscard]] constexpr Field operandField(EncodingRow const& row, std::size_t operand) noexcept
+{
+    auto index = std::size_t { 0 };
+    for (auto const& use: row.fields)
+        if (use.binding == FieldBinding::Operand && index++ == operand)
+            return use.field;
+    return Field::Destination; // past the row's operands: no field of its (isWellFormed() counts them)
+}
+
+/// The operand width @p row's sf bit selects; nullopt for a row without one.
+[[nodiscard]] constexpr std::optional<OperandWidth> operandWidthOf(EncodingRow const& row) noexcept
+{
+    switch (row.width)
+    {
+        case RowWidth::W32: return OperandWidth::W32;
+        case RowWidth::X64: return OperandWidth::X64;
+        case RowWidth::None: return std::nullopt;
+    }
+    return std::nullopt; // uncovered(width-without-case)
+}
+
+/// Whether a register field may hold a slot of @p role, and an operand field of any other kind one of it.
+[[nodiscard]] constexpr bool fits(Field field, OperandSlot const& slot) noexcept
+{
+    auto const range = fieldRow(field).range;
+    switch (slot.role)
+    {
+        case OperandRole::GeneralOrZero:
+        case OperandRole::GeneralOrStack:
+            return range == FieldRange::Register && slot.view != RegisterView::None
+                   && slot.view != RegisterView::Byte && slot.view != RegisterView::Single
+                   && slot.view != RegisterView::Double && slot.view != RegisterView::EightBytes;
+        case OperandRole::Float:
+            return range == FieldRange::Register
+                   && (slot.view == RegisterView::Byte || slot.view == RegisterView::Single
+                       || slot.view == RegisterView::Double || slot.view == RegisterView::EightBytes);
+        case OperandRole::Immediate:
+            return range != FieldRange::Register && range != FieldRange::Displacement
+                   && range != FieldRange::Condition;
+        case OperandRole::Condition: return range == FieldRange::Condition;
+        case OperandRole::Label:
+            return field == Field::Immediate26 || field == Field::Immediate19 || field == Field::Immediate14;
+        case OperandRole::Memory:
+            return (field == Field::Immediate12 && slot.addressForm == AddressForm::Offset)
+                   || field == Field::Immediate9 || field == Field::Immediate7
+                   || (field == Field::SecondSource && slot.addressForm == AddressForm::Offset);
+    }
+    return false; // uncovered(role-without-case)
+}
+
+/// The fields a memory slot in @p field writes besides it: its base, and a register offset's extension.
+[[nodiscard]] constexpr uint32_t memoryFieldsBeside(Field field) noexcept
+{
+    auto mask = maskOf(fieldRow(Field::FirstSource));
+    if (field == Field::SecondSource)
+        mask |= maskOf(fieldRow(Field::ExtendType)) | maskOf(fieldRow(Field::IndexScaled));
+    return mask;
+}
+
+/// Whether @p row's columns agree with each other: one slot per operand field, each fitting its field; no
+/// two fields (a memory slot's base and extension among them) sharing a bit, and none with a bit of the base
+/// word set; bit 31 of the base word set exactly for an X64 row, and a W32 row naming no X register; and a
+/// template naming each explicit operand exactly once.
+[[nodiscard]] constexpr bool isWellFormed(EncodingRow const& row) noexcept
+{
+    auto const operands = static_cast<std::size_t>(std::ranges::count_if(
+        row.fields, [](FieldUse const& use) { return use.binding == FieldBinding::Operand; }));
+    if (operands != row.slots.size() || operands > MaximumExplicitOperands)
+        return false;
+    auto used = uint32_t { 0 };
+    auto operand = std::size_t { 0 };
+    for (auto const& use: row.fields)
+    {
+        auto mask = maskOf(fieldRow(use.field));
+        if (use.binding == FieldBinding::Operand)
+        {
+            auto const& slot = row.slots[operand++];
+            if (!fits(use.field, slot))
+                return false;
+            if (slot.role == OperandRole::Memory)
+                mask |= memoryFieldsBeside(use.field);
+            if (row.width == RowWidth::W32 && slot.view == RegisterView::Doubleword)
+                return false;
+        }
+        else if (use.value >> valueBitsOf(fieldRow(use.field)) != 0)
+            return false; // a fixed value wider than its field
+        if ((used & mask) != 0 || (row.baseWord & mask) != 0)
+            return false;
+        used |= mask;
+    }
+    auto const sixtyFourBit = (row.baseWord & maskOf(fieldRow(Field::SixtyFourBit))) != 0;
+    if (row.width != RowWidth::None && sixtyFourBit != (row.width == RowWidth::X64))
+        return false;
+    // Every {n} names an explicit operand, and each is named once.
+    auto named = std::array<uint8_t, MaximumExplicitOperands> {};
+    auto const& text = row.llvmTemplate;
+    for (auto const position: std::views::iota(std::size_t { 0 }, text.size()))
+    {
+        if (text[position] != '{')
+            continue;
+        if (position + 2 >= text.size() || text[position + 2] != '}')
+            return false;
+        auto const index = static_cast<std::size_t>(text[position + 1] - '0');
+        if (index >= row.slots.size())
+            return false;
+        ++named[index];
+    }
+    for (auto const index: std::views::iota(std::size_t { 0 }, row.slots.size()))
+        if (named[index] != 1)
+            return false;
+    return !text.empty();
+}
+
+static_assert(
+    [] {
+        auto index = std::size_t { 0 };
+        for (auto const& row: EncodingTable)
+        {
+            if (std::to_underlying(row.mnemonic) != index || !isWellFormed(row))
+                return false;
+            ++index;
+        }
+        return index == MnemonicCount;
+    }(),
+    "EncodingTable must hold one well-formed row per Mnemonic, at the index of its enumerator");
+
+/// The bits of the instruction word a row fixes, and their values: a word is the row's when it has those
+/// values in those bits. What its explicit operands go into (a memory slot's base and extension with its
+/// offset) is free; its base word and its fixed fields are not.
+struct RowPattern
+{
+    uint32_t mask = 0;  ///< The fixed bits.
+    uint32_t value = 0; ///< Their values.
+};
+
+/// The pattern of @p row.
+[[nodiscard]] constexpr RowPattern patternOf(EncodingRow const& row) noexcept
+{
+    auto free = uint32_t { 0 };
+    auto value = row.baseWord;
+    auto operand = std::size_t { 0 };
+    for (auto const& use: row.fields)
+    {
+        if (use.binding == FieldBinding::Fixed)
+        {
+            value |= placeInto(fieldRow(use.field), use.value);
+            continue;
+        }
+        free |= maskOf(fieldRow(use.field));
+        if (row.slots[operand].role == OperandRole::Memory)
+            free |= memoryFieldsBeside(use.field);
+        ++operand;
+    }
+    return RowPattern { .mask = ~free, .value = value };
+}
+
+/// Whether a word matching both @p first and @p second has one row to decode to: no word matches both, or
+/// one's fixed bits strictly include the other's, so that the more specific row wins (AddX within
+/// AddShiftedX: the unshifted form fixes the shift to lsl #0).
+[[nodiscard]] constexpr bool isUnambiguous(RowPattern first, RowPattern second) noexcept
+{
+    auto const common = first.mask & second.mask;
+    if (((first.value ^ second.value) & common) != 0)
+        return true; // disjoint
+    return first.mask != second.mask && (common == first.mask || common == second.mask);
+}
+
+/// Every row's pattern, in Mnemonic order: what a disassembler matches a word against.
+inline constexpr auto RowPatterns = [] {
+    auto patterns = std::array<RowPattern, MnemonicCount> {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, MnemonicCount))
+        patterns[index] = patternOf(EncodingTable[index]);
+    return patterns;
+}();
+
+static_assert(
+    [] {
+        for (auto const first: std::views::iota(std::size_t { 0 }, MnemonicCount))
+            for (auto const second: std::views::iota(first + 1, MnemonicCount))
+                if (!isUnambiguous(RowPatterns[first], RowPatterns[second]))
+                    return false;
+        return true;
+    }(),
+    "Any two rows of EncodingTable must match disjoint words, or one strictly more specific ones than the "
+    "other");
+
+/// arm64's condition codes, by their encoding: what a Condition operand's Immediate holds.
+enum class ConditionCode : uint8_t
+{
+    Equal,          ///< eq: Z.
+    NotEqual,       ///< ne: !Z.
+    CarrySet,       ///< hs (cs): C (unsigned >=).
+    CarryClear,     ///< lo (cc): !C (unsigned <).
+    Minus,          ///< mi: N (float < under fcmp).
+    Plus,           ///< pl: !N.
+    Overflow,       ///< vs: V (unordered under fcmp).
+    NoOverflow,     ///< vc: !V.
+    Higher,         ///< hi: C and !Z (unsigned >).
+    LowerOrSame,    ///< ls: !C or Z (unsigned <=; float <= under fcmp).
+    GreaterOrEqual, ///< ge: N == V (signed >=).
+    Less,           ///< lt: N != V (signed <).
+    Greater,        ///< gt: !Z and N == V (signed >).
+    LessOrEqual,    ///< le: Z or N != V (signed <=).
+    Always,         ///< al.
+    Never,          ///< nv: which A64 executes as al.
+};
+
+/// How many condition codes there are.
+inline constexpr auto ConditionCodeCount = std::size_t { 16 };
+
+/// Why encode() refused an instruction.
+enum class EncodeError : uint8_t
+{
+    RegisterNotEncodable, ///< A register the slot cannot name: sp where the zero register is meant, or the
+                          ///< other way round; a virtual register; one past its file.
+    ImmediateOutOfRange,  ///< An immediate, offset or label displacement that does not fit its field.
+    MisalignedOffset,     ///< A scaled offset that is no multiple of its access size.
+    UnknownCondition,     ///< A condition code past 15.
+    OperandMismatch,      ///< An operand's count or kind is not its row's (a register of the other file, an
+                          ///< index or extension on an offset address).
+    UnknownLabel,         ///< A label operand names no block of the given labels.
+};
+
+/// The name of @p error, for diagnostics.
+[[nodiscard]] std::string_view describe(EncodeError error) noexcept;
+
+/// The field value of immediate (or condition) @p value in @p field of @p row, by the field's FieldRange:
+/// the encoder's one range rule, which the samples (EncodingSamples.hpp) select their immediates by too.
+/// @return The value to place (a logical immediate's N:immr:imms); or ImmediateOutOfRange, UnknownCondition,
+///         or OperandMismatch for a field no immediate goes into.
+[[nodiscard]] std::expected<uint64_t, EncodeError> immediateFieldValue(EncodingRow const& row,
+                                                                       Field field,
+                                                                       int64_t value) noexcept;
+
+/// Where encode() finds the labels a label operand names. No constants: arm64 synthesizes them (no literal
+/// pool), and a jump table lies directly after its dispatch, at a displacement adr takes as an Immediate.
+struct EncodeLabels
+{
+    std::span<machine::CodeLabel const> blocks {}; ///< Per BlockId: its label (b, bl, b.cond, cbz, tbz).
+};
+
+/// Encodes one instruction of form @p mnemonic into @p buffer: four bytes, little-endian.
+///
+/// Registers are physical: General 0 … 30 by number, GeneralRegister::StackPointer and
+/// GeneralRegister::Zero for the two meanings of 31, Float 0 … 31. A memory operand is a MemoryOperand: its
+/// base, and a register offset's index (extension None for an X index with lsl, ZeroExtend32 or SignExtend32
+/// for a W index with uxtw or sxtw; scale 1 or the access size), or a displacement (the byte offset, which a
+/// scaled field divides by the access size). A Label operand is a LabelOperand, a fixup to its block's label;
+/// a condition and every immediate is an Immediate (a logical immediate as its bit pattern, a halfword index
+/// as the index, an fmov immediate as its 8-bit encoding). Nothing is emitted when the instruction is
+/// refused.
+/// @param mnemonic The form.
+/// @param operands Its explicit operands, in its row's order.
+/// @param labels The labels label operands name.
+/// @param buffer Where the word and its fixup go.
+/// @return Nothing; or why the instruction cannot be encoded.
+[[nodiscard]] std::expected<void, EncodeError> encode(Mnemonic mnemonic,
+                                                      std::span<machine::MachineOperand const> operands,
+                                                      EncodeLabels const& labels,
+                                                      machine::CodeBuffer& buffer);
+
+/// The row a synthesis step of @p operation and @p width is: one per operation and width.
+struct SynthesisMnemonicRow
+{
+    SynthesisOperation operation; ///< The step's instruction; equal to the row's index.
+    Mnemonic word;                ///< Its W32 row.
+    Mnemonic doubleword;          ///< Its X64 row.
+};
+
+/// Every SynthesisOperation's rows, in enumerator order.
+inline constexpr auto SynthesisMnemonicTable = std::to_array<SynthesisMnemonicRow>({
+    { .operation = SynthesisOperation::Movz, .word = Mnemonic::MovzW, .doubleword = Mnemonic::MovzX },
+    { .operation = SynthesisOperation::Movn, .word = Mnemonic::MovnW, .doubleword = Mnemonic::MovnX },
+    { .operation = SynthesisOperation::Movk, .word = Mnemonic::MovkW, .doubleword = Mnemonic::MovkX },
+    { .operation = SynthesisOperation::OrrImmediate,
+      .word = Mnemonic::OrrImmediateW,
+      .doubleword = Mnemonic::OrrImmediateX },
+});
+
+static_assert(
+    [] {
+        for (auto const index: std::views::iota(std::size_t { 0 }, SynthesisMnemonicTable.size()))
+        {
+            auto const& row = SynthesisMnemonicTable[index];
+            if (std::to_underlying(row.operation) != index || encodingRow(row.word).width != RowWidth::W32
+                || encodingRow(row.doubleword).width != RowWidth::X64)
+                return false;
+        }
+        return SynthesisMnemonicTable.size() == std::to_underlying(SynthesisOperation::OrrImmediate) + 1;
+    }(),
+    "SynthesisMnemonicTable must hold one row per SynthesisOperation, a W32 and an X64 row each");
+
+/// The row of a synthesis step: its operation's, of the step's own width (never the destination's).
+[[nodiscard]] constexpr Mnemonic mnemonicOf(SynthesisStep const& step) noexcept
+{
+    auto const& row = SynthesisMnemonicTable[std::to_underlying(step.operation)];
+    return step.width == OperandWidth::W32 ? row.word : row.doubleword;
+}
+
+/// Encodes the steps of a synthesized constant (synthesizeConstant()) into @p destination, each by its own
+/// row: a W32 step writes the W register, which zero-extends into the X register's upper word.
+/// @param steps The steps, in order.
+/// @param destination The register (Require: neither the stack pointer nor the zero register).
+/// @param buffer Where the words go.
+/// @return Nothing; or why a step cannot be encoded.
+[[nodiscard]] std::expected<void, EncodeError> encodeSynthesis(std::span<SynthesisStep const> steps,
+                                                               GeneralRegister destination,
+                                                               machine::CodeBuffer& buffer);
+
+} // namespace isoline::compiler::arm64

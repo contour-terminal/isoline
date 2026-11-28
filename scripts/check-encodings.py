@@ -1,23 +1,32 @@
 #!/usr/bin/env -S python3 -I
 # SPDX-License-Identifier: Apache-2.0
-"""The x86-64 encoding oracle: llvm-mc must read each sample's bytes as the instruction it is meant to be.
+"""The encoding oracle: llvm-mc must read each sample's bytes as the instruction it is meant to be.
 
 isoline_encoding_samples (tests/encoding) prints one `hex<TAB>intended<TAB>row` line per sample of every
-row of src/isoline/compiler/x86_64/Encodings.def: the encoder's bytes, and the row's Intel template
-rendered with the sample's operands, which knows nothing of the encoder. This script has llvm-mc
-disassemble every sample's bytes in Intel syntax in one batch, each sample on its own (an atomic `[...]`
-block, then an `int3` block as a fence), normalizes both texts by the rows of NORMALIZATION, and fails
-when any sample decodes to other than exactly its intended instruction: another instruction, more than
-one, or none because llvm-mc reports the encoding invalid. A dropped REX.B fails because llvm-mc reads
-`mov rax, rcx` where the intent says `mov rax, r9`, not because a golden changed. Every disagreement is
-printed with the Encodings.def row it belongs to.
+row of an encoding table (src/isoline/compiler/x86_64/Encodings.def, or arm64's with --triple aarch64): the
+encoder's bytes, and the row's template rendered with the sample's operands, which knows nothing of the
+encoder. This script has llvm-mc disassemble every sample's bytes in one batch, each sample on its own (an
+atomic `[...]` block, then a fence block), normalizes both texts by the triple's normalization rows, and
+fails when any sample decodes to other than exactly its intended instruction: another instruction, more
+than one, or none because llvm-mc reports the encoding invalid. A dropped REX.B fails because llvm-mc
+reads `mov rax, rcx` where the intent says `mov rax, r9`, not because a golden changed. Every disagreement
+is printed with the Encodings.def row it belongs to.
 
-With --golden, the samples must also equal the cached agreement, tests/encoding/x86_64.golden, line for
-line, which Encoder.matchesTheCachedAgreement checks offline; --update rewrites it, and only once llvm-mc
-agrees with every sample. The golden is never hand-written.
+Each triple is one row of TRIPLES: its llvm-mc options, its fence, the arguments that make the samples
+program print its table, and its normalization. aarch64's samples are disassembled under -M no-aliases, so
+that llvm-mc spells each instruction itself (`orr x0, xzr, x1`, not `mov`), except the samples of a row
+marked `aliased` (a fourth column): a HINT-space row, which -M no-aliases prints as `hint #25` whatever
+the row means, goes to a second batch without it, where llvm-mc names `paciasp`.
 
-Usage: python3 -I scripts/check-encodings.py (--samples <isoline_encoding_samples> | --input <file>)
-           --llvm-mc <llvm-mc> [--golden <x86_64.golden> [--update]]
+With --golden, the samples must also equal the cached agreement (tests/encoding/<triple>.golden) line for
+line, which the unit tests check offline; --update rewrites it, and only once llvm-mc agrees with every
+sample. The golden is never hand-written. With --logical-immediates (aarch64), llvm-mc also assembles
+`orr x0, xzr, #value` for every row of arm64's LogicalImmediates.def and must choose the row's N, immr and
+imms: the table's canonical encoding is LLVM's.
+
+Usage: python3 -I scripts/check-encodings.py [--triple x86_64|aarch64]
+           (--samples <isoline_encoding_samples> | --input <file>) --llvm-mc <llvm-mc>
+           [--golden <golden> [--update]] [--logical-immediates <LogicalImmediates.def>]
 The llvm-mc is the release scripts/fetch-tools.py pins (`--tool llvm-mc`).
 """
 
@@ -26,10 +35,6 @@ import pathlib
 import re
 import subprocess
 import sys
-
-# The instruction that fences one sample's decoding from the next: no row of the table encodes it.
-FENCE_BYTES = "0xcc"
-FENCE_TEXT = "int3"
 
 # Seconds llvm-mc may take over the whole table.
 LLVM_MC_TIMEOUT = 600
@@ -61,29 +66,82 @@ NORMALIZATION = [
     ("registerAlias", re.compile(r"\b(r(?:8|9|1[0-5]))l\b"), r"\1b", ("mov r9l, al", "mov r9b, al")),
 ]
 
+# aarch64's rows. A register (`x1` against `x9`), its width (`w0` against `x0`), sp against xzr, an
+# operand's order, a shift's kind and amount, an extension and an offset's sign stay significant.
+AARCH64_NORMALIZATION = [
+    # llvm-mc may annotate an instruction (`mov x0, #-2 // =0xfffffffffffffffe`); that is no part of it.
+    ("comment", re.compile(r"\s*//.*$"), "", ("mov x0, #-2 // =0xfffffffffffffffe", "mov x0, #-2")),
+    ("whitespace", re.compile(r"\s+"), " ", ("add\tx0,  x1, x2", "add x0, x1, x2")),
+    ("trim", re.compile(r"^ | $"), "", (" ret ", "ret")),
+    ("case", re.compile(r"[A-Z]+"), lambda match: match.group(0).lower(), ("ADD X0, SP, #1", "add x0, sp, #1")),
+    # An immediate in hex after its `#`, a negative one too, is its decimal value.
+    ("hexRadix", re.compile(r"(?<![\w])(-?)0x([0-9a-f]+)\b"),
+     lambda match: str(int(match.group(1) + match.group(2), 16)), ("and x0, x1, #0xff", "and x0, x1, #255")),
+    # A shifted operand's `lsl #0` closing the instruction is no shift: llvm-mc elides it (`add x0, x1, x2`,
+    # `movk x0, #1`). Within an address it is kept, where it is the S bit of a byte access.
+    ("lslZero", re.compile(r", lsl #0$"), "", ("add x0, x1, x2, lsl #0", "add x0, x1, x2")),
+]
+
+# Per triple: its llvm-mc options (every batch's, and the canonical batch's alone), the instruction that
+# fences one sample's decoding from the next (no row encodes it), the samples program's arguments, and its
+# normalization rows.
+TRIPLES = {
+    "x86_64": {
+        "options": ["-triple=x86_64", "--output-asm-variant=1"],
+        "canonicalOptions": [],
+        "fenceBytes": "0xcc",
+        "fenceText": "int3",
+        "samplesArguments": [],
+        "normalization": NORMALIZATION,
+    },
+    "aarch64": {
+        "options": ["-triple=aarch64", "-mattr=+v8.5a,+pauth,+bti,+cssc"],
+        "canonicalOptions": ["-M", "no-aliases"],
+        "fenceBytes": "0x00 0x00 0x00 0x00",
+        "fenceText": "udf #0",
+        "samplesArguments": ["--target", "arm64"],
+        "normalization": AARCH64_NORMALIZATION,
+    },
+}
+
+# The marker of a sample's fourth column that sends it to the batch disassembled with aliases.
+ALIASED = "aliased"
+
+# One row of arm64's LogicalImmediates.def, and one encoding llvm-mc shows when it assembles.
+LOGICAL_IMMEDIATE = re.compile(r"^ISOLINE_LOGICAL_IMMEDIATE_(?P<width>X64|W32)\((?P<value>0x[0-9A-Fa-f]+), "
+                               r"(?P<n>\d+), (?P<immr>\d+), (?P<imms>\d+)\)")
+ENCODING = re.compile(r"encoding: \[0x([0-9a-f]{2}),0x([0-9a-f]{2}),0x([0-9a-f]{2}),0x([0-9a-f]{2})\]")
+
 # One diagnostic of llvm-mc on its input: `<stdin>:<line>:<column>: <severity>: <message>`.
 DIAGNOSTIC = re.compile(r"^<stdin>:(?P<line>\d+):\d+: (?P<severity>warning|error): (?P<message>.*)$")
 
 
 def parseSamples(text):
-    """The samples of isoline_encoding_samples' output: (hex, intended, row) per line."""
+    """The samples of isoline_encoding_samples' output: (hex, intended, row) per line, and a fourth field
+    `aliased` where the row is to be disassembled with its aliases."""
     samples = []
     for number, line in enumerate(text.splitlines(), 1):
         if not line:
             continue
         fields = line.split("\t")
-        if len(fields) != 3 or not fields[0]:
-            raise SystemExit(f"sample line {number}: expected hex<TAB>intended<TAB>row, got {line!r}")
+        if len(fields) not in (3, 4) or not fields[0] or (len(fields) == 4 and fields[3] != ALIASED):
+            raise SystemExit(f"sample line {number}: expected hex<TAB>intended<TAB>row[<TAB>{ALIASED}], "
+                             f"got {line!r}")
         samples.append(tuple(fields))
     return samples
 
 
-def llvmInput(samples):
+def isAliased(sample):
+    """Whether llvm-mc is to disassemble the sample with its aliases."""
+    return len(sample) == 4
+
+
+def llvmInput(samples, triple):
     """llvm-mc's input: each sample's bytes as one atomic block on line 2i + 1, each followed by the fence."""
     lines = []
-    for hexText, _, _ in samples:
-        lines.append("[" + " ".join("0x" + byte for byte in hexText.split()) + "]")
-        lines.append(f"[{FENCE_BYTES}]")
+    for sample in samples:
+        lines.append("[" + " ".join("0x" + byte for byte in sample[0].split()) + "]")
+        lines.append(f"[{triple['fenceBytes']}]")
     return "\n".join(lines) + "\n"
 
 
@@ -94,12 +152,12 @@ def normalize(text, rules=NORMALIZATION):
     return text
 
 
-def splitAtFences(decoded):
+def splitAtFences(decoded, fence):
     """llvm-mc's instructions, split into one list per sample at each fence."""
     groups = []
     current = []
     for line in decoded:
-        if line == FENCE_TEXT:
+        if line == fence:
             groups.append(current)
             current = []
         else:
@@ -125,11 +183,14 @@ def diagnosticsBySample(stderr, count):
     return found
 
 
-def disassemble(llvmMc, samples):
-    """llvm-mc's reading of each sample, in order: (its normalized instructions, its diagnostics) per sample."""
+def disassembleBatch(llvmMc, samples, triple, options):
+    """llvm-mc's reading of each of samples, in order, under options: (its normalized instructions, its
+    diagnostics) per sample."""
+    if not samples:
+        return []
     completed = subprocess.run(
-        [llvmMc, "--disassemble", "-triple=x86_64", "--output-asm-variant=1"],
-        input=llvmInput(samples),
+        [llvmMc, "--disassemble", *options],
+        input=llvmInput(samples, triple),
         capture_output=True,
         text=True,
         timeout=LLVM_MC_TIMEOUT,
@@ -137,8 +198,10 @@ def disassemble(llvmMc, samples):
     )
     # An invalid encoding is a warning and a non-zero exit, yet its fence still decodes: the sample reads as
     # nothing and carries the warning, which compare() reports. Only a missing fence makes the output unusable.
-    decoded = [normalize(line) for line in completed.stdout.splitlines()]
-    groups = splitAtFences([line for line in decoded if line and not line.startswith(".")])
+    rules = triple["normalization"]
+    decoded = [normalize(line, rules) for line in completed.stdout.splitlines()]
+    groups = splitAtFences([line for line in decoded if line and not line.startswith(".")],
+                           normalize(triple["fenceText"], rules))
     if len(groups) != len(samples):
         raise SystemExit(f"llvm-mc decoded {len(groups)} fenced samples, expected {len(samples)} "
                          f"(exit {completed.returncode}): {completed.stderr.strip()[:2000]}")
@@ -149,29 +212,79 @@ def disassemble(llvmMc, samples):
     return [(group, diagnostics.get(index, [])) for index, group in enumerate(groups)]
 
 
-def compare(samples, readings):
+def disassemble(llvmMc, samples, triple=TRIPLES["x86_64"]):
+    """llvm-mc's reading of each sample, in order: the canonical samples in one batch, under the triple's
+    canonical options, and the aliased ones in a second batch without them."""
+    batches = {False: [], True: []}
+    for index, sample in enumerate(samples):
+        batches[isAliased(sample)].append(index)
+    readings = [None] * len(samples)
+    for aliased, indices in batches.items():
+        options = triple["options"] + ([] if aliased else triple["canonicalOptions"])
+        for index, reading in zip(indices, disassembleBatch(llvmMc, [samples[i] for i in indices], triple, options)):
+            readings[index] = reading
+    return readings
+
+
+def compare(samples, readings, rules=NORMALIZATION):
     """The samples llvm-mc does not read as intended: (index, sample, what llvm-mc read and reported)."""
     mismatches = []
     for index, (sample, (group, diagnostics)) in enumerate(zip(samples, readings)):
-        if diagnostics or group != [normalize(sample[1])]:
+        if diagnostics or group != [normalize(sample[1], rules)]:
             mismatches.append((index, sample, group + diagnostics))
     return mismatches
 
 
+def checkLogicalImmediates(llvmMc, path):
+    """The rows of LogicalImmediates.def whose canonical encoding llvm-mc does not choose: llvm-mc assembles
+    `orr x0, xzr, #value` (`orr w0, wzr`) for each, and its N, immr and imms must be the row's. Returns the
+    disagreements as printable lines."""
+    rows = []
+    for line in pathlib.Path(path).read_text(encoding="utf-8").splitlines():
+        match = LOGICAL_IMMEDIATE.match(line)
+        if match:
+            rows.append((match.group("width"), int(match.group("value"), 16),
+                         int(match.group("n")), int(match.group("immr")), int(match.group("imms"))))
+    if not rows:
+        raise SystemExit(f"{path} holds no logical immediate")
+    source = "".join(f"orr {'x0, xzr' if width == 'X64' else 'w0, wzr'}, #0x{value:x}\n"
+                     for width, value, _, _, _ in rows)
+    completed = subprocess.run([llvmMc, "-triple=aarch64", "-show-encoding"], input=source, capture_output=True,
+                               text=True, timeout=LLVM_MC_TIMEOUT, check=False)
+    encodings = ENCODING.findall(completed.stdout)
+    if completed.returncode != 0 or len(encodings) != len(rows):
+        raise SystemExit(f"llvm-mc assembled {len(encodings)} of {len(rows)} logical immediates "
+                         f"(exit {completed.returncode}): {completed.stderr.strip()[:2000]}")
+    disagreements = []
+    for (width, value, n, immr, imms), encoding in zip(rows, encodings):
+        word = int("".join(reversed(encoding)), 16)
+        chosen = ((word >> 22) & 1, (word >> 16) & 63, (word >> 10) & 63)
+        if chosen != (n, immr, imms):
+            disagreements.append(f"LogicalImmediates.def {width} 0x{value:X}: the row encodes N, immr, imms "
+                                 f"{(n, immr, imms)}, llvm-mc {chosen}")
+    return disagreements
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--triple", choices=sorted(TRIPLES), default="x86_64", help="the table's triple")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--samples", help="the isoline_encoding_samples executable")
     source.add_argument("--input", help="a file holding its output")
     parser.add_argument("--llvm-mc", required=True, help="the pinned llvm-mc")
-    parser.add_argument("--golden", help="tests/encoding/x86_64.golden")
+    parser.add_argument("--golden", help="tests/encoding/<triple>.golden")
     parser.add_argument("--update", action="store_true", help="rewrite the golden once llvm-mc agrees")
+    parser.add_argument("--logical-immediates", help="arm64's LogicalImmediates.def, to assemble (aarch64)")
     args = parser.parse_args(argv)
     if args.update and not args.golden:
         parser.error("--update needs --golden")
+    if args.logical_immediates and args.triple != "aarch64":
+        parser.error("--logical-immediates needs --triple aarch64")
+    triple = TRIPLES[args.triple]
 
     if args.samples:
-        produced = subprocess.run([args.samples], capture_output=True, text=True, check=False)
+        produced = subprocess.run([args.samples, *triple["samplesArguments"]], capture_output=True, text=True,
+                                  check=False)
         if produced.returncode != 0:
             raise SystemExit(f"{args.samples} failed: {produced.stderr.strip()[:2000]}")
         output = produced.stdout
@@ -181,18 +294,26 @@ def main(argv=None):
     if not samples:
         raise SystemExit("no samples")
 
-    mismatches = compare(samples, disassemble(args.llvm_mc, samples))
+    mismatches = compare(samples, disassemble(args.llvm_mc, samples, triple), triple["normalization"])
     rows = {sample[2] for sample in samples}
-    for index, (hexText, intended, row), read in mismatches[:REPORTED_MISMATCHES]:
-        print(f"{row}: sample {index + 1}: {hexText}: intended `{intended}`, llvm-mc read {read}")
+    for index, sample, read in mismatches[:REPORTED_MISMATCHES]:
+        print(f"{sample[2]}: sample {index + 1}: {sample[0]}: intended `{sample[1]}`, llvm-mc read {read}")
+    disagreements = checkLogicalImmediates(args.llvm_mc, args.logical_immediates) if args.logical_immediates else []
+    for line in disagreements[:REPORTED_MISMATCHES]:
+        print(line)
+    if disagreements:
+        print(f"{len(disagreements)} logical immediates disagree with llvm-mc")
     if mismatches:
         badRows = sorted({sample[2] for _, sample, _ in mismatches})
         print(f"{len(mismatches)} of {len(samples)} samples disagree, in {len(badRows)} of {len(rows)} rows: "
               + ", ".join(badRows))
+    if mismatches or disagreements:
         if args.update:
             print(f"{args.golden} is left as it was: the golden caches only an agreement")
         return 1
     print(f"llvm-mc agrees with all {len(samples)} samples of {len(rows)} rows")
+    if args.logical_immediates:
+        print("llvm-mc chooses every logical immediate's canonical encoding")
 
     if args.golden:
         golden = pathlib.Path(args.golden)
