@@ -68,13 +68,26 @@ foreach(row IN LISTS isolineFuzzTargets)
     list(APPEND isolineFuzzToolTargets ${target})
 endforeach()
 
-# The five tools as a person runs them (FuzzToolProcess_test.cpp): -h, and an unknown option.
+# The five tools as a person runs them (FuzzToolProcess_test.cpp): -h, an unknown option, and SIGINT and SIGTERM,
+# which testing/StopProbe<platform>.cpp sends. One row per platform.
+if(WIN32)
+    set(isolineStopProbeSource testing/StopProbeWindows.cpp)
+else()
+    set(isolineStopProbeSource testing/StopProbePosix.cpp)
+endif()
 if(ISOLINE_FUZZING)
     set(isolineFuzzLibFuzzer 1)
+    # A target for the test alone, which raises a stop signal from inside an input (testing/StopProbeFuzzer.cpp).
+    add_executable(isoline_fuzz_stop_probe testing/StopProbeFuzzer.cpp LibFuzzerMain.cpp)
+    target_compile_options(isoline_fuzz_stop_probe PRIVATE -fsanitize=fuzzer)
+    target_link_options(isoline_fuzz_stop_probe PRIVATE -fsanitize=fuzzer)
+    target_link_libraries(isoline_fuzz_stop_probe PRIVATE isoline_fuzz)
+    isoline_apply_target_policy(isoline_fuzz_stop_probe TEST)
+    list(APPEND isolineFuzzToolTargets isoline_fuzz_stop_probe)
 else()
     set(isolineFuzzLibFuzzer 0)
 endif()
-add_executable(isoline_fuzz_tools_test FuzzToolProcess_test.cpp)
+add_executable(isoline_fuzz_tools_test FuzzToolProcess_test.cpp ${isolineStopProbeSource})
 target_link_libraries(isoline_fuzz_tools_test PRIVATE isoline_fuzz Catch2::Catch2WithMain)
 target_compile_definitions(isoline_fuzz_tools_test PRIVATE
     ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
