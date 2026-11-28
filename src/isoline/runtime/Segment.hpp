@@ -15,6 +15,17 @@
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Trap.hpp>
 
+// What the bulk helpers an executor runs a bulk operation through are declared with (fillItems(), copyItems()
+// and the forEachGranule() they run): inlined always where the compiler has the attribute. Left to itself,
+// neither Clang nor GCC inlines them into the operation, whose granule work then reaches its operands
+// through the stack, every one of them stored there first (shootout-memmove: 140 instructions a copy,
+// beside the copy itself).
+#if __has_cpp_attribute(gnu::always_inline)
+    #define ISOLINE_RUNTIME_BULK [[gnu::always_inline]] inline
+#else
+    #define ISOLINE_RUNTIME_BULK inline
+#endif
+
 namespace isoline::runtime
 {
 
@@ -76,10 +87,11 @@ enum class GranuleOrder : uint8_t
     return destination > source ? GranuleOrder::Descending : GranuleOrder::Ascending;
 }
 
-/// forEachGranule() over more than one granule: its loop, apart, so that forEachGranule() stays small enough
-/// to inline into a bulk operation.
+/// forEachGranule() over more than one granule: its loop. Inlined as forEachGranule() is, so that neither
+/// the poll nor the work has its address taken: their state would otherwise stay in memory on the common,
+/// one-granule path too.
 template <GranulePoll Poll, typename Work>
-[[nodiscard]] std::expected<void, Trap> forEachOfGranules(
+[[nodiscard]] ISOLINE_RUNTIME_BULK std::expected<void, Trap> forEachOfGranules(
     uint64_t count, uint64_t granule, GranuleOrder order, Poll& poll, Work const& work)
 {
     auto const granules = (count / granule) + (count % granule != 0 ? 1 : 0);
@@ -104,7 +116,7 @@ template <GranulePoll Poll, typename Work>
 /// @param work Called with each granule's first item and its size.
 /// @return Nothing, or the poll's error.
 template <GranulePoll Poll, typename Work>
-[[nodiscard]] std::expected<void, Trap> forEachGranule(
+[[nodiscard]] ISOLINE_RUNTIME_BULK std::expected<void, Trap> forEachGranule(
     uint64_t count, uint64_t granule, GranuleOrder order, Poll& poll, Work const& work)
 {
     // One granule at most, as most bulk operations are: its poll and its work, without the loop's arithmetic,
@@ -140,12 +152,12 @@ inline constexpr auto GranuleItems = BulkPollBytes / sizeof(T);
 /// @param poll Polled before each granule.
 /// @return Nothing, the trap @p outOfBounds, or the poll's error.
 template <typename T, GranulePoll Poll>
-[[nodiscard]] std::expected<void, Trap> fillItems(std::span<T> target,
-                                                  uint64_t destination,
-                                                  uint64_t count,
-                                                  std::type_identity_t<T> const& value,
-                                                  TrapCode outOfBounds,
-                                                  Poll& poll)
+[[nodiscard]] ISOLINE_RUNTIME_BULK std::expected<void, Trap> fillItems(std::span<T> target,
+                                                                       uint64_t destination,
+                                                                       uint64_t count,
+                                                                       std::type_identity_t<T> const& value,
+                                                                       TrapCode outOfBounds,
+                                                                       Poll& poll)
 {
     if (!fits(destination, count, target.size()))
         return trap(outOfBounds);
@@ -153,12 +165,16 @@ template <typename T, GranulePoll Poll>
     auto const mask = rangeMask<uint64_t>(destination, count, target.size());
     destination &= mask;
     count &= mask;
-    return forEachGranule(
-        count, GranuleItems<T>, GranuleOrder::Ascending, poll, [&](uint64_t offset, uint64_t size) {
-            std::ranges::fill(target.subspan(static_cast<std::size_t>(destination + offset),
-                                             static_cast<std::size_t>(size)),
-                              value);
-        });
+    return forEachGranule(count,
+                          GranuleItems<T>,
+                          GranuleOrder::Ascending,
+                          poll,
+                          // By value: a captured local's address would keep it in memory, granules or not.
+                          [target, destination, &value](uint64_t offset, uint64_t size) {
+                              std::ranges::fill(target.subspan(static_cast<std::size_t>(destination + offset),
+                                                               static_cast<std::size_t>(size)),
+                                                value);
+                          });
 }
 
 /// Copies @p count items from @p source of @p from to @p destination of @p to, as memory.copy and
@@ -180,13 +196,13 @@ template <typename T, GranulePoll Poll>
 /// @param poll Polled before each granule.
 /// @return Nothing, the trap @p outOfBounds, or the poll's error.
 template <typename T, GranulePoll Poll>
-[[nodiscard]] std::expected<void, Trap> copyItems(std::span<T const> from,
-                                                  uint64_t source,
-                                                  std::type_identity_t<std::span<T>> to,
-                                                  uint64_t destination,
-                                                  uint64_t count,
-                                                  TrapCode outOfBounds,
-                                                  Poll& poll)
+[[nodiscard]] ISOLINE_RUNTIME_BULK std::expected<void, Trap> copyItems(std::span<T const> from,
+                                                                       uint64_t source,
+                                                                       std::type_identity_t<std::span<T>> to,
+                                                                       uint64_t destination,
+                                                                       uint64_t count,
+                                                                       TrapCode outOfBounds,
+                                                                       Poll& poll)
 {
     if (!fits(source, count, from.size()) || !fits(destination, count, to.size()))
         return trap(outOfBounds);
@@ -199,23 +215,26 @@ template <typename T, GranulePoll Poll>
     destination &= mask;
     count &= mask;
     auto const order = copyOrder(source, destination);
-    return forEachGranule(count, GranuleItems<T>, order, poll, [&](uint64_t offset, uint64_t size) {
-        auto const granuleFrom =
-            from.subspan(static_cast<std::size_t>(source + offset), static_cast<std::size_t>(size));
-        auto const granuleTo =
-            to.subspan(static_cast<std::size_t>(destination + offset), static_cast<std::size_t>(size));
-        // A copy onto itself changes nothing, and std::ranges::copy may not overlap it.
-        if (granuleFrom.data() == granuleTo.data())
-            return;
-        // Bytes and other trivially copyable items move as one memmove, overlapping or not: GCC 14's
-        // std::ranges::copy of std::byte copies item by item (shootout-memmove: 8.9x WAMR's instructions).
-        if constexpr (std::is_trivially_copyable_v<T>)
-            std::memmove(granuleTo.data(), granuleFrom.data(), granuleFrom.size_bytes());
-        else if (order == GranuleOrder::Ascending)
-            std::ranges::copy(granuleFrom, granuleTo.begin());
-        else
-            std::ranges::copy_backward(granuleFrom, granuleTo.end());
-    });
+    // By value: a captured local's address would keep it in memory, granules or not.
+    return forEachGranule(
+        count, GranuleItems<T>, order, poll, [from, to, source, destination](uint64_t offset, uint64_t size) {
+            auto const granuleFrom =
+                from.subspan(static_cast<std::size_t>(source + offset), static_cast<std::size_t>(size));
+            auto const granuleTo =
+                to.subspan(static_cast<std::size_t>(destination + offset), static_cast<std::size_t>(size));
+            // A copy onto itself changes nothing, and std::ranges::copy may not overlap it.
+            if (granuleFrom.data() == granuleTo.data())
+                return;
+            // Bytes and other trivially copyable items move as one memmove, overlapping or not: GCC 14's
+            // std::ranges::copy of std::byte copies item by item (shootout-memmove: 8.9x WAMR's
+            // instructions).
+            if constexpr (std::is_trivially_copyable_v<T>)
+                std::memmove(granuleTo.data(), granuleFrom.data(), granuleFrom.size_bytes());
+            else if (copyOrder(source, destination) == GranuleOrder::Ascending)
+                std::ranges::copy(granuleFrom, granuleTo.begin());
+            else
+                std::ranges::copy_backward(granuleFrom, granuleTo.end());
+        });
 }
 
 /// Copies part of a segment into a table or memory, as table.init and memory.init do, and as
