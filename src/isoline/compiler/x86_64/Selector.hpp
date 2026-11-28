@@ -96,6 +96,9 @@ enum class EmitterKind : uint8_t
     CheckMemory,       ///< checkMemory32() or checkMemory64(), by the index's type.
     GuardAddress,      ///< guardAddress().
     InBoundsAddress,   ///< inBoundsAddress().
+    CheckMemoryIndex,  ///< checkMemoryIndex32(): a 32-bit memory's index check under guard pages.
+    ClampAddress,      ///< clampAddress32().
+    UnguardedAddress,  ///< unguardedAddress32().
     Load,              ///< A load by LoadFormTable.
     Store,             ///< A store by StoreFormTable.
     StoreImmediate,    ///< A store of a constant by its StoreFormTable row's immediate form.

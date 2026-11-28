@@ -34,6 +34,7 @@
 #include <isoline/compiler/x86_64/testing/Evaluator.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
 
 namespace
 {
@@ -1022,6 +1023,50 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "Cmp64RR",
             "trap-if",
             "Cmovcc64RM" } },
+        { "checkMemoryIndex32 (Enabled): the whole address clamped",
+          [&](Writer const& w) {
+              std::ignore = x64::checkMemoryIndex32(
+                  w,
+                  x64::MemoryCheck {
+                      .index = general(w), .base = general(w), .bound = general(w), .offset = 8, .size = 4 });
+          },
+          { "Mov32RR", "Lea64RM", "Mov32RI", "Cmp64RR", "trap-if", "Cmovcc64RR" } },
+        { "checkMemoryIndex32 (Disabled)",
+          [&](Writer const& w) {
+              std::ignore = x64::checkMemoryIndex32(w,
+                                                    x64::MemoryCheck { .index = general(w),
+                                                                       .base = general(w),
+                                                                       .bound = general(w),
+                                                                       .offset = 8,
+                                                                       .size = 4,
+                                                                       .spectre = SpectreGuard::Disabled });
+          },
+          { "Mov32RR", "Lea64RM", "Cmp64RR", "trap-if" } },
+        { "clampAddress32 (Enabled): the select without the trap",
+          [&](Writer const& w) {
+              std::ignore = x64::clampAddress32(
+                  w,
+                  x64::MemoryCheck {
+                      .index = general(w), .base = general(w), .bound = general(w), .offset = 8, .size = 4 });
+          },
+          { "Mov32RR", "Lea64RM", "Mov32RI", "Cmp64RR", "Cmovcc64RR" } },
+        { "clampAddress32 (Disabled): nothing compared",
+          [&](Writer const& w) {
+              std::ignore = x64::clampAddress32(w,
+                                                x64::MemoryCheck { .index = general(w),
+                                                                   .base = general(w),
+                                                                   .bound = general(w),
+                                                                   .offset = 8,
+                                                                   .size = 4,
+                                                                   .spectre = SpectreGuard::Disabled });
+          },
+          { "Mov32RR", "Lea64RM" } },
+        { "unguardedAddress32: one lea of the zero-extended index",
+          [&](Writer const& w) {
+              std::ignore = x64::unguardedAddress32(
+                  w, x64::MemoryCheck { .index = general(w), .base = general(w), .offset = 8, .size = 4 });
+          },
+          { "Mov32RR", "Lea64RM" } },
         { "guardAddress (Enabled)",
           [&](Writer const& w) { std::ignore = x64::guardAddress(w, general(w), 4, SpectreGuard::Enabled); },
           { "Lea64RM", "Test64RR", "Cmovcc64RR" } },
@@ -1204,6 +1249,40 @@ TEST_CASE("Lowering.guardsHoldOnEveryEdgeRow")
                     CHECK(effectiveOf(evaluation, address) == Base + edge.fits);
                 }
             }
+    }
+    SECTION("checkMemoryIndex and clampAddress")
+    {
+        for (auto const& edge: isoline::compiler::intermediate::testing::MemoryIndexGuardEdges)
+            for (auto const spectre: { SpectreGuard::Enabled, SpectreGuard::Disabled })
+                for (auto const clamp: { false, true })
+                {
+                    INFO("index " << edge.index << " offset " << edge.offset << " bound " << edge.bound
+                                  << " spectre " << static_cast<int>(spectre) << " clamp " << clamp);
+                    auto scratch = Scratch {};
+                    auto const index = scratch.writer.general();
+                    auto const base = scratch.writer.general();
+                    auto const bound = scratch.writer.general();
+                    auto const check = x64::MemoryCheck { .index = index,
+                                                          .base = base,
+                                                          .bound = bound,
+                                                          .offset = edge.offset,
+                                                          .size = 4,
+                                                          .spectre = spectre };
+                    auto const pointer = clamp ? x64::clampAddress32(scratch.writer, check)
+                                               : x64::checkMemoryIndex32(scratch.writer, check);
+                    auto const evaluation = evaluate(scratch.function,
+                                                     scratch.block,
+                                                     { { std::to_underlying(index), edge.index },
+                                                       { std::to_underlying(base), Base },
+                                                       { std::to_underlying(bound), edge.bound } });
+                    CHECK(evaluation.misunderstood == 0);
+                    auto const traps = edge.outcome == EdgeOutcome::Traps;
+                    CHECK(evaluation.trap.has_value() == (traps && !clamp));
+                    if (traps && spectre == SpectreGuard::Enabled)
+                        CHECK(evaluation.valueOf(pointer) == 0);
+                    if (!traps)
+                        CHECK(evaluation.valueOf(pointer) == Base + edge.fits);
+                }
     }
     SECTION("guardAddress: 0 stays 0")
     {
@@ -1865,4 +1944,100 @@ TEST_CASE("Lowering.branchesFallThroughWhereTheyCan")
         auto const traced = namesOf(std::span<x64::TraceEntry const> { trace });
         CHECK(Names { traced.begin(), traced.end() } == names);
     }
+}
+
+TEST_CASE("Lowering.indexOnlyClampsTheWholeAddress")
+{
+    // An access under a capped layout, selected: the index zero-extended, one lea of base + index + offset,
+    // the compare of the index alone, the trap, the select of that pointer, and the load through it with no
+    // displacement of its own: a mispredicted path reads address 0, never the guest's offset.
+    auto options = SelectionOptions {};
+    options.translation.guardLayout = runtime::MemoryLayout { .reservationBytes = uint64_t { 1 } << 20,
+                                                              .guardBytes = uint64_t { 32 } << 20 };
+    auto const selected =
+        selectOf(moduleOf(code({ localGet(0), memoryAccess(0x28, 0, 8), { 0x1A } })), options);
+    auto const names = namesOf(*selected->function);
+    INFO(joined(names));
+    CHECK(selected->statistics.hitsOf(x64::SelectionRowId::CheckMemoryIndex) == 1);
+    CHECK(findRun(names,
+                  Names { "Mov32RR", "Lea64RM", "Mov32RI", "Cmp64RR", "trap-if", "Cmovcc64RR", "Mov32RM" })
+              .has_value());
+    // The load's memory operand is [p]: its base the cmov's destination, no index, no displacement.
+    auto const& function = *selected->function;
+    auto clamped = std::optional<isoline::compiler::machine::RegisterName> {};
+    auto checked = 0;
+    for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+        for (auto const index: function.instructions(isoline::compiler::machine::BlockId { block }))
+        {
+            auto const name = x64::testing::opcodeName(function.instruction(index).opcode);
+            auto const operands = function.operands(index);
+            if (name == "Cmovcc64RR")
+            {
+                // Its destination: the register it reads and writes.
+                for (auto const& operand: operands)
+                    if (auto const* reg = std::get_if<isoline::compiler::machine::RegisterOperand>(&operand);
+                        reg && reg->role == isoline::compiler::machine::OperandRole::UseDef)
+                        clamped = reg->name;
+                REQUIRE(clamped.has_value());
+            }
+            else if (name == "Mov32RM" && clamped)
+            {
+                auto const memoryOperand = std::ranges::find_if(operands, [](auto const& operand) {
+                    return std::holds_alternative<isoline::compiler::machine::MemoryOperand>(operand);
+                });
+                REQUIRE(memoryOperand != operands.end());
+                auto const& at = std::get<isoline::compiler::machine::MemoryOperand>(*memoryOperand);
+                CHECK(at.base == *clamped);
+                CHECK(at.index.kind == isoline::compiler::machine::RegisterKind::None);
+                CHECK(at.displacement == 0);
+                ++checked;
+                clamped.reset(); // the access right after the select; later loads read the context
+            }
+        }
+    CHECK(checked == 1);
+}
+
+TEST_CASE("Lowering.elidedAccessIsOneLea")
+{
+    // Under Wasmtime's layout nothing is compared: the index zero-extended, one lea, the load.
+    auto options = SelectionOptions {};
+    options.translation.guardLayout = runtime::MemoryLayout { .reservationBytes = uint64_t { 4 } << 30,
+                                                              .guardBytes = uint64_t { 32 } << 20 };
+    auto const selected =
+        selectOf(moduleOf(code({ localGet(0), memoryAccess(0x28, 0, 8), { 0x1A } })), options);
+    auto const names = namesOf(*selected->function);
+    INFO(joined(names));
+    CHECK(selected->statistics.hitsOf(x64::SelectionRowId::UnguardedAddress) == 1);
+    CHECK(findRun(names, Names { "Mov32RR", "Lea64RM", "Mov32RM" }).has_value());
+    CHECK_FALSE(findRun(names, Names { "trap-if" }).has_value());
+}
+
+TEST_CASE("Lowering.foldedOffsetIsNeverNegative")
+{
+    // The largest offset a guard holds, 2^31 - 8, is a positive displacement: the pointer is base + index +
+    // 0x7FFF'FFF8, never an address below the base.
+    auto scratch = Scratch {};
+    auto const index = scratch.writer.general();
+    auto const base = scratch.writer.general();
+    auto const pointer = x64::unguardedAddress32(
+        scratch.writer, x64::MemoryCheck { .index = index, .base = base, .offset = 0x7FFF'FFF8, .size = 8 });
+    auto const evaluation = evaluate(
+        scratch.function,
+        scratch.block,
+        { { std::to_underlying(index), 0xFFFF'FFFF'0000'0010U }, { std::to_underlying(base), 0x1000 } });
+    CHECK(evaluation.misunderstood == 0);
+    CHECK(evaluation.valueOf(pointer) == uint64_t { 0x1000 + 0x10 } + 0x7FFF'FFF8U);
+}
+
+TEST_CASE("Contract.Lowering.foldedOffsetFitsADisplacement", "[.contract]")
+{
+    // An offset of 2^31 would be a negative displacement: no guard holds it, and the lowering refuses it.
+    isoline::runtime::testing::endAtContractViolation();
+    auto scratch = Scratch {};
+    std::ignore = x64::unguardedAddress32(scratch.writer,
+                                          x64::MemoryCheck { .index = scratch.writer.general(),
+                                                             .base = scratch.writer.general(),
+                                                             .offset = 0x8000'0000U,
+                                                             .size = 1 });
+    FAIL("SURVIVED");
 }

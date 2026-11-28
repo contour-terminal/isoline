@@ -456,6 +456,10 @@ namespace
             if (load.operation != Operation::Load || _blockOf[*definition] != _blockOf[user]
                 || _position[*definition] >= _position[user])
                 return std::nullopt;
+            // A load that may fault is a trap site of its own: it stays where translation put it (P7 Task 11
+            // narrows this to the effects a faulting load may pass).
+            if (faultModeOfAddress(_function.operands(load.operands)[0]) == FaultMode::MayFault)
+                return std::nullopt;
             auto const immediates = _function.immediates(load.immediates);
             if (immediates[1] != bytesOf(type) || static_cast<Type>(immediates[3]) != type)
                 return std::nullopt;
@@ -463,6 +467,17 @@ namespace
             if (std::cmp_greater(_barrierBefore[user], _position[*definition]))
                 return std::nullopt;
             return definition;
+        }
+
+        /// Whether an access through @p address may fault: its guard's GuardTable FaultMode, CannotFault for
+        /// what no guard defines.
+        [[nodiscard]] FaultMode faultModeOfAddress(ValueId address) const noexcept
+        {
+            auto const definition = definitionOf(address);
+            if (!definition)
+                return FaultMode::CannotFault; // uncovered(address-without-definition)
+            auto const row = intermediate::guardRowOf(_function.instruction(*definition).operation);
+            return row ? row->faultMode : FaultMode::CannotFault;
         }
 
         /// The comparison defining @p value, when it may fold into @p user: an integer comparison of one use,
@@ -1658,6 +1673,28 @@ namespace
                 return;
             case EmitterKind::InBoundsAddress:
                 define(index, inBoundsAddress(_writer, registerOf(operands[0]), immediates[1]));
+                return;
+            case EmitterKind::CheckMemoryIndex:
+            case EmitterKind::ClampAddress:
+            case EmitterKind::UnguardedAddress: {
+                // Guard pages serve 32-bit memories only (runtime::boundsStrategyFor(); the verifier).
+                Require(_function.typeOf(operands[0]) == Type::I32);
+                auto const check = MemoryCheck { .index = registerOf(operands[0]),
+                                                 .base = registerOf(operands[1]),
+                                                 .bound = operands.size() > 2 ? registerOf(operands[2])
+                                                                              : machine::VirtualRegister {},
+                                                 .offset = immediates[1],
+                                                 .size = immediates[2],
+                                                 .spectre = spectre };
+                switch (row.emitter.kind)
+                {
+                    case EmitterKind::CheckMemoryIndex:
+                        define(index, checkMemoryIndex32(_writer, check));
+                        break;
+                    case EmitterKind::ClampAddress: define(index, clampAddress32(_writer, check)); break;
+                    default: define(index, unguardedAddress32(_writer, check)); break;
+                }
+            }
                 return;
             case EmitterKind::Load: {
                 auto const size = static_cast<uint8_t>(immediates[1]);

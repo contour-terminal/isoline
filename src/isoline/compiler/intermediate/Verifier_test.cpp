@@ -17,10 +17,12 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/binary/Types.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/Verifier.hpp>
 #include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 
 using isoline::compiler::intermediate::BlockId;
 using isoline::compiler::intermediate::BranchTo;
@@ -1692,5 +1694,77 @@ TEST_CASE("Verifier.remainingRowAndCountdownBranches")
         storeCountdown(fixture, carried);
         builder.ret({});
         CHECK(verify(fixture.function).has_value());
+    }
+}
+
+TEST_CASE("Verifier.guardPageGuardsServeAccessesOnly")
+{
+    // A guard-page guard (checkMemoryIndex, clampAddress, unguardedAddress) guards a 32-bit memory of 64 KiB
+    // pages by its I32 index, with an offset + size within the largest guard; a load or store takes its
+    // pointer, guardAddress never: its 0 + offset would be a guest-chosen address. Each refusal below is
+    // checked with memory 0's page size given, so that it is refused for its own reason.
+    auto const refusedWith = [](Function const& function, uint8_t pageSizeLog2) {
+        auto const pageSizes = std::array { pageSizeLog2 };
+        auto const verified = verify(function, {}, pageSizes);
+        return verified ? std::optional<VerifierErrorCode> {} : std::optional { verified.error().code };
+    };
+    auto const unguarded = std::optional { VerifierErrorCode::UnguardedAddress };
+    auto const guardOf = [](Fixture& fixture, Operation operation, Type indexType, uint64_t offset) {
+        auto const index = fixture.builder.addParameter(fixture.entry, indexType);
+        auto const base = baseOf(fixture, 0);
+        auto const bound = fixture.builder.addParameter(fixture.entry, Type::I64);
+        auto const operands = operation == Operation::UnguardedAddress ? std::vector { index, base }
+                                                                       : std::vector { index, base, bound };
+        return fixture.builder.emit(
+            operation, std::array { Type::Pointer }, operands, std::array<uint64_t, 3> { 0, offset, 4 })[0];
+    };
+    auto const largest = isoline::runtime::MaximumGuardBytes - 4;
+    for (auto const operation:
+         { Operation::CheckMemoryIndex, Operation::ClampAddress, Operation::UnguardedAddress })
+    {
+        INFO(isoline::compiler::intermediate::nameOf(operation));
+        SECTION("loaded and stored through: accepted")
+        {
+            auto fixture = Fixture {};
+            auto const address = guardOf(fixture, operation, Type::I32, largest);
+            auto const value = fixture.builder.emit(Operation::Load,
+                                                    std::array { Type::I32 },
+                                                    std::array { address },
+                                                    loadOf(4, Extension::Zero, Type::I32))[0];
+            std::ignore = fixture.builder.emit(
+                Operation::Store, {}, std::array { address, value }, std::array<uint64_t, 2> { 0, 4 });
+            fixture.builder.ret({});
+            CHECK_FALSE(refusedWith(fixture.function, isoline::binary::DefaultPageSizeLog2).has_value());
+            // A memory of 1-byte pages is checked explicitly (spec §7), and a verifier that was given no page
+            // size admits no guard-page guard at all.
+            CHECK(refusedWith(fixture.function, 0) == unguarded);
+            CHECK(refusal(fixture.function).code == VerifierErrorCode::UnguardedAddress);
+        }
+        SECTION("moved by guardAddress: refused")
+        {
+            auto fixture = Fixture {};
+            auto const address = guardOf(fixture, operation, Type::I32, 0);
+            auto const moved = fixture.builder.emit(Operation::GuardAddress,
+                                                    std::array { Type::Pointer },
+                                                    std::array { address },
+                                                    std::array<uint64_t, 1> { 0 })[0];
+            std::ignore = fixture.builder.emit(Operation::Load,
+                                               std::array { Type::I32 },
+                                               std::array { moved },
+                                               loadOf(4, Extension::Zero, Type::I32));
+            fixture.builder.ret({});
+            CHECK(refusedWith(fixture.function, isoline::binary::DefaultPageSizeLog2) == unguarded);
+        }
+        SECTION("an offset past the largest guard, or a 64-bit index: refused")
+        {
+            auto past = Fixture {};
+            std::ignore = guardOf(past, operation, Type::I32, largest + 1);
+            past.builder.ret({});
+            CHECK(refusedWith(past.function, isoline::binary::DefaultPageSizeLog2) == unguarded);
+            auto wide = Fixture {};
+            std::ignore = guardOf(wide, operation, Type::I64, 0);
+            wide.builder.ret({});
+            CHECK(refusedWith(wide.function, isoline::binary::DefaultPageSizeLog2) == unguarded);
+        }
     }
 }

@@ -26,6 +26,7 @@
 #include <isoline/compiler/translation/NumericRules.hpp>
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
 #include <isoline/compiler/translation/testing/Translation.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/Trap.hpp>
 
@@ -51,6 +52,7 @@ using isoline::compiler::intermediate::Type;
 using isoline::compiler::translation::StubCallTable;
 using isoline::runtime::TrapCode;
 using namespace isoline::compiler::translation::testing;
+using TranslateOptions = isoline::compiler::translation::testing::Options;
 
 namespace
 {
@@ -623,4 +625,132 @@ TEST_CASE("MemoryTranslation.trapSitesStoreTheCountdown")
         auto const check = onlyOf(function, row.check);
         CHECK(function.instruction(check - 1).operation == row.before);
     }
+}
+
+namespace
+{
+
+/// Wasmtime's layout (runtime::LayoutRow::WasmtimeParity): 4 GiB reserved, a 32 MiB guard.
+constexpr auto ParityLayout = isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 4 } << 30,
+                                                               .guardBytes = uint64_t { 32 } << 20 };
+
+/// A capped layout: 1 MiB reserved, a 32 MiB guard, which covers every offset but no index.
+constexpr auto CappedLayout = isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 1 } << 20,
+                                                               .guardBytes = uint64_t { 32 } << 20 };
+
+/// The text of function 0 of a module of one 32-bit memory of @p pages to at most @p maximum pages of
+/// 2^@p pageSizeLog2 bytes, whose function takes an index and runs @p body, under @p options.
+std::string guardedTextOf(isoline::binary::testing::Bytes const& body,
+                          TranslateOptions options,
+                          std::optional<uint64_t> maximum = std::nullopt,
+                          AddressType address = AddressType::I32,
+                          uint8_t pageSizeLog2 = isoline::binary::DefaultPageSizeLog2)
+{
+    auto const index = address == AddressType::I32 ? I32 : I64;
+    auto builder = oneFunction(FuncType { .params = { index }, .results = {} }, {}, body);
+    builder.memory(
+        isoline::binary::MemoryType { .limits = Limits { .min = 1, .max = maximum, .addressType = address },
+                                      .pageSizeLog2 = pageSizeLog2 });
+    return translateOf(builder, options)->text();
+}
+
+/// Translation options under @p layout, on a target whose straddling stores do as @p atomicity says.
+TranslateOptions underLayout(
+    isoline::runtime::MemoryLayout layout,
+    isoline::runtime::StoreFaultAtomicity atomicity = isoline::runtime::StoreFaultAtomicity::AllOrNothing)
+{
+    return TranslateOptions { .guardLayout = layout, .storeAtomicity = atomicity };
+}
+
+} // namespace
+
+TEST_CASE("MemoryTranslation.explicitModeIsUnchanged")
+{
+    // Without a layout every scalar access is checkMemory, as before guard pages; under a layout, a 64-bit
+    // memory and a memory of 1-byte pages translate exactly as without one (spec §7).
+    for (auto const& row: isoline::compiler::translation::MemoryAccessTable)
+    {
+        INFO(isoline::binary::OpcodeTable[std::to_underlying(row.opcode)].text);
+        // Each row's own access: a store stores a value of its own type, so narrow stores are covered too.
+        auto const value = [&row] {
+            switch (row.type)
+            {
+                case Type::I32: return i32Const(0);
+                case Type::I64: return i64Const(0);
+                case Type::F32: return Bytes { 0x43, 0, 0, 0, 0 };
+                default: return Bytes { 0x44, 0, 0, 0, 0, 0, 0, 0, 0 };
+            }
+        }();
+        auto const body = row.kind == isoline::compiler::translation::AccessKind::Load
+                              ? code({ localGet(0), access(row.opcode, 0, 8), drop() })
+                              : code({ localGet(0), value, access(row.opcode, 0, 8) });
+        auto const text = guardedTextOf(body, TranslateOptions {});
+        CHECK(text.contains("check_memory v"));
+        CHECK_FALSE(text.contains("check_memory_index"));
+        CHECK_FALSE(text.contains("unguarded_address"));
+        CHECK(guardedTextOf(body, underLayout(ParityLayout), std::nullopt, AddressType::I32, 0)
+              == guardedTextOf(body, TranslateOptions {}, std::nullopt, AddressType::I32, 0));
+    }
+    auto const wide = code({ localGet(0), access(Opcode::I32Load, 0, 8), drop() });
+    CHECK(guardedTextOf(wide, underLayout(ParityLayout), std::nullopt, AddressType::I64)
+          == guardedTextOf(wide, TranslateOptions {}, std::nullopt, AddressType::I64));
+}
+
+TEST_CASE("MemoryTranslation.indexOnlyFoldsTheOffset")
+{
+    // A capped layout covers the offset but not every index: i32.load offset=8 is checkMemoryIndex of the
+    // index with [memory 0, offset 8, size 4], whose address already holds the offset, then a load of it.
+    auto const text = guardedTextOf(code({ localGet(0), access(Opcode::I32Load, 0, 8), drop() }),
+                                    underLayout(CappedLayout));
+    CHECK(text.contains("check_memory_index v0, v2, v3 [memory=0, offset=8, span=4]"));
+    CHECK(text.contains("load v4 [memory=0, size=4"));
+    CHECK_FALSE(text.contains("check_memory v"));
+    CHECK_FALSE(text.contains("unguarded_address"));
+}
+
+TEST_CASE("MemoryTranslation.elidedHasNoCheck")
+{
+    // Wasmtime's layout covers every index of a 32-bit memory and the offset: nothing is checked, the
+    // address is unguardedAddress of the index and the base, and the bound is not even read.
+    auto const text = guardedTextOf(code({ localGet(0), access(Opcode::I32Load, 0, 8), drop() }),
+                                    underLayout(ParityLayout));
+    CHECK(text.contains("unguarded_address v0, v2 [memory=0, offset=8, span=4]"));
+    CHECK_FALSE(text.contains("check_memory"));
+    // A maximum past the reservation leaves an index the reservation does not hold: IndexOnly.
+    auto const capped = guardedTextOf(
+        code({ localGet(0), access(Opcode::I32Load, 0, 8), drop() }),
+        underLayout(isoline::runtime::MemoryLayout { .reservationBytes = (uint64_t { 4 } << 30) - 65'536,
+                                                     .guardBytes = uint64_t { 32 } << 20 }));
+    CHECK(capped.contains("check_memory_index"));
+}
+
+TEST_CASE("MemoryTranslation.offsetBeyondTheGuardStaysExplicit")
+{
+    // An access whose offset + size passes the guard is checked whole; one that ends at the guard is not.
+    auto const guard = ParityLayout.guardBytes;
+    auto const textAt = [&](uint64_t offset) {
+        return guardedTextOf(code({ localGet(0), access(Opcode::I32Load, 0, offset), drop() }),
+                             underLayout(ParityLayout));
+    };
+    CHECK(textAt(guard - 4).contains("unguarded_address"));
+    auto const past = textAt(guard - 3);
+    CHECK(past.contains("check_memory v"));
+    CHECK_FALSE(past.contains("unguarded_address"));
+}
+
+TEST_CASE("MemoryTranslation.tearingStoresStayExplicit")
+{
+    // On a target whose straddling stores may write some bytes before they fault (arm64), a store wider
+    // than a byte is checked whole; a byte store and every load rely on the guard. x86-64's stores do not
+    // tear: there an i64.store relies on the guard too.
+    auto const store = [](Opcode opcode) {
+        return code({ localGet(0), i64Const(0), access(opcode, 0, 8) });
+    };
+    using isoline::runtime::StoreFaultAtomicity;
+    auto const tearing = underLayout(ParityLayout, StoreFaultAtomicity::MayTear);
+    CHECK(guardedTextOf(store(Opcode::I64Store), tearing).contains("check_memory v"));
+    CHECK(guardedTextOf(store(Opcode::I64Store8), tearing).contains("unguarded_address"));
+    CHECK(guardedTextOf(code({ localGet(0), access(Opcode::I64Load, 0, 8), drop() }), tearing)
+              .contains("unguarded_address"));
+    CHECK(guardedTextOf(store(Opcode::I64Store), underLayout(ParityLayout)).contains("unguarded_address"));
 }

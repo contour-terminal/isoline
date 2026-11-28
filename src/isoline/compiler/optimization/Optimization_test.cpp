@@ -2227,3 +2227,48 @@ TEST_CASE("Optimization.linearOnLongChains", "[.perf]")
         CHECK(seconds < 2.0);
     }
 }
+
+TEST_CASE("Optimization.deadFaultingLoadIsKept")
+{
+    // Under Wasmtime's layout an unused load is the only check its access has: every pass keeps it, and the
+    // address it faults through.
+    auto builder = isoline::compiler::translation::testing::oneFunction(
+        isoline::binary::FuncType { .params = { isoline::binary::I32 }, .results = {} },
+        {},
+        isoline::binary::testing::code(
+            { isoline::binary::testing::localGet(0),
+              isoline::compiler::translation::testing::access(isoline::binary::Opcode::I32Load, 0, 8),
+              isoline::binary::testing::drop() }));
+    builder.memory(isoline::compiler::translation::testing::memoryOf(isoline::binary::AddressType::I32));
+    auto options = isoline::compiler::translation::testing::Options {};
+    options.guardLayout = isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 4 } << 30,
+                                                           .guardBytes = uint64_t { 32 } << 20 };
+    auto translated = isoline::compiler::translation::testing::translateOf(builder, options);
+    auto& function = *translated->function;
+    auto const minimums =
+        isoline::compiler::optimization::memoryMinimumBytesOf(*translated->module, translated->memory);
+    auto const pageSizes =
+        isoline::compiler::optimization::memoryPageSizeLog2sOf(*translated->module, translated->memory);
+    auto const config = isoline::compiler::CompileConfig {
+        isoline::compiler::machine::TargetDescription {}, isoline::runtime::ExecutionMode::Production,
+        isoline::compiler::SpectreGuard::Enabled,         {},
+        isoline::compiler::BoundsMode::GuardPages,        *options.guardLayout
+    };
+    auto const cancellation = isoline::compiler::CompileCancellation {};
+    auto const interruption = isoline::compiler::CancellationInterruption { cancellation };
+    auto context = isoline::compiler::optimization::PassContext {
+        .module = *translated->module,
+        .config = config,
+        .interruption = interruption,
+        .memory = translated->memory,
+        .verification = isoline::compiler::optimization::Verification::AfterEachPass,
+        .codeIndex = 0,
+        .memoryMinimumBytes = minimums,
+        .memoryPageSizeLog2s = pageSizes
+    };
+    REQUIRE(isoline::compiler::optimization::runPasses(function, context).has_value());
+    auto const text = translated->text();
+    INFO(text);
+    CHECK(text.contains("unguarded_address"));
+    CHECK(text.contains(" = load "));
+}

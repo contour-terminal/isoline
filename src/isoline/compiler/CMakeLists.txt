@@ -54,6 +54,7 @@ target_sources(isoline_core
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
+            BoundsMode.hpp
             CancellationPoll.hpp
             CodeDump.hpp
             CodeMap.hpp

@@ -25,8 +25,10 @@
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Printer.hpp>
 #include <isoline/compiler/intermediate/Verifier.hpp>
+#include <isoline/compiler/optimization/PassTable.hpp>
 #include <isoline/compiler/translation/Translator.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 /// What the translation tests share: modules translated and verified, and searches of their text.
@@ -58,6 +60,10 @@ struct Options
     CompileLimits limits {};                           ///< The caps.
     uint32_t codeIndex = 0;                            ///< The function.
     Cancellation cancellation = Cancellation::Running; ///< Whether it is cancelled.
+    /// The guard layout accesses rely on; none checks every access explicitly.
+    std::optional<runtime::MemoryLayout> guardLayout = std::nullopt;
+    /// What the target's straddling stores do: x86-64's, unless a test asks for arm64's.
+    runtime::StoreFaultAtomicity storeAtomicity = runtime::StoreFaultAtomicity::AllOrNothing;
 };
 
 /// One function's translation, with the arena and module it lives on.
@@ -88,19 +94,27 @@ inline std::unique_ptr<Translated> translateOf(ModuleBuilder const& builder, Opt
     auto cancellation = CompileCancellation {};
     if (options.cancellation == Cancellation::Cancelled)
         cancellation.cancel();
-    auto translated = translate(TranslationInput { .module = *result->module,
-                                                   .index = index,
-                                                   .codeIndex = options.codeIndex,
-                                                   .mode = options.mode,
-                                                   .limits = options.limits,
-                                                   .cancellation = cancellation },
-                                result->memory);
+    auto const layout = options.guardLayout.value_or(runtime::MemoryLayout {});
+    auto translated = translate(
+        TranslationInput { .module = *result->module,
+                           .index = index,
+                           .codeIndex = options.codeIndex,
+                           .mode = options.mode,
+                           .limits = options.limits,
+                           .cancellation = cancellation,
+                           .boundsMode = options.guardLayout ? BoundsMode::GuardPages : BoundsMode::Explicit,
+                           .layout = layout,
+                           .storeAtomicity = options.storeAtomicity },
+        result->memory);
     if (!translated)
     {
         result->error = translated.error();
         return result;
     }
-    auto const verified = verify(*translated);
+    // No minimums (translation proves no constant index), and every page size: what the guard-page guards
+    // are held to.
+    auto const pageSizes = optimization::memoryPageSizeLog2sOf(*result->module, result->memory);
+    auto const verified = verify(*translated, {}, pageSizes);
     INFO((verified ? std::string {} : describe(verified.error())) << "\n" << print(*translated));
     REQUIRE(verified.has_value());
     result->function.emplace(std::move(*translated));

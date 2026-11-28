@@ -761,6 +761,26 @@ struct GuardedAddress
 /// @return The guarded address.
 [[nodiscard]] GuardedAddress checkMemory64(Writer const& writer, MemoryCheck const& check);
 
+/// checkMemoryIndex of a 32-bit memory (BoundsStrategy::IndexOnly): the index zero-extended, the whole
+/// effective pointer base + index + offset by one lea, `cmp index, bound; jae trap`, then under
+/// SpectreGuard::Enabled `cmovae` replacing that pointer by 0: never only the index, which would leave the
+/// offset added after the select. The offset and size are not compared: they lie within the layout's guard.
+/// Precondition (checked): the offset fits a signed 32-bit displacement (runtime::MaximumGuardBytes).
+/// @return The guarded pointer, which the access takes with no displacement of its own.
+[[nodiscard]] machine::VirtualRegister checkMemoryIndex32(Writer const& writer, MemoryCheck const& check);
+
+/// clampAddress of a 32-bit memory: checkMemoryIndex32()'s pointer and select without its trap, for an index
+/// a dominating checkMemoryIndex proved; without SpectreGuard::Enabled nothing is compared.
+/// Precondition (checked): the offset fits a signed 32-bit displacement.
+/// @return The pointer.
+[[nodiscard]] machine::VirtualRegister clampAddress32(Writer const& writer, MemoryCheck const& check);
+
+/// unguardedAddress of a 32-bit memory (BoundsStrategy::Elided): base + the zero-extended index + offset by
+/// one lea, compared with nothing (MemoryCheck::bound and spectre are not read).
+/// Precondition (checked): the offset fits a signed 32-bit displacement.
+/// @return The pointer.
+[[nodiscard]] machine::VirtualRegister unguardedAddress32(Writer const& writer, MemoryCheck const& check);
+
 /// guardAddress: @p address + @p offset, kept 0 when @p address is 0 (test, cmove) under
 /// SpectreGuard::Enabled.
 [[nodiscard]] machine::VirtualRegister guardAddress(Writer const& writer,

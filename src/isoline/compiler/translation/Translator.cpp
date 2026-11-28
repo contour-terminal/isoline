@@ -843,10 +843,24 @@ namespace
             return;
         }
         auto const [base, bound] = memoryValues(memory);
-        auto const address = emitValue(Operation::CheckMemory,
-                                       Type::Pointer,
-                                       std::array { index, base, bound },
-                                       std::array { uint64_t { memory }, offset, uint64_t { row.size } });
+        auto const immediates = std::array { uint64_t { memory }, offset, uint64_t { row.size } };
+        auto const strategy = runtime::boundsStrategyFor(
+            _input.boundsMode == BoundsMode::GuardPages ? std::optional { _input.layout } : std::nullopt,
+            _input.index.memoryType(memory),
+            runtime::MemoryAccess { .offset = offset,
+                                    .size = row.size,
+                                    .kind = row.kind == AccessKind::Store ? runtime::AccessKind::Store
+                                                                          : runtime::AccessKind::Load },
+            _input.storeAtomicity);
+        // The strategy's guard, as its row says: its operation, and whether it compares against the bound.
+        auto const& guard = intermediate::strategyGuardRowOf(strategy);
+        auto const operands = std::array { index, base, bound };
+        auto const address =
+            emitValue(guard.operation,
+                      Type::Pointer,
+                      std::span { operands }.first(
+                          guard.operands == intermediate::StrategyOperands::IndexBaseBound ? 3 : 2),
+                      immediates);
         switch (row.kind)
         {
             case AccessKind::Load:
