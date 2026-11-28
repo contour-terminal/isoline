@@ -591,6 +591,41 @@ TEST_CASE("Store.memoryRangeIsBoundsChecked")
     CHECK_FALSE(instance.function("memory").has_value()); // a memory, not a function
 }
 
+TEST_CASE("Store.memoryViewIsTheWholeMemory")
+{
+    // One view of all of a memory, its bytes the ones a range of it reaches; another store's memory has none.
+    auto builder = ModuleBuilder {};
+    builder.memory(pages(1)).exportEntity("memory", ExternKind::Memory, 0);
+    auto fixture = Fixture {};
+    auto instance = fixture.instantiate(builder);
+    auto const memory = instance.memory("memory");
+    REQUIRE(memory.has_value());
+    auto const whole = fixture.store.memoryView(*memory);
+    REQUIRE(whole.has_value());
+    CHECK(whole->size() == 65'536);
+    auto const range = fixture.store.memoryRange(*memory, 100, 4);
+    REQUIRE(range.has_value());
+    CHECK(range->data() == whole->data() + 100);
+    auto other = Fixture {};
+    CHECK(errorOf(other.store.memoryView(*memory)) == MemoryAccessError::ForeignHandle);
+    // Its MemoryBytes give the same view, with no look-up, and none for another store's memory.
+    auto const bytes = fixture.store.memoryBytes(*memory);
+    REQUIRE(bytes.has_value());
+    auto const viewed = bytes->view();
+    REQUIRE(viewed.has_value());
+    CHECK(viewed->data() == whole->data());
+    CHECK(viewed->size() == whole->size());
+    CHECK(errorOf(other.store.memoryBytes(*memory)) == MemoryAccessError::ForeignHandle);
+    // It stays the memory's source as the memory grows and moves.
+    REQUIRE(fixture.store.growMemory(*memory, 1).has_value());
+    auto const regrown = bytes->view();
+    REQUIRE(regrown.has_value());
+    CHECK(regrown->size() == std::size_t { 131'072 }); // two pages
+    auto const grown = fixture.store.memoryView(*memory);
+    REQUIRE(grown.has_value());
+    CHECK(regrown->data() == grown->data());
+}
+
 TEST_CASE("Store.grownMemoryIsVisible")
 {
     // grow by one page, then i32.store 0x12345678 at 65'536.
@@ -1263,6 +1298,28 @@ TEST_CASE("Store.bulkPollChargesSteps", "[api]")
     }
     // The next invocation starts a budget of its own.
     auto const invocation = store.openInvocation();
+    CHECK(store.poll(BulkGranule { .bytes = 8 * BulkPollBytes }).has_value());
+    CHECK(store.used(Limit::Steps) == 8);
+}
+
+TEST_CASE("Store.boundInvocationSharesOneBudget", "[api]")
+{
+    // A bound scope holds one invocation as an InvocationScope does: its polls share one budget of 8 steps,
+    // and the next scope starts a budget of its own.
+    auto const row = GENERATE(from_range(engineRows()));
+    auto const engine = Engine { configOf(invocationLimits(8), row) };
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { engine, allocator };
+    {
+        auto const invocation =
+            store.openBoundInvocation(isoline::api::testing::RuntimeAccess::boundInvocationKey());
+        CHECK(store.poll(BulkGranule { .bytes = 5 * BulkPollBytes }).has_value());
+        CHECK(store.poll(BulkGranule { .bytes = 3 * BulkPollBytes }).has_value());
+        CHECK(store.used(Limit::Steps) == 8);
+        CHECK_FALSE(store.poll(BulkGranule { .bytes = BulkPollBytes }).has_value());
+    }
+    auto const invocation =
+        store.openBoundInvocation(isoline::api::testing::RuntimeAccess::boundInvocationKey());
     CHECK(store.poll(BulkGranule { .bytes = 8 * BulkPollBytes }).has_value());
     CHECK(store.used(Limit::Steps) == 8);
 }

@@ -38,10 +38,13 @@ export namespace isoline::api
 {
 using isoline::api::Abrupt;
 using isoline::api::AllocationFailure;
+using isoline::api::BoundInvocationKey;
+using isoline::api::BoundInvocationScope;
 using isoline::api::BulkGranule;
 using isoline::api::BulkPollBytes;
 using isoline::api::CallError;
 using isoline::api::CallFailure;
+using isoline::api::ComponentRuntimeAccess;
 using isoline::api::DecodeError;
 using isoline::api::DecodeLimits;
 using isoline::api::DefineError;
@@ -117,6 +120,7 @@ using isoline::api::makeHostFunction;
 using isoline::api::MemAddr;
 using isoline::api::Memory;
 using isoline::api::MemoryAccessError;
+using isoline::api::MemoryBytes;
 using isoline::api::MemoryGrowthError;
 using isoline::api::MemoryRequest;
 using isoline::api::MemorySize;

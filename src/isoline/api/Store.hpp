@@ -31,6 +31,10 @@ namespace testing
     struct RuntimeAccess;
 } // namespace testing
 
+/// The component runtime's access to what only it may make (BoundInvocationKey): declared here, defined by
+/// the component layer (component/runtime/Calls.hpp), so that this layer names nothing above it.
+struct ComponentRuntimeAccess;
+
 /// The current size of a linear memory (Store::memorySize(), Instance::memorySize()).
 struct MemorySize
 {
@@ -261,6 +265,69 @@ class InvocationScope
     runtime::SharedInvocationScope _held;
 };
 
+/// Where a memory's bytes are read from (Store::memoryBytes()): a view of the whole memory, as memoryView()
+/// gives it, with no look-up. It keeps its store's alive-token, as every handle of the store does: once the
+/// store is gone, view() answers StoreDeleted and touches nothing of it. A view it gave is valid only until
+/// the next call into the store or grow of the memory, as memoryView()'s.
+class MemoryBytes
+{
+  public:
+    /// The whole memory, empty for an empty one, while its store lives.
+    /// @return Its bytes now; StoreDeleted once the store is gone.
+    [[nodiscard]] std::expected<std::span<std::byte>, MemoryAccessError> view() const noexcept
+    {
+        if (_alive.expired())
+            return std::unexpected { MemoryAccessError::StoreDeleted };
+        return _memory->bytes();
+    }
+
+  private:
+    friend class Store;
+
+    MemoryBytes(runtime::MemoryInstance& memory, std::weak_ptr<void> alive) noexcept:
+        _memory { &memory }, _alive { std::move(alive) }
+    {
+    }
+
+    runtime::MemoryInstance* _memory; ///< Never null; dereferenced only while _alive has not expired.
+    std::weak_ptr<void> _alive;       ///< The store's alive-token: expired once the store is gone.
+};
+
+/// The key to Store::openBoundInvocation(), a passkey: only a caller the store is known to outlive makes one,
+/// the component runtime's direct call (ComponentInstance::callDirect() refuses a store that is gone before
+/// it opens its scope), through ComponentRuntimeAccess, whose factory is private to runtime::DirectCall (and
+/// the tests' RuntimeAccess), so that no embedder holds a BoundInvocationScope past its store.
+class BoundInvocationKey
+{
+  private:
+    friend struct ComponentRuntimeAccess;
+    friend struct testing::RuntimeAccess;
+
+    BoundInvocationKey() noexcept = default;
+};
+
+/// An invocation held open as InvocationScope holds one, by its rules, for a caller the store outlives: one
+/// that opens and closes it within one of its own calls, such as a component call. It keeps no alive-token,
+/// so opening and closing it counts no reference. Neither copied nor moved; only a holder of a
+/// BoundInvocationKey opens one, as closing it once the store is gone would end the invocation of a store
+/// that let go of it.
+class BoundInvocationScope
+{
+  public:
+    BoundInvocationScope(BoundInvocationScope const&) = delete;
+    BoundInvocationScope& operator=(BoundInvocationScope const&) = delete;
+    BoundInvocationScope(BoundInvocationScope&&) = delete;
+    BoundInvocationScope& operator=(BoundInvocationScope&&) = delete;
+    ~BoundInvocationScope() = default;
+
+  private:
+    friend class Store;
+
+    explicit BoundInvocationScope(runtime::Store& store) noexcept: _held { store } {}
+
+    runtime::SharedInvocationScope _held;
+};
+
 /// A store: where instances live, with their memories, tables, globals and the host functions bound
 /// to them, under the limits of the engine it was made for, or those its StoreOptions override them
 /// with.
@@ -416,6 +483,11 @@ class Store
     /// @return The scope.
     [[nodiscard]] InvocationScope openInvocation() noexcept;
 
+    /// openInvocation() for a caller the store outlives (BoundInvocationScope).
+    /// @param key The caller's key: the component runtime's.
+    /// @return The scope.
+    [[nodiscard]] BoundInvocationScope openBoundInvocation(BoundInvocationKey key) noexcept;
+
     /// Adds a host function to the store, outside any instantiation: to define it as an import
     /// (Imports::define()), or to hand it to the guest in a table. The same implementation and type,
     /// defined again or bound by an instantiation, is the same function.
@@ -488,6 +560,20 @@ class Store
     ///         outside the memory.
     [[nodiscard]] std::expected<std::span<std::byte>, MemoryAccessError> memoryRange(
         Memory const& memory, uint64_t offset, uint64_t length) noexcept;
+
+    /// A view of the whole of @p memory, valid as memoryRange()'s: one look-up for a caller that reads and
+    /// writes it many times before it next calls into the store.
+    /// @param memory A memory of this store: an instance's export, or one defineMemory() added.
+    /// @return The view, empty for an empty memory; ForeignHandle for a memory of another store.
+    [[nodiscard]] std::expected<std::span<std::byte>, MemoryAccessError> memoryView(
+        Memory const& memory) noexcept;
+
+    /// Where @p memory's bytes are read from, for the store's life: memoryView() with no look-up, for a
+    /// caller that renews a view of the same memory on every call (a component call's plan, Task 23b).
+    /// @param memory A memory of this store: an instance's export, or one defineMemory() added.
+    /// @return Its source, which may outlive the store (its view() then answers StoreDeleted);
+    ///         ForeignHandle for a memory of another store.
+    [[nodiscard]] std::expected<MemoryBytes, MemoryAccessError> memoryBytes(Memory const& memory) noexcept;
 
     /// Grows @p memory by @p deltaPages zeroed pages, as memory.grow does: through the guest's own path,
     /// charged against StoreLimits::maxMemoryBytes alike, so that its limits and refusals are the guest's.

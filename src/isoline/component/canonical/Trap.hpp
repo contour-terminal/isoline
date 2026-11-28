@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/Inline.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/component/Limits.hpp>
 
@@ -166,7 +167,7 @@ static_assert(std::is_nothrow_move_constructible_v<Trap> && std::is_nothrow_move
 /// @return The trap.
 /// @throws std::bad_alloc When the arguments cannot be stored.
 template <typename... Args>
-[[nodiscard]] Trap trapOf(TrapCode code, Args const&... values)
+[[nodiscard]] ISOLINE_COLD Trap trapOf(TrapCode code, Args const&... values)
 {
     auto trap = Trap { .code = code, .arguments = { std::format("{}", values)... } };
     Require(trap.arguments.size() == placeholderCount(trapCodeRow(code).format));

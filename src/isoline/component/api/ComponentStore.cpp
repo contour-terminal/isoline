@@ -173,13 +173,16 @@ namespace
     }
 
     /// The runtime's view of a linker's host function in one store.
-    class LinkedFunction final: public runtime::IHostCallee
+    class LinkedFunction final: public runtime::IHostCallee, public runtime::IDirectHostCallee
     {
       public:
         LinkedFunction(StoreState& state,
                        std::shared_ptr<IHostComponentFunction> function,
                        std::optional<uint64_t> maxCallBytes) noexcept:
-            _state { &state }, _function { std::move(function) }, _maxCallBytes { maxCallBytes }
+            _state { &state },
+            _function { std::move(function) },
+            _direct { _function->direct() },
+            _maxCallBytes { maxCallBytes }
         {
         }
 
@@ -209,6 +212,20 @@ namespace
             return _function->call(context, args, results);
         }
 
+        [[nodiscard]] runtime::IDirectHostCallee* directFor(
+            types::TypeArena const& arena, types::FunctionTypeInfo const& type) noexcept override
+        {
+            return _direct != nullptr && _direct->takes(arena, type) ? this : nullptr;
+        }
+
+        [[nodiscard]] std::expected<void, runtime::CallError> call(
+            runtime::DirectHostCall& call) noexcept override
+        {
+            // directFor() gave this route only for a function that has one.
+            auto context = HostComponentContext { *_state->owner };
+            return _direct->call(context, call);
+        }
+
         [[nodiscard]] std::expected<void, isoline::api::HostFailure> checkResults(
             runtime::ComponentStore&, canonical::Values const& results) noexcept override
         {
@@ -224,6 +241,8 @@ namespace
       private:
         StoreState* _state;
         std::shared_ptr<IHostComponentFunction> _function;
+        /// The function's direct route (IHostComponentFunction::direct()), asked once; null for none.
+        IDirectHostComponentFunction* _direct;
         std::optional<uint64_t> _maxCallBytes; ///< Its FunctionTypeSpec::maxCallBytes.
     };
 
@@ -548,6 +567,44 @@ std::expected<canonical::Values, ComponentCallError> ComponentInstance::call(
     return std::move(*results);
 }
 
+std::optional<runtime::DirectPlan> ComponentInstance::planDirect(ComponentFunction const& function,
+                                                                 canonical::CoreSignature const& signature,
+                                                                 std::size_t scratchBuffers)
+{
+    auto* const state = live();
+    auto const* const lifted = std::get_if<runtime::LiftedRef>(&function._function);
+    if (state == nullptr || function._serial != _serial || lifted == nullptr)
+        return std::nullopt;
+    auto plan = runtime::directPlanOf(state->runtime, *lifted, signature);
+    if (plan)
+        state->runtime.scratch().reserve(scratchBuffers);
+    return plan;
+}
+
+std::expected<runtime::ComponentStore*, ComponentCallError> ComponentInstance::directStore(
+    ComponentFunction const& function, runtime::DirectPlan const& plan) const noexcept
+{
+    auto* const state = live();
+    if (state == nullptr)
+        return std::unexpected { callError(ComponentCallFailure::StoreDeleted) };
+    if (function._serial != _serial)
+        return std::unexpected { callError(ComponentCallFailure::ForeignFunction) };
+    auto& store = state->runtime;
+    if (store.state() == runtime::StoreState::LockedDown)
+        return std::unexpected { callError(ComponentCallFailure::LockedDown) };
+    // The plan names the function it was made for, which it calls without looking it up again.
+    auto const* const lifted = std::get_if<runtime::LiftedRef>(&function._function);
+    ISOLINE_PRECONDITION(lifted != nullptr && plan.store() == &store && plan.lifted().index == lifted->index);
+    return &store;
+}
+
+ComponentCallError ComponentInstance::directFailure(runtime::CallError error) const noexcept
+{
+    auto* const state = live();
+    ISOLINE_INVARIANT(state != nullptr); // the call ran in it
+    return pendingOr(*state, fromRuntime(std::move(error)));
+}
+
 std::expected<canonical::ValueBuilder, ComponentCallError> ComponentInstance::argumentsFor(
     ComponentFunction const& function) const
 {
@@ -720,6 +777,8 @@ std::expected<ResourceValue, canonical::Trap> ComponentStore::hostResource(HostR
 {
     if (_state == nullptr)
         return std::unexpected { canonical::trapOf(canonical::TrapCode::StoreDeleted) };
+    // As every way into the store: not from a direct call's lowering or lifting (CallerCode).
+    _state->runtime.requireOutsideCallerCode();
     auto const bound = _state->runtime.hostResourceTypeOf(*type.identity());
     if (!bound)
         return std::unexpected { canonical::trapOf(canonical::TrapCode::WrongResource, rep) };
@@ -794,6 +853,9 @@ std::expected<void, ComponentCallError> ComponentStore::drop(ResourceValue value
     if (_state == nullptr)
         return std::unexpected { callError(ComponentCallFailure::StoreDeleted) };
     auto& store = _state->runtime;
+    // As every way into the store: not from a direct call's lowering or lifting (CallerCode), whose host
+    // destructor or guest one could reach the memory the call views.
+    store.requireOutsideCallerCode();
     if (store.state() == runtime::StoreState::Instantiating)
         return std::unexpected { callError(ComponentCallFailure::Instantiating) };
     if (value.ownership != canonical::Ownership::Own)

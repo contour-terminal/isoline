@@ -80,7 +80,8 @@ class FakeGuestMemory final: public IGuestMemoryAccess
     {
     }
 
-    [[nodiscard]] std::expected<void, Trap> read(uint32_t address, std::span<std::byte> out) override
+  protected:
+    [[nodiscard]] std::expected<void, Trap> readAccess(uint32_t address, std::span<std::byte> out) override
     {
         if (auto inRange = checkRange(address, out.size(), 1, _bytes.size()); !inRange)
             return inRange;
@@ -91,7 +92,8 @@ class FakeGuestMemory final: public IGuestMemoryAccess
         return {};
     }
 
-    [[nodiscard]] std::expected<void, Trap> write(uint32_t address, std::span<std::byte const> bytes) override
+    [[nodiscard]] std::expected<void, Trap> writeAccess(uint32_t address,
+                                                        std::span<std::byte const> bytes) override
     {
         if (auto inRange = checkRange(address, bytes.size(), 1, _bytes.size()); !inRange)
             return inRange;
@@ -102,6 +104,7 @@ class FakeGuestMemory final: public IGuestMemoryAccess
         return {};
     }
 
+  public:
     [[nodiscard]] std::expected<uint32_t, Trap> reallocate(uint32_t old,
                                                            uint32_t oldSize,
                                                            uint32_t alignment,
@@ -150,8 +153,10 @@ class FakeGuestMemory final: public IGuestMemoryAccess
         return {};
     }
 
-    [[nodiscard]] uint64_t size() override { return _bytes.size(); }
+  protected:
+    [[nodiscard]] uint64_t sizeAccess() override { return _bytes.size(); }
 
+  public:
     /// The memory's bytes.
     [[nodiscard]] std::span<std::byte> bytes() noexcept { return _bytes; }
 
@@ -199,7 +204,8 @@ class ZeroGuestMemory final: public IGuestMemoryAccess
     /// A memory of @p size bytes whose first @p held bytes are kept, zero-filled.
     ZeroGuestMemory(uint64_t size, std::size_t held): _size { size }, _held(held), _next { held } {}
 
-    [[nodiscard]] std::expected<void, Trap> read(uint32_t address, std::span<std::byte> out) override
+  protected:
+    [[nodiscard]] std::expected<void, Trap> readAccess(uint32_t address, std::span<std::byte> out) override
     {
         if (auto inRange = checkRange(address, out.size(), 1, _size); !inRange)
             return inRange;
@@ -209,7 +215,8 @@ class ZeroGuestMemory final: public IGuestMemoryAccess
         return {};
     }
 
-    [[nodiscard]] std::expected<void, Trap> write(uint32_t address, std::span<std::byte const> bytes) override
+    [[nodiscard]] std::expected<void, Trap> writeAccess(uint32_t address,
+                                                        std::span<std::byte const> bytes) override
     {
         if (auto inRange = checkRange(address, bytes.size(), 1, _size); !inRange)
             return inRange;
@@ -219,6 +226,7 @@ class ZeroGuestMemory final: public IGuestMemoryAccess
         return {};
     }
 
+  public:
     [[nodiscard]] std::expected<uint32_t, Trap> reallocate(uint32_t /*old*/,
                                                            uint32_t /*oldSize*/,
                                                            uint32_t alignment,
@@ -235,8 +243,10 @@ class ZeroGuestMemory final: public IGuestMemoryAccess
         return {};
     }
 
-    [[nodiscard]] uint64_t size() override { return _size; }
+  protected:
+    [[nodiscard]] uint64_t sizeAccess() override { return _size; }
 
+  public:
     /// Copies @p bytes to @p address, inside the bytes held: a test's setup.
     void put(uint32_t address, std::span<std::byte const> bytes)
     {

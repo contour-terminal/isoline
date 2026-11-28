@@ -2,6 +2,18 @@
 
 # The project version, as constants Version.hpp reads.
 configure_file(VersionConfig.hpp.in "${PROJECT_BINARY_DIR}/include/isoline/VersionConfig.hpp" @ONLY)
+# The compiler's spellings of a forced inline, a cold path and a hot one (isoline/Inline.hpp), fixed per
+# build as an installed header's expansion must be.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    set(ISOLINE_ALWAYS_INLINE_SPELLING "[[msvc::forceinline]]")
+    set(ISOLINE_COLD_SPELLING "__declspec(noinline)")
+    set(ISOLINE_HOT_SPELLING "")
+else()
+    set(ISOLINE_ALWAYS_INLINE_SPELLING "[[gnu::always_inline]]")
+    set(ISOLINE_COLD_SPELLING "[[gnu::cold, gnu::noinline]]")
+    set(ISOLINE_HOT_SPELLING "[[gnu::hot]]")
+endif()
+configure_file(Inline.hpp.in "${PROJECT_BINARY_DIR}/include/isoline/Inline.hpp" @ONLY)
 
 add_library(isoline_core STATIC)
 
@@ -113,6 +125,7 @@ target_sources(isoline_core
             validate/Validator.hpp
             Version.hpp
             "${PROJECT_BINARY_DIR}/include/isoline/Contracts.hpp"
+            "${PROJECT_BINARY_DIR}/include/isoline/Inline.hpp"
             "${PROJECT_BINARY_DIR}/include/isoline/VersionConfig.hpp")
 target_compile_features(isoline_core PUBLIC cxx_std_23)
 # Header-based like every target but the module consumers: never scanned for module dependencies, whatever
@@ -135,7 +148,7 @@ isoline_add_module(
     NAMESPACES isoline isoline::api isoline::config
     INTERNAL_NAMESPACES isoline::binary isoline::runtime isoline::validate isoline::interpreter isoline::meta
     # isoline/Contracts.hpp's: the declarations of the set spell their contracts through them.
-    DEFINED_MACROS ISOLINE_DECLARATION_CONTRACTS ISOLINE_PRE ISOLINE_POST)
+    DEFINED_MACROS ISOLINE_ALWAYS_INLINE ISOLINE_COLD ISOLINE_HOT ISOLINE_DECLARATION_CONTRACTS ISOLINE_PRE ISOLINE_POST)
 
 # The C API, a library of its own over isoline_core, with its own C++ tests (src/isoline/c/).
 if(ISOLINE_C_API)

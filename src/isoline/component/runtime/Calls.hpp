@@ -13,13 +13,39 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/Inline.hpp>
 #include <isoline/api/Extern.hpp>
+#include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/component/canonical/GuestMemory.hpp>
+#include <isoline/component/canonical/Layout.hpp>
+#include <isoline/component/canonical/LiftLower.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/ComponentStore.hpp>
 #include <isoline/component/types/TypeArena.hpp>
+
+namespace isoline::component::runtime
+{
+class DirectCall;
+} // namespace isoline::component::runtime
+
+namespace isoline::api
+{
+
+/// The component runtime's access to what api::Store makes for it alone (declared in api/Store.hpp): its
+/// factory is private, so only runtime::DirectCall, whose caller checked the store is alive, makes a key.
+struct ComponentRuntimeAccess
+{
+  private:
+    friend class isoline::component::runtime::DirectCall;
+
+    /// A key to Store::openBoundInvocation(), for a direct call's scope (runtime::DirectCall).
+    /// @return The key.
+    [[nodiscard]] static BoundInvocationKey boundInvocationKey() noexcept { return {}; }
+};
+
+} // namespace isoline::api
 
 namespace isoline::component::runtime
 {
@@ -94,6 +120,113 @@ using OnResolve = CallbackRef<std::expected<void, CallError>(canonical::Values)>
                                                        OnStart onStart,
                                                        OnResolve onResolve) noexcept;
 
+/// The core values of a direct call, which its caller owns, sized by its plan: as many arguments as the
+/// callee's core function takes, and as many results as it returns.
+struct DirectValues
+{
+    std::span<isoline::api::Value> args;    ///< The core arguments, which the lowering fills.
+    std::span<isoline::api::Value> results; ///< The core results, which the lift reads.
+};
+
+/// Whether a call's values pass as flat core values, or in memory behind one pointer.
+enum class Passing : uint8_t
+{
+    Flat,     ///< As their flattening.
+    Indirect, ///< In memory, as a tuple one i32 points at: more than MaxFlatParams or MaxFlatResults.
+};
+
+/// Whether a call keeps a Task (definitions.py's one per call) for what may observe it.
+enum class NeedsTask : uint8_t
+{
+    No,  ///< Nothing can observe it: the call pushes none (Task 23b).
+    Yes, ///< A borrow may be lent to it, a handle may name it, or a built-in may ask for it.
+};
+
+/// Whether a call of a function of @p type keeps a Task, decided from its type and the built-ins: one is
+/// observed only through a handle (a borrow lent to the task, which its resolve checks; a borrow handle
+/// naming it, which resource.drop finds it by) or a built-in that asks for the current task, which only an
+/// async call may reach (P12's task.return, context.get and context.set, and backpressure).
+/// @param type The function's type.
+/// @return Yes for a type that holds a handle or is async, else No.
+[[nodiscard]] NeedsTask needsTaskOf(types::FunctionTypeInfo const& type) noexcept;
+
+/// Whether a lifted function's `post-return` runs once its results are lifted.
+enum class PostReturn : uint8_t
+{
+    None, ///< It has none.
+    Runs, ///< It has one, which runs.
+};
+
+/// The plan of a direct call (D7's typed route, Task 23b): one row per bound function, decided once at
+/// bind from its type and canonical options, which each call checks and nothing else. Only directPlanOf()
+/// (ComponentInstance::planDirect()) makes one, and nothing changes it after: a call trusts each field (a
+/// `post-return` it runs, the instance whose `may_leave` it clears) without checking it again.
+class DirectPlan
+{
+  public:
+    /// An empty plan, of no function: a direct call with it is refused (ForeignFunction, StoreDeleted) or a
+    /// contract violation (checked), never run.
+    DirectPlan() noexcept = default;
+
+    /// The function it is the plan of, in the store its plan was made in: what each call checks it is
+    /// given with (ComponentInstance::callDirect()), and what it calls without looking it up again.
+    [[nodiscard]] LiftedFunction const* function() const noexcept { return _function; }
+    /// @return The store the function belongs to.
+    [[nodiscard]] ComponentStore const* store() const noexcept { return _store; }
+    /// @return The function's number there, which identifies it.
+    [[nodiscard]] LiftedRef lifted() const noexcept { return _lifted; }
+    /// The state of the function's instance, whose `may_leave` `post-return` clears: the store keeps every
+    /// instance's state where it is for as long as it lives.
+    [[nodiscard]] ComponentInstanceState* instance() const noexcept { return _instance; }
+    /// Where the callee's memory's bytes are read from, when its options give one: a call renews its view
+    /// from it with no look-up.
+    [[nodiscard]] isoline::api::MemoryBytes const* memory() const noexcept
+    {
+        return _memory ? &*_memory : nullptr;
+    }
+    /// @return The core arguments: flattened, or one pointer.
+    [[nodiscard]] uint32_t params() const noexcept { return _params; }
+    /// @return The core results: flattened, one pointer, or none.
+    [[nodiscard]] uint32_t results() const noexcept { return _results; }
+    /// @return How the parameters pass.
+    [[nodiscard]] Passing parameters() const noexcept { return _parameters; }
+    /// @return How the result passes back.
+    [[nodiscard]] Passing result() const noexcept { return _result; }
+    /// @return Whether `post-return` runs.
+    [[nodiscard]] PostReturn postReturn() const noexcept { return _postReturn; }
+    /// Whether the call keeps a Task (needsTaskOf()): the proof that it may push none travels with the plan.
+    [[nodiscard]] NeedsTask needsTask() const noexcept { return _needsTask; }
+
+  private:
+    friend std::optional<DirectPlan> directPlanOf(ComponentStore& store,
+                                                  LiftedRef function,
+                                                  canonical::CoreSignature const& signature);
+
+    LiftedFunction const* _function = nullptr;
+    ComponentStore const* _store = nullptr;
+    LiftedRef _lifted {};
+    ComponentInstanceState* _instance = nullptr;
+    std::optional<isoline::api::MemoryBytes> _memory {};
+    uint32_t _params = 0;
+    uint32_t _results = 0;
+    Passing _parameters = Passing::Flat;
+    Passing _result = Passing::Flat;
+    PostReturn _postReturn = PostReturn::None;
+    NeedsTask _needsTask = NeedsTask::Yes;
+};
+
+/// The plan of a direct call of @p function, whose core signature its caller computed as @p signature
+/// from its own types: none for a function whose type holds a handle, whose owns and borrows only the
+/// canonical::Values route tracks.
+/// @param store The store.
+/// @param function A lifted function of @p store.
+/// @param signature The caller's flattening of it (checked: equal to the function's).
+/// @return The plan, or none.
+/// @throws std::bad_alloc When the function's flattening cannot be stored.
+[[nodiscard]] std::optional<DirectPlan> directPlanOf(ComponentStore& store,
+                                                     LiftedRef function,
+                                                     canonical::CoreSignature const& signature);
+
 /// Calls any component function: canonLift() for a lifted one; for a host one, its IHostCallee with the
 /// arguments as @p onStart supplies them and results built in @p resultArena's types.
 /// @param store The store.
@@ -111,6 +244,38 @@ using OnResolve = CallbackRef<std::expected<void, CallError>(canonical::Values)>
                                                                    OnStart onStart,
                                                                    OnResolve onResolve) noexcept;
 
+/// Clears an instance's `may_leave` while it lives (definitions.py's realloc and post-return), and
+/// restores what it was, so a nested clearing never sets it where an outer one cleared it.
+class MayLeaveCleared
+{
+  public:
+    explicit MayLeaveCleared(ComponentInstanceState& state) noexcept:
+        _state { &state }, _previous { std::exchange(state.mayLeave, MayLeave::No) }
+    {
+    }
+    MayLeaveCleared(MayLeaveCleared const&) = delete;
+    MayLeaveCleared& operator=(MayLeaveCleared const&) = delete;
+    MayLeaveCleared(MayLeaveCleared&&) = delete;
+    MayLeaveCleared& operator=(MayLeaveCleared&&) = delete;
+    ~MayLeaveCleared() { _state->mayLeave = _previous; }
+
+  private:
+    ComponentInstanceState* _state;
+    MayLeave _previous;
+};
+
+/// Whether a GuestMemory's accesses go through a view of the whole memory (Task 23b).
+enum class MemoryViewing : uint8_t
+{
+    /// Each access looks the memory up: a canonical::Values call's, where guest code runs between its
+    /// lowering and its lift with no point that drops a view.
+    None,
+    /// A direct call's: the first access after guest code looks the memory up once and keeps the view,
+    /// which every `realloc` renews and the call drops after its callee or its host body
+    /// (IGuestMemoryAccess::dropView()).
+    Whole,
+};
+
 /// An instance's linear memory and `realloc` reached through its store (A2, R4): every access copies,
 /// bounds-checked against the memory's size at that moment, and `realloc` runs with the instance's
 /// `may_leave` cleared, the store re-checked after it.
@@ -120,42 +285,186 @@ class GuestMemory final: public canonical::IGuestMemoryAccess
     /// @param store The store holding the memory; outlives this.
     /// @param memory The memory.
     /// @param realloc The instance's `realloc`, if its options give one.
-    /// @param instance The component instance whose `may_leave` the `realloc` clears.
+    /// @param instance The state of the component instance whose `may_leave` the `realloc` clears; outlives
+    ///        this, as the store keeps it.
+    /// @param viewing Whether its accesses go through a view of the whole memory (a direct call's).
+    /// @param bytes Where a view is renewed from, the store's memoryBytes() of @p memory, which a direct
+    ///        call's plan holds and which outlives this; null to look the memory up at each renewal.
     GuestMemory(ComponentStore& store,
                 isoline::api::Memory memory,
                 std::optional<isoline::api::Function> realloc,
-                uint32_t instance) noexcept:
+                ComponentInstanceState& instance,
+                MemoryViewing viewing,
+                isoline::api::MemoryBytes const* bytes = nullptr) noexcept:
         _store { &store },
         _memory { std::move(memory) },
         _realloc { std::move(realloc) },
-        _instance { instance }
+        _instance { &instance },
+        _viewing { viewing },
+        _bytes { bytes }
     {
     }
 
-    [[nodiscard]] std::expected<void, canonical::Trap> read(uint32_t address,
-                                                            std::span<std::byte> out) override;
-    [[nodiscard]] std::expected<void, canonical::Trap> write(uint32_t address,
-                                                             std::span<std::byte const> bytes) override;
     /// @return As IGuestMemoryAccess::reallocate(); CannotLeave from its own check is the callee's
-    ///         (a lowered import it calls), and CannotEnter when the store locked down meanwhile.
+    ///         (a lowered import it calls), and CannotEnter when the store locked down meanwhile. A view
+    ///         is renewed after it, as the write that follows a `realloc` needs one.
     ///         Precondition (checked): the options gave a `realloc`, which validation requires wherever
     ///         one is called.
-    [[nodiscard]] std::expected<uint32_t, canonical::Trap> reallocate(uint32_t old,
-                                                                      uint32_t oldSize,
-                                                                      uint32_t alignment,
-                                                                      uint32_t newSize) override;
+    [[nodiscard]] ISOLINE_HOT std::expected<uint32_t, canonical::Trap> reallocate(uint32_t old,
+                                                                                  uint32_t oldSize,
+                                                                                  uint32_t alignment,
+                                                                                  uint32_t newSize) override;
     [[nodiscard]] std::expected<void, canonical::Trap> poll() override;
-    [[nodiscard]] uint64_t size() override;
+
+    /// Gives the accesses a view of the whole memory, when viewing and the memory is not empty: one look-up,
+    /// or none with the plan's MemoryBytes, for a caller that knows accesses follow.
+    void renewView() noexcept
+    {
+        if (_viewing != MemoryViewing::Whole)
+            return;
+        if (_bytes != nullptr)
+        {
+            auto const whole = _bytes->view();
+            Require(whole.has_value()); // a direct call runs while its store lives
+            view(*whole);
+        }
+        else
+            renewViewFromStore();
+    }
+
+  protected:
+    [[nodiscard]] std::expected<void, canonical::Trap> readAccess(uint32_t address,
+                                                                  std::span<std::byte> out) override;
+    [[nodiscard]] std::expected<void, canonical::Trap> writeAccess(uint32_t address,
+                                                                   std::span<std::byte const> bytes) override;
+    [[nodiscard]] uint64_t sizeAccess() override;
 
   private:
+    /// renewView() through the store's memoryView(), for a memory no plan holds the bytes of.
+    void renewViewFromStore() noexcept;
+
+    /// The trap a `realloc` that failed with @p error ends the lowering in: out of line, as reallocate()'s
+    /// common case never reaches it.
+    /// @throws std::bad_alloc When its message cannot be stored.
+    [[nodiscard]] ISOLINE_COLD canonical::Trap failedRealloc(isoline::api::CallError const& error);
+
     /// The @p length bytes at @p address, when they lie in the memory and are not empty; else none.
     [[nodiscard]] std::span<std::byte> range(uint32_t address, std::size_t length);
 
     ComponentStore* _store;
     isoline::api::Memory _memory;
     std::optional<isoline::api::Function> _realloc;
-    uint32_t _instance;
+    ComponentInstanceState* _instance;
+    MemoryViewing _viewing;
+    isoline::api::MemoryBytes const* _bytes; ///< Where views are renewed from; null to look it up.
 };
+
+/// The handle operations of a direct call, whose type holds no handle (directPlanOf(),
+/// IHostCallee::directFor()), and so of a call that may push no Task: none of them is ever asked for, and
+/// one asked for would observe a task the call does not have, a contract violation (checked).
+class NoHandleOps final: public canonical::HandleOps
+{
+  public:
+    [[nodiscard]] std::expected<canonical::ResourceValue, canonical::Trap> liftOwn(
+        types::ResourceTypeId type, uint32_t index) noexcept override;
+    [[nodiscard]] std::expected<canonical::ResourceValue, canonical::Trap> liftBorrow(
+        types::ResourceTypeId type, uint32_t index) noexcept override;
+    [[nodiscard]] std::expected<uint32_t, canonical::Trap> lowerOwn(
+        types::ResourceTypeId type, canonical::ResourceValue value) noexcept override;
+    [[nodiscard]] std::expected<uint32_t, canonical::Trap> lowerBorrow(
+        types::ResourceTypeId type, canonical::ResourceValue value) noexcept override;
+};
+
+/// One direct call in progress (D7's typed route), whose caller lowers the arguments and lifts the results
+/// itself, between its steps and with no call through a function pointer: canonLift()'s invocation scope,
+/// task (when its plan needs one), re-checks, `post-return` and lockdown, for the function of the plan.
+/// canonLiftDirect() runs the steps in order.
+class DirectCall
+{
+  public:
+    /// Opens the invocation and counts the store's call. Precondition (its caller's, which
+    /// ComponentInstance::callDirect() checks): the store is not locked down, and @p plan is of it.
+    /// @param store The store; outlives the call.
+    /// @param plan The plan of the function called (directPlanOf()); outlives the call.
+    /// @throws std::bad_alloc When the task cannot be stored.
+    ISOLINE_ALWAYS_INLINE DirectCall(ComponentStore& store, DirectPlan const& plan);
+    DirectCall(DirectCall const&) = delete;
+    DirectCall& operator=(DirectCall const&) = delete;
+    DirectCall(DirectCall&&) = delete;
+    DirectCall& operator=(DirectCall&&) = delete;
+    ~DirectCall();
+
+    /// Runs @p step, the caller's lowering or lifting, on the callee's side, the store marked as running
+    /// caller code (CallerCode::Running) meanwhile: code that may not call into the store, whose memory
+    /// the call holds a view of (ComponentStore::enterCall() checks).
+    /// @param step `std::expected<void, CallError>(canonical::LiftContext&)`.
+    /// @return What it returned.
+    template <typename Step>
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE std::expected<void, CallError> runCallerCode(Step& step)
+    {
+        _store->setCallerCode(CallerCode::Running);
+        auto ran = step(_context);
+        _store->setCallerCode(CallerCode::Outside);
+        return ran;
+    }
+
+    /// Calls the callee's core function with @p values, which the caller lowered (checked: as many each
+    /// way as the plan says). Every host function of the store re-checks after its host returns, and every
+    /// realloc after itself, so a core call that succeeded left the store as it found it.
+    /// @return Nothing, or the trap or host failure it ended in.
+    [[nodiscard]] std::expected<void, CallError> callCallee(DirectValues values);
+
+    /// How the core call of the callee failed, for the caller: arguments the caller's lower wrote that are
+    /// not of the plan's core types are the caller's ArgumentMismatch, which
+    /// the core store refused before anything ran; anything else as fromCallError().
+    [[nodiscard]] ISOLINE_COLD CallError calleeError(isoline::api::CallError const& error);
+
+    /// Ends the call once its results are lifted: resolves the task, re-checks the store (the lift is the
+    /// caller's code), and runs `post-return` with @p values, re-checking after it.
+    /// @return Nothing, or the trap it ended in.
+    [[nodiscard]] std::expected<void, CallError> finish(DirectValues values);
+
+    /// Locks the store down, as a failed canon_lift does.
+    void lockDown() noexcept;
+
+  private:
+    /// The callee's memory, given a view of the whole of it, when its options give one.
+    [[nodiscard]] GuestMemory* viewingMemory(ComponentStore& store, DirectPlan const& plan) noexcept;
+
+    ComponentStore* _store;
+    DirectPlan const* _plan;
+    isoline::api::BoundInvocationScope _scope; ///< The store outlives the call.
+    std::optional<TaskId> _task;
+    NoHandleOps _handles {};
+    std::optional<GuestMemory> _memory;
+    canonical::LiftContext _context;
+};
+
+/// canonLift() for a caller that lowers the arguments and lifts the results itself, from and into its own
+/// values, with no canonical::Values between (D7's typed route), calling @p lower and @p lift directly: the
+/// steps of DirectCall, for the function of @p plan, whose type holds no handle, so that no own or borrow
+/// crosses the call and no handle table is touched. Precondition (its caller's, which
+/// ComponentInstance::callDirect() checks): the store is not locked down, and @p plan is of it. Neither
+/// @p lower nor @p lift calls into the store (checked: DirectCall::runCallerCode()).
+/// @param store The store.
+/// @param plan The plan of the function called (directPlanOf()).
+/// @param values Its core values (checked: as many each way as @p plan says).
+/// @param lower Lowers the arguments into them: `std::expected<void, CallError>(canonical::LiftContext&)`.
+/// @param lift Lifts the results from them, as @p lower.
+/// @return Nothing, or the trap or host failure the call ended in; the store is locked down then.
+template <typename Lower, typename Lift>
+[[nodiscard]] ISOLINE_ALWAYS_INLINE inline std::expected<void, CallError> canonLiftDirect(
+    ComponentStore& store, DirectPlan const& plan, DirectValues values, Lower& lower, Lift& lift) noexcept
+{
+    auto call = DirectCall { store, plan };
+    auto outcome = call.runCallerCode(lower)
+                       .and_then([&] { return call.callCallee(values); })
+                       .and_then([&] { return call.runCallerCode(lift); })
+                       .and_then([&] { return call.finish(values); });
+    if (!outcome)
+        call.lockDown();
+    return outcome;
+}
 
 /// The core function `canon lower` makes of a component function (definitions.py's canon_lower,
 /// synchronous): a host function of the core store. It traps CannotEnter in a locked-down store and
@@ -182,7 +491,12 @@ class LoweredFunction final: public isoline::api::IHostFunction
         _caller { caller },
         _type { type },
         _options { std::move(options) },
-        _callee { std::move(callee) }
+        _callee { std::move(callee) },
+        _direct { directOf(caller, type, _callee) },
+        _directCap { _direct == nullptr
+                         ? std::nullopt
+                         : std::get<std::shared_ptr<IHostCallee>>(_callee)->maxArgumentBytes() },
+        _result { resultPassing(caller, type) }
     {
     }
 
@@ -194,6 +508,28 @@ class LoweredFunction final: public isoline::api::IHostFunction
   private:
     [[nodiscard]] std::expected<void, CallError> run(std::span<isoline::api::Value const> args,
                                                      std::span<isoline::api::Value> results);
+    /// run() for a host callee's direct route.
+    [[nodiscard]] std::expected<void, CallError> runDirect(std::span<isoline::api::Value const> args,
+                                                           std::span<isoline::api::Value> results);
+    /// The direct route of @p callee for a caller of @p type on @p caller: a host callee's, or null. A call
+    /// that keeps a Task (needsTaskOf()) takes the Values route, which pushes one: the direct route pushes
+    /// none, so a type P12 makes need one leaves it here alone.
+    [[nodiscard]] static IDirectHostCallee* directOf(InstanceSide const& caller,
+                                                     types::FunctionTypeId type,
+                                                     ComponentFunction const& callee) noexcept
+    {
+        auto const* const host = std::get_if<std::shared_ptr<IHostCallee>>(&callee);
+        auto const& info = (*caller.arena)[type];
+        if (host == nullptr || needsTaskOf(info) == NeedsTask::Yes)
+            return nullptr;
+        return (*host)->directFor(*caller.arena, info);
+    }
+
+    /// How the results of a function of @p type on @p caller pass back: flat, or where its last argument
+    /// points (lower_flat_values's out_param).
+    [[nodiscard]] static Passing resultPassing(InstanceSide const& caller,
+                                               types::FunctionTypeId type) noexcept;
+
     /// The budget the arguments are lifted into: a host callee's own cap within the store's, or the
     /// store's.
     [[nodiscard]] std::shared_ptr<canonical::LiveBytesBudget> argumentBudget() const;
@@ -203,7 +539,26 @@ class LoweredFunction final: public isoline::api::IHostFunction
     types::FunctionTypeId _type;
     ResolvedOptions _options;
     ComponentFunction _callee;
+    /// The host callee's direct route for this caller (IHostCallee::directFor()), decided once; null for a
+    /// lifted callee, or one the Values route reaches.
+    IDirectHostCallee* _direct;
+    std::optional<uint64_t> _directCap; ///< The direct route's IHostCallee::maxArgumentBytes(), asked once.
+    Passing _result;                    ///< How the results pass back (resultPassing()), decided once.
 };
+
+/// The error of a store that locked down or holds a pending trap after guest or host code returned: what a
+/// host swallowed reaches the caller still (D6). Nothing when it is live and nothing is pending.
+/// @param store The store.
+/// @return Nothing; or the pending trap, or CannotEnter.
+[[nodiscard]] ISOLINE_COLD std::expected<void, CallError> recheckFailure(ComponentStore& store);
+
+/// recheckStore()'s common case inline: a live store with nothing pending; else recheckFailure().
+[[nodiscard]] inline std::expected<void, CallError> recheckStore(ComponentStore& store)
+{
+    if (!store.pendingTrap().isPending() && store.state() != StoreState::LockedDown)
+        return {};
+    return recheckFailure(store);
+}
 
 /// The core function type a lowered function of @p type has (canonical::flattenFunction, Lower).
 /// @param side The caller's types.
@@ -219,13 +574,95 @@ class LoweredFunction final: public isoline::api::IHostFunction
 /// @param pending The store's carrier.
 /// @return The call's error.
 /// @throws std::bad_alloc When a trap's message cannot be stored.
-[[nodiscard]] CallError fromCallError(isoline::api::CallError const& error, canonical::PendingTrap& pending);
+[[nodiscard]] ISOLINE_COLD CallError fromCallError(isoline::api::CallError const& error,
+                                                   canonical::PendingTrap& pending);
 
 /// The trap a call error is where only a trap can be reported (a `realloc`, a destructor): a host
 /// failure becomes the core HostTrap's trap.
 /// @param error The error.
 /// @return The trap.
 /// @throws std::bad_alloc When its message cannot be stored.
-[[nodiscard]] canonical::Trap asTrap(CallError error);
+[[nodiscard]] ISOLINE_COLD canonical::Trap asTrap(CallError error);
+
+// DirectCall's steps, inline: a direct caller's call runs them with no call of its own (Task 23b).
+
+inline DirectCall::DirectCall(ComponentStore& store, DirectPlan const& plan):
+    _store { &store },
+    _plan { &plan },
+    _scope { store.coreStore().openBoundInvocation(
+        isoline::api::ComponentRuntimeAccess::boundInvocationKey()) },
+    _task { plan.needsTask() == NeedsTask::Yes ? std::optional { store.resources().tasks().begin() }
+                                               : std::nullopt },
+    _memory {},
+    _context { .arena = *plan.function()->side.arena,
+               .layouts = plan.function()->side.layouts->all(),
+               .memory = viewingMemory(store, plan),
+               .encoding = plan.function()->options.encoding,
+               .budget = store.liveBytes(),
+               .handles = _handles,
+               .scratch = store.scratch() }
+{
+    store.enterCall();
+}
+
+inline DirectCall::~DirectCall()
+{
+    if (_task)
+        _store->resources().tasks().end(*_task); // uncovered(kept-task)
+    _store->leaveCall();
+}
+
+inline GuestMemory* DirectCall::viewingMemory(ComponentStore& store, DirectPlan const& plan) noexcept
+{
+    auto const& options = plan.function()->options;
+    if (!options.memory)
+        return nullptr;
+    return &_memory.emplace(
+        store, *options.memory, options.realloc, *plan.instance(), MemoryViewing::Whole, plan.memory());
+}
+
+inline std::expected<void, CallError> DirectCall::callCallee(DirectValues values)
+{
+    Require(values.args.size() == _plan->params() && values.results.size() == _plan->results());
+    auto const called = _store->coreStore().call(_plan->function()->core, values.args, values.results);
+    // The callee is guest code, which may have grown and moved the memory its results are lifted from:
+    // renewed at once where they are read from it.
+    if (_memory)
+    {
+        _memory->dropView();
+        if (_plan->result() == Passing::Indirect)
+            _memory->renewView();
+    }
+    if (!called)
+        return std::unexpected { calleeError(called.error()) };
+    return {};
+}
+
+inline std::expected<void, CallError> DirectCall::finish(DirectValues values)
+{
+    if (_task)
+        // uncovered-begin(kept-task)
+        if (auto resolved = _store->resources().tasks().resolve(*_task); !resolved)
+            return std::unexpected { CallError { std::move(resolved.error()) } };
+    // uncovered-end(kept-task)
+    // As liftedCall() before post-return: the lift is the caller's code.
+    if (auto checked = recheckStore(*_store); !checked)
+        return checked; // uncovered(defence)
+    if (_plan->postReturn() == PostReturn::None)
+        return {};
+    {
+        auto const cleared = MayLeaveCleared { *_plan->instance() };
+        if (auto called =
+                _store->coreStore().call(*_plan->function()->options.postReturn, values.results, {});
+            !called)
+            return std::unexpected { fromCallError(called.error(), _store->pendingTrap()) };
+    }
+    return recheckStore(*_store);
+}
+
+inline void DirectCall::lockDown() noexcept
+{
+    _store->lockDown();
+}
 
 } // namespace isoline::component::runtime

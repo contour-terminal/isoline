@@ -251,6 +251,36 @@ template <typename T>
 
 } // namespace
 
+namespace
+{
+/// Whether code outside the component runtime can make a BoundInvocationKey through @p Access.
+template <typename Access>
+concept MakesBoundInvocationKey = requires { Access::boundInvocationKey(); };
+} // namespace
+
+TEST_CASE("Calls.boundInvocationKeyIsAPasskey")
+{
+    // Only runtime::DirectCall, whose caller checked the store is alive, makes a key: the factory is private.
+    STATIC_REQUIRE_FALSE(MakesBoundInvocationKey<isoline::api::ComponentRuntimeAccess>);
+}
+
+TEST_CASE("Calls.directCallsNeedATaskOnlyWhereOneIsObserved")
+{
+    // A direct call pushes a Task only where something may observe it: a handle (a borrow lent to it, a
+    // handle naming it) or an async call's built-ins. A plan carries the decision (DirectPlan::needsTask).
+    using isoline::component::runtime::NeedsTask;
+    using isoline::component::runtime::needsTaskOf;
+    auto type = isoline::component::types::FunctionTypeInfo {};
+    CHECK(needsTaskOf(type) == NeedsTask::No);
+    type.handles = isoline::component::types::HandleContent::Own;
+    CHECK(needsTaskOf(type) == NeedsTask::Yes);
+    type.handles = isoline::component::types::HandleContent::Borrow;
+    CHECK(needsTaskOf(type) == NeedsTask::Yes);
+    type.handles = isoline::component::types::HandleContent::None;
+    type.asyncness = isoline::component::binary::Asyncness::Async;
+    CHECK(needsTaskOf(type) == NeedsTask::Yes);
+}
+
 TEST_CASE("Calls.identityRoundTrip")
 {
     auto const engine = GENERATE(from_range(Engines));
@@ -1293,7 +1323,10 @@ TEST_CASE("Calls.encodingsRoundTrip")
 TEST_CASE("Calls.guestMemoryChecksEveryAccess")
 {
     // GuestMemory bounds every access by the memory's size at that moment, polls the store, and runs no
-    // realloc in a locked-down store.
+    // realloc in a locked-down store: through the store each time, and through a view of the whole memory
+    // (a direct call's) alike.
+    using isoline::component::runtime::MemoryViewing;
+    auto const viewing = GENERATE(MemoryViewing::None, MemoryViewing::Whole);
     auto const bytes = singleModuleComponent(
         R"((module
       (memory (export "mem") 1)
@@ -1306,8 +1339,9 @@ TEST_CASE("Calls.guestMemoryChecksEveryAccess")
     auto& store = *harness.store;
     auto const instance = harness.instance();
     auto const& f = liftedExport(store, instance, "f");
-    auto memory =
-        isoline::component::runtime::GuestMemory { store, *f.options.memory, f.options.realloc, instance };
+    auto memory = isoline::component::runtime::GuestMemory {
+        store, *f.options.memory, f.options.realloc, store.instanceState(instance), viewing
+    };
     CHECK(memory.size() == 65536);
     auto two = std::array<std::byte, 2> {};
     CHECK(memory.read(65534, two).has_value());
@@ -1333,6 +1367,44 @@ TEST_CASE("Calls.guestMemoryChecksEveryAccess")
     }
     store.lockDown();
     CHECK(trapIn(memory.reallocate(0, 0, 1, 8)).code == TrapCode::CannotEnter);
+}
+
+TEST_CASE("Calls.guestMemoryViewFollowsTheMemory")
+{
+    // A view of the whole memory follows it as it grows: a realloc that grows it renews the view, so its
+    // block past the old end is written; a grow by the host shows once the view is dropped.
+    using isoline::component::runtime::MemoryViewing;
+    auto const bytes = singleModuleComponent(
+        R"((module
+      (memory (export "mem") 1)
+      (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+        (drop (memory.grow (i32.const 1)))
+        (i32.const 65536))
+      (func (export "f")))
+    )",
+        {},
+        { LiftedExport { .name = "f", .params = {}, .memory = CanonicalMemory::MemoryAndRealloc } });
+    auto harness = Harness { bytes };
+    auto& store = *harness.store;
+    auto const instance = harness.instance();
+    auto const& f = liftedExport(store, instance, "f");
+    auto memory = isoline::component::runtime::GuestMemory {
+        store, *f.options.memory, f.options.realloc, store.instanceState(instance), MemoryViewing::Whole
+    };
+    auto two = std::array { std::byte { 7 }, std::byte { 9 } };
+    CHECK(memory.size() == 65536);
+    CHECK(memory.write(10, two).has_value());
+    CHECK(memory.reallocate(0, 0, 1, 2)
+          == std::expected<uint32_t, isoline::component::canonical::Trap> { 65536 });
+    CHECK(memory.size() == uint64_t { 131072 });
+    CHECK(memory.write(65536, two).has_value());
+    REQUIRE(store.coreStore().growMemory(*f.options.memory, 1).has_value());
+    CHECK(memory.size() == uint64_t { 131072 }); // the view, until it is dropped
+    memory.dropView();
+    CHECK(memory.size() == uint64_t { 196608 });
+    auto back = std::array<std::byte, 2> {};
+    CHECK(memory.read(65536, back).has_value());
+    CHECK(back == two);
 }
 
 TEST_CASE("Calls.hostCalleeRefusedInALockedDownStore")
