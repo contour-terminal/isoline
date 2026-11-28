@@ -1209,6 +1209,11 @@ Flow leaveTrapped(Context& context, uint64_t stepsLeft, Trap trap) noexcept
     return leaveAbruptly(context, stepsLeft, Abrupt { trap });
 }
 
+Flow leaveTrappedWith(Context& context, uint64_t stepsLeft, TrapCode code) noexcept
+{
+    return leaveTrapped(context, stepsLeft, Trap { code });
+}
+
 Flow leaveAbruptly(Context& context, uint64_t stepsLeft, Abrupt abrupt) noexcept
 {
     context.gate.commit(stepsLeft);

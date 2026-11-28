@@ -202,6 +202,16 @@ void dropElementSegment(Context& context, uint32_t segment) noexcept;
 /// @return Flow::Trapped.
 [[nodiscard]] Flow leaveTrapped(Context& context, uint64_t stepsLeft, runtime::Trap trap) noexcept;
 
+/// Stops execution with a trap of @p code and no detail, out of line, as leaveTrapped() does: what an
+/// operation's body calls on its unlikely trapping path, so that the trap is made out of line too, and the
+/// handler or loop that inlines the body keeps no frame slot for it (a Trap passed by value takes one, and,
+/// under -fstack-protector-strong, a canary check on every run of the handler).
+/// @param context The invocation.
+/// @param stepsLeft The countdown.
+/// @param code Why it stops.
+/// @return Flow::Trapped.
+[[nodiscard]] Flow leaveTrappedWith(Context& context, uint64_t stepsLeft, runtime::TrapCode code) noexcept;
+
 /// Stops execution with @p abrupt, out of line: commits the countdown to the store, as every way out of
 /// running code does, and records how it ended.
 /// @param context The invocation.

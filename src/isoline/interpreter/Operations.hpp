@@ -708,8 +708,7 @@ template <OperationId Id>
     if constexpr (Addressing == binary::AddressType::I32)
         address = static_cast<uint32_t>(slot);
     if (!accessFits<Addressing, Width>(address, offset, size)) [[unlikely]]
-        return leaveTrapped(
-            *state.context, state.stepsLeft, runtime::Trap { runtime::TrapCode::OutOfBoundsMemoryAccess });
+        return leaveTrappedWith(*state.context, state.stepsLeft, runtime::TrapCode::OutOfBoundsMemoryAccess);
     auto* const bytes = base + maskedOffset<Width>(address + offset, size);
     if constexpr (Vector && Access.access == binary::MemoryAccessKind::Store)
         storeVectorBytes<Access>(bytes, vectorAt(fp, slotOperand<1>(state.pc)), lane);
@@ -949,8 +948,7 @@ template <OperationId Id>
         auto const index = elementChecked(narrowToAddressType(fp[slotOperand<IndexOperand>(pc)], type),
                                           table.elements.size());
         if (!index) [[unlikely]]
-            return leaveTrapped(
-                context, state.stepsLeft, runtime::Trap { runtime::TrapCode::OutOfBoundsTableAccess });
+            return leaveTrappedWith(context, state.stepsLeft, runtime::TrapCode::OutOfBoundsTableAccess);
         if constexpr (Id == OperationId::TableGet)
             storeReference(table.elements[*index], referenceSlots(fp, slotOperand<0>(pc)));
         else
@@ -1236,8 +1234,7 @@ template <OperationId Id>
     auto* fp = state.fp;
     auto const* pc = state.pc;
     if constexpr (Id == OperationId::Unreachable)
-        return leaveTrapped(
-            *state.context, state.stepsLeft, runtime::Trap { runtime::TrapCode::Unreachable });
+        return leaveTrappedWith(*state.context, state.stepsLeft, runtime::TrapCode::Unreachable);
     else if constexpr (Id == OperationId::Nop)
         return next<Id>(state);
     else if constexpr (Id == OperationId::Move64)
@@ -1332,8 +1329,7 @@ template <OperationId Id>
     else if constexpr (Id == OperationId::RefAsNonNull)
     {
         if (isNullReference(fp[slotOperand<1>(pc)])) [[unlikely]]
-            return leaveTrapped(
-                *state.context, state.stepsLeft, runtime::Trap { runtime::TrapCode::NullReference });
+            return leaveTrappedWith(*state.context, state.stepsLeft, runtime::TrapCode::NullReference);
         moveSlots(fp, slotOperand<0>(pc), slotOperand<1>(pc), 2);
         return next<Id>(state);
     }
