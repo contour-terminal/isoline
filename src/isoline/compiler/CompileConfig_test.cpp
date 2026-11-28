@@ -34,6 +34,8 @@ TEST_CASE("CompileConfig.defaults")
     CHECK(limits.maxLiveSetBits == uint64_t { 1 } << 31U);
     CHECK(limits.artifactBytesPerModuleByte == 4);
     CHECK(limits.artifactBytesFloor == uint64_t { 64 } * 1024);
+    CHECK(limits.artifactBytesPerFunction == 1024);
+    CHECK(limits.artifactBytesPerSwitchTarget == 4);
     auto const config = CompileConfig { TargetDescription {}, ExecutionMode::Production };
     CHECK(config.spectre == SpectreGuard::Enabled);
     CHECK(config.limits == limits);
@@ -56,6 +58,12 @@ TEST_CASE("CompileConfig.equalityCoversEveryField")
     auto limits = base;
     limits.limits.artifactBytesFloor = 1;
     CHECK(limits != base);
+    auto perFunction = base;
+    perFunction.limits.artifactBytesPerFunction = 1;
+    CHECK(perFunction != base);
+    auto perTarget = base;
+    perTarget.limits.artifactBytesPerSwitchTarget = 1;
+    CHECK(perTarget != base);
     auto liveSet = base;
     liveSet.limits.maxLiveSetBits = 1;
     CHECK(liveSet != base);

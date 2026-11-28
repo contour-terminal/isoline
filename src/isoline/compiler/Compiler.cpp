@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <isoline/binary/BodyUnits.hpp>
+#include <isoline/binary/Module.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
@@ -27,6 +28,15 @@ namespace isoline::compiler
 
 namespace
 {
+    /// The labels of every br_table of @p module, each one's default included: what its jump tables take.
+    [[nodiscard]] uint64_t switchTargetsOf(binary::Module const& module) noexcept
+    {
+        auto targets = uint64_t { 0 };
+        for (auto const& function: module.code)
+            targets += function.brTableLabels.size();
+        return targets;
+    }
+
     /// When the passes verify on this build (ISOLINE_COMPILE_VERIFICATION, set by CMake from the build type):
     /// after each pass in a debug build, once after the pipeline in a release one.
     constexpr auto BuildVerification = optimization::Verification::ISOLINE_COMPILE_VERIFICATION;
@@ -117,7 +127,10 @@ namespace
             _arena { arena },
             _cancellation { cancellation },
             _module { module },
-            _cap { artifactCapOf(config.limits, module.sourceBytes()) }
+            _cap { artifactCapOf(config.limits,
+                                 module.sourceBytes(),
+                                 module.module().functions.size(),
+                                 switchTargetsOf(module.module())) }
         {
         }
 
@@ -282,13 +295,22 @@ uint64_t compileReservationOf(uint64_t units) noexcept
     return (CompileBytesPerBodyByte * units) + CompileFunctionOverheadBytes;
 }
 
-uint64_t artifactCapOf(CompileLimits const& limits, uint64_t sourceBytes) noexcept
+uint64_t artifactCapOf(CompileLimits const& limits,
+                       uint64_t sourceBytes,
+                       uint64_t functions,
+                       uint64_t switchTargets) noexcept
 {
     constexpr auto Addressable = uint64_t { std::numeric_limits<uint32_t>::max() };
-    auto const perByte = uint64_t { limits.artifactBytesPerModuleByte };
-    auto const scaled =
-        perByte != 0 && sourceBytes > Addressable / perByte ? Addressable : perByte * sourceBytes;
-    return std::min(std::max(limits.artifactBytesFloor, scaled), Addressable);
+    // Each product saturates at what an offset addresses, and so does their sum.
+    auto const scaled = [](uint64_t factor, uint64_t count) {
+        return factor != 0 && count > Addressable / factor ? Addressable : factor * count;
+    };
+    auto const sum = std::min(std::min(scaled(limits.artifactBytesPerModuleByte, sourceBytes)
+                                           + scaled(limits.artifactBytesPerFunction, functions),
+                                       Addressable)
+                                  + scaled(limits.artifactBytesPerSwitchTarget, switchTargets),
+                              Addressable);
+    return std::min(std::max(limits.artifactBytesFloor, sum), Addressable);
 }
 
 std::expected<machine::MachineFunction, CompileError> selectFunction(FunctionInput const& input,
