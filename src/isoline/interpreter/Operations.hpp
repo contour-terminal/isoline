@@ -1374,22 +1374,29 @@ template <OperationId Id>
     {
         return runStep(state, returnFromFunction, slotOperand<0>(pc));
     }
-    else if constexpr (Id == OperationId::GlobalGet)
+    else if constexpr (Id == OperationId::GlobalGet64 || Id == OperationId::GlobalGet128)
     {
         auto const& global = state.context->store.global(
             state.context->instance->globals[static_cast<std::size_t>(immediateOperand<Id, 0>(pc))]);
         // A global's cell holds the value's words in the slots' own encoding (runtime::encodeWords()).
-        auto const width = slotWidth(slotClassOf(global.type.type));
-        std::ranges::copy(std::span { global.cell.words }.first(width), fp + slotOperand<0>(pc));
+        constexpr auto Width = Id == OperationId::GlobalGet64 ? 1U : 2U;
+        std::ranges::copy(std::span { global.cell.words }.template first<Width>(), fp + slotOperand<0>(pc));
         return next<Id>(state);
     }
-    else if constexpr (Id == OperationId::GlobalSet)
+    else if constexpr (Id == OperationId::GlobalSet64)
+    {
+        // A scalar's cell keeps its second word 0, as the encoding has it: no write of a wider type reaches
+        // it.
+        state.context->store
+            .global(state.context->instance->globals[static_cast<std::size_t>(immediateOperand<Id, 0>(pc))])
+            .cell.words[0] = fp[slotOperand<0>(pc)];
+        return next<Id>(state);
+    }
+    else if constexpr (Id == OperationId::GlobalSet128)
     {
         auto& global = state.context->store.global(
             state.context->instance->globals[static_cast<std::size_t>(immediateOperand<Id, 0>(pc))]);
-        // A scalar takes one slot and leaves the cell's second word 0, as the encoding has it.
-        auto const width = slotWidth(slotClassOf(global.type.type));
-        global.cell.words = { fp[slotOperand<0>(pc)], width == 2 ? fp[slotOperand<0>(pc) + 1] : Slot { 0 } };
+        global.cell.words = { fp[slotOperand<0>(pc)], fp[slotOperand<0>(pc) + 1] };
         return next<Id>(state);
     }
     else if constexpr (Id == OperationId::LoadIndexed || Id == OperationId::StoreIndexed)

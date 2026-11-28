@@ -59,9 +59,12 @@ ISOLINE_INTERPRETER_OPERATION(ReturnCallRef, "return_call_ref", Call, 2, 1, Cont
 ISOLINE_INTERPRETER_OPERATION(Throw, "throw", Special, 1, 1, Exceptions, Unforwardable)
 ISOLINE_INTERPRETER_OPERATION(ThrowRef, "throw_ref", Special, 1, 0, Exceptions, Unforwardable)
 
-// Globals: a slot and the global's index in the module, whatever the global's type
-ISOLINE_INTERPRETER_OPERATION(GlobalGet, "global.get", Special, 1, 1, Variable, Unforwardable)
-ISOLINE_INTERPRETER_OPERATION(GlobalSet, "global.set", Special, 1, 1, Variable, Unforwardable)
+// Globals: a slot and the global's index in the module, one pair per slot width (GlobalGetOperations): a
+// scalar's one slot moves inline, as a local's does (Control); a vector's or a reference's two, out of line.
+ISOLINE_INTERPRETER_OPERATION(GlobalGet64, "global.get64", Special, 1, 1, Control, AfterOperands)
+ISOLINE_INTERPRETER_OPERATION(GlobalSet64, "global.set64", Special, 1, 1, Control, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(GlobalGet128, "global.get128", Special, 1, 1, Variable, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(GlobalSet128, "global.set128", Special, 1, 1, Variable, Unforwardable)
 
 // Loads and stores of memory 0, one per scalar row of binary::MemoryAccessTable (LoweringRows): a Load's
 // destination and address slots, a Store's address and value slots, then the static offset. Memory 0's

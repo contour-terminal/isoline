@@ -494,7 +494,28 @@ TEST_CASE("Lowering.globalsByModuleIndex")
     builder.function(0, {}, code({ i32Const(9), op(0x24, 0), op(0x23, 0), drop(), op(0x23, 1) }));
     auto const module = lowered(validated(builder));
     CHECK(describe(module->functions()[0])
-          == "const64 s0, #9\nglobal.set s0, #0\nglobal.get s0, #0\nglobal.get s0, #1\nreturn s0\n");
+          == "const64 s0, #9\nglobal.set64 s0, #0\nglobal.get64 s0, #0\nglobal.get64 s0, #1\nreturn s0\n");
+}
+
+TEST_CASE("Lowering.globalsBySlotWidth")
+{
+    // A scalar global moves one slot, a vector or a reference two; a scalar's get goes straight into the
+    // local a local.set right after it names.
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = {}, .results = {} });
+    builder.global(GlobalType { .type = binary::I32, .mutability = Mutability::Var }, code({ i32Const(0) }));
+    auto vectorZero = std::vector<uint8_t> { 0xFD, 0x0C };
+    vectorZero.resize(vectorZero.size() + 16, 0x00);
+    builder.global(GlobalType { .type = binary::V128, .mutability = Mutability::Var }, code({ vectorZero }));
+    builder.global(GlobalType { .type = binary::FuncRef, .mutability = Mutability::Var },
+                   code({ { 0xD0, 0x70 } }));
+    builder.function(0,
+                     { binary::I32 },
+                     code({ op(0x23, 1), op(0x24, 1), op(0x23, 2), op(0x24, 2), op(0x23, 0), localSet(0) }));
+    auto const module = lowered(validated(builder));
+    CHECK(describe(module->functions()[0])
+          == "global.get128 s1, #1\nglobal.set128 s1, #1\nglobal.get128 s1, #2\nglobal.set128 s1, #2\n"
+             "global.get64 s0, #0\nreturn s1\n");
 }
 
 TEST_CASE("Lowering.nothingAfterTheFunctionLeaves")

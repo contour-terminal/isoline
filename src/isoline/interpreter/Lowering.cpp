@@ -177,6 +177,14 @@ namespace
     inline constexpr auto SelectOperations =
         std::to_array<OperationId>({ OperationId::Select64, OperationId::Select128, OperationId::Select128 });
 
+    /// The global.get of a global of each SlotClass into a slot, indexed by the class.
+    inline constexpr auto GlobalGetOperations = std::to_array<OperationId>(
+        { OperationId::GlobalGet64, OperationId::GlobalGet128, OperationId::GlobalGet128 });
+
+    /// The global.set of a global of each SlotClass from a slot, indexed by the class.
+    inline constexpr auto GlobalSetOperations = std::to_array<OperationId>(
+        { OperationId::GlobalSet64, OperationId::GlobalSet128, OperationId::GlobalSet128 });
+
     /// The operation of @p table for values of @p type.
     [[nodiscard]] OperationId operationFor(std::span<OperationId const, 3> table,
                                            ValueType const& type) noexcept
@@ -1074,20 +1082,21 @@ namespace
             push(Entry { .type = type });
         }
 
-        /// Lowers global.get of @p global into a fresh slot.
+        /// Lowers global.get of @p global into a fresh slot, or into a local (resultOf()).
         void lowerGlobalGet(uint32_t global)
         {
             auto const type = _context.globalType(global);
-            auto const slot = _top;
-            push(Entry { .type = type });
-            emit(OperationId::GlobalGet, { slot }, { global });
+            auto const operation = operationFor(GlobalGetOperations, type);
+            auto const result = resultOf(operation, type, _top);
+            emit(operation, { result.slot }, { global });
+            pushResult(result);
         }
 
         /// Lowers global.set of @p global from the operand on top.
         void lowerGlobalSet(uint32_t global)
         {
             auto value = pop();
-            emit(OperationId::GlobalSet, { readable(value) }, { global });
+            emit(operationFor(GlobalSetOperations, value.type), { readable(value) }, { global });
         }
 
         /// Lowers call, call_indirect, call_ref and their return_call twins (CallTable): the arguments are

@@ -1560,6 +1560,15 @@ TEST_CASE("Interpreter.everyOperationAgreesWithTheReference")
         globals.global(GlobalType { .type = binary::I64, .mutability = Mutability::Var }, i64Const(5));
         agreement.check(globals, { {}, {}, {} });
     }
+    {
+        // A vector global moves two slots each way (GlobalGet128, GlobalSet128).
+        auto vectorGlobal = functionOf(
+            { binary::V128 }, { binary::V128 }, {}, code({ localGet(0), op(0x24, 0), op(0x23, 0) }));
+        auto vectorZero = std::vector<uint8_t> { 0xFD, 0x0C };
+        vectorZero.resize(vectorZero.size() + 16, 0x00);
+        vectorGlobal.global(GlobalType { .type = binary::V128, .mutability = Mutability::Var }, vectorZero);
+        agreement.check(vectorGlobal, { { V128 { .lanes = { 7, 8 } } } });
+    }
     agreement.check(
         functionOf({}, { binary::I32 }, {}, code({ blockOf(0x02, noValues(), br(0)), i32Const(3) })), { {} });
     agreement.check(

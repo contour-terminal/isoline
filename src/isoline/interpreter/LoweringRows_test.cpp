@@ -187,8 +187,8 @@ struct SpecialRowCase
     add(Opcode::LocalTee,
         functionOf({ binary::I32, binary::I32 }, {}, {}, code({ localGet(1), op(0x22, 0), op(0x1A) })),
         "move64 s0, s1\nreturn s2\n");
-    add(Opcode::GlobalGet, withGlobal, "global.get s0, #0\nglobal.set s0, #0\nreturn s0\n");
-    add(Opcode::GlobalSet, withGlobal, "global.get s0, #0\nglobal.set s0, #0\nreturn s0\n");
+    add(Opcode::GlobalGet, withGlobal, "global.get64 s0, #0\nglobal.set64 s0, #0\nreturn s0\n");
+    add(Opcode::GlobalSet, withGlobal, "global.get64 s0, #0\nglobal.set64 s0, #0\nreturn s0\n");
     add(Opcode::I32Const, functionOf({}, { binary::I32 }, {}, i32Const(7)), "const64 s0, #7\nreturn s0\n");
     add(Opcode::MemorySize,
         withMemory(functionOf({}, { binary::I32 }, {}, { 0x3F, 0x00 })),

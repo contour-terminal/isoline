@@ -58,10 +58,11 @@ enum class OperationForm : uint8_t
 /// the switch dispatch runs them inline or out of line (OperationFamilyTable).
 enum class OperationFamily : uint8_t
 {
-    Control,    ///< Moves, constants, branches, calls and leaving the function.
+    Control,    ///< Moves (a scalar global's too), constants, branches, calls and leaving the function.
     Numeric,    ///< The numeric operations and their immediate twins.
-    Variable,   ///< The instance's state reached through the store: globals, memories other than memory 0,
-                ///< tables, segments, references to its functions and types, and the bulk operations.
+    Variable,   ///< The instance's state reached through the store: wide globals, memories other than
+                ///< memory 0, tables, segments, references to its functions and types, and the bulk
+                ///< operations.
     Memory,     ///< Linear memory access.
     Simd,       ///< The vector operations.
     Exceptions, ///< Throwing and catching.
