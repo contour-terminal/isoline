@@ -5,6 +5,8 @@
 #     cmake -DPROFDATA=<llvm-profdata> -DCOV=<llvm-cov> -DPYTHON=<python3> -DOBJECTS_FILE=<one binary per line>
 #           -DIGNORE_REGEX=<regex> -DPROFILE_DIR=<dir of *.profraw or *.profdata> -DOUTPUT_DIR=<dir> -DSOURCE_DIR=<Isoline>
 #           -P IsolineCoverageReport.cmake
+# and RATCHET=OFF from isoline_coverage_report, which writes the report alone: the ratchet is x86-64's, and an
+# arm64 report covers the files only arm64 builds (CI uploads it for merging with x86-64's).
 # llvm-cov warns "N functions have mismatched data", which is benign: a binary that includes a header's
 # inline or constexpr function without emitting it (it calls none, or only in constant evaluation, as the
 # spec runner does FeatureSet::all()) carries clang's placeholder record for it, of hash 0 and all counts
@@ -65,6 +67,9 @@ foreach(format IN ITEMS text lcov)
     endif()
 endforeach()
 run("${COV}" show ${common} -format=html "-output-dir=${OUTPUT_DIR}/coverage-html")
+if(DEFINED RATCHET AND NOT RATCHET)
+    return()
+endif()
 # coverage-totals.json is the coverage badge's input (scripts/badges.py).
 run("${PYTHON}" -I "${SOURCE_DIR}/scripts/coverage-check.py" "${OUTPUT_DIR}/coverage.json"
     "${SOURCE_DIR}/coverage-baseline.txt" --totals "${OUTPUT_DIR}/coverage-totals.json")
