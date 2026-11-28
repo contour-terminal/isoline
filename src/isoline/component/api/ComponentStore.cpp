@@ -176,9 +176,16 @@ namespace
     class LinkedFunction final: public runtime::IHostCallee
     {
       public:
-        LinkedFunction(StoreState& state, std::shared_ptr<IHostComponentFunction> function) noexcept:
-            _state { &state }, _function { std::move(function) }
+        LinkedFunction(StoreState& state,
+                       std::shared_ptr<IHostComponentFunction> function,
+                       std::optional<uint64_t> maxCallBytes) noexcept:
+            _state { &state }, _function { std::move(function) }, _maxCallBytes { maxCallBytes }
         {
+        }
+
+        [[nodiscard]] std::optional<uint64_t> maxArgumentBytes() const noexcept override
+        {
+            return _maxCallBytes;
         }
 
         [[nodiscard]] std::expected<void, isoline::api::HostFailure> call(
@@ -217,11 +224,27 @@ namespace
       private:
         StoreState* _state;
         std::shared_ptr<IHostComponentFunction> _function;
+        std::optional<uint64_t> _maxCallBytes; ///< Its FunctionTypeSpec::maxCallBytes.
     };
 
+    /// Whether the borrow @p value the host passes names a live resource: one of a host-implemented type (its
+    /// representation is the host's business), or of a guest-implemented one while the host holds an own of
+    /// it. A borrow kept past its own's drop, or one built by hand, would hand the guest a representation it
+    /// freed. The host is never lent a borrow of a guest-implemented type: a host function's types name only
+    /// the linker's resources, which a store binds to host-implemented types.
+    [[nodiscard]] bool isLiveBorrow(StoreState const& state,
+                                    runtime::ComponentStore& store,
+                                    ResourceValue const& value)
+    {
+        return std::holds_alternative<runtime::HostImplementor>(store.resources().types()[value.type])
+               || hostHoldsIn(state, value) > 0;
+    }
+
     /// Whether every handle of @p args is of the runtime resource type its type names in @p side: what
-    /// lowering would trap on (WrongResource) otherwise. Values whose types hold no handle are skipped.
-    [[nodiscard]] std::expected<void, ComponentCallError> checkHandles(runtime::ComponentStore& store,
+    /// lowering would trap on (WrongResource) otherwise; and every borrow of a guest-implemented type
+    /// alive (isLiveBorrow()). Values whose types hold no handle are skipped.
+    [[nodiscard]] std::expected<void, ComponentCallError> checkHandles(StoreState const& state,
+                                                                       runtime::ComponentStore& store,
                                                                        runtime::InstanceSide const& side,
                                                                        canonical::Values const& args)
     {
@@ -247,6 +270,13 @@ namespace
                         std::format("a handle of resource type {}, where {} is expected",
                                     value.type.value,
                                     expected.value)) };
+                if (type.kind == types::ValueKind::Borrow && !isLiveBorrow(state, store, value))
+                    return std::unexpected { argumentMismatch(
+                        canonical::ValueErrorCode::TypeMismatch,
+                        std::format("[{}]", root),
+                        std::format("a borrow of resource {} of type {}, which the host holds no own of",
+                                    value.rep,
+                                    value.type.value)) };
                 continue;
             }
             for (auto const child: view.children())
@@ -257,7 +287,8 @@ namespace
 
     /// Whether @p args fit the parameters of @p type in @p side: its arena, one root per parameter, each of
     /// the parameter's type, every handle of its resource type.
-    [[nodiscard]] std::expected<void, ComponentCallError> checkArguments(runtime::ComponentStore& store,
+    [[nodiscard]] std::expected<void, ComponentCallError> checkArguments(StoreState const& state,
+                                                                         runtime::ComponentStore& store,
                                                                          ComponentLimits const& limits,
                                                                          runtime::InstanceSide const& side,
                                                                          types::FunctionTypeId type,
@@ -285,7 +316,7 @@ namespace
                                                           std::format("[{}]", index),
                                                           std::move(equal.error().message)) };
         }
-        return checkHandles(store, side, args);
+        return checkHandles(state, store, side, args);
     }
 
     /// The type of the function a component exports at @p path (ComponentInstance::function()'s paths),
@@ -482,7 +513,8 @@ std::expected<canonical::Values, ComponentCallError> ComponentInstance::call(
     auto& store = state->runtime;
     if (store.state() == runtime::StoreState::LockedDown)
         return std::unexpected { callError(ComponentCallFailure::LockedDown) };
-    if (auto checked = checkArguments(store, state->limits, function._side, function._type, args); !checked)
+    if (auto checked = checkArguments(*state, store, state->limits, function._side, function._type, args);
+        !checked)
         return std::unexpected { std::move(checked.error()) };
     // The owns passed go to the guest's table: the host must hold each, and holds it no more.
     auto const owns = runtime::ownsOf(args);
@@ -712,9 +744,9 @@ bool ComponentStore::isLockedDown() const noexcept
 }
 
 std::shared_ptr<runtime::IHostCallee> ComponentStore::hostCallee(
-    StoreState& state, std::shared_ptr<IHostComponentFunction> function)
+    StoreState& state, std::shared_ptr<IHostComponentFunction> function, std::optional<uint64_t> maxCallBytes)
 {
-    return std::make_shared<LinkedFunction>(state, std::move(function));
+    return std::make_shared<LinkedFunction>(state, std::move(function), maxCallBytes);
 }
 
 std::expected<ComponentInstance, InstantiateComponentError> ComponentStore::instantiate(
