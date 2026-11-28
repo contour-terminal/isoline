@@ -779,7 +779,7 @@ template <OperationId Id>
     else if constexpr (Addressing == binary::AddressType::I32)
         address = static_cast<uint32_t>(slot);
     auto* bytes = base;
-    if constexpr (Addressing == binary::AddressType::I32 && HasOptimizationBarrier)
+    if constexpr (Addressing == binary::AddressType::I32 && runtime::HasOptimizationBarrier)
     {
         // One subtraction for the check and the mask (bytesLeftAfter()): the barrier keeps the mask computed
         // from the data on the path the check lets through.

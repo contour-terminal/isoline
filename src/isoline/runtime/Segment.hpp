@@ -2,6 +2,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -73,31 +74,79 @@ enum class RangeWidth : uint8_t
             ///< twins).
 };
 
-/// Whether @p count items from @p offset fit in @p size, as fits() decides it, for offsets and counts of
-/// @p Width: a narrow range's end cannot overflow, so it is one sum and one compare.
-template <RangeWidth Width>
-[[nodiscard]] constexpr bool rangeFits(uint64_t offset, uint64_t count, uint64_t size) noexcept
+/// Whether the compiler has an optimization barrier (barrierValue()): an empty GNU assembly statement.
+#if defined(__GNUC__) || defined(__clang__)
+inline constexpr auto HasOptimizationBarrier = true;
+#else
+inline constexpr auto HasOptimizationBarrier = false;
+#endif
+
+/// @p value, which the compiler can no longer relate to anything it knows of it: where
+/// HasOptimizationBarrier, it passes through an empty assembly statement that takes it in a register and
+/// gives it back. A mask computed from the bound a branch already tested is then still computed, from the
+/// data, on the path the branch takes, where the compiler would otherwise know it and fold it away.
+/// @param value The value.
+/// @return The same value.
+[[nodiscard]] inline int64_t barrierValue(int64_t value) noexcept
 {
-    if constexpr (Width == RangeWidth::Narrow)
-        return offset + count <= size;
-    else
-        return fits(offset, count, size);
+    // A preprocessor test, not if constexpr: other compilers do not parse the statement at all.
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__("" : "+r"(value));
+#endif
+    return value;
 }
 
-/// The Spectre mask of @p count items from @p offset in @p size, rangeMask()'s, for offsets and counts of
-/// @p Width. A narrow range's end is below 2^33 and a size below 2^63, so the sign of the items left after
-/// the range decides alone: rangeMask()'s other terms are never set for it. One subtraction and its sign
-/// spread, as an i32 access's mask is (interpreter::maskedOffset()).
-template <RangeWidth Width>
-[[nodiscard]] constexpr uint64_t rangeMaskOf(uint64_t offset, uint64_t count, uint64_t size) noexcept
+/// One range of a bulk operation: @p count items from @p offset in something of @p size items.
+struct ItemRange
 {
-    if constexpr (Width == RangeWidth::Narrow)
+    uint64_t offset; ///< The first item.
+    uint64_t count;  ///< How many items.
+    uint64_t size;   ///< The size of what they must fit in.
+};
+
+/// What checkedRanges() decides of a bulk operation's ranges.
+struct CheckedRanges
+{
+    int64_t left;  ///< Negative exactly where a range does not fit.
+    uint64_t mask; ///< Their Spectre mask: all ones where every one fits, zero otherwise.
+};
+
+/// The check of @p ranges, ranges of offsets and counts of @p Width, and their Spectre mask (fits(),
+/// rangeMask()). A narrow range's end is below 2^33 and a size below 2^63, so the sign of the items left
+/// after it decides alone, rangeMask()'s other terms never set for it; where the compiler has an optimization
+/// barrier, those items left are the check too, and the mask spreads their sign after the barrier, so that it
+/// is computed from the data on the path the check lets through. Wide ranges take fits() and rangeMask(),
+/// every term of them. Two words, not an optional: GCC keeps an optional's flag in memory.
+/// @param ranges The ranges.
+/// @return The check and the mask.
+template <RangeWidth Width, std::size_t Count>
+[[nodiscard]] ISOLINE_RUNTIME_BULK CheckedRanges
+checkedRanges(std::array<ItemRange, Count> const& ranges) noexcept
+{
+    constexpr auto SignShift = std::numeric_limits<int64_t>::digits;
+    if constexpr (Width == RangeWidth::Narrow && HasOptimizationBarrier)
     {
-        constexpr auto SignShift = std::numeric_limits<int64_t>::digits;
-        return ~static_cast<uint64_t>(static_cast<int64_t>(size - offset - count) >> SignShift);
+        auto left = int64_t { 0 };
+        for (auto const& range: ranges)
+            left |= static_cast<int64_t>(range.size - range.offset - range.count);
+        return CheckedRanges { .left = left,
+                               .mask = ~static_cast<uint64_t>(barrierValue(left) >> SignShift) };
     }
     else
-        return rangeMask<uint64_t>(offset, count, size);
+    {
+        auto checked = CheckedRanges { .left = 0, .mask = ~uint64_t { 0 } };
+        for (auto const& range: ranges)
+        {
+            if (!fits(range.offset, range.count, range.size))
+                checked.left = -1;
+            if constexpr (Width == RangeWidth::Narrow)
+                checked.mask &= ~static_cast<uint64_t>(
+                    static_cast<int64_t>(range.size - range.offset - range.count) >> SignShift);
+            else
+                checked.mask &= rangeMask<uint64_t>(range.offset, range.count, range.size);
+        }
+        return checked;
+    }
 }
 
 /// A poll a bulk operation calls before each granule: Store::poll(PollSite::BulkGranule), or a test's.
@@ -194,10 +243,11 @@ template <RangeWidth Width = RangeWidth::Wide, typename T, GranulePoll Poll>
                                                                        TrapCode outOfBounds,
                                                                        Poll& poll)
 {
-    if (!rangeFits<Width>(destination, count, target.size()))
-        return trap(outOfBounds);
     // Spectre: ahead of a mispredicted check the range is masked to an empty one at the start (rangeMask()).
-    auto const mask = rangeMaskOf<Width>(destination, count, target.size());
+    auto const checked = checkedRanges<Width>(std::array { ItemRange { destination, count, target.size() } });
+    if (checked.left < 0)
+        return trap(outOfBounds);
+    auto const mask = checked.mask;
     destination &= mask;
     count &= mask;
     return forEachGranule(count,
@@ -239,13 +289,14 @@ template <RangeWidth Width = RangeWidth::Wide, typename T, GranulePoll Poll>
                                                                        TrapCode outOfBounds,
                                                                        Poll& poll)
 {
-    if (!rangeFits<Width>(source, count, from.size()) || !rangeFits<Width>(destination, count, to.size()))
-        return trap(outOfBounds);
     // Spectre: ahead of a mispredicted check both ranges are masked to empty ones at the start (rangeMask()),
     // so no speculative copy moves host bytes into the guest's memory, where its next load could forward
     // them.
-    auto const mask =
-        rangeMaskOf<Width>(source, count, from.size()) & rangeMaskOf<Width>(destination, count, to.size());
+    auto const checked = checkedRanges<Width>(
+        std::array { ItemRange { source, count, from.size() }, ItemRange { destination, count, to.size() } });
+    if (checked.left < 0)
+        return trap(outOfBounds);
+    auto const mask = checked.mask;
     source &= mask;
     destination &= mask;
     count &= mask;
@@ -257,14 +308,14 @@ template <RangeWidth Width = RangeWidth::Wide, typename T, GranulePoll Poll>
                 from.subspan(static_cast<std::size_t>(source + offset), static_cast<std::size_t>(size));
             auto const granuleTo =
                 to.subspan(static_cast<std::size_t>(destination + offset), static_cast<std::size_t>(size));
-            // A copy onto itself changes nothing, and std::ranges::copy may not overlap it.
-            if (granuleFrom.data() == granuleTo.data())
-                return;
-            // Bytes and other trivially copyable items move as one memmove, overlapping or not: GCC 14's
-            // std::ranges::copy of std::byte copies item by item (shootout-memmove: 8.9x WAMR's
+            // Bytes and other trivially copyable items move as one memmove, overlapping or not, onto itself
+            // too: GCC 14's std::ranges::copy of std::byte copies item by item (shootout-memmove: 8.9x WAMR's
             // instructions).
             if constexpr (std::is_trivially_copyable_v<T>)
                 std::memmove(granuleTo.data(), granuleFrom.data(), granuleFrom.size_bytes());
+            else if (granuleFrom.data() == granuleTo.data())
+                // A copy onto itself changes nothing, and std::ranges::copy may not overlap it.
+                return;
             else if (copyOrder(source, destination) == GranuleOrder::Ascending)
                 std::ranges::copy(granuleFrom, granuleTo.begin());
             else
@@ -294,21 +345,28 @@ template <typename T, GranulePoll Poll>
                                                     TrapCode outOfBounds,
                                                     Poll poll)
 {
-    if (!fits(source, count, segment.size()) || !fits(destination, count, target.size()))
-        return trap(outOfBounds);
     // Spectre: ahead of a mispredicted check both ranges are masked to empty ones at the start (rangeMask()).
-    auto const mask = rangeMask<uint64_t>(source, count, segment.size())
-                      & rangeMask<uint64_t>(destination, count, target.size());
+    auto const checked = checkedRanges<RangeWidth::Wide>(std::array {
+        ItemRange { source, count, segment.size() }, ItemRange { destination, count, target.size() } });
+    if (checked.left < 0)
+        return trap(outOfBounds);
+    auto const mask = checked.mask;
     source &= mask;
     destination &= mask;
     count &= mask;
-    // A segment is never the table or memory it is copied into, so the granules go upwards.
-    return forEachGranule(
-        count, GranuleItems<T>, GranuleOrder::Ascending, poll, [&](uint64_t offset, uint64_t size) {
-            std::ranges::copy(
-                segment.subspan(static_cast<std::size_t>(source + offset), static_cast<std::size_t>(size)),
-                target.begin() + static_cast<std::ptrdiff_t>(destination + offset));
-        });
+    // A segment is never the table or memory it is copied into, so the granules go upwards. By value: a
+    // captured local's address would keep it in memory, where the mask's value reaches the copy only through
+    // it.
+    return forEachGranule(count,
+                          GranuleItems<T>,
+                          GranuleOrder::Ascending,
+                          poll,
+                          [segment, target, source, destination](uint64_t offset, uint64_t size) {
+                              std::ranges::copy(segment.subspan(static_cast<std::size_t>(source + offset),
+                                                                static_cast<std::size_t>(size)),
+                                                target.begin()
+                                                    + static_cast<std::ptrdiff_t>(destination + offset));
+                          });
 }
 
 } // namespace isoline::runtime
