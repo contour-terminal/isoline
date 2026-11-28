@@ -1,14 +1,13 @@
 # Fuzz targets
 
-Three libFuzzer targets, and the module generator the differential one is driven by. What each target does
-with one input lives in `FuzzTargets.hpp`, a library the unit tests share, so the entry points
-(`DifferentialFuzzer.cpp`, `LoadFuzzer.cpp`, `TextFuzzer.cpp`) are one call each.
+Three libFuzzer targets, two tools, and the module generator the differential target is driven by. What each
+target does with one input lives in `FuzzTargets.hpp`, a library the unit tests share. Each entry point
+(`DifferentialFuzzer.cpp`, `LoadFuzzer.cpp`, `TextFuzzer.cpp`) defines a `FuzzerEntry` of one call, and the two
+mains (`LibFuzzerMain.cpp` under libFuzzer, `FuzzReplayMain.cpp` elsewhere) own the command line, the signals
+and what a finding does. The five tools' usage texts and command lines are one table, `FuzzTools.hpp`.
 
-| Target | Input | Finds |
-|---|---|---|
-| `isoline_differential_fuzzer` | an argument seed (8 bytes, little-endian), then the generator's entropy | any observable on which an engine differs from the reference, in every active lane (`DifferentialRunner.hpp`) |
-| `isoline_load_fuzzer` | a binary module | crashes in the decoder, validator and lowering; a lowering past its published bounds (code words, work, the arena's peak); a lowering that is not linear, as a timeout or past the RSS limit |
-| `isoline_text_fuzzer` | a module in the text format | crashes in the text reader; what it compiles goes on to the load target |
+What each target checks, how to build, run and read them, and what to do with a finding is in the guide,
+[docs/fuzzing.md](../../docs/fuzzing.md). This file is about how the module generator works inside.
 
 ## The generator
 
@@ -50,38 +49,3 @@ and the bound on the output.
 `DifferentialLanes` (`FuzzTargets.hpp`) says which lanes are fuzzed. Lane 2 (Production) lowers exactly as lane
 1 until P5's compiler lowers it otherwise, so it is inactive until then: no campaign hours, no CI smoke run.
 `ISOLINE_FUZZ_LANE=production` still runs it on request.
-
-## Running
-
-The targets build with the `clang-fuzz` (optimized) and `clang-fuzz-asan` (with AddressSanitizer and
-UndefinedBehaviorSanitizer) presets, which set `ISOLINE_FUZZING`: every Isoline target and vendored core-cpp
-are instrumented for coverage, and the targets alone link libFuzzer's main. Every other Clang build links them
-with `FuzzReplayMain.cpp` instead, which runs each input file or directory it is given: clang-tidy checks the
-entry points, `<target>.replay` runs the committed inputs through them, and a finding replays offline.
-
-```sh
-cmake --preset clang-fuzz-asan && cmake --build --preset clang-fuzz-asan
-out/clang-fuzz-asan/tests/fuzz/isoline-fuzz-seeds load out/fuzz/seeds/load 262144
-mkdir -p out/fuzz/load
-out/clang-fuzz-asan/tests/fuzz/isoline_load_fuzzer -max_total_time=300 -rss_limit_mb=2048 -timeout=10 \
-    -max_len=262144 out/fuzz/load tests/fuzz/regressions/load out/fuzz/seeds/load
-```
-
-`ISOLINE_FUZZ_LANE` (`deterministic` or `production`) runs one lane; unset or empty, every active one.
-`isoline-fuzz-seeds` writes the load target's seeds (linear lowering's hostile shapes scaled down, and
-generated modules) and the text target's (generated modules as text), refusing any longer than the `-max_len`
-it is given. CI's `linux-clang-fuzz-smoke` job runs each target and active lane for five minutes under
-`clang-fuzz-asan`, from the committed inputs, the generated seeds, the spec suite's binaries (load) and the
-differential edge modules (text); its run table holds each target's `-max_len`. Run campaigns niced, one at a
-time, with `-jobs` and `-workers` for more cores.
-
-## Findings
-
-Every finding becomes a committed input and a unit test in the task that owns the code.
-
-- **Inputs.** `regressions/<target>/` holds each target's committed inputs: seeds and minimized findings.
-  `FuzzRegressions.everyInputPasses` runs every one of them in the unit run, and the smoke job starts from them.
-- **A divergence.** `isoline-fuzz-module <input> tests/differential/regressions` (which never overwrites) writes the module the input
-  generates as `<seed>.wasm`, the form of a differential regression, which `isoline-differential-replay`
-  replays and `CorpusReplay.everyRegressionAgrees` keeps checking. Minimize it with `shrink-predicate.py`
-  (its docstring has the command line).

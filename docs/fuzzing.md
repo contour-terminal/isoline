@@ -1,0 +1,403 @@
+# Fuzzing
+
+How Isoline is fuzzed, and how to run it yourself. This guide assumes you have built Isoline before but have
+never fuzzed it. The code is in `tests/fuzz/`; [tests/fuzz/README.md](../tests/fuzz/README.md) describes how
+the module generator works inside.
+
+**The rule for local campaigns: no fuzzing on the owner's machines between 22:00 and 08:00.** A smoke run of a
+minute is fine at any hour; a campaign is not. Run campaigns niced (`nice -n 19`), and one at a time.
+
+## The five tools
+
+Every tool prints its own usage with `-h` or `--help`, and exits with status 2 on an option it does not know.
+
+| Tool | What it is |
+|---|---|
+| `isoline_differential_fuzzer` | A fuzz target: runs a generated module on every engine and compares them |
+| `isoline_load_fuzzer` | A fuzz target: decodes, validates and lowers a binary module |
+| `isoline_text_fuzzer` | A fuzz target: compiles the text format, then lowers what compiles |
+| `isoline-fuzz-seeds` | Writes the load and text targets' generated seeds |
+| `isoline-fuzz-module` | Turns a differential input into the module it generates: a regression |
+
+### What each target checks
+
+**`isoline_differential_fuzzer`.** It reads each input as an argument seed (the first 8 bytes, little-endian)
+and then entropy. From the entropy, `generateModule()` builds a module that always validates. The seed
+chooses the arguments of each call and which call is interrupted. The module then runs on every engine of the
+build: the reference interpreter, which is the expected side, and the interpreter under each of its dispatches
+(`interpreter.switch`, `interpreter.tailcall` where the compiler has it). Each engine runs twice, unobserved
+(the fast paths) and observed (with a poll observer). For each call, the harness compares these
+observables exactly, in this order (`ObservationFields`, `tests/differential/README.md`):
+
+- `thrown`, the exception the call threw, and `outcome`, its results or trap (NaN bits compared);
+- `steps`, the steps charged, and `polls`, the polls of each site;
+- `memoryHashes`, a digest of every memory, then `globals` and `tables`;
+- `growth`, the refused grows, and then the live exceptions, dropped segments, the stack values still
+  charged, and the calls into the recording host.
+
+The first difference is a finding. It also checks the instantiation, and a generated module that does not
+validate is a finding against the generator (participant `generator`, field `validation`).
+
+*Lanes.* A lane is a way of lowering for the interpreter. Lane 1, `deterministic`, is the one every engine
+uses today, and it is the only active lane. Lane 2, `production`, lowers exactly as lane 1 until the optimizing
+compiler lowers it otherwise, so it is inactive and gets no campaign hours. `ISOLINE_FUZZ_LANE=deterministic` or
+`ISOLINE_FUZZ_LANE=production` runs that one lane; unset, every active lane runs. The fuzzer's first line says
+which.
+
+**`isoline_load_fuzzer`.** It loads each input as a binary module with every feature, and lowers what
+validates for the switch dispatch within a small compile budget. A crash (or an ASan report) is a finding. So
+is a lowering past one of linear lowering's published bounds: the arena's peak within its budget, the budget
+the only refusal, each function's code within `codeBoundWords()`, and the work within its bound per body unit.
+A lowering that is not linear in its input shows as a timeout, or as memory past the RSS limit.
+
+**`isoline_text_fuzzer`.** It compiles each input as the WebAssembly text format, and gives what compiles to
+the load target. A crash in the text reader is a finding, and so is a broken lowering bound. A reader that is
+not linear in its source shows as a timeout.
+
+## Building
+
+The fuzz targets fuzz only in the two fuzz presets, which build with Clang:
+
+```sh
+cmake --preset clang-fuzz-asan && cmake --build --preset clang-fuzz-asan   # with ASan and UBSan
+cmake --preset clang-fuzz && cmake --build --preset clang-fuzz             # optimized, several times faster
+```
+
+Both set `ISOLINE_FUZZING`. With it, every Isoline target and the vendored core-cpp are instrumented for
+coverage, and the three targets link libFuzzer's `main`. Use `clang-fuzz-asan` to find memory errors and
+`clang-fuzz` to cover more inputs per hour; a campaign spends time in both.
+
+In every other build, the three targets link `FuzzReplayMain.cpp` instead. That main does not fuzz: it runs
+each file you name, and every file of each directory you name, and exits with 1 at the first finding. This is
+how a finding replays in an ordinary build (`out/clang-asan/tests/fuzz/isoline_load_fuzzer crash-…`), and how
+the unit run replays the committed inputs (`<target>.replay`).
+
+## Seeds and committed inputs
+
+A run starts from directories of inputs. libFuzzer adds what it finds to the first one, its corpus, and only
+reads the others.
+
+- `tests/fuzz/regressions/<target>/` holds the committed inputs: seeds and every minimised finding. Start every
+  run from it. `FuzzRegressions.everyInputPasses` replays them all in the unit run.
+- `isoline-fuzz-seeds` writes generated seeds. For `load`, these are linear lowering's hostile shapes scaled
+  down, plus generated modules. For `text`, they are generated modules in the text format. The last operand is
+  the target's `-max_len`, and a longer seed is an error, which keeps the seeds and the runs in step:
+
+  ```sh
+  out/clang-fuzz-asan/tests/fuzz/isoline-fuzz-seeds load out/fuzz/seeds/load 262144
+  out/clang-fuzz-asan/tests/fuzz/isoline-fuzz-seeds text out/fuzz/seeds/text 262144
+  ```
+
+  The differential target needs no seeds: any bytes generate a module.
+- `isoline-fuzz-module <input> <directory>` writes the module a differential input generates, as
+  `<directory>/<seed>.wasm`. That is the form of `tests/differential/regressions/`, which
+  `isoline-differential-replay <module> <seed>` replays and `CorpusReplay.everyRegressionAgrees` keeps
+  checking. It never overwrites a file.
+
+`out/` is never committed. Use this layout:
+
+| Path | What |
+|---|---|
+| `out/fuzz/<target>/` | The run's corpus, which grows as it finds coverage; keep it between runs to resume |
+| `out/fuzz/seeds/<target>/` | Generated seeds |
+| `out/fuzz/<target>-findings/` | `-artifact_prefix`: where libFuzzer writes `crash-`, `timeout-`, `oom-` and `slow-unit-` files |
+
+## A smoke run
+
+A minute per target, to see that a build fuzzes. It is allowed at any hour:
+
+```sh
+B=out/clang-fuzz-asan/tests/fuzz
+mkdir -p out/fuzz/differential out/fuzz/load out/fuzz/text
+$B/isoline_differential_fuzzer -max_total_time=60 -max_len=8192 -timeout=10 -print_final_stats=1 \
+    out/fuzz/differential tests/fuzz/regressions/differential
+$B/isoline_load_fuzzer -max_total_time=60 -max_len=262144 -timeout=10 -print_final_stats=1 \
+    out/fuzz/load tests/fuzz/regressions/load out/fuzz/seeds/load
+$B/isoline_text_fuzzer -max_total_time=60 -max_len=262144 -timeout=10 -print_final_stats=1 \
+    out/fuzz/text tests/fuzz/regressions/text out/fuzz/seeds/text
+```
+
+Ctrl+C (SIGINT) or SIGTERM stops a run at any time with exit status 72, and with libFuzzer's final statistics
+when `-print_final_stats=1` is given. The stop waits for the input that runs to end, which is at most
+`-timeout` seconds: give `-timeout` always, as libFuzzer's default is 1200 s. A second Ctrl+C stops the run at
+once, without the statistics. There is one short window in which this does not hold: from the start until the
+first input runs, while libFuzzer reads the names of the corpus directories' files, libFuzzer's own signal
+handler is in place (`LibFuzzerMain.cpp` says why), and a stop there can still hang the run until SIGKILL.
+
+## A campaign
+
+Before a change to an engine or the generator is merged, a local campaign meets these budgets with no open
+finding. They are the project's policy:
+
+| Lane | Budget |
+|---|---|
+| Differential, each active lane (today: `deterministic`) | ≥ 8 CPU-hours, of which ≥ 2 under `clang-fuzz-asan` |
+| Load | 1 CPU-hour |
+| Text | none beyond CI's smoke run |
+
+Before Isoline replaces the runtime Contour ships, the bar is 100 CPU-hours per pair of engines.
+
+A CPU-hour is one core for an hour, so `-fork=8` for an hour is 8 of them. Check the clock first: a campaign
+must end by 22:00.
+
+```sh
+B=out/clang-fuzz/tests/fuzz
+mkdir -p out/fuzz/differential out/fuzz/differential-findings
+ISOLINE_FUZZ_LANE=deterministic nice -n 19 $B/isoline_differential_fuzzer -fork=8 -max_total_time=3600 \
+    -rss_limit_mb=2048 -timeout=10 -max_len=8192 -print_final_stats=1 \
+    -artifact_prefix=out/fuzz/differential-findings/ out/fuzz/differential tests/fuzz/regressions/differential
+```
+
+Run 2 of the 8 hours with `out/clang-fuzz-asan` in place of `out/clang-fuzz`. Note the hours and the corpus
+sizes where the change is reviewed.
+
+- **`-fork=N`, not `-jobs`.** `-fork=N` fuzzes in N child processes, shares one corpus, and stops them all on
+  Ctrl+C. `-jobs=J -workers=W` runs J separate runs, W at a time, each with its own log (`fuzz-<n>.log` in the
+  working directory). Its parent ignores Ctrl+C while a job runs, so a job that Ctrl+C stops is replaced by the
+  next one while jobs remain. With `-jobs` greater than `-workers`, stop it with SIGTERM to the parent and then
+  to its children.
+- **Resuming.** Point a new run at the same corpus directory: it starts where the last one stopped.
+- **Minimising the corpus.** `-merge=1` keeps only the inputs that add coverage:
+  `$B/isoline_load_fuzzer -merge=1 out/fuzz/load-min out/fuzz/load`, and then replace `out/fuzz/load` with
+  `out/fuzz/load-min`.
+
+## Reading the output
+
+These lines are from real runs. Each section shows what one fuzzer printed for a smoke run of 30 s under
+`clang-fuzz-asan`, cut down to what is worth knowing. Paths are shortened.
+
+### The start
+
+```text
+isoline_differential_fuzzer: comparing every engine against the reference interpreter in every active lane (deterministic; production is inactive until the compiler lowers it otherwise)
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 4061222197
+INFO: Loaded 1 modules   (71430 inline 8-bit counters): 71430 [0xea1d18, 0xeb341e),
+INFO:        0 files found in out/fuzz/differential
+INFO:        2 files found in tests/fuzz/regressions/differential
+INFO: seed corpus: files: 2 min: 237b max: 256b total: 493b rss: 43Mb
+#4 INITED cov: 4173 ft: 5304 corp: 2/493b exec/s: 0 rss: 102Mb
+```
+
+The first line is the harness's own, and only the differential fuzzer prints one: it names the lanes it
+compares. Each report the harness prints starts with a line that names the tool, followed by indented detail
+lines (see "A finding" below). Every other line is libFuzzer's:
+
+- `Seed:` is libFuzzer's random seed; `-seed=<it>` repeats a run's choices.
+- `Loaded 1 modules (N inline 8-bit counters)`: N is how many coverage points the build has.
+- `files found` counts each input directory. An empty file is not counted, which is why the differential
+  target counts 2 of its 3 committed inputs.
+- `INITED` ends the start: every input of every directory has been run once.
+
+### The status lines
+
+```text
+#11 NEW    cov: 4195 ft: 5835 corp: 4/934b lim: 256 exec/s: 0 rss: 159Mb L: 248/256 MS: 3 ChangeByte-ChangeASCIIInt-InsertRepeatedBytes-
+#273 REDUCE cov: 2896 ft: 9515 corp: 132/1370Kb lim: 200029 exec/s: 0 rss: 160Mb L: 2420/200029 MS: 4 ChangeBinInt-InsertByte-ChangeBit-EraseBytes-
+#4096 pulse  cov: 3119 ft: 10187 corp: 296/2239Kb lim: 200029 exec/s: 2048 rss: 341Mb
+    NEW_FUNC[1/3]: 0x0000008cead8 in isoline::interpreter::Flow isoline::interpreter::accessMemory<(isoline::interpreter::OperationId)21>(…)
+#56939 DONE   cov: 3487 ft: 11201 corp: 622/6683Kb lim: 200029 exec/s: 1836 rss: 420Mb
+```
+
+| Field | Meaning |
+|---|---|
+| `#N` | Inputs run so far |
+| `INITED` | The starting inputs have all been run |
+| `NEW` | This input reached new coverage and was added to the corpus (and written into the corpus directory) |
+| `REDUCE` | A shorter input reaches the same coverage as one in the corpus, and replaces it |
+| `pulse` | Nothing new; libFuzzer says it is alive, at each power of two inputs |
+| `RELOAD` | It read inputs that other processes added to the corpus directory (`-fork`, `-jobs`) |
+| `DONE` | The run reached `-max_total_time` or `-runs` |
+| `cov:` | Coverage points reached so far: edges of the instrumented code |
+| `ft:` | Features: libFuzzer's finer measure, which also counts how often an edge ran and the values compared. It grows when `cov:` does not, and is what decides `NEW` |
+| `corp:` | Inputs in the corpus / their total size |
+| `lim:` | The longest input libFuzzer makes for now; it grows up to `-max_len` |
+| `exec/s:` | Inputs per second, over the whole run |
+| `rss:` | The process's resident memory, in megabytes. Under ASan it grows with ASan's quarantine and is not a leak |
+| `L: a/b` | This input's length / the longest in the corpus, in bytes |
+| `MS: n ops` | The n mutations that made this input from a corpus input; `DE:` names a dictionary entry it used |
+| `NEW_FUNC` | A function run for the first time, with its source line |
+
+The differential target runs about 15 to 40 inputs per second under ASan and about 100 without it, depending
+on what it generates. The load and text targets run about 2'000 under ASan. A run that drops far below that is
+spending its time in a slow input, which the next `slow-unit-` file or timeout names.
+
+### The end
+
+```text
+###### Recommended dictionary. ######
+"\000\000\000\000\000\000\000\003" # Uses: 0
+###### End of recommended dictionary. ######
+Done 1311 runs in 31 second(s)
+stat::number_of_executed_units: 1311
+stat::average_exec_per_sec:     42
+stat::new_units_added:          398
+stat::slowest_unit_time_sec:    0
+stat::peak_rss_mb:              602
+```
+
+The dictionary is byte strings libFuzzer found useful; `-dict=<file>` can feed them to the next run. The
+`stat::` lines come with `-print_final_stats=1`: the inputs run, inputs per second, the inputs added to the
+corpus, the slowest input in seconds, and the peak resident memory in megabytes. A stopped run prints
+`==<pid>== libFuzzer: run interrupted; exiting` before them.
+
+### Under `-fork`
+
+The campaign command runs the fuzzer in child processes, and the parent prints a status line of its own as
+each job ends. A run of 60 s with `-fork=2`, under `clang-fuzz`:
+
+```text
+INFO: -fork=2: fuzzing in separate process(s)
+INFO: -fork=2: 2 seed inputs, starting to fuzz in /tmp/libFuzzerTemp.FuzzWithFork3814721.dir
+#376: cov: 3801 ft: 4692 corp: 2 exec/s: 188 oom/timeout/crash: 0/0/0 time: 2s job: 1 dft_time: 0
+#1241: cov: 5197 ft: 12292 corp: 128 exec/s: 288 oom/timeout/crash: 0/0/0 time: 3s job: 2 dft_time: 0
+#4609: cov: 7521 ft: 19278 corp: 758 exec/s: 25 oom/timeout/crash: 0/0/0 time: 14s job: 5 dft_time: 0
+#23306: cov: 9350 ft: 27247 corp: 2046 exec/s: 148 oom/timeout/crash: 0/0/0 time: 66s job: 13 dft_time: 0
+INFO: fuzzed for 67 seconds, wrapping up soon
+INFO: exiting: 0 time: 67s
+```
+
+| Field | Meaning |
+|---|---|
+| `#N:` | Inputs run so far, by every job together |
+| `cov:`, `ft:` | Coverage points and features of the merged corpus, as above |
+| `corp:` | Inputs in the merged corpus (a count, without their size) |
+| `exec/s:` | Inputs per second of the job that just ended; a job that met a slow input shows a low one (25 above) |
+| `oom/timeout/crash: a/b/c` | Out-of-memory, timeout and crash findings so far. The first finding ends the run, unless `-ignore_ooms=1`, `-ignore_timeouts=1` or `-ignore_crashes=1` keeps it going |
+| `time:` | Seconds since the run started |
+| `job:` | The number of the job that just ended. Each job fuzzes a sample of the corpus for a while, and its new inputs are merged back |
+| `dft_time:` | Seconds spent on data-flow tracing, which these runs do not use: always 0 |
+
+The children's own status lines do not reach the terminal, only the parent's, and the `NEW_FUNC` lines of what
+each job reached. The parent prints no `stat::` lines; `INFO: exiting: <status> time: <seconds>` is its last
+line. A finding is reported as it is without `-fork`, and its file lands in `-artifact_prefix` the same way.
+After Ctrl+C the parent prints `libFuzzer: a child was interrupted; exiting` and `INFO: exiting: 72`.
+
+### A finding
+
+Every finding ends the same way: libFuzzer writes the input that found it to a file, names it, and exits with
+a status that says what it found.
+
+| Finding | libFuzzer prints | File | Exit status |
+|---|---|---|---|
+| A divergence or a broken bound (the harness traps) | `ERROR: libFuzzer: deadly signal` | `crash-<sha1>` | 77 |
+| A memory error, undefined behaviour | `ERROR: AddressSanitizer: …` or `runtime error: …` | `crash-<sha1>` | 1 |
+| One input past `-timeout` seconds | `ALARM: working on the last Unit for N seconds`, then `ERROR: libFuzzer: timeout after N seconds` | `timeout-<sha1>` | 70 |
+| Memory past `-rss_limit_mb` | `ERROR: libFuzzer: out-of-memory (used: …; limit: …)` | `oom-<sha1>` | 71 |
+| The slowest input so far, once past 10 s (`-report_slow_units`); not a finding | `Slowest unit: N s:` | `slow-unit-<sha1>` | — |
+
+`<sha1>` is the SHA-1 of the input. The file goes where `-artifact_prefix` says, and into the working
+directory without it; the line `Test unit written to <path>` names it.
+
+A divergence, captured from a build whose reference interpreter was broken on purpose (it read a local holding
+7 as 8):
+
+```text
+isoline_differential_fuzzer: DIVERGENCE: interpreter.switch (deterministic lane, unobserved) differs from the reference interpreter in thrown
+  reference interpreter: f6: none
+  interpreter.switch (deterministic lane, unobserved): f6: tag @0 payload []
+isoline_differential_fuzzer: under libFuzzer, the "Test unit written to" line below names this input; `isoline-fuzz-module <that file> tests/differential/regressions` writes its module (docs/fuzzing.md, "Triage")
+==3636756== ERROR: libFuzzer: deadly signal
+    #4 0x0000004e6523 in LLVMFuzzerTestOneInput ../../tests/fuzz/LibFuzzerMain.cpp:112:9
+    …
+SUMMARY: libFuzzer: deadly signal
+MS: 1 EraseBytes-; base unit: a920af8e4344fb76d2a297b05b5e7c73ecd0649f
+0x1,0x0,0x0,0x0,0x0,0x0,0x0,0x0,0xff,0xff,…
+artifact_prefix='out/fuzz/differential-findings/'; Test unit written to out/fuzz/differential-findings/crash-28450a88b1d398e2f3f6d813ce67ffbf14642d7e
+Base64: AQAAAAAAAAD/////////////////////vr6+vr6+vr6+vr6+vr4AAAAAAAAAAPsAAAAAAAABKgAAAAAA…
+```
+
+The `DIVERGENCE` line names the engine that differs, its lane and its observation mode, and the observable it
+differs in (here `thrown`). The next two lines give that observable's value on each side, after the export the
+call was to (`f6`). The stack below is libFuzzer's and always ends in the trap; the harness's lines above it
+are what matter. `MS:` and `base unit:` say which corpus input it was mutated from, and the input follows as
+bytes and as Base64. The load and text targets print `BOUND BROKEN: …` in the same place, naming the bound.
+
+A timeout, from the campaign of 2026-11-28:
+
+```text
+ALARM: working on the last Unit for 15 seconds
+       and the timeout value is 10 (use -timeout=N to change)
+artifact_prefix='…/artifacts/diff-det-asan-1-'; Test unit written to …/artifacts/diff-det-asan-1-timeout-ab3f916d1e3d31f13b79ef134eb033c71bced64e
+==3310500== ERROR: libFuzzer: timeout after 15 seconds
+    #17 0x000000873228 in isoline::interpreter::Invocation::appendLocals(…) ../../src/isoline/interpreter/Interpreter.cpp:1092:30
+    #21 0x0000007b605c in isoline::runtime::Store::sweepExceptions(…)
+    …
+SUMMARY: libFuzzer: timeout
+```
+
+The stack shows where the input was when the alarm rang: here, sweeping exceptions.
+
+An out-of-memory, from a load run with `-rss_limit_mb=200`:
+
+```text
+==3621791== ERROR: libFuzzer: out-of-memory (used: 344Mb; limit: 200Mb)
+   To change the out-of-memory limit use -rss_limit_mb=<N>
+Live Heap Allocations: 30841586 bytes in 4811 chunks; quarantined: 253734079 bytes in 36839 chunks; …
+…
+artifact_prefix='out/fuzz/oom-'; Test unit written to out/fuzz/oom-oom-da39a3ee5e6b4b0d3255bfef95601890afd80709
+Base64:
+SUMMARY: libFuzzer: out-of-memory
+```
+
+This one is no finding. The input is empty (`da39a3ee…` is the SHA-1 of nothing), and most of the memory is
+ASan's quarantine, not live heap. An RSS check runs on a timer and blames whatever input runs at that moment.
+
+## Triage
+
+First reproduce the finding. Run the file through the target, under libFuzzer or in any other build:
+
+```sh
+out/clang-fuzz-asan/tests/fuzz/isoline_differential_fuzzer out/fuzz/differential-findings/crash-28450a88…
+out/clang-asan/tests/fuzz/isoline_differential_fuzzer out/fuzz/differential-findings/crash-28450a88…
+```
+
+A file name instead of a directory runs that input once and exits. Then decide whose bug it is:
+
+- **An engine bug.** A crash or sanitizer report in `src/isoline/`, a broken lowering bound, or a divergence
+  in which the reference interpreter is right. For an import-free module, `isoline-differential-replay` and
+  the Wasmtime oracle settle which side is right; otherwise, the specification does. The fix goes to the
+  task that owns the code, with the finding as its regression test.
+- **A generator bug.** A divergence of participant `generator` in `validation` means the generator built a
+  module that does not validate. A crash in `tests/fuzz/ModuleGenerator.cpp` is the generator's too. Fix it in
+  `ModuleGenerator.cpp`, and add the input to `tests/fuzz/regressions/differential/`.
+- **A harness limit.** A timeout or out-of-memory in a module that only does a lot of work within the limits
+  (`FuzzLimits` in `tests/differential/Observation.hpp`: a million stack values, 64 MiB per memory, eight
+  nested invocations, and the steps), or one that only ASan's quarantine pushes past the RSS limit. Rerun it
+  in `clang-fuzz`, or with a higher `-timeout` or `-rss_limit_mb`. If it ends there, it is no engine bug. Commit
+  it as a regression anyway when it is a shape worth keeping fast (as `timeout-reentry-fanout.bin` is), or
+  tighten the generator's limits.
+
+To make a finding smaller before committing it:
+
+- libFuzzer shrinks an input with the same crash:
+  `$B/isoline_load_fuzzer -minimize_crash=1 -runs=100000 -exact_artifact_path=min.wasm crash-…`.
+- A divergence is better shrunk as a module. `isoline-fuzz-module crash-… out/fuzz` writes `<seed>.wasm`, and
+  `wasm-tools shrink tests/fuzz/shrink-predicate.py out/fuzz/<seed>.wasm -o <seed>.wasm` with
+  `ISOLINE_REPLAY` and `ISOLINE_SEED` set keeps it diverging. `shrink-predicate.py`'s docstring has the whole
+  command line, and `ISOLINE_FIELD` keeps it diverging in the same observable.
+
+## Committing a regression
+
+Every finding becomes a committed input and a unit test in the task that owns the code:
+
+- The input goes to `tests/fuzz/regressions/<target>/`, under a name that says what it is (for example,
+  `timeout-reentry-fanout.bin`). `FuzzRegressions.everyInputPasses` and `<target>.replay` replay it in every
+  unit run, and every later run starts from it.
+- A divergence's module goes to `tests/differential/regressions/` too:
+  `isoline-fuzz-module crash-… tests/differential/regressions` (or the shrunk `<seed>.wasm`), which
+  `CorpusReplay.everyRegressionAgrees` keeps checking on every engine.
+- The unit test that pins the fix goes with the code it fixes.
+
+## CI
+
+The `linux-clang-fuzz-smoke` job (`.github/workflows/build.yml`) builds `clang-fuzz-asan` on every push. It
+writes the generated seeds, adds the spec suite's binaries to the load seeds, and runs each target and active
+lane for five minutes side by side. The runs start from the committed inputs, the seeds and, for the text
+target, `tests/differential/edges`. A finding fails the job, and its files and logs are uploaded as the
+`fuzz-findings` artifact: download it, and triage as above. The job's run table holds each target's
+`-max_len` (8192 for the differential target, 262144 for load and text), the same values as each target's
+`-h`.
+
+The unit run of every other build replays the committed inputs through each target's replay main, and
+`isoline_fuzz_tools_test` runs the five tools with `-h`, an unknown option and Ctrl+C.
