@@ -215,10 +215,12 @@ class MovingMemoryAllocator final: public IMemoryAllocator
 /// Where memory 0 grows while the guest's function runs.
 enum class GrowPath : uint8_t
 {
-    InFunction, ///< memory.grow in the function itself.
-    InCallee,   ///< memory.grow in a Wasm function it calls.
-    InHost,     ///< A host function it calls grows the memory through the store.
-    InReentry,  ///< A host function it calls invokes a Wasm function that runs memory.grow.
+    InFunction,       ///< memory.grow in the function itself.
+    InCallee,         ///< memory.grow in a Wasm function it calls.
+    InHost,           ///< A host function it calls grows the memory through the store.
+    InReentry,        ///< A host function it calls invokes a Wasm function that runs memory.grow.
+    InTailCalledHost, ///< A Wasm function it calls tail-calls a host function that grows the memory.
+    InTailCallee,     ///< A Wasm function it calls tail-calls a Wasm function that runs memory.grow.
 };
 
 /// Every GrowPath, with its name.
@@ -227,7 +229,9 @@ enum class GrowPath : uint8_t
     return { { GrowPath::InFunction, "in the function" },
              { GrowPath::InCallee, "in a callee" },
              { GrowPath::InHost, "in a host function" },
-             { GrowPath::InReentry, "in a host function's re-entry" } };
+             { GrowPath::InReentry, "in a host function's re-entry" },
+             { GrowPath::InTailCalledHost, "in a host function a callee tail-calls" },
+             { GrowPath::InTailCallee, "in a Wasm function a callee tail-calls" } };
 }
 
 /// What stores the memories come from.
@@ -240,7 +244,7 @@ enum class Storage : uint8_t
 /// A module whose memory 0 has one page of up to four, and whose function 1, () -> i32, stores
 /// 0x11223344 at 8, grows memory 0 by a page along @p path, stores 0x55667788 at the old size, and returns
 /// what it loads from 8. Function 0 is the imported host function `env.grow`, () -> (); function 2,
-/// () -> (), grows memory 0 by a page.
+/// () -> (), grows memory 0 by a page; functions 3 and 4, () -> (), tail-call functions 0 and 2.
 [[nodiscard]] ModuleBuilder growingModule(GrowPath path)
 {
     auto module = ModuleBuilder {};
@@ -255,6 +259,8 @@ enum class Storage : uint8_t
         case GrowPath::InCallee: grow = op(0x10, 2); break;
         case GrowPath::InHost:
         case GrowPath::InReentry: grow = op(0x10, 0); break;
+        case GrowPath::InTailCalledHost: grow = op(0x10, 3); break;
+        case GrowPath::InTailCallee: grow = op(0x10, 4); break;
     }
     module.function(0,
                     {},
@@ -268,6 +274,8 @@ enum class Storage : uint8_t
                            i32Const(8),
                            memoryInstruction(Opcode::I32Load, 0) }));
     module.function(1, {}, code({ i32Const(1), growAndDrop(0) }));
+    module.function(1, {}, code({ op(0x12, 0) }));
+    module.function(1, {}, code({ op(0x12, 2) }));
     return module;
 }
 

@@ -467,7 +467,7 @@ class Invocation final: public runtime::IExceptionRoots
             return stopping(state, leaveTrapped(_context, state.stepsLeft, entered.error()));
         state.pc = callee->function->code.data();
         state.fp = *entered;
-        enterMemory0(state, caller.instance);
+        switchMemory0(state, caller.instance);
         return { .state = state, .flow = Flow::Continue };
     }
 
@@ -695,7 +695,7 @@ class Invocation final: public runtime::IExceptionRoots
     }
 
     /// Goes on in the frame now current at @p returnPc, after the call that left it, whose registers held
-    /// the memory 0 of @p from: memory 0 is the caller's again.
+    /// the memory 0 of @p from, current (switchMemory0()): memory 0 is the caller's again.
     [[nodiscard]] OutOfLineStep resumeCaller(State state,
                                              Word const* returnPc,
                                              ModuleInstance const* from) noexcept
@@ -705,7 +705,7 @@ class Invocation final: public runtime::IExceptionRoots
         state.fp = caller.fp;
         _context.instance = caller.instance;
         _context.code = caller.function->code.data();
-        enterMemory0(state, from);
+        switchMemory0(state, from);
         return { .state = state, .flow = Flow::Continue };
     }
 
@@ -748,6 +748,16 @@ class Invocation final: public runtime::IExceptionRoots
             refreshMemory0(state);
     }
 
+    /// Makes the registers @p state hold the current frame's memory 0, where they held @p from's, current:
+    /// read afresh where the frame is another instance's, and kept where it is the same instance's. Current,
+    /// because every memory.grow, host call and change of instance since they were read read them again, so
+    /// a Wasm call's entry and its return, which only Wasm code ran before, check no generation.
+    void switchMemory0(State& state, ModuleInstance const* from) noexcept
+    {
+        if (_context.instance != from)
+            loadMemory0(state);
+    }
+
     /// Tail-calls @p callee, whose arguments are at @p arguments: the current frame ends first, its charge
     /// given back, and the callee enters in its place. A Wasm callee's frame replaces it, at its first slot,
     /// so neither the depth nor the slots grow; a host callee runs, and its results are the frame's.
@@ -779,6 +789,8 @@ class Invocation final: public runtime::IExceptionRoots
             }
             if (_frames.empty())
                 return stopping(state, leaveReturning(_context, state.stepsLeft, ending.results));
+            // The host may have grown a memory, directly or through a guest it invoked.
+            refreshMemory0(state);
             return resumeCaller(state, ending.returnPc, ending.instance);
         }
         // Where no other frame is left in the ending frame's chunk, the callee takes that chunk, replacing it
@@ -794,7 +806,7 @@ class Invocation final: public runtime::IExceptionRoots
             return stopping(state, leaveTrapped(_context, state.stepsLeft, entered.error()));
         state.pc = callee.function->code.data();
         state.fp = *entered;
-        enterMemory0(state, ending.instance);
+        switchMemory0(state, ending.instance);
         return { .state = state, .flow = Flow::Continue };
     }
 
