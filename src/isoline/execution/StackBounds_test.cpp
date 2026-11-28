@@ -49,8 +49,35 @@ constexpr auto PaintBytes = std::size_t { 64 } * 1024;
 /// The bytes left unpainted below the measuring frame: what the painting's own calls may take there.
 constexpr auto PaintMargin = std::uintptr_t { 1024 };
 
+/// How deep the work that calibrates the painting recurses: 8 KiB at CalibrationBytesPerLevel, far past
+/// PaintMargin wherever its first frame starts.
+constexpr auto CalibrationLevels = std::uint32_t { 512 };
+
+/// The bytes a calibration level takes at the least: a return address and the level it keeps across the call
+/// (on arm64 the frame record). Measured for the 512 levels: gcc-release 8'200 bytes (the floor itself),
+/// clang-asan 33'076, cl.exe (msvc-wine, debug) 33'000.
+constexpr auto CalibrationBytesPerLevel = std::size_t { 16 };
+
 /// The pattern a painting fills the stack with.
 constexpr auto Paint = std::byte { 0xa5 };
+
+/// The calibration's recursion. Each level calls the next through a volatile pointer, which no compiler can
+/// turn into a loop, and keeps its level across the call; calibrationLevel() is never inlined
+/// (ISOLINE_TEST_NOINLINE), which GCC otherwise does into itself after devirtualizing the call speculatively,
+/// two levels a frame. So every level is a frame on the real stack (it holds no addressable local, which ASan
+/// would move to its fake stack).
+struct Calibration
+{
+    std::uint32_t (*volatile level)(Calibration const&, std::uint32_t); ///< The next level.
+};
+
+/// One level of @p calibration, with @p levels more below it.
+ISOLINE_TEST_NOINLINE std::uint32_t calibrationLevel(Calibration const& calibration, std::uint32_t levels)
+{
+    if (levels == 0)
+        return 0;
+    return calibration.level(calibration, levels - 1) ^ levels;
+}
 
 /// The stack @p work takes below the caller of this function, measured by painting: PaintBytes below this
 /// frame are filled with Paint, top down (so that every guard page is met in order), @p work runs, and the
@@ -195,8 +222,15 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
         CHECK(depth <= StubStackBudgetBytes);
         measured.push_back(stub);
     }
-    // The painting sees a stub's frames: one of them went past the unpainted margin.
-    CHECK(deepest > PaintMargin);
+    // The painting sees frames below its margin: a recursion known to take CalibrationBytesPerLevel a level
+    // at the least measures at least that, far past the margin. (A stub need not: an optimized arm64 build
+    // runs every one within the margin.)
+    auto const calibration = Calibration { .level = &calibrationLevel };
+    auto result = std::uint32_t { 0 };
+    auto const calibrated = stackDepthOf([&] { result = calibration.level(calibration, CalibrationLevels); });
+    INFO("the deepest stub took " << deepest << " bytes, " << CalibrationLevels << " levels " << calibrated
+                                  << " (" << result << ")");
+    CHECK(calibrated >= std::size_t { CalibrationLevels } * CalibrationBytesPerLevel);
     // Every stub but CallHost, the one a host function's own stack follows.
     for (auto const& row: isoline::execution::RuntimeStubTable)
         CHECK((row.stub == RuntimeStub::CallHost || std::ranges::contains(measured, row.stub)));
