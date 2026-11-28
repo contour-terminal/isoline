@@ -143,7 +143,23 @@ instruction counts from `benchmarks/baseline-instructions.json`.
   Clang 22: switch 254 KB (`SwitchDispatch` 130 KB, `SwitchDispatchCold` 124 KB), tail calls 391 KB
   (control 121 KB, memory 156 KB, SIMD 89 KB, numeric 24 KB, exceptions 1 KB); GCC 16: switch 361 KB, tail
   calls 461 KB. `libisoline_core.a`'s whole text: 3.40 MB (Clang), 4.33 MB (GCC).
-- **The GCC switch dispatch** misses its secondary target (2.09 against 1.25): issue #21.
+- **Where a guest is slower than WAMR, and why** (instructions per iteration, callgrind, Clang release,
+  tail-call dispatch, after Task 19b's fix round):
+  - *shootout-matrix* (102'131 against WAMR's 79'121): `i32.load` is 55 % of its instructions, and every
+    load carries the Spectre mask (six instructions: the bytes left, two `or`s, the sign test and the
+    `cmov`, which WAMR does not have) and a 64-bit effective address. The handler's six callee-saved
+    registers, saved and restored on every load for its cold trap call alone, are gone
+    (`ISOLINE_INTERPRETER_COLD_CALL`, `clang::preserve_most`: 119'109 before). Switch and Threaded run
+    every load in the one loop function, whose registers are saved once per invocation.
+  - *shootout-ed25519* (55'137'568 against 56'793'636): now below WAMR under Clang's tail calls; GCC's
+    builds, which have no cold-call convention, keep the register saves of every handler with a trap path
+    (64-bit multiplies and their carries, loads and stores).
+  - *shootout-memmove* (32'753'248 against 29'712'058): 71 % is glibc's `memmove`, the same in both; the rest
+    is per `memory.copy`, some 144'000 an iteration: the operation's out-of-line body, two out-of-line
+    `Store::memory()` lookups, its Spectre-masked ranges, and the bulk loop's `BulkGranule` poll before every
+    4 KiB (`runtime::forEachGranule()`), which makes a copy interruptible and metered and which WAMR does not
+    do. Defining `Store::memory()` inline saved 1.9 % here but cost every call 2 % (shootout-ackermann,
+    fib2, micro-call), so it stays out of line.
 
 <!-- benchmark:begin -->
 Measured 2026-11-28 on x86_64, 10 pairs per runner and guest, by `scripts/benchmark.py run`.
