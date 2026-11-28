@@ -368,9 +368,16 @@ struct SelectionStatistics
 class Selector
 {
   public:
-    /// A selector generating code for @p features under @p conventions.
-    Selector(machine::CpuFeatures features, CallConventions conventions) noexcept:
-        _features { features }, _conventions { conventions }
+    /// A selector generating code for @p features under @p conventions, by @p table's rows.
+    /// @param features The CPU features rows may require.
+    /// @param conventions The calls' conventions.
+    /// @param table The rows: SelectionTable, which X64Target passes, or a table of its shape that
+    ///              testing::TableTarget owns and checks once (isSelectionTableShaped()). Referenced, so it
+    ///              must outlive the selector.
+    Selector(machine::CpuFeatures features,
+             CallConventions conventions,
+             std::span<SelectionRow const> table) noexcept:
+        _features { features }, _conventions { conventions }, _table { table }
     {
     }
 
@@ -388,6 +395,7 @@ class Selector
   private:
     machine::CpuFeatures _features;
     CallConventions _conventions;
+    std::span<SelectionRow const> _table;
     SelectionStatistics _statistics {};
 };
 

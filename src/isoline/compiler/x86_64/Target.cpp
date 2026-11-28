@@ -124,7 +124,7 @@ std::expected<machine::MachineFunction, CompileError> X64Target::select(
     intermediate::Function const& function, machine::SelectionContext const& context) const
 {
     Require(context.config.target == _description);
-    auto selector = Selector { _description.features, conventions() };
+    auto selector = Selector { _description.features, conventions(), SelectionTable };
     return selector.select(function, context);
 }
 

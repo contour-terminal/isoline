@@ -21,6 +21,7 @@
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
 #include <isoline/compiler/x86_64/Selector.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
+#include <isoline/compiler/x86_64/testing/TableTarget.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 
 namespace
@@ -359,6 +360,49 @@ std::vector<std::string_view> formsOf(Emission const& emitter)
 
 } // namespace
 
+TEST_CASE("Selector.standsInATableOfTheSameShape")
+{
+    // A test's own table (testing::TableTarget) may change a row's emitter, never which row it is, its root,
+    // its pattern, the CPU feature it needs or its cost.
+    using isoline::compiler::x86_64::testing::isSelectionTableShaped;
+    CHECK(isSelectionTableShaped(SelectionTable));
+    auto planted = std::vector<SelectionRow>(SelectionTable.begin(), SelectionTable.end());
+    planted.back().emitter.condition = isoline::compiler::x86_64::ConditionCode::Parity;
+    CHECK(isSelectionTableShaped(planted));
+    auto repatterned = std::vector<SelectionRow>(SelectionTable.begin(), SelectionTable.end());
+    repatterned.back().pattern = Pattern::RhsConst32;
+    CHECK_FALSE(isSelectionTableShaped(repatterned));
+    auto rerooted = std::vector<SelectionRow>(SelectionTable.begin(), SelectionTable.end());
+    rerooted.front().root = rerooted.back().root;
+    CHECK_FALSE(isSelectionTableShaped(rerooted));
+    auto ungated = std::vector<SelectionRow>(SelectionTable.begin(), SelectionTable.end());
+    auto const gated =
+        std::ranges::find_if(ungated, [](SelectionRow const& row) { return row.requirement.has_value(); });
+    REQUIRE(gated != ungated.end());
+    gated->requirement.reset();
+    CHECK_FALSE(isSelectionTableShaped(ungated));
+    auto recosted = std::vector<SelectionRow>(SelectionTable.begin(), SelectionTable.end());
+    ++recosted.back().cost;
+    CHECK_FALSE(isSelectionTableShaped(recosted));
+    CHECK_FALSE(isSelectionTableShaped(std::span { SelectionTable }.first(SelectionTable.size() - 1)));
+}
+
+TEST_CASE("Selector.tableTargetSelectsByItsTable")
+{
+    // The planted table selects, and the shipped one is untouched: f32.lt's row inverted gives the other
+    // condition, and the statistics count the rows the target selected.
+    auto planted = std::vector<SelectionRow>(SelectionTable.begin(), SelectionTable.end());
+    planted[static_cast<std::size_t>(SelectionRowId::F32Lt)].emitter.condition =
+        isoline::compiler::x86_64::ConditionCode::BelowOrEqual;
+    auto const description = isoline::compiler::machine::TargetDescription {};
+    auto target = isoline::compiler::x86_64::testing::TableTarget::create(description, std::move(planted));
+    REQUIRE(target.has_value());
+    CHECK((*target)->description() == description);
+    CHECK((*target)->statistics().hitsOf(SelectionRowId::F32Lt) == 0);
+    CHECK(SelectionTable[static_cast<std::size_t>(SelectionRowId::F32Lt)].emitter.condition
+          == isoline::compiler::x86_64::ConditionCode::Above);
+}
+
 TEST_CASE("Selector.tableIsComplete")
 {
     // Rows in Operation order, each operation's last row its baseline (also static_asserted).
@@ -613,7 +657,8 @@ TEST_CASE("Selector.stopsWhenCancelled")
                                                                             .importedFunctions = 0,
                                                                             .cancellation = cancellation,
                                                                             .memory = translated->memory };
-        auto selector = isoline::compiler::x86_64::Selector { options.features, target->conventions() };
+        auto selector =
+            isoline::compiler::x86_64::Selector { options.features, target->conventions(), SelectionTable };
         auto const selected = selector.select(*translated->function, context);
         REQUIRE_FALSE(selected.has_value());
         CHECK(selected.error().code == isoline::compiler::CompileErrorCode::Cancelled);

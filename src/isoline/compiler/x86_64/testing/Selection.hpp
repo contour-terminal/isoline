@@ -156,7 +156,7 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
                 function.remove(index);
         }
     }
-    auto selector = Selector { options.features, selected->target->conventions() };
+    auto selector = Selector { options.features, selected->target->conventions(), SelectionTable };
     auto function = selector.select(*selected->translated->function, context);
     REQUIRE(function.has_value());
     auto const verified = machine::verifyMachineFunction(*function, *selected->target);
