@@ -1,0 +1,683 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <memory>
+#include <memory_resource>
+#include <ranges>
+#include <span>
+#include <utility>
+#include <vector>
+
+#include <isoline/compiler/arm64/BranchLayout.hpp>
+#include <isoline/compiler/arm64/Encoder.hpp>
+#include <isoline/compiler/arm64/EncodingSamples.hpp>
+#include <isoline/compiler/arm64/Expansion.hpp>
+#include <isoline/compiler/arm64/Instructions.hpp>
+#include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/Linearize.hpp>
+#include <isoline/compiler/machine/MachineFunction.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
+
+using isoline::compiler::CompileErrorCode;
+using isoline::compiler::arm64::BranchForm;
+using isoline::compiler::arm64::BranchLayout;
+using isoline::compiler::arm64::BufferAssembler;
+using isoline::compiler::arm64::ConditionCode;
+using isoline::compiler::arm64::emitBody;
+using isoline::compiler::arm64::EncodeLabels;
+using isoline::compiler::arm64::FallbackPasses;
+using isoline::compiler::arm64::FloatRegister;
+using isoline::compiler::arm64::GeneralRegister;
+using isoline::compiler::arm64::layoutBranches;
+using isoline::compiler::arm64::Mnemonic;
+using isoline::compiler::arm64::opcodeOf;
+using isoline::compiler::arm64::OperandWidth;
+using isoline::compiler::arm64::physical;
+using isoline::compiler::arm64::ProbePageBytes;
+using isoline::compiler::arm64::Pseudo;
+using isoline::compiler::arm64::RelaxationTable;
+using isoline::compiler::machine::BlockId;
+using isoline::compiler::machine::BlockOrder;
+using isoline::compiler::machine::CodeBuffer;
+using isoline::compiler::machine::Hotness;
+using isoline::compiler::machine::LabelOperand;
+using isoline::compiler::machine::Location;
+using isoline::compiler::machine::MachineFunction;
+using isoline::compiler::machine::MachineOperand;
+using isoline::compiler::machine::Move;
+using isoline::compiler::machine::RegisterClass;
+using isoline::compiler::machine::RegisterName;
+using isoline::compiler::machine::RegisterOperand;
+
+namespace
+{
+
+/// The reach of b.cond, cbz and cbnz (Branch19): −2^20 … 2^20 − 4; and of tbz and tbnz (Branch14).
+constexpr auto ConditionalReach = int64_t { 1 } << 20;
+constexpr auto TestReach = int64_t { 1 } << 15;
+
+MachineOperand reg(GeneralRegister general)
+{
+    return RegisterOperand { .name = RegisterName::of(physical(general)) };
+}
+
+MachineOperand immediate(int64_t value)
+{
+    return isoline::compiler::machine::Immediate { .value = value };
+}
+
+/// A function under construction: blocks in creation order, instructions appended to them.
+struct Function
+{
+    std::pmr::monotonic_buffer_resource memory {};
+    MachineFunction function { memory };
+    std::vector<BlockId> blocks {};
+
+    BlockId block()
+    {
+        blocks.push_back(function.createBlock(Hotness::Normal));
+        return blocks.back();
+    }
+
+    /// @p count one-word instructions (isb, which takes no operand) in @p block.
+    void filler(BlockId block, int64_t count)
+    {
+        for ([[maybe_unused]] auto const index: std::views::iota(int64_t { 0 }, count))
+            std::ignore = function.append(block, opcodeOf(Mnemonic::Isb), {});
+    }
+
+    /// A conditional branch of @p mnemonic from @p block to @p target; its instruction index.
+    uint32_t branch(BlockId block, Mnemonic mnemonic, BlockId target)
+    {
+        auto const label = MachineOperand { LabelOperand { .block = target } };
+        switch (mnemonic)
+        {
+            case Mnemonic::BCond: {
+                auto const operands =
+                    std::to_array({ immediate(std::to_underlying(ConditionCode::NotEqual)), label });
+                return function.append(block, opcodeOf(mnemonic), operands);
+            }
+            case Mnemonic::Tbz:
+            case Mnemonic::Tbnz: {
+                auto const operands = std::to_array({ reg(GeneralRegister::X3), immediate(5), label });
+                return function.append(block, opcodeOf(mnemonic), operands);
+            }
+            default: {
+                auto const operands = std::to_array({ reg(GeneralRegister::X3), label });
+                return function.append(block, opcodeOf(mnemonic), operands);
+            }
+        }
+    }
+
+    BlockOrder order()
+    {
+        return BlockOrder { std::pmr::vector<BlockId>(blocks.begin(), blocks.end(), &memory),
+                            function.blockCount(),
+                            memory };
+    }
+
+    BranchLayout layout()
+    {
+        auto const blockOrder = order();
+        auto result = layoutBranches(function, blockOrder, memory);
+        REQUIRE(result.has_value());
+        return std::move(*result);
+    }
+};
+
+/// Encodes @p function with @p layout's forms and checks it agrees with the layout: the bytes, every
+/// block's offset, and every fixup in range.
+void checkEncodingAgrees(Function& function, BranchLayout const& layout)
+{
+    auto buffer = CodeBuffer { function.memory };
+    auto labels = std::vector<isoline::compiler::machine::CodeLabel> {};
+    for ([[maybe_unused]] auto const block: std::views::iota(uint32_t { 0 }, function.function.blockCount()))
+        labels.push_back(buffer.createLabel());
+    auto assembler = BufferAssembler { buffer, labels };
+    auto const order = function.order();
+    emitBody(function.function, order, layout.forms, assembler, nullptr, function.memory);
+    CHECK(buffer.offset() == layout.codeBytes);
+    CHECK(assembler.offset() == layout.codeBytes);
+    for (auto const block: function.blocks)
+        CHECK(buffer.labelOffset(labels[std::to_underlying(block)])
+              == layout.blockOffsets[std::to_underlying(block)]);
+    CHECK(buffer.resolve().has_value());
+}
+
+/// The form of a forward branch of @p mnemonic to a block @p distance bytes past it.
+BranchForm forwardForm(Mnemonic mnemonic, int64_t distance)
+{
+    auto function = Function {};
+    auto const from = function.block();
+    auto const gap = function.block();
+    auto const target = function.block();
+    auto const branch = function.branch(from, mnemonic, target);
+    function.filler(gap, (distance - 4) / 4);
+    function.filler(target, 1);
+    auto const layout = function.layout();
+    CHECK(layout.blockOffsets[std::to_underlying(target)] - layout.blockOffsets[std::to_underlying(from)]
+          == (layout.forms[branch] == BranchForm::Short ? distance : distance + 4));
+    checkEncodingAgrees(function, layout);
+    return layout.forms[branch];
+}
+
+/// The form of a backward branch of @p mnemonic to a block @p distance (negative) bytes before it.
+BranchForm backwardForm(Mnemonic mnemonic, int64_t distance)
+{
+    auto function = Function {};
+    auto const target = function.block();
+    auto const from = function.block();
+    function.filler(target, -distance / 4);
+    auto const branch = function.branch(from, mnemonic, target);
+    auto const layout = function.layout();
+    CHECK(int64_t { layout.blockOffsets[std::to_underlying(from)] } == -distance);
+    checkEncodingAgrees(function, layout);
+    return layout.forms[branch];
+}
+
+/// A chain of @p count b.ne at the function's start, the k-th from the end reaching 4·(k − 1) bytes short of
+/// its limit, so that relaxing it pushes the one before it out of range: k passes relax them all.
+std::pair<Function*, std::vector<uint32_t>> chainOf(Function& function, int64_t count)
+{
+    auto const branches = function.block();
+    auto const gap = function.block();
+    auto targets = std::vector<BlockId> {};
+    for ([[maybe_unused]] auto const index: std::views::iota(int64_t { 0 }, count))
+        targets.push_back(function.block());
+    // The branch nearest the gap (the last) is k = 1, targeting the last block; the first is k = count.
+    auto indices = std::vector<uint32_t> {};
+    for (auto const position: std::views::iota(int64_t { 0 }, count))
+        indices.push_back(
+            function.branch(branches, Mnemonic::BCond, targets[static_cast<std::size_t>(position)]));
+    // T_k lies at 2^20 + 4·count − 8·k + 4; the first target is T_count, after 4·count bytes of branches.
+    function.filler(gap, (ConditionalReach - (8 * count) + 4) / 4);
+    for (auto const position: std::views::iota(int64_t { 0 }, count))
+        function.filler(targets[static_cast<std::size_t>(position)], position + 1 == count ? 1 : 2);
+    return { &function, indices };
+}
+
+} // namespace
+
+TEST_CASE("BranchLayout.shortWhenInRange")
+{
+    // A 10 KiB function whose branches all reach: one pass, every branch Short, the size the sum of its
+    // words.
+    auto function = Function {};
+    auto const entry = function.block();
+    auto const middle = function.block();
+    auto const last = function.block();
+    auto const branches = std::to_array({ function.branch(entry, Mnemonic::BCond, last),
+                                          function.branch(entry, Mnemonic::CbzX, middle),
+                                          function.branch(entry, Mnemonic::Tbnz, last) });
+    function.filler(entry, 1'000);
+    function.filler(middle, 1'000);
+    auto const back = function.branch(last, Mnemonic::CbnzW, entry);
+    function.filler(last, 557);
+    auto const layout = function.layout();
+    CHECK(layout.passes == 1);
+    for (auto const branch: branches)
+        CHECK(layout.forms[branch] == BranchForm::Short);
+    CHECK(layout.forms[back] == BranchForm::Short);
+    CHECK(layout.codeBytes == 4 * (3 + 1'000 + 1'000 + 1 + 557));
+    CHECK(layout.blockOffsets[std::to_underlying(middle)] == 4 * 1'003);
+    checkEncodingAgrees(function, layout);
+}
+
+TEST_CASE("BranchLayout.relaxesAtBothEnds")
+{
+    // b.cond and cbz reach −2^20 … 2^20 − 4.
+    for (auto const mnemonic: { Mnemonic::BCond, Mnemonic::CbzX, Mnemonic::CbnzW })
+    {
+        INFO(isoline::compiler::arm64::encodingRow(mnemonic).name);
+        CHECK(forwardForm(mnemonic, ConditionalReach - 4) == BranchForm::Short);
+        CHECK(forwardForm(mnemonic, ConditionalReach) == BranchForm::Relaxed);
+        CHECK(backwardForm(mnemonic, -ConditionalReach) == BranchForm::Short);
+        CHECK(backwardForm(mnemonic, -ConditionalReach - 4) == BranchForm::Relaxed);
+    }
+}
+
+TEST_CASE("BranchLayout.tbzRelaxesAtThirtyTwoKibibytes")
+{
+    // tbz and tbnz reach −2^15 … 2^15 − 4.
+    for (auto const mnemonic: { Mnemonic::Tbz, Mnemonic::Tbnz })
+    {
+        INFO(isoline::compiler::arm64::encodingRow(mnemonic).name);
+        CHECK(forwardForm(mnemonic, TestReach - 4) == BranchForm::Short);
+        CHECK(forwardForm(mnemonic, TestReach) == BranchForm::Relaxed);
+        CHECK(backwardForm(mnemonic, -TestReach) == BranchForm::Short);
+        CHECK(backwardForm(mnemonic, -TestReach - 4) == BranchForm::Relaxed);
+    }
+}
+
+TEST_CASE("BranchLayout.chainConvergesInFourPasses")
+{
+    // Three branches, each pushed out of range by the relaxation of the next: three passes relax one each,
+    // the fourth finds the fixed point.
+    auto function = Function {};
+    auto const [unused, branches] = chainOf(function, 3);
+    auto const layout = function.layout();
+    CHECK(layout.passes == 4);
+    for (auto const branch: branches)
+        CHECK(layout.forms[branch] == BranchForm::Relaxed);
+    checkEncodingAgrees(function, layout);
+}
+
+TEST_CASE("BranchLayout.longChainFallsBackToAllRelaxed")
+{
+    // Twenty in a chain would take 21 passes: past MaximumRelaxationPasses every relaxable branch is relaxed,
+    // the ones still in range among them, one more pass sizes that, and the buffer resolves.
+    auto function = Function {};
+    auto const [unused, branches] = chainOf(function, 20);
+    auto const near = function.branch(function.blocks.front(), Mnemonic::Tbz, function.blocks[1]);
+    // A pseudo-instruction is no relaxable branch: the fallback leaves it Short (an empty allocation emits
+    // nothing, so the chain's distances stay).
+    auto const allocation = std::to_array({ immediate(0) });
+    auto const pseudo =
+        function.function.append(function.blocks.back(), opcodeOf(Pseudo::AllocateStack), allocation);
+    auto const layout = function.layout();
+    CHECK(layout.passes == FallbackPasses);
+    CHECK(layout.forms[pseudo] == BranchForm::Short);
+    for (auto const branch: branches)
+        CHECK(layout.forms[branch] == BranchForm::Relaxed);
+    CHECK(layout.forms[near] == BranchForm::Relaxed);
+    checkEncodingAgrees(function, layout);
+}
+
+TEST_CASE("BranchLayout.sizesIncludeEveryExpandedForm")
+{
+    // Synthesized constants, x16 spills and slot-to-slot moves, the probe loop: the layout's offsets are
+    // the encoder's, and their sizes the expansions' words.
+    auto function = Function {};
+    auto const entry = function.block();
+    auto const next = function.block();
+    auto const constant = [&](uint64_t value, OperandWidth width) {
+        auto const operands = std::to_array({ reg(GeneralRegister::X5),
+                                              immediate(static_cast<int64_t>(value)),
+                                              immediate(std::to_underlying(width)) });
+        std::ignore = function.function.append(entry, opcodeOf(Pseudo::MoveConstant), operands);
+    };
+    constant(0, OperandWidth::X64);                     // movz: 1
+    constant(0x0807'FFFF, OperandWidth::X64);           // movn w: 1
+    constant(0x1234'5678'9ABC'DEF0, OperandWidth::X64); // movz + 3 movk: 4
+    constant(0xFFFF'FFFF, OperandWidth::W32);           // movn w: 1
+    auto const allocate = [&](uint64_t bytes) {
+        auto const operands = std::to_array({ immediate(static_cast<int64_t>(bytes)) });
+        std::ignore = function.function.append(entry, opcodeOf(Pseudo::AllocateStack), operands);
+    };
+    allocate(0);                         // nothing
+    allocate(48);                        // sub: 1
+    allocate(ProbePageBytes);            // sub #1, lsl #12: 1
+    allocate((3 * ProbePageBytes) + 48); // mov x17, #3; loop of 4; sub #48: 6
+    allocate(5 * ProbePageBytes);        // mov x17, #5; loop of 4: 5
+    auto const slotGeneral = [](uint32_t offset) {
+        return Location::slot(RegisterClass::General, offset);
+    };
+    auto const general = [](GeneralRegister r) {
+        return Location::of(physical(r));
+    };
+    auto const moves = std::to_array<Move>({
+        { .from = general(GeneralRegister::X1), .to = general(GeneralRegister::X2) }, // orr: 1
+        { .from = Location::of(physical(FloatRegister::V1)),
+          .to = Location::of(physical(FloatRegister::V9)) },                  // 1
+        { .from = general(GeneralRegister::X1), .to = slotGeneral(8) },       // str: 1
+        { .from = general(GeneralRegister::X1), .to = slotGeneral(32'760) },  // str: 1
+        { .from = general(GeneralRegister::X1), .to = slotGeneral(32'768) },  // add, str: 2
+        { .from = slotGeneral(400'008), .to = general(GeneralRegister::X3) }, // add, ldr: 2
+        { .from = Location::slot(RegisterClass::Float, 16),
+          .to = Location::of(physical(FloatRegister::V2)) }, // 1
+        { .from = Location::of(physical(FloatRegister::V2)),
+          .to = Location::slot(RegisterClass::Float, 65'536) },     // 2
+        { .from = slotGeneral(24), .to = slotGeneral(40) },         // ldr, str: 2
+        { .from = slotGeneral(24), .to = slotGeneral(80'000) },     // ldr, add, str: 3
+        { .from = slotGeneral(90'000), .to = slotGeneral(80'000) }, // 4
+    });
+    auto const carrier = function.function.append(entry, opcodeOf(Mnemonic::Isb), {}); // 1
+    function.function.setMovesBefore(carrier, moves);
+    auto const far = function.branch(entry, Mnemonic::CbzX, next); // relaxed: 2
+    function.filler(entry, ConditionalReach / 4);
+    function.filler(next, 1);
+    auto const layout = function.layout();
+    CHECK(layout.forms[far] == BranchForm::Relaxed);
+    auto const constantWords = 1 + 1 + 4 + 1;
+    auto const allocationWords = 0 + 1 + 1 + 6 + 5;
+    auto const moveWords = 1 + 1 + 1 + 1 + 2 + 2 + 1 + 2 + 2 + 3 + 4;
+    auto const entryWords = constantWords + allocationWords + moveWords + 1 + 2 + (ConditionalReach / 4);
+    CHECK(layout.blockOffsets[std::to_underlying(next)] == 4 * entryWords);
+    CHECK(layout.codeBytes == 4 * (entryWords + 1));
+    checkEncodingAgrees(function, layout);
+}
+
+TEST_CASE("BranchLayout.relaxedBranchesBranchWhereTheShortOneWould")
+{
+    // The inverse skips the b (displacement 8) exactly when the branch is not taken; the b reaches the block.
+    struct Case
+    {
+        Mnemonic mnemonic;
+        std::vector<MachineOperand> operands;
+        char const* inverse; // the inverse's word, little-endian
+    };
+    auto const label = MachineOperand { LabelOperand {} };
+    auto const cases = std::to_array<Case>({
+        { .mnemonic = Mnemonic::BCond,
+          .operands = { immediate(std::to_underlying(ConditionCode::NotEqual)), label },
+          .inverse = "40 00 00 54" }, // b.ne → b.eq
+        { .mnemonic = Mnemonic::CbzX,
+          .operands = { reg(GeneralRegister::X3), label },
+          .inverse = "43 00 00 b5" },
+        { .mnemonic = Mnemonic::Tbz,
+          .operands = { reg(GeneralRegister::X3), immediate(5), label },
+          .inverse = "43 00 28 37" }, // tbz → tbnz w3, #5
+    });
+    for (auto const& entry: cases)
+    {
+        INFO(isoline::compiler::arm64::encodingRow(entry.mnemonic).name);
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto buffer = CodeBuffer { memory };
+        auto const labels = std::to_array({ buffer.createLabel() });
+        auto assembler = BufferAssembler { buffer, labels };
+        isoline::compiler::arm64::expandBranch(
+            assembler, entry.mnemonic, entry.operands, BranchForm::Relaxed);
+        REQUIRE(buffer.offset() == 8);
+        buffer.emit(std::vector<uint8_t>(4096 - 8, uint8_t { 0 }));
+        buffer.bind(labels[0]);
+        REQUIRE(buffer.resolve().has_value());
+        CHECK(isoline::compiler::arm64::hexOf(buffer.bytes().first(4)) == entry.inverse);
+        CHECK(isoline::compiler::arm64::hexOf(buffer.bytes().subspan(4, 4)) == "ff 03 00 14"); // b #4092
+    }
+}
+
+TEST_CASE("BranchLayout.everyRelaxableBranchInvertsToItsPair")
+{
+    // Each relaxable row's relaxed form starts with its inverse: the pair named here, of the same operand
+    // width, and for b.cond each of the 14 conditions with its low bit flipped; encoded independently.
+    struct Pair
+    {
+        Mnemonic branch;
+        Mnemonic inverse;
+    };
+    auto const pairs = std::to_array<Pair>({
+        { .branch = Mnemonic::BCond, .inverse = Mnemonic::BCond },
+        { .branch = Mnemonic::CbzW, .inverse = Mnemonic::CbnzW },
+        { .branch = Mnemonic::CbnzW, .inverse = Mnemonic::CbzW },
+        { .branch = Mnemonic::CbzX, .inverse = Mnemonic::CbnzX },
+        { .branch = Mnemonic::CbnzX, .inverse = Mnemonic::CbzX },
+        { .branch = Mnemonic::Tbz, .inverse = Mnemonic::Tbnz },
+        { .branch = Mnemonic::Tbnz, .inverse = Mnemonic::Tbz },
+    });
+    REQUIRE(pairs.size() == RelaxationTable.size());
+    for (auto const& relaxation: RelaxationTable)
+    {
+        INFO(isoline::compiler::arm64::encodingRow(relaxation.branch).name);
+        auto const pair = std::ranges::find(pairs, relaxation.branch, &Pair::branch);
+        REQUIRE(pair != pairs.end());
+        CHECK(relaxation.inverse == pair->inverse);
+    }
+    auto const label = MachineOperand { LabelOperand {} };
+    auto const firstWordOf = [&](auto const& emitInto) {
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto buffer = CodeBuffer { memory };
+        auto const labels = std::to_array({ buffer.createLabel() });
+        emitInto(buffer, labels);
+        buffer.emit(std::vector<uint8_t>(4096 - buffer.offset(), uint8_t { 0 }));
+        buffer.bind(labels[0]);
+        REQUIRE(buffer.resolve().has_value());
+        return isoline::compiler::arm64::hexOf(buffer.bytes().first(4));
+    };
+    auto const check = [&](Pair const& pair,
+                           std::vector<MachineOperand> const& operands,
+                           std::vector<MachineOperand> const& inverseOperands) {
+        auto const relaxed = firstWordOf(
+            [&](CodeBuffer& buffer, std::span<isoline::compiler::machine::CodeLabel const> labels) {
+                auto assembler = BufferAssembler { buffer, labels };
+                isoline::compiler::arm64::expandBranch(assembler, pair.branch, operands, BranchForm::Relaxed);
+            });
+        // The inverse skips the b: its displacement is 8, so its own label is bound two words on.
+        auto const expected =
+            firstWordOf([&](CodeBuffer& buffer, std::span<isoline::compiler::machine::CodeLabel const>) {
+                auto const skip = buffer.createLabel();
+                auto const skipLabels = std::to_array({ skip });
+                REQUIRE(isoline::compiler::arm64::encode(
+                            pair.inverse, inverseOperands, EncodeLabels { .blocks = skipLabels }, buffer)
+                            .has_value());
+                buffer.emit(std::vector<uint8_t>(4, uint8_t { 0 }));
+                buffer.bind(skip);
+            });
+        CHECK(relaxed == expected);
+    };
+    for (auto const& pair: pairs)
+    {
+        INFO(isoline::compiler::arm64::encodingRow(pair.branch).name);
+        switch (pair.branch)
+        {
+            case Mnemonic::BCond:
+                for (auto const condition:
+                     std::views::iota(0, int { std::to_underlying(ConditionCode::Always) }))
+                {
+                    INFO("condition " << condition);
+                    check(pair, { immediate(condition), label }, { immediate(condition ^ 1), label });
+                }
+                break;
+            case Mnemonic::Tbz:
+            case Mnemonic::Tbnz: {
+                auto const operands = std::vector { reg(GeneralRegister::X3), immediate(37), label };
+                check(pair, operands, operands);
+                break;
+            }
+            default: {
+                auto const operands = std::vector { reg(GeneralRegister::X3), label };
+                check(pair, operands, operands);
+                break;
+            }
+        }
+    }
+}
+
+TEST_CASE("BranchLayout.conditionsInvertByTheirLowBit")
+{
+    for (auto const condition: std::views::iota(0, int { std::to_underlying(ConditionCode::Always) }))
+    {
+        INFO("condition " << condition);
+        auto const inverted = isoline::compiler::arm64::inverse(static_cast<ConditionCode>(condition));
+        REQUIRE(inverted.has_value());
+        CHECK(std::to_underlying(*inverted) == (condition ^ 1));
+    }
+    CHECK_FALSE(isoline::compiler::arm64::inverse(ConditionCode::Always).has_value());
+    CHECK_FALSE(isoline::compiler::arm64::inverse(ConditionCode::Never).has_value());
+}
+
+TEST_CASE("BranchLayout.refusesAnUnconditionalConditionalBranch")
+{
+    // b.al and b.nv branch always, and so does their inverse: relaxing one would never reach its block.
+    for (auto const condition: { ConditionCode::Always, ConditionCode::Never })
+    {
+        auto function = Function {};
+        auto const entry = function.block();
+        auto const target = function.block();
+        auto const operands = std::to_array({ immediate(std::to_underlying(condition)),
+                                              MachineOperand { LabelOperand { .block = target } } });
+        std::ignore = function.function.append(entry, opcodeOf(Mnemonic::BCond), operands);
+        function.filler(target, 1);
+        auto const order = function.order();
+        auto const result = layoutBranches(function.function, order, function.memory);
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error().code == CompileErrorCode::InternalVerificationFailed);
+        CHECK(result.error().pass == "branch-layout");
+    }
+}
+
+TEST_CASE("BranchLayout.expansionsAreTheirRows")
+{
+    // A row without a label field is no relaxable branch; an assembler is destroyed through its interface.
+    CHECK_FALSE(isoline::compiler::arm64::labelFieldOf(isoline::compiler::arm64::encodingRow(Mnemonic::AddX))
+                    .has_value());
+    CHECK(isoline::compiler::arm64::labelFieldOf(isoline::compiler::arm64::encodingRow(Mnemonic::B))
+          == isoline::compiler::arm64::Field::Immediate26);
+    auto assembler = std::unique_ptr<isoline::compiler::arm64::IAssembler> {
+        std::make_unique<isoline::compiler::arm64::SizingAssembler>()
+    };
+    assembler->emit(Mnemonic::Isb, {});
+    CHECK(assembler->offset() == 4);
+}
+
+namespace
+{
+
+/// Whether a layout reaches its fixed point within the cap.
+enum class Convergence : uint8_t
+{
+    FixedPoint, ///< It does.
+    Fallback,   ///< It does not: a 20-chain ahead of the branches needs more passes than the cap.
+};
+
+/// A layout to time at two sizes: how it converges, its passes, its bound.
+struct ScalingShape
+{
+    char const* name;
+    Convergence convergence;
+    uint8_t passes;
+    std::chrono::milliseconds bound; // at the larger size, in a release build
+};
+
+/// Appends @p branches cbz to @p function, each to the next block, after a 20-chain when @p convergence
+/// falls back.
+void appendBranches(Function& function, Convergence convergence, int branches)
+{
+    if (convergence == Convergence::Fallback)
+        std::ignore = chainOf(function, 20);
+    auto blocks = std::vector<BlockId> {};
+    for ([[maybe_unused]] auto const index: std::views::iota(0, branches + 1))
+        blocks.push_back(function.block());
+    for (auto const index: std::views::iota(std::size_t { 0 }, blocks.size() - 1))
+        std::ignore = function.branch(blocks[index], Mnemonic::CbzX, blocks[index + 1]);
+    function.filler(blocks.back(), 1);
+}
+
+/// The layout's time for @p shape with @p branches branches.
+std::chrono::steady_clock::duration layoutTimeOf(ScalingShape const& shape, int branches)
+{
+    auto function = Function {};
+    appendBranches(function, shape.convergence, branches);
+    auto const start = std::chrono::steady_clock::now();
+    auto const layout = function.layout();
+    auto const elapsed = std::chrono::steady_clock::now() - start;
+    CHECK(layout.passes == shape.passes);
+    return elapsed;
+}
+
+/// A memory resource that counts the bytes allocated from it.
+class CountingResource final: public std::pmr::memory_resource
+{
+  public:
+    [[nodiscard]] std::size_t allocatedBytes() const noexcept { return _allocatedBytes; }
+
+  private:
+    void* do_allocate(std::size_t bytes, std::size_t alignment) override
+    {
+        _allocatedBytes += bytes;
+        return std::pmr::new_delete_resource()->allocate(bytes, alignment);
+    }
+
+    void do_deallocate(void* pointer, std::size_t bytes, std::size_t alignment) override
+    {
+        std::pmr::new_delete_resource()->deallocate(pointer, bytes, alignment);
+    }
+
+    [[nodiscard]] bool do_is_equal(std::pmr::memory_resource const& other) const noexcept override
+    {
+        return this == &other;
+    }
+
+    std::size_t _allocatedBytes = 0;
+};
+
+/// The bytes a layout of @p branches branches converging as @p convergence allocates.
+std::size_t layoutBytesOf(Convergence convergence, int branches, uint8_t passes)
+{
+    auto function = Function {};
+    appendBranches(function, convergence, branches);
+    auto const order = function.order();
+    auto counting = CountingResource {};
+    auto const layout = layoutBranches(function.function, order, counting);
+    REQUIRE(layout.has_value());
+    CHECK(layout->passes == passes);
+    return counting.allocatedBytes();
+}
+
+} // namespace
+
+TEST_CASE("BranchLayout.isLinearPerPass", "[.perf][performance]")
+{
+    // Each pass is O(n): four times the branches take about four times as long (under 8, which a quadratic
+    // pass's 16 exceeds), the fixed point in one pass and the fallback in all of them, and 1'000'000
+    // branches lay out within the bound (release).
+    auto const shapes = std::to_array<ScalingShape>({
+        { .name = "fixed point",
+          .convergence = Convergence::FixedPoint,
+          .passes = 1,
+          .bound = std::chrono::milliseconds { 1'000 } },
+        { .name = "fallback",
+          .convergence = Convergence::Fallback,
+          .passes = FallbackPasses,
+          .bound = std::chrono::milliseconds { 5'000 } },
+    });
+    constexpr auto SmallerSize = 250'000;
+    constexpr auto LargerSize = 4 * SmallerSize;
+    for (auto const& shape: shapes)
+    {
+        INFO(shape.name);
+        auto const smaller = layoutTimeOf(shape, SmallerSize);
+        auto const larger = layoutTimeOf(shape, LargerSize);
+        INFO("smaller " << std::chrono::duration<double>(smaller).count() << " s, larger "
+                        << std::chrono::duration<double>(larger).count() << " s");
+        CHECK(larger < 8 * smaller);
+        CHECK(larger < shape.bound);
+    }
+}
+
+TEST_CASE("BranchLayout.passesShareTheirScratch")
+{
+    // Every pass sizes into the same observer: the fallback's nine passes allocate about what the fixed
+    // point's one does (its 20-chain adds a MiB of instructions, a byte of form each), not nine times as
+    // much.
+    constexpr auto Branches = 100'000;
+    auto const fixedPoint = layoutBytesOf(Convergence::FixedPoint, Branches, 1);
+    auto const fallback = layoutBytesOf(Convergence::Fallback, Branches, FallbackPasses);
+    INFO("fixed point " << fixedPoint << " B, fallback " << fallback << " B");
+    CHECK(fallback < 2 * fixedPoint);
+}
+
+TEST_CASE("Contract.BranchLayout.branchToABlockLeftOut", "[.contract]")
+{
+    // Every block a branch reaches is laid out: one left out would have no offset to branch to.
+    isoline::runtime::testing::endAtContractViolation();
+    auto function = Function {};
+    auto const entry = function.block();
+    auto const target = function.function.createBlock(Hotness::Normal); // not in the order
+    std::ignore = function.branch(entry, Mnemonic::CbzX, target);
+    auto const order = function.order();
+    std::ignore = layoutBranches(function.function, order, function.memory);
+    FAIL("SURVIVED: a branch to a block the order leaves out");
+}
+
+TEST_CASE("Contract.BranchLayout.conditionIsAnImmediate", "[.contract]")
+{
+    // A b.cond's condition is an Immediate (ConditionCode); a register there is a selector bug.
+    isoline::runtime::testing::endAtContractViolation();
+    auto function = Function {};
+    auto const entry = function.block();
+    auto const target = function.block();
+    auto const operands =
+        std::to_array({ reg(GeneralRegister::X1), MachineOperand { LabelOperand { .block = target } } });
+    std::ignore = function.function.append(entry, opcodeOf(Mnemonic::BCond), operands);
+    function.filler(target, 1);
+    auto const order = function.order();
+    std::ignore = layoutBranches(function.function, order, function.memory);
+    FAIL("SURVIVED: a b.cond whose condition is no Immediate");
+}

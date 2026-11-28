@@ -1,0 +1,401 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <isoline/compiler/arm64/Expansion.hpp>
+
+#include <core/Assert.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory_resource>
+#include <optional>
+#include <span>
+#include <utility>
+#include <variant>
+
+namespace isoline::compiler::arm64
+{
+
+namespace
+{
+    using machine::Location;
+    using machine::LocationKind;
+    using machine::MachineOperand;
+    using machine::MemoryOperand;
+    using machine::RegisterClass;
+    using machine::RegisterName;
+    using machine::RegisterOperand;
+
+    /// The register a scratch row of the expansions names.
+    MachineOperand reg(GeneralRegister general)
+    {
+        return RegisterOperand { .name = RegisterName::of(physical(general)) };
+    }
+
+    MachineOperand immediate(int64_t value)
+    {
+        return machine::Immediate { .value = value };
+    }
+
+    /// The slot address scratch: a slot's address past the scaled offset's reach.
+    constexpr auto AddressScratch = GeneralRegister::X16;
+
+    /// The value scratch: a slot-to-slot move's word, the probe loop's page count.
+    constexpr auto ValueScratch = GeneralRegister::X17;
+
+    /// The bytes of a slot's word: what a slot's scaled 12-bit offset counts in.
+    constexpr auto SlotBytes = uint32_t { 8 };
+
+    /// The largest offset a scaled 12-bit field reaches for a slot: 4095 words.
+    constexpr auto ScaledReach = uint32_t { 4095 } * SlotBytes;
+
+    /// One move of a slot's word, by its register's file and its direction: the row it is.
+    struct SlotAccessRow
+    {
+        RegisterClass registerClass; ///< The register's file.
+        Mnemonic load;               ///< ldr of it.
+        Mnemonic store;              ///< str of it.
+    };
+
+    constexpr auto SlotAccessTable = std::to_array<SlotAccessRow>({
+        { .registerClass = RegisterClass::General, .load = Mnemonic::LdrX, .store = Mnemonic::StrX },
+        { .registerClass = RegisterClass::Float, .load = Mnemonic::LdrD, .store = Mnemonic::StrD },
+    });
+
+    SlotAccessRow const& slotAccessOf(RegisterClass registerClass)
+    {
+        auto const found = std::ranges::find(SlotAccessTable, registerClass, &SlotAccessRow::registerClass);
+        Require(found != SlotAccessTable.end());
+        return *found;
+    }
+
+    /// The memory operand of slot @p offset: [sp, #offset], or past the scaled reach [x16, #low] after
+    /// `add x16, sp, #high, lsl #12`.
+    MachineOperand slotAddress(IAssembler& assembler, uint32_t offset)
+    {
+        Require(offset % SlotBytes == 0); // slots are whole words
+        auto const stackPointer = RegisterName::of(physical(GeneralRegister::StackPointer));
+        if (offset <= ScaledReach)
+            return MemoryOperand { .base = stackPointer, .displacement = offset };
+        auto const high = offset >> 12;
+        Require(high <= 0xFFF); // a frame within the frame rule is far below 16 MiB
+        auto const add = std::to_array(
+            { reg(AddressScratch), reg(GeneralRegister::StackPointer), immediate(high), immediate(1) });
+        assembler.emit(Mnemonic::AddImmediateX, add);
+        return MemoryOperand { .base = RegisterName::of(physical(AddressScratch)),
+                               .displacement = offset & 0xFFF };
+    }
+
+    /// The register operand of register location @p location.
+    MachineOperand registerOf(Location const& location)
+    {
+        Require(location.kind == LocationKind::Register);
+        return RegisterOperand { .name = RegisterName::of(location.physicalRegister()) };
+    }
+
+    /// Loads slot @p offset into @p target, of @p registerClass.
+    void load(IAssembler& assembler,
+              MachineOperand const& target,
+              RegisterClass registerClass,
+              uint32_t offset)
+    {
+        auto const operands = std::to_array({ target, slotAddress(assembler, offset) });
+        assembler.emit(slotAccessOf(registerClass).load, operands);
+    }
+
+    /// Stores @p source, of @p registerClass, into slot @p offset.
+    void store(IAssembler& assembler,
+               MachineOperand const& source,
+               RegisterClass registerClass,
+               uint32_t offset)
+    {
+        auto const operands = std::to_array({ source, slotAddress(assembler, offset) });
+        assembler.emit(slotAccessOf(registerClass).store, operands);
+    }
+
+    /// sp moved down by @p bytes of one sub: imm12, or a multiple of 4096 up to 0xFFF000 shifted by 12.
+    void subtractFromStackPointer(IAssembler& assembler, uint64_t bytes)
+    {
+        auto const encoded = encodeArithmeticImmediate(static_cast<int64_t>(bytes));
+        Require(encoded.has_value() && encoded->sign == ImmediateSign::AsIs);
+        auto const operands = std::to_array({ reg(GeneralRegister::StackPointer),
+                                              reg(GeneralRegister::StackPointer),
+                                              immediate(encoded->immediate12),
+                                              immediate(encoded->shift == ImmediateShift::Lsl12 ? 1 : 0) });
+        assembler.emit(Mnemonic::SubImmediateX, operands);
+    }
+
+    /// The Immediate of @p operand (Require: one).
+    int64_t immediateOf(MachineOperand const& operand)
+    {
+        auto const* value = std::get_if<machine::Immediate>(&operand);
+        Require(value != nullptr);
+        return value->value;
+    }
+
+    /// The General register @p operand names (Require: a physical one of the file).
+    GeneralRegister generalOf(MachineOperand const& operand)
+    {
+        auto const* named = std::get_if<RegisterOperand>(&operand);
+        Require(named != nullptr && named->name.kind == machine::RegisterKind::Physical
+                && named->name.registerClass == RegisterClass::General && named->name.number < 31);
+        return static_cast<GeneralRegister>(named->name.number);
+    }
+
+    /// Emits a MoveConstant's steps: its General Def, its constant, its width.
+    void expandMoveConstant(IAssembler& assembler,
+                            std::span<MachineOperand const> operands,
+                            std::pmr::memory_resource& memory)
+    {
+        Require(operands.size() == 3);
+        auto const width = static_cast<OperandWidth>(immediateOf(operands[2]));
+        auto const value = static_cast<uint64_t>(immediateOf(operands[1])) & maskOf(width);
+        expandConstant(assembler, generalOf(operands[0]), value, width, memory);
+    }
+
+    /// Emits an AllocateStack: its bytes.
+    void expandAllocateStack(IAssembler& assembler,
+                             std::span<MachineOperand const> operands,
+                             std::pmr::memory_resource& memory)
+    {
+        Require(operands.size() == 1);
+        allocateStack(assembler, static_cast<uint64_t>(immediateOf(operands[0])), memory);
+    }
+
+    /// Emits pseudo-instruction @p pseudo with @p operands.
+    void expandPseudo(IAssembler& assembler,
+                      Pseudo pseudo,
+                      std::span<MachineOperand const> operands,
+                      std::pmr::memory_resource& memory)
+    {
+        switch (pseudo)
+        {
+            case Pseudo::MoveConstant: expandMoveConstant(assembler, operands, memory); return;
+            case Pseudo::AllocateStack: expandAllocateStack(assembler, operands, memory); return;
+        }
+        Require(false); // a Pseudo without a case
+    } // uncovered(pseudo-without-case)
+
+    /// The block a relaxable branch's LabelOperand names.
+    machine::BlockId targetOf(std::span<MachineOperand const> operands)
+    {
+        for (auto const& operand: operands)
+            if (auto const* label = std::get_if<machine::LabelOperand>(&operand))
+                return label->block;
+        Require(false); // RelaxationTable's static_assert holds every relaxable row to a label field
+        return {};      // uncovered(relaxable-without-label)
+    }
+} // namespace
+
+void SizingAssembler::emit(Mnemonic /*mnemonic*/, std::span<machine::MachineOperand const> /*operands*/)
+{
+    _offset += 4;
+}
+
+void SizingAssembler::branchTo(Mnemonic /*mnemonic*/,
+                               std::span<machine::MachineOperand const> /*operands*/,
+                               LocalLabel /*target*/)
+{
+    _offset += 4;
+}
+
+LocalLabel SizingAssembler::label()
+{
+    return LocalLabel { _labels++ };
+}
+
+void SizingAssembler::bind(LocalLabel /*label*/)
+{
+}
+
+void SizingAssembler::bindBlock(machine::BlockId /*block*/)
+{
+}
+
+BufferAssembler::BufferAssembler(machine::CodeBuffer& buffer,
+                                 std::span<machine::CodeLabel const> blockLabels) noexcept:
+    _buffer { &buffer }, _blockLabels { blockLabels }
+{
+}
+
+void BufferAssembler::emit(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands)
+{
+    auto const encoded = encode(mnemonic, operands, EncodeLabels { .blocks = _blockLabels }, *_buffer);
+    Require(encoded.has_value()); // what the expansions emit, the encoder takes
+}
+
+void BufferAssembler::branchTo(Mnemonic mnemonic,
+                               std::span<machine::MachineOperand const> operands,
+                               LocalLabel target)
+{
+    // The local label is the only one encode() is given, so the LabelOperand standing in names it as block 0.
+    auto const label = std::to_array({ machine::CodeLabel { std::to_underlying(target) } });
+    auto rewritten = std::array<MachineOperand, MaximumExplicitOperands> {};
+    Require(operands.size() <= rewritten.size());
+    for (auto const index: std::views::iota(std::size_t { 0 }, operands.size()))
+        rewritten[index] = std::holds_alternative<machine::LabelOperand>(operands[index])
+                               ? MachineOperand { machine::LabelOperand {} }
+                               : operands[index];
+    auto const encoded = encode(
+        mnemonic, std::span { rewritten }.first(operands.size()), EncodeLabels { .blocks = label }, *_buffer);
+    Require(encoded.has_value());
+}
+
+LocalLabel BufferAssembler::label()
+{
+    return LocalLabel { std::to_underlying(_buffer->createLabel()) };
+}
+
+void BufferAssembler::bind(LocalLabel label)
+{
+    _buffer->bind(machine::CodeLabel { std::to_underlying(label) });
+}
+
+void BufferAssembler::bindBlock(machine::BlockId block)
+{
+    _buffer->bind(_blockLabels[std::to_underlying(block)]);
+}
+
+uint64_t BufferAssembler::offset() const noexcept
+{
+    return _buffer->offset();
+}
+
+void expandBranch(IAssembler& assembler,
+                  Mnemonic mnemonic,
+                  std::span<machine::MachineOperand const> operands,
+                  BranchForm form)
+{
+    auto const relaxation = relaxationOf(mnemonic);
+    Require(relaxation.has_value());
+    if (form == BranchForm::Short)
+    {
+        assembler.emit(mnemonic, operands);
+        return;
+    }
+    // The inverse skips the b when the branch would not be taken; the b reaches the block.
+    auto inverseOperands = std::array<MachineOperand, MaximumExplicitOperands> {};
+    Require(operands.size() <= inverseOperands.size());
+    std::ranges::copy(operands, inverseOperands.begin());
+    if (relaxation->inversion == Inversion::Condition)
+    {
+        // al and nv have no inverse that does not branch (layoutBranches refuses them).
+        auto const inverted = inverse(static_cast<ConditionCode>(immediateOf(operands[0])));
+        Require(inverted.has_value());
+        inverseOperands[0] = immediate(std::to_underlying(*inverted));
+    }
+    auto const skip = assembler.label();
+    assembler.branchTo(relaxation->inverse, std::span { inverseOperands }.first(operands.size()), skip);
+    auto const jump =
+        std::to_array({ MachineOperand { machine::LabelOperand { .block = targetOf(operands) } } });
+    assembler.emit(Mnemonic::B, jump);
+    assembler.bind(skip);
+}
+
+void expandConstant(IAssembler& assembler,
+                    GeneralRegister destination,
+                    uint64_t value,
+                    OperandWidth width,
+                    std::pmr::memory_resource& memory)
+{
+    for (auto const& step: synthesizeConstant(value, width, memory))
+        assembler.emit(mnemonicOf(step), synthesisOperands(step, destination));
+}
+
+void expandMove(IAssembler& assembler, machine::Move const& move)
+{
+    auto const fromSlot = move.from.kind == LocationKind::Slot;
+    auto const toSlot = move.to.kind == LocationKind::Slot;
+    if (fromSlot && toSlot)
+    {
+        // The word travels through x17, whatever it holds; each address may need x16.
+        load(assembler, reg(ValueScratch), RegisterClass::General, move.from.index);
+        store(assembler, reg(ValueScratch), RegisterClass::General, move.to.index);
+        return;
+    }
+    if (fromSlot)
+    {
+        load(assembler, registerOf(move.to), move.to.registerClass, move.from.index);
+        return;
+    }
+    if (toSlot)
+    {
+        store(assembler, registerOf(move.from), move.from.registerClass, move.to.index);
+        return;
+    }
+    Require(move.from.registerClass == move.to.registerClass);
+    if (move.from.registerClass == RegisterClass::Float)
+    {
+        auto const operands = std::to_array({ registerOf(move.to), registerOf(move.from) });
+        assembler.emit(Mnemonic::FmovD, operands);
+        return;
+    }
+    auto const operands =
+        std::to_array({ registerOf(move.to), reg(GeneralRegister::Zero), registerOf(move.from) });
+    assembler.emit(Mnemonic::OrrX, operands);
+}
+
+void allocateStack(IAssembler& assembler, uint64_t bytes, std::pmr::memory_resource& memory)
+{
+    Require(bytes % 16 == 0); // sp stays 16-byte aligned at every instruction boundary
+    if (bytes <= ProbePageBytes)
+    {
+        if (bytes != 0)
+            subtractFromStackPointer(assembler, bytes);
+        return;
+    }
+    // A page at a time, touching each, counted down in x17; then what is left of the last page.
+    expandConstant(assembler, ValueScratch, bytes / ProbePageBytes, OperandWidth::X64, memory);
+    auto const probe = assembler.label();
+    assembler.bind(probe);
+    subtractFromStackPointer(assembler, ProbePageBytes);
+    auto const touch =
+        std::to_array({ reg(GeneralRegister::Zero),
+                        MachineOperand { MemoryOperand {
+                            .base = RegisterName::of(physical(GeneralRegister::StackPointer)) } } });
+    assembler.emit(Mnemonic::StrX, touch);
+    auto const count = std::to_array({ reg(ValueScratch), reg(ValueScratch), immediate(1), immediate(0) });
+    assembler.emit(Mnemonic::SubsImmediateX, count);
+    auto const loop = std::to_array({ immediate(1), MachineOperand { machine::LabelOperand {} } }); // b.ne
+    assembler.branchTo(Mnemonic::BCond, loop, probe);
+    if (auto const rest = bytes % ProbePageBytes; rest != 0)
+        subtractFromStackPointer(assembler, rest);
+}
+
+void emitBody(machine::MachineFunction const& function,
+              machine::BlockOrder const& order,
+              std::span<BranchForm const> forms,
+              IAssembler& assembler,
+              IBodyObserver* observer,
+              std::pmr::memory_resource& memory)
+{
+    Require(forms.size() == function.instructionCount());
+    for (auto const block: order.blocks())
+    {
+        assembler.bindBlock(block);
+        if (observer != nullptr)
+            observer->blockAt(block, assembler.offset());
+        for (auto const index: function.instructions(block))
+        {
+            for (auto const& move: function.movesBefore(index))
+                expandMove(assembler, move);
+            auto const opcode = function.instruction(index).opcode;
+            auto const operands = function.operands(index);
+            if (auto const pseudo = pseudoOf(opcode))
+            {
+                expandPseudo(assembler, *pseudo, operands, memory);
+                continue;
+            }
+            auto const mnemonic = *mnemonicOf(opcode);
+            if (relaxationOf(mnemonic).has_value())
+            {
+                if (observer != nullptr)
+                    observer->branchAt(index, targetOf(operands), assembler.offset());
+                expandBranch(assembler, mnemonic, operands, forms[index]);
+                continue;
+            }
+            assembler.emit(mnemonic, operands);
+        }
+    }
+}
+
+} // namespace isoline::compiler::arm64

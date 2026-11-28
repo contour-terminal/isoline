@@ -1,21 +1,26 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # isoline::compiler::arm64: arm64's register file, its calling conventions and its frame rule, its
-# immediates (the logical-immediate table, constant synthesis, fmov's and add/sub's immediates) and its
-# table-driven encoder. Built on every host, as x86-64's backend is: the compiler generates code for every
-# target wherever it runs.
+# immediates (the logical-immediate table, constant synthesis, fmov's and add/sub's immediates), its
+# table-driven encoder, its instruction expansions and its branch layout. Built on every host, as x86-64's
+# backend is: the compiler generates code for every target wherever it runs.
 target_sources(isoline_core
     PRIVATE
+        BranchLayout.cpp
         Encoder.cpp
+        Expansion.cpp
         Immediates.cpp
         Registers.cpp
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
+            BranchLayout.hpp
             Encoder.hpp
             EncodingFields.hpp
             Encodings.def
+            Expansion.hpp
             Immediates.hpp
+            Instructions.hpp
             LogicalImmediates.def
             Registers.hpp)
 
