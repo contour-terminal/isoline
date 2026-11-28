@@ -572,29 +572,34 @@ using MemoryWord = std::conditional_t<
     uint8_t,
     std::conditional_t<Width == 2, uint16_t, std::conditional_t<Width == 4, uint32_t, uint64_t>>>;
 
-/// The offset into a memory of @p size bytes of an access of @p Width bytes at @p address + @p offset, or
-/// nullopt where it does not fit, as the reference interpreter decides it; never overflowing.
+/// Whether an access of @p Width bytes at @p address + @p offset fits a memory of @p size bytes, as the
+/// reference interpreter decides it; never overflowing.
 ///
 /// A memory of i32 addresses has an address and an offset below 2^32 (validation), so their sum and the
 /// width fit 64 bits and one comparison decides. A memory of i64 addresses (memory64) adds the two with a
 /// check for the carry, and compares the width against what is left.
 ///
-/// Spectre (docs/interpreter.md): the offset returned is masked by accessMask(), a data-dependent
-/// select computed from the same bound as the check but not from its outcome, which the compiler knows on
-/// the path the branch takes and would fold away.
+/// A predicate and no std::optional of the offset: GCC keeps an optional's value and flag in memory across the
+/// unlikely branch, and reads them back as one 16-byte load, which no store forwards (issue #21).
 template <binary::AddressType Addressing, uint32_t Width>
-[[nodiscard]] inline std::optional<uint64_t> boundsChecked(uint64_t address,
-                                                           uint64_t offset,
-                                                           uint64_t size) noexcept
+[[nodiscard]] constexpr bool accessFits(uint64_t address, uint64_t offset, uint64_t size) noexcept
 {
     auto const effective = address + offset;
-    auto fits = false;
     if constexpr (Addressing == binary::AddressType::I32)
-        fits = effective + Width <= size;
+        return effective + Width <= size;
     else
-        fits = effective >= address && size >= Width && effective <= size - Width;
-    if (!fits) [[unlikely]]
-        return std::nullopt;
+        return effective >= address && size >= Width && effective <= size - Width;
+}
+
+/// The offset an access of @p Width bytes that fits (accessFits()) reads or writes at, @p effective into a
+/// memory of @p size bytes.
+///
+/// Spectre (docs/interpreter.md): the offset is masked by accessMask(), a data-dependent select computed from
+/// the same bound as the check but not from its outcome, which the compiler knows on the path the branch takes
+/// and would fold away.
+template <uint32_t Width>
+[[nodiscard]] constexpr uint64_t maskedOffset(uint64_t effective, uint64_t size) noexcept
+{
     return effective & accessMask(effective, size, Width);
 }
 
@@ -677,7 +682,7 @@ inline void storeVectorBytes(std::byte* bytes, runtime::V128 vector, [[maybe_unu
 /// writes the low bytes of slot operand 1. A vector load writes the two slots from slot operand 0, a lane
 /// load reading the vector it changes from the two after them, and a vector store reads the two from slot
 /// operand 1. Scalar and vector alike, the offset is bounds-checked, and masked against speculation, by
-/// boundsChecked() at the access's own width. The pc stays at the operation.
+/// accessFits() at the access's own width. The pc stays at the operation.
 /// @param offset The access's static offset.
 /// @param lane The lane a lane access reads or writes; ignored by any other.
 /// @return Flow::Continue, or what leaving with OutOfBoundsMemoryAccess gives.
@@ -698,11 +703,10 @@ template <OperationId Id>
     auto address = slot;
     if constexpr (Addressing == binary::AddressType::I32)
         address = static_cast<uint32_t>(slot);
-    auto const checked = boundsChecked<Addressing, Width>(address, offset, size);
-    if (!checked) [[unlikely]]
+    if (!accessFits<Addressing, Width>(address, offset, size)) [[unlikely]]
         return leaveTrapped(
             *state.context, state.stepsLeft, runtime::Trap { runtime::TrapCode::OutOfBoundsMemoryAccess });
-    auto* const bytes = base + *checked;
+    auto* const bytes = base + maskedOffset<Width>(address + offset, size);
     if constexpr (Vector && Access.access == binary::MemoryAccessKind::Store)
         storeVectorBytes<Access>(bytes, vectorAt(fp, slotOperand<1>(state.pc)), lane);
     else if constexpr (Vector)

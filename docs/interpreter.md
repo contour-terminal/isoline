@@ -200,7 +200,7 @@ and the width compared against what is left. Custom page sizes need nothing of t
 bytes. Every access traps exactly where the reference interpreter does, with the same `Trap`
 (`Memory.boundsMatchReferenceAtTheEdges`: every row, scalar and vector, at both edges of both address types in
 memory 0 and memory 1, the sums that reach or pass 2^32 and 2^64, pages of one byte, memories of no pages and of
-15, 16 and 17 bytes for the 16-byte accesses). A vector access is checked by the same `boundsChecked()` at its own
+15, 16 and 17 bytes for the 16-byte accesses). A vector access is checked by the same `accessFits()` at its own
 width, 16 bytes for `v128.load` and `v128.store`, the lane's for a lane, splat or zero access, 8 for an extending
 load; no vector access has a check or a mask of its own.
 
