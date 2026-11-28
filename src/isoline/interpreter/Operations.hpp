@@ -528,8 +528,10 @@ template <OperationId Id, auto Kernel, typename... Operands>
     auto const result = Kernel(operands...);
     if constexpr (detail::IsExpected<std::remove_cv_t<decltype(result)>>)
     {
+        // A numeric kernel's trap is a code alone (runtime::trap(), numerics/): passed as one, out of line, so
+        // that the handler keeps no Trap in its frame, nor a canary check on every run (leaveTrappedWith()).
         if (!result) [[unlikely]]
-            return leaveTrapped(*state.context, state.stepsLeft, result.error());
+            return leaveTrappedWith(*state.context, state.stepsLeft, result.error().code);
         state.fp[destination] = detail::encode(*result);
         return next<Id>(state);
     }
