@@ -26,6 +26,7 @@
 #include <isoline/interpreter/Bounds.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Context.hpp>
+#include <isoline/interpreter/DispatchAvailability.hpp>
 #include <isoline/interpreter/SlotCodec.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/HostCall.hpp>
@@ -566,7 +567,8 @@ class Invocation final: public runtime::IExceptionRoots
     /// checks them, in its order.
     /// @return The callee, or the trap: UndefinedElement and UninitializedElement naming the element,
     ///         IndirectCallTypeMismatch, or NullFunctionReference.
-    [[nodiscard]] std::expected<Callee, Trap> resolve(State const& state, CallSite const& site) const
+    [[nodiscard]] ISOLINE_INTERPRETER_BODY std::expected<Callee, Trap> resolve(State const& state,
+                                                                               CallSite const& site) const
     {
         auto const& frame = _frames.back();
         auto const& instance = *frame.instance;
@@ -622,12 +624,12 @@ class Invocation final: public runtime::IExceptionRoots
     /// @param returnPc Where the caller goes on; null for the invocation's own function.
     /// @param results Where its results go when it returns; null for the invocation's own function.
     /// @return The frame's first slot; or Trap{CallStackExhausted}, past the depth or the stack budget.
-    [[nodiscard]] std::expected<Slot*, Trap> enterFrame(Callee const& callee,
-                                                        Slot* arguments,
-                                                        std::size_t argumentsChunk,
-                                                        std::size_t target,
-                                                        Word const* returnPc,
-                                                        Slot* results) noexcept
+    [[nodiscard]] ISOLINE_INTERPRETER_BODY std::expected<Slot*, Trap> enterFrame(Callee const& callee,
+                                                                                 Slot* arguments,
+                                                                                 std::size_t argumentsChunk,
+                                                                                 std::size_t target,
+                                                                                 Word const* returnPc,
+                                                                                 Slot* results) noexcept
     {
         if (_depth >= _context.store.limits().maxCallDepth)
             return std::unexpected { Trap { TrapCode::CallStackExhausted } };
@@ -652,7 +654,9 @@ class Invocation final: public runtime::IExceptionRoots
 
     /// Copies a callee's @p count argument slots from @p arguments to @p destination. The invocation's own
     /// function has none to copy: its arguments (@p arguments null) are stored into its frame afterwards.
-    static void copyArguments(Slot const* arguments, std::size_t count, Slot* destination) noexcept
+    ISOLINE_INTERPRETER_BODY static void copyArguments(Slot const* arguments,
+                                                       std::size_t count,
+                                                       Slot* destination) noexcept
     {
         if (arguments == nullptr || count == 0)
             return;
@@ -666,10 +670,11 @@ class Invocation final: public runtime::IExceptionRoots
     /// @param target The chunk after the arguments' (a call), or theirs where no other frame is left in it
     ///        (a tail call), or 0 for the invocation's own function.
     /// @return The frame's first slot, and its chunk.
-    [[nodiscard]] std::pair<Slot*, std::size_t> place(LoweredFunction const& function,
-                                                      Slot* arguments,
-                                                      std::size_t argumentsChunk,
-                                                      std::size_t target) noexcept
+    [[nodiscard]] ISOLINE_INTERPRETER_BODY std::pair<Slot*, std::size_t> place(
+        LoweredFunction const& function,
+        Slot* arguments,
+        std::size_t argumentsChunk,
+        std::size_t target) noexcept
     {
         if (argumentsChunk != NoChunk)
         {
@@ -713,7 +718,9 @@ class Invocation final: public runtime::IExceptionRoots
 
     /// Sets @p function's declared locals to their defaults: a Zero run's slots to zero, a Null run's
     /// pairs to the null of its heap, which nullSlots() maps through @p instance's TypeIds once per run.
-    static void initializeLocals(ModuleInstance const& instance, LoweredFunction const& function, Slot* fp)
+    ISOLINE_INTERPRETER_BODY static void initializeLocals(ModuleInstance const& instance,
+                                                          LoweredFunction const& function,
+                                                          Slot* fp)
     {
         for (auto const& run: function.localInit)
         {
@@ -727,7 +734,7 @@ class Invocation final: public runtime::IExceptionRoots
     }
 
     /// Ends the current frame: gives back its depth and its stack charge.
-    void leaveFrame() noexcept
+    ISOLINE_INTERPRETER_BODY void leaveFrame() noexcept
     {
         _context.store.releaseFrame(_frames.back().function->frameCost);
         _frames.pop();
@@ -736,9 +743,9 @@ class Invocation final: public runtime::IExceptionRoots
 
     /// Goes on in the frame now current at @p returnPc, after the call that left it, whose registers held
     /// the memory 0 of @p from, current (switchMemory0()): memory 0 is the caller's again.
-    [[nodiscard]] OutOfLineStep resumeCaller(State state,
-                                             Word const* returnPc,
-                                             ModuleInstance const* from) noexcept
+    [[nodiscard]] ISOLINE_INTERPRETER_BODY OutOfLineStep resumeCaller(State state,
+                                                                      Word const* returnPc,
+                                                                      ModuleInstance const* from) noexcept
     {
         auto const& caller = _frames.back();
         state.pc = returnPc;
@@ -792,7 +799,7 @@ class Invocation final: public runtime::IExceptionRoots
     /// read afresh where the frame is another instance's, and kept where it is the same instance's. Current,
     /// because every memory.grow, host call and change of instance since they were read read them again, so
     /// a Wasm call's entry and its return, which only Wasm code ran before, check no generation.
-    void switchMemory0(State& state, ModuleInstance const* from) noexcept
+    ISOLINE_INTERPRETER_BODY void switchMemory0(State& state, ModuleInstance const* from) noexcept
     {
         if (_context.instance != from)
             loadMemory0(state);
