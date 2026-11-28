@@ -219,7 +219,9 @@ with the sign of the offset itself. An offset of 2^63 or more never fits (memori
 stay below 2^63) and its bytes left would otherwise wrap to a positive count, a speculative read below the base
 the guest chooses; a memory smaller than the access leaves its bytes left after the access negative for every
 offset below 2^63 (`accessMask()`, `Memory.accessMaskAtTheEdges`, whose rows include the 16-byte width at
-memories of 0, 15, 16 and 17 bytes and offsets near 2^32 and 2^64). What remains is the
+memories of 0, 15, 16 and 17 bytes and offsets near 2^32 and 2^64). A memory of i32 addresses takes the first
+sign alone: its effective offsets stay below 2^33, so the others are never set, and one subtraction and its sign
+spread replace the three (`maskedOffset()`, `Memory.i32AccessMaskIsTheGeneralOnes`). What remains is the
 masked access itself, which reads the access's width of bytes at the memory's base: for a memory smaller than
 the access, code ahead of the check reads past its end: `runtime::MaxAccessWidth` bytes past a memory of none,
 whatever its pages. They are the memory's own: a memory of `size` bytes keeps `MaxAccessWidth − min(size,

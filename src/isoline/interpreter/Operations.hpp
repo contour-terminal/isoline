@@ -603,11 +603,21 @@ template <binary::AddressType Addressing, uint32_t Width>
 ///
 /// Spectre (docs/interpreter.md): the offset is masked by accessMask(), a data-dependent select computed from
 /// the same bound as the check but not from its outcome, which the compiler knows on the path the branch
-/// takes and would fold away.
-template <uint32_t Width>
+/// takes and would fold away. For i32 addresses the effective offset is below 2^33 (an address and an offset
+/// below 2^32 each) and a memory's size below 2^63, so the sign of the bytes left after the access decides
+/// alone: accessMask()'s other terms, for offsets and counts of 2^63 or more, are never set. One subtraction
+/// and its sign spread, fewer instructions and registers on every load and store.
+template <binary::AddressType Addressing, uint32_t Width>
 [[nodiscard]] constexpr uint64_t maskedOffset(uint64_t effective, uint64_t size) noexcept
 {
-    return effective & accessMask(effective, size, Width);
+    if constexpr (Addressing == binary::AddressType::I32)
+    {
+        constexpr auto SignShift = std::numeric_limits<int64_t>::digits;
+        auto const left = static_cast<int64_t>(size - Width - effective);
+        return effective & ~static_cast<uint64_t>(left >> SignShift);
+    }
+    else
+        return effective & accessMask(effective, size, Width);
 }
 
 /// The v128 in the two slots from slot @p slot of the frame @p fp: lane 0's bits first.
@@ -716,7 +726,7 @@ template <OperationId Id>
         address = static_cast<uint32_t>(slot);
     if (!accessFits<Addressing, Width>(address, offset, size)) [[unlikely]]
         return leaveTrappedWith(*state.context, state.stepsLeft, runtime::TrapCode::OutOfBoundsMemoryAccess);
-    auto* const bytes = base + maskedOffset<Width>(address + offset, size);
+    auto* const bytes = base + maskedOffset<Addressing, Width>(address + offset, size);
     if constexpr (Vector && Access.access == binary::MemoryAccessKind::Store)
         storeVectorBytes<Access>(bytes, vectorAt(fp, slotOperand<1>(state.pc)), lane);
     else if constexpr (Vector)

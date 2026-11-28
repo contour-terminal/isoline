@@ -1021,6 +1021,49 @@ TEST_CASE("Memory.accessMaskAtTheEdges")
     }
 }
 
+TEST_CASE("Memory.i32AccessMaskIsTheGeneralOnes")
+{
+    // An access of i32 addresses masks its offset by the sign of the bytes left after it alone
+    // (maskedOffset()): below 2^33, every offset it can have, that is accessMask() exactly, at every width
+    // and edge.
+    constexpr auto Four = uint64_t { 1 } << 32U;
+    constexpr auto Eight = uint64_t { 1 } << 33U;
+    auto const check = [&]<uint32_t Width>() {
+        for (auto const size: { uint64_t { 0 },
+                                uint64_t { 1 },
+                                uint64_t { 7 },
+                                uint64_t { 15 },
+                                uint64_t { 16 },
+                                uint64_t { 17 },
+                                PageBytes,
+                                2 * PageBytes,
+                                Four,
+                                Four + 16,
+                                Eight })
+            for (auto const effective: { uint64_t { 0 },
+                                         uint64_t { 1 },
+                                         size - Width - 1,
+                                         size - Width,
+                                         size - Width + 1,
+                                         size,
+                                         Four - 1,
+                                         Four,
+                                         Eight - 1 })
+            {
+                if (effective >= Eight)
+                    continue;
+                INFO("width " << Width << ", offset " << effective << ", size " << size);
+                CHECK(isoline::interpreter::maskedOffset<AddressType::I32, Width>(effective, size)
+                      == (effective & isoline::interpreter::accessMask(effective, size, Width)));
+            }
+    };
+    check.template operator()<1>();
+    check.template operator()<2>();
+    check.template operator()<4>();
+    check.template operator()<8>();
+    check.template operator()<16>();
+}
+
 TEST_CASE("Memory.i32AddressIgnoresTheSlotsHighBits")
 {
     // Code written by hand loads i32 memory 0 from a slot holding an i64, high bits set: an access of i32
