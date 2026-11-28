@@ -23,6 +23,7 @@
 #include <isoline/component/binary/Component.hpp>
 #include <isoline/component/binary/Decoder.hpp>
 #include <isoline/component/binary/Grammar.hpp>
+#include <isoline/meta/Check.hpp>
 
 namespace isoline::component::binary
 {
@@ -908,6 +909,9 @@ std::vector<std::byte> encodeComponent(ComponentPool const& pool)
         uint32_t scope;   ///< The scope being written.
         std::size_t next; ///< Its next piece.
     };
+    // One scope per component, so the root's is there (Required above); said again for GCC, which does not
+    // relate the two sizes and warns of a null front().
+    Require(!scopes.empty());
     auto out = std::vector<std::byte> {};
     out.reserve(scopes.front().size);
     auto stack = std::vector<Visit> { Visit { .scope = 0, .next = 0 } };
