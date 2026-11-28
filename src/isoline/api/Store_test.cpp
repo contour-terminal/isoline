@@ -3,6 +3,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -30,6 +31,7 @@
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/runtime/NestedInvocationBytes.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 
 using isoline::FeatureSet;
@@ -1220,7 +1222,12 @@ TEST_CASE("Store.createChecksTheNativeStack", "[api]")
     }
     SECTION("more nestings than the thread holds")
     {
-        config.stackBounds = std::make_shared<ShallowStackBounds>(uint64_t { 64 } * 1024);
+        // Room for twice the store's own 4 nestings of the larger interpreter, by this build's nesting rows
+        // (an arm64 ASan nesting is twice an x86-64 one): its own fit, 100 never do.
+        auto const nesting =
+            std::max(isoline::runtime::nestedInvocationBytes(isoline::runtime::ExecutionEngine::Reference),
+                     isoline::runtime::nestedInvocationBytes(isoline::runtime::ExecutionEngine::Interpreter));
+        config.stackBounds = std::make_shared<ShallowStackBounds>(uint64_t { 2 } * 4 * nesting);
         auto const engine = Engine { config };
         auto options = StoreOptions { .limits = config.store };
         options.limits->maxNestedInvocations = 100;
