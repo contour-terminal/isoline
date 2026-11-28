@@ -65,6 +65,45 @@ namespace
         return lowered;
     }
 
+    /// The most slots a move or a zeroing of a call's slots below runs one by one, rather than through
+    /// memmove or memset: as many as a call's arguments, results and runs of locals mostly are, which a
+    /// library call costs more than.
+    inline constexpr auto ShortSlotRun = std::size_t { 4 };
+
+    /// Moves @p count slots from @p source to @p destination, which may overlap: one by one where they are
+    /// few (ShortSlotRun), through memmove otherwise.
+    ISOLINE_INTERPRETER_BODY void moveSlots(Slot* destination, Slot const* source, std::size_t count) noexcept
+    {
+        if (count > ShortSlotRun) [[unlikely]]
+        {
+            std::memmove(destination, source, count * sizeof(Slot));
+            return;
+        }
+        // Read before written, as the ranges may overlap; a loop of ShortSlotRun steps, each guarded, which
+        // the compiler unrolls rather than turning into a library call of count elements.
+        auto moved = std::array<Slot, ShortSlotRun> {};
+        for (auto const index: std::views::iota(std::size_t { 0 }, ShortSlotRun))
+            if (index < count)
+                moved[index] = source[index];
+        for (auto const index: std::views::iota(std::size_t { 0 }, ShortSlotRun))
+            if (index < count)
+                destination[index] = moved[index];
+    }
+
+    /// Sets @p slots to zero: one by one where they are few (ShortSlotRun), through memset otherwise.
+    ISOLINE_INTERPRETER_BODY void zeroSlots(std::span<Slot> slots) noexcept
+    {
+        if (slots.size() > ShortSlotRun) [[unlikely]]
+        {
+            std::ranges::fill(slots, Slot { 0 });
+            return;
+        }
+        // A loop of ShortSlotRun steps, each guarded, as moveSlots() runs.
+        for (auto const index: std::views::iota(std::size_t { 0 }, ShortSlotRun))
+            if (index < slots.size())
+                slots[index] = 0;
+    }
+
     /// Fills @p slots, pair by pair, with @p pair: a run of reference locals with their null.
     void fillPairs(std::span<Slot> slots, std::array<Slot, 2> const& pair) noexcept
     {
@@ -247,11 +286,11 @@ namespace
             return _blocks[index / FrameBlockSize][index % FrameBlockSize];
         }
 
-        /// Pushes @p frame, starting a block where the newest is full.
-        void push(Frame const& frame)
+        /// Pushes @p frame, starting a block where the newest is full (grow(), out of line).
+        ISOLINE_INTERPRETER_BODY void push(Frame const& frame)
         {
-            if (_size == _blocks.size() * FrameBlockSize)
-                _blocks.push_back(Block { std::allocator<Frame> {}.allocate(FrameBlockSize) });
+            if (_size == _blocks.size() * FrameBlockSize) [[unlikely]]
+                grow();
             std::construct_at(&_blocks[_size / FrameBlockSize][_size % FrameBlockSize], frame);
             ++_size;
         }
@@ -267,6 +306,9 @@ namespace
         }
 
       private:
+        /// Starts a block, for a push into a full newest one.
+        void grow() { _blocks.push_back(Block { std::allocator<Frame> {}.allocate(FrameBlockSize) }); }
+
         /// Gives a block's storage back.
         struct BlockDeleter
         {
@@ -519,7 +561,7 @@ class Invocation final: public runtime::IExceptionRoots
         if (_frames.size() == 1)
             return stopping(state, leaveReturning(_context, state.stepsLeft, results));
         auto const ending = _frames.back();
-        std::memmove(ending.results, results, std::size_t { ending.function->resultSlots } * sizeof(Slot));
+        moveSlots(ending.results, results, ending.function->resultSlots);
         leaveFrame();
         return resumeCaller(state, ending.returnPc, ending.instance);
     }
@@ -658,9 +700,9 @@ class Invocation final: public runtime::IExceptionRoots
                                                        std::size_t count,
                                                        Slot* destination) noexcept
     {
-        if (arguments == nullptr || count == 0)
+        if (arguments == nullptr)
             return;
-        std::copy_n(arguments, count, destination);
+        moveSlots(destination, arguments, count);
     }
 
     /// Where the frame of @p function goes, its arguments at @p arguments in @p argumentsChunk: there, where
@@ -727,7 +769,7 @@ class Invocation final: public runtime::IExceptionRoots
             auto const slots = std::span { fp + run.slotBase, run.slotCount };
             switch (run.kind)
             {
-                case LocalInit::Zero: std::ranges::fill(slots, Slot { 0 }); break;
+                case LocalInit::Zero: zeroSlots(slots); break;
                 case LocalInit::Null: fillPairs(slots, nullSlots(run.heap, instance.types)); break;
             }
         }
@@ -812,7 +854,7 @@ class Invocation final: public runtime::IExceptionRoots
     {
         auto const ending = _frames.back();
         if (callee.host == nullptr)
-            std::memmove(ending.fp, arguments, std::size_t { callee.function->paramSlots } * sizeof(Slot));
+            moveSlots(ending.fp, arguments, callee.function->paramSlots);
         leaveFrame();
         if (auto const polled = _context.gate.poll(PollSite::FunctionEntry, state.stepsLeft); !polled)
             return stopping(state, leaveTrapped(_context, state.stepsLeft, polled.error()));
