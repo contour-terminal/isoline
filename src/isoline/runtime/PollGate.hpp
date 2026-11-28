@@ -72,19 +72,18 @@ class PollGate
     ///         Trap{StepLimitExceeded}, no step charged, when no step is left.
     [[nodiscard]] std::expected<void, Trap> poll(PollSite site, uint64_t& stepsLeft) noexcept
     {
-        if (_path == PollPath::ThroughStore) [[unlikely]]
+        // An observed store's poll and an interrupted one's go out of line (pollApart()), so that a caller
+        // keeps the common case inline: a test of the path byte and of the interrupt, and the countdown.
+        if (_path == PollPath::ThroughStore || _interrupt->state() == InterruptState::Interrupted)
+            [[unlikely]]
         {
-            // No commit first: on this path every charge is the store's own, so the countdown is
-            // reload()'s value from the poll before, unless the executor broke the commit/reload
-            // contract, which this checks. The countdown never leaves this function, so it stays in
-            // a register on the fast path.
-            Require(stepsLeft == reload());
-            auto polled = _store->poll(site);
-            stepsLeft = reload();
+            // The countdown crosses the call in a local of its own: the caller's would have its address
+            // taken, which keeps an interpreter's registers in memory on the common path too.
+            auto countdown = stepsLeft;
+            auto polled = pollApart(site, countdown);
+            stepsLeft = countdown;
             return polled;
         }
-        if (_interrupt->state() == InterruptState::Interrupted) [[unlikely]]
-            return trap(TrapCode::Interrupted);
         if (PollSiteTable[static_cast<std::size_t>(site)].charge == StepCharge::None)
             return {};
         if (stepsLeft == 0) [[unlikely]]
@@ -94,6 +93,9 @@ class PollGate
     }
 
   private:
+    /// poll() on an observed store, or an interrupted one, out of line (PollGate.cpp).
+    [[nodiscard]] std::expected<void, Trap> pollApart(PollSite site, uint64_t& stepsLeft) noexcept;
+
     /// Where a poll goes.
     enum class PollPath : uint8_t
     {

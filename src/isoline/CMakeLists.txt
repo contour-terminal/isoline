@@ -122,6 +122,7 @@ target_sources(isoline_core
         runtime/HostFunction.cpp
         runtime/Instantiate.cpp
         runtime/LinearMemory.cpp
+        runtime/PollGate.cpp
         runtime/Store.cpp
         runtime/ValueCheck.cpp
         runtime/ValueWords.cpp

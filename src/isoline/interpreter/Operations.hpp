@@ -525,7 +525,8 @@ template <OperationId Id>
     return Flow::Continue;
 }
 
-/// Polls at a loop back-edge, as every transfer to a loop label does.
+/// Polls at a loop back-edge, as every transfer to a loop label does: the poll's common case inline
+/// (runtime::PollGate::poll()), in every dispatch.
 /// @return Flow::Continue to go on, or what leaving with the poll's trap gives.
 [[nodiscard]] ISOLINE_INTERPRETER_BODY Flow pollBackEdge(State& state) noexcept
 {
