@@ -487,6 +487,8 @@ if(ISOLINE_TESTING)
     # broken bound fails small instead of starving a shared machine.
     set(isolineTestDefaultTimeout 120)
     set(isolineTestAreas
+        "Arm64Conventions"
+        "Arm64Registers"
         "BodyUnits"
         "BoundsChecks|300"
         "BranchHints"
@@ -640,7 +642,7 @@ if(ISOLINE_TESTING)
     endforeach()
     set(isolineTestAreaNames)
     foreach(row IN LISTS isolineTestAreas)
-        if(row MATCHES "^([A-Za-z]+)(\\|([0-9]+))?(\\|(interpreter))?$")
+        if(row MATCHES "^([A-Za-z][A-Za-z0-9]*)(\\|([0-9]+))?(\\|(interpreter))?$")
             set(area "${CMAKE_MATCH_1}")
             set(timeout "${CMAKE_MATCH_3}")
             set(labels unit ${CMAKE_MATCH_5})
