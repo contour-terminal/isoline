@@ -107,11 +107,12 @@ published as `runtime::nestedInvocationBytes()`, generated from the flavour's ro
 the most measured, rounded up by half again. `Calls.nestingStackCostIsPublished` checks every build against its
 row, and `Dispatch.nestedInvocationsFitASmallThread` runs every level on a small thread
 (`runtime/testing/SmallStackThread.hpp`) of the flavour's row. Measured, in bytes per nesting (the interpreter's
-under Switch and TailCall):
+under Switch and TailCall; the release row's under Switch, Threaded and TailCall, since the call path's steps
+are inlined into the call):
 
 | Flavour | Builds measured | Reference | Interpreter | Published (reference, interpreter) | Small thread |
 |---|---|---|---|---|---|
-| release | clang-release | 1'472 | 1'984, 2'016 | 2'304, 3'072 | 512 KiB |
+| release | clang-release; gcc-release (GCC 14, CI) | 1'472; 2'192 | 2'464, 2'464, 2'384; 3'104, 3'088 | 2'304, 4'864 | 512 KiB |
 | release-s390x | gcc-s390x (qemu) | 3'232 | 4'056 | 4'864, 6'144 | 2 MiB |
 | debug | gcc-debug; clangcl-cross-debug (wine); clang-aarch64-cross (qemu); msvc-debug, real cl.exe (wine) | 3'712; 5'344; 4'784; 8'592 | 3'344, 3'440; 4'992, 5'168; 4'656, 4'752; 8'352 (Switch only) | 13'056, 12'544 | 3 MiB |
 | address | clang-asan | 8'096 | 7'104, 7'424 | 12'288, 11'264 | 3 MiB |

@@ -43,7 +43,7 @@ add_library(isoline::core ALIAS isoline_core)
 # "<flavour>-<target>", which that target's builds take instead: s390x's ABI gives every frame a 160-byte
 # register save area, so its frames are larger than any other target's.
 set(isolineNestingRows
-    "release|2304|3072|524288"
+    "release|2304|4864|524288"
     "release-s390x|4864|6144|2097152"
     "debug|13056|12544|3145728"
     "address|12288|11264|3145728"
