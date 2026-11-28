@@ -162,7 +162,8 @@ class Side
                              .memory = &memory,
                              .encoding = encoding,
                              .budget = _budget,
-                             .handles = _handles };
+                             .handles = _handles,
+                             .scratch = _scratch };
     }
 
     /// The values @p steps build for @p roots; they must build.
@@ -184,10 +185,14 @@ class Side
     [[nodiscard]] FakeHandleOps& handles() noexcept { return _handles; }
     [[nodiscard]] LiveBytesBudget const& budget() const noexcept { return *_budget; }
 
+    /// The buffers its contexts' writers lease.
+    [[nodiscard]] ScratchPool const& scratch() const noexcept { return _scratch; }
+
   private:
     TypeArena _arena;
     FakeGuestMemory _memory;
     FakeHandleOps _handles {};
+    ScratchPool _scratch {};
     std::shared_ptr<LiveBytesBudget> _budget;
     std::vector<std::unique_ptr<LayoutTable>> _layouts {};
     std::optional<ResourceTypeId> _resource {};

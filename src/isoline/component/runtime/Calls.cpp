@@ -218,7 +218,8 @@ namespace
                                                 .memory = memory ? &*memory : nullptr,
                                                 .encoding = function.options.encoding,
                                                 .budget = store.liveBytes(),
-                                                .handles = handles };
+                                                .handles = handles,
+                                                .scratch = store.scratch() };
 
         // task.start(), then lower_flat_values into the callee; owned arguments end once lowered.
         auto started = onStart();
@@ -486,7 +487,8 @@ std::expected<void, CallError> LoweredFunction::run(std::span<isoline::api::Valu
                                             .memory = memory ? &*memory : nullptr,
                                             .encoding = _options.encoding,
                                             .budget = argumentBudget(),
-                                            .handles = handles };
+                                            .handles = handles,
+                                            .scratch = _store->scratch() };
 
     // Results that do not fit flat go where the last argument points (lower_flat_values's out_param).
     auto const resultsSpill =

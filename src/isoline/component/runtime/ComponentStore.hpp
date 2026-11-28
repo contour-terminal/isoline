@@ -24,6 +24,7 @@
 #include <isoline/component/Limits.hpp>
 #include <isoline/component/binary/Component.hpp>
 #include <isoline/component/canonical/Layout.hpp>
+#include <isoline/component/canonical/LiftLower.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/Builtins.hpp>
@@ -358,6 +359,9 @@ class ComponentStore final: public IBuiltinHost
         return _liveBytes;
     }
 
+    /// The host buffers its calls' lifts and lowers lease (canonical::ScratchPool).
+    [[nodiscard]] canonical::ScratchPool& scratch() noexcept { return _scratch; }
+
     /// The resource state: handle tables, resource types, tasks.
     [[nodiscard]] ResourceStore& resources() noexcept override { return _resources; }
 
@@ -469,6 +473,7 @@ class ComponentStore final: public IBuiltinHost
     std::unique_ptr<isoline::api::Store> _store;
     ResourceStore _resources;
     std::shared_ptr<canonical::LiveBytesBudget> _liveBytes;
+    canonical::ScratchPool _scratch {}; ///< The buffers lifts and lowers lease, reused across calls.
     canonical::PendingTrap _pendingTrap {};
     StoreState _state = StoreState::Live;
     uint32_t _activeCalls = 0;
