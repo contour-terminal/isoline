@@ -44,7 +44,8 @@ struct ComponentLimits
     /// reuse), plus the handles lent to calls in progress; each table also hands out indices up to
     /// 2^28 - 1.
     uint32_t maxHandles = 1'000'000;
-    /// Per ComponentStore: the host bytes of every live Values.
+    /// Per ComponentStore: the host bytes of every live Values, and of what a typed call lifts while it runs,
+    /// counted as a Values would hold it (api/TypedAbi.hpp's NodeBytes).
     uint64_t maxLiveValueBytes = uint64_t { 256 } << 20;
     /// Steps of one validate::TypeRelation: one per pair of types it compares and per name it looks
     /// up or compares, plus one per validate::SubtypingBytesPerStep bytes of the names compared. Its memo
@@ -228,7 +229,8 @@ inline constexpr auto LimitTable = std::to_array<ComponentLimitRow>({
       .value = [](ComponentLimits const& limits) noexcept -> uint64_t { return limits.maxHandles; } },
     { .limit = ComponentLimit::LiveValueBytes,
       .name = "maxLiveValueBytes",
-      .rule = "host bytes of every live Values of one ComponentStore",
+      .rule = "host bytes of every live Values of one ComponentStore, and of what a typed call lifts while "
+              "it runs, counted as a Values would hold it",
       .message = "live value bytes exceed the limit of {}",
       .value = [](ComponentLimits const& limits) noexcept -> uint64_t { return limits.maxLiveValueBytes; } },
     // Isoline's own: wasm-tools bounds neither, and walks its types recursively.

@@ -616,15 +616,17 @@ with `hops` the store's nesting limit (the lower of the two), the bytes per hop 
 a reserve for what the embedder's own frames and the outermost call take (the base column, plus the
 embedder's frames).
 Measured with `isoline_component_test "Calls.stackPerHop"` (a lowered import of a lifted export
-calling itself, between depth 10 and 40, on the Reference engine):
+calling itself) and `"Typed.stackPerDirectReentryHop"` (P9's re-entry shape: a guest calling a typed
+host function that calls back into the guest on the direct route, `TypedFunction` and `callDirect()`),
+each between depth 10 and 40 on the Reference engine; the margin column takes the larger of the two:
 
-| Build                        | Bytes per hop | Base   | 80 hops, 2× margin |
-|------------------------------|---------------|--------|--------------------|
-| clang, release               | 4 640         | 5 200  | 742 KB             |
-| MSVC (cl.exe), release       | 5 440         | 8 000  | 870 KB             |
-| GCC, debug                   | 8 192         | 10 368 | 1.31 MB            |
-| clang, debug + ASan + UBSan  | 11 520        | 13 056 | 1.84 MB            |
-| MSVC (cl.exe), debug         | 15 584        | 19 152 | 2.49 MB            |
+| Build                        | Bytes per hop | Base   | Direct re-entry hop | Its base | 80 hops, 2× margin |
+|------------------------------|---------------|--------|---------------------|----------|--------------------|
+| clang, release               | 4 704         | 5 264  | 3 840               | 3 584    | 753 KB             |
+| MSVC (cl.exe), release       | 5 824         | 8 016  | 5 728               | 5 424    | 932 KB             |
+| GCC, debug                   | 8 128         | 10 432 | 9 392               | 8 992    | 1.50 MB            |
+| clang, debug + ASan + UBSan  | 11 744        | 13 408 | 14 176              | 13 760   | 2.27 MB            |
+| MSVC (cl.exe), debug         | 15 760        | 19 584 | 16 160              | 15 760   | 2.59 MB            |
 
 So 80 hops fit the 1 MiB a Windows thread reserves by default with a 2× margin in release builds, and
 fit an 8 MiB Linux or macOS main thread in every build; a debug build on Windows, or an embedder that
@@ -883,7 +885,7 @@ Every cap a component, its store and its calls are held to, with its default:
 - `maxInstantiationSteps` (1000000): plan steps one instantiate() executes.
 - `maxResourceTypes` (100000): runtime resource types of one ComponentStore, one per resource definition executed; and the resource types one validation mints, one per resource definition and `(sub resource)` import or export.
 - `maxHandles` (1000000): handle slots of every handle table of one ComponentStore together, each kept by its table for reuse once freed, plus the handles lent to calls in progress; one table hands out indices up to 2^28 - 1.
-- `maxLiveValueBytes` (268435456): host bytes of every live Values of one ComponentStore.
+- `maxLiveValueBytes` (268435456): host bytes of every live Values of one ComponentStore, and of what a typed call lifts while it runs, counted as a Values would hold it.
 - `maxSubtypingSteps` (1000000): steps of one type relation: a whole validation's subtype checks together (instantiations and ascribed exports share one relation), or one linker resolve; one per pair of types compared and per name looked up or compared, plus one per 64 bytes of the names compared; it bounds the relation's memo at as many entries.
 - `maxSubstitutedTypes` (1000000): units the resource substitutions of one type arena charge, one per type created plus one per type it names: each instantiation, and each import or export of an instance type that defines resources, rewrites the types naming them, sharing their names.
 - `maxModules` (1000): entries of one component's core module index space: embedded, imported, aliased and exported modules.

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/Utils.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
@@ -7,15 +9,18 @@
 #include <expected>
 #include <format>
 #include <functional>
+#include <iostream>
 #include <limits>
 #include <map>
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <type_traits>
+#include <typeinfo>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -28,14 +33,19 @@
 #include <isoline/component/binary/Component.hpp>
 #include <isoline/component/binary/testing/Builder.hpp>
 #include <isoline/component/binary/testing/ComponentFixtures.hpp>
+#include <isoline/component/canonical/Layout.hpp>
+#include <isoline/component/canonical/Strings.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/testing/ResourceDoubles.hpp>
+#include <isoline/component/runtime/testing/StackThread.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
+#include <isoline/runtime/testing/ReportedContractChecks.hpp>
 
 using isoline::component::ComponentLimits;
 using isoline::component::api::ComponentCallError;
 using isoline::component::api::ComponentCallFailure;
 using isoline::component::api::ComponentConfig;
+using isoline::component::api::ComponentInstance;
 using isoline::component::api::ComponentStore;
 using isoline::component::api::FunctionTypeSpec;
 using isoline::component::api::HostComponentContext;
@@ -206,6 +216,28 @@ struct Segment
     bool operator==(Segment const&) const = default;
 };
 
+/// A flags type of nine labels, whose bits take two bytes in memory.
+struct NineFlags
+{
+    uint32_t bits = 0;
+};
+
+/// A flags type of seventeen labels, whose bits take four bytes in memory.
+struct SeventeenFlags
+{
+    uint32_t bits = 0;
+};
+
+/// A variant whose cases put an f32, an i32 and an i64 in one slot, which joins them as an i64.
+using JoinedNumbers = std::variant<Case<"single", float>, Case<"word", uint32_t>, Case<"long", uint64_t>>;
+
+/// A variant whose first case fills one of its two joined slots, an f32 in an i64: lowering it converts that
+/// slot and pads the other.
+using PaddedJoin = std::variant<Case<"single", float>, Case<"pair", std::tuple<uint64_t, uint64_t>>>;
+
+/// A variant whose cases put an f64 and an f32 in one slot.
+using JoinedFloats = std::variant<Case<"double", double>, Case<"single", float>, Case<"none", Unit>>;
+
 /// A status-line event: a variant of a record, no payload and a tuple.
 using Event = std::
     variant<Case<"segment", Segment>, Case<"clear", Unit>, Case<"progress", std::tuple<uint32_t, uint32_t>>>;
@@ -287,6 +319,20 @@ struct Record<Segment>
         field("large", &Segment::large),       field("state", &Segment::state),
         field("counters", &Segment::counters), field("position", &Segment::position),
     };
+};
+
+template <>
+struct Flags<NineFlags>
+{
+    static constexpr auto Labels =
+        std::to_array<std::string_view>({ "a", "b", "c", "d", "e", "f", "g", "h", "i" });
+};
+
+template <>
+struct Flags<SeventeenFlags>
+{
+    static constexpr auto Labels = std::to_array<std::string_view>(
+        { "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q" });
 };
 
 } // namespace isoline::component::api::typed
@@ -745,40 +791,14 @@ TEST_CASE("Typed.exportBindChecksType")
     CHECK(failureOf(orphaned(1U)) == ComponentCallFailure::StoreDeleted);
 }
 
-TEST_CASE("Typed.recordEnumFlagsVariant")
+namespace
 {
-    // relay(e: event) -> event calls the host's echo(e: event) -> event: both flatten past 16 values, so
-    // the event goes to the guest's memory and back through a parameter pointer and a return pointer.
-    auto harness = ApiHarness {};
-    auto linker = Linker { ComponentConfig {} };
-    auto echoed = 0;
-    auto const echo = defineTyped<Event(Event)>(linker, "echo", [&echoed](Event event) noexcept {
-        ++echoed;
-        return event;
-    });
-    auto builder = ComponentBuilder {};
-    auto guest = GuestTypes { builder, linker.types() };
-    auto const type = guest.function(echo.second);
-    auto const imported = builder.import("echo", ExternDesc { .sort = Sort::Func, .index = type });
-    auto const options = memoryOptions(builder);
-    auto const lowered = builder.coreInlineExports({ CoreInlineExport {
-        .name = "echo", .sort = CoreSort::Func, .index = builder.canonLower(imported, options) } });
-    auto const core = builder.coreInstantiate(builder.coreModule(coreModule(R"((module
-      (import "h" "echo" (func $echo (param i32 i32)))
-      (func (export "relay") (param i32) (result i32)
-        (call $echo (local.get 0) (i32.const 4096))
-        (i32.const 4096))))")),
-                                              { { "h", lowered } });
-    std::ignore = builder.exportItem(
-        "relay",
-        Sort::Func,
-        builder.canonLift(builder.aliasCoreExport(core, "relay", CoreSort::Func), options, type));
-    auto const component = harness.load(builder.build());
-    auto store = harness.store();
-    auto instance = instanceOf(store.instantiate(component, linker));
 
-    auto relay = bound<Event(Event)>(instance, "relay");
-    auto const events = std::vector<Event> {
+/// Events of every case, a segment flattening past 16 core values among them, one of every field at its
+/// edge.
+[[nodiscard]] std::vector<Event> sampleEvents()
+{
+    return std::vector<Event> {
         Case<"segment", Segment> { Segment {
             .text = "build ✓",
             .severity = Severity::Warning,
@@ -822,12 +842,299 @@ TEST_CASE("Typed.recordEnumFlagsVariant")
         Case<"clear", Unit> {},
         Case<"progress", std::tuple<uint32_t, uint32_t>> { { 3, 7 } },
     };
+}
+
+/// The component the event tests call: relay(e: event) -> event calls the host's echo(e: event) -> event,
+/// both flattening past 16 values, so the event goes to the guest's memory and back through a parameter
+/// pointer and a return pointer.
+[[nodiscard]] std::vector<std::byte> relayComponent(Linker& linker, FunctionTypeSpec const& echo)
+{
+    auto builder = ComponentBuilder {};
+    auto guest = GuestTypes { builder, linker.types() };
+    auto const type = guest.function(echo);
+    auto const imported = builder.import("echo", ExternDesc { .sort = Sort::Func, .index = type });
+    auto const options = memoryOptions(builder);
+    auto const lowered = builder.coreInlineExports({ CoreInlineExport {
+        .name = "echo", .sort = CoreSort::Func, .index = builder.canonLower(imported, options) } });
+    auto const core = builder.coreInstantiate(builder.coreModule(coreModule(R"((module
+      (import "h" "echo" (func $echo (param i32 i32)))
+      (func (export "relay") (param i32) (result i32)
+        (call $echo (local.get 0) (i32.const 4096))
+        (i32.const 4096))))")),
+                                              { { "h", lowered } });
+    std::ignore = builder.exportItem(
+        "relay",
+        Sort::Func,
+        builder.canonLift(builder.aliasCoreExport(core, "relay", CoreSort::Func), options, type));
+    return builder.build();
+}
+
+/// A host echo of the Values route: it reads its argument with TypeOf's read() and writes it back with
+/// write(), so that the guest's canonical lift and lower (LiftLower.cpp) carry it.
+template <typename T>
+class ValuesEcho final: public isoline::component::api::IHostComponentFunction
+{
+  public:
+    [[nodiscard]] std::expected<void, isoline::api::HostFailure> call(HostComponentContext&,
+                                                                      Values const& args,
+                                                                      ValueBuilder& results) noexcept override
+    {
+        auto value = TypeOf<T>::read(args.root(0));
+        if (!value)
+            return std::unexpected { embedderFailure() };
+        TypeOf<T>::write(results, *value);
+        return {};
+    }
+};
+
+} // namespace
+
+TEST_CASE("Typed.recordEnumFlagsVariant")
+{
+    auto harness = ApiHarness {};
+    auto linker = Linker { ComponentConfig {} };
+    auto echoed = 0;
+    auto const echo = defineTyped<Event(Event)>(linker, "echo", [&echoed](Event event) noexcept {
+        ++echoed;
+        return event;
+    });
+    auto const component = harness.load(relayComponent(linker, echo.second));
+    auto store = harness.store();
+    auto instance = instanceOf(store.instantiate(component, linker));
+
+    auto relay = bound<Event(Event)>(instance, "relay");
+    auto const events = sampleEvents();
     for (auto const& event: events)
         CHECK(valueOf(relay(event)) == event);
     CHECK(echoed == 4);
     // Labels and types are the binding's: another case's label, or another payload, binds nothing.
     CHECK_FALSE(TypedFunction<OtherEvent(Event)>::bind(instance, "relay").has_value());
     CHECK_FALSE(TypedFunction<Event(NarrowEvent)>::bind(instance, "relay").has_value());
+}
+
+namespace
+{
+
+/// Checks that @p T's direct footprint and flattening (TypedAbi.hpp) are the canonical layout of its type
+/// (canonical::computeLayouts(), definitions.py's elem_size, alignment and flatten_type).
+template <typename T>
+void checkDirectShape()
+{
+    INFO(typeid(T).name());
+    auto linker = Linker { ComponentConfig {} };
+    auto const resources = ResourceTypes<> {};
+    auto context = TypeContext<> { linker, resources };
+    auto const type = valueOf(TypeOf<T>::type(context));
+    auto const layouts = isoline::component::canonical::computeLayouts(linker.types());
+    REQUIRE(layouts.has_value());
+    auto const& layout = (*layouts)[type];
+    CHECK(TypeOf<T>::shape().size == layout.size);
+    CHECK(TypeOf<T>::shape().alignment == layout.alignment);
+    auto const flattening = TypeOf<T>::flattening();
+    auto const flat =
+        std::vector<isoline::component::binary::CoreValueKind> { flattening.begin(), flattening.end() };
+    if (layout.flatShape == isoline::component::canonical::FlatShape::Fits)
+        CHECK(flat == layout.flat);
+    else
+    {
+        // The layout keeps the first MaxFlatParams + 1 of a flattening past it.
+        REQUIRE(flat.size() > layout.flat.size());
+        CHECK(std::ranges::equal(std::span { flat }.first(layout.flat.size()), layout.flat));
+    }
+}
+
+/// checkDirectShape() of each of @p Ts.
+template <typename... Ts>
+void checkDirectShapes()
+{
+    (checkDirectShape<Ts>(), ...);
+}
+
+} // namespace
+
+TEST_CASE("Typed.directShapesAreTheCanonicalLayouts")
+{
+    // Every row's footprint and flattening, computed from its C++ type at compile time, is the layout the
+    // canonical ABI computes from the component type the row interns: the direct routes lower and lift
+    // what a guest's bindings store and load.
+    checkDirectShapes<bool,
+                      uint8_t,
+                      int8_t,
+                      uint16_t,
+                      int16_t,
+                      uint32_t,
+                      int32_t,
+                      uint64_t,
+                      int64_t,
+                      float,
+                      double,
+                      char32_t,
+                      std::string,
+                      std::vector<uint8_t>,
+                      std::vector<std::string>,
+                      std::vector<std::tuple<uint8_t, uint64_t>>,
+                      std::optional<uint8_t>,
+                      std::optional<double>,
+                      std::optional<std::string>,
+                      std::tuple<>,
+                      std::tuple<uint8_t, uint64_t, uint16_t>,
+                      std::expected<Unit, std::string>,
+                      std::expected<uint8_t, double>,
+                      std::expected<Unit, Unit>,
+                      std::map<std::string, int32_t>,
+                      std::map<uint8_t, std::tuple<uint16_t, uint64_t>>,
+                      CommandOutput,
+                      CommandError,
+                      Severity,
+                      Style,
+                      NineFlags,
+                      SeventeenFlags,
+                      Segment,
+                      Event,
+                      NarrowEvent,
+                      JoinedNumbers,
+                      JoinedFloats,
+                      PaddedJoin>();
+    // The string row is no template: its shape, flattening and depth run at run time here.
+    CHECK(TypeOf<std::string>::shape().size == 8);
+    CHECK(TypeOf<std::string>::flattening().size() == 2);
+    CHECK(TypeOf<std::string>::scratchDepth() == 1);
+}
+
+namespace
+{
+
+/// The core text of a value type's flattening.
+[[nodiscard]] std::string_view coreTypeText(isoline::component::binary::CoreValueKind kind)
+{
+    using isoline::component::binary::CoreValueKind;
+    constexpr auto Names = std::to_array<std::pair<CoreValueKind, std::string_view>>({
+        { CoreValueKind::I32, "i32" },
+        { CoreValueKind::I64, "i64" },
+        { CoreValueKind::F32, "f32" },
+        { CoreValueKind::F64, "f64" },
+    });
+    return std::ranges::find(Names, kind, &std::pair<CoreValueKind, std::string_view>::first)->second;
+}
+
+/// The component of a relay of @p T's values that pass flat: relay(x: T) -> T calls the host's
+/// echo(x: T) -> T with its core arguments, the result returned through a pointer when it spills. Its core
+/// signatures are written from TypeOf<T>::flattening(), which validation checks against the type's.
+template <typename T>
+[[nodiscard]] std::vector<std::byte> flatRelayComponent(Linker& linker, FunctionTypeSpec const& echo)
+{
+    constexpr auto Flattening = TypeOf<T>::flattening();
+    static_assert(Flattening.size() <= isoline::component::canonical::MaxFlatParams);
+    auto params = std::string {};
+    auto gets = std::string {};
+    for (auto const [index, kind]: core::views::enumerate(Flattening))
+    {
+        params += std::format(" {}", coreTypeText(kind));
+        gets += std::format(" (local.get {})", index);
+    }
+    auto const text = Flattening.size() <= isoline::component::canonical::MaxFlatResults
+                          ? std::format(R"((module
+      (import "h" "echo" (func $echo (param{0}) (result{1})))
+      (func (export "relay") (param{0}) (result{1}) (call $echo{2}))))",
+                                        params,
+                                        params,
+                                        gets)
+                          : std::format(R"((module
+      (import "h" "echo" (func $echo (param{0} i32)))
+      (func (export "relay") (param{0}) (result i32)
+        (call $echo{1} (i32.const 4096))
+        (i32.const 4096))))",
+                                        params,
+                                        gets);
+    auto builder = ComponentBuilder {};
+    auto guest = GuestTypes { builder, linker.types() };
+    auto const type = guest.function(echo);
+    auto const imported = builder.import("echo", ExternDesc { .sort = Sort::Func, .index = type });
+    auto const options = memoryOptions(builder);
+    auto const lowered = builder.coreInlineExports({ CoreInlineExport {
+        .name = "echo", .sort = CoreSort::Func, .index = builder.canonLower(imported, options) } });
+    auto const core = builder.coreInstantiate(builder.coreModule(coreModule(text)), { { "h", lowered } });
+    std::ignore = builder.exportItem(
+        "relay",
+        Sort::Func,
+        builder.canonLift(builder.aliasCoreExport(core, "relay", CoreSort::Func), options, type));
+    return builder.build();
+}
+
+/// Calls @p relay's export both ways with each of @p samples, its host echo of either route: a typed call
+/// (the direct route) and a call of the dynamic API (the canonical one), each value coming back as it went.
+template <typename T, typename Build>
+void checkRoutesMeet(std::vector<T> const& samples, Build const& build)
+{
+    auto harness = ApiHarness {};
+    for (auto const echoRoute: { std::string_view { "typed" }, std::string_view { "values" } })
+    {
+        INFO(echoRoute);
+        INFO(typeid(T).name());
+        auto linker = Linker { ComponentConfig {} };
+        auto const spec = valueOf(functionType<T(T)>(linker));
+        if (echoRoute == "typed")
+            require(linker.defineFunction(
+                "echo", spec, makeTypedHostFunction<T(T)>([](T value) noexcept { return value; })));
+        else
+            require(linker.defineFunction("echo", spec, std::make_shared<ValuesEcho<T>>()));
+        auto const component = harness.load(build(linker, spec));
+        auto store = harness.store();
+        auto instance = instanceOf(store.instantiate(component, linker));
+        auto relay = bound<T(T)>(instance, "relay");
+        auto const function = instance.function("relay");
+        REQUIRE(function.has_value());
+        REQUIRE(function->has_value());
+        for (auto const& sample: samples)
+        {
+            // Compared into a bool, not decomposed by Catch2: a tuple's operator<=> takes Catch2's
+            // decomposer for a tuple-like operand (Clang 19 with libstdc++ 14).
+            auto const relayed = valueOf(relay(sample)) == sample;
+            CHECK(relayed);
+            auto builder = instance.argumentsFor(**function);
+            REQUIRE(builder.has_value());
+            TypeOf<T>::write(*builder, sample);
+            auto const args = valueOf(builder->finish());
+            auto const results = valueOf(instance.call(**function, args));
+            auto const read = TypeOf<T>::read(results.root(0)) == std::optional<T> { sample };
+            CHECK(read);
+        }
+    }
+}
+
+} // namespace
+
+TEST_CASE("Typed.directRoutesMeetTheCanonicalOnes")
+{
+    // The typed layer's direct routes lower and lift what the canonical ones (LiftLower.cpp, through
+    // canonical::Values) lift and lower: a typed call of a relay reaches a host echo of the Values route,
+    // and a call of the dynamic API reaches the typed echo. Values that pass flat take every joined slot a
+    // variant has; the events spill to memory both ways.
+    checkRoutesMeet<JoinedNumbers>({ Case<"single", float> { -2.5F },
+                                     Case<"word", uint32_t> { 0xdead'beef },
+                                     Case<"long", uint64_t> { uint64_t { 1 } << 63 } },
+                                   &flatRelayComponent<JoinedNumbers>);
+    checkRoutesMeet<PaddedJoin>(
+        { Case<"single", float> { 1.5F }, Case<"pair", std::tuple<uint64_t, uint64_t>> { { 1, 2 } } },
+        &flatRelayComponent<PaddedJoin>);
+    checkRoutesMeet<JoinedFloats>(
+        { Case<"double", double> { 1e300 }, Case<"single", float> { 0.5F }, Case<"none", Unit> {} },
+        &flatRelayComponent<JoinedFloats>);
+    checkRoutesMeet<std::expected<uint8_t, double>>({ uint8_t { 200 }, std::unexpected { -0.25 } },
+                                                    &flatRelayComponent<std::expected<uint8_t, double>>);
+    checkRoutesMeet<std::optional<std::string>>({ std::nullopt, "wörld" },
+                                                &flatRelayComponent<std::optional<std::string>>);
+    checkRoutesMeet<std::tuple<uint8_t, int64_t, char32_t>>(
+        { { 1, -(int64_t { 1 } << 40), U'é' } }, &flatRelayComponent<std::tuple<uint8_t, int64_t, char32_t>>);
+    checkRoutesMeet<CommandOutput>({ CommandOutput { .exitCode = -3, .output = "out" } },
+                                   &flatRelayComponent<CommandOutput>);
+    checkRoutesMeet<Style>({ Style { .bits = 0b101 } }, &flatRelayComponent<Style>);
+    checkRoutesMeet<std::vector<std::tuple<std::string, uint16_t>>>(
+        { { { "a", 1 }, { "", 65535 } }, {} },
+        &flatRelayComponent<std::vector<std::tuple<std::string, uint16_t>>>);
+    checkRoutesMeet<std::map<std::string, int32_t>>({ { { "errors", -1 }, { "warnings", 3 } } },
+                                                    &flatRelayComponent<std::map<std::string, int32_t>>);
+    checkRoutesMeet<Event>(sampleEvents(), &relayComponent);
 }
 
 TEST_CASE("Typed.mapKeepsLastDuplicate")
@@ -986,6 +1293,27 @@ class PaneWorld
                 resources),
             defineTyped<uint32_t(Own<Tab>)>(
                 linker, "take-tab", [](Own<Tab> const& own) noexcept { return own.rep(); }, resources),
+            defineTyped<uint32_t(Own<Pane>, char32_t)>(
+                linker, "mark", [](Own<Pane> const& own, char32_t) noexcept { return own.rep(); }, resources),
+            defineTyped<uint32_t(std::vector<Own<Pane>>)>(
+                linker,
+                "count",
+                [](std::vector<Own<Pane>> const& owns) noexcept {
+                    return static_cast<uint32_t>(owns.size());
+                },
+                resources),
+            defineTyped<uint32_t(std::optional<Borrow<Pane>>)>(
+                linker,
+                "maybe",
+                [](std::optional<Borrow<Pane>> const& lent) noexcept { return lent ? lent->rep() : 0U; },
+                resources),
+            defineTyped<void(std::optional<Borrow<Pane>>)>(
+                linker, "skip", [](std::optional<Borrow<Pane>> const&) noexcept {}, resources),
+            defineTyped<Unit(std::optional<Borrow<Pane>>)>(
+                linker,
+                "nothing",
+                [](std::optional<Borrow<Pane>> const&) noexcept { return Unit {}; },
+                resources),
         };
         auto builder = ComponentBuilder {};
         auto guest = GuestTypes { builder, linker.types() };
@@ -1139,6 +1467,13 @@ TEST_CASE("Typed.ownsAreConsumedOnce")
     auto seven = valueOf(hostOwn<Pane>(store, resources, 7));
     CHECK(valueOf(peek(seven.borrow())) == 7);
     CHECK(valueOf(peek(valueOf(hostBorrow<Pane>(store, resources, 8)))) == 8);
+    // A signature with a handle takes the Values route, whose builder refuses a char that is no scalar value
+    // before anything runs: the own passed stays the host's.
+    auto ten = valueOf(hostOwn<Pane>(store, resources, 10));
+    CHECK(failureOf(
+              bound<uint32_t(Own<Pane>, char32_t)>(instance, "mark-relay")(passed(ten), char32_t { 0xd800 }))
+          == ComponentCallFailure::ArgumentMismatch);
+    CHECK_FALSE(ten.isEmpty());
     auto given = valueOf(bound<Own<Pane>(uint32_t)>(instance, "give-relay")(9U));
     CHECK(given.rep() == 9);
 
@@ -1194,6 +1529,165 @@ TEST_CASE("Typed.ownsAreConsumedOnce")
     CHECK_FALSE(thirteen.isEmpty());
     REQUIRE(isoline::component::api::typed::drop(kept, thirteen).has_value());
     CHECK(destructor.destroyed == std::vector<uint32_t> { 7, 9, 11, 12, 13 });
+}
+
+TEST_CASE("Typed.directPlansAndCallsAreRefused")
+{
+    // A function whose type holds a handle has no direct plan, and a direct call of another store's function
+    // is refused before anything runs.
+    auto world = PaneWorld {};
+    auto store = world.store();
+    auto instance = instanceOf(store.instantiate(*world.component, world.linker));
+    auto const take = instance.function("take-relay");
+    REQUIRE(take.has_value());
+    REQUIRE(take->has_value());
+    CHECK_FALSE(instance.planDirect(**take, {}, 0).has_value());
+
+    auto other = world.store();
+    auto otherInstance = instanceOf(other.instantiate(*world.component, world.linker));
+    auto lower = [](isoline::component::canonical::LiftContext&)
+        -> std::expected<void, isoline::component::runtime::CallError> {
+        return {};
+    };
+    auto lift = lower;
+    auto const called = otherInstance.callDirect(**take,
+                                                 isoline::component::runtime::DirectPlan {},
+                                                 isoline::component::runtime::DirectValues {},
+                                                 lower,
+                                                 lift);
+    REQUIRE_FALSE(called.has_value());
+    CHECK(called.error().failure == ComponentCallFailure::ForeignFunction);
+}
+
+TEST_CASE("Typed.directCallWithAnotherFunctionsPlanIsAContractViolation", "[.contract]")
+{
+    // A plan names the function it was made for, which a direct call runs without looking it up again: a
+    // call given another function's plan ends the process (ISOLINE_PRECONDITION). Hidden: CTest runs it
+    // alone and expects the report (isoline_component_contract_direct_plan_of_another_function).
+    isoline::runtime::testing::ReportedContractChecks const checks;
+    auto harness = ApiHarness {};
+    auto linker = Linker { ComponentConfig {} };
+    auto const functions = std::vector {
+        defineTyped<uint32_t(uint32_t)>(linker, "twice", [](uint32_t value) noexcept { return value * 2; }),
+        defineTyped<uint32_t(uint32_t)>(linker, "thrice", [](uint32_t value) noexcept { return value * 3; }),
+    };
+    auto builder = ComponentBuilder {};
+    auto guest = GuestTypes { builder, linker.types() };
+    relays(builder, guest, functions);
+    auto const component = harness.load(builder.build());
+    auto store = harness.store();
+    auto instance = instanceOf(store.instantiate(component, linker));
+    auto const twice = instance.function("twice-relay");
+    auto const thrice = instance.function("thrice-relay");
+    REQUIRE((twice.has_value() && twice->has_value() && thrice.has_value() && thrice->has_value()));
+    using Traits = isoline::component::api::typed::detail::SignatureTraits<uint32_t(uint32_t)>;
+    auto const plan = instance.planDirect(**thrice, Traits::coreSignature(), Traits::scratchDepth());
+    REQUIRE(plan.has_value());
+    auto args = std::array<isoline::api::Value, 1> { isoline::api::I32 { 7 } };
+    auto results = std::array<isoline::api::Value, 1> {};
+    auto lower = [](isoline::component::canonical::LiftContext&)
+        -> std::expected<void, isoline::component::runtime::CallError> {
+        return {};
+    };
+    auto lift = lower;
+    std::ignore =
+        instance.callDirect(**twice,
+                            *plan,
+                            isoline::component::runtime::DirectValues { .args = args, .results = results },
+                            lower,
+                            lift);
+    FAIL("a direct call with another function's plan returned");
+}
+
+TEST_CASE("Typed.directCallWithWrongCoreKindsIsAnError")
+{
+    // An embedder's lower that writes core values not of the plan's types is refused by the core call before
+    // the callee runs: callDirect() fails ArgumentMismatch (a host failure, locking the store down, as any
+    // failure past its refusals) instead of ending the process.
+    auto harness = ApiHarness {};
+    auto linker = Linker { ComponentConfig {} };
+    auto const functions = std::vector {
+        defineTyped<uint32_t(uint32_t)>(linker, "twice", [](uint32_t value) noexcept { return value * 2; }),
+    };
+    auto builder = ComponentBuilder {};
+    auto guest = GuestTypes { builder, linker.types() };
+    relays(builder, guest, functions);
+    auto const component = harness.load(builder.build());
+    auto store = harness.store();
+    auto instance = instanceOf(store.instantiate(component, linker));
+    auto const twice = instance.function("twice-relay");
+    REQUIRE((twice.has_value() && twice->has_value()));
+    using Traits = isoline::component::api::typed::detail::SignatureTraits<uint32_t(uint32_t)>;
+    auto const plan = instance.planDirect(**twice, Traits::coreSignature(), Traits::scratchDepth());
+    REQUIRE(plan.has_value());
+    auto args = std::array<isoline::api::Value, 1> { isoline::api::I32 { 7 } };
+    auto results = std::array<isoline::api::Value, 1> {};
+    auto lower = [&](isoline::component::canonical::LiftContext&)
+        -> std::expected<void, isoline::component::runtime::CallError> {
+        args[0] = isoline::api::I64 { 7 };
+        return {};
+    };
+    auto lift = [](isoline::component::canonical::LiftContext&)
+        -> std::expected<void, isoline::component::runtime::CallError> {
+        return {};
+    };
+    auto const called =
+        instance.callDirect(**twice,
+                            *plan,
+                            isoline::component::runtime::DirectValues { .args = args, .results = results },
+                            lower,
+                            lift);
+    REQUIRE_FALSE(called.has_value());
+    CHECK(called.error().failure == ComponentCallFailure::HostFailure);
+    auto const* const failure = std::get_if<isoline::api::HostFailure>(&called.error().detail);
+    REQUIRE(failure != nullptr);
+    CHECK(failure->kind == isoline::api::HostFailureKind::ArgumentMismatch);
+    CHECK(failure->mismatch.has_value());
+}
+
+TEST_CASE("Typed.directCallObservingATaskIsAContractViolation", "[.contract]")
+{
+    // A direct call whose plan needs no task pushes none, and its handle operations are the only way to
+    // observe one: one asked for ends the process (ISOLINE_PRECONDITION), rather than reach a task that is
+    // not there. Hidden: CTest runs it alone and expects the report
+    // (isoline_component_contract_direct_call_observes_no_task).
+    isoline::runtime::testing::ReportedContractChecks const checks;
+    auto harness = ApiHarness {};
+    auto linker = Linker { ComponentConfig {} };
+    auto const functions = std::vector {
+        defineTyped<uint32_t(uint32_t)>(linker, "twice", [](uint32_t value) noexcept { return value * 2; }),
+    };
+    auto builder = ComponentBuilder {};
+    auto guest = GuestTypes { builder, linker.types() };
+    relays(builder, guest, functions);
+    auto const component = harness.load(builder.build());
+    auto store = harness.store();
+    auto instance = instanceOf(store.instantiate(component, linker));
+    auto const twice = instance.function("twice-relay");
+    REQUIRE((twice.has_value() && twice->has_value()));
+    using Traits = isoline::component::api::typed::detail::SignatureTraits<uint32_t(uint32_t)>;
+    auto const plan = instance.planDirect(**twice, Traits::coreSignature(), Traits::scratchDepth());
+    REQUIRE(plan.has_value());
+    CHECK(plan->needsTask() == isoline::component::runtime::NeedsTask::No);
+    auto args = std::array<isoline::api::Value, 1> { isoline::api::I32 { 7 } };
+    auto results = std::array<isoline::api::Value, 1> {};
+    auto lower = [](isoline::component::canonical::LiftContext& context)
+        -> std::expected<void, isoline::component::runtime::CallError> {
+        std::ignore = context.handles.lowerBorrow(isoline::component::types::ResourceTypeId {},
+                                                  isoline::component::canonical::ResourceValue {});
+        return {};
+    };
+    auto lift = [](isoline::component::canonical::LiftContext&)
+        -> std::expected<void, isoline::component::runtime::CallError> {
+        return {};
+    };
+    std::ignore =
+        instance.callDirect(**twice,
+                            *plan,
+                            isoline::component::runtime::DirectValues { .args = args, .results = results },
+                            lower,
+                            lift);
+    FAIL("a direct call observed a task it does not have");
 }
 
 TEST_CASE("Typed.ownsInsideListsOfTuplesAreVisited")
@@ -1591,6 +2085,1166 @@ TEST_CASE("Typed.hostFunctionChecksArguments")
     REQUIRE(function->call(context, valuesOf(linker, std::string { "abc" }), *results).has_value());
     CHECK(runs == 1);
     CHECK(valueOf(results->finish()).root(0).scalar<uint32_t>() == 1);
+}
+
+TEST_CASE("Typed.directRouteChecksWhatCrosses")
+{
+    // The direct route checks what the Values route's builder checks: an argument that is no value of its
+    // type (text that is not UTF-8, an enum or flags value past its labels) is refused before anything runs,
+    // and a host result that is none is HostFailure{ResultMismatch}, which locks the store down.
+    auto harness = ApiHarness {};
+    auto linker = Linker { ComponentConfig {} };
+    auto glyph = char32_t { 'x' };
+    auto severity = Severity::Info;
+    auto const functions = std::vector {
+        defineTyped<uint32_t(std::string)>(
+            linker,
+            "len",
+            [](std::string const& text) noexcept { return static_cast<uint32_t>(text.size()); }),
+        defineTyped<uint32_t(Severity)>(
+            linker, "rank", [](Severity value) noexcept { return static_cast<uint32_t>(value); }),
+        defineTyped<uint32_t(Style)>(linker, "bits", [](Style value) noexcept { return value.bits; }),
+        defineTyped<char32_t()>(linker, "glyph", [&glyph]() noexcept { return glyph; }),
+        defineTyped<Severity()>(linker, "severity", [&severity]() noexcept { return severity; }),
+    };
+    auto builder = ComponentBuilder {};
+    auto guest = GuestTypes { builder, linker.types() };
+    relays(builder, guest, functions);
+    auto const component = harness.load(builder.build());
+    auto store = harness.store();
+    auto instance = instanceOf(store.instantiate(component, linker));
+
+    auto len = bound<uint32_t(std::string)>(instance, "len-relay");
+    CHECK(valueOf(len(std::string { "a\xc3\xa9" })) == 3);
+    for (auto const* const text:
+         { "\xff", "a\xc3", "\xed\xa0\x80", "\xc0\xaf", "0123456789\x80", "0123456\x80" })
+    {
+        INFO(text);
+        CHECK(failureOf(len(std::string { text })) == ComponentCallFailure::ArgumentMismatch);
+    }
+    auto rank = bound<uint32_t(Severity)>(instance, "rank-relay");
+    CHECK(valueOf(rank(Severity::Error)) == 2);
+    CHECK(failureOf(rank(static_cast<Severity>(3))) == ComponentCallFailure::ArgumentMismatch);
+    auto bits = bound<uint32_t(Style)>(instance, "bits-relay");
+    CHECK(valueOf(bits(Style { .bits = 0b111 })) == 0b111);
+    CHECK(failureOf(bits(Style { .bits = 0b1000 })) == ComponentCallFailure::ArgumentMismatch);
+    CHECK_FALSE(store.isLockedDown());
+
+    auto glyphs = bound<char32_t()>(instance, "glyph-relay");
+    CHECK(valueOf(glyphs()) == U'x');
+    auto severities = bound<Severity()>(instance, "severity-relay");
+    CHECK(valueOf(severities()) == Severity::Info);
+    glyph = char32_t { 0xd800 };
+    auto const surrogate = glyphs();
+    REQUIRE(failureOf(surrogate) == ComponentCallFailure::HostFailure);
+    auto const* const failure = std::get_if<isoline::api::HostFailure>(&surrogate.error().detail);
+    REQUIRE(failure != nullptr);
+    CHECK(failure->kind == isoline::api::HostFailureKind::ResultMismatch);
+    CHECK(store.isLockedDown());
+
+    // A fresh store: an enum result past its labels is none of its type either.
+    auto again = harness.store();
+    auto other = instanceOf(again.instantiate(component, linker));
+    severity = static_cast<Severity>(5);
+    auto const past = bound<Severity()>(other, "severity-relay")();
+    REQUIRE(failureOf(past) == ComponentCallFailure::HostFailure);
+    CHECK(std::get<isoline::api::HostFailure>(past.error().detail).kind
+          == isoline::api::HostFailureKind::ResultMismatch);
+}
+
+TEST_CASE("Typed.directRouteRefusesAStringPastItsLength", "[memory]")
+{
+    // A host string one byte past MaxStringByteLength is no string value: refused before anything runs, as
+    // text that is not UTF-8, and the store stays live.
+    auto harness = ApiHarness {};
+    auto linker = Linker { ComponentConfig {} };
+    auto const functions = std::vector { defineTyped<uint32_t(std::string)>(
+        linker, "len", [](std::string const& text) noexcept { return static_cast<uint32_t>(text.size()); }) };
+    auto builder = ComponentBuilder {};
+    auto guest = GuestTypes { builder, linker.types() };
+    relays(builder, guest, functions);
+    auto const component = harness.load(builder.build());
+    auto store = harness.store();
+    auto instance = instanceOf(store.instantiate(component, linker));
+    auto len = bound<uint32_t(std::string)>(instance, "len-relay");
+
+    auto const text =
+        std::string(std::size_t { isoline::component::canonical::MaxStringByteLength } + 1, 'a');
+    CHECK(failureOf(len(text)) == ComponentCallFailure::ArgumentMismatch);
+    CHECK_FALSE(store.isLockedDown());
+}
+
+TEST_CASE("Typed.directRouteRefusesABadDiscriminant")
+{
+    // A guest's enum result past the enum's cases traps InvalidDiscriminant on the direct route's lift; the
+    // last case lifts.
+    auto harness = ApiHarness {};
+    auto linker = Linker { ComponentConfig {} };
+    auto const spec = valueOf(functionType<Severity()>(linker));
+    auto builder = ComponentBuilder {};
+    auto guest = GuestTypes { builder, linker.types() };
+    auto const type = guest.function(spec);
+    auto const core = builder.coreInstantiate(builder.coreModule(coreModule(R"((module
+      (func (export "last") (result i32) (i32.const 2))
+      (func (export "past") (result i32) (i32.const 3))))")),
+                                              {});
+    for (auto const* const name: { "last", "past" })
+        std::ignore = builder.exportItem(
+            name,
+            Sort::Func,
+            builder.canonLift(builder.aliasCoreExport(core, name, CoreSort::Func), {}, type));
+    auto const component = harness.load(builder.build());
+    auto store = harness.store();
+    auto instance = instanceOf(store.instantiate(component, linker));
+    CHECK(valueOf(bound<Severity()>(instance, "last")()) == Severity::Error);
+    auto const past = bound<Severity()>(instance, "past")();
+    REQUIRE(failureOf(past) == ComponentCallFailure::Trap);
+    CHECK(std::get<isoline::component::canonical::Trap>(past.error().detail).code
+          == TrapCode::InvalidDiscriminant);
+}
+
+namespace
+{
+
+using isoline::component::binary::CanonOptionKind;
+
+/// The trap code of a call that must have trapped (REQUIREd).
+template <typename T>
+[[nodiscard]] TrapCode trapCodeOf(std::expected<T, ComponentCallError> const& outcome)
+{
+    REQUIRE(failureOf(outcome) == ComponentCallFailure::Trap);
+    return std::get<isoline::component::canonical::Trap>(outcome.error().detail).code;
+}
+
+/// Whether a crafted getter's lift names its core module's `post` as its post-return.
+enum class PostReturnExport : uint8_t
+{
+    None,
+    Post,
+};
+
+/// The canonical options of @p core's own memory and `realloc`, and its `post` as post-return when asked.
+[[nodiscard]] std::vector<CanonOption> ownOptions(ComponentBuilder& builder,
+                                                  uint32_t core,
+                                                  PostReturnExport postReturn = PostReturnExport::None)
+{
+    auto options = std::vector<CanonOption> {
+        option(CanonOptionKind::Memory, builder.aliasCoreExport(core, "mem", CoreSort::Memory)),
+        option(CanonOptionKind::Realloc, builder.aliasCoreExport(core, "realloc", CoreSort::Func)),
+    };
+    if (postReturn == PostReturnExport::Post)
+        options.push_back(
+            option(CanonOptionKind::PostReturn, builder.aliasCoreExport(core, "post", CoreSort::Func)));
+    return options;
+}
+
+/// A component of one core module, @p text, exporting `get: func() -> T` lifted from its `get` with its own
+/// memory and `realloc` (its `post` as post-return when asked), and @p encoding.
+template <typename T>
+[[nodiscard]] std::vector<std::byte> craftedGetter(Linker& linker,
+                                                   std::string_view text,
+                                                   PostReturnExport postReturn = PostReturnExport::None,
+                                                   CanonOptionKind encoding = CanonOptionKind::Utf8)
+{
+    auto builder = ComponentBuilder {};
+    auto guest = GuestTypes { builder, linker.types() };
+    auto const type = guest.function(valueOf(functionType<T()>(linker)));
+    auto const core = builder.coreInstantiate(builder.coreModule(coreModule(text)), {});
+    auto options = ownOptions(builder, core, postReturn);
+    options.push_back(option(encoding));
+    std::ignore = builder.exportItem(
+        "get",
+        Sort::Func,
+        builder.canonLift(builder.aliasCoreExport(core, "get", CoreSort::Func), options, type));
+    return builder.build();
+}
+
+/// A component exporting `take: func(elements: T) -> u32`, a list type, which returns the list's length,
+/// lifted with four pages of memory and a bump `realloc`.
+template <typename T>
+[[nodiscard]] std::vector<std::byte> craftedTaker(Linker& linker)
+{
+    auto builder = ComponentBuilder {};
+    auto guest = GuestTypes { builder, linker.types() };
+    auto const type = guest.function(valueOf(functionType<uint32_t(T)>(linker)));
+    auto const core = builder.coreInstantiate(builder.coreModule(coreModule(R"((module
+      (memory (export "mem") 4)
+      (global $next (mut i32) (i32.const 8192))
+      (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+        (local $at i32)
+        (local.set $at (global.get $next))
+        (global.set $next (i32.add (local.get $at) (local.get 3)))
+        (local.get $at))
+      (func (export "take") (param i32 i32) (result i32) (local.get 1)))
+    )")),
+                                              {});
+    auto options = ownOptions(builder, core);
+    std::ignore = builder.exportItem(
+        "take",
+        Sort::Func,
+        builder.canonLift(builder.aliasCoreExport(core, "take", CoreSort::Func), options, type));
+    return builder.build();
+}
+
+/// The core module of a crafted getter: one page of memory holding @p data at 2048 (a data string), a
+/// `realloc` past it, and `get` returning @p result.
+[[nodiscard]] std::string getterModule(std::string_view result,
+                                       std::string_view data,
+                                       std::string_view extra = {})
+{
+    return std::format(R"((module
+      (memory (export "mem") 2)
+      (data (i32.const 2048) "{}")
+      (func (export "realloc") (param i32 i32 i32 i32) (result i32) (i32.const 32768))
+      (func (export "get") (result i32) {})
+      {}))",
+                       data,
+                       result,
+                       extra);
+}
+
+/// Lifts get() as @p T from a fresh store and returns the outcome.
+template <typename T>
+[[nodiscard]] std::expected<T, ComponentCallError> crafted(std::string_view result,
+                                                           std::string_view data,
+                                                           ComponentLimits const& limits = {},
+                                                           CanonOptionKind encoding = CanonOptionKind::Utf8)
+{
+    auto harness = ApiHarness {};
+    auto linker = Linker { ComponentConfig {} };
+    auto const component =
+        harness.load(craftedGetter<T>(linker, getterModule(result, data), PostReturnExport::None, encoding));
+    auto store = harness.store(limits);
+    auto instance = instanceOf(store.instantiate(component, linker));
+    return bound<T()>(instance, "get")();
+}
+
+} // namespace
+
+namespace
+{
+
+/// The outcomes of `u32(Arg)` host functions of the cap @p cap, one typed (the direct route) and one of
+/// canonical::Values (the Values route), called through relays with each of @p args in turn, typed first:
+/// none for a call that returned, else its trap.
+template <typename Arg>
+[[nodiscard]] std::vector<std::optional<TrapCode>> routeOutcomes(uint64_t cap, std::vector<Arg> const& args)
+{
+    auto harness = ApiHarness {};
+    auto linker = Linker { ComponentConfig {} };
+    auto spec = valueOf(functionType<uint32_t(Arg)>(linker));
+    spec.maxCallBytes = cap;
+    require(
+        linker.defineFunction("typed", spec, makeTypedHostFunction<uint32_t(Arg)>([](Arg const&) noexcept {
+                                  return uint32_t { 1 };
+                              })));
+    require(linker.defineFunction("values",
+                                  spec,
+                                  isoline::component::api::testing::hostFunction(
+                                      [](HostComponentContext&, Values const&, ValueBuilder& results)
+                                          -> std::expected<void, isoline::api::HostFailure> {
+                                          results.scalar(uint64_t { 1 });
+                                          return {};
+                                      })));
+    auto builder = ComponentBuilder {};
+    auto guest = GuestTypes { builder, linker.types() };
+    relays(builder,
+           guest,
+           std::vector { std::pair { std::string { "typed" }, spec },
+                         std::pair { std::string { "values" }, spec } });
+    auto const component = harness.load(builder.build());
+    auto outcomes = std::vector<std::optional<TrapCode>> {};
+    for (auto const* const name: { "typed-relay", "values-relay" })
+    {
+        for (auto const& arg: args)
+        {
+            auto store = harness.store();
+            auto instance = instanceOf(store.instantiate(component, linker));
+            auto const outcome = bound<uint32_t(Arg)>(instance, name)(Arg { arg });
+            outcomes.push_back(outcome ? std::nullopt : std::optional { trapCodeOf(outcome) });
+        }
+    }
+    return outcomes;
+}
+
+} // namespace
+
+TEST_CASE("Typed.directRouteHoldsTheCallCap")
+{
+    // A host function's own cap (FunctionTypeSpec::maxCallBytes) bounds the arguments it lifts in one unit on
+    // both routes, within the store's budget: each value as a Values holds it, its node, a string's range
+    // and bytes, a case's payload, and a root per argument. So the same arguments pass, or trap
+    // HostCallBytes, on both routes (outcomes typed first, then Values).
+    using isoline::component::api::typed::detail::NodeBytes;
+    using isoline::component::api::typed::detail::RangeBytes;
+    using isoline::component::api::typed::detail::RootBytes;
+    auto const passes = std::optional<TrapCode> {};
+    auto const refused = std::optional { TrapCode::HostCallBytes };
+    using Outcomes = std::vector<std::optional<TrapCode>>;
+
+    // A 16-byte string passes neither under a cap of 16; under 16 more than its overhead, 16 bytes pass and
+    // 17 do not.
+    auto const strings = std::vector { std::string(16, 'a'), std::string(17, 'a') };
+    CHECK((routeOutcomes(16, strings) == Outcomes { refused, refused, refused, refused }));
+    constexpr auto StringOverhead = NodeBytes + RangeBytes + RootBytes;
+    CHECK((routeOutcomes(16 + StringOverhead, strings) == Outcomes { passes, refused, passes, refused }));
+    // A number is its node and root, even with no bytes besides.
+    auto const numbers = std::vector { uint32_t { 7 } };
+    CHECK((routeOutcomes(NodeBytes + RootBytes - 1, numbers) == Outcomes { refused, refused }));
+    CHECK((routeOutcomes(NodeBytes + RootBytes, numbers) == Outcomes { passes, passes }));
+    // A case's payload is a node more: none passes where some does not.
+    auto const options = std::vector { std::optional<uint32_t> {}, std::optional<uint32_t> { 7 } };
+    CHECK((routeOutcomes((2 * NodeBytes) + RootBytes - 1, options)
+           == Outcomes { passes, refused, passes, refused }));
+    CHECK(
+        (routeOutcomes((2 * NodeBytes) + RootBytes, options) == Outcomes { passes, passes, passes, passes }));
+    // A list's elements are values too: a list of one two-byte string is two nodes, two ranges and the bytes.
+    // The Values route's growth slack is the one divergence: its ranges grow from one to two, holding both
+    // while they move, so it needs a range more at the edge.
+    auto const lists = std::vector<std::vector<std::string>> { { "ab" } };
+    constexpr auto ListBytes = (2 * (NodeBytes + RangeBytes)) + RootBytes + 2;
+    CHECK((routeOutcomes(ListBytes - 1, lists) == Outcomes { refused, refused }));
+    CHECK((routeOutcomes(ListBytes, lists) == Outcomes { passes, refused }));
+    CHECK((routeOutcomes(ListBytes + RangeBytes, lists) == Outcomes { passes, passes }));
+    // A list of numbers holds them packed, at their width.
+    auto const packed = std::vector<std::vector<uint32_t>> { { 1, 2, 3 } };
+    constexpr auto PackedBytes = NodeBytes + RangeBytes + RootBytes + (3 * sizeof(uint32_t));
+    CHECK((routeOutcomes(PackedBytes - 1, packed) == Outcomes { refused, refused }));
+    CHECK((routeOutcomes(PackedBytes, packed) == Outcomes { passes, passes }));
+}
+
+TEST_CASE("Typed.directLiftTraps")
+{
+    // What a guest hands back on the direct route is checked as the canonical lift checks it: each case
+    // returns a pointer to crafted bytes at 2048 (a list's or a string's pair, then their contents).
+    using Strings = std::vector<std::string>;
+    // The result pointer: misaligned, and past the memory.
+    CHECK(trapCodeOf(crafted<Strings>("(i32.const 2049)", "")) == TrapCode::UnalignedPointer);
+    CHECK(trapCodeOf(crafted<Strings>("(i32.const 131068)", "")) == TrapCode::OutOfBounds);
+    // A list of one string: in bounds and valid, past the memory, not UTF-8, and its second of two past it.
+    CHECK(
+        valueOf(crafted<Strings>("(i32.const 2048)", R"(\08\08\00\00\01\00\00\00\10\08\00\00\02\00\00\00hi)"))
+        == Strings { "hi" });
+    CHECK(trapCodeOf(
+              crafted<Strings>("(i32.const 2048)", R"(\08\08\00\00\01\00\00\00\00\00\ff\ff\04\00\00\00)"))
+          == TrapCode::OutOfBounds);
+    CHECK(trapCodeOf(
+              crafted<Strings>("(i32.const 2048)", R"(\08\08\00\00\01\00\00\00\10\08\00\00\01\00\00\00\ff)"))
+          == TrapCode::InvalidEncoding);
+    using Pairs = std::vector<std::tuple<std::string, std::string>>;
+    CHECK(trapCodeOf(
+              crafted<Pairs>("(i32.const 2048)",
+                             R"(\08\08\00\00\01\00\00\00\00\00\ff\ff\04\00\00\00\00\00\00\00\00\00\00\00)"))
+          == TrapCode::OutOfBounds);
+    // A list whose elements lie past the memory, and one the store's budget cannot hold.
+    using Bytes = std::vector<std::tuple<uint8_t, uint8_t>>;
+    CHECK(trapCodeOf(crafted<Bytes>("(i32.const 2048)", R"(\00\00\ff\ff\10\00\00\00)"))
+          == TrapCode::OutOfBounds);
+    CHECK(trapCodeOf(crafted<Bytes>(
+              "(i32.const 2048)", R"(\00\00\00\00\64\00\00\00)", ComponentLimits { .maxLiveValueBytes = 64 }))
+          == TrapCode::LiveValueBytes);
+    // A map past the memory, one the budget cannot hold, and one whose key is no text.
+    using Counters = std::map<std::string, int32_t>;
+    CHECK(trapCodeOf(crafted<Counters>("(i32.const 2048)", R"(\00\00\ff\ff\04\00\00\00)"))
+          == TrapCode::OutOfBounds);
+    CHECK(trapCodeOf(crafted<Counters>(
+              "(i32.const 2048)", R"(\00\00\00\00\40\00\00\00)", ComponentLimits { .maxLiveValueBytes = 64 }))
+          == TrapCode::LiveValueBytes);
+    CHECK(trapCodeOf(crafted<Counters>("(i32.const 2048)",
+                                       R"(\08\08\00\00\01\00\00\00\14\08\00\00\01\00\00\00\05\00\00\00\ff)"))
+          == TrapCode::InvalidEncoding);
+    // Cases past their type's: an option's, a result's, a variant's, an enum's in a list; and a char that is
+    // no scalar value.
+    CHECK(trapCodeOf(crafted<std::optional<uint8_t>>("(i32.const 2048)", R"(\05)"))
+          == TrapCode::InvalidDiscriminant);
+    CHECK(trapCodeOf(crafted<std::expected<uint8_t, Unit>>("(i32.const 2048)", R"(\02)"))
+          == TrapCode::InvalidDiscriminant);
+    CHECK(trapCodeOf(crafted<JoinedNumbers>("(i32.const 2048)", R"(\07)")) == TrapCode::InvalidDiscriminant);
+    CHECK(trapCodeOf(crafted<std::vector<Severity>>("(i32.const 2048)", R"(\08\08\00\00\01\00\00\00\09)"))
+          == TrapCode::InvalidDiscriminant);
+    CHECK(trapCodeOf(
+              crafted<std::vector<char32_t>>("(i32.const 2048)", R"(\08\08\00\00\01\00\00\00\00\d8\00\00)"))
+          == TrapCode::InvalidChar);
+    // A string in UTF-16 lifts as UTF-8.
+    CHECK(valueOf(crafted<std::string>(
+              "(i32.const 2048)", R"(\08\08\00\00\02\00\00\00h\00\e9\00)", {}, CanonOptionKind::Utf16))
+          == "hé");
+}
+
+TEST_CASE("Typed.directTranscodingHoldsTheStoresCap")
+{
+    // A string transcoded to UTF-8 is charged at the UTF-8 it takes, which may pass what the guest's
+    // encoding took: a Latin-1 string of 1000 bytes past ASCII takes 2000 in UTF-8, so a store of 2000 live
+    // bytes refuses it (LiveValueBytes), and one with room for its source and its UTF-8 while it is
+    // transcoded lifts it.
+    auto data = std::string { R"(\08\08\00\00\e8\03\00\00)" };
+    for ([[maybe_unused]] auto const index: std::views::iota(0, 1000))
+        data += R"(\e9)";
+    auto tight = ComponentLimits {};
+    tight.maxLiveValueBytes = 2000;
+    CHECK(trapCodeOf(crafted<std::string>("(i32.const 2048)", data, tight, CanonOptionKind::Latin1Utf16))
+          == TrapCode::LiveValueBytes);
+    auto roomy = ComponentLimits {};
+    roomy.maxLiveValueBytes = 4000;
+    auto const text =
+        valueOf(crafted<std::string>("(i32.const 2048)", data, roomy, CanonOptionKind::Latin1Utf16));
+    CHECK(text.size() == 2000);
+    CHECK(text.starts_with("\xc3\xa9"));
+}
+
+TEST_CASE("Typed.directTranscodingChargesItsCapacity")
+{
+    // A transcoded string's UTF-8 is charged at the capacity its one reservation got, not at its size: the
+    // least budget that lifts é in Latin-1 is the one that lifts it in UTF-8, less the UTF-8 source's two
+    // bytes, plus the Latin-1 source's one and the capacity of a string reserved for two.
+    auto const leastBudget = [](std::string_view data, CanonOptionKind encoding) {
+        for (auto const budget: std::views::iota(uint64_t { 1 }, uint64_t { 4096 }))
+        {
+            auto limits = ComponentLimits {};
+            limits.maxLiveValueBytes = budget;
+            if (crafted<std::string>("(i32.const 2048)", data, limits, encoding).has_value())
+                return budget;
+        }
+        FAIL("no budget up to 4 KiB lifts the string");
+        return uint64_t { 0 };
+    };
+    auto const utf8 = leastBudget(R"(\08\08\00\00\02\00\00\00\c3\a9)", CanonOptionKind::Utf8);
+    auto const latin1 = leastBudget(R"(\08\08\00\00\01\00\00\00\e9)", CanonOptionKind::Latin1Utf16);
+    auto reserved = std::string {};
+    reserved.reserve(2);
+    CHECK(latin1 == utf8 - 2 + 1 + reserved.capacity());
+}
+
+TEST_CASE("Typed.directResultHoldsTheStoresCap")
+{
+    // A result is charged as a Values holding it would be, even with no bytes besides its node and root: a
+    // number lifts within a store of 28 live bytes and not one of 27 (LiveValueBytes).
+    constexpr auto Fixed =
+        isoline::component::api::typed::detail::NodeBytes + isoline::component::api::typed::detail::RootBytes;
+    auto tight = ComponentLimits {};
+    tight.maxLiveValueBytes = Fixed - 1;
+    CHECK(trapCodeOf(crafted<uint32_t>("(i32.const 7)", "", tight)) == TrapCode::LiveValueBytes);
+    auto exact = ComponentLimits {};
+    exact.maxLiveValueBytes = Fixed;
+    CHECK(valueOf(crafted<uint32_t>("(i32.const 7)", "", exact)) == 7);
+}
+
+TEST_CASE("Typed.directPostReturnTraps")
+{
+    // The post-return of a direct call runs after the lift, and its trap ends the call.
+    auto harness = ApiHarness {};
+    auto linker = Linker { ComponentConfig {} };
+    auto const component = harness.load(
+        craftedGetter<std::vector<uint8_t>>(linker,
+                                            getterModule("(i32.const 2048)",
+                                                         R"(\08\08\00\00\01\00\00\00\2a)",
+                                                         R"((func (export "post") (param i32) unreachable))"),
+                                            PostReturnExport::Post));
+    auto store = harness.store();
+    auto instance = instanceOf(store.instantiate(component, linker));
+    CHECK(trapCodeOf(bound<std::vector<uint8_t>()>(instance, "get")()) == TrapCode::Core);
+    CHECK(store.isLockedDown());
+}
+
+namespace
+{
+
+/// A component whose `realloc` fails once armed (`arm(n)` lets n more allocations through, then each returns
+/// a block past the memory): `relay: func(e: event) -> event` through the host's echo,
+/// `count: func(b: list<u8>) -> u32` through the host's len, `measure: func(s: option<string>) -> u32`
+/// through the host's size, and `arm: func(n: u32)`.
+[[nodiscard]] std::vector<std::byte> faultyRelayComponent(Linker& linker,
+                                                          FunctionTypeSpec const& echo,
+                                                          FunctionTypeSpec const& len,
+                                                          FunctionTypeSpec const& size)
+{
+    auto builder = ComponentBuilder {};
+    auto guest = GuestTypes { builder, linker.types() };
+    auto const echoType = guest.function(echo);
+    auto const lenType = guest.function(len);
+    auto const armType = guest.function(valueOf(functionType<void(uint32_t)>(linker)));
+    auto const echoImport = builder.import("echo", ExternDesc { .sort = Sort::Func, .index = echoType });
+    auto const lenImport = builder.import("len", ExternDesc { .sort = Sort::Func, .index = lenType });
+    auto const sizeType = guest.function(size);
+    auto const sizeImport = builder.import("size", ExternDesc { .sort = Sort::Func, .index = sizeType });
+    // The memory and its realloc are an instance of their own, which the lowered imports and the lifts share.
+    auto const memory = builder.coreInstantiate(builder.coreModule(coreModule(R"((module
+      (memory (export "mem") 4)
+      (global $next (mut i32) (i32.const 8192))
+      (global $left (mut i32) (i32.const -1))
+      (func (export "arm") (param i32) (global.set $left (local.get 0)))
+      (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+        (local $at i32)
+        (if (i32.eqz (global.get $left)) (then (return (i32.const 262144))))
+        (global.set $left (i32.sub (global.get $left) (i32.const 1)))
+        (local.set $at (i32.and (i32.add (global.get $next) (i32.const 7)) (i32.const -8)))
+        (global.set $next (i32.add (local.get $at) (local.get 3)))
+        (local.get $at))))")),
+                                                {});
+    auto const options = ownOptions(builder, memory);
+    auto const lowered = builder.coreInlineExports({
+        CoreInlineExport {
+            .name = "echo", .sort = CoreSort::Func, .index = builder.canonLower(echoImport, options) },
+        CoreInlineExport {
+            .name = "len", .sort = CoreSort::Func, .index = builder.canonLower(lenImport, options) },
+        CoreInlineExport {
+            .name = "size", .sort = CoreSort::Func, .index = builder.canonLower(sizeImport, options) },
+    });
+    auto const core = builder.coreInstantiate(builder.coreModule(coreModule(R"((module
+      (import "h" "echo" (func $echo (param i32 i32)))
+      (import "h" "len" (func $len (param i32 i32) (result i32)))
+      (import "h" "size" (func $size (param i32 i32 i32) (result i32)))
+      (func (export "relay") (param i32) (result i32)
+        (call $echo (local.get 0) (i32.const 4096))
+        (i32.const 4096))
+      (func (export "count") (param i32 i32) (result i32) (call $len (local.get 0) (local.get 1)))
+      (func (export "measure") (param i32 i32 i32) (result i32)
+        (call $size (local.get 0) (local.get 1) (local.get 2)))))")),
+                                              { { "h", lowered } });
+    std::ignore = builder.exportItem(
+        "relay",
+        Sort::Func,
+        builder.canonLift(builder.aliasCoreExport(core, "relay", CoreSort::Func), options, echoType));
+    std::ignore = builder.exportItem(
+        "count",
+        Sort::Func,
+        builder.canonLift(builder.aliasCoreExport(core, "count", CoreSort::Func), options, lenType));
+    std::ignore = builder.exportItem(
+        "measure",
+        Sort::Func,
+        builder.canonLift(builder.aliasCoreExport(core, "measure", CoreSort::Func), options, sizeType));
+    std::ignore = builder.exportItem(
+        "arm",
+        Sort::Func,
+        builder.canonLift(builder.aliasCoreExport(memory, "arm", CoreSort::Func), {}, armType));
+    return builder.build();
+}
+
+} // namespace
+
+TEST_CASE("Typed.directLowerFailsAtEveryRealloc")
+{
+    // A realloc that returns a block past the memory fails the lowering at whatever point it comes: each
+    // of an export's arguments (a spilled tuple, its lists and strings, a list of integers) and each of a
+    // host function's results, all of them on the direct route. The call traps OutOfBounds and the store
+    // locks down; with enough allocations let through, it succeeds.
+    auto harness = ApiHarness {};
+    auto linker = Linker { ComponentConfig {} };
+    auto const echo = defineTyped<Event(Event)>(linker, "echo", [](Event event) noexcept { return event; });
+    auto const size = defineTyped<uint32_t(std::optional<std::string>)>(
+        linker, "size", [](std::optional<std::string> const& text) noexcept {
+            return static_cast<uint32_t>(text ? text->size() : 0);
+        });
+    auto const len = defineTyped<uint32_t(std::vector<uint8_t>)>(
+        linker, "len", [](std::vector<uint8_t> const& bytes) noexcept {
+            return static_cast<uint32_t>(bytes.size());
+        });
+    auto const component = harness.load(faultyRelayComponent(linker, echo.second, len.second, size.second));
+    auto const event = sampleEvents().front();
+    auto failures = 0;
+    for (auto const allowed: std::views::iota(uint32_t { 0 }, uint32_t { 64 }))
+    {
+        INFO(allowed);
+        auto store = harness.store();
+        auto instance = instanceOf(store.instantiate(component, linker));
+        REQUIRE(bound<void(uint32_t)>(instance, "arm")(allowed).has_value());
+        auto const relayed = bound<Event(Event)>(instance, "relay")(event);
+        if (relayed)
+        {
+            CHECK(*relayed == event);
+            break;
+        }
+        CHECK(trapCodeOf(relayed) == TrapCode::OutOfBounds);
+        CHECK(store.isLockedDown());
+        ++failures;
+    }
+    CHECK(failures > 10);
+    auto store = harness.store();
+    auto instance = instanceOf(store.instantiate(component, linker));
+    REQUIRE(bound<void(uint32_t)>(instance, "arm")(0U).has_value());
+    CHECK(trapCodeOf(bound<uint32_t(std::vector<uint8_t>)>(instance, "count")(std::vector<uint8_t>(8, 1)))
+          == TrapCode::OutOfBounds);
+    // A variant's payload passed flat: its string's realloc fails as well.
+    auto measured = harness.store();
+    auto measuring = instanceOf(measured.instantiate(component, linker));
+    REQUIRE(bound<void(uint32_t)>(measuring, "arm")(0U).has_value());
+    CHECK(trapCodeOf(bound<uint32_t(std::optional<std::string>)>(measuring, "measure")(
+              std::optional<std::string> { "abc" }))
+          == TrapCode::OutOfBounds);
+}
+
+namespace
+{
+
+/// A component importing each of @p imports from the host and exporting each name of @p exports as a
+/// function of @p exportType (`func()` when none) lifted from the core function of that name in @p text,
+/// which imports them from "h" by name and has its own memory and realloc.
+[[nodiscard]] std::vector<std::byte> craftedCaller(
+    Linker& linker,
+    std::vector<std::pair<std::string, FunctionTypeSpec>> const& imports,
+    std::vector<std::string_view> const& exports,
+    std::string_view text,
+    std::optional<FunctionTypeSpec> const& exportType = std::nullopt)
+{
+    auto builder = ComponentBuilder {};
+    auto guest = GuestTypes { builder, linker.types() };
+    auto const memory = builder.coreInstantiate(builder.coreModule(coreModule(R"((module
+      (memory (export "mem") 1)
+      (func (export "realloc") (param i32 i32 i32 i32) (result i32) (i32.const 32768))))")),
+                                                {});
+    auto const options = ownOptions(builder, memory);
+    auto lowered = std::vector<CoreInlineExport> {};
+    for (auto const& [name, spec]: imports)
+    {
+        auto const imported =
+            builder.import(name, ExternDesc { .sort = Sort::Func, .index = guest.function(spec) });
+        lowered.push_back(CoreInlineExport {
+            .name = name, .sort = CoreSort::Func, .index = builder.canonLower(imported, options) });
+    }
+    lowered.push_back(CoreInlineExport { .name = "mem",
+                                         .sort = CoreSort::Memory,
+                                         .index = builder.aliasCoreExport(memory, "mem", CoreSort::Memory) });
+    auto const core = builder.coreInstantiate(builder.coreModule(coreModule(text)),
+                                              { { "h", builder.coreInlineExports(lowered) } });
+    auto const run = guest.function(exportType ? *exportType : valueOf(functionType<void()>(linker)));
+    for (auto const name: exports)
+        std::ignore = builder.exportItem(
+            std::string { name },
+            Sort::Func,
+            builder.canonLift(builder.aliasCoreExport(core, std::string { name }, CoreSort::Func), {}, run));
+    return builder.build();
+}
+
+} // namespace
+
+namespace
+{
+
+/// Interrupts its store at the first poll of the host's bulk work: a component call's copy.
+class InterruptOnBulk final: public isoline::api::IPollObserver
+{
+  public:
+    void onPoll(isoline::runtime::PollSite site) noexcept override
+    {
+        if (site == isoline::runtime::PollSite::HostBulk && interrupter != nullptr)
+            interrupter->interrupt();
+    }
+
+    std::shared_ptr<isoline::api::Interrupter> interrupter {}; ///< The store's, set once it exists.
+};
+
+} // namespace
+
+TEST_CASE("Typed.directBulkCopiesPoll")
+{
+    // The direct route's copies poll for every api::BulkPollBytes they move, as the canonical ones do, so an
+    // interrupt ends them: a long string and a long list of integers lowered, and a long list lifted.
+    auto harness = ApiHarness {};
+    auto linker = Linker { ComponentConfig {} };
+    auto const echo = defineTyped<Event(Event)>(linker, "echo", [](Event event) noexcept { return event; });
+    auto const size = defineTyped<uint32_t(std::optional<std::string>)>(
+        linker, "size", [](std::optional<std::string> const& text) noexcept {
+            return static_cast<uint32_t>(text ? text->size() : 0);
+        });
+    auto const len = defineTyped<uint32_t(std::vector<uint8_t>)>(
+        linker, "len", [](std::vector<uint8_t> const& bytes) noexcept {
+            return static_cast<uint32_t>(bytes.size());
+        });
+    auto const faulty = harness.load(faultyRelayComponent(linker, echo.second, len.second, size.second));
+    auto const getter = harness.load(craftedGetter<std::vector<uint8_t>>(
+        linker, getterModule("(i32.const 2048)", R"(\00\00\00\00\70\11\01\00)")));
+    auto const interrupted = [&](auto const& component, auto const& call) {
+        auto observer = InterruptOnBulk {};
+        auto store = ComponentStore { harness.engine, harness.allocator, ComponentConfig {}, &observer };
+        observer.interrupter = store.interrupter();
+        auto instance = instanceOf(store.instantiate(component, linker));
+        return failureOf(call(instance)) == ComponentCallFailure::Interrupted;
+    };
+    auto event = std::get<0>(sampleEvents().front());
+    event.value.text = std::string(100 << 10, 'a');
+    CHECK(interrupted(
+        faulty, [&](auto& instance) { return bound<Event(Event)>(instance, "relay")(Event { event }); }));
+    CHECK(interrupted(faulty, [](auto& instance) {
+        return bound<uint32_t(std::vector<uint8_t>)>(instance, "count")(std::vector<uint8_t>(128 << 10, 1));
+    }));
+    CHECK(
+        interrupted(getter, [](auto& instance) { return bound<std::vector<uint8_t>()>(instance, "get")(); }));
+
+    // A list of tuples copies element by element through a scratch buffer, polled per buffer: lowered into
+    // a guest that only counts them, and lifted from a getter's 34816 pairs (68 KiB).
+    using Pairs = std::vector<std::tuple<uint8_t, uint8_t>>;
+    auto const taker = harness.load(craftedTaker<Pairs>(linker));
+    auto const pairGetter = harness.load(
+        craftedGetter<Pairs>(linker, getterModule("(i32.const 2048)", R"(\00\00\00\00\00\88\00\00)")));
+    auto const many = Pairs(64 << 10, std::tuple<uint8_t, uint8_t> { 1, 2 });
+    CHECK(interrupted(taker, [&](auto& instance) { return bound<uint32_t(Pairs)>(instance, "take")(many); }));
+    CHECK(interrupted(pairGetter, [](auto& instance) { return bound<Pairs()>(instance, "get")(); }));
+    // Uninterrupted, both move every pair.
+    auto store = harness.store();
+    auto took = instanceOf(store.instantiate(taker, linker));
+    CHECK(valueOf(bound<uint32_t(Pairs)>(took, "take")(many)) == many.size());
+    auto got = instanceOf(store.instantiate(pairGetter, linker));
+    CHECK(valueOf(bound<Pairs()>(got, "get")()).size() == 0x8800);
+}
+
+TEST_CASE("Typed.directTranscodingPolls")
+{
+    // A string lifted in UTF-16 is copied, polling every api::BulkPollBytes, then converted to UTF-8, which
+    // polls as often: a long string's lift ends within a granule of an interrupt (spec §7), counted here by
+    // its polls, which no timing changes. 2 MiB of U+6161 take 32 granules to copy and as many to convert.
+    constexpr auto CodeUnits = uint32_t { 1 } << 20;
+    constexpr auto Granules = (uint64_t { CodeUnits } * 2) / isoline::api::BulkPollBytes;
+    struct CountingBulkPolls final: isoline::api::IPollObserver
+    {
+        void onPoll(isoline::runtime::PollSite site) noexcept override
+        {
+            if (site == isoline::runtime::PollSite::HostBulk)
+                ++polls;
+        }
+
+        uint64_t polls = 0; ///< The host's bulk polls.
+    };
+    auto harness = ApiHarness {};
+    auto const component = harness.load(isoline::component::runtime::testing::longUtf16Getter(CodeUnits));
+    auto observer = CountingBulkPolls {};
+    auto limits = ComponentLimits {};
+    limits.maxLiveValueBytes = uint64_t { 64 } << 20;
+    auto store =
+        ComponentStore { harness.engine, harness.allocator, ComponentConfig { .limits = limits }, &observer };
+    auto instance = instanceOf(store.instantiate(component, Linker { ComponentConfig {} }));
+    auto const text = valueOf(bound<std::string()>(instance, "get")());
+    CHECK(text.size() == std::size_t { CodeUnits } * 3);
+    CHECK(text.starts_with("\xe6\x85\xa1"));
+    CHECK(observer.polls >= (2 * Granules) - 1);
+    // Interrupted at the first poll past the copy's, the conversion ends the call.
+    struct InterruptAfter final: isoline::api::IPollObserver
+    {
+        void onPoll(isoline::runtime::PollSite site) noexcept override
+        {
+            if (site == isoline::runtime::PollSite::HostBulk && ++polls == after && interrupter != nullptr)
+                interrupter->interrupt();
+        }
+
+        uint64_t after = 0;                                        ///< The poll that interrupts.
+        uint64_t polls = 0;                                        ///< The host's bulk polls so far.
+        std::shared_ptr<isoline::api::Interrupter> interrupter {}; ///< The store's.
+    };
+    auto interrupting = InterruptAfter {};
+    interrupting.after = Granules + 1;
+    auto interrupted = ComponentStore {
+        harness.engine, harness.allocator, ComponentConfig { .limits = limits }, &interrupting
+    };
+    interrupting.interrupter = interrupted.interrupter();
+    auto other = instanceOf(interrupted.instantiate(component, Linker { ComponentConfig {} }));
+    CHECK(failureOf(bound<std::string()>(other, "get")()) == ComponentCallFailure::Interrupted);
+}
+
+TEST_CASE("Typed.stackPerDirectReentryHop", "[.][measure]")
+{
+    // Prints what one hop of P9's re-entry shape costs of the stack in this build, for docs/embedding.md's
+    // table: a guest calling a typed host function that calls back into the guest on the direct route
+    // (TypedFunction, ComponentInstance::callDirect()), between depth 10 and 40.
+    constexpr auto Shallow = uint32_t { 10 };
+    constexpr auto Deep = uint32_t { 40 };
+    auto harness = ApiHarness {};
+    auto linker = Linker { ComponentConfig {} };
+    auto rec = std::optional<TypedFunction<uint32_t(uint32_t)>> {};
+    auto probed = std::uintptr_t { 0 };
+    auto const imports = std::vector {
+        defineTyped<uint32_t(uint32_t)>(
+            linker, "relay", [&](uint32_t depth) noexcept { return (*rec)(depth).value_or(0); }),
+        defineTyped<void()>(
+            linker,
+            "probe",
+            [&]() noexcept { probed = isoline::component::runtime::testing::stackAddress(); }),
+    };
+    auto const component = harness.load(craftedCaller(linker,
+                                                      imports,
+                                                      { "rec" },
+                                                      R"((module
+      (import "h" "relay" (func $relay (param i32) (result i32)))
+      (import "h" "probe" (func $probe))
+      (func (export "rec") (param i32) (result i32)
+        (if (result i32) (i32.eqz (local.get 0))
+          (then (call $probe) (i32.const 0))
+          (else (call $relay (i32.sub (local.get 0) (i32.const 1))))))))",
+                                                      valueOf(functionType<uint32_t(uint32_t)>(linker))));
+    auto store = harness.store();
+    auto instance = instanceOf(store.instantiate(component, linker));
+    rec.emplace(bound<uint32_t(uint32_t)>(instance, "rec"));
+    STATIC_REQUIRE(isoline::component::api::typed::detail::SignatureTraits<uint32_t(uint32_t)>::isDirect());
+    auto top = std::uintptr_t { 0 };
+    auto shallow = std::uintptr_t { 0 };
+    auto deep = std::uintptr_t { 0 };
+    auto atZero = std::uintptr_t { 0 };
+    auto succeeded = true;
+    isoline::component::runtime::testing::runOnStack(std::size_t { 64 } << 20, [&] {
+        top = isoline::component::runtime::testing::stackAddress();
+        succeeded = (*rec)(0).has_value();
+        atZero = probed;
+        succeeded = succeeded && (*rec)(Shallow).has_value();
+        shallow = probed;
+        succeeded = succeeded && (*rec)(Deep).has_value();
+        deep = probed;
+    });
+    REQUIRE(succeeded);
+    REQUIRE(shallow > deep);
+    REQUIRE(top > atZero);
+    std::cout << std::format("direct re-entry hop: {} bytes per hop, {} bytes base\n",
+                             (shallow - deep) / (Deep - Shallow),
+                             top - atZero);
+}
+
+TEST_CASE("Typed.directHostLiftTraps")
+{
+    // What a guest passes a typed host function on the direct route is checked as the canonical lift checks
+    // it: a case past an option's, a result's or a variant's passed flat; a parameter tuple past the memory
+    // or misaligned; a result pointer past it or misaligned. A host that swallowed a trap of a call it made
+    // fails its own call, and a body returning its result in an expected passes it on.
+    auto harness = ApiHarness {};
+    auto linker = Linker { ComponentConfig {} };
+    auto boom = std::optional<TypedFunction<void()>> {};
+    auto const imports = std::vector {
+        defineTyped<void(std::optional<uint8_t>)>(linker, "opt", [](std::optional<uint8_t>) noexcept {}),
+        defineTyped<void(std::expected<uint8_t, Unit>)>(
+            linker, "res", [](std::expected<uint8_t, Unit>) noexcept {}),
+        defineTyped<void(JoinedNumbers)>(linker, "var", [](JoinedNumbers) noexcept {}),
+        defineTyped<Event(Event)>(linker, "echo", [](Event event) noexcept { return event; }),
+        defineTyped<void()>(linker,
+                            "swallow",
+                            [&boom]() noexcept {
+                                REQUIRE(boom.has_value());
+                                std::ignore = (*boom)();
+                            }),
+        defineTyped<uint32_t()>(
+            linker,
+            "seven",
+            []() noexcept -> std::expected<uint32_t, isoline::api::HostFailure> { return 7; }),
+    };
+    auto const exports = std::vector<std::string_view> { "opt",
+                                                         "res",
+                                                         "var",
+                                                         "echo-args",
+                                                         "echo-result",
+                                                         "echo-args-misaligned",
+                                                         "echo-result-misaligned",
+                                                         "boom",
+                                                         "swallow",
+                                                         "seven" };
+    auto const component = harness.load(craftedCaller(linker, imports, exports, R"((module
+      (import "h" "opt" (func $opt (param i32 i32)))
+      (import "h" "res" (func $res (param i32 i32)))
+      (import "h" "var" (func $var (param i32 i64)))
+      (import "h" "echo" (func $echo (param i32 i32)))
+      (import "h" "swallow" (func $swallow))
+      (import "h" "seven" (func $seven (result i32)))
+      (import "h" "mem" (memory 1))
+      (func (export "opt") (call $opt (i32.const 5) (i32.const 0)))
+      (func (export "res") (call $res (i32.const 2) (i32.const 0)))
+      (func (export "var") (call $var (i32.const 7) (i64.const 0)))
+      (func (export "echo-args") (call $echo (i32.const 65520) (i32.const 4096)))
+      (func (export "echo-result") (call $echo (i32.const 0) (i32.const 65528)))
+      (func (export "echo-args-misaligned") (call $echo (i32.const 4097) (i32.const 8192)))
+      (func (export "echo-result-misaligned") (call $echo (i32.const 0) (i32.const 8193)))
+      (func (export "boom") unreachable)
+      (func (export "swallow") (call $swallow))
+      (func (export "seven") (if (i32.ne (call $seven) (i32.const 7)) (then unreachable)))))"));
+    auto const expected = std::vector<std::pair<std::string_view, TrapCode>> {
+        { "opt", TrapCode::InvalidDiscriminant },
+        { "res", TrapCode::InvalidDiscriminant },
+        { "var", TrapCode::InvalidDiscriminant },
+        { "echo-args", TrapCode::OutOfBounds },
+        { "echo-result", TrapCode::OutOfBounds },
+        { "echo-args-misaligned", TrapCode::UnalignedPointer },
+        { "echo-result-misaligned", TrapCode::UnalignedPointer },
+    };
+    for (auto const& [name, code]: expected)
+    {
+        INFO(name);
+        auto store = harness.store();
+        auto instance = instanceOf(store.instantiate(component, linker));
+        CHECK(trapCodeOf(bound<void()>(instance, name)()) == code);
+        CHECK(store.isLockedDown());
+    }
+    {
+        auto store = harness.store();
+        auto instance = instanceOf(store.instantiate(component, linker));
+        CHECK(bound<void()>(instance, "seven")().has_value());
+        boom.emplace(bound<void()>(instance, "boom"));
+        CHECK(trapCodeOf(bound<void()>(instance, "swallow")()) == TrapCode::CannotEnter);
+        boom.reset();
+    }
+}
+
+namespace
+{
+
+/// A core module with a memory that grows and moves: `grow` adds a page, and `realloc` adds the pages each
+/// block it returns needs, and one more, returning the first new page's start, so that every block a lowering
+/// asks for moves the memory.
+constexpr auto GrowingMemoryModule = R"((module
+  (memory (export "mem") 1)
+  (func (export "grow") (drop (memory.grow (i32.const 1))))
+  (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+    (i32.mul (memory.grow (i32.add (i32.shr_u (local.get 3) (i32.const 16)) (i32.const 1))) (i32.const 65536))))
+)";
+
+/// Which canonical options a lift of grownCaller() takes.
+enum class GrownOptions : uint8_t
+{
+    None,   ///< None: its values pass flat.
+    Memory, ///< The growing memory and its `realloc`.
+};
+
+/// One export of grownCaller(): `name`, of `type`, lifted from the core function of that name of the
+/// caller module.
+struct GrownExport
+{
+    std::string_view name;
+    FunctionTypeSpec type;
+    GrownOptions options = GrownOptions::Memory;
+};
+
+/// A component whose core module @p text imports @p imports from "h", lowered with the growing memory's
+/// options, and that memory as "h" "mem"; it exports `grow` (the memory's, func()) and each of @p exports.
+[[nodiscard]] std::vector<std::byte> grownCaller(
+    Linker& linker,
+    std::vector<std::pair<std::string, FunctionTypeSpec>> const& imports,
+    std::vector<GrownExport> const& exports,
+    std::string_view text)
+{
+    auto builder = ComponentBuilder {};
+    auto guest = GuestTypes { builder, linker.types() };
+    auto const memory = builder.coreInstantiate(builder.coreModule(coreModule(GrowingMemoryModule)), {});
+    auto const options = ownOptions(builder, memory);
+    auto lowered = std::vector<CoreInlineExport> {};
+    for (auto const& [name, spec]: imports)
+    {
+        auto const imported =
+            builder.import(name, ExternDesc { .sort = Sort::Func, .index = guest.function(spec) });
+        lowered.push_back(CoreInlineExport {
+            .name = name, .sort = CoreSort::Func, .index = builder.canonLower(imported, options) });
+    }
+    lowered.push_back(CoreInlineExport { .name = "mem",
+                                         .sort = CoreSort::Memory,
+                                         .index = builder.aliasCoreExport(memory, "mem", CoreSort::Memory) });
+    auto const core = builder.coreInstantiate(builder.coreModule(coreModule(text)),
+                                              { { "h", builder.coreInlineExports(lowered) } });
+    std::ignore =
+        builder.exportItem("grow",
+                           Sort::Func,
+                           builder.canonLift(builder.aliasCoreExport(memory, "grow", CoreSort::Func),
+                                             {},
+                                             guest.function(valueOf(functionType<void()>(linker)))));
+    for (auto const& row: exports)
+        std::ignore = builder.exportItem(
+            std::string { row.name },
+            Sort::Func,
+            builder.canonLift(builder.aliasCoreExport(core, std::string { row.name }, CoreSort::Func),
+                              row.options == GrownOptions::Memory ? options : std::vector<CanonOption> {},
+                              guest.function(row.type)));
+    return builder.build();
+}
+
+/// The caller module of the grown-memory tests: `run` calls the host's `pair` for a spilled result at 512
+/// and returns its first field plus 1000 times its second; `total` sums the bytes of a list of strings.
+constexpr auto GrownCallerModule = R"((module
+  (import "h" "pair" (func $pair (param i32)))
+  (import "h" "mem" (memory 1))
+  (func (export "run") (result i32)
+    (call $pair (i32.const 512))
+    (i32.add (i32.load (i32.const 512)) (i32.mul (i32.load (i32.const 516)) (i32.const 1000))))
+  (func (export "total") (param $list i32) (param $count i32) (result i32)
+    (local $sum i32) (local $index i32) (local $at i32) (local $length i32) (local $byte i32)
+    (block $done (loop $strings
+      (br_if $done (i32.ge_u (local.get $index) (local.get $count)))
+      (local.set $at (i32.load (i32.add (local.get $list) (i32.mul (local.get $index) (i32.const 8)))))
+      (local.set $length
+        (i32.load offset=4 (i32.add (local.get $list) (i32.mul (local.get $index) (i32.const 8)))))
+      (local.set $byte (i32.const 0))
+      (block $read (loop $bytes
+        (br_if $read (i32.ge_u (local.get $byte) (local.get $length)))
+        (local.set $sum (i32.add (local.get $sum) (i32.load8_u (i32.add (local.get $at) (local.get $byte)))))
+        (local.set $byte (i32.add (local.get $byte) (i32.const 1)))
+        (br $bytes)))
+      (local.set $index (i32.add (local.get $index) (i32.const 1)))
+      (br $strings)))
+    (local.get $sum)))
+)";
+
+/// The grown-memory world: a host `pair` whose body calls the guest's `grow` first, and the caller module's
+/// exports.
+struct GrownWorld
+{
+    GrownWorld()
+    {
+        auto const imports = std::vector {
+            defineTyped<std::tuple<uint32_t, uint32_t>()>(linker,
+                                                          "pair",
+                                                          [this]() noexcept {
+                                                              // Re-enters the store, which grows and moves
+                                                              // the memory the result is lowered into.
+                                                              REQUIRE(grow.has_value());
+                                                              REQUIRE((*grow)().has_value());
+                                                              return std::tuple { uint32_t { 7 },
+                                                                                  uint32_t { 9 } };
+                                                          }),
+        };
+        component.emplace(harness.load(grownCaller(
+            linker,
+            imports,
+            { GrownExport { .name = "run",
+                            .type = valueOf(functionType<uint32_t()>(linker)),
+                            .options = GrownOptions::None },
+              GrownExport { .name = "total",
+                            .type = valueOf(functionType<uint32_t(std::vector<std::string>)>(linker)) } },
+            GrownCallerModule)));
+    }
+
+    ApiHarness harness {};
+    Linker linker { ComponentConfig {} };
+    std::optional<TypedFunction<void()>> grow {}; ///< The guest's grow, bound once instantiated.
+    std::optional<isoline::component::api::Component> component {};
+};
+
+} // namespace
+
+TEST_CASE("Typed.directHostResultFollowsAGrownMemory")
+{
+    // A typed host function's body may re-enter the store, whose guest code may grow and move the caller's
+    // memory: its spilled result, lowered where the caller pointed with no `realloc`, lands in the memory as
+    // it is after the body, not as it was before.
+    auto world = GrownWorld {};
+    auto store = world.harness.store();
+    auto instance = instanceOf(store.instantiate(*world.component, world.linker));
+    world.grow.emplace(bound<void()>(instance, "grow"));
+    auto run = bound<uint32_t()>(instance, "run");
+    CHECK(valueOf(run()) == 9007);
+    CHECK(valueOf(run()) == 9007);
+    world.grow.reset();
+}
+
+TEST_CASE("Typed.directLoweringFollowsAGrowingRealloc")
+{
+    // Every `realloc` a lowering calls may grow and move the callee's memory: each string of a list, and
+    // the list's own block, lands in the memory as it is after the `realloc` that made room for it; a string
+    // longer than one poll granule is copied a granule at a time.
+    auto world = GrownWorld {};
+    auto store = world.harness.store();
+    auto instance = instanceOf(store.instantiate(*world.component, world.linker));
+    auto total = bound<uint32_t(std::vector<std::string>)>(instance, "total");
+    auto const strings = std::vector<std::string> {
+        "ab", "cde", std::string(300, 'z'), std::string(isoline::api::BulkPollBytes + 10, 'y')
+    };
+    auto expected = uint32_t { 0 };
+    for (auto const& text: strings)
+        for (auto const byte: text)
+            expected += static_cast<uint8_t>(byte);
+    CHECK(valueOf(total(strings)) == expected);
+}
+
+namespace
+{
+
+/// Calls GrownWorld's run on the direct route, with a lift that runs @p body(store, instance): the caller's
+/// code, which may not reach the store.
+template <typename Body>
+void runDirectlyLiftingWith(GrownWorld& world, Body body)
+{
+    auto store = world.harness.store();
+    auto instance = instanceOf(store.instantiate(*world.component, world.linker));
+    auto const run = instance.function("run");
+    REQUIRE((run.has_value() && run->has_value()));
+    using Traits = isoline::component::api::typed::detail::SignatureTraits<uint32_t()>;
+    auto const plan = instance.planDirect(**run, Traits::coreSignature(), Traits::scratchDepth());
+    REQUIRE(plan.has_value());
+    auto results = std::array<isoline::api::Value, 1> {};
+    auto lower = [](isoline::component::canonical::LiftContext&)
+        -> std::expected<void, isoline::component::runtime::CallError> {
+        return {};
+    };
+    auto lift = [&](isoline::component::canonical::LiftContext&)
+        -> std::expected<void, isoline::component::runtime::CallError> {
+        body(store, instance);
+        return {};
+    };
+    world.grow.emplace(bound<void()>(instance, "grow"));
+    std::ignore =
+        instance.callDirect(**run,
+                            *plan,
+                            isoline::component::runtime::DirectValues { .args = {}, .results = results },
+                            lower,
+                            lift);
+}
+
+} // namespace
+
+TEST_CASE("Typed.directCallerCodeReenteringIsAContractViolation", "[.contract]")
+{
+    // A direct call's lowering and lifting are the caller's code, run on the call's behalf through a view of
+    // the callee's memory: calling into the store from them, here an export that grows that memory, ends the
+    // process (ComponentStore::enterCall()). Hidden: CTest runs it alone and expects the report
+    // (isoline_component_contract_direct_caller_code_reenters).
+    isoline::runtime::testing::ReportedContractChecks const checks;
+    auto world = GrownWorld {};
+    runDirectlyLiftingWith(world, [&](ComponentStore&, ComponentInstance& instance) {
+        std::ignore = bound<void()>(instance, "grow")();
+    });
+    FAIL("a direct call's lift called into the store");
+}
+
+TEST_CASE("Typed.directCallerCodeDroppingIsAContractViolation", "[.contract]")
+{
+    // A drop from a direct call's lifting is a way into the store as a call is, held to the same contract
+    // (runtime::ComponentStore::requireOutsideCallerCode()). Hidden: CTest runs it alone and expects the
+    // report (isoline_component_contract_direct_caller_code_drops).
+    isoline::runtime::testing::ReportedContractChecks const checks;
+    auto world = GrownWorld {};
+    runDirectlyLiftingWith(world, [](ComponentStore& store, ComponentInstance&) {
+        std::ignore = store.drop(isoline::component::canonical::ResourceValue {});
+    });
+    FAIL("a direct call's lift dropped a resource");
+}
+
+TEST_CASE("Typed.directCallerCodeMakingAHostResourceIsAContractViolation", "[.contract]")
+{
+    // As a drop: making a host resource from a direct call's lifting. Hidden: CTest runs it alone and expects
+    // the report (isoline_component_contract_direct_caller_code_makes_host_resource).
+    isoline::runtime::testing::ReportedContractChecks const checks;
+    auto world = GrownWorld {};
+    runDirectlyLiftingWith(world, [](ComponentStore& store, ComponentInstance&) {
+        std::ignore = store.hostResource(isoline::component::api::HostResourceType { "r", nullptr },
+                                         1,
+                                         isoline::component::canonical::Ownership::Own);
+    });
+    FAIL("a direct call's lift made a host resource");
+}
+
+TEST_CASE("Typed.nestedHandlesTakeTheValuesRoute")
+{
+    // A handle nested in a list or an option is a handle all the same: a signature holding one is no direct
+    // one, and its function has no direct plan, so its calls push the Task the handle may observe.
+    STATIC_REQUIRE_FALSE(isoline::component::api::typed::detail::SignatureTraits<uint32_t(
+                             std::vector<Own<Pane>>)>::isDirect());
+    STATIC_REQUIRE_FALSE(isoline::component::api::typed::detail::SignatureTraits<uint32_t(
+                             std::optional<Borrow<Pane>>)>::isDirect());
+    auto world = PaneWorld {};
+    auto store = world.store();
+    auto instance = instanceOf(store.instantiate(*world.component, world.linker));
+    for (auto const name: { std::string_view { "count-relay" }, std::string_view { "maybe-relay" } })
+    {
+        INFO(name);
+        auto const function = instance.function(name);
+        REQUIRE((function.has_value() && function->has_value()));
+        CHECK_FALSE(instance.planDirect(**function, {}, 0).has_value());
+    }
+    auto count = bound<uint32_t(std::vector<Own<Pane>>)>(instance, "count-relay");
+    CHECK(valueOf(count(std::vector<Own<Pane>> {})) == 0);
+    auto maybe = bound<uint32_t(std::optional<Borrow<Pane>>)>(instance, "maybe-relay");
+    CHECK(valueOf(maybe(std::optional<Borrow<Pane>> {})) == 0);
+    // No result, or a Unit one, comes back on that route too.
+    CHECK(bound<void(std::optional<Borrow<Pane>>)>(instance, "skip-relay")(std::nullopt).has_value());
+    CHECK(bound<Unit(std::optional<Borrow<Pane>>)>(instance, "nothing-relay")(std::nullopt).has_value());
 }
 
 TEST_CASE("Typed.labelsAreConstantText")

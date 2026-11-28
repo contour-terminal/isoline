@@ -67,7 +67,14 @@ struct BudgetExceeded
 /// it when freed, so no guest value, however deep or wide, makes the host hold more.
 ///
 /// Store-wide and shared, since a Values may outlive the call that made it. Charges and releases are
-/// atomic, so a Values may be destroyed on another thread than the one its store runs on.
+/// atomic, so a Values may be destroyed on another thread than the one its store runs on. Every charge is
+/// taken on the store's thread, one at a time as the store runs; only releases come from elsewhere.
+///
+/// A store's budget also holds local bytes: what a direct lift charges and gives back on the store's thread
+/// before any other thread could free them (chargeLocal()). They count against the limit as the shared bytes
+/// do, but are kept apart, written by that thread alone, so that taking them is no atomic read-modify-write:
+/// a locked instruction waits for the stores before it to drain, which per call costs more cycles than the
+/// rest of a small lift (Task 23b).
 class LiveBytesBudget
 {
   public:
@@ -110,9 +117,39 @@ class LiveBytesBudget
     /// @param bytes At most what is live (checked).
     void release(uint64_t bytes) noexcept;
 
-    /// The bytes charged and not released.
+    /// Charges @p bytes, whole or not at all, that the store's thread gives back with releaseLocal() before
+    /// any other thread could free them: a direct lift's. Precondition (checked): a store's budget, called on
+    /// the store's thread.
+    /// @param bytes The bytes about to be allocated.
+    /// @return Nothing, or the refusal charge() would give; a refused charge changes nothing.
+    [[nodiscard]] std::expected<void, BudgetExceeded> chargeLocal(uint64_t bytes) noexcept
+    {
+        Require(_enclosing == nullptr);
+        auto const local = _local.load(std::memory_order_relaxed);
+        auto const shared = _live.load(std::memory_order_relaxed);
+        // Another thread only releases, so the shared bytes it leaves are at most those read here.
+        if (bytes > _limit - shared - local)
+            return std::unexpected { BudgetExceeded {
+                .requested = bytes, .live = shared + local, .limit = _limit, .scope = BudgetScope::Store } };
+        _local.store(local + bytes, std::memory_order_relaxed);
+        return {};
+    }
+
+    /// Releases local bytes chargeLocal() charged, on the store's thread.
+    /// @param bytes At most the local bytes held (checked).
+    void releaseLocal(uint64_t bytes) noexcept
+    {
+        auto const local = _local.load(std::memory_order_relaxed);
+        Require(local >= bytes);
+        _local.store(local - bytes, std::memory_order_relaxed);
+    }
+
+    /// The bytes charged and not released, shared and local.
     /// @return The live bytes.
-    [[nodiscard]] uint64_t live() const noexcept { return _live.load(std::memory_order_relaxed); }
+    [[nodiscard]] uint64_t live() const noexcept
+    {
+        return _live.load(std::memory_order_relaxed) + _local.load(std::memory_order_relaxed);
+    }
 
     /// The most bytes the budget holds.
     /// @return The limit it was made with.
@@ -142,7 +179,8 @@ class LiveBytesBudget
                                                                           uint64_t unit) noexcept;
 
     uint64_t _limit;
-    std::atomic<uint64_t> _live { 0 };
+    std::atomic<uint64_t> _live { 0 };              ///< The shared bytes: charged and released by any thread.
+    std::atomic<uint64_t> _local { 0 };             ///< The local bytes: written by the store's thread alone.
     std::shared_ptr<LiveBytesBudget> _enclosing {}; ///< The store's, for a host call's; null for a store's.
 };
 
@@ -398,14 +436,22 @@ struct SimpleEncodingRow
 {
     SimpleEncoding encoding; ///< The encoding; equal to the row's index.
     uint8_t codeUnitBytes;   ///< The bytes of one code unit.
-    std::string_view name;   ///< Its name, as traps spell it.
+    /// The most UTF-8 bytes one code unit takes (a surrogate pair's four for two UTF-16 units).
+    uint8_t mostUtf8BytesPerCodeUnit;
+    std::string_view name; ///< Its name, as traps spell it.
 };
 
 /// Every simple encoding, one row per SimpleEncoding enumerator, in enumerator order.
 inline constexpr auto SimpleEncodingTable = std::to_array<SimpleEncodingRow>({
-    { .encoding = SimpleEncoding::Utf8, .codeUnitBytes = 1, .name = "utf-8" },
-    { .encoding = SimpleEncoding::Utf16, .codeUnitBytes = 2, .name = "utf-16" },
-    { .encoding = SimpleEncoding::Latin1, .codeUnitBytes = 1, .name = "latin-1" },
+    { .encoding = SimpleEncoding::Utf8, .codeUnitBytes = 1, .mostUtf8BytesPerCodeUnit = 1, .name = "utf-8" },
+    { .encoding = SimpleEncoding::Utf16,
+      .codeUnitBytes = 2,
+      .mostUtf8BytesPerCodeUnit = 3,
+      .name = "utf-16" },
+    { .encoding = SimpleEncoding::Latin1,
+      .codeUnitBytes = 1,
+      .mostUtf8BytesPerCodeUnit = 2,
+      .name = "latin-1" },
 });
 
 static_assert(
@@ -427,6 +473,16 @@ static_assert(
 [[nodiscard]] constexpr SimpleEncodingRow const& simpleEncodingRow(SimpleEncoding encoding) noexcept
 {
     return SimpleEncodingTable[static_cast<std::size_t>(encoding)];
+}
+
+/// The most bytes the UTF-8 of a string of @p bytes in @p encoding takes: its code units at their row's most.
+/// @param encoding The string's simple encoding.
+/// @param bytes Its bytes in it.
+/// @return The bound, which a conversion reserves once.
+[[nodiscard]] constexpr uint64_t utf8ByteBound(SimpleEncoding encoding, uint64_t bytes) noexcept
+{
+    auto const& row = simpleEncodingRow(encoding);
+    return (bytes / row.codeUnitBytes) * row.mostUtf8BytesPerCodeUnit;
 }
 
 /// The simple encoding of a string in @p encoding whose tagged code units are @p taggedCodeUnits.

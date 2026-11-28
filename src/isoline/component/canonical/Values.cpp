@@ -488,12 +488,14 @@ std::expected<uint64_t, BudgetExceeded> LiveBytesBudget::chargeWithin(uint64_t l
 
 std::expected<void, BudgetExceeded> LiveBytesBudget::chargeOwn(uint64_t bytes) noexcept
 {
+    // The local bytes change on this thread alone, which every charge is taken on.
+    auto const local = _local.load(std::memory_order_relaxed);
     auto current = _live.load(std::memory_order_relaxed);
     do
     {
-        if (bytes > _limit - current)
+        if (bytes > _limit - local - current)
             return std::unexpected { BudgetExceeded {
-                .requested = bytes, .live = current, .limit = _limit, .scope = scope() } };
+                .requested = bytes, .live = current + local, .limit = _limit, .scope = scope() } };
     } while (!_live.compare_exchange_weak(current, current + bytes, std::memory_order_relaxed));
     return {};
 }
@@ -503,15 +505,16 @@ std::expected<uint64_t, BudgetExceeded> LiveBytesBudget::chargeOwnWithin(uint64_
                                                                          uint64_t unit) noexcept
 {
     ISOLINE_PRECONDITION(unit != 0 && least % unit == 0 && most % unit == 0);
+    auto const local = _local.load(std::memory_order_relaxed);
     auto current = _live.load(std::memory_order_relaxed);
     auto granted = uint64_t { 0 };
     do
     {
-        granted = std::min(most, _limit - current);
+        granted = std::min(most, _limit - local - current);
         granted -= granted % unit;
         if (granted < least)
             return std::unexpected { BudgetExceeded {
-                .requested = least, .live = current, .limit = _limit, .scope = scope() } };
+                .requested = least, .live = current + local, .limit = _limit, .scope = scope() } };
     } while (!_live.compare_exchange_weak(current, current + granted, std::memory_order_relaxed));
     return granted;
 }
@@ -526,8 +529,10 @@ void LiveBytesBudget::release(uint64_t bytes) noexcept
 
 std::expected<std::string, StringError> StringValue::utf8() const
 {
+    // Reserved once at the most it can take, so the conversion never grows it (a doubling would hold the
+    // old buffer and one twice its size at once).
     auto text = std::string {};
-    text.reserve(bytes.size());
+    text.reserve(static_cast<std::size_t>(utf8ByteBound(simpleEncoding(), bytes.size())));
     auto reader = readerOf(*this);
     while (true)
     {
