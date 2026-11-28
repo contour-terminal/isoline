@@ -1000,20 +1000,20 @@ template <OperationId Id>
     [[maybe_unused]] auto const memory0 =
         std::span { state.memory0, static_cast<std::size_t>(state.memory0Size) };
     if constexpr (Id == OperationId::MemoryFillMemory0)
-        done = runtime::fillItems(memory0,
-                                  static_cast<uint32_t>(destination),
-                                  static_cast<uint32_t>(count),
-                                  static_cast<std::byte>(source),
-                                  runtime::TrapCode::OutOfBoundsMemoryAccess,
-                                  poll);
+        done = runtime::fillItems<runtime::RangeWidth::Narrow>(memory0,
+                                                               static_cast<uint32_t>(destination),
+                                                               static_cast<uint32_t>(count),
+                                                               static_cast<std::byte>(source),
+                                                               runtime::TrapCode::OutOfBoundsMemoryAccess,
+                                                               poll);
     else if constexpr (Id == OperationId::MemoryCopyMemory0)
-        done = runtime::copyItems(std::span<std::byte const> { memory0 },
-                                  static_cast<uint32_t>(source),
-                                  memory0,
-                                  static_cast<uint32_t>(destination),
-                                  static_cast<uint32_t>(count),
-                                  runtime::TrapCode::OutOfBoundsMemoryAccess,
-                                  poll);
+        done = runtime::copyItems<runtime::RangeWidth::Narrow>(std::span<std::byte const> { memory0 },
+                                                               static_cast<uint32_t>(source),
+                                                               memory0,
+                                                               static_cast<uint32_t>(destination),
+                                                               static_cast<uint32_t>(count),
+                                                               runtime::TrapCode::OutOfBoundsMemoryAccess,
+                                                               poll);
     else
         done = genericBulkOperation<Id>(context, state.pc, state.fp, destination, source, count, poll);
     state.stepsLeft = stepsLeft;

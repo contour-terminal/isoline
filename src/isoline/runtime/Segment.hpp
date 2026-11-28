@@ -65,6 +65,41 @@ template <std::unsigned_integral U>
     return static_cast<U>(~static_cast<U>(signs >> SignShift));
 }
 
+/// How large a bulk operation's offsets and counts may be, which decides how its ranges are checked.
+enum class RangeWidth : uint8_t
+{
+    Wide,   ///< Any 64-bit values: fits() and rangeMask(), every term of them.
+    Narrow, ///< Each offset and count below 2^32, as memory 0's of i32 addresses are (the interpreter's
+            ///< twins).
+};
+
+/// Whether @p count items from @p offset fit in @p size, as fits() decides it, for offsets and counts of
+/// @p Width: a narrow range's end cannot overflow, so it is one sum and one compare.
+template <RangeWidth Width>
+[[nodiscard]] constexpr bool rangeFits(uint64_t offset, uint64_t count, uint64_t size) noexcept
+{
+    if constexpr (Width == RangeWidth::Narrow)
+        return offset + count <= size;
+    else
+        return fits(offset, count, size);
+}
+
+/// The Spectre mask of @p count items from @p offset in @p size, rangeMask()'s, for offsets and counts of
+/// @p Width. A narrow range's end is below 2^33 and a size below 2^63, so the sign of the items left after
+/// the range decides alone: rangeMask()'s other terms are never set for it. One subtraction and its sign
+/// spread, as an i32 access's mask is (interpreter::maskedOffset()).
+template <RangeWidth Width>
+[[nodiscard]] constexpr uint64_t rangeMaskOf(uint64_t offset, uint64_t count, uint64_t size) noexcept
+{
+    if constexpr (Width == RangeWidth::Narrow)
+    {
+        constexpr auto SignShift = std::numeric_limits<int64_t>::digits;
+        return ~static_cast<uint64_t>(static_cast<int64_t>(size - offset - count) >> SignShift);
+    }
+    else
+        return rangeMask<uint64_t>(offset, count, size);
+}
+
 /// A poll a bulk operation calls before each granule: Store::poll(PollSite::BulkGranule), or a test's.
 template <typename Poll>
 concept GranulePoll = std::is_nothrow_invocable_r_v<std::expected<void, Trap>, Poll&>;
@@ -151,7 +186,7 @@ inline constexpr auto GranuleItems = BulkPollBytes / sizeof(T);
 /// @param outOfBounds The trap an out-of-bounds range ends with.
 /// @param poll Polled before each granule.
 /// @return Nothing, the trap @p outOfBounds, or the poll's error.
-template <typename T, GranulePoll Poll>
+template <RangeWidth Width = RangeWidth::Wide, typename T, GranulePoll Poll>
 [[nodiscard]] ISOLINE_RUNTIME_BULK std::expected<void, Trap> fillItems(std::span<T> target,
                                                                        uint64_t destination,
                                                                        uint64_t count,
@@ -159,10 +194,10 @@ template <typename T, GranulePoll Poll>
                                                                        TrapCode outOfBounds,
                                                                        Poll& poll)
 {
-    if (!fits(destination, count, target.size()))
+    if (!rangeFits<Width>(destination, count, target.size()))
         return trap(outOfBounds);
     // Spectre: ahead of a mispredicted check the range is masked to an empty one at the start (rangeMask()).
-    auto const mask = rangeMask<uint64_t>(destination, count, target.size());
+    auto const mask = rangeMaskOf<Width>(destination, count, target.size());
     destination &= mask;
     count &= mask;
     return forEachGranule(count,
@@ -195,7 +230,7 @@ template <typename T, GranulePoll Poll>
 /// @param outOfBounds The trap either range out of bounds ends with.
 /// @param poll Polled before each granule.
 /// @return Nothing, the trap @p outOfBounds, or the poll's error.
-template <typename T, GranulePoll Poll>
+template <RangeWidth Width = RangeWidth::Wide, typename T, GranulePoll Poll>
 [[nodiscard]] ISOLINE_RUNTIME_BULK std::expected<void, Trap> copyItems(std::span<T const> from,
                                                                        uint64_t source,
                                                                        std::type_identity_t<std::span<T>> to,
@@ -204,13 +239,13 @@ template <typename T, GranulePoll Poll>
                                                                        TrapCode outOfBounds,
                                                                        Poll& poll)
 {
-    if (!fits(source, count, from.size()) || !fits(destination, count, to.size()))
+    if (!rangeFits<Width>(source, count, from.size()) || !rangeFits<Width>(destination, count, to.size()))
         return trap(outOfBounds);
     // Spectre: ahead of a mispredicted check both ranges are masked to empty ones at the start (rangeMask()),
     // so no speculative copy moves host bytes into the guest's memory, where its next load could forward
     // them.
     auto const mask =
-        rangeMask<uint64_t>(source, count, from.size()) & rangeMask<uint64_t>(destination, count, to.size());
+        rangeMaskOf<Width>(source, count, from.size()) & rangeMaskOf<Width>(destination, count, to.size());
     source &= mask;
     destination &= mask;
     count &= mask;
