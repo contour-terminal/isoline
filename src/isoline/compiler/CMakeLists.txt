@@ -8,7 +8,7 @@
 # boundary's type rule, layout, liveness, and
 # (registerallocation/) linear-scan register allocation, and (x86_64/) x86-64's register file, conventions,
 # its table-driven encoder, its table-driven instruction selection and lowering sequences, and its target,
-# and (arm64/) arm64's register file, conventions and frame rule.
+# and (arm64/) arm64's register file, conventions, frame rule and immediates.
 # Its sources take the target policy's floating-point contraction row (cmake/IsolinePedantic.cmake), so
 # that constant folding is exact.
 target_sources(isoline_core
