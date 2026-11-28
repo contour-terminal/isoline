@@ -537,11 +537,6 @@ std::expected<void, LimitExceeded> Store::checkInstanceDemand(InstanceDemand con
     return {};
 }
 
-StoreLimits const& Store::limits() const noexcept
-{
-    return _limits;
-}
-
 uint64_t Store::used(Limit limit) const noexcept
 {
     struct Usage
@@ -734,11 +729,6 @@ std::expected<uint64_t, Refusal> Store::growMemory(MemAddr address, uint64_t del
     if (!grown)
         recordFirst(_growthRecord.memory, grown.error());
     return grown;
-}
-
-uint64_t Store::memoryGeneration() const noexcept
-{
-    return _memoryGeneration;
 }
 
 uint64_t const* Store::memoryGenerationAddress() const noexcept
