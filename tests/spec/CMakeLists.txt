@@ -41,7 +41,7 @@ math(EXPR isolineSpecTestTimeout "120 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 ## spec.interpreter.<dispatch>.<source>.<path> (labels spec and interpreter). Each fails unless the file's script skips
 ## exactly as many commands as files.txt pins, the same on every engine.
 ## @param engine reference or interpreter.
-## @param dispatch The interpreter's dispatch (switch or tailcall); empty for the reference.
+## @param dispatch The interpreter's dispatch (switch, threaded or tailcall); empty for the reference.
 function(isoline_add_spec_test engine dispatch source path skips)
     string(REPLACE "/" "." testName "${source}.${path}")
     set(engineArguments)

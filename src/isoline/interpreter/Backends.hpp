@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <array>
 #include <span>
 
 #include <isoline/interpreter/Code.hpp>
@@ -18,13 +19,63 @@ namespace isoline::interpreter
 /// @return How it stopped.
 [[nodiscard]] Exit runSwitch(State state) noexcept;
 
-/// Runs the operation at State::pc whose family the switch dispatch places out of line
+/// Runs the operation at State::pc whose family the switch and threaded dispatches place out of line
 /// (SwitchPlacement::OutOfLine), in a translation unit of its own (SwitchDispatchCold.cpp), so that its
-/// body adds nothing to the loop's frame or code.
-/// Precondition: the operation is one of those.
+/// body adds nothing to the loops' frames or code.
+/// Precondition: @p operation is one of those, and the one at State::pc.
 /// @param state The registers, by value, so that the loop's never have their address taken.
+/// @param operation The operation, which the loop knows: its header word names it only under Switch.
 /// @return The registers after it, and whether to go on.
-[[nodiscard]] OutOfLineStep runOutOfLine(State state) noexcept;
+[[nodiscard]] OutOfLineStep runOutOfLine(State state, OperationId operation) noexcept;
+
+/// Runs Threaded code from @p state until it returns or traps: one function, in which each operation's body
+/// ends in a jump to the next one's label, at its header word's offset from the function's base label
+/// (ThreadedDispatch.cpp).
+/// Precondition: Threaded is available.
+/// @param state The registers: pc at the function's first operation.
+/// @return How it stopped.
+[[nodiscard]] Exit runThreaded(State state) noexcept;
+
+/// The header words of Threaded code, as the threaded dispatch publishes them: by OperationId.
+using ThreadedHeaderWords = std::array<Word, OperationCount>;
+
+/// What the threaded dispatch publishes, once: its header words, and the address of the base label they are
+/// offsets from, which every run checks its own base label against.
+struct ThreadedPublication
+{
+    ThreadedHeaderWords words {}; ///< Every operation's header word, by OperationId.
+    void const* base = nullptr;   ///< The base label of the copy of the function that published them.
+};
+
+/// The threaded dispatch's one function, which runThreaded() and threadedHeaderWords() enter: runs Threaded
+/// code from @p state; or, where @p publish is not null, writes every operation's header word and its base
+/// label's address into it and runs nothing, so that the offsets code holds are those of the labels this
+/// function jumps to.
+///
+/// Of external linkage, never inlined, nor (GCC) cloned (ISOLINE_INTERPRETER_THREADED_FUNCTION), so that one
+/// copy of it exists: a copy's labels may lie at other offsets from its base label than the original's (GCC's
+/// manual, "Labels as Values"). Each run checks that it is that copy, by its base label's address against
+/// @p publishedBase, once per call: a copy an optimizer made all the same (link-time optimization, say) ends
+/// the process rather than jump by another copy's offsets. Precondition: Threaded is available
+/// (ThreadedDispatch.cpp defines it).
+/// @param state The registers: pc at the function's first operation; ignored when publishing.
+/// @param publish Where to publish the header words and the base label, or null to run.
+/// @param publishedBase The base label the header words were published with; ignored when publishing.
+/// @return How it stopped; Exit::Returned when it published.
+[[nodiscard]] Exit threadedDispatch(State state,
+                                    ThreadedPublication* publish,
+                                    void const* publishedBase) noexcept;
+
+/// The base label the threaded dispatch published its header words with (ThreadedPublication::base); null
+/// where Threaded is not available.
+/// @return Its address.
+[[nodiscard]] void const* threadedPublishedBase() noexcept;
+
+/// The header words of Threaded code, by OperationId: each operation's label's offset from the threaded
+/// dispatch's base label, biased (ThreadedHeaderBias), every one of them distinct; empty where Threaded is
+/// not available. The dispatch publishes them itself, from a one-time call that runs no code.
+/// @return The words, OperationCount of them or none.
+[[nodiscard]] std::span<Word const> threadedHeaderWords() noexcept;
 
 /// Runs TailCall code from @p state until it returns or traps: calls the first operation's handler, each
 /// of which tail-calls the next one's (TailCallControl.cpp).

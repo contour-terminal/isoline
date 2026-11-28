@@ -59,6 +59,18 @@ set(ISOLINE_INTERPRETER_DISPATCH_TAILCALL AUTO CACHE STRING
     "The interpreter's TailCall dispatch: AUTO (where a probe row passes) or OFF")
 set_property(CACHE ISOLINE_INTERPRETER_DISPATCH_TAILCALL PROPERTY STRINGS AUTO OFF)
 
+# The interpreter's threaded dispatch (interpreter/CMakeLists.txt): AUTO compiles it where the threaded probe
+# passes, OFF never does.
+set(ISOLINE_INTERPRETER_DISPATCH_THREADED AUTO CACHE STRING
+    "The interpreter's Threaded dispatch: AUTO (where the labels-as-values probe passes) or OFF")
+set_property(CACHE ISOLINE_INTERPRETER_DISPATCH_THREADED PROPERTY STRINGS AUTO OFF)
+
+# The threaded probe rows: the compiler front ends (CMAKE_CXX_COMPILER_FRONTEND_VARIANT) that have labels as
+# values, a GNU extension. The probe compiles ThreadedProbe.cpp, the spelling ThreadedDispatch.cpp uses, with the
+# target policy's own flags and warnings as errors, wherever the build's front end is one of them. A front end no
+# row names is not probed, and gets no Threaded dispatch: MSVC's, cl.exe's and clang-cl's alike.
+set(ISOLINE_THREADED_PROBE_FRONTENDS "GNU")
+
 # The tail-call probe rows: a spelling of a guaranteed tail call, and the compiler families (CMAKE_CXX_COMPILER_ID)
 # that have it. The probe tries, in order, the rows whose families name the build's compiler: it compiles the
 # real TailCallControl.cpp with each spelling, with the target policy's own flags and warnings as errors, and

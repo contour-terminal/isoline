@@ -128,9 +128,12 @@ instruction counts from `benchmarks/baseline-instructions.json`.
   1.31 M cycles per iteration, 3 branch misses; WAMR's fast interpreter runs 11.5 M instructions at 4.3.
   The dispatch's indirect jumps are predicted, and the loop's work fits Zen 5's width.
 - **Spectre select.** Every memory-0 load and store masks its offset with `accessMask()`, which Clang
-  compiles to a `cmov` (in the handler, or in the out-of-line lane access it calls);
-  `scripts/check-spectre-select.py` checks it on every optimized ELF build (`interpreter-spectre-select`)
-  and fails all 90 handlers with the mask removed. Its cost, tail-call dispatch, the mask removed for the
+  compiles to a `cmov` and GCC keeps as written, the bound's sign spread (`sar $0x3f`, then `not` and `and`),
+  in the handler or in the out-of-line lane access it calls; `scripts/check-spectre-select.py` checks it on
+  every optimized ELF build (`interpreter-spectre-select`) under every dispatch the build compiles: each
+  tail-call handler, and each threaded label and switch case, found by the label table and the jump table and
+  traced to the next dispatch. It fails all 90 handlers with the mask removed, and passes Clang 22, GCC 16 and
+  GCC 14 release builds. Its cost, tail-call dispatch, the mask removed for the
   measurement only: instructions +4.4 % (geomean over the shootout guests; micro-memory +11.6 %,
   heapsort +7.3 %, nestedloop +13.1 %), time +1.1 % to +5.6 % (sieve, nestedloop, heapsort,
   micro-memory; `spectre-masked.json` and `spectre-unmasked.json`, 5 pairs). `wamr-contour` has no such

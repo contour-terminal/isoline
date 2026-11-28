@@ -17,6 +17,10 @@ enum class Dispatch : uint8_t
 {
     /// A loop over a switch on each operation's OperationId: portable C++, compiled everywhere.
     Switch,
+    /// Direct threading by labels as values: one function holding every operation's body, each ending in a
+    /// jump to the next one's label (computed goto); compiled only by compilers that have labels as values,
+    /// the GNU-compatible ones.
+    Threaded,
     /// Direct-threaded handlers, each ending in a guaranteed tail call to the next: compiled only where
     /// the compiler guarantees the tail call.
     TailCall,
@@ -29,7 +33,7 @@ inline constexpr auto LastDispatch = Dispatch::TailCall;
 struct DispatchName
 {
     Dispatch dispatch;     ///< The dispatch.
-    std::string_view name; ///< Its name: switch or tailcall.
+    std::string_view name; ///< Its name: switch, threaded or tailcall.
 };
 
 /// The dispatches this build compiled, from the most portable to the fastest: Switch first, always.
@@ -38,7 +42,8 @@ struct DispatchName
 /// @return The available dispatches.
 [[nodiscard]] std::span<Dispatch const> availableDispatches() noexcept;
 
-/// The fastest dispatch this build compiled: TailCall where it is available, otherwise Switch.
+/// The fastest dispatch this build compiled: TailCall where it is available, otherwise Threaded where that
+/// is, otherwise Switch.
 /// @return The last of availableDispatches().
 [[nodiscard]] Dispatch bestDispatch() noexcept;
 

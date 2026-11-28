@@ -204,9 +204,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
-      # The fewest spec.interpreter.* tests the selection may hold: the switch dispatch's 248 files, so that a
-      # label or registration change cannot shrink the big-endian run unnoticed.
-      MIN_SPEC_INTERPRETER_TESTS: 248
+      # The fewest spec.interpreter.* tests the selection may hold: 248 files under each of the switch and
+      # threaded dispatches (GCC 14 has labels as values, not guaranteed tail calls), so that a label,
+      # registration or probe change cannot shrink the big-endian run unnoticed.
+      MIN_SPEC_INTERPRETER_TESTS: 496
     steps:
       - uses: actions/checkout@v4
       - name: Install the s390x cross GCC ${{ env.GCC_VERSION }}, qemu-user and Ninja

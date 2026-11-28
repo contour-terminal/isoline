@@ -51,9 +51,9 @@ namespace
 
     /// What runs code of each dispatch, indexed by the dispatch.
     using Runner = Exit (*)(State) noexcept;
-    inline constexpr auto Runners = std::to_array<Runner>({ &runSwitch, &runTailCall });
+    inline constexpr auto Runners = std::to_array<Runner>({ &runSwitch, &runThreaded, &runTailCall });
 
-    static_assert(Runners.size() == std::to_underlying(Dispatch::TailCall) + 1, "a runner per Dispatch");
+    static_assert(Runners.size() == std::to_underlying(LastDispatch) + 1, "a runner per Dispatch");
 
     /// The code of @p instance, which must be interpreter code lowered for @p dispatch (checked).
     [[nodiscard]] LoweredModule const& loweredModuleOf(ModuleInstance const& instance, Dispatch dispatch)

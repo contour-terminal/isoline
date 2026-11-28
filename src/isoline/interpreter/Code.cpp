@@ -44,28 +44,38 @@ namespace
                   });
     }
 
-    /// One handler's header word and its operation: what operationOfHeader() looks TailCall headers up in.
+    /// One header word of a dispatch that publishes its own (Threaded, TailCall) and its operation: what
+    /// operationOfHeader() looks those up in.
     struct HeaderOperation
     {
-        Word header;           ///< The handler's address.
+        Word header;           ///< A threaded label's biased offset, or a tail-call handler's address.
         OperationId operation; ///< Its operation.
     };
 
-    /// The TailCall header words with their operations, sorted by word; empty where TailCall is unavailable.
-    [[nodiscard]] std::span<HeaderOperation const> tailCallHeaderOperations()
+    /// The published header words of every available dispatch with their operations, sorted by word.
+    [[nodiscard]] std::span<HeaderOperation const> publishedHeaderOperations()
     {
         static auto const sorted = [] {
-            auto const words = tailCallHeaderWords();
             auto entries = std::vector<HeaderOperation> {};
-            entries.reserve(words.size());
-            for (auto const index: std::views::iota(std::size_t { 0 }, words.size()))
-                entries.push_back({ .header = words[index], .operation = static_cast<OperationId>(index) });
+            for (auto const words: { threadedHeaderWords(), tailCallHeaderWords() })
+                for (auto const index: std::views::iota(std::size_t { 0 }, words.size()))
+                    entries.push_back(
+                        { .header = words[index], .operation = static_cast<OperationId>(index) });
             std::ranges::sort(entries, {}, &HeaderOperation::header);
-            // Distinct handlers at one address (identical code folding) would name two operations alike.
+            // Distinct handlers at one address (identical code folding), or a threaded offset that is a
+            // handler's address, would name two operations alike.
             Require(std::ranges::adjacent_find(entries, {}, &HeaderOperation::header) == entries.end());
             return entries;
         }();
         return sorted;
+    }
+
+    /// The header word of @p operation among a dispatch's published @p words.
+    /// Precondition (checked): the dispatch is available, so that it published every operation's word.
+    [[nodiscard]] Word publishedHeaderWord(std::span<Word const> words, OperationId operation)
+    {
+        Require(words.size() == OperationCount);
+        return words[std::to_underlying(operation)];
     }
 } // namespace
 
@@ -74,18 +84,17 @@ Word headerWord(Dispatch dispatch, OperationId operation)
     switch (dispatch)
     {
         case Dispatch::Switch: return Word { std::to_underlying(operation) };
+        case Dispatch::Threaded: return publishedHeaderWord(threadedHeaderWords(), operation);
         case Dispatch::TailCall: break;
     }
-    auto const words = tailCallHeaderWords();
-    Require(words.size() == OperationCount);
-    return words[std::to_underlying(operation)];
+    return publishedHeaderWord(tailCallHeaderWords(), operation);
 }
 
 OperationId operationOfHeader(Word header)
 {
     if (header < OperationCount)
         return static_cast<OperationId>(header);
-    auto const entries = tailCallHeaderOperations();
+    auto const entries = publishedHeaderOperations();
     auto const found = std::ranges::lower_bound(entries, header, {}, &HeaderOperation::header);
     Require(found != entries.end() && found->header == header);
     return found->operation;

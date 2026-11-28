@@ -19,6 +19,16 @@ static_assert(AvailableDispatches.front() == Dispatch::Switch, "Switch is compil
 /// Every dispatch, compiled or not, and how command lines and test names spell it: CMake's dispatch name rows.
 inline constexpr auto DispatchNames = std::to_array<DispatchName>({ @ISOLINE_INTERPRETER_DISPATCH_NAMES@ });
 
+/// The threaded probe rows: the compiler front ends (CMake's CMAKE_CXX_COMPILER_FRONTEND_VARIANT) that have labels
+/// as values, for which CMake probes the threaded dispatch.
+inline constexpr auto ThreadedProbeFrontends = std::to_array<std::string_view>({ @ISOLINE_INTERPRETER_THREADED_PROBE_FRONTENDS@ });
+
+/// The compiler's front end, as the threaded probe rows name it: GNU, MSVC, or the compiler's id.
+inline constexpr auto CompilerFrontend = std::string_view { "@isolineCompilerFrontend@" };
+
+/// The Threaded setting the build was configured with: AUTO, where the threaded probe passes, or OFF.
+inline constexpr auto ThreadedSetting = std::string_view { "@ISOLINE_INTERPRETER_DISPATCH_THREADED@" };
+
 /// The tail-call probe rows, in order: each a spelling of a guaranteed tail call. CMake tries those whose
 /// families (TailCallProbeFamilies) name the build's compiler.
 inline constexpr auto TailCallProbeRows = std::to_array<std::string_view>({ @ISOLINE_INTERPRETER_PROBE_ROWS@ });
@@ -45,3 +55,8 @@ inline constexpr auto TailCallSetting = std::string_view { "@ISOLINE_INTERPRETER
 
 // The spelling of a guaranteed tail call, which only the tail-call handler files use.
 @ISOLINE_INTERPRETER_MUSTTAIL_DEFINITION@
+
+// What the threaded dispatch's function is declared with (ThreadedDispatch.cpp): never inlined, nor cloned where the
+// compiler has the attribute (GCC; Clang tracks no arguments of a function of external linkage, so it clones none),
+// so that its labels lie where the header words it published say.
+@ISOLINE_INTERPRETER_THREADED_FUNCTION_DEFINITION@

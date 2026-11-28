@@ -10,12 +10,11 @@
 #include <isoline/Features.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
+#include <isoline/interpreter/DispatchAvailability.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 
 using isoline::FeatureSet;
-using isoline::interpreter::availableDispatches;
 using isoline::interpreter::bestDispatch;
-using isoline::interpreter::Dispatch;
 using isoline::runtime::ExecutionEngine;
 using isoline::spectest::parseOptions;
 using isoline::spectest::SpecEngine;
@@ -45,10 +44,13 @@ TEST_CASE("SpecEngine.optionsNameTheEngine")
     auto const interpreter = parsed({ "--features", "wasm3", "--engine", "interpreter" });
     REQUIRE(interpreter.has_value());
     CHECK(interpreter->engine == SpecEngine { .row = interpreterRow, .dispatch = bestDispatch() });
-    for (auto const dispatch: availableDispatches())
+    for (auto const& [dispatch, name]: isoline::interpreter::configured::DispatchNames)
     {
-        auto const* const name = dispatch == Dispatch::Switch ? "switch" : "tailcall";
-        auto const chosen = parsed({ "--dispatch", name, "--engine", "interpreter", "--features", "wasm3" });
+        if (!isoline::interpreter::isAvailable(dispatch))
+            continue;
+        auto const spelled = std::string { name };
+        auto const chosen =
+            parsed({ "--dispatch", spelled.c_str(), "--engine", "interpreter", "--features", "wasm3" });
         REQUIRE(chosen.has_value());
         CHECK(chosen->engine == SpecEngine { .row = interpreterRow, .dispatch = dispatch });
     }

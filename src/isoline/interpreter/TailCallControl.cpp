@@ -9,6 +9,7 @@
 #include <span>
 
 #include <isoline/interpreter/Backends.hpp>
+#include <isoline/interpreter/DispatchAvailability.hpp>
 #include <isoline/interpreter/TailCall.hpp>
 
 // The control family's handlers, and what joins the family files into one dispatch. This is the file the
@@ -16,6 +17,11 @@
 
 namespace isoline::interpreter
 {
+
+// The handlers' tail calls are guaranteed only where a probe row passed: ISOLINE_INTERPRETER_MUSTTAIL is
+// empty elsewhere, where CMake compiles no TailCall*.cpp.
+static_assert(!configured::PassedProbeRow.empty(),
+              "the tail-call handlers are compiled only where a probe row passed");
 
 namespace
 {
