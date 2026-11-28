@@ -33,6 +33,7 @@
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/PollGate.hpp>
@@ -87,6 +88,9 @@ struct InstanceOptions
     /// Where the calling thread's stack ends; the thread's own (ThreadStackBounds) when null. Referenced, so
     /// it must outlive the instance.
     IStackBounds const* bounds = nullptr;
+    /// How the store's floating-point scopes switch the rounding mode; the C library's when null.
+    /// Referenced, so it must outlive the instance.
+    runtime::IRoundingMode* roundingMode = nullptr;
 };
 
 /// A compiled module instantiated in a store of its own, run by a CompiledExecutor of its config's mode.

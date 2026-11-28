@@ -5,7 +5,6 @@
 #include <core/Utils.hpp>
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -16,7 +15,7 @@
 #include <utility>
 
 #include <isoline/HostTarget.hpp>
-#include <isoline/compiler/x86_64/Registers.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/InlineCells.hpp>
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/RawValue.hpp>
@@ -27,18 +26,6 @@ namespace isoline::execution
 
 namespace
 {
-    /// The frame rule of a compiled backend, by the architecture it generates for.
-    struct HostFrameRuleRow
-    {
-        compiler::machine::Architecture architecture; ///< The architecture.
-        compiler::machine::FrameRule rule;            ///< Its backend's frame rule.
-    };
-
-    /// Every compiled backend's frame rule: x86-64's (P5); P6 adds arm64's.
-    constexpr auto HostFrameRuleTable = std::to_array<HostFrameRuleRow>({
-        { .architecture = compiler::machine::Architecture::X64, .rule = compiler::x86_64::X64FrameRule },
-    });
-
     /// Whether @p stackAddress leaves at least @p bytes above @p floor.
     [[nodiscard]] constexpr bool hasRoom(std::uintptr_t stackAddress,
                                          std::uintptr_t floor,
@@ -63,6 +50,13 @@ namespace
         return abrupt;
     }
 
+    /// A refusal before anything ran, as the thread's stack bounds are unknown: no poll, no charge.
+    [[nodiscard]] std::unexpected<runtime::Abrupt> unavailable() noexcept
+    {
+        return std::unexpected { runtime::Abrupt {
+            runtime::Trap { runtime::TrapCode::StackBoundsUnavailable } } };
+    }
+
     /// A refusal before anything ran: no poll, no charge.
     [[nodiscard]] std::unexpected<runtime::Abrupt> exhausted() noexcept
     {
@@ -73,10 +67,10 @@ namespace
 
 std::optional<compiler::machine::FrameRule> frameRuleOf(compiler::machine::Architecture architecture) noexcept
 {
-    auto const row = std::ranges::find(HostFrameRuleTable, architecture, &HostFrameRuleRow::architecture);
-    if (row == HostFrameRuleTable.end())
+    auto const* const row = compiler::machine::targetRowOf(architecture);
+    if (row == nullptr)
         return std::nullopt;
-    return row->rule;
+    return row->frameRule;
 }
 
 std::optional<compiler::machine::FrameRule> hostFrameRule() noexcept
@@ -234,7 +228,7 @@ std::expected<void, runtime::Abrupt> CompiledExecutor::enter(runtime::Store& sto
         // checked, under the limit that one set.
         auto const lowest = _stackBounds->lowestUsableAddress();
         if (!lowest)
-            return exhausted(); // No limit can be set without the thread's end: nothing ran.
+            return unavailable(); // No limit can be set without the thread's end: nothing ran.
         auto const floor = *lowest + static_cast<std::uintptr_t>(StubReserve);
         if (_config.mode == runtime::ExecutionMode::Deterministic
             && !hasRoom(stackAddress, floor, _config.nativeStackBytes))

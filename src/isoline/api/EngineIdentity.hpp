@@ -4,6 +4,9 @@
 #include <optional>
 
 #include <isoline/Features.hpp>
+#include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
@@ -20,8 +23,11 @@ using runtime::ExecutionEngine;
 using runtime::ExecutionMode;
 
 /// What a loaded module's code depends on: the engine that runs it, its mode, the features it was
-/// decoded and validated with, and, for the interpreter, the dispatch its code was lowered for. Nothing
-/// else enters it: limits decide whether a module loads, not what its code is.
+/// decoded and validated with, and what that engine's code is made for: for the interpreter the dispatch
+/// its code was lowered for, for the compiled engine the CPU features its code may use, the Spectre guard
+/// and the compile limits (P8 D1's dimensions; the target's architecture and ABI are this host's, and
+/// enter with P8). The limits of loading (LoadLimits, LoadLimits::maxCompileBytes among them) and of the
+/// stores (StoreLimits) never enter it: they decide whether a module loads, not what its code is.
 ///
 /// An api::Module carries the identity of the engine that loaded it, and only a store of an engine
 /// of the same identity may instantiate it. The identity is compared by value: two engines that agree
@@ -32,11 +38,19 @@ struct EngineIdentity
     ExecutionMode mode = ExecutionMode::Production;      ///< How it computes what the spec leaves open.
     FeatureSet features; ///< The proposals the module was decoded and validated with.
     /// The dispatch the interpreter lowered the code for, whose header words depend on it; none for the
-    /// reference engine, which lowers nothing, so two reference engines differing in
-    /// EngineConfig::dispatch share their modules.
+    /// other engines, so two reference engines differing in EngineConfig::dispatch share their modules.
     std::optional<interpreter::Dispatch> dispatch;
+    /// The CPU features the compiled engine's code may use (EngineConfig::cpuFeatures); none for the
+    /// interpreters, and for a compiled engine given none.
+    std::optional<compiler::machine::CpuFeatures> cpuFeatures {};
+    /// Whether the compiled engine's code clamps checked addresses (EngineConfig::spectre); none for the
+    /// interpreters.
+    std::optional<compiler::SpectreGuard> spectre {};
+    /// The caps the compiled engine compiled the code within (EngineConfig::compile), which decide where
+    /// a function is refused; none for the interpreters.
+    std::optional<compiler::CompileLimits> compileLimits {};
 
-    /// Two identities are equal when engine, mode, features and dispatch are.
+    /// Two identities are equal when engine, mode, features, dispatch and the compile configuration are.
     bool operator==(EngineIdentity const&) const = default;
 };
 

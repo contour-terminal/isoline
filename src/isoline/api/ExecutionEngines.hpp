@@ -4,14 +4,17 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
-#include <memory_resource>
 #include <string_view>
 
+#include <isoline/api/Engine.hpp>
+#include <isoline/api/Module.hpp>
+#include <isoline/api/Store.hpp>
+#include <isoline/execution/StackBounds.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
-#include <isoline/interpreter/Lowering.hpp>
-#include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/Instantiate.hpp>
+#include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
+#include <isoline/runtime/Store.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 /// Internal to the API and its test tools: what the API does for each runtime::ExecutionEngine, one row each,
@@ -19,18 +22,20 @@
 namespace isoline::api::engines
 {
 
-/// What an engine is asked to make of a module: how to lower it, within which budget, from which memory.
-struct CodeRequest
+/// What a module's code is, or why the engine refused to make it.
+using CodeOutcome = std::expected<std::shared_ptr<runtime::ModuleCode const>, LoadError>;
+
+/// What a store of an engine needs of its executor: the engine's configuration, the store's limits (its own,
+/// else its engine's) and where the calling thread's stack ends.
+struct ExecutorRequest
 {
-    runtime::ExecutionMode mode = runtime::ExecutionMode::Production; ///< The execution mode.
-    interpreter::Dispatch dispatch = interpreter::Dispatch::Switch;   ///< One of availableDispatches().
-    uint64_t budget = 0;                                              ///< The compile budget, in bytes.
-    /// What code is allocated from; the global heap when null.
-    std::shared_ptr<std::pmr::memory_resource> memory = nullptr;
+    EngineConfig const& config;                 ///< The engine's configuration.
+    runtime::StoreLimits const& limits;         ///< The store's effective limits.
+    execution::IStackBounds const& stackBounds; ///< Where the thread's stack ends; outlives the executor.
 };
 
-/// What a module's code is, or why the engine refused to make it.
-using CodeOutcome = std::expected<std::shared_ptr<runtime::ModuleCode const>, interpreter::LoweringError>;
+/// A store's executor, or why the engine cannot make one for the store.
+using ExecutorOutcome = std::expected<std::unique_ptr<runtime::ICodeExecutor>, StoreError>;
 
 /// Whether an engine's code depends on a interpreter::Dispatch.
 enum class DispatchUse : uint8_t
@@ -40,17 +45,36 @@ enum class DispatchUse : uint8_t
               ///< compiled.
 };
 
-/// One engine: its name, whether it takes a dispatch, the code it makes of a module, and its executor.
+/// Whether an engine's code depends on the compile configuration: EngineConfig::cpuFeatures, ::spectre and
+/// ::compile.
+enum class CompileUse : uint8_t
+{
+    None = 0, ///< It compiles nothing, and ignores them.
+    Compiled, ///< It compiles with them: part of its identity.
+};
+
+/// One engine: its name, what its code depends on, the precondition its configuration meets, the code it
+/// makes of a module, its executor, and what a thread running its stores needs.
 struct EngineRow
 {
     runtime::ExecutionEngine engine; ///< The engine.
-    std::string_view name;           ///< How command lines name it: reference or interpreter.
+    std::string_view name;           ///< How command lines name it: reference, interpreter or compiled.
     DispatchUse dispatch;            ///< Whether its code depends on the dispatch.
-    /// The code the engine runs @p module with; null for an engine that runs the validated module itself.
-    CodeOutcome (*code)(validate::ValidatedModule const& module, CodeRequest const& request);
-    /// An executor of the engine, running code lowered for @p dispatch (one of availableDispatches()) where
-    /// the engine lowers.
-    std::unique_ptr<runtime::ICodeExecutor> (*executor)(interpreter::Dispatch dispatch);
+    CompileUse compile;              ///< Whether its code depends on the compile configuration.
+    /// Whether its stores keep dispatch rows (runtime::StoreServices::dispatchRows): Kept for code that calls
+    /// through them.
+    runtime::DispatchRows dispatchRows;
+    /// Whether an Engine may be constructed of @p config, whose engine is the row's: what Engine's
+    /// constructor checks of it beyond the feature set's closure.
+    bool (*admits)(EngineConfig const& config);
+    /// The code the engine runs @p module with, made under @p config; null for an engine that runs the
+    /// validated module itself.
+    CodeOutcome (*code)(validate::ValidatedModule const& module, EngineConfig const& config);
+    /// An executor of the engine for one store.
+    ExecutorOutcome (*executor)(ExecutorRequest const& request);
+    /// The native stack a thread must have left to run a store of @p limits under @p config: what
+    /// Store::create() checks the creating thread against.
+    uint64_t (*threadStack)(EngineConfig const& config, runtime::StoreLimits const& limits);
 };
 
 /// The row of @p engine.
@@ -62,5 +86,30 @@ struct EngineRow
 /// @param name A name, as EngineRow::name spells it.
 /// @return Its row, or null when no engine has that name.
 [[nodiscard]] EngineRow const* rowNamed(std::string_view name) noexcept;
+
+/// How the compiled engine reports a compile error at the API: a spent budget as CompileLimitExceeded, the
+/// host's memory as HostMemoryExhausted, every other refusal as CompileRefused.
+/// @param error The compile error.
+/// @return The load error.
+[[nodiscard]] LoadError loadErrorOf(compiler::CompileError const& error) noexcept;
+
+/// How the compiled engine reports its backend refusing this host's target description (an ABI it has no host
+/// convention for): EngineUnavailable{TargetRefused}, whatever the compile error names.
+/// @param error The backend's refusal.
+/// @return The load error.
+[[nodiscard]] LoadError targetRefusalOf(compiler::CompileError const& error) noexcept;
+
+/// Whether the compiled engine can run code on a host of @p architecture with a CPU of @p cpu, under
+/// @p config: the checks a compiled load makes before it compiles, in order.
+/// @param config The engine's configuration.
+/// @param architecture The host's architecture; none for one the compiler does not describe.
+/// @param cpu The running CPU's features.
+/// @return Nothing; or NoBackendForHost where the target table has no row for @p architecture,
+///         CpuFeaturesNotGiven without EngineConfig::cpuFeatures, MissingCpuFeatures where @p cpu lacks one
+///         of them.
+[[nodiscard]] std::expected<void, EngineUnavailable> checkCompiledHost(
+    EngineConfig const& config,
+    std::optional<compiler::machine::Architecture> architecture,
+    compiler::machine::CpuFeatures cpu) noexcept;
 
 } // namespace isoline::api::engines

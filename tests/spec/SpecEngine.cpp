@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SpecEngine.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <expected>
 #include <format>
@@ -17,11 +19,33 @@
 namespace isoline::spectest
 {
 
+namespace
+{
+    /// An execution mode, as a command line names it.
+    struct ModeName
+    {
+        runtime::ExecutionMode mode; ///< The mode.
+        std::string_view name;       ///< Its name.
+    };
+
+    constexpr auto ModeNames = std::to_array<ModeName>({
+        { .mode = runtime::ExecutionMode::Production, .name = "production" },
+        { .mode = runtime::ExecutionMode::Deterministic, .name = "deterministic" },
+    });
+} // namespace
+
+std::optional<runtime::ExecutionMode> modeNamed(std::string_view name) noexcept
+{
+    auto const found = std::ranges::find(ModeNames, name, &ModeName::name);
+    return found == ModeNames.end() ? std::nullopt : std::optional { found->mode };
+}
+
 std::expected<RunOptions, std::string> parseOptions(std::span<char const* const> arguments)
 {
     auto features = std::optional<FeatureSet> {};
     auto const* row = static_cast<api::engines::EngineRow const*>(nullptr);
     auto dispatch = std::optional<interpreter::Dispatch> {};
+    auto mode = std::optional<runtime::ExecutionMode> {};
     if (arguments.size() % 2 != 0)
         return std::unexpected { std::string { "every option takes one value" } };
     for (auto const pair: std::views::iota(std::size_t { 0 }, arguments.size() / 2))
@@ -55,6 +79,14 @@ std::expected<RunOptions, std::string> parseOptions(std::span<char const* const>
             if (!interpreter::isAvailable(*dispatch))
                 return std::unexpected { std::format("this build did not compile the {} dispatch", value) };
         }
+        else if (name == "--mode")
+        {
+            if (mode)
+                return std::unexpected { repeated };
+            mode = modeNamed(value);
+            if (!mode)
+                return std::unexpected { std::format("no execution mode is named '{}'", value) };
+        }
         else
             return std::unexpected { std::format("unknown option '{}'", name) };
     }
@@ -66,7 +98,8 @@ std::expected<RunOptions, std::string> parseOptions(std::span<char const* const>
         return std::unexpected { std::string { "--dispatch names the interpreter's dispatch" } };
     return RunOptions { .features = *features,
                         .engine = SpecEngine { .row = row,
-                                               .dispatch = dispatch.value_or(interpreter::bestDispatch()) } };
+                                               .dispatch = dispatch.value_or(interpreter::bestDispatch()),
+                                               .mode = mode.value_or(runtime::ExecutionMode::Production) } };
 }
 
 } // namespace isoline::spectest

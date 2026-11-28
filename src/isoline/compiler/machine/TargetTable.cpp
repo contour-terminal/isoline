@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <isoline/compiler/machine/TargetTable.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <expected>
+#include <memory>
+#include <optional>
+#include <ranges>
+#include <span>
+#include <utility>
+
+#include <isoline/compiler/x86_64/Registers.hpp>
+#include <isoline/compiler/x86_64/Target.hpp>
+
+namespace isoline::compiler::machine
+{
+
+namespace
+{
+    constexpr auto TargetTable = std::to_array<TargetRow>({
+        { .architecture = Architecture::X64,
+          .frameRule = x86_64::X64FrameRule,
+          .create = [](TargetDescription const& description) -> TargetOutcome {
+              return x86_64::X64Target::create(description).transform([](x86_64::X64Target target) {
+                  return std::unique_ptr<ITarget const> { std::make_unique<x86_64::X64Target>(
+                      std::move(target)) };
+              });
+          } },
+    });
+
+    static_assert(std::ranges::all_of(std::views::iota(std::size_t { 1 }, TargetTable.size()),
+                                      [](std::size_t index) {
+                                          return TargetTable[index - 1].architecture
+                                                 < TargetTable[index].architecture;
+                                      }),
+                  "TargetTable holds at most one row per Architecture, in enumerator order");
+} // namespace
+
+std::span<TargetRow const> targetRows() noexcept
+{
+    return TargetTable;
+}
+
+TargetRow const* targetRowOf(std::optional<Architecture> architecture) noexcept
+{
+    if (!architecture)
+        return nullptr;
+    auto const row = std::ranges::find(TargetTable, *architecture, &TargetRow::architecture);
+    return row == TargetTable.end() ? nullptr : &*row;
+}
+
+TargetOutcome createTarget(TargetDescription const& description)
+{
+    auto const* const row = targetRowOf(description.architecture);
+    if (row == nullptr)
+        return std::unexpected { CompileError { .code = CompileErrorCode::UnsupportedTarget } };
+    return row->create(description);
+}
+
+} // namespace isoline::compiler::machine

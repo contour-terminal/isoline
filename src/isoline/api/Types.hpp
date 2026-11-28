@@ -5,6 +5,15 @@
 #include <isoline/binary/DecodeError.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/FeatureSupport.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/execution/CodeMemory.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/execution/StackBounds.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/HostFunction.hpp>
@@ -19,8 +28,8 @@
 
 /// The names of the lower layers the embedding API is spoken in, re-exported into isoline::api.
 ///
-/// This list *is* the public subset of the feature vocabulary (isoline/Features.hpp), runtime/, binary/
-/// and validate/: an embedder names these
+/// This list *is* the public subset of the feature vocabulary (isoline/Features.hpp), runtime/, binary/,
+/// validate/, and of compiler/ and execution/ what configures the compiled engine: an embedder names these
 /// through isoline::api, and api headers spell them unqualified. Every other runtime name is internal,
 /// installed but not the embedding API; raw access to a runtime::Store is test-only
 /// (api/testing/RuntimeAccess.hpp), because it bypasses every check the api makes.
@@ -106,6 +115,27 @@ using interpreter::availableDispatches;
 using interpreter::bestDispatch;
 using interpreter::Dispatch;
 using interpreter::isAvailable;
+
+// --- The compiled engine (EngineConfig::cpuFeatures, ::compile, ::spectre, ::codeMemory, ::cpuProbe,
+// ::stackBounds, ::nativeStackBytes) ---
+using compiler::compiledFeatures;
+using compiler::CompileError;
+using compiler::CompileErrorCode;
+using compiler::CompileLimits;
+using compiler::SpectreGuard;
+using compiler::machine::CpuFeature;
+using compiler::machine::CpuFeatures;
+using execution::CodeMemoryError;
+using execution::HostCpuFeatureProbe;
+using execution::hostFrameRule;
+using execution::ICodeMemory;
+using execution::ICpuFeatureProbe;
+using execution::ISealedCode;
+using execution::IStackBounds;
+using execution::PortableCodeMemory;
+using execution::requiredNativeStack;
+using execution::StackBoundsError;
+using execution::ThreadStackBounds;
 
 // --- Loading ---
 using binary::DecodeError;

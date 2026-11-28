@@ -231,6 +231,7 @@ The exit status says why a run failed:
 | 1 | the binary is a component |
 | 1 | the module's text would be too large |
 | 1 | a page size the text format cannot say |
+| 1 | the engine cannot run the module |
 
 ## Conformance
 

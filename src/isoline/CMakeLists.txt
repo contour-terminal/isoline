@@ -54,6 +54,16 @@ else()
 endif()
 set(ISOLINE_HOST_OPERATING_SYSTEM_ABI "compiler::machine::OperatingSystemAbi::${isolineHostAbi}")
 configure_file(HostTarget.hpp.in "${PROJECT_BINARY_DIR}/include/isoline/HostTarget.hpp" @ONLY)
+# The architectures a compiled backend generates code for: compiler/machine/TargetTable.cpp's rows, which
+# TargetTable.rowsAreTheBuildsBackends checks this list against (P6 appends Arm64). The other directories
+# register the compiled engine's tests (tests/spec's spec.compiled.*) only where the host is among them.
+set(isolineCompiledArchitectures X64)
+set_property(GLOBAL PROPERTY ISOLINE_COMPILED_ARCHITECTURES ${isolineCompiledArchitectures})
+if(isolineHostArchitecture IN_LIST isolineCompiledArchitectures)
+    set_property(GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE ON)
+else()
+    set_property(GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE OFF)
+endif()
 message(STATUS "[isoline] float control row: ${isolineFloatControl}")
 message(STATUS "[isoline] host target: ${ISOLINE_HOST_ARCHITECTURE}, ${ISOLINE_HOST_OPERATING_SYSTEM_ABI}")
 add_library(isoline::core ALIAS isoline_core)
@@ -122,6 +132,8 @@ if(NOT ISOLINE_NESTING_FLAVOUR)
     message(FATAL_ERROR "[isoline] no host-stack row for the build flavour '${isolineNestingFlavour}'")
 endif()
 message(STATUS "[isoline] host-stack row: ${ISOLINE_NESTING_FLAVOUR}, ${isolineHostArchitecture}")
+# The small threads' stack, for the other test directories that run one (tests/spec's runner).
+set_property(GLOBAL PROPERTY ISOLINE_SMALL_STACK_BYTES ${isolineSmallStackBytes})
 configure_file(runtime/NestedInvocationBytes.hpp.in
                "${PROJECT_BINARY_DIR}/include/isoline/runtime/NestedInvocationBytes.hpp" @ONLY)
 # The optimization barrier (runtime/OptimizationBarrier.hpp): an empty GNU assembly statement on a GNU-compatible
@@ -393,6 +405,11 @@ if(ISOLINE_TESTING)
     # compiler's predefined macros chose, against.
     target_compile_definitions(isoline_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
                                                    ISOLINE_TEST_SYSTEM_NAME="${CMAKE_SYSTEM_NAME}")
+    # The architectures CMake registers the compiled engine's tests for, which TargetTable_test checks against
+    # the target table.
+    list(JOIN isolineCompiledArchitectures "," isolineCompiledArchitectureList)
+    target_compile_definitions(isoline_test
+                               PRIVATE ISOLINE_TEST_COMPILED_ARCHITECTURES="${isolineCompiledArchitectureList}")
     isoline_apply_target_policy(isoline_test TEST)
     # The unit run, one test per area: an area is the part of a case's name before its first dot, and
     # isoline_test.<area> runs every case of it ("<area>.*"), so that the areas run in parallel and each has a
@@ -469,6 +486,7 @@ if(ISOLINE_TESTING)
         "MemoryTranslation|300"
         "Module"
         "ModuleEquality"
+        "NumericEdges|600"
         "NameSection"
         "Numerics"
         "Observer"
@@ -501,6 +519,7 @@ if(ISOLINE_TESTING)
         "Tables|interpreter"
         "Target|1200"
         "TargetDescription"
+        "TargetTable"
         "Threads"
         "Trampoline"
         "Translator|300"
