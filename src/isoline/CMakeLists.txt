@@ -217,11 +217,12 @@ isoline_add_module(
                         isoline::numerics isoline::meta
     # isoline/Contracts.hpp's: the declarations of the set spell their contracts through them. And
     # isoline/interpreter/DispatchAvailability.hpp's: the spelling of the tail calls the probe row passed with,
-    # of the operation bodies' forced inlining where the front end has it, and of the threaded dispatch's function.
-    # And isoline/interpreter/Threaded.hpp's: the threaded dispatch's jump and label mark.
+    # of the operation bodies' forced inlining where the front end has it, of the cold calls' convention, and of
+    # the threaded dispatch's function. And isoline/interpreter/Threaded.hpp's: the threaded dispatch's jump and
+    # label mark.
     DEFINED_MACROS ISOLINE_DECLARATION_CONTRACTS ISOLINE_PRE ISOLINE_POST ISOLINE_INTERPRETER_MUSTTAIL
-                   ISOLINE_INTERPRETER_BODY ISOLINE_INTERPRETER_THREADED_FUNCTION ISOLINE_INTERPRETER_THREADED_JUMP
-                   ISOLINE_INTERPRETER_THREADED_MARK)
+                   ISOLINE_INTERPRETER_BODY ISOLINE_INTERPRETER_COLD_CALL ISOLINE_INTERPRETER_THREADED_FUNCTION
+                   ISOLINE_INTERPRETER_THREADED_JUMP ISOLINE_INTERPRETER_THREADED_MARK)
 
 # The C API, a library of its own over isoline_core, with its own C++ tests (src/isoline/c/).
 if(ISOLINE_C_API)

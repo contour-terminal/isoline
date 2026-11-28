@@ -6,6 +6,7 @@
 #include <optional>
 
 #include <isoline/interpreter/Code.hpp>
+#include <isoline/interpreter/DispatchAvailability.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/PollGate.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -205,12 +206,16 @@ void dropElementSegment(Context& context, uint32_t segment) noexcept;
 /// Stops execution with a trap of @p code and no detail, out of line, as leaveTrapped() does: what an
 /// operation's body calls on its unlikely trapping path, so that the trap is made out of line too, and the
 /// handler or loop that inlines the body keeps no frame slot for it (a Trap passed by value takes one, and,
-/// under -fstack-protector-strong, a canary check on every run of the handler).
+/// under -fstack-protector-strong, a canary check on every run of the handler). Declared a cold call
+/// (ISOLINE_INTERPRETER_COLD_CALL): where the compiler has the convention, the callee keeps the handler's
+/// registers, so a handler saves none on its hot path for this call.
 /// @param context The invocation.
 /// @param stepsLeft The countdown.
 /// @param code Why it stops.
 /// @return Flow::Trapped.
-[[nodiscard]] Flow leaveTrappedWith(Context& context, uint64_t stepsLeft, runtime::TrapCode code) noexcept;
+[[nodiscard]] ISOLINE_INTERPRETER_COLD_CALL Flow leaveTrappedWith(Context& context,
+                                                                  uint64_t stepsLeft,
+                                                                  runtime::TrapCode code) noexcept;
 
 /// Stops execution with @p abrupt, out of line: commits the countdown to the store, as every way out of
 /// running code does, and records how it ended.
