@@ -5,6 +5,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <limits>
 #include <ranges>
@@ -188,7 +189,11 @@ template <typename T, GranulePoll Poll>
         // A copy onto itself changes nothing, and std::ranges::copy may not overlap it.
         if (granuleFrom.data() == granuleTo.data())
             return;
-        if (order == GranuleOrder::Ascending)
+        // Bytes and other trivially copyable items move as one memmove, overlapping or not: GCC 14's
+        // std::ranges::copy of std::byte copies item by item (shootout-memmove: 8.9x WAMR's instructions).
+        if constexpr (std::is_trivially_copyable_v<T>)
+            std::memmove(granuleTo.data(), granuleFrom.data(), granuleFrom.size_bytes());
+        else if (order == GranuleOrder::Ascending)
             std::ranges::copy(granuleFrom, granuleTo.begin());
         else
             std::ranges::copy_backward(granuleFrom, granuleTo.end());
