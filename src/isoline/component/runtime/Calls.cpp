@@ -56,26 +56,6 @@ namespace
         ComponentStore* _store;
     };
 
-    /// Clears an instance's `may_leave` while it lives (definitions.py's realloc and post-return), and
-    /// restores what it was, so a nested clearing never sets it where an outer one cleared it.
-    class MayLeaveCleared
-    {
-      public:
-        explicit MayLeaveCleared(ComponentInstanceState& state) noexcept:
-            _state { &state }, _previous { std::exchange(state.mayLeave, MayLeave::No) }
-        {
-        }
-        MayLeaveCleared(MayLeaveCleared const&) = delete;
-        MayLeaveCleared& operator=(MayLeaveCleared const&) = delete;
-        MayLeaveCleared(MayLeaveCleared&&) = delete;
-        MayLeaveCleared& operator=(MayLeaveCleared&&) = delete;
-        ~MayLeaveCleared() { _state->mayLeave = _previous; }
-
-      private:
-        ComponentInstanceState* _state;
-        MayLeave _previous;
-    };
-
     /// A Task in progress while it lives: started on construction, ended (returned or trapped) on
     /// destruction, innermost first as synchronous calls nest.
     class TaskInProgress
@@ -110,17 +90,6 @@ namespace
       private:
         InstanceTables* _instances;
     };
-
-    /// The error of a store that locked down or holds a pending trap after guest code returned: what a
-    /// host swallowed reaches the caller still (D6). Nothing when it is live and nothing is pending.
-    [[nodiscard]] std::expected<void, CallError> recheck(ComponentStore& store)
-    {
-        if (auto pending = store.pendingTrap().take())
-            return std::unexpected { CallError { std::move(*pending) } }; // uncovered(pending-after-success)
-        if (store.state() == StoreState::LockedDown)
-            return std::unexpected { CallError { trapOf(TrapCode::CannotEnter) } };
-        return {};
-    }
 
     /// The parameter types of @p function.
     [[nodiscard]] std::vector<types::TypeId> parameterTypes(types::FunctionTypeInfo const& function)
@@ -161,13 +130,13 @@ namespace
     /// The guest memory of a canonical side, if its options give one.
     [[nodiscard]] std::optional<GuestMemory> memoryOf(ComponentStore& store,
                                                       ResolvedOptions const& options,
-                                                      uint32_t instance)
+                                                      ComponentInstanceState& instance,
+                                                      MemoryViewing viewing)
     {
         if (!options.memory)
             return std::nullopt;
-        return std::optional<GuestMemory> {
-            std::in_place, store, *options.memory, options.realloc, instance
-        };
+        return std::optional<GuestMemory> { std::in_place,   store,    *options.memory,
+                                            options.realloc, instance, viewing };
     }
 
     /// Hands @p values to @p consumer, which lowers them: the one undo every lowering path shares. When
@@ -212,7 +181,8 @@ namespace
         auto& resources = store.resources();
         auto const task = TaskInProgress { resources.tasks() };
         auto handles = ResourceOperations { resources, side.instance, *side.bindings, task.id() };
-        auto memory = memoryOf(store, function.options, side.instance);
+        auto memory =
+            memoryOf(store, function.options, store.instanceState(side.instance), MemoryViewing::None);
         auto context = canonical::LiftContext { .arena = *side.arena,
                                                 .layouts = side.layouts->all(),
                                                 .memory = memory ? &*memory : nullptr,
@@ -226,7 +196,7 @@ namespace
         if (!started)
             return std::unexpected { std::move(started.error()) };
         // on_start is the caller's code: an embedder's may have called into the store and swallowed a trap.
-        if (auto checked = recheck(store); !checked)
+        if (auto checked = recheckStore(store); !checked)
             return checked;
         auto arguments = std::optional<CallArguments> { std::move(*started) };
         auto const params = parameterTypes(type);
@@ -256,7 +226,7 @@ namespace
             return std::unexpected { fromCallError(called.error(), store.pendingTrap()) };
         // Defence in depth: every host function of the store re-checks after its host returns, so a core
         // call that succeeded in a locked-down store is one P12's paths may add, not one this layer makes.
-        if (auto checked = recheck(store); !checked)
+        if (auto checked = recheckStore(store); !checked)
             return checked; // uncovered(defence)
 
         // lift_flat_values, then task.return_: on_resolve sees the results before post-return runs.
@@ -272,7 +242,7 @@ namespace
             !delivered)
             return delivered;
         // on_resolve, like on_start, may have re-entered the store and swallowed a trap: no post-return then.
-        if (auto checked = recheck(store); !checked)
+        if (auto checked = recheckStore(store); !checked)
             return checked;
 
         if (function.options.postReturn)
@@ -281,7 +251,7 @@ namespace
             if (auto called = store.coreStore().call(*function.options.postReturn, flatResults, {}); !called)
                 return std::unexpected { fromCallError(called.error(), store.pendingTrap()) };
         }
-        return recheck(store);
+        return recheckStore(store);
     }
 
     /// A host callee's call (callComponentFunction() guards it).
@@ -299,7 +269,7 @@ namespace
         auto builder = canonical::ValueBuilder { *resultSide.arena, results, store.liveBytes() };
         if (auto called = callee.call(store, valuesOf(*started), builder); !called)
             return std::unexpected { CallError { called.error() } };
-        if (auto checked = recheck(store); !checked)
+        if (auto checked = recheckStore(store); !checked)
             return checked;
         auto built = builder.finish();
         if (!built)
@@ -356,6 +326,93 @@ std::expected<void, CallError> canonLift(ComponentStore& store,
     return outcome;
 }
 
+std::expected<void, CallError> recheckFailure(ComponentStore& store)
+{
+    if (auto pending = store.pendingTrap().take())
+        return std::unexpected { CallError { std::move(*pending) } }; // uncovered(pending-after-success)
+    // recheckStore() found a trap pending or the store locked down: with none pending, it is locked down.
+    return std::unexpected { CallError { trapOf(TrapCode::CannotEnter) } };
+}
+
+namespace
+{
+    /// Where the memory of @p options is read from, when they give one (DirectPlan::memory).
+    [[nodiscard]] std::optional<isoline::api::MemoryBytes> memoryBytesOf(
+        ComponentStore& store, ResolvedOptions const& options) noexcept
+    {
+        if (!options.memory)
+            return std::nullopt;
+        auto bytes = store.coreStore().memoryBytes(*options.memory);
+        ISOLINE_INVARIANT(bytes.has_value()); // the options' memory is the store's
+        return *bytes;
+    }
+} // namespace
+
+std::optional<DirectPlan> directPlanOf(ComponentStore& store,
+                                       LiftedRef function,
+                                       canonical::CoreSignature const& signature)
+{
+    auto const& lifted = store.lifted(function);
+    auto const& side = lifted.side;
+    auto const& type = (*side.arena)[lifted.type];
+    if (type.handles != types::HandleContent::None)
+        return std::nullopt;
+    Require(canonical::flattenFunction(*side.layouts, type, canonical::FlattenContext::Lift) == signature);
+    auto const resultSpills =
+        type.result && (*side.layouts)[*type.result].flat.size() > canonical::MaxFlatResults;
+    auto plan = DirectPlan {};
+    plan._function = &lifted;
+    plan._store = &store;
+    plan._lifted = function;
+    plan._instance = &store.instanceState(side.instance);
+    plan._memory = memoryBytesOf(store, lifted.options);
+    plan._params = static_cast<uint32_t>(signature.params.size());
+    plan._results = static_cast<uint32_t>(signature.results.size());
+    plan._parameters = canonical::flatParamsShape(*side.layouts, type) == canonical::FlatShape::Fits
+                           ? Passing::Flat
+                           : Passing::Indirect;
+    plan._result = resultSpills ? Passing::Indirect : Passing::Flat;
+    plan._postReturn = lifted.options.postReturn ? PostReturn::Runs : PostReturn::None;
+    plan._needsTask = needsTaskOf(type);
+    return plan;
+}
+
+NeedsTask needsTaskOf(types::FunctionTypeInfo const& type) noexcept
+{
+    // An async call's task is what P12's built-ins (task.return, context.get and set, backpressure) ask for.
+    if (type.handles != types::HandleContent::None || type.asyncness != binary::Asyncness::Sync)
+        return NeedsTask::Yes;
+    return NeedsTask::No;
+}
+
+// uncovered-begin(no-handles)
+std::expected<canonical::ResourceValue, Trap> NoHandleOps::liftOwn(types::ResourceTypeId, uint32_t) noexcept
+{
+    ISOLINE_PRECONDITION(false);
+    return std::unexpected { trapOf(TrapCode::CannotEnter) };
+}
+
+std::expected<canonical::ResourceValue, Trap> NoHandleOps::liftBorrow(types::ResourceTypeId,
+                                                                      uint32_t) noexcept
+{
+    ISOLINE_PRECONDITION(false);
+    return std::unexpected { trapOf(TrapCode::CannotEnter) };
+}
+
+std::expected<uint32_t, Trap> NoHandleOps::lowerOwn(types::ResourceTypeId, canonical::ResourceValue) noexcept
+{
+    ISOLINE_PRECONDITION(false);
+    return std::unexpected { trapOf(TrapCode::CannotEnter) };
+}
+
+std::expected<uint32_t, Trap> NoHandleOps::lowerBorrow(types::ResourceTypeId,
+                                                       canonical::ResourceValue) noexcept
+{
+    ISOLINE_PRECONDITION(false);
+    return std::unexpected { trapOf(TrapCode::CannotEnter) };
+}
+// uncovered-end(no-handles)
+
 std::expected<void, CallError> callComponentFunction(ComponentStore& store,
                                                      ComponentFunction const& function,
                                                      InstanceSide const& resultSide,
@@ -386,20 +443,33 @@ std::span<std::byte> GuestMemory::range(uint32_t address, std::size_t length)
     return {};
 }
 
-std::expected<void, Trap> GuestMemory::read(uint32_t address, std::span<std::byte> out)
+void GuestMemory::renewViewFromStore() noexcept
 {
+    auto const whole = _store->coreStore().memoryView(_memory);
+    ISOLINE_INVARIANT(whole.has_value()); // the options' memory is the store's
+    view(*whole);
+}
+
+std::expected<void, Trap> GuestMemory::readAccess(uint32_t address, std::span<std::byte> out)
+{
+    renewView();
+    if (hasView())
+        return read(address, out);
     auto const range = this->range(address, out.size());
     if (range.size() != out.size() || out.empty())
-        return canonical::checkRange(address, out.size(), 1, size());
+        return canonical::checkRange(address, out.size(), 1, sizeAccess());
     std::ranges::copy(range, out.begin());
     return {};
 }
 
-std::expected<void, Trap> GuestMemory::write(uint32_t address, std::span<std::byte const> bytes)
+std::expected<void, Trap> GuestMemory::writeAccess(uint32_t address, std::span<std::byte const> bytes)
 {
+    renewView();
+    if (hasView())
+        return write(address, bytes);
     auto const range = this->range(address, bytes.size());
     if (range.size() != bytes.size() || bytes.empty())
-        return canonical::checkRange(address, bytes.size(), 1, size());
+        return canonical::checkRange(address, bytes.size(), 1, sizeAccess());
     std::ranges::copy(bytes, range.begin());
     return {};
 }
@@ -418,27 +488,42 @@ std::expected<uint32_t, Trap> GuestMemory::reallocate(uint32_t old,
                                                            isoline::api::I32 { newSize } });
     auto result = std::array<isoline::api::Value, 1> {};
     {
-        auto const cleared = MayLeaveCleared { _store->instanceState(_instance) };
-        if (auto called = _store->coreStore().call(*_realloc, args, result); !called)
-            return std::unexpected { asTrap(fromCallError(called.error(), _store->pendingTrap())) };
+        auto const cleared = MayLeaveCleared { *_instance };
+        auto const called = _store->coreStore().call(*_realloc, args, result);
+        // The realloc may have grown and moved the memory, whether it returned or trapped.
+        dropView();
+        if (!called)
+            return std::unexpected { failedRealloc(called.error()) };
     }
     // Defence in depth, as after a callee: the realloc ran with may_leave cleared, so it reached no host.
-    if (auto checked = recheck(*_store); !checked)
+    if (auto checked = recheckStore(*_store); !checked)
         return std::unexpected { asTrap(std::move(checked.error())) }; // uncovered(defence)
+    // The block's writes follow.
+    renewView();
     return std::get<isoline::api::I32>(result[0]).bits;
+}
+
+canonical::Trap GuestMemory::failedRealloc(isoline::api::CallError const& error)
+{
+    return asTrap(fromCallError(error, _store->pendingTrap()));
 }
 
 std::expected<void, Trap> GuestMemory::poll()
 {
     auto polled =
         _store->coreStore().poll(isoline::api::BulkGranule { .bytes = isoline::api::BulkPollBytes });
+    // The store's poll observer is host code, which may have grown the memory.
+    dropView();
     if (!polled)
         return std::unexpected { asTrap(fromCallError(polled.error(), _store->pendingTrap())) };
     return {};
 }
 
-uint64_t GuestMemory::size()
+uint64_t GuestMemory::sizeAccess()
 {
+    renewView();
+    if (hasView())
+        return size();
     auto const size = _store->coreStore().memorySize(_memory);
     Require(size.has_value());
     return size->bytes;
@@ -476,6 +561,48 @@ std::shared_ptr<canonical::LiveBytesBudget> LoweredFunction::argumentBudget() co
     return std::make_shared<canonical::LiveBytesBudget>(*cap, _store->liveBytes());
 }
 
+Passing LoweredFunction::resultPassing(InstanceSide const& caller, types::FunctionTypeId type) noexcept
+{
+    auto const& function = (*caller.arena)[type];
+    return function.result && (*caller.layouts)[*function.result].flat.size() > canonical::MaxFlatResults
+               ? Passing::Indirect
+               : Passing::Flat;
+}
+
+std::expected<void, CallError> LoweredFunction::runDirect(std::span<isoline::api::Value const> args,
+                                                          std::span<isoline::api::Value> results)
+{
+    // callComponentFunction()'s guard of a host callee, and run()'s side, without a canonical::Values. A
+    // direct route's type holds no handle: its subtask lends none, so it has no lends to end.
+    auto const active = ActiveCall { *_store };
+    auto handles = NoHandleOps {};
+    auto memory = memoryOf(*_store, _options, _store->instanceState(_caller.instance), MemoryViewing::Whole);
+    // The arguments are lifted from it first: one look-up now, rather than one through the first access.
+    if (memory)
+        memory->renewView();
+    auto context = canonical::LiftContext { .arena = *_caller.arena,
+                                            .layouts = _caller.layouts->all(),
+                                            .memory = memory ? &*memory : nullptr,
+                                            .encoding = _options.encoding,
+                                            .budget = _store->liveBytes(),
+                                            .handles = handles,
+                                            .scratch = _store->scratch() };
+    auto const resultsSpill = _result == Passing::Indirect;
+    auto call = DirectHostCall {
+        .store = *_store,
+        .context = context,
+        .budget = *_store->liveBytes(),
+        .callCap = _directCap,
+        .args = args.first(args.size() - (resultsSpill ? 1 : 0)),
+        .results = results,
+        .resultPointer = resultsSpill
+                             ? std::optional<uint32_t> { std::get<isoline::api::I32>(args.back()).bits }
+                             : std::nullopt,
+    };
+    // The route re-checked the store once its host returned, and every realloc of its results re-checks it.
+    return _direct->call(call);
+}
+
 std::expected<void, CallError> LoweredFunction::run(std::span<isoline::api::Value const> args,
                                                     std::span<isoline::api::Value> results)
 {
@@ -484,12 +611,14 @@ std::expected<void, CallError> LoweredFunction::run(std::span<isoline::api::Valu
         return std::unexpected { CallError { trapOf(TrapCode::CannotEnter) } }; // uncovered(defence)
     if (_store->instanceState(_caller.instance).mayLeave == MayLeave::No)
         return std::unexpected { CallError { trapOf(TrapCode::CannotLeave) } };
+    if (_direct != nullptr)
+        return runDirect(args, results);
 
     auto& resources = _store->resources();
     auto const& type = (*_caller.arena)[_type];
     auto lends = SubtaskInProgress { resources.instances() };
     auto handles = ResourceOperations { resources, _caller.instance, *_caller.bindings, &lends.subtask };
-    auto memory = memoryOf(*_store, _options, _caller.instance);
+    auto memory = memoryOf(*_store, _options, _store->instanceState(_caller.instance), MemoryViewing::None);
     auto context = canonical::LiftContext { .arena = *_caller.arena,
                                             .layouts = _caller.layouts->all(),
                                             .memory = memory ? &*memory : nullptr,
@@ -499,8 +628,7 @@ std::expected<void, CallError> LoweredFunction::run(std::span<isoline::api::Valu
                                             .scratch = _store->scratch() };
 
     // Results that do not fit flat go where the last argument points (lower_flat_values's out_param).
-    auto const resultsSpill =
-        type.result && (*_caller.layouts)[*type.result].flat.size() > canonical::MaxFlatResults;
+    auto const resultsSpill = _result == Passing::Indirect;
     auto const params = parameterTypes(type);
     auto const flatParams = args.first(args.size() - (resultsSpill ? 1 : 0));
     auto const resultPointer = resultsSpill
@@ -566,6 +694,16 @@ CallError fromCallError(isoline::api::CallError const& error, canonical::Pending
     // of their flattened types.
     Require(false);
     return CallError { trapOf(TrapCode::CannotEnter) }; // uncovered(unreachable)
+}
+
+CallError DirectCall::calleeError(isoline::api::CallError const& error)
+{
+    // A core signature of a component function holds numbers only, so a reference of any store the caller
+    // wrote is a mismatch of its kind, never a foreign handle.
+    if (auto const* mismatch = std::get_if<isoline::api::ValueMismatch>(&error.detail))
+        return CallError { isoline::api::HostFailure {
+            .kind = isoline::api::HostFailureKind::ArgumentMismatch, .code = 0, .mismatch = *mismatch } };
+    return fromCallError(error, _store->pendingTrap());
 }
 
 Trap asTrap(CallError error)

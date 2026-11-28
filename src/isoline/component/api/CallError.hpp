@@ -10,6 +10,7 @@
 #include <utility>
 #include <variant>
 
+#include <isoline/Inline.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
@@ -183,6 +184,7 @@ struct ComponentCallError
 /// @param failure How the call failed.
 /// @param detail What its row says it carries (checked).
 /// @return The error.
-[[nodiscard]] ComponentCallError callError(ComponentCallFailure failure, ComponentCallDetail detail = {});
+[[nodiscard]] ISOLINE_COLD ComponentCallError callError(ComponentCallFailure failure,
+                                                        ComponentCallDetail detail = {});
 
 } // namespace isoline::component::api

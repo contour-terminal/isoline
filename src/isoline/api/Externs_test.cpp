@@ -392,8 +392,13 @@ TEST_CASE("Externs.instanceAfterStoreDeleteIsAnError", "[api]")
     auto const global = exported(instance.global("g"));
     auto const table = exported(instance.table("t"));
     auto const tag = exported(instance.tag("e"));
+    auto const bytes = fixture.store->memoryBytes(memory);
+    REQUIRE(bytes.has_value());
+    REQUIRE(bytes->view().has_value());
     fixture.store.reset();
 
+    // A memory's bytes kept past the store report it gone, reading nothing of it (ASan: no use after free).
+    CHECK(errorOf(bytes->view()) == MemoryAccessError::StoreDeleted);
     // Every operation of the instance reports the deleted store, reading nothing of it.
     auto results = std::array<Value, 1> {};
     auto const called = instance.call(function, {}, results);

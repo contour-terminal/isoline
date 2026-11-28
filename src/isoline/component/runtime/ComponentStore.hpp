@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <core/Assert.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -38,6 +40,15 @@ namespace isoline::component::runtime
 
 class ComponentStore;
 
+/// Whether a direct call's caller is running its own code on the call's behalf, its lowering or its lifting
+/// (ComponentInstance::callDirect()): code that may not call into the store, since the call holds a view of
+/// the callee's memory that a nested call could grow and move.
+enum class CallerCode : uint8_t
+{
+    Outside, ///< No caller is lowering or lifting: the store may be entered.
+    Running, ///< A caller is lowering or lifting: entering the store is a contract violation.
+};
+
 /// Whether a ComponentStore may still run guest code (D6, Component Invariant #1).
 enum class StoreState : uint8_t
 {
@@ -49,6 +60,41 @@ enum class StoreState : uint8_t
 /// How a component call failed: a trap of the canonical ABI or of a core call, or a host function's
 /// failure (R13), which the api layer reports as such rather than as a trap. Either locks the store down.
 using CallError = std::variant<canonical::Trap, isoline::api::HostFailure>;
+
+/// What a host callee's direct route works with (D7's typed route): the caller's side and core values, which
+/// it lifts its arguments from and lowers its results into itself, with no canonical::Values between.
+struct DirectHostCall
+{
+    ComponentStore& store;           ///< The store the call runs in.
+    canonical::LiftContext& context; ///< The caller's side: its memory, `realloc`, encoding and polls.
+    canonical::LiveBytesBudget&
+        budget; ///< The store's: what the lifted arguments are charged to while it runs.
+    /// The callee's own cap on them (maxArgumentBytes()), charged within the store's; none for none.
+    std::optional<uint64_t> callCap {};
+    std::span<isoline::api::Value const> args; ///< The flat arguments, or one pointer to their tuple.
+    std::span<isoline::api::Value> results;    ///< The flat results; none when they spill.
+    std::optional<uint32_t> resultPointer {};  ///< Where spilled results go, a tuple of them.
+};
+
+/// A host callee's direct route: what IHostCallee::directFor() gives for a caller it takes.
+class IDirectHostCallee
+{
+  public:
+    virtual ~IDirectHostCallee() = default;
+
+    /// Lifts the arguments from @p call's core values, runs the host, re-checks the store (recheckStore())
+    /// once the host returns, and lowers the results into the caller. Synchronous re-entrance is allowed.
+    /// @param call The call.
+    /// @return Nothing, or the trap or host failure the call ended in, which locks the store down.
+    [[nodiscard]] virtual std::expected<void, CallError> call(DirectHostCall& call) noexcept = 0;
+
+  protected:
+    IDirectHostCallee() = default;
+    IDirectHostCallee(IDirectHostCallee const&) = default;
+    IDirectHostCallee& operator=(IDirectHostCallee const&) = default;
+    IDirectHostCallee(IDirectHostCallee&&) = default;
+    IDirectHostCallee& operator=(IDirectHostCallee&&) = default;
+};
 
 /// A component function the host implements, as a ComponentStore calls it: the runtime half of the api
 /// layer's host functions (R4), which its Linker adapts onto this.
@@ -80,6 +126,20 @@ class IHostCallee
         std::ignore = store;
         std::ignore = results;
         return {};
+    }
+
+    /// The direct route a caller of @p type in @p arena takes (D7's typed route): a callee that lifts its
+    /// arguments and lowers its results itself, decided once, when the caller's `canon lower` is made.
+    /// None by default, and for a type the callee does not take directly.
+    /// @param arena The caller's types.
+    /// @param type The caller's view of the function's type there.
+    /// @return The route, valid while the callee lives; or null.
+    [[nodiscard]] virtual IDirectHostCallee* directFor(types::TypeArena const& arena,
+                                                       types::FunctionTypeInfo const& type) noexcept
+    {
+        std::ignore = arena;
+        std::ignore = type;
+        return nullptr;
     }
 
     /// The most host bytes the arguments a guest passes to one call may take once lifted, counted against
@@ -436,8 +496,21 @@ class ComponentStore final: public IBuiltinHost
     /// The calls of the store in progress, nested ones included: what refuses a re-entrant instantiate().
     [[nodiscard]] uint32_t activeCalls() const noexcept { return _activeCalls; }
 
-    /// Counts a call in progress (Calls.cpp), so instantiate() refuses to run inside it.
-    void enterCall() noexcept { ++_activeCalls; }
+    /// Counts a call in progress (Calls.cpp), so instantiate() refuses to run inside it. Precondition
+    /// (checked): no direct call's caller is lowering or lifting (CallerCode::Running).
+    void enterCall() noexcept
+    {
+        requireOutsideCallerCode();
+        ++_activeCalls;
+    }
+
+    /// Precondition (checked) of every way into the store's handles and calls: no direct call's caller is
+    /// lowering or lifting (CallerCode::Running), which may not reach the store.
+    void requireOutsideCallerCode() const noexcept { Require(_callerCode == CallerCode::Outside); }
+
+    /// Marks a direct call's caller as running its lowering or lifting, or as done with it
+    /// (DirectCall::runCallerCode()).
+    void setCallerCode(CallerCode code) noexcept { _callerCode = code; }
 
     /// Ends what enterCall() counted.
     void leaveCall() noexcept { --_activeCalls; }
@@ -477,8 +550,9 @@ class ComponentStore final: public IBuiltinHost
     canonical::PendingTrap _pendingTrap {};
     StoreState _state = StoreState::Live;
     uint32_t _activeCalls = 0;
-    uint32_t _coreInstances = 0;         ///< Core instances created, against maxCoreInstances.
-    std::deque<ComponentCode> _codes {}; ///< Every code instantiated, kept for the store's life.
+    CallerCode _callerCode = CallerCode::Outside; ///< Whether a direct call's caller lowers or lifts.
+    uint32_t _coreInstances = 0;                  ///< Core instances created, against maxCoreInstances.
+    std::deque<ComponentCode> _codes {};          ///< Every code instantiated, kept for the store's life.
     /// _codes by identity (owner, plans), so keep() finds one in O(log n).
     std::map<std::pair<void const*, ComponentPlans const*>, std::size_t> _codeIndex {};
     uint64_t _hostNameBytes = 0;  ///< The bytes of _hostNames, charged to _liveBytes until the store goes.

@@ -865,6 +865,7 @@ set(isolineContractRows
     "Contract.RawValue.globalAssignsItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
     "Contract.Store.addGlobalOfItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
     "Contract.Store.grownMemoryKeepsItsTail|keepsItsTail\\(\\*_memory\\)"
+    "Contract.Store.destroyedMidCall|_invocationDepth == 0"
     "Contract.Lowering.dispatchMustBeAvailable|isAvailable\\(config\\.dispatch\\)"
     "Contract.Listing.wholeOperations|row\\.words <= code\\.size\\(\\)"
     "Contract.Interpreter.dispatchMustBeAvailable|isAvailable\\(dispatch\\)"

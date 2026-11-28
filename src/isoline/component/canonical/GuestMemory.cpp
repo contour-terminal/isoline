@@ -20,17 +20,16 @@ Trap outOfBounds(uint32_t address, uint64_t length, uint64_t memorySize)
                   std::format("{} bytes at {} pass its end at {}", length, address, memorySize));
 }
 
-std::expected<void, Trap> checkRange(uint32_t address,
-                                     uint64_t length,
-                                     uint32_t alignment,
-                                     uint64_t memorySize)
+std::expected<void, Trap> rangeTrap(uint32_t address,
+                                    uint64_t length,
+                                    uint32_t alignment,
+                                    uint64_t memorySize)
 {
     Require(std::has_single_bit(alignment));
     if (address % alignment != 0)
         return std::unexpected { trapOf(TrapCode::UnalignedPointer, address, alignment) };
-    if (length > memorySize || address > memorySize - length)
-        return std::unexpected { outOfBounds(address, length, memorySize) };
-    return {};
+    // checkRange() admitted every aligned range in the memory: this one is past its end.
+    return std::unexpected { outOfBounds(address, length, memorySize) };
 }
 
 std::expected<uint32_t, Trap> reallocate(

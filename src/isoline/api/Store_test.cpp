@@ -10,7 +10,6 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <expected>
 #include <iostream>
@@ -39,7 +38,7 @@
 #include <isoline/api/testing/RuntimeAccess.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
-#include <isoline/runtime/testing/ReportedContractChecks.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
 
 using isoline::FeatureSet;
 using isoline::api::Abrupt;
@@ -108,7 +107,6 @@ using isoline::binary::testing::memoryGrow;
 using isoline::binary::testing::ModuleBuilder;
 using isoline::binary::testing::tableGrow;
 using isoline::binary::testing::unreachable;
-using isoline::runtime::testing::ReportedContractChecks;
 
 namespace
 {
@@ -590,6 +588,41 @@ TEST_CASE("Store.memoryRangeIsBoundsChecked")
     }
     CHECK_FALSE(instance.memory("absent").has_value());
     CHECK_FALSE(instance.function("memory").has_value()); // a memory, not a function
+}
+
+TEST_CASE("Store.memoryViewIsTheWholeMemory")
+{
+    // One view of all of a memory, its bytes the ones a range of it reaches; another store's memory has none.
+    auto builder = ModuleBuilder {};
+    builder.memory(pages(1)).exportEntity("memory", ExternKind::Memory, 0);
+    auto fixture = Fixture {};
+    auto instance = fixture.instantiate(builder);
+    auto const memory = instance.memory("memory");
+    REQUIRE(memory.has_value());
+    auto const whole = fixture.store.memoryView(*memory);
+    REQUIRE(whole.has_value());
+    CHECK(whole->size() == 65'536);
+    auto const range = fixture.store.memoryRange(*memory, 100, 4);
+    REQUIRE(range.has_value());
+    CHECK(range->data() == whole->data() + 100);
+    auto other = Fixture {};
+    CHECK(errorOf(other.store.memoryView(*memory)) == MemoryAccessError::ForeignHandle);
+    // Its MemoryBytes give the same view, with no look-up, and none for another store's memory.
+    auto const bytes = fixture.store.memoryBytes(*memory);
+    REQUIRE(bytes.has_value());
+    auto const viewed = bytes->view();
+    REQUIRE(viewed.has_value());
+    CHECK(viewed->data() == whole->data());
+    CHECK(viewed->size() == whole->size());
+    CHECK(errorOf(other.store.memoryBytes(*memory)) == MemoryAccessError::ForeignHandle);
+    // It stays the memory's source as the memory grows and moves.
+    REQUIRE(fixture.store.growMemory(*memory, 1).has_value());
+    auto const regrown = bytes->view();
+    REQUIRE(regrown.has_value());
+    CHECK(regrown->size() == std::size_t { 131'072 }); // two pages
+    auto const grown = fixture.store.memoryView(*memory);
+    REQUIRE(grown.has_value());
+    CHECK(regrown->data() == grown->data());
 }
 
 TEST_CASE("Store.grownMemoryIsVisible")
@@ -1268,6 +1301,28 @@ TEST_CASE("Store.bulkPollChargesSteps", "[api]")
     CHECK(store.used(Limit::Steps) == 8);
 }
 
+TEST_CASE("Store.boundInvocationSharesOneBudget", "[api]")
+{
+    // A bound scope holds one invocation as an InvocationScope does: its polls share one budget of 8 steps,
+    // and the next scope starts a budget of its own.
+    auto const row = GENERATE(from_range(engineRows()));
+    auto const engine = Engine { configOf(invocationLimits(8), row) };
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { engine, allocator };
+    {
+        auto const invocation =
+            store.openBoundInvocation(isoline::api::testing::RuntimeAccess::boundInvocationKey());
+        CHECK(store.poll(BulkGranule { .bytes = 5 * BulkPollBytes }).has_value());
+        CHECK(store.poll(BulkGranule { .bytes = 3 * BulkPollBytes }).has_value());
+        CHECK(store.used(Limit::Steps) == 8);
+        CHECK_FALSE(store.poll(BulkGranule { .bytes = BulkPollBytes }).has_value());
+    }
+    auto const invocation =
+        store.openBoundInvocation(isoline::api::testing::RuntimeAccess::boundInvocationKey());
+    CHECK(store.poll(BulkGranule { .bytes = 8 * BulkPollBytes }).has_value());
+    CHECK(store.used(Limit::Steps) == 8);
+}
+
 TEST_CASE("Store.bulkPollNotifiesAndInterrupts", "[api]")
 {
     // Each poll is seen once at PollSite::HostBulk, before the interrupt is checked; once interrupted,
@@ -1646,12 +1701,11 @@ TEST_CASE("Store.hopOutsideAScopeKeepsItsRecord", "[api]")
     CHECK(outer.refusedGrowth() == GrowthRecord {});
 }
 
-TEST_CASE("Store.destroyedMidCallIsAContractViolation", "[.contract]")
+TEST_CASE("Contract.Store.destroyedMidCall", "[.contract]")
 {
-    // Destroying the store from a host function while a call made in a scope runs ends the process
-    // (Require): never a silent abandon of the scope. Hidden: CTest runs it alone and expects the
-    // report (isoline_contract_store_destroyed_mid_call).
-    ReportedContractChecks const checks;
+    // Destroying the store from a host function while a call made in a scope runs ends the process: never
+    // a silent abandon of the scope. Hidden: CTest runs it alone (tests/CMakeLists.txt's contract rows).
+    isoline::runtime::testing::endAtContractViolation();
     auto const engine = Engine { configOf(invocationLimits(100), engineRows().front()) };
     auto allocator = HeapMemoryAllocator {};
     auto store = std::make_unique<Store>(engine, allocator);
@@ -1676,7 +1730,5 @@ TEST_CASE("Store.destroyedMidCallIsAContractViolation", "[.contract]")
     auto const scope = store->openInvocation();
     CHECK(scope.refusedGrowth() == GrowthRecord {});
     std::ignore = instance->call(exportedFunction(*instance, "destroy"), {}, {});
-    // The sentinel isoline_add_contract_test() fails the run on, where the call went through.
-    std::puts("contract-test: the check let the call through");
-    FAIL("the store was destroyed mid-call without a contract violation");
+    FAIL("SURVIVED: the store was destroyed mid-call without a contract violation");
 }

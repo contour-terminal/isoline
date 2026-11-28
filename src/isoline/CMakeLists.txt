@@ -2,6 +2,18 @@
 
 # The project version, as constants Version.hpp reads.
 configure_file(VersionConfig.hpp.in "${PROJECT_BINARY_DIR}/include/isoline/VersionConfig.hpp" @ONLY)
+# The compiler's spellings of a forced inline, a cold path and a hot one (isoline/Inline.hpp), fixed per
+# build as an installed header's expansion must be.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    set(ISOLINE_ALWAYS_INLINE_SPELLING "[[msvc::forceinline]]")
+    set(ISOLINE_COLD_SPELLING "__declspec(noinline)")
+    set(ISOLINE_HOT_SPELLING "")
+else()
+    set(ISOLINE_ALWAYS_INLINE_SPELLING "[[gnu::always_inline]]")
+    set(ISOLINE_COLD_SPELLING "[[gnu::cold, gnu::noinline]]")
+    set(ISOLINE_HOT_SPELLING "[[gnu::hot]]")
+endif()
+configure_file(Inline.hpp.in "${PROJECT_BINARY_DIR}/include/isoline/Inline.hpp" @ONLY)
 
 add_library(isoline_core STATIC)
 
@@ -238,6 +250,7 @@ target_sources(isoline_core
             validate/Validator.hpp
             Version.hpp
             "${PROJECT_BINARY_DIR}/include/isoline/Contracts.hpp"
+            "${PROJECT_BINARY_DIR}/include/isoline/Inline.hpp"
             "${PROJECT_BINARY_DIR}/include/isoline/VersionConfig.hpp"
             "${PROJECT_BINARY_DIR}/include/isoline/runtime/NestedInvocationBytes.hpp"
             "${PROJECT_BINARY_DIR}/include/isoline/runtime/OptimizationBarrier.hpp")
@@ -270,8 +283,9 @@ isoline_add_module(
     # of the operation bodies' forced inlining where the front end has it, and of the threaded dispatch's
     # function, of the indeterminate invocation, and of the call path's steps kept out of line. And
     # isoline/interpreter/Threaded.hpp's: the threaded dispatch's jump, pc pin and label mark. And
-    # isoline/runtime/Segment.hpp's: the forced inlining of the bulk helpers where the attribute exists.
-    DEFINED_MACROS ISOLINE_DECLARATION_CONTRACTS ISOLINE_PRE ISOLINE_POST ISOLINE_INTERPRETER_MUSTTAIL
+    # isoline/runtime/Segment.hpp's: the forced inlining of the bulk helpers where the attribute exists. And
+    # isoline/Inline.hpp's: the forced inlining, cold and hot paths of the component call route.
+    DEFINED_MACROS ISOLINE_ALWAYS_INLINE ISOLINE_COLD ISOLINE_HOT ISOLINE_DECLARATION_CONTRACTS ISOLINE_PRE ISOLINE_POST ISOLINE_INTERPRETER_MUSTTAIL
                    ISOLINE_INTERPRETER_BODY ISOLINE_INTERPRETER_THREADED_FUNCTION
                    ISOLINE_INTERPRETER_THREADED_JUMP ISOLINE_INTERPRETER_THREADED_PIN
                    ISOLINE_INTERPRETER_THREADED_MARK ISOLINE_RUNTIME_BULK
@@ -450,11 +464,6 @@ if(ISOLINE_TESTING)
                      "-DAREAS=${isolineTestAreaList}" -P "${PROJECT_SOURCE_DIR}/tests/CheckTestAreas.cmake")
     set_tests_properties(isoline_test.areas PROPERTIES LABELS unit)
     isoline_add_capped_test(NAME isoline_test_memory TARGET isoline_test LABELS unit ARGS "[memory]")
-    # Contract violations end the process: each runs its hidden [.contract] case alone, and passes when the
-    # report names the precondition, the fallback's fail handler's or a native contract violation's.
-    isoline_add_contract_test(NAME isoline_contract_store_destroyed_mid_call SPELLING contract
-                              CHECK "_invocationDepth == 0"
-                              COMMAND isoline_test "Store.destroyedMidCallIsAContractViolation")
     # The interrupt latency the specification publishes (p99 interrupt-to-return within 10 ms) is a
     # property of optimized code: measured in release builds only, by the hidden [perf] cases, which
     # the unit run above skips. It asserts wall-clock time, so every test preset but clang-release-perf

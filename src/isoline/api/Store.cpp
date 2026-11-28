@@ -430,6 +430,20 @@ std::expected<std::span<std::byte>, MemoryAccessError> Store::memoryRange(Memory
     return bytes.subspan(static_cast<std::size_t>(offset), static_cast<std::size_t>(length));
 }
 
+std::expected<MemoryBytes, MemoryAccessError> Store::memoryBytes(Memory const& memory) noexcept
+{
+    if (!memory.isOf(*_id))
+        return std::unexpected { MemoryAccessError::ForeignHandle };
+    return MemoryBytes { _runtime.memory(memory.address()), _alive };
+}
+
+std::expected<std::span<std::byte>, MemoryAccessError> Store::memoryView(Memory const& memory) noexcept
+{
+    if (!memory.isOf(*_id))
+        return std::unexpected { MemoryAccessError::ForeignHandle };
+    return _runtime.memory(memory.address()).bytes();
+}
+
 std::expected<uint64_t, MemoryGrowthError> Store::growMemory(Memory const& memory,
                                                              uint64_t deltaPages) noexcept
 {
@@ -584,6 +598,11 @@ GrowthRecord const& InvocationScope::refusedGrowth() const noexcept
 InvocationScope Store::openInvocation() noexcept
 {
     return InvocationScope { _runtime, _alive };
+}
+
+BoundInvocationScope Store::openBoundInvocation([[maybe_unused]] BoundInvocationKey key) noexcept
+{
+    return BoundInvocationScope { _runtime };
 }
 
 Store const& Store::ownerOf(Extern const& value) noexcept

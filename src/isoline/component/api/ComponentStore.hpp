@@ -3,6 +3,7 @@
 
 #include <core/Assert.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <map>
@@ -13,6 +14,7 @@
 #include <string_view>
 #include <variant>
 
+#include <isoline/Inline.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
@@ -20,6 +22,7 @@
 #include <isoline/component/api/Component.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
+#include <isoline/component/runtime/Calls.hpp>
 #include <isoline/component/runtime/ComponentStore.hpp>
 #include <isoline/component/runtime/Resources.hpp>
 
@@ -112,6 +115,37 @@ class HostComponentContext
     ComponentStore* _store;
 };
 
+/// A host function's direct route (D7's typed route, Task 23b): it lifts its arguments from the caller's core
+/// values and memory, and lowers its results into them, itself, with no canonical::Values between.
+/// IHostComponentFunction::direct() gives it.
+class IDirectHostComponentFunction
+{
+  public:
+    virtual ~IDirectHostComponentFunction() = default;
+
+    /// Whether a caller of @p type in @p arena takes the route: its type is the one the function lifts and
+    /// lowers, labels of parameters aside. Asked once, when the caller's `canon lower` is made.
+    /// @param arena The caller's types.
+    /// @param type The caller's view of the function's type.
+    /// @return true when the route takes it.
+    [[nodiscard]] virtual bool takes(types::TypeArena const& arena,
+                                     types::FunctionTypeInfo const& type) const = 0;
+
+    /// Runs the function for @p call: as runtime::IDirectHostCallee::call(), with the store's context.
+    /// @param context The store the call runs in.
+    /// @param call The caller's side and core values.
+    /// @return Nothing, or the trap or host failure the call ended in.
+    [[nodiscard]] virtual std::expected<void, runtime::CallError> call(
+        HostComponentContext& context, runtime::DirectHostCall& call) noexcept = 0;
+
+  protected:
+    IDirectHostComponentFunction() = default;
+    IDirectHostComponentFunction(IDirectHostComponentFunction const&) = default;
+    IDirectHostComponentFunction& operator=(IDirectHostComponentFunction const&) = default;
+    IDirectHostComponentFunction(IDirectHostComponentFunction&&) = default;
+    IDirectHostComponentFunction& operator=(IDirectHostComponentFunction&&) = default;
+};
+
 /// A component function the host implements, bound to a name by Linker::defineFunction().
 class IHostComponentFunction
 {
@@ -135,6 +169,11 @@ class IHostComponentFunction
         HostComponentContext& context,
         canonical::Values const& args,
         canonical::ValueBuilder& results) noexcept = 0;
+
+    /// Its direct route, if it has one: callers whose type it takes call it there instead of call(). None by
+    /// default.
+    /// @return The route, valid while the function lives; or null.
+    [[nodiscard]] virtual IDirectHostComponentFunction* direct() noexcept { return nullptr; }
 
   protected:
     IHostComponentFunction() = default;
@@ -245,6 +284,51 @@ class ComponentInstance
     [[nodiscard]] std::expected<canonical::Values, ComponentCallError> call(
         ComponentFunction const& function, canonical::Values const& args) noexcept;
 
+    /// The plan of direct calls of @p function (runtime::directPlanOf()), for callDirect(): made once, at a
+    /// binding. Its calls lease at most @p scratchBuffers of the store's scratch buffers at once, which the
+    /// store then holds, so that no call allocates one.
+    /// @param function A function.
+    /// @param signature The caller's flattening of it (checked: equal to the function's).
+    /// @param scratchBuffers The buffers a call leases at once at most.
+    /// @return The plan; none for a host function an instance re-exports, a function whose type holds a
+    ///         handle, another store's, or once the store is gone.
+    /// @throws std::bad_alloc When the plan or the buffers cannot be allocated.
+    [[nodiscard]] std::optional<runtime::DirectPlan> planDirect(ComponentFunction const& function,
+                                                                canonical::CoreSignature const& signature,
+                                                                std::size_t scratchBuffers);
+
+    /// Calls @p function with the caller's own lowering and lifting (D7's typed route): @p lower writes the
+    /// arguments' core values and @p lift reads the results', each through the callee's side, with no
+    /// canonical::Values between (runtime::canonLiftDirect()). As call(), it refuses a store that is gone,
+    /// a function of another store and a locked-down store before anything runs, and any failure past them
+    /// locks the store down. @p lower and @p lift are the canonical ABI's lowering and lifting, run on the
+    /// call's behalf through a view of the callee's memory: neither may call into the store (another call,
+    /// which could grow and move that memory), a contract violation (checked: runtime::CallerCode).
+    /// @param function A function of this instance's store.
+    /// @param plan Its plan (planDirect()).
+    /// @param values Its core values, as many each way as @p plan says (checked). Arguments @p lower leaves
+    ///        not of the function's core types fail the call ArgumentMismatch (a host failure), the callee
+    ///        not run.
+    /// @param lower Lowers the arguments into them, called directly:
+    ///        `std::expected<void, runtime::CallError>(canonical::LiftContext&)`.
+    /// @param lift Lifts the results from them, as @p lower.
+    /// @return Nothing; or how the call failed.
+    template <typename Lower, typename Lift>
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE std::expected<void, ComponentCallError> callDirect(
+        ComponentFunction const& function,
+        runtime::DirectPlan const& plan,
+        runtime::DirectValues values,
+        Lower& lower,
+        Lift& lift) noexcept
+    {
+        auto const store = directStore(function, plan);
+        if (!store)
+            return std::unexpected { store.error() };
+        if (auto called = runtime::canonLiftDirect(**store, plan, values, lower, lift); !called)
+            return std::unexpected { directFailure(std::move(called.error())) };
+        return {};
+    }
+
     /// A builder of @p function's arguments: its arena, one root per parameter, charged to the store's
     /// live-bytes budget.
     /// @param function A function.
@@ -289,6 +373,17 @@ class ComponentInstance
 
     /// The store's state, or null once the store is gone.
     [[nodiscard]] StoreState* live() const noexcept { return _alive.expired() ? nullptr : _state; }
+
+    /// callDirect()'s refusals before anything runs: a store that is gone, a function of another store, a
+    /// locked-down store; and its precondition (checked) that @p plan is @p function's, in this store.
+    /// @return The runtime store to call in; or the refusal.
+    [[nodiscard]] ISOLINE_HOT std::expected<runtime::ComponentStore*, ComponentCallError> directStore(
+        ComponentFunction const& function, runtime::DirectPlan const& plan) const noexcept;
+
+    /// What a direct call that failed past its refusals fails with, the store's pending failure first.
+    /// @param error The runtime's.
+    /// @return The call's error.
+    [[nodiscard]] ISOLINE_COLD ComponentCallError directFailure(runtime::CallError error) const noexcept;
 
     /// The value exported at @p path of the instance in @p state; none for no such export.
     [[nodiscard]] std::optional<runtime::SlotValue> exportAt(StoreState& state, std::string_view path) const;
