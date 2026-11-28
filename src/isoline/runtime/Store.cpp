@@ -5,7 +5,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <expected>
 #include <limits>
 #include <map>
@@ -163,10 +162,10 @@ namespace
     /// Appends @p instance to @p instances.
     /// @return Its address.
     template <typename Instance>
-    [[nodiscard]] uint32_t append(std::deque<Instance>& instances, Instance instance)
+    [[nodiscard]] uint32_t append(StableVector<Instance>& instances, Instance instance)
     {
         Require(instances.size() < std::numeric_limits<uint32_t>::max());
-        instances.push_back(std::move(instance));
+        instances.append(std::move(instance));
         return static_cast<uint32_t>(instances.size() - 1);
     }
 } // namespace
@@ -586,13 +585,6 @@ uint64_t Store::used(Limit limit) const noexcept
     return Usages[static_cast<std::size_t>(limit)].held(*this);
 }
 
-std::expected<void, Trap> Store::checkInvocationNesting() const noexcept
-{
-    if (_invocationDepth >= _limits.maxNestedInvocations)
-        return trap(TrapCode::CallStackExhausted);
-    return {};
-}
-
 uint32_t Store::hostCallsInProgress() const noexcept
 {
     return _hostCalls;
@@ -601,11 +593,6 @@ uint32_t Store::hostCallsInProgress() const noexcept
 std::size_t Store::moduleInstanceCount() const noexcept
 {
     return _moduleInstances.size();
-}
-
-std::size_t Store::functionCount() const noexcept
-{
-    return _functions.size();
 }
 
 bool Store::isLiveException(ExnAddr address) const noexcept
@@ -631,14 +618,12 @@ std::size_t Store::tagCount() const noexcept
 void Store::releaseTrailing(TableAddr firstTable, MemAddr firstMemory) noexcept
 {
     ISOLINE_PRECONDITION(firstTable <= _tables.size() && firstMemory <= _memories.size());
-    auto const tables = std::ranges::subrange { _tables.begin() + firstTable, _tables.end() };
-    for (auto const& table: tables)
-        _tableElements -= table.elements.size();
-    _tables.erase(tables.begin(), tables.end());
-    auto const memories = std::ranges::subrange { _memories.begin() + firstMemory, _memories.end() };
-    for (auto const& memory: memories)
-        _memoryBytes -= memory.bytes().size();
-    _memories.erase(memories.begin(), memories.end());
+    for (auto const address: std::views::iota(firstTable, static_cast<TableAddr>(_tables.size())))
+        _tableElements -= _tables[address].elements.size();
+    _tables.truncate(firstTable);
+    for (auto const address: std::views::iota(firstMemory, static_cast<MemAddr>(_memories.size())))
+        _memoryBytes -= _memories[address].bytes().size();
+    _memories.truncate(firstMemory);
 }
 
 GrowthRecord const& Store::growthRecord() const noexcept
@@ -726,21 +711,6 @@ std::expected<uint64_t, Refusal> Store::growTable(TableAddr address, uint64_t de
     return grown;
 }
 
-RefusalScope::RefusalScope(Store& store) noexcept:
-    _store { &store }, _outer { std::exchange(store._growthRecord, GrowthRecord {}) }
-{
-}
-
-RefusalScope::~RefusalScope()
-{
-    _store->_growthRecord = _outer;
-}
-
-GrowthRecord const& RefusalScope::record() const noexcept
-{
-    return _store->_growthRecord;
-}
-
 InvocationScope::InvocationScope(Store& store) noexcept:
     _store { &store }, _floatEnvironment { *store._roundingMode }
 {
@@ -749,11 +719,6 @@ InvocationScope::InvocationScope(Store& store) noexcept:
     if (_store->_invocationDepth == 0)
         _store->_steps = 0;
     ++_store->_invocationDepth;
-}
-
-InvocationScope::~InvocationScope()
-{
-    --_store->_invocationDepth;
 }
 
 HostCallScope::HostCallScope(Store& store) noexcept: _store { &store }

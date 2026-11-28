@@ -5,7 +5,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <expected>
 #include <map>
 #include <memory>
@@ -25,6 +24,7 @@
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/RawValue.hpp>
+#include <isoline/runtime/StableVector.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
@@ -501,7 +501,12 @@ class Store
     /// Whether one more invocation may begin (InvocationScope): fewer than
     /// StoreLimits::maxNestedInvocations are in progress.
     /// @return Nothing when it may; Trap{CallStackExhausted} when it may not.
-    [[nodiscard]] std::expected<void, Trap> checkInvocationNesting() const noexcept;
+    [[nodiscard]] std::expected<void, Trap> checkInvocationNesting() const noexcept
+    {
+        if (_invocationDepth >= _limits.maxNestedInvocations)
+            return trap(TrapCode::CallStackExhausted);
+        return {};
+    }
 
     /// How many host functions are running on the store (HostCallScope), nested ones included.
     /// @return Their count; 0 when no host function is running.
@@ -539,7 +544,7 @@ class Store
 
     /// How many functions the store holds: every FuncAddr below it exists.
     /// @return Their count.
-    [[nodiscard]] std::size_t functionCount() const noexcept;
+    [[nodiscard]] std::size_t functionCount() const noexcept { return _functions.size(); }
 
     /// Whether @p address names an exception this store holds, which an exnref may refer to: one it
     /// allocated (addException()) and no sweep reclaimed. A host's address of an exception it never
@@ -759,19 +764,19 @@ class Store
     uint32_t _invocationDepth = 0;    ///< The invocations in progress, nested ones included.
     uint64_t _steps = 0;              ///< The steps the latest outermost invocation took.
     uint64_t _chargedStackValues = 0; ///< The static costs of the frames in progress.
-    std::deque<FunctionInstance> _functions;
-    std::deque<TableInstance> _tables;
-    std::deque<MemoryInstance> _memories;
-    std::deque<GlobalInstance> _globals;
-    std::deque<TagInstance> _tags;
-    std::deque<ExceptionEntry> _exceptions; ///< The exception arena, by ExnAddr.
-    std::vector<ExnAddr> _freeExceptions;   ///< The Free slots, highest first: the lowest on top.
+    StableVector<FunctionInstance> _functions;
+    StableVector<TableInstance> _tables;
+    StableVector<MemoryInstance> _memories;
+    StableVector<GlobalInstance> _globals;
+    StableVector<TagInstance> _tags;
+    StableVector<ExceptionEntry> _exceptions; ///< The exception arena, by ExnAddr.
+    std::vector<ExnAddr> _freeExceptions;     ///< The Free slots, highest first: the lowest on top.
     /// A sweep's executor values (IExceptionRoots), kept to reuse its ranges' capacity.
     ExceptionRoots _sweepRoots;
     ExceptionRootsRegistration* _exceptionRoots = nullptr; ///< The registered roots' list; non-owning.
     std::vector<uint8_t> _exceptionMarks;    ///< A sweep's mark per slot, kept to reuse its capacity.
     std::vector<ExnAddr> _exceptionWorklist; ///< A sweep's mark stack, kept to reuse its capacity.
-    std::deque<ModuleInstance> _moduleInstances;
+    StableVector<ModuleInstance> _moduleInstances;
 
     /// Every interned type and its TypeId. An ordered map, not a hash table: types are the guest's
     /// to choose, and a lookup costs O(log n) comparisons whatever they are.
@@ -788,10 +793,13 @@ class RefusalScope
   public:
     /// Saves @p store's record and starts an empty one.
     /// @param store The store; must outlive the scope.
-    explicit RefusalScope(Store& store) noexcept;
+    explicit RefusalScope(Store& store) noexcept:
+        _store { &store }, _outer { std::exchange(store._growthRecord, GrowthRecord {}) }
+    {
+    }
 
     /// Restores the record saved at construction.
-    ~RefusalScope();
+    ~RefusalScope() { _store->_growthRecord = _outer; }
 
     RefusalScope(RefusalScope const&) = delete;
     RefusalScope(RefusalScope&&) = delete;
@@ -800,7 +808,7 @@ class RefusalScope
 
     /// This scope's record: the first refused grow of each kind since it began, nested scopes' aside.
     /// @return The store's current record.
-    [[nodiscard]] GrowthRecord const& record() const noexcept;
+    [[nodiscard]] GrowthRecord const& record() const noexcept { return _store->_growthRecord; }
 
   private:
     Store* _store;
@@ -822,7 +830,7 @@ class InvocationScope
     explicit InvocationScope(Store& store) noexcept;
 
     /// Ends the invocation.
-    ~InvocationScope();
+    ~InvocationScope() { --_store->_invocationDepth; }
 
     InvocationScope(InvocationScope const&) = delete;
     InvocationScope(InvocationScope&&) = delete;

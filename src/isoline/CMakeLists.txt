@@ -177,6 +177,7 @@ target_sources(isoline_core
             runtime/PollGate.hpp
             runtime/RawValue.hpp
             runtime/Segment.hpp
+            runtime/StableVector.hpp
             runtime/Store.hpp
             runtime/Trap.hpp
             runtime/Value.hpp
@@ -348,6 +349,7 @@ if(ISOLINE_TESTING)
         "Simd|300|interpreter"
         "SimdKernels"
         "SlotCodec|interpreter"
+        "StableVector"
         "Store"
         "Subtyping"
         "Tables|interpreter"
