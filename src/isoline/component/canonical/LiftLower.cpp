@@ -1193,10 +1193,12 @@ BlockWriter::BlockWriter(LiftContext& context, uint32_t block, uint32_t size) no
 std::expected<void, Trap> BlockWriter::put(std::span<std::byte const> bytes)
 {
     Require(bytes.size() <= _size - offset());
+    if (!_buffer && !bytes.empty())
+        _buffer = std::make_unique_for_overwrite<std::byte[]>(BufferBytes);
     while (!bytes.empty())
     {
         auto const count = std::min(bytes.size(), BufferBytes - _filled);
-        std::ranges::copy(bytes.first(count), _buffer.begin() + static_cast<std::ptrdiff_t>(_filled));
+        std::ranges::copy(bytes.first(count), _buffer.get() + _filled);
         _filled += count;
         bytes = bytes.subspan(count);
         if (_filled == BufferBytes)
@@ -1216,7 +1218,7 @@ std::expected<void, Trap> BlockWriter::flush()
     auto const count = std::exchange(_filled, 0);
     auto const address = static_cast<uint32_t>(_block + _flushed);
     _flushed += count;
-    if (auto written = memory.write(address, std::span { _buffer }.first(count)); !written)
+    if (auto written = memory.write(address, std::span { _buffer.get(), count }); !written)
         return written;
     return _context->polls.copied(memory, count);
 }
