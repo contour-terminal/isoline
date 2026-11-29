@@ -23,6 +23,8 @@
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/SentinelThunk.hpp>
+#include <isoline/platform/Platform.hpp>
+#include <isoline/platform/ThisPlatform.hpp>
 #include <isoline/platform/testing/VirtualUnwind.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -314,4 +316,20 @@ TEST_CASE("UnwindExecuted.exceptionDispatchedThroughCompiledFrames", "[windows]"
     REQUIRE(call.result.has_value());
     REQUIRE(call.result->has_value());
     CHECK(**call.result == std::vector<Value> { isoline::runtime::I64 { .bits = OuterResult } });
+}
+
+TEST_CASE("UnwindExecuted.driverMatchesThePlatformRow")
+{
+    // The test unwinder is driven exactly where the platform registers x64 function tables, and where it is
+    // not a handler still runs its body (so a test that skips its checks still ran its code).
+    auto const registers = isoline::platform::ThisPlatform.unwind
+                           == isoline::platform::UnwindRegistrationKind::WindowsFunctionTableX64;
+    CHECK((isoline::platform::testing::virtualUnwinding() == VirtualUnwinding::Supported) == registers);
+    auto ran = uint32_t { 0 };
+    auto const taken = isoline::platform::testing::runUnderContinuingHandler(
+        [](void* context) { ++*static_cast<uint32_t*>(context); }, &ran, ContinuableCode);
+    CHECK(ran == 1);
+    CHECK(taken == 0);
+    if (!registers)
+        CHECK(isoline::platform::testing::unwindFromHere(0, 4).empty());
 }

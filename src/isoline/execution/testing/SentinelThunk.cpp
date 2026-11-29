@@ -58,8 +58,8 @@ SentinelThunk::SentinelThunk(compiler::EntryTrampoline trampoline):
     for (auto const [index, reg]: core::views::enumerate(_preserved))
     {
         auto const slot = 2 * static_cast<std::size_t>(index);
-        _sentinels[slot] = sentinelOf(reg);
-        _sentinels[slot + 1] = reg.registerClass == RegisterClass::Float ? ~sentinelOf(reg) : 0;
+        _slots->sentinels[slot] = sentinelOf(reg);
+        _slots->sentinels[slot + 1] = reg.registerClass == RegisterClass::Float ? ~sentinelOf(reg) : 0;
     }
     auto const addressOf = [](std::span<uint64_t const> words) {
         return x64::immediate(static_cast<int64_t>(reinterpret_cast<std::uintptr_t>(words.data())));
@@ -108,7 +108,7 @@ SentinelThunk::SentinelThunk(compiler::EntryTrampoline trampoline):
     // No preserved register is an argument register of either host convention, so the arguments stay.
     // rax is no argument register of either host convention; the slots are 16-aligned, so movaps moves an XMM
     // register's 128 bits whole.
-    assembler.emit(x64::Mnemonic::Mov64RI, { gpr(x64::Gpr::Rax), addressOf(_sentinels) });
+    assembler.emit(x64::Mnemonic::Mov64RI, { gpr(x64::Gpr::Rax), addressOf(_slots->sentinels) });
     for (auto const [index, reg]: core::views::enumerate(_preserved))
     {
         auto const slot = x64::at(x64::Gpr::Rax, 16 * static_cast<int64_t>(index));
@@ -120,14 +120,14 @@ SentinelThunk::SentinelThunk(compiler::EntryTrampoline trampoline):
             assembler.emit(x64::Mnemonic::Mov64RI,
                            { operandOf(reg), x64::immediate(std::bit_cast<int64_t>(sentinelOf(reg))) });
     // Its rsp at the call: the one an unwinder must recover for it out of the trampoline's frame.
-    assembler.emit(x64::Mnemonic::Mov64RI, { gpr(x64::Gpr::Rax), addressOf(_stackPointerAtCall) });
+    assembler.emit(x64::Mnemonic::Mov64RI, { gpr(x64::Gpr::Rax), addressOf(_slots->stackPointerAtCall) });
     assembler.emit(x64::Mnemonic::Mov64MR, { x64::at(x64::Gpr::Rax), gpr(x64::Gpr::Rsp) });
     assembler.emit(x64::Mnemonic::Mov64RI,
                    { gpr(x64::Gpr::Rax),
                      x64::immediate(static_cast<int64_t>(reinterpret_cast<std::uintptr_t>(trampoline))) });
     assembler.emit(x64::Mnemonic::Call64R, { gpr(x64::Gpr::Rax) });
     _returnOffset = buffer.offset();
-    assembler.emit(x64::Mnemonic::Mov64RI, { gpr(x64::Gpr::R11), addressOf(_observed) });
+    assembler.emit(x64::Mnemonic::Mov64RI, { gpr(x64::Gpr::R11), addressOf(_slots->observed) });
     for (auto const [index, reg]: core::views::enumerate(_preserved))
         assembler.emit(reg.registerClass == RegisterClass::General ? x64::Mnemonic::Mov64MR
                                                                    : x64::Mnemonic::MovapsMR,
@@ -167,7 +167,7 @@ uint64_t SentinelThunk::sentinel(PhysicalRegister reg, std::size_t half) const n
     auto const found = std::ranges::find(_preserved, reg);
     if (found == _preserved.end() || half > 1)
         return 0;
-    return _sentinels[(2 * static_cast<std::size_t>(found - _preserved.begin())) + half];
+    return _slots->sentinels[(2 * static_cast<std::size_t>(found - _preserved.begin())) + half];
 }
 
 void SentinelThunk::checkRestored()
@@ -176,11 +176,11 @@ void SentinelThunk::checkRestored()
     {
         auto const slot = 2 * static_cast<std::size_t>(index);
         CAPTURE(static_cast<int>(reg.registerClass), static_cast<int>(reg.number));
-        CHECK(_observed[slot] == _sentinels[slot]);
+        CHECK(_slots->observed[slot] == _slots->sentinels[slot]);
         if (reg.registerClass == RegisterClass::Float)
-            CHECK(_observed[slot + 1] == _sentinels[slot + 1]);
+            CHECK(_slots->observed[slot + 1] == _slots->sentinels[slot + 1]);
     }
-    _observed = {};
+    _slots->observed = {};
 }
 
 compiler::machine::TargetDescription SentinelThunk::hostDescription() noexcept
