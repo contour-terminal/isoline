@@ -555,12 +555,14 @@ if(ISOLINE_TESTING)
     # The cases of an area that run an entry each, side by side, as the compiler's hostile cases do: a row is
     # the area, the case's name past the area's dot, and the entry's TIMEOUT in seconds. Each runs as
     # isoline_test.<area>.<case>; the area's own entry runs its other cases. The cancellation sweeps, one per
-    # phase, each compile a shape again for every question it stops at.
+    # phase, each compile a shape again for every question it stops at: under ASan on a loaded 32-core host the
+    # verifier's took 30 s, selection's 15 s, encoding's 200 s and allocation's 696 s, whose bound alone stays
+    # above the usual 600.
     set(isolineTestAreaCases
         "CompileCancellation|stopsTheVerifierAtEveryQuestion|300"
         "CompileCancellation|stopsSelectionAtEveryQuestion|300"
-        "CompileCancellation|stopsAllocationAtEveryQuestion|600"
-        "CompileCancellation|stopsEncodingAtEveryQuestion|300")
+        "CompileCancellation|stopsAllocationAtEveryQuestion|1200"
+        "CompileCancellation|stopsEncodingAtEveryQuestion|600")
     foreach(row IN LISTS isolineTestAreaCases)
         if(row MATCHES "^([A-Za-z]+)\\|([A-Za-z]+)\\|([0-9]+)$")
             set(area "${CMAKE_MATCH_1}")
@@ -587,9 +589,9 @@ if(ISOLINE_TESTING)
         endif()
         math(EXPR timeout "${timeout} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
         list(APPEND isolineTestAreaNames "${area}")
-        # The tags first: Catch2 reads a name pattern to the end of the argument. A name pattern selects
-        # hidden cases too, which ~[.] leaves to their own tests.
-        add_test(NAME isoline_test.${area} COMMAND isoline_test "~[.] ~[memory] ${area}.*${isolineTestAreaApart_${area}}")
+        # The tags and the cases run apart first: Catch2 reads a name pattern to the end of the argument. A name
+        # pattern selects hidden cases too, which ~[.] leaves to their own tests.
+        add_test(NAME isoline_test.${area} COMMAND isoline_test "~[.] ~[memory]${isolineTestAreaApart_${area}} ${area}.*")
         set_tests_properties(isoline_test.${area} PROPERTIES LABELS "${labels}" TIMEOUT ${timeout})
     endforeach()
     # A cross build's emulator runs the binary there too; a list, passed with | between its items.

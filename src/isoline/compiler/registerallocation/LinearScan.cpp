@@ -684,6 +684,9 @@ namespace
         /// a heap of millions), then places the children in order.
         [[nodiscard]] std::expected<void, CompileError> run()
         {
+            // Asked once before anything, as the scan always has: a cancelled compile allocates no function.
+            if (_interruption.control() == intermediate::WalkControl::Stop)
+                return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
             auto poll = CancellationPoll { _interruption };
             for (auto const reg: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(_hints.size())))
             {

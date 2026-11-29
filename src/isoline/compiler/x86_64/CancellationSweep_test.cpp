@@ -266,11 +266,13 @@ struct Shape
         { "a long block",
           [] { return oneFunction(0, repeated({ 0x20, 0x00, 0x20, 0x00, 0x6A, 0x21, 0x00 }, 24'000)); },
           every },
-        // One block of 70'000 additions: the allocator's read of the facts, which asks once per 65'536
-        // instructions.
+        // One block of 70'000 additions: an interval of instructions in each of the allocator's walks over
+        // them, the read of the facts included. Its 116 questions are swept at every fourth, as each of them
+        // allocates the whole block again.
         { "a longer block",
           [] { return oneFunction(0, repeated({ 0x20, 0x00, 0x20, 0x00, 0x6A, 0x21, 0x00 }, 70'000)); },
-          { Phase::Allocation } },
+          { Phase::Allocation },
+          Swept { .stride = std::max(uint64_t { 4 }, SweepStride) } },
         // 8'000 ifs in a row: blocks and edges.
         { "many ifs",
           [] {
