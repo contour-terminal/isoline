@@ -312,6 +312,86 @@ constexpr auto EdgeLimits = [] {
     return binaries;
 }
 
+/// One part of @p binaries: every @p parts-th of them, from the @p part-th on, so that each part draws on
+/// every directory of the suite alike (a contiguous run would put a proposal's binaries, all SIMD, say, in
+/// one part).
+/// The one split of the suite: specBinariesOfThisPart() takes its part through it, and
+/// Differential.specPartsTakeEveryBinaryOnce checks it.
+/// @param binaries Every binary, in specBinaries()'s order (paths, or what is known of each).
+/// @param part The part.
+/// @param parts How many parts the binaries are split into.
+/// @return The part's binaries, in their order.
+template <typename Binary>
+[[nodiscard]] std::vector<Binary> partOf(std::span<Binary const> binaries, uint64_t part, uint64_t parts)
+{
+    auto taken = std::vector<Binary> {};
+    for (auto const [index, binary]: core::views::enumerate(binaries))
+    {
+        if (static_cast<uint64_t>(index) % parts == part)
+            taken.push_back(binary);
+    }
+    return taken;
+}
+
+/// Whether the harness compares a spec binary (loadForComparison()).
+enum class SpecComparison : uint8_t
+{
+    NotCompared, ///< Malformed, invalid, or an import the harness does not provide.
+    Compared,    ///< Loaded and compared.
+};
+
+/// One spec binary a ctest entry runs.
+struct SpecBinary
+{
+    std::filesystem::path path;                              ///< Where it is.
+    std::vector<std::byte> bytes;                            ///< What it holds.
+    SpecComparison comparison = SpecComparison::NotCompared; ///< Whether it is compared.
+    /// Its seed: how many binaries of the suite up to it, itself included, are compared. Counted over the
+    /// whole suite, so that a binary meets the same seed however the suite is split.
+    uint64_t seed = 0;
+};
+
+/// This ctest entry's part of the spec binaries (partOf()): ISOLINE_DIFFERENTIAL_SPEC_PART of
+/// ISOLINE_DIFFERENTIAL_SPEC_PARTS, which CMake sets per entry (isolineDifferentialShards' part counts), and
+/// all of them when unset; of the part, the ISOLINE_DIFFERENTIAL_SPEC_SAMPLE-th.
+struct SpecPart
+{
+    std::vector<SpecBinary> binaries; ///< The part's binaries, in the suite's order.
+    uint64_t stride = 1; ///< How many binaries of the suite each one taken stands for: parts × sample.
+};
+
+/// This ctest entry's SpecPart.
+[[nodiscard]] SpecPart specBinariesOfThisPart()
+{
+    auto const binaries = specBinaries();
+    REQUIRE(binaries.size() > 1'000);
+    auto const parts = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SPEC_PARTS", 1);
+    auto const part = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SPEC_PART", 0);
+    REQUIRE(part < parts);
+    auto const scope =
+        ReplayScope { .sample = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SPEC_SAMPLE", 1) };
+    // Every binary is loaded, the other parts' too, for the count of compared ones before it (its seed).
+    auto all = std::vector<SpecBinary> {};
+    auto compared = uint64_t { 0 };
+    for (auto const& path: binaries)
+    {
+        auto bytes = readModule(path);
+        REQUIRE(bytes.has_value());
+        auto const comparison =
+            loadForComparison(*bytes) ? SpecComparison::Compared : SpecComparison::NotCompared;
+        if (comparison == SpecComparison::Compared)
+            ++compared;
+        all.push_back(SpecBinary {
+            .path = path, .bytes = std::move(*bytes), .comparison = comparison, .seed = compared });
+    }
+    auto taken = SpecPart { .binaries = {}, .stride = parts * std::max(scope.sample, uint64_t { 1 }) };
+    for (auto&& [index, binary]:
+         core::views::enumerate(partOf(std::span<SpecBinary const> { all }, part, parts)))
+        if (isSampled(static_cast<uint64_t>(index), scope))
+            taken.binaries.push_back(std::move(binary));
+    return taken;
+}
+
 /// Which engines a case compares with the reference.
 enum class Engines : uint8_t
 {
@@ -375,28 +455,43 @@ std::array<Verdict, 2> requireAgreement(std::span<std::byte const> module,
 
 TEST_CASE("Differential.agreesOnTheSpecSelftests")
 {
-    // R15: the corpus is every binary of the committed spec suite, whatever its fixture format; a build whose
-    // ISOLINE_DIFFERENTIAL_SPEC_SAMPLE is above 1 (ThreadSanitizer's) compares the binaries whose index it
-    // divides. The interpreters here; compiledAgreesOnTheSpecSelftests the compiled engine.
-    auto const binaries = specBinaries();
-    REQUIRE(binaries.size() > 1'000);
-    auto const scope =
-        ReplayScope { .sample = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SPEC_SAMPLE", 1) };
+    // R15: the corpus is every binary of the committed spec suite, whatever its fixture format, split into
+    // the ctest entries' parts (specBinariesOfThisPart()); a build whose ISOLINE_DIFFERENTIAL_SPEC_SAMPLE is
+    // above 1 (ThreadSanitizer's) compares every sample-th of a part. The interpreters here;
+    // compiledAgreesOnTheSpecSelftests the compiled engine.
+    auto const part = specBinariesOfThisPart();
     auto compared = std::size_t { 0 };
-    for (auto const [index, path]: core::views::enumerate(binaries))
+    for (auto const& binary: part.binaries)
     {
-        if (!isSampled(index, scope))
-            continue;
-        auto const module = readModule(path);
-        REQUIRE(module.has_value());
-        if (loadForComparison(*module))
+        if (binary.comparison == SpecComparison::Compared)
             ++compared;
-        auto const seed = seedBytes(compared);
-        requireAgreement(
-            *module, seed, interruptionFor(seed), path.string(), FuzzLimits, Engines::Interpreters);
+        auto const seed = seedBytes(binary.seed);
+        requireAgreement(binary.bytes,
+                         seed,
+                         interruptionFor(seed),
+                         binary.path.string(),
+                         FuzzLimits,
+                         Engines::Interpreters);
     }
     // Most are invalid or malformed on purpose; the valid ones are compared.
-    CHECK(compared * std::max(scope.sample, uint64_t { 1 }) > 1'000);
+    CHECK(compared * part.stride > 1'000);
+}
+
+TEST_CASE("Differential.specPartsTakeEveryBinaryOnce")
+{
+    // However many ctest entries the spec selftests are split into, each binary is in exactly one of them.
+    auto const binaries = specBinaries();
+    for (auto const parts: { uint64_t { 1 }, uint64_t { 2 }, uint64_t { 3 }, uint64_t { 4 }, uint64_t { 7 } })
+    {
+        auto taken = std::vector<std::filesystem::path> {};
+        for (auto const part: std::views::iota(uint64_t { 0 }, parts))
+        {
+            auto const ofPart = partOf(std::span<std::filesystem::path const> { binaries }, part, parts);
+            taken.insert(taken.end(), ofPart.begin(), ofPart.end());
+        }
+        std::ranges::sort(taken);
+        CHECK(taken == binaries);
+    }
 }
 
 TEST_CASE("Differential.compiledAgreesOnTheSpecSelftests")
@@ -406,23 +501,16 @@ TEST_CASE("Differential.compiledAgreesOnTheSpecSelftests")
     // The same binaries and seeds on the reference and the compiled engine, in both lanes: lane 2 compiles
     // Production, which leaves an operation's NaN as the CPU made it, so a NaN-valued result or global may
     // differ (NanPayload) and nothing else may.
-    auto const binaries = specBinaries();
-    auto const scope =
-        ReplayScope { .sample = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SPEC_SAMPLE", 1) };
     auto compared = std::size_t { 0 };
     auto verdicts = std::array<std::array<std::size_t, 4>, 2> {};
-    for (auto const [index, path]: core::views::enumerate(binaries))
+    for (auto const& binary: specBinariesOfThisPart().binaries)
     {
-        if (!isSampled(index, scope))
-            continue;
-        auto const module = readModule(path);
-        REQUIRE(module.has_value());
-        if (!loadForComparison(*module))
+        if (binary.comparison == SpecComparison::NotCompared)
             continue;
         ++compared;
-        auto const seed = seedBytes(compared);
+        auto const seed = seedBytes(binary.seed);
         auto const laneVerdicts = requireAgreement(
-            *module, seed, interruptionFor(seed), path.string(), FuzzLimits, Engines::Compiled);
+            binary.bytes, seed, interruptionFor(seed), binary.path.string(), FuzzLimits, Engines::Compiled);
         for (auto const lane: EveryLane)
             ++verdicts[std::to_underlying(lane)][std::to_underlying(laneVerdicts[std::to_underlying(lane)])];
     }
