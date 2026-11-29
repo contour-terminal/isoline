@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Linux arm64's row: the capabilities its auxiliary vector reports (getauxval).
-#include <sys/auxv.h>
 #include <sys/mman.h>
 
 #include <cstdint>
@@ -8,6 +7,7 @@
 #include <utility>
 
 #include <asm/hwcap.h>
+#include <isoline/platform/AuxiliaryVector.hpp>
 #include <isoline/platform/HardwareCapabilities.hpp>
 #include <isoline/platform/Platform.hpp>
 #include <isoline/platform/ThisPlatform.hpp>
@@ -23,24 +23,9 @@ static_assert(BranchTargetProtectionFlags[std::to_underlying(BranchTargetProtect
                   == PROT_BTI,
               "the spelled-out PROT_BTI is the kernel's");
 
-namespace
-{
-
-    /// The process's own auxiliary vector.
-    class SystemAuxiliaryVector final: public IAuxiliaryVector
-    {
-      public:
-        [[nodiscard]] uint64_t hardwareCapabilities2() const noexcept override
-        {
-            return getauxval(AT_HWCAP2);
-        }
-    };
-
-} // namespace
-
 std::unique_ptr<IHardwareCapabilities> makeSystemHardwareCapabilities()
 {
-    return std::make_unique<AuxiliaryVectorCapabilities>(SystemAuxiliaryVector {});
+    return std::make_unique<AuxiliaryVectorCapabilities>(*makeSystemAuxiliaryVector());
 }
 
 } // namespace isoline::platform

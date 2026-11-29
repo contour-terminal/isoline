@@ -540,6 +540,8 @@ if(ISOLINE_TESTING)
     # broken bound fails small instead of starving a shared machine.
     set(isolineTestDefaultTimeout 120)
     set(isolineTestAreas
+        "AlternateSignalStack"
+        "AlternateStack"
         "BodyUnits"
         "BoundsChecks|300"
         "BranchHints"

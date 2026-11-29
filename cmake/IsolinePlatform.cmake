@@ -41,6 +41,10 @@ set(ISOLINE_PLATFORM_SOURCE_ROWS
     "core|FaultInterception|*|*|FaultInterceptionPosix.cpp"
     "core|ForkHandlers|Windows|*|ForkHandlersNone.cpp"
     "core|ForkHandlers|*|*|ForkHandlersPosix.cpp"
+    "core|AlternateStack|Windows|*|AlternateStackNone.cpp"
+    "core|AlternateStack|*|*|AlternateStackPosix.cpp"
+    "core|AuxiliaryVector|Linux|*|AuxiliaryVectorLinux.cpp"
+    "core|AuxiliaryVector|*|*|AuxiliaryVectorNone.cpp"
     "test|BackedMemory|Windows|*|testing/BackedMemoryWindows.cpp"
     "test|BackedMemory|*|*|testing/BackedMemoryPosix.cpp")
 

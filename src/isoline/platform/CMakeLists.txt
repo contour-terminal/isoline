@@ -18,6 +18,8 @@ target_sources(isoline_core
         ${isolinePlatformSources}
     PUBLIC FILE_SET HEADERS
         FILES
+            AlternateStack.hpp
+            AuxiliaryVector.hpp
             ChainAction.hpp
             FaultCodes.hpp
             FaultContext.hpp

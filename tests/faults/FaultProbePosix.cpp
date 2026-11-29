@@ -21,6 +21,8 @@
 #include <unistd.h>
 
 #include "FaultProbe.hpp"
+#include <isoline/api/Engine.hpp>
+#include <isoline/platform/AlternateStack.hpp>
 #include <isoline/platform/FaultCodes.hpp>
 #include <isoline/platform/ThisPlatform.hpp>
 
@@ -35,6 +37,7 @@ namespace
     constexpr auto MaskApplied = 44;
     constexpr auto MaskNotApplied = 45;
     constexpr auto SigBusIntercepted = 46;
+    constexpr auto OverflowChained = 47;
 
     /// The host fault's signal (hostFault() reads an unmapped page) and the ones that may arrive for it.
     constexpr auto FaultSignals = std::to_array<int>({ SIGSEGV, SIGBUS });
@@ -72,6 +75,14 @@ namespace
     void exitFromSigInfo(int /*signal*/, siginfo_t* /*info*/, void* /*context*/)
     {
         _exit(SigInfoHandlerRan);
+    }
+
+    /// The previous handler of the stack overflow: it runs on the alternate signal stack too (SA_ONSTACK)
+    /// and ends the process with a status of its own, which only a clean chain from Isoline's handler, itself
+    /// on that stack, reaches; a signal the kernel could not deliver forces SIGSEGV instead.
+    void exitFromOverflow(int /*signal*/, siginfo_t* /*info*/, void* /*context*/)
+    {
+        _exit(OverflowChained);
     }
 
     void exitFromPlain(int /*signal*/)
@@ -188,14 +199,56 @@ namespace
         return std::to_underlying(ProbeExit::Survived);
     }
 
+    /// Recurses without end, each frame a KiB of stack written to: a host stack overflow. Through a volatile
+    /// pointer, so that the compiler neither sees the recursion nor turns it into a loop.
+    int overflowTheStack(int depth);
+    int (*volatile overflowAgain)(int) = &overflowTheStack;
+
+    int overflowTheStack(int depth)
+    {
+        auto frame = std::array<char, 1'024> {};
+        *static_cast<char volatile*>(frame.data()) = static_cast<char>(depth);
+        return overflowAgain(depth + 1) + *static_cast<char volatile*>(frame.data());
+    }
+
+    /// A host stack overflow on a thread a guard-mode engine prepared: Isoline's handler runs on the
+    /// alternate signal stack the token owns (whatever stack a sanitizer installed is taken down first, so
+    /// that Isoline's is the one used), chains to the previous SA_SIGINFO | SA_ONSTACK handler, and that
+    /// handler's status ends the process within the timeout, rather than a hang, a silent double fault or the
+    /// kernel's forced SIGSEGV.
+    int hostStackOverflowPrepared()
+    {
+        auto action = sigInfoAction(&exitFromOverflow);
+        action.sa_flags |= SA_ONSTACK;
+        if (!setForFaults(action))
+            return std::to_underlying(ProbeExit::InstallFailed);
+        if (auto const installed = installFaultHandler(); !installed)
+            return std::to_underlying(installed.error());
+        auto const system = platform::makeSystemAlternateStack();
+        if (!system->disable())
+            return std::to_underlying(ProbeExit::NotPrepared);
+        auto const engine = api::Engine { api::EngineConfig {
+            .features = api::compiledFeatures(),
+            .engine = api::ExecutionEngine::Compiled,
+            .guardPages = api::GuardPageMode {
+                .layout = { .reservationBytes = uint64_t { 1 } << 20, .guardBytes = uint64_t { 1 } << 16 },
+                .faultHandler = installedFaultHandler() } } };
+        auto const token = engine.prepareThread();
+        if (!token || token->empty() || system->query() != platform::AlternateStackState::Installed)
+            return std::to_underlying(ProbeExit::NotPrepared);
+        std::ignore = overflowTheStack(0);
+        return std::to_underlying(ProbeExit::Survived);
+    }
+
     /// Whether @p action is one the probe set itself: a system disposition or one of its handlers.
     [[nodiscard]] bool isTheProbesOwn(struct sigaction const& action)
     {
         if (action.sa_handler == SIG_DFL || action.sa_handler == SIG_IGN
             || action.sa_handler == &exitFromPlain)
             return true;
-        return std::ranges::any_of(std::to_array({ &exitFromSigInfo, &exitWithTheMask, &otherOverIsoline }),
-                                   [&](auto const handler) { return action.sa_sigaction == handler; });
+        return std::ranges::any_of(
+            std::to_array({ &exitFromSigInfo, &exitWithTheMask, &otherOverIsoline, &exitFromOverflow }),
+            [&](auto const handler) { return action.sa_sigaction == handler; });
     }
 
     constexpr auto PosixScenarios = std::to_array<ProbeScenario>({
@@ -207,6 +260,7 @@ namespace
         { .name = "sent-segv", .run = &sentSegv },
         { .name = "sent-segv-previous-ignore", .run = &sentSegvPreviousIgnore },
         { .name = "truncated-mapping-bus", .run = &truncatedMappingBus },
+        { .name = "host-stack-overflow-prepared", .run = &hostStackOverflowPrepared },
     });
 } // namespace
 

@@ -1067,7 +1067,15 @@ set(isolineContractRows
     "Contract.CodeRegistry.capacityIsNotZero|capacity != 0"
     "Contract.CodeRegistry.sitesAreSorted|isWellFormed\\(region\\)"
     "Contract.CodeRegistry.trapExitIsWithinTheRegion|isWellFormed\\(region\\)"
-    "Contract.CodeRegistry.removesOnlyAnOccupiedSlot|index < _states\\.size\\(\\) && _states\\[index\\] == SlotState::Occupied")
+    "Contract.CodeRegistry.removesOnlyAnOccupiedSlot|index < _states\\.size\\(\\) && _states\\[index\\] == SlotState::Occupied"
+    "Contract.AlternateSignalStack.destroyedOnItsOwnThread|_stacks->currentThread\\(\\) == _owner"
+    "Contract.AlternateSignalStack.pageSizeIsAPowerOfTwo|std::has_single_bit\\(memory->pageSize\\(\\)\\) && std::has_single_bit\\(memory->allocationGranularity\\(\\)\\)"
+    "Contract.Engine.guardPagesNeedTheCompiledEngine|_config\\.engine == ExecutionEngine::Compiled"
+    "Contract.Engine.guardPagesNeedAFaultHandler|mode\\.faultHandler != nullptr"
+    "Contract.Engine.guardMustBeAPageMultipleOfTheInjectedPageSize|mode\\.layout\\.guardBytes != 0 && mode\\.layout\\.guardBytes % pageSize == 0"
+    "Contract.Engine.guardMustNotBeEmpty|mode\\.layout\\.guardBytes != 0 && mode\\.layout\\.guardBytes % pageSize == 0"
+    "Contract.Engine.guardIsAtMostTwoGiB|mode\\.layout\\.guardBytes <= runtime::MaximumGuardBytes"
+    "Contract.Engine.reservationIsWholePages|mode\\.layout\\.reservationBytes % pageSize == 0")
 set(isolineContractCases)
 foreach(contract IN LISTS isolineContractRows)
     string(FIND "${contract}" "|" separator)

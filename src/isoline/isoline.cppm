@@ -109,6 +109,7 @@ using isoline::api::GlobalAddr;
 using isoline::api::GlobalType;
 using isoline::api::GrowRequest;
 using isoline::api::GrowthRecord;
+using isoline::api::GuardPageMode;
 using isoline::api::HeapMemoryAllocator;
 using isoline::api::HostContext;
 using isoline::api::HostCpuFeatureProbe;

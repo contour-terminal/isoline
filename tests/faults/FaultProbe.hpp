@@ -9,8 +9,14 @@
 
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <span>
 #include <string_view>
+
+namespace isoline::execution
+{
+class FaultHandler;
+} // namespace isoline::execution
 
 namespace isoline::faults
 {
@@ -39,6 +45,9 @@ enum class ProbeExit : uint8_t;
 /// (a vectored exception handler, Windows), true.
 [[nodiscard]] bool interceptsFaults();
 
+/// The handler installFaultHandler() installed; null before.
+[[nodiscard]] std::shared_ptr<execution::FaultHandler> installedFaultHandler();
+
 /// Destroys the handler installFaultHandler() installed: it uninstalls (or passes through).
 void destroyFaultHandler();
 
@@ -52,6 +61,7 @@ enum class ProbeExit : uint8_t
     Usage = 2,           ///< No or an unknown scenario.
     InstallFailed = 3,   ///< The handler or a disposition could not be installed.
     NotIntercepting = 4, ///< The handler installed, but a fault signal's disposition is not Isoline's.
+    NotPrepared = 5,     ///< Engine::prepareThread() refused, or left the thread without its stack.
 };
 
 } // namespace isoline::faults
