@@ -419,7 +419,9 @@ TEST_CASE("Interpreter.multipliesAndAddsAsTheReference")
     {
         INFO(value);
         auto const narrow = static_cast<int32_t>(value);
-        auto const args32 = std::vector { i32(narrow), i32(narrow), i32(-narrow) };
+        // The negation wraps, as i32.sub's does: INT32_MIN's has no int32_t.
+        auto const negated = static_cast<int32_t>(0U - static_cast<uint32_t>(narrow));
+        auto const args32 = std::vector { i32(narrow), i32(narrow), i32(negated) };
         CHECK(interpreter32.result(0, args32) == reference32.result(0, args32));
         auto const args64 = std::vector { i64(value), i64(value), i64(value - 1) };
         CHECK(interpreter64.result(0, args64) == reference64.result(0, args64));
