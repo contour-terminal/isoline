@@ -788,7 +788,7 @@ class Invocation final: public runtime::IExceptionRoots
                 return calleeAt(element.address);
             }
             // call() builds an internal callee itself, and resolves only the others here.
-            case CalleeKind::Internal:
+            case CalleeKind::Internal: // uncovered(internal-callee-resolved)
             case CalleeKind::Reference: break;
         }
         // A reference's slots are its tag word, then its address (storeValue()).

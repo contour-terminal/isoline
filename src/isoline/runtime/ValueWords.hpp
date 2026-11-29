@@ -66,16 +66,15 @@ void encodeWords(Value const& value, std::span<uint64_t, 2> words) noexcept;
 /// @param word Its first word.
 inline void assignNumber(Value& value, binary::ValueKind kind, uint64_t word) noexcept
 {
-    switch (kind)
-    {
-        case binary::ValueKind::I32: value.emplace<I32>(I32 { static_cast<uint32_t>(word) }); return;
-        case binary::ValueKind::I64: value.emplace<I64>(I64 { word }); return;
-        case binary::ValueKind::F32: value.emplace<F32>(F32 { static_cast<uint32_t>(word) }); return;
-        case binary::ValueKind::F64:
-        case binary::ValueKind::V128:
-        case binary::ValueKind::Ref: break;
-    }
-    value.emplace<F64>(F64 { word });
+    // The number kinds alone (the precondition): a switch names V128 and Ref too, which no caller passes.
+    if (kind == binary::ValueKind::I32)
+        value.emplace<I32>(I32 { static_cast<uint32_t>(word) });
+    else if (kind == binary::ValueKind::I64)
+        value.emplace<I64>(I64 { word });
+    else if (kind == binary::ValueKind::F32)
+        value.emplace<F32>(F32 { static_cast<uint32_t>(word) });
+    else
+        value.emplace<F64>(F64 { word });
 }
 
 /// numberBits() of any value.

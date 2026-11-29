@@ -139,6 +139,30 @@ TEST_CASE("RawValue.wordsAreTheEncodingOfEveryEngine")
     }
 }
 
+TEST_CASE("RawValue.numberWordsInPlace")
+{
+    // numberBits() and assignNumber(), the entry's in-place forms of numberWord() and numberOf(): a number's
+    // first word, and the number of each kind back from it; a vector or a reference has no number word, so
+    // numberBits() gives 0 and numberOf() none.
+    for (auto const& sample: Samples)
+    {
+        CAPTURE(sample.words[0], sample.words[1]);
+        auto const kind = sample.type.kind;
+        auto const isNumber = isoline::runtime::isNumber(kind);
+        CHECK(isNumber == (slotWidth(slotClassOf(sample.type)) == 1));
+        CHECK(isoline::runtime::numberBits(sample.value) == (isNumber ? sample.words[0] : 0));
+        auto const number = isoline::runtime::numberOf(kind, sample.words[0]);
+        CHECK(number.has_value() == isNumber);
+        if (!isNumber)
+            continue;
+        CHECK(*number == sample.value);
+        // In place, over a value of another kind: the kind is the one asked for.
+        auto value = Value { V128 {} };
+        isoline::runtime::assignNumber(value, kind, sample.words[0]);
+        CHECK(value == sample.value);
+    }
+}
+
 TEST_CASE("RawValue.refEncodingIsCanonical")
 {
     // Two references equal by operator==, built in storage that held different bytes first: whatever

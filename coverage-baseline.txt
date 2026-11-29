@@ -306,9 +306,18 @@
 #
 # P4 Task 15b renamed src/isoline/interpreter/ (the reference oracle) to src/isoline/reference/, then
 # src/isoline/fastinterpreter/ to src/isoline/interpreter/ (FastInterpreter.cpp to Interpreter.cpp); the comments above keep the old paths.
+#
+# Lowered by the P4 pre-PR fix wave, each from the leaner entry and call (8d03a34e..236d2be3), with no line or branch that
+# was covered left uncovered:
+# - src/isoline/runtime/Store.cpp, lines 99.69 to 99.68 and branches 84.92 to 84.61 (633 of 635 and 165 of 195): the
+#   exception-roots registration and Store::memory(), every line and branch covered, moved inline into Store.hpp, so the
+#   file's uncovered lines (the bad-alloc exclusion) and branches (its Requires' failing sides) are a share of fewer.
+# - src/isoline/interpreter/Interpreter.cpp, lines 100.00 to 99.87: resolve()'s `case CalleeKind::Internal:`, which
+#   call() never passes it, is a line of its own since the entry's rework (the internal-callee-resolved exclusion).
 
 exclude src/isoline/c/Error.cpp immortal-error-lifetime the immortal error's holder: constinit, so its constructor runs at compile time, and its destructor, which destroys nothing, runs at exit after the profile is written
 exclude src/isoline/cli/FileAccess.cpp non-utf8-path a path that core::pathFromUtf8 refuses: only Windows refuses one (text that is not UTF-8), and the coverage run is Linux's; SystemFileAccess.files covers it under wine
+exclude src/isoline/interpreter/Interpreter.cpp internal-callee-resolved resolve() of an internal callee: call() builds an internal callee itself and resolves only imports, table elements and references (resolve()'s precondition), so the case is there for the switch's exhaustiveness alone
 exclude src/isoline/interpreter/Listing.cpp unknown-kernel a generic vector operation whose kernel word is no OpcodeTable row's: lowering writes only simdKernelWordOf() of an instruction, so no code holds another
 exclude src/isoline/interpreter/Lowering.cpp code-words-past-32-bits the refusal of a function whose code bound passes 32-bit branch targets: it needs a body past a gigabyte, more than any test can decode, and a budget past 32 GiB
 exclude src/isoline/interpreter/Lowering.cpp materialize-in-slot materialize() of an entry in its slot already: its callers pass only forwarded locals and constants, the entries of the index list and the forwarding chains
@@ -387,7 +396,7 @@ src/isoline/interpreter/Code.cpp               100.00 73.80
 src/isoline/interpreter/Code.hpp               100.00 -
 src/isoline/interpreter/Context.hpp            100.00 100.00
 src/isoline/interpreter/Dispatch.cpp           100.00 100.00
-src/isoline/interpreter/Interpreter.cpp        100.00 91.98
+src/isoline/interpreter/Interpreter.cpp        99.87 91.98
 src/isoline/interpreter/Listing.cpp            97.14 95.12
 src/isoline/interpreter/LittleEndian.hpp       100.00 -
 src/isoline/interpreter/Lowering.cpp           99.58 92.68
@@ -442,7 +451,7 @@ src/isoline/runtime/PollGate.hpp               100.00 92.30
 src/isoline/runtime/RawValue.hpp               100.00 -
 src/isoline/runtime/Segment.hpp                97.72 96.42
 src/isoline/runtime/StableVector.hpp           100.00 100.00
-src/isoline/runtime/Store.cpp                  99.69 84.92
+src/isoline/runtime/Store.cpp                  99.68 84.61
 src/isoline/runtime/Store.hpp                  100.00 78.26
 src/isoline/runtime/Trap.hpp                   100.00 75.00
 src/isoline/runtime/Value.hpp                  100.00 94.44
