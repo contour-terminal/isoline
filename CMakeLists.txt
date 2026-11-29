@@ -57,6 +57,7 @@ include(IsolineShardedTest)
 include(IsolineModules)
 include(IsolineModuleSurface)
 include(IsolineCExports)
+include(IsolineBuildIdentity)
 
 if(ISOLINE_TESTING)
     enable_testing()
