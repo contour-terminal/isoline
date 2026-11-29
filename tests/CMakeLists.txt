@@ -1061,7 +1061,11 @@ set(isolineContractRows
     "Contract.Rewrite.substitutionReplacesOnce|index < _next\\.size\\(\\) && _next\\[index\\] == from"
     "Contract.Rewrite.dropsNoParameterOfTheEntry|!isDropped\\(value\\)"
     "Contract.Lowering.foldedOffsetFitsADisplacement|check\\.offset <= Int32Maximum"
-    "Contract.CodeBuffer.oneFaultSitePerInstruction|faultSiteAdmissionOf\\(offset\\(\\), _faultSites\\) == FaultSiteAdmission::Admitted")
+    "Contract.CodeBuffer.oneFaultSitePerInstruction|faultSiteAdmissionOf\\(offset\\(\\), _faultSites\\) == FaultSiteAdmission::Admitted"
+    "Contract.CodeRegistry.capacityIsNotZero|capacity != 0"
+    "Contract.CodeRegistry.sitesAreSorted|isWellFormed\\(region\\)"
+    "Contract.CodeRegistry.trapExitIsWithinTheRegion|isWellFormed\\(region\\)"
+    "Contract.CodeRegistry.removesOnlyAnOccupiedSlot|index < _states\\.size\\(\\) && _states\\[index\\] == SlotState::Occupied")
 set(isolineContractCases)
 foreach(contract IN LISTS isolineContractRows)
     string(FIND "${contract}" "|" separator)

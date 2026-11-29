@@ -22,6 +22,7 @@ namespace
     constexpr auto TargetTable = std::to_array<TargetRow>({
         { .architecture = Architecture::X64,
           .frameRule = x86_64::X64FrameRule,
+          .registerRoles = x86_64::X64RegisterRoles,
           .create = [](TargetDescription const& description) -> TargetOutcome {
               return x86_64::X64Target::create(description).transform([](x86_64::X64Target target) {
                   return std::unique_ptr<ITarget const> { std::make_unique<x86_64::X64Target>(

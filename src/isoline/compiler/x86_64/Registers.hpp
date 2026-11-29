@@ -22,6 +22,7 @@
 
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
+#include <isoline/compiler/machine/RegisterRoles.hpp>
 #include <isoline/compiler/machine/Registers.hpp>
 
 namespace isoline::compiler::x86_64
@@ -161,6 +162,34 @@ static_assert(
     auto const offset = reg.registerClass == machine::RegisterClass::General ? 0 : RegistersPerFile;
     return RegisterTable[offset + reg.number];
 }
+
+/// The number of the one General register of RegisterTable whose role is @p role.
+/// @param role A pinned role (Require: exactly one General register has it).
+[[nodiscard]] consteval uint8_t generalRegisterOf(RegisterRole role) noexcept
+{
+    auto found = std::optional<uint8_t> {};
+    for (auto const& row: std::span { RegisterTable }.first(RegistersPerFile))
+        if (row.role == role)
+        {
+            Require(!found.has_value());
+            found = row.reg.number;
+        }
+    Require(found.has_value());
+    return *found;
+}
+
+/// The registers x86-64's generated code pins, as the fault handler reads them (TargetRow::registerRoles):
+/// RegisterTable's ExecutionState, InstanceContext and FramePointer rows (r15, r14, rbp).
+inline constexpr auto X64RegisterRoles =
+    machine::RegisterRoles { .executionState = generalRegisterOf(RegisterRole::ExecutionState),
+                             .instanceContext = generalRegisterOf(RegisterRole::InstanceContext),
+                             .framePointer = generalRegisterOf(RegisterRole::FramePointer) };
+
+static_assert(X64RegisterRoles
+                  == machine::RegisterRoles { .executionState = 15,
+                                              .instanceContext = 14,
+                                              .framePointer = 5 },
+              "x86-64 pins r15 (ExecutionState*), r14 (InstanceContext*) and rbp (the frame pointer)");
 
 /// The General registers the allocator assigns, in its order of preference: the ones every convention lets
 /// a call clobber first, so that a short-lived value costs no prologue save, then the ones the internal

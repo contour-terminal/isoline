@@ -14,6 +14,7 @@
 
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
+#include <isoline/compiler/machine/RegisterRoles.hpp>
 #include <isoline/compiler/machine/Target.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 
@@ -23,12 +24,14 @@ namespace isoline::compiler::machine
 /// What a backend's factory makes of a description: its target, or why it cannot serve the description.
 using TargetOutcome = std::expected<std::unique_ptr<ITarget const>, CompileError>;
 
-/// One compiled backend: the architecture it generates code for, its published frame rule, and the factory
-/// of its target.
+/// One compiled backend: the architecture it generates code for, its published frame rule, the registers its
+/// code pins, and the factory of its target.
 struct TargetRow
 {
     Architecture architecture = Architecture::X64; ///< The architecture.
     FrameRule frameRule {}; ///< Its backend's bound on a native frame (ITarget::frameRule()).
+    /// The registers its generated code pins, which the fault handler reads from a native context.
+    RegisterRoles registerRoles {};
     /// The backend's target for @p description, whose architecture is the row's.
     TargetOutcome (*create)(TargetDescription const& description) = nullptr;
 };
