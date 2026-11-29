@@ -881,10 +881,20 @@ TEST_CASE("MemoryBounds.declaredLocalsCostNoLoweringTime")
     // 20'000 functions of 50'000 declared locals each, six bytes a function: lowering costs each the chains
     // it starts, none here, not its locals. With a chain table per function, assigned for every local, it
     // wrote 10^9 heads for a module of 120 KB. Measured against the same functions of one local each, on the
-    // same machine: both load in about the same time.
+    // same machine: both load in about the same time. The two are loaded in turn, and each takes its best of
+    // Runs loads, so that a change of the machine's load falls on both alike and a single slow load decides
+    // nothing.
     constexpr auto Functions = uint32_t { 20'000 };
-    auto const hostile = loadTime(declaredLocalRuns(Functions, 50'000));
-    auto const control = loadTime(declaredLocalRuns(Functions, 1));
+    constexpr auto Runs = 5;
+    auto const hostileBytes = declaredLocalRuns(Functions, 50'000);
+    auto const controlBytes = declaredLocalRuns(Functions, 1);
+    auto hostile = std::chrono::steady_clock::duration::max();
+    auto control = std::chrono::steady_clock::duration::max();
+    for ([[maybe_unused]] auto const run: std::views::iota(0, Runs))
+    {
+        hostile = std::min(hostile, loadTime(hostileBytes));
+        control = std::min(control, loadTime(controlBytes));
+    }
     INFO("hostile " << std::chrono::duration<double>(hostile).count() << " s, control "
                     << std::chrono::duration<double>(control).count() << " s");
     CHECK(hostile < 3 * control);
