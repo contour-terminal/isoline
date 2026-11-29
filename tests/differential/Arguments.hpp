@@ -36,6 +36,15 @@ struct ArgumentContext
     uint64_t memoryBytes = 0; ///< Memory 0's size in bytes; 0 when the instance has none.
 };
 
+/// Whether a call's float arguments may be NaNs.
+enum class ArgumentFloats : uint8_t
+{
+    Any,     ///< Any bits, NaNs of each sign and payload among them: what a generated module is called with.
+    NanFree, ///< No NaN: a NaN's bits made finite, the stream drawn on as for Any (so a seed means the same
+             ///< call otherwise). What lane 2 calls a spec binary with, whose floats no canonicalization
+             ///< guards (P5 Task 18, I3).
+};
+
 /// The arguments of one call, derived from @p stream: per parameter, one of random bits, an edge value of
 /// its type (the tables of Arguments.cpp: zero, the extremes, NaNs of each sign and payload, conversion
 /// bounds), an address at most 16 bytes from memory 0's end, or a count that reaches the store's limits
@@ -44,9 +53,11 @@ struct ArgumentContext
 /// @param stream The numbers.
 /// @param params The parameter types.
 /// @param context What an address aims at.
+/// @param floats Whether a float argument may be a NaN.
 /// @return The arguments, one per parameter.
 [[nodiscard]] std::vector<runtime::Value> argumentsFor(ArgumentStream& stream,
                                                        std::span<binary::ValueType const> params,
-                                                       ArgumentContext const& context);
+                                                       ArgumentContext const& context,
+                                                       ArgumentFloats floats);
 
 } // namespace isoline::differential

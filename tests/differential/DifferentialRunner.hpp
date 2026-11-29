@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "Arguments.hpp"
 #include "Comparison.hpp"
 #include "Observation.hpp"
 #include <isoline/compiler/CompileError.hpp>
@@ -195,11 +196,14 @@ class DifferentialRunner
     /// @param interruptions Data: for each call, the poll index k at which an observer interrupts the store
     ///                      (none by default).
     /// @param observers Which runs are observed: every one unless a fuzzer samples them.
+    /// @param floats Whether a call's float arguments may be NaNs: any, unless the module's floats are not
+    ///               canonicalized and the lane tolerates their NaNs (a spec binary in lane 2).
     DifferentialRunner(std::vector<Participant> participants,
                        Lane lane,
                        runtime::StoreLimits limits,
                        InterruptionPlan interruptions,
-                       ObserverPlan observers = EveryRunObserved);
+                       ObserverPlan observers = EveryRunObserved,
+                       ArgumentFloats floats = ArgumentFloats::Any);
 
     /// Runs @p module, whose floats carry @p nans, on every participant and compares.
     /// @param module The module's bytes. One the harness does not compare (loadForComparison()) agrees.
@@ -253,6 +257,7 @@ class DifferentialRunner
     runtime::StoreLimits _limits;
     InterruptionPlan _interruptions;
     ObserverPlan _observers;
+    ArgumentFloats _floats;
 };
 
 } // namespace isoline::differential

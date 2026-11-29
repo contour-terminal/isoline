@@ -392,6 +392,51 @@ struct SpecPart
     return taken;
 }
 
+/// How a spec binary is compared, lane by lane: its arguments, and the lanes it is left out of.
+struct SpecLanes
+{
+    ArgumentFloats productionFloats = ArgumentFloats::Any; ///< Lane 2's float arguments; lane 1's are any.
+    bool (*isExcluded)(std::string const& what, Lane lane) = nullptr; ///< Whether a lane leaves it out.
+};
+
+/// A spec module a lane leaves out, and why: lane 2 tolerates an operation's NaN as the CPU made it only in a
+/// NaN-valued result, global or memory word (LaneRules), so a module whose own constants or operations make a
+/// NaN that reaches what no such rule excuses (an integer reinterpretation of it, a comparison of its bits,
+/// the x86 default NaN in place of the reference's canonical one) would be red whatever its arguments.
+/// NaN-free arguments (ArgumentFloats::NanFree) keep every other module's lane 2 green whatever its seed.
+struct SpecExclusion
+{
+    std::string_view module; ///< Its path under tests/spec.
+    Lane lane;               ///< The lane that leaves it out.
+    std::string_view reason; ///< What NaN of its own reaches what.
+};
+
+/// Every spec module a lane leaves out. Lane 1 (Deterministic) is exact on every module: no row names it.
+constexpr auto SpecExclusions = std::to_array<SpecExclusion>({
+    { .module = "wasm3/core/float_exprs/float_exprs.856.wasm",
+      .lane = Lane::Production,
+      .reason =
+          "f32/f64.canonical_nan_bitpattern divide floats it reinterprets from its integer arguments, and "
+          "reinterpret the quotient back: a NaN's payload, which lane 2 leaves as the CPU made it, is an "
+          "integer result" },
+});
+
+static_assert(std::ranges::none_of(SpecExclusions,
+                                   [](SpecExclusion const& row) { return row.lane == Lane::Deterministic; }),
+              "lane 1 is exact on every spec module: no exclusion names it");
+
+/// Whether @p lane leaves out the spec binary at @p path (SpecExclusions).
+[[nodiscard]] bool isExcludedSpecModule(std::string const& path, Lane lane)
+{
+    return std::ranges::any_of(SpecExclusions, [&](SpecExclusion const& row) {
+        return row.lane == lane && path.ends_with(row.module);
+    });
+}
+
+/// How a spec selftest compares a binary: NaN-free arguments in lane 2, the exclusions left out.
+constexpr auto SpecSelftestLanes =
+    SpecLanes { .productionFloats = ArgumentFloats::NanFree, .isExcluded = &isExcludedSpecModule };
+
 /// Which engines a case compares with the reference.
 enum class Engines : uint8_t
 {
@@ -432,18 +477,26 @@ void requireNoFinding(std::expected<Verdict, Divergence> const& outcome, std::st
 }
 
 /// Runs @p module on @p engines in both lanes, and fails naming the divergence.
+/// @param lanes For a spec binary: lane 2's float arguments, and the lanes the exclusion table leaves it out
+///              of (whose verdict is reported Agree).
 /// @return The verdict of each lane, in Lane order.
 std::array<Verdict, 2> requireAgreement(std::span<std::byte const> module,
                                         std::span<std::byte const> seed,
                                         InterruptionPlan plan,
                                         std::string const& what,
                                         runtime::StoreLimits const& limits = FuzzLimits,
-                                        Engines engines = Engines::Every)
+                                        Engines engines = Engines::Every,
+                                        SpecLanes lanes = {})
 {
     auto verdicts = std::array<Verdict, 2> {};
     for (auto const lane: EveryLane)
     {
-        auto const runner = DifferentialRunner { participantsOf(engines, lane), lane, limits, plan };
+        if (lanes.isExcluded != nullptr && lanes.isExcluded(what, lane))
+            continue;
+        auto const floats = lane == Lane::Production ? lanes.productionFloats : ArgumentFloats::Any;
+        auto const runner = DifferentialRunner {
+            participantsOf(engines, lane), lane, limits, plan, EveryRunObserved, floats
+        };
         auto const outcome = runner.run(module, seed);
         requireNoFinding(outcome, what);
         verdicts[std::to_underlying(lane)] = verdictOf(outcome);
@@ -471,7 +524,8 @@ TEST_CASE("Differential.agreesOnTheSpecSelftests")
                          interruptionFor(seed),
                          binary.path.string(),
                          FuzzLimits,
-                         Engines::Interpreters);
+                         Engines::Interpreters,
+                         SpecSelftestLanes);
     }
     // Most are invalid or malformed on purpose; the valid ones are compared.
     CHECK(compared * part.stride > 1'000);
@@ -509,8 +563,13 @@ TEST_CASE("Differential.compiledAgreesOnTheSpecSelftests")
             continue;
         ++compared;
         auto const seed = seedBytes(binary.seed);
-        auto const laneVerdicts = requireAgreement(
-            binary.bytes, seed, interruptionFor(seed), binary.path.string(), FuzzLimits, Engines::Compiled);
+        auto const laneVerdicts = requireAgreement(binary.bytes,
+                                                   seed,
+                                                   interruptionFor(seed),
+                                                   binary.path.string(),
+                                                   FuzzLimits,
+                                                   Engines::Compiled,
+                                                   SpecSelftestLanes);
         for (auto const lane: EveryLane)
             ++verdicts[std::to_underlying(lane)][std::to_underlying(laneVerdicts[std::to_underlying(lane)])];
     }
@@ -527,6 +586,41 @@ TEST_CASE("Differential.compiledAgreesOnTheSpecSelftests")
             counts[std::to_underlying(Verdict::Agree)] + counts[std::to_underlying(Verdict::NanPayload)];
         CHECK(ran * 2 > compared);
     }
+}
+
+TEST_CASE("Differential.specLane2HoldsWhateverTheSeed")
+{
+    // A binary added to the suite shifts every later binary's seed by one (SpecBinary::seed): lane 2's green
+    // must not rest on a seed's luck. Every compared binary of this entry's part, on every engine in lane 2,
+    // with its seed shifted by one to SeedShifts: none diverges but those SpecExclusions leaves out, which
+    // are left out whatever the seed.
+    constexpr auto SeedShifts = uint64_t { 4 };
+    auto failures = std::vector<std::string> {};
+    for (auto const& binary: specBinariesOfThisPart().binaries)
+    {
+        if (binary.comparison == SpecComparison::NotCompared
+            || isExcludedSpecModule(binary.path.string(), Lane::Production))
+            continue;
+        for (auto const shift: std::views::iota(uint64_t { 1 }, SeedShifts + 1))
+        {
+            auto const seed = seedBytes(binary.seed + shift);
+            auto const runner = DifferentialRunner {
+                everyEngine(Lane::Production), Lane::Production, FuzzLimits,
+                interruptionFor(seed),         EveryRunObserved, ArgumentFloats::NanFree
+            };
+            if (auto const outcome = runner.run(binary.bytes, seed); !outcome)
+                failures.push_back(std::format("{} (shift {}): {} diverges in {}: expected {}, got {}",
+                                               binary.path.string(),
+                                               shift,
+                                               outcome.error().participant,
+                                               outcome.error().field,
+                                               outcome.error().expected,
+                                               outcome.error().actual));
+        }
+    }
+    for (auto const& failure: failures)
+        UNSCOPED_INFO(failure);
+    CHECK(failures.empty());
 }
 
 TEST_CASE("Differential.reportsAPlantedDivergence")

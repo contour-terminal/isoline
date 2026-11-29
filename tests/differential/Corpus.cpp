@@ -137,7 +137,7 @@ namespace
         if (!instance.memories.empty())
             context.memoryBytes = store.memory(instance.memories.front()).bytes().size();
         auto stream = ArgumentStream { seed, ordinal };
-        call.args = argumentsFor(stream, type.params, context);
+        call.args = argumentsFor(stream, type.params, context, ArgumentFloats::Any);
         auto results = std::vector<runtime::Value>(type.results.size());
         auto const invoked =
             runtime::invokeChecked(store, executor, exported->second.address, call.args, results);

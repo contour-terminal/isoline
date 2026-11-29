@@ -249,6 +249,7 @@ namespace
         runtime::StoreLimits const& limits,
         InterruptionPlan const& interruptions,
         std::span<std::byte const> argumentSeed,
+        ArgumentFloats floats,
         Capture* capture)
     {
         auto const lowered = participant.lowerModule(validated, modeOf(lane));
@@ -327,7 +328,7 @@ namespace
             auto const& [name, function] = functions[index];
             auto stream = ArgumentStream { argumentSeed, ordinal++ };
             auto const& type = store.functionType(function);
-            auto const args = argumentsFor(stream, type.params, contextOf(store, *instance));
+            auto const args = argumentsFor(stream, type.params, contextOf(store, *instance), floats);
             auto results = std::vector<runtime::Value>(type.results.size());
             auto& call = result.calls.emplace_back();
             call.exportName = name;
@@ -355,15 +356,16 @@ namespace
         runtime::StoreLimits const& limits,
         InterruptionPlan const& interruptions,
         std::span<std::byte const> argumentSeed,
+        ArgumentFloats floats,
         Capture* capture = nullptr)
     {
         if (!participant.threadStackBytes)
             return observeHere(
-                participant, validated, lane, mode, limits, interruptions, argumentSeed, capture);
+                participant, validated, lane, mode, limits, interruptions, argumentSeed, floats, capture);
         auto outcome = ObservationOutcome { std::unexpected { LoweringRefusal::Refused } };
         auto const ran = runtime::testing::runOnSmallStack(*participant.threadStackBytes, [&] {
-            outcome =
-                observeHere(participant, validated, lane, mode, limits, interruptions, argumentSeed, capture);
+            outcome = observeHere(
+                participant, validated, lane, mode, limits, interruptions, argumentSeed, floats, capture);
         });
         // A harness fault, never the engine's: no thread of the stack the participant needs.
         Guarantee(ran.has_value());
@@ -593,12 +595,14 @@ DifferentialRunner::DifferentialRunner(std::vector<Participant> participants,
                                        Lane lane,
                                        runtime::StoreLimits limits,
                                        InterruptionPlan interruptions,
-                                       ObserverPlan observers):
+                                       ObserverPlan observers,
+                                       ArgumentFloats floats):
     _participants { std::move(participants) },
     _lane { lane },
     _limits { limits },
     _interruptions { interruptions },
-    _observers { observers }
+    _observers { observers },
+    _floats { floats }
 {
 }
 
@@ -635,7 +639,7 @@ std::expected<std::vector<ParticipantObservation>, Applicability> DifferentialRu
                 .participant = participant.name,
                 .mode = mode,
                 .observation = observeParticipant(
-                    participant, *validated, _lane, mode, _limits, _interruptions, argumentSeed) });
+                    participant, *validated, _lane, mode, _limits, _interruptions, argumentSeed, _floats) });
         }
     }
     return observations;
@@ -712,6 +716,7 @@ std::expected<Verdict, Divergence> DifferentialRunner::compare(
                                                       _limits,
                                                       _interruptions,
                                                       argumentSeed,
+                                                      _floats,
                                                       &captured);
             return std::move(captured.bytes);
         };
