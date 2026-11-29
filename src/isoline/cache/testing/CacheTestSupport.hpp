@@ -69,6 +69,11 @@ template <typename T>
     }
     if (!task.done())
         throwStillSuspended();
+    // What the task queued on its way out, the closes of the descriptors it held among them: on Windows a
+    // file still open cannot be renamed over.
+    while (blocking.drain() + home.drain() != 0)
+    {
+    }
     return task.result();
 }
 
