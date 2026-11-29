@@ -1,0 +1,1106 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <core/Utils.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <memory>
+#include <memory_resource>
+#include <optional>
+#include <print>
+#include <ranges>
+#include <span>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <isoline/Features.hpp>
+#include <isoline/api/Engine.hpp>
+#include <isoline/binary/BodyUnits.hpp>
+#include <isoline/binary/DecodeLimits.hpp>
+#include <isoline/binary/Types.hpp>
+#include <isoline/binary/testing/Code.hpp>
+#include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/x86_64/Target.hpp>
+#include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/runtime/CountingArena.hpp>
+#include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/text/TextError.hpp>
+#include <isoline/text/TopLevel.hpp>
+#include <isoline/validate/ValidatedModule.hpp>
+
+using isoline::binary::FuncType;
+using isoline::binary::I32;
+using isoline::binary::I64;
+using isoline::binary::ValueType;
+using isoline::binary::testing::Bytes;
+using isoline::binary::testing::ModuleBuilder;
+using isoline::compiler::CompileCancellation;
+using isoline::compiler::CompileConfig;
+using isoline::compiler::CompiledCode;
+using isoline::compiler::CompileError;
+using isoline::compiler::CompileErrorCode;
+using isoline::compiler::Compiler;
+using isoline::compiler::compileReservationOf;
+using isoline::execution::testing::hostConfig;
+using isoline::runtime::CountingArena;
+using isoline::runtime::ExecutionMode;
+using isoline::validate::ValidatedModule;
+
+namespace
+{
+
+/// A budget no hostile shape reaches: what bounds the shapes here is the compiler's own accounting, which
+/// the tests read off the arena, while the memory cap of the [.hostile] run bounds what is really allocated.
+constexpr auto LargeBudget = uint64_t { 1 } << 40;
+
+/// One function's window of a compile: from its reservation to the next function's.
+struct FunctionWindow
+{
+    uint64_t reservation = 0; ///< What it reserved.
+    uint64_t baseline = 0;    ///< The bytes allocated when it reserved: the module's, the code so far.
+    uint64_t peak = 0;        ///< The most bytes allocated at once within the window.
+    /// What the window allocated that was still allocated when the next window opened: the artifact's
+    /// containers (the code, its fixups and labels), which grow by doubling; zero for the last window, which
+    /// no window closes.
+    uint64_t kept = 0;
+};
+
+/// Whether a MeasuringArena keeps every allocation it has not seen freed, for each window's kept bytes.
+enum class AllocationTracking : uint8_t
+{
+    Totals,         ///< Totals and peaks only: cheap enough not to slow what it measures.
+    EachAllocation, ///< Every live allocation too, so that each window knows what it kept
+                    ///< (FunctionWindow::kept).
+};
+
+/// A counting arena that also measures what is allocated, reservations aside: per function (each window
+/// opens at a reservation) and for the whole compile. It can cancel a compile from its own thread once a
+/// given allocation is made (cancelAt), or tell another thread (started()).
+class MeasuringArena final: public isoline::runtime::ICountingArena
+{
+  public:
+    explicit MeasuringArena(uint64_t budget,
+                            AllocationTracking tracking = AllocationTracking::Totals) noexcept:
+        _arena { budget, *std::pmr::new_delete_resource() }, _tracking { tracking }
+    {
+    }
+
+    [[nodiscard]] uint64_t budget() const noexcept override { return _arena.budget(); }
+    [[nodiscard]] uint64_t charged() const noexcept override { return _arena.charged(); }
+    [[nodiscard]] uint64_t reserved() const noexcept override { return _arena.reserved(); }
+    [[nodiscard]] uint64_t peak() const noexcept override { return _arena.peak(); }
+    [[nodiscard]] std::expected<void, isoline::runtime::ArenaBudgetExceeded> reserve(
+        uint64_t bytes) noexcept override
+    {
+        if (!_windows.empty())
+            for (auto const& [pointer, allocation]: _live)
+                if (allocation.window == _windows.size() - 1)
+                    _windows.back().kept += allocation.bytes;
+        _windows.push_back(
+            FunctionWindow { .reservation = bytes, .baseline = _allocated, .peak = _allocated, .kept = 0 });
+        return _arena.reserve(bytes);
+    }
+    void release(uint64_t bytes) noexcept override { _arena.release(bytes); }
+    [[nodiscard]] std::optional<isoline::runtime::ArenaRefusal> lastRefusal() const noexcept override
+    {
+        return _arena.lastRefusal();
+    }
+
+    /// Each function's window, in code order.
+    [[nodiscard]] std::span<FunctionWindow const> windows() const noexcept { return _windows; }
+
+    /// The most bytes allocated at once over the compile, reservations aside.
+    [[nodiscard]] uint64_t allocationPeak() const noexcept { return _allocationPeak; }
+
+    /// When the last allocation was made: once a cancelled compile stops working, it only frees.
+    [[nodiscard]] std::chrono::steady_clock::time_point lastAllocation() const noexcept
+    {
+        return _lastAllocation;
+    }
+
+    /// The allocations made so far.
+    [[nodiscard]] uint64_t allocations() const noexcept
+    {
+        return _allocations.load(std::memory_order_acquire);
+    }
+
+  private:
+    void* do_allocate(std::size_t bytes, std::size_t alignment) override
+    {
+        auto* const pointer = _arena.allocate(bytes, alignment);
+        _allocated += bytes;
+        _allocationPeak = std::max(_allocationPeak, _allocated);
+        if (!_windows.empty())
+            _windows.back().peak = std::max(_windows.back().peak, _allocated);
+        _allocations.fetch_add(1, std::memory_order_release);
+        _lastAllocation = std::chrono::steady_clock::now();
+        if (_tracking == AllocationTracking::EachAllocation)
+            _live.emplace(pointer, Allocation { .bytes = bytes, .window = _windows.size() - 1 });
+        return pointer;
+    }
+    void do_deallocate(void* pointer, std::size_t bytes, std::size_t alignment) override
+    {
+        if (_tracking == AllocationTracking::EachAllocation)
+            _live.erase(pointer);
+        _allocated -= bytes;
+        _arena.deallocate(pointer, bytes, alignment);
+    }
+    [[nodiscard]] bool do_is_equal(std::pmr::memory_resource const& other) const noexcept override
+    {
+        return this == &other;
+    }
+
+    /// One allocation not yet freed: its size and the window it was made in (SIZE_MAX before the first).
+    struct Allocation
+    {
+        std::size_t bytes;
+        std::size_t window;
+    };
+
+    CountingArena _arena;
+    AllocationTracking _tracking;
+    std::vector<FunctionWindow> _windows;
+    std::unordered_map<void*, Allocation> _live;
+    std::chrono::steady_clock::time_point _lastAllocation {};
+    uint64_t _allocated = 0;
+    uint64_t _allocationPeak = 0;
+    std::atomic<uint64_t> _allocations { 0 };
+};
+
+/// The module @p builder builds, validated with every feature and the default decode limits.
+[[nodiscard]] std::shared_ptr<ValidatedModule const> validated(ModuleBuilder const& builder)
+{
+    auto module =
+        ValidatedModule::load(builder.build(), isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
+    REQUIRE(module.has_value());
+    return std::move(*module);
+}
+
+/// A compile of @p module for @p config on @p arena.
+[[nodiscard]] std::expected<CompiledCode, CompileError> compileOn(ValidatedModule const& module,
+                                                                  CompileConfig const& config,
+                                                                  isoline::runtime::ICountingArena& arena,
+                                                                  CompileCancellation const& cancellation)
+{
+    auto const target = isoline::compiler::x86_64::X64Target::create(config.target);
+    REQUIRE(target.has_value());
+    return Compiler { config, *target, arena, cancellation }.compile(module);
+}
+
+/// @p count copies of @p piece.
+[[nodiscard]] Bytes repeated(Bytes const& piece, std::size_t count)
+{
+    auto out = Bytes {};
+    out.reserve(piece.size() * count);
+    for ([[maybe_unused]] auto const index: std::views::iota(std::size_t { 0 }, count))
+        out.insert(out.end(), piece.begin(), piece.end());
+    return out;
+}
+
+/// Appends @p piece to @p body.
+void append(Bytes& body, Bytes const& piece)
+{
+    body.insert(body.end(), piece.begin(), piece.end());
+}
+
+/// The block type of the type at @p typeIndex, as a block, loop or if takes it (a non-negative s33).
+[[nodiscard]] Bytes typeIndexBlockType(uint32_t typeIndex)
+{
+    return isoline::binary::testing::encodeS64(typeIndex);
+}
+
+/// 100'000 nested blocks around a nop.
+[[nodiscard]] std::shared_ptr<ValidatedModule const> nestedBlocks()
+{
+    constexpr auto Depth = std::size_t { 100'000 };
+    auto body = repeated({ 0x02, 0x40 }, Depth);
+    body.push_back(0x01);
+    body.insert(body.end(), Depth, 0x0B);
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {}).function(0, {}, std::move(body));
+    return validated(builder);
+}
+
+/// 70 br_tables of 65'520 labels each, every one inside a loop that takes an i32 and a block that gives one:
+/// each label passes the loop's argument on, to the loop (a back edge, polled) or out of the block,
+/// alternately, so that every switch edge is a critical edge with a block argument.
+[[nodiscard]] std::shared_ptr<ValidatedModule const> switchLoops()
+{
+    constexpr auto Tables = std::size_t { 70 };
+    constexpr auto Labels = uint32_t { 65'520 };
+    auto table = Bytes { 0x0E };
+    append(table, isoline::binary::testing::encodeU32(Labels));
+    for (auto const label: std::views::iota(uint32_t { 0 }, Labels))
+        table.push_back(static_cast<uint8_t>(label % 2));
+    table.push_back(0x00);
+    // local.get 0; block (type 1) loop (type 1) local.get 0 br_table … end end drop
+    auto one = Bytes { 0x20, 0x00, 0x02 };
+    append(one, typeIndexBlockType(1));
+    one.push_back(0x03);
+    append(one, typeIndexBlockType(1));
+    append(one, { 0x20, 0x00 });
+    append(one, table);
+    append(one, { 0x0B, 0x0B, 0x1A });
+    auto body = repeated(one, Tables);
+    append(body, { 0x20, 0x00 });
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = { I32 }, .results = { I32 } })
+        .type(FuncType { .params = { I32 }, .results = { I32 } })
+        .function(0, {}, std::move(body));
+    return validated(builder);
+}
+
+/// 50'000 i64 locals, each incremented inside a loop and all of them summed after it into the result: every
+/// one is live across the loop, a loop parameter of its own.
+[[nodiscard]] std::shared_ptr<ValidatedModule const> localsAcrossALoop()
+{
+    constexpr auto Locals = uint32_t { 50'000 };
+    using isoline::binary::testing::localGet;
+    using isoline::binary::testing::localSet;
+    auto body = Bytes { 0x03, 0x40 };
+    for (auto const local: std::views::iota(uint32_t { 1 }, Locals + 1))
+    {
+        append(body, localGet(local));
+        append(body, { 0x42, 0x01, 0x7C }); // i64.const 1, i64.add
+        append(body, localSet(local));
+    }
+    append(body, { 0x20, 0x00, 0x0D, 0x00, 0x0B }); // local.get 0, br_if 0, end
+    append(body, localGet(1));
+    for (auto const local: std::views::iota(uint32_t { 2 }, Locals + 1))
+    {
+        append(body, localGet(local));
+        body.push_back(0x7C);
+    }
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = { I32 }, .results = { I64 } })
+        .function(0, std::vector(Locals, I64), std::move(body));
+    return validated(builder);
+}
+
+/// 100'000 nested loops around 50'000 distinct local.sets: 5 × 10⁹ loop parameters, uncapped.
+[[nodiscard]] std::shared_ptr<ValidatedModule const> loopsAroundSets()
+{
+    constexpr auto Depth = std::size_t { 100'000 };
+    constexpr auto Locals = uint32_t { 50'000 };
+    auto body = repeated({ 0x03, 0x40 }, Depth);
+    for (auto const local: std::views::iota(uint32_t { 0 }, Locals))
+    {
+        append(body, { 0x41, 0x00 });
+        append(body, isoline::binary::testing::localSet(local));
+    }
+    body.insert(body.end(), Depth, 0x0B);
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {}).function(0, std::vector(Locals, I32), std::move(body));
+    return validated(builder);
+}
+
+/// An if whose two arms set 10'000 locals to different constants, all read after it: 10'000 block
+/// parameters at the merge.
+[[nodiscard]] std::shared_ptr<ValidatedModule const> wideMerge()
+{
+    constexpr auto Locals = uint32_t { 10'000 };
+    using isoline::binary::testing::localGet;
+    using isoline::binary::testing::localSet;
+    auto body = Bytes { 0x20, 0x00, 0x04, 0x40 };
+    for (auto const local: std::views::iota(uint32_t { 1 }, Locals + 1))
+    {
+        append(body, { 0x41, 0x01 });
+        append(body, localSet(local));
+    }
+    body.push_back(0x05);
+    for (auto const local: std::views::iota(uint32_t { 1 }, Locals + 1))
+    {
+        append(body, { 0x41, 0x02 });
+        append(body, localSet(local));
+    }
+    body.push_back(0x0B);
+    append(body, localGet(1));
+    for (auto const local: std::views::iota(uint32_t { 2 }, Locals + 1))
+    {
+        append(body, localGet(local));
+        body.push_back(0x6A);
+    }
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = { I32 }, .results = { I32 } })
+        .function(0, std::vector(Locals, I32), std::move(body));
+    return validated(builder);
+}
+
+/// @p count functions of the type of 1'000 i64 parameters and no result, each empty: almost nothing of the
+/// module per function, and the most an entry adapter moves.
+[[nodiscard]] std::shared_ptr<ValidatedModule const> manyTinyFunctions(uint32_t count,
+                                                                       std::vector<ValueType> params)
+{
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = std::move(params), .results = {} });
+    for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, count))
+        builder.function(0, {}, {});
+    return validated(builder);
+}
+
+/// A hostile shape, by name, and what becomes of it.
+struct HostileShape
+{
+    std::string_view name;                            ///< What it is.
+    std::shared_ptr<ValidatedModule const> (*make)(); ///< Its module, of one function.
+    /// The named error a compile refuses it with whatever its budget and artifact cap; none when it compiles.
+    std::optional<CompileErrorCode> refusal = std::nullopt;
+    /// The named error a compile under the default LoadLimits::maxCompileBytes and CompileLimits refuses it
+    /// with; none when it compiles there.
+    std::optional<CompileErrorCode> defaultRefusal = std::nullopt;
+};
+
+/// Review Focus 5's shapes, one function each.
+std::vector<HostileShape> const& hostileShapes()
+{
+    // Under the default budget: the nested blocks compile; the switches, the locals and the loops are past
+    // maxCompileBytes, refused before any of their work; the merge's spills are past the artifact cap.
+    constexpr auto PastTheBudget = CompileErrorCode::BudgetExceeded;
+    static auto const shapes = std::vector<HostileShape> {
+        { .name = "100'000 nested blocks", .make = &nestedBlocks },
+        { .name = "70 br_tables of 65'520 labels to a loop with an argument",
+          .make = &switchLoops,
+          .defaultRefusal = PastTheBudget },
+        { .name = "50'000 locals live across a loop",
+          .make = &localsAcrossALoop,
+          .defaultRefusal = PastTheBudget },
+        { .name = "100'000 nested loops around 50'000 local.sets",
+          .make = &loopsAroundSets,
+          .refusal = CompileErrorCode::TooManyBlockParameters,
+          .defaultRefusal = PastTheBudget },
+        { .name = "10'000 block parameters at a merge",
+          .make = &wideMerge,
+          .defaultRefusal = CompileErrorCode::ArtifactTooLarge },
+    };
+    return shapes;
+}
+
+/// Limits whose artifact cap no shape reaches: what a measurement of the compile memory compiles under.
+[[nodiscard]] CompileConfig uncappedConfig(ExecutionMode mode = ExecutionMode::Production)
+{
+    auto config = hostConfig(mode, {});
+    config.limits.artifactBytesFloor = std::numeric_limits<uint32_t>::max();
+    return config;
+}
+
+/// What a compile of @p module on @p arena has measured, for a failure's message.
+[[nodiscard]] std::string describe(std::expected<CompiledCode, CompileError> const& compiled,
+                                   MeasuringArena const& arena,
+                                   isoline::binary::Function const& function)
+{
+    auto const outcome = compiled ? std::format("{} bytes of code", compiled->code.size())
+                                  : isoline::compiler::describe(compiled.error());
+    return std::format("{}; {} units, reservation {}, allocation peak {}, arena peak {}",
+                       outcome,
+                       isoline::binary::bodyUnits(function),
+                       compileReservationOf(function),
+                       arena.allocationPeak(),
+                       arena.peak());
+}
+
+} // namespace
+
+TEST_CASE("Hostile.hostileShapesStayWithinTheBudget", "[.hostile]")
+{
+    // Review Focus 5. Under the default limits each shape compiles, or is refused with its named error, never
+    // past LoadLimits::maxCompileBytes. On a budget and an artifact cap no shape reaches, what each allocates
+    // stays within the bound its function reserved (its units' weights, CompileWeights, and
+    // CompileFunctionOverheadBytes), which was charged before any of its work and covers all of it, the code
+    // buffer included. Both modes: Deterministic adds a countdown to every poll. Run capped
+    // (tests/CMakeLists.txt's isoline_hostile).
+    auto const defaultBudget = isoline::api::LoadLimits {}.maxCompileBytes;
+    for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
+        for (auto const& shape: hostileShapes())
+        {
+            auto const module = shape.make();
+            auto const& function = module->module().code.front();
+            auto const units = isoline::binary::bodyUnits(function);
+            INFO((mode == ExecutionMode::Production ? "Production" : "Deterministic"));
+            {
+                auto arena = MeasuringArena { defaultBudget };
+                auto const compiled = compileOn(*module, hostConfig(mode, {}), arena, CompileCancellation {});
+                INFO(shape.name << " under the defaults: " << describe(compiled, arena, function));
+                CHECK(compiled.has_value() == !shape.defaultRefusal.has_value());
+                if (!compiled && shape.defaultRefusal)
+                {
+                    CHECK(compiled.error().code == *shape.defaultRefusal);
+                    CHECK(compiled.error().function == 0);
+                }
+                CHECK(arena.peak() <= defaultBudget);
+                CHECK(arena.charged() == 0);
+            }
+            auto arena = MeasuringArena { LargeBudget };
+            auto const compiled = compileOn(*module, uncappedConfig(mode), arena, CompileCancellation {});
+            INFO(shape.name << ": " << describe(compiled, arena, function));
+            CHECK(compiled.has_value() == !shape.refusal.has_value());
+            if (!compiled && shape.refusal)
+                CHECK(compiled.error().code == *shape.refusal);
+            std::println("{} ({}): {} units, {} bytes allocated at the peak, {} per unit",
+                         shape.name,
+                         mode == ExecutionMode::Production ? "Production" : "Deterministic",
+                         units,
+                         arena.allocationPeak(),
+                         arena.allocationPeak() / std::max(units, uint64_t { 1 }));
+            CHECK(arena.allocationPeak() <= compileReservationOf(function));
+            CHECK(arena.peak() >= compileReservationOf(function));
+            CHECK(arena.charged() == 0);
+        }
+}
+
+namespace
+{
+
+/// One measurement of the weight column: a body of @p repetitions copies of @p piece (and @p locals declared
+/// locals), whose units of @p weightClass are what it measures. What a probe's function allocates, less the
+/// weights of its units of other classes, is its class's share; each class's weight (CompileWeights) is the
+/// most share per unit of any of its probes, with half again of headroom.
+struct WeightProbe
+{
+    isoline::compiler::CompileWeightClass weightClass; ///< What it measures.
+    std::string_view name;                             ///< What its piece is.
+    std::string_view piece;                            ///< One copy of its body's piece, stack-neutral.
+    std::size_t repetitions = 0;                       ///< How many copies its body holds.
+    uint32_t locals = 0;                               ///< The i64 locals it declares beyond the prelude's.
+};
+
+/// The module every probe's function lives in: $probe (params 0–1 i32, 2 i64, 3 f64; local 4 i32), first,
+/// so that its window is the first, then what its pieces reach.
+constexpr auto ProbeModuleBefore = std::string_view { R"wat((module
+    (type $none (func))
+    (type $two (func (param i32 i32) (result i32)))
+    (type $twenty (func (param i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 f64 f64 f64 f64 f64 f64 f64 f64 f64 f64)
+                        (result i64)))
+    (import "env" "imported" (table $imported 1 funcref))
+    (memory 1)
+    (table $table 4 funcref)
+    (global $global (mut i32) (i32.const 0))
+    (data $data "abcdefgh")
+    (elem $element func $callee)
+    (func $probe (param i32 i32 i64 f64) (result i32) (local i32))wat" };
+
+/// What follows $probe's locals and body.
+constexpr auto ProbeModuleAfter = std::string_view { R"wat( local.get 0)
+    (func $callee (type $two) local.get 0)
+    (func $nothing (type $none))
+    (func $wide (type $twenty) i64.const 0)))wat" };
+
+/// Twenty arguments to $wide: ten i64, ten f64, the most a Wasm call passes in registers and then some.
+constexpr auto WideCall = "local.get 2 local.get 2 local.get 2 local.get 2 local.get 2 local.get 2 local.get "
+                          "2 local.get 2 local.get 2 "
+                          "local.get 2 local.get 3 local.get 3 local.get 3 local.get 3 local.get 3 local.get "
+                          "3 local.get 3 local.get 3 "
+                          "local.get 3 local.get 3 call $wide local.set 2";
+
+/// A br_table of 1'000 labels, alternating between two blocks.
+[[nodiscard]] std::string wideSwitch()
+{
+    auto labels = std::string {};
+    for (auto const label: std::views::iota(0, 1'000))
+        labels += label % 2 == 0 ? " 0" : " 1";
+    return "block block local.get 0 br_table" + labels + " 0 end end";
+}
+
+/// Every probe of the weight column, by class.
+std::vector<WeightProbe> const& weightProbes()
+{
+    using isoline::compiler::CompileWeightClass;
+    static auto const wideSwitchPiece = wideSwitch();
+    static auto const probes = std::vector<WeightProbe> {
+        { CompileWeightClass::Plain,
+          "arithmetic",
+          "local.get 0 local.get 1 i32.add local.get 1 i32.mul local.set 0",
+          20'000 },
+        { CompileWeightClass::MemoryAccess,
+          "loads and stores",
+          "local.get 0 local.get 0 i32.load offset=4 i32.store offset=8 local.get 0 i64.load32_u local.set 2",
+          20'000 },
+        { CompileWeightClass::Plain,
+          "branches",
+          "block local.get 0 br_if 0 local.get 1 local.set 0 end",
+          20'000 },
+        { CompileWeightClass::Plain,
+          "ifs",
+          "local.get 0 if local.get 1 local.set 0 else local.get 0 local.set 1 end",
+          20'000 },
+        { CompileWeightClass::CheckedArithmetic,
+          "trapping conversions and divisions",
+          "local.get 3 i32.trunc_f64_s local.get 2 i64.const 3 i64.div_s i32.wrap_i64 i32.add local.set 0",
+          5'000 },
+        { CompileWeightClass::CheckedArithmetic,
+          "remainders and saturating conversions",
+          "local.get 0 local.get 1 i32.rem_u local.get 3 i64.trunc_sat_f64_u i32.wrap_i64 i32.add local.set "
+          "0",
+          5'000 },
+        { CompileWeightClass::Plain,
+          "selects",
+          "local.get 0 local.get 1 local.get 0 select local.set 0",
+          20'000 },
+        { CompileWeightClass::Plain,
+          "globals",
+          "global.get $global i32.const 1 i32.add global.set $global",
+          20'000 },
+        { CompileWeightClass::SwitchLabel, "br_tables of 1'000 labels", wideSwitchPiece, 100 },
+        { CompileWeightClass::Local, "49'000 unused i64 locals", "", 0, 49'000 },
+        { CompileWeightClass::Plain, "empty loops", "loop end", 20'000 },
+        { CompileWeightClass::Plain,
+          "countdown loops",
+          "loop local.get 0 i32.const 1 i32.sub local.tee 0 br_if 0 end",
+          10'000 },
+        { CompileWeightClass::StubCall, "data.drops", "data.drop $data", 20'000 },
+        { CompileWeightClass::StubCall,
+          "memory.fill",
+          "local.get 0 local.get 1 local.get 0 memory.fill",
+          10'000 },
+        { CompileWeightClass::StubCall,
+          "memory.copy",
+          "local.get 0 local.get 1 local.get 0 memory.copy",
+          10'000 },
+        { CompileWeightClass::StubCall,
+          "memory.fill and memory.copy of constants",
+          "i32.const 0 i32.const 255 i32.const 64 memory.fill i32.const 64 i32.const 0 i32.const 64 "
+          "memory.copy",
+          5'000 },
+        { CompileWeightClass::StubCall,
+          "memory.init",
+          "local.get 0 local.get 1 local.get 0 memory.init $data",
+          10'000 },
+        { CompileWeightClass::StubCall, "memory.grow", "local.get 0 memory.grow local.set 0", 10'000 },
+        { CompileWeightClass::StubCall,
+          "table.grow",
+          "ref.null func local.get 0 table.grow $table local.set 0",
+          10'000 },
+        { CompileWeightClass::StubCall,
+          "table.get of an import",
+          "local.get 0 table.get $imported drop",
+          10'000 },
+        { CompileWeightClass::Plain,
+          "f64.floor without SSE4.1",
+          "local.get 3 f64.floor local.set 3",
+          20'000 },
+        { CompileWeightClass::Call,
+          "calls of two arguments",
+          "local.get 0 local.get 1 call $callee local.set 0",
+          10'000 },
+        { CompileWeightClass::Call, "calls of twenty arguments", WideCall, 5'000 },
+        { CompileWeightClass::Call, "calls of no argument", "call $nothing", 20'000 },
+        { CompileWeightClass::CallIndirect,
+          "call_indirects of two arguments",
+          "local.get 0 local.get 1 i32.const 0 call_indirect (type $two) local.set 0",
+          10'000 },
+        { CompileWeightClass::CallIndirect,
+          "call_indirects of no argument",
+          "i32.const 0 call_indirect (type $none)",
+          10'000 },
+    };
+    return probes;
+}
+
+/// The module of @p probe.
+[[nodiscard]] std::shared_ptr<ValidatedModule const> moduleOf(WeightProbe const& probe)
+{
+    auto wat = std::string { ProbeModuleBefore };
+    if (probe.locals != 0)
+    {
+        wat += " (local";
+        for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, probe.locals))
+            wat += " i64";
+        wat += ")";
+    }
+    for ([[maybe_unused]] auto const index: std::views::iota(std::size_t { 0 }, probe.repetitions))
+        wat.append(" ").append(probe.piece);
+    wat += ProbeModuleAfter;
+    auto const bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
+    INFO(probe.name << ": " << (bytes ? std::string {} : isoline::text::specMessage(bytes.error()))
+                    << " at line " << (bytes ? 0 : bytes.error().position.line) << ", column "
+                    << (bytes ? 0 : bytes.error().position.column));
+    REQUIRE(bytes.has_value());
+    auto module = ValidatedModule::load(*bytes, isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
+    REQUIRE(module.has_value());
+    return std::move(*module);
+}
+
+/// How many units of @p weightClass @p function has.
+[[nodiscard]] uint64_t unitsOf(isoline::binary::Function const& function,
+                               isoline::compiler::CompileWeightClass weightClass)
+{
+    using isoline::compiler::CompileWeightClass;
+    if (weightClass == CompileWeightClass::SwitchLabel)
+        return function.brTableLabels.size();
+    if (weightClass == CompileWeightClass::Local)
+        return function.localCount;
+    return static_cast<uint64_t>(std::ranges::count_if(function.body, [&](auto const& instruction) {
+        return isoline::compiler::classOf(instruction.opcode) == weightClass;
+    }));
+}
+
+} // namespace
+
+TEST_CASE("Hostile.eachWeightClassStaysWithinItsWeight", "[.hostile]")
+{
+    // The weight column (CompileWeights), measured: each probe's function allocates, from its reservation on
+    // and its code included, no more than its class's weight per unit of the class, the whole allocation
+    // counted against those units alone; and so within its reservation. It prints what it measured, which
+    // docs/compiler.md's table records; a weight is the most of its class's probes with half again of
+    // headroom. Both modes: Deterministic adds a countdown to every poll.
+    for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
+        for (auto const& probe: weightProbes())
+        {
+            auto const module = moduleOf(probe);
+            auto const& function = module->module().code.front();
+            auto arena = MeasuringArena { LargeBudget };
+            auto const compiled = compileOn(*module, uncappedConfig(mode), arena, CompileCancellation {});
+            INFO(probe.name << (mode == ExecutionMode::Production ? " (Production)" : " (Deterministic)")
+                            << ": "
+                            << (compiled ? std::string { "compiled" }
+                                         : isoline::compiler::describe(compiled.error())));
+            REQUIRE(compiled.has_value());
+            REQUIRE(arena.windows().size() == 4);
+            auto const& window = arena.windows().front();
+            auto const allocated = window.peak - window.baseline;
+            auto const units = unitsOf(function, probe.weightClass);
+            REQUIRE(units > 0);
+            auto const weight =
+                isoline::compiler::CompileWeights[static_cast<std::size_t>(probe.weightClass)];
+            // The class's share: the allocation less the weights of the function's other units.
+            auto const reservation = isoline::compiler::compileReservationOf(function);
+            auto const others =
+                reservation - isoline::compiler::CompileFunctionOverheadBytes - (units * weight.bytesPerUnit);
+            auto const perUnit = (allocated > others ? allocated - others : 0) / units;
+            std::println("weight probe {} ({}): {} units of {}, {} bytes allocated, {} per unit (weight {})",
+                         probe.name,
+                         mode == ExecutionMode::Production ? "Production" : "Deterministic",
+                         units,
+                         weight.name,
+                         allocated,
+                         perUnit,
+                         weight.bytesPerUnit);
+            CHECK(perUnit <= weight.bytesPerUnit);
+            CHECK(allocated <= reservation);
+        }
+}
+
+TEST_CASE("Hostile.compilesLargeOrdinaryFunctionsUnderTheDefaultBudget", "[.hostile]")
+{
+    // The reservation refuses no ordinary function (Task 18's ruling): under the default
+    // LoadLimits::maxCompileBytes and CompileLimits, a function of 200'000 plain units (arithmetic, branches,
+    // ifs, selects and global accesses) and one of 50'000 units of calls of two arguments (a call every
+    // fourth unit) compile, each reserving no more than the budget and allocating no more than it reserved.
+    using isoline::compiler::CompileWeightClass;
+    auto const plain =
+        std::string { "local.get 0 local.get 1 i32.add local.get 1 i32.mul local.set 0 "
+                      "block local.get 0 br_if 0 local.get 1 local.set 0 end "
+                      "local.get 0 if local.get 1 local.set 0 else local.get 0 local.set 1 end "
+                      "local.get 0 local.get 1 local.get 0 select local.set 0 "
+                      "global.get $global i32.const 1 i32.add global.set $global" };
+    auto const calls = std::string { "local.get 0 local.get 1 call $callee local.set 0" };
+    struct Ordinary
+    {
+        std::string_view name;
+        WeightProbe probe;
+        uint64_t units;
+    };
+    auto const budget = isoline::api::LoadLimits {}.maxCompileBytes;
+    for (auto const& [name, probe, units]:
+         { Ordinary { "200'000 plain units", { CompileWeightClass::Plain, "plain", plain, 6'897 }, 200'000 },
+           Ordinary {
+               "50'000 units of calls", { CompileWeightClass::Call, "calls", calls, 12'500 }, 50'000 } })
+    {
+        auto const module = moduleOf(probe);
+        auto const& function = module->module().code.front();
+        auto arena = MeasuringArena { budget };
+        auto const compiled =
+            compileOn(*module, hostConfig(ExecutionMode::Production, {}), arena, CompileCancellation {});
+        INFO(name << ": " << describe(compiled, arena, function));
+        CHECK(isoline::binary::bodyUnits(function) >= units);
+        CHECK(compileReservationOf(function) <= budget);
+        CHECK(compiled.has_value());
+        CHECK(arena.windows().front().peak - arena.windows().front().baseline
+              <= compileReservationOf(function));
+        std::println("{}: {} units, reservation {} of a {}-byte budget, arena peak {}",
+                     name,
+                     isoline::binary::bodyUnits(function),
+                     compileReservationOf(function),
+                     budget,
+                     arena.peak());
+    }
+}
+
+TEST_CASE("Hostile.manyTinyFunctionsStayWithinTheArtifactCap", "[.hostile]")
+{
+    // Task 16's carry: the functions of a module that adds almost nothing per function, and whose entry
+    // adapters move the most a signature can: compiled within the artifact cap or refused ArtifactTooLarge,
+    // never past it.
+    auto const config = hostConfig(ExecutionMode::Production, {});
+    struct Shape
+    {
+        std::string_view name;
+        uint32_t functions;
+        std::vector<ValueType> params;
+    };
+    for (auto const& [name, functions, params]:
+         { Shape { "20'000 empty functions", 20'000, {} },
+           Shape { "2'000 empty functions of 1'000 parameters", 2'000, std::vector(1'000, I64) } })
+    {
+        auto const module = manyTinyFunctions(functions, params);
+        auto const cap = isoline::compiler::artifactCapOf(
+            config.limits, module->sourceBytes(), module->module().functions.size(), 0);
+        auto arena = MeasuringArena { LargeBudget };
+        auto const compiled = compileOn(*module, config, arena, CompileCancellation {});
+        INFO(name << ": cap " << cap << ", "
+                  << (compiled ? std::format("{} bytes of code", compiled->code.size())
+                               : isoline::compiler::describe(compiled.error())));
+        if (compiled)
+            CHECK(compiled->code.size() <= cap);
+        else
+            CHECK(compiled.error().code == CompileErrorCode::ArtifactTooLarge);
+        CHECK(arena.charged() == 0);
+    }
+}
+
+TEST_CASE("Hostile.refusesPastTheMemoryBudget", "[.hostile]")
+{
+    // maxCompileBytes of 1 MiB and 50'000 locals live across a loop: refused BudgetExceeded in that function,
+    // the arena never past its budget, and nothing left charged (ASan's leak check sees nothing either).
+    auto const budget = uint64_t { 1 } << 20;
+    auto const module = localsAcrossALoop();
+    auto arena = MeasuringArena { budget };
+    auto const compiled =
+        compileOn(*module, hostConfig(ExecutionMode::Production, {}), arena, CompileCancellation {});
+    REQUIRE_FALSE(compiled.has_value());
+    CHECK(compiled.error().code == CompileErrorCode::BudgetExceeded);
+    CHECK(compiled.error().function == 0);
+    CHECK(compiled.error().limit == budget);
+    CHECK(arena.peak() <= budget);
+    CHECK(arena.charged() == 0);
+}
+
+TEST_CASE("Hostile.refusesPastTheArtifactCap")
+{
+    // A module whose code outgrows its cap is refused ArtifactTooLarge at the function past it, before the
+    // next function is compiled, and the cap it names is the module's.
+    auto config = hostConfig(ExecutionMode::Production, {});
+    config.limits.artifactBytesPerFunction = 0;
+    auto const module = manyTinyFunctions(2'000, std::vector(1'000, I64));
+    auto const cap = isoline::compiler::artifactCapOf(
+        config.limits, module->sourceBytes(), module->module().functions.size(), 0);
+    auto arena = MeasuringArena { LargeBudget };
+    auto const compiled = compileOn(*module, config, arena, CompileCancellation {});
+    REQUIRE_FALSE(compiled.has_value());
+    CHECK(compiled.error().code == CompileErrorCode::ArtifactTooLarge);
+    CHECK(compiled.error().limit == cap);
+    CHECK(compiled.error().requested > cap);
+    CHECK(arena.charged() == 0);
+}
+
+TEST_CASE("Hostile.refusesAnOversizedBody")
+{
+    // maxFunctionBodyUnits of 1'000: the second function's 1'001 units are refused FunctionTooLarge, naming
+    // it, before its bound is reserved.
+    auto config = hostConfig(ExecutionMode::Production, {});
+    config.limits.maxFunctionBodyUnits = 1'000;
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {})
+        .function(0, {}, repeated({ 0x01 }, 999))
+        .function(0, {}, repeated({ 0x01 }, 1'000));
+    auto const module = validated(builder);
+    auto arena = MeasuringArena { LargeBudget };
+    auto const compiled = compileOn(*module, config, arena, CompileCancellation {});
+    REQUIRE_FALSE(compiled.has_value());
+    CHECK(compiled.error().code == CompileErrorCode::FunctionTooLarge);
+    CHECK(compiled.error().function == 1);
+    CHECK(compiled.error().requested == 1'001);
+    CHECK(compiled.error().limit == 1'000);
+    CHECK(arena.windows().size() == 1);
+    CHECK(arena.charged() == 0);
+}
+
+TEST_CASE("Hostile.refusesTheLargestBodyPastTheDefaultBudget", "[.hostile]")
+{
+    // A body of the decoder's largest size (7'654'321 bytes, the JS API's limit): within
+    // maxFunctionBodyUnits, its bound is past the default maxCompileBytes, so it is refused BudgetExceeded
+    // before any of its work.
+    constexpr auto BodyBytes = std::size_t { 7'654'321 };
+    auto builder = ModuleBuilder {};
+    // The body's size counts its locals' vector (one byte) and its end (one byte) too.
+    builder.type(FuncType {}).function(0, {}, repeated({ 0x01 }, BodyBytes - 2));
+    auto const module = validated(builder);
+    auto const budget = isoline::api::LoadLimits {}.maxCompileBytes;
+    auto arena = MeasuringArena { budget };
+    auto const compiled =
+        compileOn(*module, hostConfig(ExecutionMode::Production, {}), arena, CompileCancellation {});
+    REQUIRE_FALSE(compiled.has_value());
+    CHECK(compiled.error().code == CompileErrorCode::BudgetExceeded);
+    CHECK(compiled.error().requested == compileReservationOf(module->module().code.front()));
+    CHECK(arena.allocationPeak() < uint64_t { 1 } << 20);
+    CHECK(arena.charged() == 0);
+}
+
+namespace
+{
+
+/// A function of @p additions i32.adds chained onto its parameter: two IR instructions each, all in one
+/// block.
+[[nodiscard]] std::shared_ptr<ValidatedModule const> additionChain(std::size_t additions)
+{
+    auto body = Bytes { 0x20, 0x00 };
+    append(body, repeated({ 0x41, 0x01, 0x6A }, additions));
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = { I32 }, .results = { I32 } }).function(0, {}, std::move(body));
+    return validated(builder);
+}
+
+/// What a compile cancelled from another thread came to.
+struct CancelledCompile
+{
+    std::expected<CompiledCode, CompileError> outcome; ///< Cancelled, or the code when it was done first.
+    std::chrono::nanoseconds stopped;                  ///< From the cancellation to its last allocation.
+    std::chrono::nanoseconds returned;                 ///< From the cancellation to its return.
+    uint64_t charged;                                  ///< What its arena still charged after it.
+};
+
+/// The allocations a whole compile of @p module makes.
+[[nodiscard]] uint64_t allocationsOf(ValidatedModule const& module, CompileConfig const& config)
+{
+    auto whole = MeasuringArena { LargeBudget };
+    auto const compiled = compileOn(module, config, whole, CompileCancellation {});
+    INFO((compiled ? std::string {} : isoline::compiler::describe(compiled.error())));
+    REQUIRE(compiled.has_value());
+    return whole.allocations();
+}
+
+/// Compiles @p module on this thread while another one cancels it once the compile has made @p at
+/// allocations; the two meet only through the arena's atomic count and the cancellation flag.
+[[nodiscard]] CancelledCompile cancelFromAnotherThread(ValidatedModule const& module,
+                                                       CompileConfig const& config,
+                                                       uint64_t at)
+{
+    auto arena = MeasuringArena { LargeBudget };
+    auto cancellation = CompileCancellation {};
+    auto cancelledAt = std::chrono::steady_clock::time_point {};
+    auto canceller = std::thread { [&] {
+        while (arena.allocations() < at)
+            std::this_thread::yield();
+        cancelledAt = std::chrono::steady_clock::now();
+        cancellation.cancel();
+    } };
+    auto outcome = compileOn(module, config, arena, cancellation);
+    auto const returnedAt = std::chrono::steady_clock::now();
+    canceller.join();
+    return CancelledCompile { .outcome = std::move(outcome),
+                              .stopped = arena.lastAllocation() - cancelledAt,
+                              .returned = returnedAt - cancelledAt,
+                              .charged = arena.charged() };
+}
+
+} // namespace
+
+TEST_CASE("Hostile.cancelsFromAnotherThread", "[threading]")
+{
+    // A function of 200'000 IR instructions, cancelled from another thread at a quarter, half and three
+    // quarters of its compile's allocations: each fails Cancelled with nothing left charged.
+    auto const module = additionChain(100'000);
+    auto const config = hostConfig(ExecutionMode::Production, {});
+    auto const allocations = allocationsOf(*module, config);
+    auto cancelledRuns = 0;
+    for (auto const quarter: std::views::iota(uint64_t { 1 }, uint64_t { 4 }))
+    {
+        auto const cancelled = cancelFromAnotherThread(*module, config, allocations * quarter / 4);
+        INFO("cancelled at allocation " << allocations * quarter / 4 << " of " << allocations);
+        CHECK(cancelled.charged == 0);
+        if (cancelled.outcome)
+            continue; // Past the last poll: nothing left to stop.
+        CHECK(cancelled.outcome.error().code == CompileErrorCode::Cancelled);
+        ++cancelledRuns;
+    }
+    CHECK(cancelledRuns >= 2);
+}
+
+namespace
+{
+
+/// A function of @p pieces blocks in a row, each a br_if out of it around a local.set: two blocks of a few
+/// instructions per piece, so that every block-proportional walk of the compile (dominators, loop nesting,
+/// layout, liveness, the allocator's tails, the encoder) is long, and so are the ones that allocate nothing.
+[[nodiscard]] std::shared_ptr<ValidatedModule const> blockChain(std::size_t pieces)
+{
+    // block, local.get 0, br_if 0, local.get 1, local.set 0, end
+    auto body = repeated({ 0x02, 0x40, 0x20, 0x00, 0x0D, 0x00, 0x20, 0x01, 0x21, 0x00, 0x0B }, pieces);
+    append(body, { 0x20, 0x00 });
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = { I32, I32 }, .results = { I32 } }).function(0, {}, std::move(body));
+    return validated(builder);
+}
+
+/// Compiles @p module on this thread while another one cancels it @p after the compile started.
+[[nodiscard]] CancelledCompile cancelAfter(ValidatedModule const& module,
+                                           CompileConfig const& config,
+                                           std::chrono::nanoseconds after)
+{
+    auto arena = MeasuringArena { LargeBudget };
+    auto cancellation = CompileCancellation {};
+    auto const started = std::chrono::steady_clock::now();
+    auto cancelledAt = started + after;
+    auto canceller = std::thread { [&] {
+        std::this_thread::sleep_until(cancelledAt);
+        cancelledAt = std::chrono::steady_clock::now();
+        cancellation.cancel();
+    } };
+    auto outcome = compileOn(module, config, arena, cancellation);
+    auto const returnedAt = std::chrono::steady_clock::now();
+    canceller.join();
+    return CancelledCompile { .outcome = std::move(outcome),
+                              .stopped = arena.lastAllocation() - cancelledAt,
+                              .returned = returnedAt - cancelledAt,
+                              .charged = arena.charged() };
+}
+
+} // namespace
+
+TEST_CASE("Hostile.cancelsALargeFunctionPromptly", "[.perf]")
+{
+    // A function of 600'000 blocks, cancelled from another thread at each eighth of the time an uncancelled
+    // compile of it takes (the quicker of two), so that the cancellation lands in every phase, the walks that
+    // allocate nothing included: each returns Cancelled within 100 ms of the cancellation, its function's
+    // memory given back chunk by chunk, and nothing left charged. A compile that completes in spite of its
+    // cancellation fails. A wall-clock bound, so release builds only (ctest -L perf), as the interrupt
+    // latency's.
+    auto const module = blockChain(300'000);
+    auto const config = uncappedConfig();
+    auto whole = std::chrono::nanoseconds::max();
+    for ([[maybe_unused]] auto const run: std::views::iota(0, 2))
+    {
+        auto arena = MeasuringArena { LargeBudget };
+        auto const started = std::chrono::steady_clock::now();
+        auto const compiled = compileOn(*module, config, arena, CompileCancellation {});
+        whole = std::min(whole, std::chrono::steady_clock::now() - started);
+        INFO((compiled ? std::string {} : isoline::compiler::describe(compiled.error())));
+        REQUIRE(compiled.has_value());
+    }
+    std::println("an uncancelled compile takes {} ms",
+                 std::chrono::duration_cast<std::chrono::milliseconds>(whole).count());
+    constexpr auto Promptly = std::chrono::milliseconds { 100 };
+    for (auto const eighth: std::views::iota(1, 8))
+    {
+        auto const cancelled = cancelAfter(*module, config, whole * eighth / 8);
+        auto const returned = std::chrono::duration_cast<std::chrono::milliseconds>(cancelled.returned);
+        INFO("cancelled at " << eighth << "/8 of the compile, returned " << returned.count() << " ms after");
+        REQUIRE_FALSE(cancelled.outcome.has_value());
+        CHECK(cancelled.outcome.error().code == CompileErrorCode::Cancelled);
+        CHECK(cancelled.returned <= Promptly);
+        CHECK(cancelled.charged == 0);
+        std::println("cancelled at {}/8: returned {} ms after", eighth, returned.count());
+    }
+}
+
+TEST_CASE("Hostile.specFunctionsStayWithinTheirReservation", "[.hostile]")
+{
+    // Every function of every committed spec binary the compiler compiles: what it allocates from its
+    // reservation on stays within the bound it reserved, besides the artifact built so far (the Decision's
+    // "one function's temporaries plus the artifact"): the code buffer, which doubles, may hold twice the
+    // code built through the function at the moment it grows.
+    auto const config = hostConfig(ExecutionMode::Production, {});
+    auto binaries = std::vector<std::filesystem::path> {};
+    for (auto const& entry: std::filesystem::recursive_directory_iterator {
+             std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "spec" })
+    {
+        if (entry.is_regular_file() && entry.path().extension() == ".wasm")
+            binaries.push_back(entry.path());
+    }
+    std::ranges::sort(binaries);
+    auto functions = std::size_t { 0 };
+    auto worstPerUnit = uint64_t { 0 };
+    auto worstTemporaries = uint64_t { 0 };
+    for (auto const& path: binaries)
+    {
+        auto stream = std::ifstream { path, std::ios::binary };
+        auto const bytes = std::vector<char>(std::istreambuf_iterator<char> { stream }, {});
+        auto const loaded = ValidatedModule::load(
+            std::as_bytes(std::span { bytes }), isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
+        if (!loaded)
+            continue;
+        auto arena = MeasuringArena { LargeBudget, AllocationTracking::EachAllocation };
+        auto const compiled = compileOn(**loaded, config, arena, CompileCancellation {});
+        if (!compiled)
+            continue;
+        auto const& offsets = compiled->functionOffsets;
+        auto const windows = arena.windows();
+        REQUIRE(windows.size() == offsets.size());
+        for (auto const [function, window]: core::views::enumerate(windows))
+        {
+            auto const next = static_cast<std::size_t>(function) + 1;
+            auto const allocated = window.peak - window.baseline;
+            // What the artifact's containers took: measured where the next window closes this one; for the
+            // last, at most a doubling of everything the module held when it opened and of the code it adds
+            // (the trampoline and the adapters too).
+            auto const codeAdded = compiled->code.size() - offsets[static_cast<std::size_t>(function)];
+            auto const artifact = next < windows.size() ? window.kept : 2 * (window.baseline + codeAdded);
+            INFO(path.string() << ": function " << function << ", reservation " << window.reservation
+                               << ", allocated " << allocated << ", artifact " << artifact);
+            CHECK(allocated <= window.reservation + artifact);
+            auto const& source = (*loaded)->module().code[static_cast<std::size_t>(function)];
+            auto const temporaries = allocated > artifact ? allocated - artifact : 0;
+            auto const overhead = isoline::compiler::CompileFunctionOverheadBytes;
+            if (next < windows.size() && temporaries > overhead)
+                worstPerUnit = std::max(worstPerUnit,
+                                        (temporaries - overhead)
+                                            / std::max(isoline::binary::bodyUnits(source), uint64_t { 1 }));
+            worstTemporaries = std::max(worstTemporaries, next < windows.size() ? temporaries : 0);
+            ++functions;
+        }
+    }
+    UNSCOPED_INFO(functions << " functions; the most any took per body unit past the overhead: "
+                            << worstPerUnit << " bytes; the most temporaries of any: " << worstTemporaries);
+    CHECK(functions > 5'000);
+}
+
+TEST_CASE("Hostile.compileTimeOf16MiBModule", "[.perf]")
+{
+    // Spec §10: the pinned 16 MiB smith module (scripts/make-compile-time-module.py) compiles in under 10 s
+    // on a release build. docs/compiler.md records the time and the arena's peak this prints.
+    auto const path =
+        std::filesystem::path { ISOLINE_SOURCE_DIR } / "out" / "corpus" / "compile-time" / "smith-16mib.wasm";
+    // Never skipped: a perf run that cannot measure fails (ctest's compile-time-module fixture makes it).
+    if (!std::filesystem::is_regular_file(path))
+        FAIL(std::format("no module at {}: run scripts/make-compile-time-module.py", path.string()));
+    auto stream = std::ifstream { path, std::ios::binary };
+    auto const bytes = std::vector<char>(std::istreambuf_iterator<char> { stream }, {});
+    REQUIRE(bytes.size() >= std::size_t { 16 } << 20);
+    auto limits = isoline::binary::DecodeLimits {};
+    auto const loaded =
+        ValidatedModule::load(std::as_bytes(std::span { bytes }), isoline::FeatureSet::all(), limits);
+    REQUIRE(loaded.has_value());
+    auto const budget = isoline::api::LoadLimits {}.maxCompileBytes;
+    auto arena = MeasuringArena { budget };
+    auto const started = std::chrono::steady_clock::now();
+    auto const compiled =
+        compileOn(**loaded, hostConfig(ExecutionMode::Production, {}), arena, CompileCancellation {});
+    auto const elapsed =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
+    INFO((compiled ? std::string {} : isoline::compiler::describe(compiled.error())));
+    REQUIRE(compiled.has_value());
+    std::println("{} bytes, {} functions: compiled in {} ms to {} bytes of code; arena peak {} bytes, "
+                 "allocation peak {} bytes",
+                 bytes.size(),
+                 (*loaded)->module().code.size(),
+                 elapsed.count(),
+                 compiled->code.size(),
+                 arena.peak(),
+                 arena.allocationPeak());
+    CHECK(elapsed < std::chrono::seconds { 10 });
+}

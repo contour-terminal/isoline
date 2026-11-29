@@ -173,6 +173,10 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME make-differential-corpus-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/make-differential-corpus_test.py")
     set_tests_properties(make-differential-corpus-selftest PROPERTIES LABELS lint)
+    # The compile-time module's generator: its entropy, smith flags and pinned digest, with a stand-in wasm-tools.
+    add_test(NAME make-compile-time-module-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/make-compile-time-module_test.py")
+    set_tests_properties(make-compile-time-module-selftest PROPERTIES LABELS lint)
 endif()
 
 # The compiler's translation handles every instruction of the features it compiles: no core::todo is
@@ -377,22 +381,45 @@ set_tests_properties(contract-rows-complete PROPERTIES LABELS unit)
 # The memory-bound cases of the unit tests: each case tagged [.hostile] in isoline_test builds a hostile
 # shape that a broken cap would let grow without bound, so the unit run hides them and they run here,
 # capped. A sanitizer build caps its resident memory through ASan; any other build its address space
-# through prlimit where the host has it; an emulated cross build (wine, qemu) runs them uncapped, every
-# case also drawing on a counting arena of a small budget.
-if(ISOLINE_SANITIZE STREQUAL "address")
-    add_test(NAME isoline_hostile COMMAND isoline_test "[.hostile]")
-    set_tests_properties(isoline_hostile PROPERTIES
-                         ENVIRONMENT "ASAN_OPTIONS=hard_rss_limit_mb=4096:allocator_may_return_null=1")
-else()
-    find_program(ISOLINE_PRLIMIT prlimit)
-    if(ISOLINE_PRLIMIT AND NOT CMAKE_CROSSCOMPILING AND NOT ISOLINE_SANITIZE STREQUAL "thread")
-        add_test(NAME isoline_hostile
-                 COMMAND "${ISOLINE_PRLIMIT}" --as=6442450944 -- $<TARGET_FILE:isoline_test> "[.hostile]")
+# through prlimit where the host has it; an emulated cross build (wine, qemu) runs them uncapped. The cases'
+# own arenas bound nothing: they measure on a budget no shape reaches, so the cap is what keeps a broken bound
+# from taking the host.
+find_program(ISOLINE_PRLIMIT prlimit)
+# One capped ctest entry: @name runs isoline_test's cases of @spec within @seconds (scaled by the flavour's
+# ISOLINE_TEST_TIMEOUT_FACTOR).
+function(isolineAddHostileTest name spec seconds)
+    if(ISOLINE_SANITIZE STREQUAL "address")
+        add_test(NAME ${name} COMMAND isoline_test "${spec}")
+        set_tests_properties(${name} PROPERTIES
+                             ENVIRONMENT "ASAN_OPTIONS=hard_rss_limit_mb=4096:allocator_may_return_null=1")
+    elseif(ISOLINE_PRLIMIT AND NOT CMAKE_CROSSCOMPILING AND NOT ISOLINE_SANITIZE STREQUAL "thread")
+        add_test(NAME ${name} COMMAND "${ISOLINE_PRLIMIT}" --as=6442450944 -- $<TARGET_FILE:isoline_test> "${spec}")
     else()
-        add_test(NAME isoline_hostile COMMAND isoline_test "[.hostile]")
+        add_test(NAME ${name} COMMAND isoline_test "${spec}")
     endif()
-endif()
-set_tests_properties(isoline_hostile PROPERTIES LABELS unit TIMEOUT 300)
+    math(EXPR timeout "${seconds} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
+    set_tests_properties(${name} PROPERTIES LABELS unit TIMEOUT ${timeout})
+endfunction()
+# The compiler's hostile cases (src/isoline/compiler/Hostile_test.cpp), each a compile of millions of body
+# units, run an entry each, side by side: one row per case, its name and its seconds. The last entry takes
+# every other [.hostile] case.
+set(isolineCompilerHostileCases
+    "compilesLargeOrdinaryFunctionsUnderTheDefaultBudget|300"
+    "eachWeightClassStaysWithinItsWeight|1200"
+    "hostileShapesStayWithinTheBudget|900"
+    "manyTinyFunctionsStayWithinTheArtifactCap|600"
+    "refusesPastTheMemoryBudget|300"
+    "refusesTheLargestBodyPastTheDefaultBudget|300"
+    "specFunctionsStayWithinTheirReservation|900")
+set(isolineOtherHostile "[.hostile]")
+foreach(row IN LISTS isolineCompilerHostileCases)
+    string(REPLACE "|" ";" fields "${row}")
+    list(GET fields 0 case)
+    list(GET fields 1 seconds)
+    isolineAddHostileTest(isoline_hostile.${case} "Hostile.${case}" ${seconds})
+    string(APPEND isolineOtherHostile " ~\"Hostile.${case}\"")
+endforeach()
+isolineAddHostileTest(isoline_hostile "${isolineOtherHostile}" 300)
 
 # The time-bound cases of the unit tests: each case tagged [.timing] in isoline_test pins a ratio of
 # times on a shape that a quadratic pass would blow up, so it runs alone, serially, with a generous
