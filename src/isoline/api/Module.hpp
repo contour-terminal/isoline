@@ -16,6 +16,7 @@
 #include <isoline/api/Types.hpp>
 #include <isoline/binary/DecodeError.hpp>
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/meta/EnumRows.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/validate/ValidationError.hpp>
 
@@ -214,15 +215,15 @@ inline constexpr auto EngineUnavailableTable = std::to_array<EngineUnavailableRo
       .text = "the profiler output asked for cannot be written on this host" },
 });
 
+/// The last EngineUnavailableReason enumerator; it must name whichever enumerator is listed last above. The C
+/// API's error rows (c/detail/ErrorRows.hpp) hold one row per enumerator up to it.
+inline constexpr auto LastEngineUnavailableReason = EngineUnavailableReason::ProfilerUnavailable;
+
 static_assert(
-    [] {
-        auto index = std::size_t { 0 };
-        for (auto const& row: EngineUnavailableTable)
-            if (static_cast<std::size_t>(row.reason) != index++)
-                return false;
-        return index == static_cast<std::size_t>(EngineUnavailableReason::ProfilerUnavailable) + 1;
-    }(),
-    "EngineUnavailableTable must hold one row per EngineUnavailableReason, in enumerator order");
+    meta::firstMisplacedRow<LastEngineUnavailableReason>(EngineUnavailableTable,
+                                                         &EngineUnavailableRow::reason)
+        == meta::NoMisplacedRow,
+    "EngineUnavailableTable must hold one row per EngineUnavailableReason, at the index of its enumerator");
 
 /// The row of @p reason.
 /// @param reason A reason.

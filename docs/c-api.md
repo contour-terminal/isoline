@@ -141,7 +141,7 @@ give every value.
 | `ISOLINE_ERROR_HOST_MEMORY_EXHAUSTED` | 2 | The host ran out of memory. | always 0 |
 | `ISOLINE_ERROR_UNKNOWN_OPTION` | 3 | An option key the library does not know. | always 0 |
 | `ISOLINE_ERROR_UNMET_FEATURE_PREREQUISITE` | 4 | A feature enabled without one it needs. | always 0 |
-| `ISOLINE_ERROR_ENGINE_UNAVAILABLE` | 5 | No engine of the kind asked for is available. | always 0 |
+| `ISOLINE_ERROR_ENGINE_UNAVAILABLE` | 5 | No engine of the kind asked for is available. | [EngineUnavailableReason](#details-engineunavailablereason) |
 | `ISOLINE_ERROR_MODULE_TOO_LARGE` | 6 | A module past the engine's size limit. | always 0 |
 | `ISOLINE_ERROR_DECODE` | 7 | A module that is malformed. | [DecodeErrorCode](#details-decodeerrorcode) |
 | `ISOLINE_ERROR_VALIDATION` | 8 | A module that is invalid. | [ValidationErrorCode](#details-validationerrorcode) |
@@ -156,7 +156,7 @@ give every value.
 | `ISOLINE_ERROR_ALLOCATION_FAILURE` | 17 | A memory or table could not be allocated. | [Refusal](#details-refusal) |
 | `ISOLINE_ERROR_CALL` | 18 | A call into the guest failed. | [CallFailure](#details-callfailure) |
 | `ISOLINE_ERROR_THREAD_PREPARATION_UNAVAILABLE` | 19 | The thread could not be prepared. | [PrepareError](#details-prepareerror) |
-| `ISOLINE_ERROR_CPU_FEATURES_MISSING` | 20 | The host CPU lacks what the engine needs. | always 0 |
+| `ISOLINE_ERROR_CPU_FEATURES_MISSING` | 20 | The host CPU lacks what the engine needs. | [EngineUnavailableReason](#details-engineunavailablereason) |
 | `ISOLINE_ERROR_VALUE_MISMATCH` | 21 | A value not of the type it must have. | [MismatchKind](#details-mismatchkind) |
 | `ISOLINE_ERROR_OUT_OF_BOUNDS` | 22 | An index or range outside its entity. | always 0 |
 | `ISOLINE_ERROR_GROWTH_REFUSED` | 23 | A memory or table was not grown. | [Refusal](#details-refusal) |
@@ -167,6 +167,7 @@ give every value.
 | `ISOLINE_ERROR_UNSUPPORTED_VALUE` | 28 | A value the function cannot pass. | always 0 |
 | `ISOLINE_ERROR_EMBEDDER` | 29 | The embedder's own error (isoline_error_new). | always 0 |
 | `ISOLINE_ERROR_REENTRANT_CALL` | 30 | A call not allowed from inside a callback. | always 0 |
+| `ISOLINE_ERROR_COMPILE_REFUSED` | 31 | A module the compiled engine's compiler refused: a feature it defers, or past one of its caps. | always 0 |
 
 <a id="details-invalidtypereason"></a>
 ### Details: InvalidTypeReason
@@ -179,6 +180,20 @@ Reported with `ISOLINE_ERROR_INVALID_ARGUMENT`.
 | 2 | `PageSize` |
 | 3 | `BottomHeap` |
 | 4 | `NonReferenceElement` |
+
+<a id="details-engineunavailablereason"></a>
+### Details: EngineUnavailableReason
+
+Reported with `ISOLINE_ERROR_ENGINE_UNAVAILABLE`, `ISOLINE_ERROR_CPU_FEATURES_MISSING`.
+
+| Detail | Cause |
+|---|---|
+| 1 | `NoBackendForHost` |
+| 2 | `CpuFeaturesNotGiven` |
+| 3 | `MissingCpuFeatures` |
+| 4 | `CodeMemoryRefused` |
+| 5 | `TargetRefused` |
+| 6 | `ProfilerUnavailable` |
 
 <a id="details-decodeerrorcode"></a>
 ### Details: DecodeErrorCode

@@ -35,12 +35,13 @@ namespace
     static_assert(GuestRunErrorNames.size() == static_cast<std::size_t>(GuestRunError::CallFailed) + 1);
 
     /// What each kind of load error is, in api::LoadError's order.
-    constexpr auto LoadErrorNames =
-        std::to_array<std::string_view>({ "the module is too large",
-                                          "out of host memory",
-                                          "the module is malformed",
-                                          "the module is invalid",
-                                          "lowering it is past a compile limit" });
+    constexpr auto LoadErrorNames = std::to_array<std::string_view>({ "the module is too large",
+                                                                      "out of host memory",
+                                                                      "the module is malformed",
+                                                                      "the module is invalid",
+                                                                      "lowering it is past a compile limit",
+                                                                      "the compiler refused it",
+                                                                      "the engine cannot run on this host" });
     static_assert(LoadErrorNames.size() == std::variant_size_v<api::LoadError>);
 
     /// What each way a call can fail is, in api::CallFailure's order.
