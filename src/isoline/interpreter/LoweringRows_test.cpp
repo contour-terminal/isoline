@@ -514,4 +514,26 @@ TEST_CASE("LoweringRows.namingChecksDecide")
     auto numeric = loweringRow(Opcode::I32Load);
     numeric.operation = OperationId::I32Add;
     CHECK_FALSE(detail::memoryRowFits(numeric));
+    // The added twin: a load's own, of the LoadAdded form and named after it; a store has none.
+    auto const addedOf = [](Opcode opcode, OperationId added) {
+        auto row = loweringRow(opcode);
+        row.added = added;
+        return detail::memoryRowFits(row);
+    };
+    CHECK(addedOf(Opcode::I32Load, OperationId::I32LoadAdded));
+    CHECK_FALSE(addedOf(Opcode::I32Store, OperationId::I32LoadAdded));
+    CHECK_FALSE(addedOf(Opcode::I32Load, OperationId::I64Load));
+    CHECK_FALSE(addedOf(Opcode::I32Load, OperationId::I64LoadAdded));
+    CHECK_FALSE(addedOf(Opcode::I32Load, OperationId::I32Load8SAdded));
+}
+
+TEST_CASE("LoweringRows.lookupsRefuseWhatNoRowLowers")
+{
+    // The lookups lowering takes the conditional branch and call operations from answer null for an
+    // instruction none of their rows names.
+    using isoline::interpreter::CalleeKind;
+    CHECK(isoline::interpreter::conditionalBranchOf(Opcode::I32Add) == nullptr);
+    CHECK(isoline::interpreter::conditionalBranchOf(Opcode::BrIf) != nullptr);
+    CHECK(isoline::interpreter::callOf(Opcode::I32Add, CalleeKind::Internal) == nullptr);
+    CHECK(isoline::interpreter::callOf(Opcode::Call, CalleeKind::Internal) != nullptr);
 }

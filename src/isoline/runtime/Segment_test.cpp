@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <array>
@@ -27,6 +28,7 @@ using isoline::runtime::fits;
 using isoline::runtime::forEachGranule;
 using isoline::runtime::GranuleItems;
 using isoline::runtime::GranuleOrder;
+using isoline::runtime::RangeWidth;
 using isoline::runtime::Ref;
 using isoline::runtime::Trap;
 using isoline::runtime::TrapCode;
@@ -167,6 +169,81 @@ TEST_CASE("Segment.copyPollsPerGranule")
                                 TrapCode::OutOfBoundsMemoryAccess,
                                 counting));
         CHECK(polls == 0);
+    }
+}
+
+TEST_CASE("Segment.narrowRangesCheckAndPollAsTheWideOnes")
+{
+    // The narrow ranges of the interpreter's memory-0 twins (RangeWidth::Narrow): the same results, traps and
+    // polls as the wide checks, a short range's one poll included, whose failure leaves it untouched.
+    // The size from a generator, not a constant: GCC would otherwise warn of the masked copy of an
+    // out-of-bounds range at constant offsets, which runs on no path but the check's (-Warray-bounds).
+    auto const size = GENERATE(std::size_t { 64 });
+    auto bytes = std::vector<std::byte>(size, std::byte { 0 });
+    auto polls = 0;
+    auto const failing = [&]() noexcept -> std::expected<void, Trap> {
+        ++polls;
+        return isoline::runtime::trap(TrapCode::Interrupted);
+    };
+    auto const counting = [&]() noexcept -> std::expected<void, Trap> {
+        ++polls;
+        return {};
+    };
+
+    SECTION("a fill of one granule whose poll fails writes nothing")
+    {
+        auto const filled = fillItems<RangeWidth::Narrow>(
+            std::span { bytes }, 8, 16, std::byte { 7 }, TrapCode::OutOfBoundsMemoryAccess, failing);
+        CHECK(filled.error() == Trap { TrapCode::Interrupted });
+        CHECK(polls == 1);
+        CHECK(std::ranges::all_of(bytes, [](std::byte byte) { return byte == std::byte { 0 }; }));
+    }
+
+    SECTION("a copy of one granule whose poll fails writes nothing")
+    {
+        bytes[0] = std::byte { 9 };
+        auto const copied = copyItems<RangeWidth::Narrow>(std::span<std::byte const> { bytes },
+                                                          0,
+                                                          std::span { bytes },
+                                                          32,
+                                                          16,
+                                                          TrapCode::OutOfBoundsMemoryAccess,
+                                                          failing);
+        CHECK(copied.error() == Trap { TrapCode::Interrupted });
+        CHECK(polls == 1);
+        CHECK(bytes[32] == std::byte { 0 });
+    }
+
+    SECTION("a range past the end traps before it polls, one that ends at the end copies")
+    {
+        CHECK(copyItems<RangeWidth::Narrow>(std::span<std::byte const> { bytes },
+                                            0,
+                                            std::span { bytes },
+                                            size - 15,
+                                            16,
+                                            TrapCode::OutOfBoundsMemoryAccess,
+                                            counting)
+                  .error()
+              == Trap { TrapCode::OutOfBoundsMemoryAccess });
+        CHECK(fillItems<RangeWidth::Narrow>(std::span { bytes },
+                                            size + 1,
+                                            0,
+                                            std::byte { 1 },
+                                            TrapCode::OutOfBoundsMemoryAccess,
+                                            counting)
+                  .error()
+              == Trap { TrapCode::OutOfBoundsMemoryAccess });
+        CHECK(polls == 0);
+        bytes[0] = std::byte { 5 };
+        REQUIRE(copyItems<RangeWidth::Narrow>(std::span<std::byte const> { bytes },
+                                              0,
+                                              std::span { bytes },
+                                              size - 16,
+                                              16,
+                                              TrapCode::OutOfBoundsMemoryAccess,
+                                              counting));
+        CHECK(polls == 1);
+        CHECK(bytes[size - 16] == std::byte { 5 });
     }
 }
 

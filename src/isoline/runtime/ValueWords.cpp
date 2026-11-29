@@ -3,7 +3,6 @@
 
 #include <cstdint>
 #include <span>
-#include <type_traits>
 #include <variant>
 
 namespace isoline::runtime
@@ -39,20 +38,16 @@ void encodeWords(Value const& value, std::span<uint64_t, 2> words) noexcept
         words[1] = 0;
         return;
     }
-    std::visit(
-        [words]<typename T>(T const& alternative) {
-            if constexpr (std::is_same_v<T, V128>)
-            {
-                words[0] = alternative.lanes[0];
-                words[1] = alternative.lanes[1];
-            }
-            else if constexpr (std::is_same_v<T, Ref>)
-            {
-                words[0] = tagOf(alternative);
-                words[1] = alternative.address;
-            }
-        },
-        value);
+    // Not a number: a vector, or otherwise a reference.
+    if (auto const* vector = std::get_if<V128>(&value))
+    {
+        words[0] = vector->lanes[0];
+        words[1] = vector->lanes[1];
+        return;
+    }
+    auto const& reference = std::get<Ref>(value);
+    words[0] = tagOf(reference);
+    words[1] = reference.address;
 }
 
 Value decodeWords(binary::ValueType const& type, std::span<uint64_t const, 2> words) noexcept

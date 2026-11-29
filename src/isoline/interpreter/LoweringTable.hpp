@@ -41,13 +41,11 @@ enum class ImmediateFold : uint8_t
                                             uint64_t constant) noexcept
 {
     auto const minusOne = kind == binary::ValueKind::I32 ? uint64_t { 0xFFFF'FFFF } : ~uint64_t { 0 };
-    switch (fold)
-    {
-        case ImmediateFold::Any: return true;
-        case ImmediateFold::Divisor: return constant != 0;
-        case ImmediateFold::SignedDivisor: return constant != 0 && constant != minusOne;
-    }
-    return false;
+    // Any folds every constant, a division none it traps by: 0, and for a signed one -1 too. Not a switch:
+    // its exit past every case is a branch side no valid fold takes, and a fold added later is refused the
+    // most.
+    return fold == ImmediateFold::Any
+           || (constant != 0 && (fold == ImmediateFold::Divisor || constant != minusOne));
 }
 
 /// How lowering translates one instruction.
@@ -468,19 +466,25 @@ namespace detail
     [[nodiscard]] constexpr bool memoryRowFits(LoweringRow const& row) noexcept
     {
         auto const text = binary::OpcodeTable[std::to_underlying(row.opcode)].text;
-        auto const fits = [&row](OperationId operation) {
-            auto const& info = operationRow(operation);
-            return info.form == row.form && info.family == OperationFamily::Memory;
+        // One predicate per property, shared by the operations and the added twin, so that each side of each
+        // is one a malformed row of LoweringRows.namingChecksDecide takes.
+        auto const isMemory = [](OperationRow const& info, OperationForm form) {
+            return info.form == form && info.family == OperationFamily::Memory;
         };
-        auto const memory64 = operationRow(row.memory64).text;
+        auto const named = [text](std::string_view name, std::string_view suffix) {
+            return name.starts_with(text) && name.substr(text.size()) == suffix;
+        };
+        auto const fits = [&row, &isMemory](OperationId operation) {
+            return isMemory(operationRow(operation), row.form);
+        };
         auto const& added = operationRow(row.added);
         // A scalar load's added twin, or none.
-        auto const addedFits = row.added == row.operation
-                               || (row.form == OperationForm::Load && added.form == OperationForm::LoadAdded
-                                   && added.family == OperationFamily::Memory && added.text.starts_with(text)
-                                   && added.text.substr(text.size()) == ".added");
+        auto const addedFits =
+            row.added == row.operation
+            || (row.form == OperationForm::Load && isMemory(added, OperationForm::LoadAdded)
+                && named(added.text, ".added"));
         return fits(row.operation) && fits(row.memory64) && operationRow(row.operation).text == text
-               && memory64.starts_with(text) && memory64.substr(text.size()) == ".memory64" && addedFits;
+               && named(operationRow(row.memory64).text, ".memory64") && addedFits;
     }
 
     /// Whether every row the table lowers names operations of its own form, over operands the
@@ -749,8 +753,8 @@ namespace detail
             auto const& operation = operationRow(id);
             return operation.text == info.text && operation.family == family
                    && operation.slots == binary::signatureInfo(info.signature).paramCount + 1U
-                   && loweringRow(opcode).form == OperationForm::Special
-                   && loweringRow(opcode).operation == OperationId::Nop;
+                   && std::ranges::none_of(LoweringRows,
+                                           [opcode](LoweringRow const& row) { return row.opcode == opcode; });
         };
         for (auto const& row: lanes)
             if (!fits(row.opcode, row.operation, OperationFamily::Simd))
@@ -784,7 +788,7 @@ inline constexpr auto MemoryZeroTwins = std::to_array<MemoryZeroTwin>({
 namespace detail
 {
     /// Whether each memory-0 twin is a bulk operation of its generic's slots, with no immediate.
-    [[nodiscard]] constexpr bool memoryZeroTwinsFitTheirOperations() noexcept
+    [[nodiscard]] consteval bool memoryZeroTwinsFitTheirOperations() noexcept
     {
         return std::ranges::all_of(MemoryZeroTwins, [](MemoryZeroTwin const& twin) {
             auto const& generic = operationRow(twin.generic);
@@ -819,7 +823,7 @@ inline constexpr auto MultiplyAddTable = std::to_array<MultiplyAddRow>({
 namespace detail
 {
     /// Whether each multiply-add row fuses a mul and an add of one type into a MultiplyAdded operation.
-    [[nodiscard]] constexpr bool multiplyAddRowsFitTheirOperations() noexcept
+    [[nodiscard]] consteval bool multiplyAddRowsFitTheirOperations() noexcept
     {
         return std::ranges::all_of(MultiplyAddTable, [](MultiplyAddRow const& row) {
             auto const& multiply = binary::OpcodeTable[std::to_underlying(row.multiply)];

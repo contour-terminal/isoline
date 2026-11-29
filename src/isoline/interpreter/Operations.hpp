@@ -888,12 +888,6 @@ template <OperationId Id>
     return std::span<Slot, 2> { fp + slot, 2 };
 }
 
-/// @copydoc referenceSlots(Slot*, uint32_t)
-[[nodiscard]] inline std::span<Slot const, 2> referenceSlots(Slot const* fp, uint32_t slot) noexcept
-{
-    return std::span<Slot const, 2> { fp + slot, 2 };
-}
-
 /// A bulk operation of the memories, tables and segments its indices name (bulkOperation()).
 template <OperationId Id, typename Poll>
 [[nodiscard]] ISOLINE_INTERPRETER_BODY std::expected<void, runtime::Trap> genericBulkOperation(

@@ -667,6 +667,11 @@ TEST_CASE("Simd.vectorRowChecksDecide")
                                        .laneBytes = 4,
                                        .extension = binary::Extension::Zero };
     CHECK_FALSE(detail::vectorRowsNameTheirOperations(std::array { lowered }, {}));
+    // i8x16.shuffle's operation is named after it and of the Simd family, but takes two slots, not three.
+    auto shuffle = SimdLaneTable[0];
+    shuffle.opcode = Opcode::I8x16Shuffle;
+    shuffle.operation = OperationId::I8x16Shuffle;
+    CHECK_FALSE(detail::vectorRowsNameTheirOperations(std::array { shuffle }, {}));
     auto const swapped =
         WideArithmeticRow { .opcode = Opcode::I64Add128, .operation = OperationId::I64MulWideS };
     CHECK_FALSE(detail::vectorRowsNameTheirOperations({}, std::array { swapped }));

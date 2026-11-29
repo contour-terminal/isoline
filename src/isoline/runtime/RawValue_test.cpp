@@ -14,6 +14,7 @@
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/ValueWords.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 
 using isoline::binary::AbstractHeapType;
@@ -117,6 +118,24 @@ TEST_CASE("RawValue.wordsMatchTheTable")
             CHECK(slots[1] == sample.words[1]);
         else
             CHECK(sample.words[1] == 0);
+    }
+}
+
+TEST_CASE("RawValue.wordsAreTheEncodingOfEveryEngine")
+{
+    // encodeWords() and decodeWords() are the encoding every engine shares, and numberWord() its first word
+    // of a number, which the interpreter's entry takes without them: the same words for every kind.
+    for (auto const& sample: Samples)
+    {
+        CAPTURE(sample.words[0], sample.words[1]);
+        auto words = std::array<uint64_t, 2> {};
+        isoline::runtime::encodeWords(sample.value, words);
+        CHECK(words == sample.words);
+        CHECK(isoline::runtime::decodeWords(sample.type, words) == sample.value);
+        auto const number = isoline::runtime::numberWord(sample.value);
+        CHECK(number.has_value() == (slotWidth(slotClassOf(sample.type)) == 1));
+        if (number)
+            CHECK(*number == sample.words[0]);
     }
 }
 
