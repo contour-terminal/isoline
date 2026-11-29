@@ -4,14 +4,18 @@
 // The CPU the code runs on (P5 Decision "CPU features come from the embedder"): the embedder names the
 // features its compiled code may use, and a load checks them against the running CPU through an injected
 // ICpuFeatureProbe, so that code needing a feature the CPU lacks is refused rather than met with SIGILL. The
-// platform's half of HostCpuFeatureProbe is CMake-selected by the target architecture
-// (CpuFeatureProbeX86_64.cpp, CpuFeatureProbePortable.cpp), and on x86-64 CPUID's by the compiler's frontend
-// (CpuidGnu.cpp, CpuidMsvc.cpp).
+// platform's half of HostCpuFeatureProbe is CMake-selected by the target architecture and operating system
+// (cmake/IsolineCpuFeatureProbe.cmake): CPUID on x86-64 (CpuFeatureProbeX86_64.cpp, with CpuidGnu.cpp or
+// CpuidMsvc.cpp by the compiler's frontend), what the operating system reports on arm64
+// (CpuFeatureProbeArm64{Linux,FreeBSD,MacOS,Windows}.cpp, read by Arm64FeatureTable), and the empty set on an
+// architecture without a compiler (CpuFeatureProbePortable.cpp).
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <ranges>
+#include <utility>
 
 #include <isoline/compiler/machine/TargetDescription.hpp>
 
@@ -35,8 +39,8 @@ class ICpuFeatureProbe
     ICpuFeatureProbe& operator=(ICpuFeatureProbe&&) = default;
 };
 
-/// The running CPU: CPUID on x86-64 (CpuidFeatureTable); the empty set elsewhere, where no selection row is
-/// gated on a feature yet. Stateless.
+/// The running CPU: CPUID on x86-64 (CpuidFeatureTable); what the operating system reports on arm64
+/// (Arm64FeatureTable); the empty set on an architecture without a compiler. Stateless.
 class HostCpuFeatureProbe final: public ICpuFeatureProbe
 {
   public:
@@ -115,5 +119,100 @@ template <typename Read>
     }
     return features;
 }
+
+/// The hardware-capability words in which Linux's getauxval() and FreeBSD's elf_aux_info() report arm64's
+/// features.
+enum class HardwareCapabilityWord : uint8_t
+{
+    Hwcap,  ///< AT_HWCAP.
+    Hwcap2, ///< AT_HWCAP2.
+};
+
+/// The last HardwareCapabilityWord.
+inline constexpr auto LastHardwareCapabilityWord = HardwareCapabilityWord::Hwcap2;
+
+/// How many HardwareCapabilityWord enumerators there are.
+inline constexpr auto HardwareCapabilityWordCount =
+    std::size_t { std::to_underlying(LastHardwareCapabilityWord) } + 1;
+
+/// Where the operating systems report one arm64 CPU feature.
+struct Arm64FeatureRow
+{
+    compiler::machine::CpuFeature feature; ///< The feature.
+    HardwareCapabilityWord word;           ///< Linux's and FreeBSD's word that holds its bit.
+    uint8_t bit;                           ///< Its bit in that word.
+    char const* sysctlName;                ///< macOS's sysctl for it, which reads 1 where the CPU has it: a C
+                                           ///< string, as sysctlbyname() takes it.
+};
+
+/// Every arm64 CpuFeature, from Linux's uapi asm/hwcap.h (whose bits FreeBSD's follow) and Apple's
+/// hw.optional.arm sysctls. Windows reports none of them (IsProcessorFeaturePresent has no CSSC flag), so
+/// there the set is empty.
+inline constexpr auto Arm64FeatureTable = std::to_array<Arm64FeatureRow>({
+    { .feature = compiler::machine::CpuFeature::Cssc,
+      .word = HardwareCapabilityWord::Hwcap2,
+      .bit = 34,
+      .sysctlName = "hw.optional.arm.FEAT_CSSC" },
+});
+
+static_assert(
+    [] {
+        auto features = compiler::machine::CpuFeatures {};
+        for (auto const index: std::views::iota(std::size_t { 0 }, Arm64FeatureTable.size()))
+        {
+            auto const& row = Arm64FeatureTable[index];
+            if (index > 0 && Arm64FeatureTable[index - 1].feature >= row.feature)
+                return false;
+            if (row.bit >= 64 || row.sysctlName == nullptr || row.sysctlName[0] == '\0')
+                return false;
+            features = features.with(row.feature);
+        }
+        return features == compiler::machine::featuresOf(compiler::machine::Architecture::Arm64);
+    }(),
+    "Arm64FeatureTable must hold one row per arm64 CpuFeature, in enumerator order, each with a bit of a "
+    "64-bit word and a sysctl name");
+
+/// The features @p reports confirms, by Arm64FeatureTable.
+/// @param reports Whether the operating system reports a row's feature: a callable of an Arm64FeatureRow.
+/// @return The features.
+template <typename Reports>
+[[nodiscard]] compiler::machine::CpuFeatures arm64FeaturesOf(Reports const& reports) noexcept
+{
+    auto features = compiler::machine::CpuFeatures {};
+    for (auto const& row: Arm64FeatureTable)
+        if (reports(row))
+            features = features.with(row.feature);
+    return features;
+}
+
+/// The features an operating system reports by Arm64FeatureTable: a row's bit of its hardware-capability
+/// word where the system has the words (Linux, FreeBSD), otherwise its sysctl (macOS), otherwise none
+/// (Windows).
+/// @param readWord A word's value, or nullopt: a callable of a HardwareCapabilityWord.
+/// @param readFlag A sysctl's flag, or nullopt: a callable of its name.
+/// @return The features.
+template <typename ReadWord, typename ReadFlag>
+[[nodiscard]] compiler::machine::CpuFeatures operatingSystemFeaturesOf(ReadWord const& readWord,
+                                                                       ReadFlag const& readFlag) noexcept
+{
+    return arm64FeaturesOf([&readWord, &readFlag](Arm64FeatureRow const& row) noexcept {
+        if (auto const word = readWord(row.word))
+            return ((*word >> row.bit) & 1U) != 0;
+        return readFlag(row.sysctlName).value_or(false);
+    });
+}
+
+/// The running system's hardware-capability word @p word: getauxval() on arm64 Linux, elf_aux_info() on
+/// arm64 FreeBSD (CMake-selected, CpuFeatureProbeArm64{Linux,FreeBSD}.cpp; HardwareCapabilitiesNone.cpp
+/// elsewhere).
+/// @return It; nullopt on a build whose system has no such words for it, or where the system refuses it.
+[[nodiscard]] std::optional<uint64_t> readHardwareCapabilityWord(HardwareCapabilityWord word) noexcept;
+
+/// The running system's integer sysctl @p name as a flag: sysctlbyname() on arm64 macOS
+/// (CpuFeatureProbeArm64MacOS.cpp; SysctlNone.cpp elsewhere).
+/// @param name The sysctl, such as hw.optional.arm.FEAT_LSE.
+/// @return Whether it reads 1; nullopt on a build without sysctls for it, or for a name the kernel does not
+/// know.
+[[nodiscard]] std::optional<bool> readSysctlFlag(char const* name) noexcept;
 
 } // namespace isoline::execution

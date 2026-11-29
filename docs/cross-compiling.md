@@ -123,6 +123,12 @@ semantics but replaces QARMA5, which costs hundreds of host instructions per `pa
 10.2 reports PAC, BTI and CSSC (`HWCAP2_CSSC`, bit 34), so `max` is the one place CSSC code executes:
 none of the CI hardware has it.
 
+How each system reports CSSC (`execution/CpuFeatureProbe.hpp`'s `Arm64FeatureTable`) is proven unevenly.
+Linux's `HWCAP2_CSSC` bit is checked against the auxiliary vector under qemu `max` and `cortex-a53`. macOS's
+`hw.optional.arm.FEAT_CSSC` follows Apple's `FEAT_` naming convention: the macos-15 job proves the reader through
+the `FEAT_LSE` control, but no CI Mac has CSSC, so the name itself is confirmed by convention only. FreeBSD's
+`elf_aux_info(AT_HWCAP2)` with Linux's bit is **unproven**: no CI row builds or runs FreeBSD.
+
 **Label filters.** A test preset excludes the labels `perf|differential`, and a `-LE` on the command line
 **replaces** that exclusion rather than adding to it: `ctest --preset clang-aarch64-cross -LE oracle` runs the
 corpus shards and the perf tests again. Repeated `-L` or `-LE` options are **AND-combined**: `-L unit -L lint`
