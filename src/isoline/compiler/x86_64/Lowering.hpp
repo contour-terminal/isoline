@@ -27,6 +27,7 @@
 #include <span>
 #include <vector>
 
+#include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
@@ -824,8 +825,10 @@ class FunctionEmitter
     /// Expands the pseudo-instruction at @p instruction, whose next block in the layout is @p next.
     void expand(uint32_t instruction, std::optional<machine::BlockId> next);
 
-    /// Emits every deferred path and trap site, after the body.
-    void finish();
+    /// Emits every deferred path and trap site, after the body, counting each path and jump table entry on
+    /// @p poll.
+    /// @return Nothing; or Cancelled.
+    [[nodiscard]] std::expected<void, CompileError> finish(CancellationPoll& poll);
 
     /// The function.
     [[nodiscard]] machine::MachineFunction const& function() const noexcept { return *_function; }
@@ -925,6 +928,7 @@ void hostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path);
                                                                CallConventions const& conventions,
                                                                machine::ModuleLabels const& labels,
                                                                machine::CodeBuffer& buffer,
+                                                               CompileCancellation const& cancellation,
                                                                std::pmr::vector<TraceEntry>* trace,
                                                                std::pmr::memory_resource& memory);
 

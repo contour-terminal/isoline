@@ -17,6 +17,7 @@
 #include <ranges>
 #include <span>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -126,8 +127,12 @@ namespace
     class Verification
     {
       public:
-        Verification(Function const& function, std::span<uint64_t const> memoryMinimumBytes):
+        Verification(Function const& function,
+                     std::span<uint64_t const> memoryMinimumBytes,
+                     IInterruption const* interruption):
             _function { function },
+            _interruption { interruption },
+            _poll { interruption },
             _memoryMinimumBytes { memoryMinimumBytes },
             _definitions(function.valueCount(), Definition {}, &function.memory()),
             _isListed(function.instructionCount(), false, &function.memory()),
@@ -137,7 +142,8 @@ namespace
         }
 
         /// Every check, in VerifierErrorCode's order of phases: the structure, then each instruction
-        /// against its row, then dominance.
+        /// against its row, then dominance. Stopped by the interruption (stopped()), it ends early, having
+        /// found no fault so far.
         [[nodiscard]] std::expected<void, VerifierError> run()
         {
             if (_function.blockCount() == 0)
@@ -146,19 +152,37 @@ namespace
                 if (!isType(_function.typeOf(ValueId { value })))
                     return fault(VerifierErrorCode::UnknownType, std::nullopt, std::nullopt);
             for (auto const block: blocksOf(_function))
+            {
                 if (auto checked = checkStructure(block); !checked)
                     return checked;
+                if (_poll.take(_function.block(block).instructions.size() + 1) == WalkControl::Stop)
+                    return {};
+            }
             for (auto const block: blocksOf(_function))
                 for (auto const index: _function.block(block).instructions)
+                {
                     if (_function.instruction(index).operation != Operation::Removed)
                         if (auto checked = checkRow(index); !checked)
                             return fault(checked.error(), block, index);
+                    if (_poll.take(workOf(index)) == WalkControl::Stop)
+                        return {};
+                }
             if (auto agreed = checkReturns(); !agreed)
                 return agreed;
-            return checkDominance().and_then([this] { return checkCountdown(); }).and_then([this] {
-                return checkGuardedStorage();
-            });
+            // The later phases each walk the function once, counting their work on the same poll: a phase the
+            // poll stops reports nothing.
+            auto const phase = [this](auto check) -> std::expected<void, VerifierError> {
+                if (_poll.control() == WalkControl::Stop)
+                    return {};
+                return (this->*check)();
+            };
+            return phase(&Verification::checkDominance)
+                .and_then([&] { return phase(&Verification::checkCountdown); })
+                .and_then([&] { return phase(&Verification::checkGuardedStorage); });
         }
+
+        /// Whether the interruption stopped the run before it was done.
+        [[nodiscard]] WalkControl control() const noexcept { return _poll.control(); }
 
       private:
         /// The fault @p code at @p block and @p instruction.
@@ -599,11 +623,20 @@ namespace
         {
             auto& memory = _function.memory();
             auto const graph = controlFlowGraphOf(_function, memory);
-            auto const tree = DominatorTree { graph, memory };
+            auto const built = _interruption != nullptr ? DominatorTree::of(graph, memory, *_interruption)
+                                                        : std::optional { DominatorTree { graph, memory } };
+            if (!built)
+            {
+                std::ignore = _poll.take(InterruptionPoll::Interval); // so the phases after it stop too
+                return {};
+            }
+            auto const& tree = *built;
             for (auto const block: blocksOf(_function))
                 for (auto const [position, index]:
                      core::views::enumerate(_function.block(block).instructions))
                 {
+                    if (_poll.take(workOf(index)) == WalkControl::Stop)
+                        return {};
                     auto const& instruction = _function.instruction(index);
                     if (instruction.operation == Operation::Removed)
                         continue;
@@ -791,6 +824,8 @@ namespace
             {
                 auto const block = worklist.back();
                 worklist.pop_back();
+                if (_poll.take(1 + _function.block(block).instructions.size()) == WalkControl::Stop)
+                    return {};
                 auto const exit = *countdownThrough(block, entries[std::to_underlying(block)], Report::No);
                 // The structure was checked first: every block ends in a terminator, and none targets the
                 // entry.
@@ -810,9 +845,13 @@ namespace
                 });
             }
             for (auto const block: blocksOf(_function))
+            {
+                if (_poll.take(1 + _function.block(block).instructions.size()) == WalkControl::Stop)
+                    return {};
                 if (auto walked = countdownThrough(block, entries[std::to_underlying(block)], Report::Yes);
                     !walked)
                     return std::unexpected { walked.error() };
+            }
             return {};
         }
 
@@ -937,6 +976,8 @@ namespace
                     continue;
                 for (auto const index: _function.block(block).instructions)
                 {
+                    if (_poll.take(1) == WalkControl::Stop)
+                        return {};
                     at[index] = stretch;
                     stretch = MemoryStretches::after(_function, index, stretch);
                 }
@@ -947,6 +988,8 @@ namespace
                     continue;
                 for (auto const index: _function.block(block).instructions)
                 {
+                    if (_poll.take(workOf(index)) == WalkControl::Stop)
+                        return {};
                     auto const& instruction = _function.instruction(index);
                     if (instruction.operation == Operation::Removed)
                         continue;
@@ -967,7 +1010,19 @@ namespace
             return {};
         }
 
+        /// The work of checking the instruction at @p index: itself, its operands and its immediates (a
+        /// switch's targets among them).
+        [[nodiscard]] uint64_t workOf(uint32_t index) const noexcept
+        {
+            auto const& instruction = _function.instruction(index);
+            return 1 + uint64_t { instruction.operands.count } + instruction.immediates.count;
+        }
+
         Function const& _function;
+        IInterruption const* _interruption; ///< What may stop the run early; none for a run to the end.
+        /// The count of the run's work, which the phases advance as they walk (so mutable: counting the work
+        /// changes nothing a phase checks).
+        mutable InterruptionPoll _poll;
         std::span<uint64_t const> _memoryMinimumBytes; ///< Per memory, its declared minimum in bytes.
         std::pmr::vector<Definition> _definitions;
         std::pmr::vector<bool> _isListed;
@@ -996,7 +1051,15 @@ std::expected<void, VerifierError> verify(Function const& function)
 std::expected<void, VerifierError> verify(Function const& function,
                                           std::span<uint64_t const> memoryMinimumBytes)
 {
-    return Verification { function, memoryMinimumBytes }.run();
+    return Verification { function, memoryMinimumBytes, nullptr }.run();
+}
+
+std::expected<WalkControl, VerifierError> verify(Function const& function,
+                                                 std::span<uint64_t const> memoryMinimumBytes,
+                                                 IInterruption const& interruption)
+{
+    auto verification = Verification { function, memoryMinimumBytes, &interruption };
+    return verification.run().transform([&] { return verification.control(); });
 }
 
 } // namespace isoline::compiler::intermediate

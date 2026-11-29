@@ -97,12 +97,14 @@ class TableTarget final: public machine::ITarget
         return selected;
     }
 
-    [[nodiscard]] std::expected<void, CompileError> encode(machine::MachineFunction const& function,
-                                                           machine::FrameLayout const& frame,
-                                                           machine::ModuleLabels const& labels,
-                                                           machine::CodeBuffer& buffer) const override
+    [[nodiscard]] std::expected<void, CompileError> encode(
+        machine::MachineFunction const& function,
+        machine::FrameLayout const& frame,
+        machine::ModuleLabels const& labels,
+        machine::CodeBuffer& buffer,
+        CompileCancellation const& cancellation) const override
     {
-        return _inner.encode(function, frame, labels, buffer);
+        return _inner.encode(function, frame, labels, buffer, cancellation);
     }
     void emitEntryAdapter(binary::FuncType const& type, machine::CodeBuffer& buffer) const override
     {

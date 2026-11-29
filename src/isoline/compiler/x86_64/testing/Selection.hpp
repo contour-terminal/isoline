@@ -40,6 +40,9 @@
 namespace isoline::compiler::x86_64::testing
 {
 
+/// A compile never cancelled: what the shape tests encode under.
+inline CompileCancellation const neverCancelled {};
+
 /// Every CPU feature a selection row requires.
 inline constexpr auto AllFeatures = machine::CpuFeatures {}
                                         .with(machine::CpuFeature::Sse41)
@@ -186,8 +189,8 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
     auto const functions = std::vector<machine::CodeLabel> { buffer.createLabel(), buffer.createLabel() };
     auto const labels = machine::ModuleLabels { .functions = functions, .trapExit = buffer.createLabel() };
     auto trace = std::pmr::vector<TraceEntry> { &memory };
-    auto const encoded =
-        encodeFunction(function, *frame, selected.target->conventions(), labels, buffer, &trace, memory);
+    auto const encoded = encodeFunction(
+        function, *frame, selected.target->conventions(), labels, buffer, neverCancelled, &trace, memory);
     REQUIRE(encoded.has_value());
     for (auto const label: functions)
         buffer.bind(label);

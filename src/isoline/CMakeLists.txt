@@ -356,6 +356,7 @@ if(ISOLINE_TESTING)
         "Features"
         "FloatEnvironment"
         "Function"
+        "FunctionArena"
         "Guards"
         "HeapMemoryAllocator"
         "HostBoundary"

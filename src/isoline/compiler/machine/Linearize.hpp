@@ -72,6 +72,15 @@ class BlockOrder
                                                                 intermediate::LoopNesting const& loops,
                                                                 std::pmr::memory_resource& memory);
 
+/// linearize(function, loops, memory), asking @p interruption every InterruptionPoll::Interval steps of its
+/// walks (a block, an edge, an item laid out) whether to go on.
+/// @return The order; InternalVerificationFailed (pass "linearize"); or Cancelled once it was told to stop.
+[[nodiscard]] std::expected<BlockOrder, CompileError> linearize(
+    MachineFunction const& function,
+    intermediate::LoopNesting const& loops,
+    std::pmr::memory_resource& memory,
+    intermediate::IInterruption const& interruption);
+
 /// Checks that @p order lays every loop of @p loops out contiguously: the entry is first, every block of a
 /// loop is laid out, and each loop's blocks (nested loops included) are one run of the layout that starts
 /// at its header. The machine verifier's check before liveness, which is valid only on such a layout.

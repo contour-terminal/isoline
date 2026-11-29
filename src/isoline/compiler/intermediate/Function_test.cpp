@@ -21,6 +21,7 @@
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/intermediate/Printer.hpp>
 #include <isoline/compiler/intermediate/Verifier.hpp>
+#include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 
 using isoline::compiler::intermediate::BlockId;
@@ -45,6 +46,9 @@ using isoline::compiler::intermediate::ResultRule;
 using isoline::compiler::intermediate::Type;
 using isoline::compiler::intermediate::ValueId;
 using isoline::compiler::intermediate::verify;
+using isoline::compiler::intermediate::WalkControl;
+using isoline::compiler::intermediate::testing::FixedInterruption;
+using isoline::compiler::intermediate::testing::StoppingInterruption;
 
 namespace
 {
@@ -387,6 +391,54 @@ TEST_CASE("Function.compactDropsRemovedInstructions")
     CHECK(function.valueCount() == 1);
     CHECK(function.immediatePoolSize() == 1);
     CHECK(print(function) == "b0():\n  v0 = i32.const [value=6]\n  return v0\n");
+}
+
+TEST_CASE("Function.compactStopsWhenInterrupted")
+{
+    // compact(interruption) asks every 65'536 instructions of each of its two walks: a function of 70'000 is
+    // stopped once asked, and goes on when the answer is Continue; one of 1'000 is never asked.
+    for (auto const count: { 70'000U, 1'000U })
+        for (auto const answer: { WalkControl::Stop, WalkControl::Continue })
+        {
+            auto arena = Arena {};
+            auto function = Function { arena.memory };
+            auto builder = Builder { function };
+            builder.switchTo(builder.createBlock());
+            auto last = builder.emit(Operation::I32Const, I32Result, {}, constant(0))[0];
+            for ([[maybe_unused]] auto const index: std::views::iota(1U, count))
+                last = builder.emit(Operation::I32Const, I32Result, {}, constant(index))[0];
+            builder.ret(std::array { last });
+            auto const interruption = FixedInterruption { answer };
+            auto const control = function.compact(interruption);
+            INFO(count << " instructions");
+            if (count < 65'536U)
+            {
+                CHECK(interruption.questions() == 0);
+                CHECK(control == WalkControl::Continue);
+            }
+            else
+            {
+                // Stopped at the first question; asked again in the repacking walk when it went on.
+                CHECK(interruption.questions() == (answer == WalkControl::Stop ? 1U : 2U));
+                CHECK(control == answer);
+            }
+        }
+}
+
+TEST_CASE("Function.compactStopsInItsRepackingWalk")
+{
+    // Let go on through the numbering walk, compact() is stopped by the repacking walk's first question.
+    auto arena = Arena {};
+    auto function = Function { arena.memory };
+    auto builder = Builder { function };
+    builder.switchTo(builder.createBlock());
+    auto last = builder.emit(Operation::I32Const, I32Result, {}, constant(0))[0];
+    for ([[maybe_unused]] auto const index: std::views::iota(1U, 70'000U))
+        last = builder.emit(Operation::I32Const, I32Result, {}, constant(index))[0];
+    builder.ret(std::array { last });
+    auto const interruption = StoppingInterruption { 1 };
+    CHECK(function.compact(interruption) == WalkControl::Stop);
+    CHECK(interruption.questions() == 2);
 }
 
 TEST_CASE("Function.allocatesOnlyFromItsResource")

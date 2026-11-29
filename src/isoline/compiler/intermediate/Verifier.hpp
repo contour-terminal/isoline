@@ -16,6 +16,7 @@
 #include <utility>
 
 #include <isoline/compiler/intermediate/Function.hpp>
+#include <isoline/compiler/intermediate/Interruption.hpp>
 
 namespace isoline::compiler::intermediate
 {
@@ -202,5 +203,16 @@ struct VerifierError
 /// @return As verify().
 [[nodiscard]] std::expected<void, VerifierError> verify(Function const& function,
                                                         std::span<uint64_t const> memoryMinimumBytes);
+
+/// verify(function, memoryMinimumBytes), asking @p interruption every InterruptionPoll::Interval instructions
+/// whether to go on, so that a cancelled compile stops verifying a large function promptly.
+/// @param function The function, however it was built.
+/// @param memoryMinimumBytes Per memory of the module's index space, imports first, its declared minimum.
+/// @param interruption Asked whether to go on.
+/// @return Continue once every check passed; Stop when @p interruption stopped it first (no fault found up to
+///         there, the rest unchecked); or the first fault.
+[[nodiscard]] std::expected<WalkControl, VerifierError> verify(Function const& function,
+                                                               std::span<uint64_t const> memoryMinimumBytes,
+                                                               IInterruption const& interruption);
 
 } // namespace isoline::compiler::intermediate

@@ -1683,6 +1683,27 @@ TEST_CASE("Optimization.cancellationStopsThePasses")
     CHECK(ran.error().function == 0U);
 }
 
+TEST_CASE("Optimization.cancellationStopsTheVerificationAndTheCompaction")
+{
+    // No pass to poll between: a cancelled compile is still stopped in the verification after the passes (in
+    // a debug build after each pass, in a release one once at the end) or in the compaction, which each ask
+    // every 65'536 instructions, and the run fails Cancelled.
+    for (auto const verification: { Verification::AtEnd, Verification::AfterEachPass })
+    {
+        auto passes = Passes {};
+        passes.cancellation.cancel();
+        auto fixture = Fixture {};
+        auto last = fixture.constant(Type::I32, 0);
+        for (auto const index: std::views::iota(uint64_t { 1 }, uint64_t { 70'000 }))
+            last = fixture.constant(Type::I32, index);
+        fixture.builder.ret(std::array { last });
+        auto context = passes.contextFor(fixture.memory, verification);
+        auto const ran = runPasses(fixture.function, context, std::span<PassRow const> {});
+        REQUIRE_FALSE(ran.has_value());
+        CHECK(ran.error().code == CompileErrorCode::Cancelled);
+    }
+}
+
 namespace
 {
 

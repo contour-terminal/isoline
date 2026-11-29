@@ -15,6 +15,7 @@ target_sources(isoline_core
         CompileError.cpp
         Compiler.cpp
         FeatureSupport.cpp
+        FunctionArena.cpp
         intermediate/Dominators.cpp
         intermediate/Function.cpp
         intermediate/MemoryStretches.cpp
@@ -55,6 +56,7 @@ target_sources(isoline_core
             Compiler.hpp
             ContextLayout.hpp
             FeatureSupport.hpp
+            FunctionArena.hpp
             intermediate/Dominators.hpp
             intermediate/Function.hpp
             intermediate/Guards.hpp

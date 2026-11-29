@@ -11,6 +11,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <tuple>
 #include <utility>
 
 namespace isoline::compiler::intermediate
@@ -219,6 +220,17 @@ void Function::removeBlocks(std::span<BlockId const> removed)
 
 void Function::compact()
 {
+    std::ignore = compact(nullptr);
+}
+
+WalkControl Function::compact(IInterruption const& interruption)
+{
+    return compact(&interruption);
+}
+
+WalkControl Function::compact(IInterruption const* interruption)
+{
+    auto poll = InterruptionPoll { interruption };
     // Number the values that stay in block order: each block's parameters, then each kept instruction's
     // results, so that equal functions compact to equal numberings.
     auto renumbered = std::pmr::vector<uint32_t>(_valueTypes.size(), Unnumbered, _memory);
@@ -236,6 +248,8 @@ void Function::compact()
             if (auto const& kept = instruction(index); kept.operation != Operation::Removed)
                 for (auto const value: operands(kept.results))
                     number(value);
+        if (poll.take(block.instructions.size() + 1) == WalkControl::Stop)
+            return WalkControl::Stop;
     }
     auto const renumber = [&renumbered](ValueId value) {
         Require(std::to_underlying(value) < renumbered.size());
@@ -262,6 +276,8 @@ void Function::compact()
         auto kept = std::pmr::vector<uint32_t> { _memory };
         for (auto const index: block.instructions)
         {
+            if (poll.take(1) == WalkControl::Stop)
+                return WalkControl::Stop;
             auto const& old = instruction(index);
             if (old.operation == Operation::Removed)
                 continue;
@@ -283,6 +299,7 @@ void Function::compact()
     _immediates = std::move(immediatePool);
     _instructions = std::move(instructionList);
     _valueTypes = std::move(valueTypes);
+    return WalkControl::Continue;
 }
 
 Builder::Builder(Function& function) noexcept: _function { &function }

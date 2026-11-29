@@ -113,11 +113,15 @@ class ITarget
     /// @param frame Its frame.
     /// @param labels The module's labels its calls and trap sites reach.
     /// @param buffer The module's code buffer.
-    /// @return Nothing; or why encoding refused (an instruction the target cannot encode: a compiler bug).
-    [[nodiscard]] virtual std::expected<void, CompileError> encode(MachineFunction const& function,
-                                                                   FrameLayout const& frame,
-                                                                   ModuleLabels const& labels,
-                                                                   CodeBuffer& buffer) const = 0;
+    /// @param cancellation The compile's, polled as encoding proceeds (CancellationPoll).
+    /// @return Nothing; Cancelled; or why encoding refused (an instruction the target cannot encode: a
+    ///         compiler bug).
+    [[nodiscard]] virtual std::expected<void, CompileError> encode(
+        MachineFunction const& function,
+        FrameLayout const& frame,
+        ModuleLabels const& labels,
+        CodeBuffer& buffer,
+        CompileCancellation const& cancellation) const = 0;
 
     /// Emits the entry adapter of functions of @p type at @p buffer's current offset: what the entry
     /// trampoline calls (EntryTrampoline's adapter), with the pinned registers set and, in registers of the

@@ -19,6 +19,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
@@ -57,6 +58,9 @@ namespace
     /// How often the scan polls the cancellation, in intervals taken.
     constexpr auto PollInterval = uint32_t { 4'096 };
 
+    /// How often the walks over every instruction poll the cancellation, as translation and the passes do.
+    constexpr auto InstructionPollInterval = uint64_t { 65'536 };
+
     /// The bytes of one spill slot: a 64-bit word of any class.
     constexpr auto SlotBytes = uint32_t { 8 };
 
@@ -65,6 +69,12 @@ namespace
     {
         return std::unexpected { CompileError { .code = CompileErrorCode::InternalVerificationFailed,
                                                 .pass = "register-allocation" } };
+    }
+
+    /// Cancelled, where a walk the poll told to stop made nothing.
+    [[nodiscard]] std::unexpected<CompileError> cancelledAllocation() noexcept
+    {
+        return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
     }
 
     /// A dense index per physical register: its class's block of MaximumRegistersPerClass, then its number.
@@ -268,11 +278,13 @@ namespace
                     machine::ITarget const& target,
                     LiveIntervals const& live,
                     Layout const& layout,
+                    CompileCancellation const& cancellation,
                     std::pmr::memory_resource& memory):
             _function { function },
             _target { target },
             _live { live },
             _layout { layout },
+            _cancellation { cancellation },
             _memory { memory },
             _facts { memory },
             _uses { &memory },
@@ -281,9 +293,11 @@ namespace
         {
         }
 
-        /// The facts; or InternalVerificationFailed for a fixed definition no instruction follows.
+        /// The facts; or InternalVerificationFailed for a fixed definition no instruction follows; or
+        /// Cancelled, polled every InstructionPollInterval instructions.
         [[nodiscard]] std::expected<Facts, CompileError> read()
         {
+            auto sinceLastLook = uint64_t { 0 };
             auto const registers = _function.virtualRegisterCount();
             _facts.classes.reserve(registers);
             for (auto const reg: std::views::iota(uint32_t { 0 }, registers))
@@ -294,8 +308,16 @@ namespace
                 _lastRead.fill(None);
                 _blockStart = _layout.start(slot);
                 for (auto const instruction: _function.instructions(_layout.block(slot)))
+                {
+                    if (++sinceLastLook == InstructionPollInterval)
+                    {
+                        sinceLastLook = 0;
+                        if (_cancellation.state() == CancellationState::Cancelled)
+                            return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
+                    }
                     if (!readInstruction(instruction))
                         return refused();
+                }
                 for (auto const index: std::views::iota(uint32_t { 0 }, RegisterIndexCount))
                     if (_openSince[index] != None)
                         close(index);
@@ -482,6 +504,7 @@ namespace
         machine::ITarget const& _target;
         LiveIntervals const& _live;
         Layout const& _layout;
+        CompileCancellation const& _cancellation;
         std::pmr::memory_resource& _memory;
         Facts _facts;
         std::pmr::vector<std::pair<uint32_t, UseSite>> _uses;    ///< (register, where it needs one)
@@ -1131,27 +1154,32 @@ namespace
                  Layout const& layout,
                  Placements const& placements,
                  BlockOrder const& order,
+                 CancellationPoll& poll,
                  std::pmr::memory_resource& memory):
             _function { function },
             _facts { facts },
             _layout { layout },
             _placements { placements },
             _order { order },
+            _poll { poll },
             _memory { memory },
             _moves { &memory }
         {
         }
 
         /// The moves, sorted by gap and phase; or InternalVerificationFailed for a critical edge, an edge
-        /// out of a block whose terminator names a register, or a value without a place where it is live.
+        /// out of a block whose terminator names a register, or a value without a place where it is live; or
+        /// Cancelled, each copy, edge and register's split counted on the poll.
         [[nodiscard]] std::expected<std::pmr::vector<GapMove>, CompileError> collect() &&
         {
-            if (!fixedCopies() || !edges())
-                return refused();
-            splits();
-            std::ranges::stable_sort(
-                _moves, {}, [](GapMove const& move) { return std::pair { move.gap, move.phase }; });
-            return std::move(_moves);
+            return fixedCopies()
+                .and_then([&] { return edges(); })
+                .and_then([&] { return splits(); })
+                .transform([&] {
+                    std::ranges::stable_sort(
+                        _moves, {}, [](GapMove const& move) { return std::pair { move.gap, move.phase }; });
+                    return std::move(_moves);
+                });
         }
 
       private:
@@ -1162,28 +1190,34 @@ namespace
                     GapMove { .gap = gap, .phase = phase, .move = Move { .from = from, .to = to } });
         }
 
-        [[nodiscard]] bool fixedCopies()
+        [[nodiscard]] std::expected<void, CompileError> fixedCopies()
         {
+            if (auto polled = _poll.step(_facts.copiesOut.size()); !polled)
+                return polled;
             for (auto const& copy: _facts.copiesOut)
                 if (auto const to = _placements.at(copy.reg, copy.gap); to.kind != LocationKind::None)
                     add(copy.gap, Phase::Split, Location::of(copy.fixed), to);
             for (auto const& copy: _facts.copiesIn)
             {
+                if (auto polled = _poll.step(1); !polled)
+                    return polled;
                 auto const from = _placements.at(copy.reg, copy.gap);
                 if (from.kind == LocationKind::None)
-                    return false; // uncovered(allocator-invariant)
+                    return refused(); // uncovered(allocator-invariant)
                 add(copy.gap, Phase::Reads, from, Location::of(copy.fixed));
             }
-            return true;
+            return {};
         }
 
         /// Where a register's consecutive children meet at a gap within a block and it is live on both sides,
         /// its value moves; not where a copy out of a fixed register writes it.
-        void splits()
+        [[nodiscard]] std::expected<void, CompileError> splits()
         {
             for (auto const reg: std::views::iota(uint32_t { 0 }, _function.virtualRegisterCount()))
             {
                 auto const parts = _placements.children(reg);
+                if (auto polled = _poll.step(1 + parts.size()); !polled)
+                    return polled;
                 auto const copied = std::ranges::equal_range(_facts.copiesOut, reg, {}, &FixedCopy::reg);
                 for (auto const index: std::views::iota(std::min<std::size_t>(1, parts.size()), parts.size()))
                 {
@@ -1208,6 +1242,7 @@ namespace
                             _placements.locationOf(after));
                 }
             }
+            return {};
         }
 
         /// Per laid-out block, the values live into it, its parameters left out.
@@ -1255,7 +1290,7 @@ namespace
 
         /// Every edge's moves: each value live into its target from its place at the source's end to its
         /// place at the target's entry, and each argument to its parameter's place.
-        [[nodiscard]] bool edges()
+        [[nodiscard]] std::expected<void, CompileError> edges()
         {
             auto const live = liveIns();
             auto predecessors = std::pmr::vector<uint32_t>(_function.blockCount(), 0, &_memory);
@@ -1265,11 +1300,13 @@ namespace
             for (auto const slot: std::views::iota(uint32_t { 0 }, _layout.blockCount()))
                 for (auto const& edge: _function.edges(_layout.block(slot)))
                 {
+                    if (auto polled = _poll.step(1 + live.of(*_order.position(edge.target)).size()); !polled)
+                        return polled;
                     auto const gap = edgeGap(slot, edge, predecessors);
                     if (!gap || !edgeMoves(slot, edge, live, *gap))
-                        return false;
+                        return refused();
                 }
-            return true;
+            return {};
         }
 
         [[nodiscard]] bool edgeMoves(uint32_t slot,
@@ -1306,6 +1343,7 @@ namespace
         Layout const& _layout;
         Placements const& _placements;
         BlockOrder const& _order;
+        CancellationPoll& _poll;
         std::pmr::memory_resource& _memory;
         std::pmr::vector<GapMove> _moves;
     };
@@ -1318,15 +1356,20 @@ namespace
         bool usesScratch = false; ///< Whether a cycle was broken through the scratch slot.
     };
 
-    [[nodiscard]] SequentialMoves sequentialize(std::span<GapMove const> moves,
-                                                std::span<uint32_t const> instructionAt,
-                                                Location scratch,
-                                                std::pmr::memory_resource& memory)
+    /// @return The moves; or Cancelled, each move counted on @p poll.
+    [[nodiscard]] std::expected<SequentialMoves, CompileError> sequentialize(
+        std::span<GapMove const> moves,
+        std::span<uint32_t const> instructionAt,
+        Location scratch,
+        CancellationPoll& poll,
+        std::pmr::memory_resource& memory)
     {
         auto result = SequentialMoves { .runs = decltype(SequentialMoves::runs) { &memory } };
         auto parallel = std::pmr::vector<Move> { &memory };
         for (auto const index: std::views::iota(std::size_t { 0 }, moves.size()))
         {
+            if (auto polled = poll.step(1); !polled)
+                return std::unexpected { polled.error() };
             auto const& move = moves[index];
             parallel.push_back(move.move);
             if (index + 1 != moves.size() && moves[index + 1].gap == move.gap
@@ -1378,10 +1421,13 @@ namespace
 
     /// Rewrites every register operand of @p function's laid-out instructions to its place: a fixed one to
     /// its fixed register, a read to where its value is in the gap before, a write to where it goes.
+    /// @return Nothing; InternalVerificationFailed should an operand find its value in no register; or
+    ///         Cancelled, each instruction and its operands counted on @p poll.
     [[nodiscard]] std::expected<void, CompileError> rewriteOperands(MachineFunction& function,
                                                                     machine::ITarget const& target,
                                                                     LiveIntervals const& live,
-                                                                    Placements const& placements)
+                                                                    Placements const& placements,
+                                                                    CancellationPoll& poll)
     {
         auto placed = true; // whether every operand found its value in a register: an allocator invariant
         auto const place = [&](RegisterName& name, uint32_t at) {
@@ -1398,6 +1444,8 @@ namespace
                 continue; // a block linearize() left out: unreachable, never encoded
             auto const rows = target.constraints(function.instruction(index).opcode);
             auto const operands = function.operands(index);
+            if (auto polled = poll.step(1 + operands.size()); !polled)
+                return polled;
             for (auto const operandIndex: std::views::iota(std::size_t { 0 }, operands.size()))
             {
                 if (auto* address = std::get_if<MemoryOperand>(&operands[operandIndex]))
@@ -1431,19 +1479,25 @@ std::expected<FrameLayout, CompileError> LinearScanAllocator::allocate(
     CompileCancellation const& cancellation,
     std::pmr::memory_resource& memory) const
 {
-    if (auto verified = machine::verifyMachineFunction(function, target); !verified)
+    // One count of the work for the walks before liveness and after the scan, which poll by their own.
+    auto poll = CancellationPoll { cancellation };
+    if (auto verified = machine::verifyMachineFunction(function, target, poll); !verified)
         return std::unexpected { verified.error() };
     auto const graph = machine::controlFlowGraphOf(function, memory);
-    auto const dominators = intermediate::DominatorTree { graph, memory };
-    auto const loops = intermediate::LoopNesting { graph, dominators, memory };
-    auto order = machine::linearize(function, loops, memory);
+    auto const dominators = intermediate::DominatorTree::of(graph, memory, poll.interruption());
+    if (!dominators)
+        return cancelledAllocation();
+    auto const loops = intermediate::LoopNesting::of(graph, *dominators, memory, poll.interruption());
+    if (!loops)
+        return cancelledAllocation();
+    auto order = machine::linearize(function, *loops, memory, poll.interruption());
     if (!order)
         return std::unexpected { order.error() }; // uncovered(allocator-invariant)
-    auto const live = machine::computeLiveIntervals(function, *order, loops, _limits, cancellation, memory);
+    auto const live = machine::computeLiveIntervals(function, *order, *loops, _limits, cancellation, memory);
     if (!live)
         return std::unexpected { live.error() };
     auto const layout = Layout { *order, *live, memory };
-    auto const facts = FactsReader { function, target, *live, layout, memory }.read();
+    auto const facts = FactsReader { function, target, *live, layout, cancellation, memory }.read();
     if (!facts)
         return std::unexpected { facts.error() };
 
@@ -1477,14 +1531,17 @@ std::expected<FrameLayout, CompileError> LinearScanAllocator::allocate(
         return tooLarge(scratchOffset + SlotBytes);
     auto const scratch = Location::slot(RegisterClass::General, static_cast<uint32_t>(scratchOffset));
 
-    auto moves = GapMoves { function, *facts, layout, placements, *order, memory }.collect();
+    auto moves = GapMoves { function, *facts, layout, placements, *order, poll, memory }.collect();
     if (!moves)
         return std::unexpected { moves.error() };
     auto instructionAt = std::pmr::vector<uint32_t>((layout.end() / 2) + 1, None, &memory);
     for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
         if (auto const position = live->instructionPositions[index]; position != intermediate::Unnumbered)
             instructionAt[position / 2] = index;
-    auto const sequential = sequentialize(*moves, instructionAt, scratch, memory);
+    auto const sequentialized = sequentialize(*moves, instructionAt, scratch, poll, memory);
+    if (!sequentialized)
+        return std::unexpected { sequentialized.error() };
+    auto const& sequential = *sequentialized;
 
     auto written = facts->written;
     for (auto const& child: scan.children())
@@ -1503,7 +1560,7 @@ std::expected<FrameLayout, CompileError> LinearScanAllocator::allocate(
 
     for (auto const& [instruction, run]: sequential.runs)
         function.setMovesBefore(instruction, run);
-    return rewriteOperands(function, target, *live, placements).transform([&] { return frame; });
+    return rewriteOperands(function, target, *live, placements, poll).transform([&] { return frame; });
 }
 
 } // namespace isoline::compiler::registerallocation

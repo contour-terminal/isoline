@@ -14,6 +14,7 @@
 #include <vector>
 
 #include <isoline/compiler/intermediate/Function.hpp>
+#include <isoline/compiler/intermediate/Interruption.hpp>
 
 namespace isoline::compiler::intermediate
 {
@@ -65,6 +66,16 @@ class DominatorTree
     /// @param memory What the tree allocates from, its temporaries included.
     DominatorTree(ControlFlowGraph const& graph, std::pmr::memory_resource& memory);
 
+    /// The tree of @p graph, asking @p interruption every InterruptionPoll::Interval units of work (a block,
+    /// an edge into it) whether to go on.
+    /// @param graph The graph; need not outlive the tree.
+    /// @param memory What the tree allocates from, its temporaries included.
+    /// @param interruption What may stop the walk.
+    /// @return The tree; or none once it was told to stop.
+    [[nodiscard]] static std::optional<DominatorTree> of(ControlFlowGraph const& graph,
+                                                         std::pmr::memory_resource& memory,
+                                                         IInterruption const& interruption);
+
     /// Whether @p block is reachable from the entry.
     [[nodiscard]] bool isReachable(BlockId block) const noexcept;
 
@@ -82,6 +93,15 @@ class DominatorTree
     [[nodiscard]] std::span<BlockId const> reversePostorder() const noexcept { return _reversePostorder; }
 
   private:
+    /// A tree of @p blockCount blocks, none computed yet.
+    DominatorTree(uint32_t blockCount, std::pmr::memory_resource& memory);
+
+    /// Computes the tree of @p graph, counting its work on @p poll.
+    /// @return Continue; or Stop, the tree left unfinished, once @p poll said so.
+    [[nodiscard]] WalkControl compute(ControlFlowGraph const& graph,
+                                      std::pmr::memory_resource& memory,
+                                      InterruptionPoll& poll);
+
     std::pmr::vector<uint32_t> _immediateDominator; ///< Per block, its idom's BlockId; Unnumbered if none.
     std::pmr::vector<uint32_t> _treeEntry; ///< Per block, its preorder number in the tree; Unnumbered.
     std::pmr::vector<uint32_t> _treeExit;  ///< Per block, the largest preorder number of its subtree.
@@ -102,6 +122,18 @@ class LoopNesting
                 DominatorTree const& dominators,
                 std::pmr::memory_resource& memory);
 
+    /// The loops of @p graph, asking @p interruption every InterruptionPoll::Interval units of work (a block,
+    /// an edge into it, a member found) whether to go on.
+    /// @param graph The graph; need not outlive the nesting.
+    /// @param dominators The graph's dominator tree.
+    /// @param memory What the nesting allocates from, its temporaries included.
+    /// @param interruption What may stop the walk.
+    /// @return The nesting; or none once it was told to stop.
+    [[nodiscard]] static std::optional<LoopNesting> of(ControlFlowGraph const& graph,
+                                                       DominatorTree const& dominators,
+                                                       std::pmr::memory_resource& memory,
+                                                       IInterruption const& interruption);
+
     /// Whether @p block is a loop's header.
     [[nodiscard]] bool isHeader(BlockId block) const noexcept;
 
@@ -121,6 +153,16 @@ class LoopNesting
     [[nodiscard]] BlockId loopEnd(BlockId header) const noexcept;
 
   private:
+    /// A nesting of @p blockCount blocks, none found yet.
+    LoopNesting(uint32_t blockCount, std::pmr::memory_resource& memory);
+
+    /// Finds the loops of @p graph, counting its work on @p poll.
+    /// @return Continue; or Stop, the nesting left unfinished, once @p poll said so.
+    [[nodiscard]] WalkControl compute(ControlFlowGraph const& graph,
+                                      DominatorTree const& dominators,
+                                      std::pmr::memory_resource& memory,
+                                      InterruptionPoll& poll);
+
     std::pmr::vector<uint32_t> _innermostLoop; ///< Per block, its innermost loop's header, or Unnumbered.
     std::pmr::vector<uint32_t> _parentLoop;    ///< Per header, its parent loop's header, or Unnumbered.
     std::pmr::vector<uint32_t> _loopEnd;       ///< Per header, its last member; Unnumbered for other blocks.

@@ -38,8 +38,9 @@ using machine::VirtualRegister;
 
 namespace
 {
-    /// How many instructions selection handles between polls of its cancellation.
-    constexpr auto CancellationInterval = uint32_t { 65'536 };
+    /// How many units of work selection does between polls of its cancellation: each instruction it handles,
+    /// and each of its operands and immediates (a switch's targets among them) one more.
+    constexpr auto CancellationInterval = uint64_t { 65'536 };
 
     /// The width of an integer type.
     [[nodiscard]] constexpr IntegerWidth integerWidthOf(Type type) noexcept
@@ -194,11 +195,16 @@ namespace
                 _resultTypes.push_back(typeOf(result));
         }
 
-        /// Every phase's poll, one count across them: every CancellationInterval instructions handled.
-        [[nodiscard]] std::expected<void, CompileError> poll()
+        /// Every phase's poll, one count across them: every CancellationInterval units of work, the
+        /// instruction at @p index and its operands and immediates the work it counts.
+        [[nodiscard]] std::expected<void, CompileError> poll(uint32_t index)
         {
-            if (++_handled % CancellationInterval == 0
-                && _context.cancellation.state() == CancellationState::Cancelled)
+            auto const& instruction = _function.instruction(index);
+            _handled += 1 + uint64_t { instruction.operands.count } + instruction.immediates.count;
+            if (_handled < _nextPoll)
+                return {};
+            _nextPoll = _handled + CancellationInterval;
+            if (_context.cancellation.state() == CancellationState::Cancelled)
                 return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
             return {};
         }
@@ -217,7 +223,7 @@ namespace
                 for (auto const [position, index]:
                      core::views::enumerate(_function.block(BlockId { block }).instructions))
                 {
-                    if (auto polled = poll(); !polled)
+                    if (auto polled = poll(index); !polled)
                         return polled;
                     auto const& instruction = _function.instruction(index);
                     _position[index] = static_cast<uint32_t>(position);
@@ -390,7 +396,7 @@ namespace
                 auto const instructions = std::span { _function.block(BlockId { block }).instructions };
                 for (auto const index: std::views::reverse(instructions))
                 {
-                    if (auto polled = poll(); !polled)
+                    if (auto polled = poll(index); !polled)
                         return polled;
                     if (_coverage[index] == Coverage::Folded)
                         continue;
@@ -469,7 +475,7 @@ namespace
                     _machine.setParameters(blockOf(id), parameters);
                 for (auto const index: _function.block(id).instructions)
                 {
-                    if (auto polled = poll(); !polled)
+                    if (auto polled = poll(index); !polled)
                         return polled;
                     if (_coverage[index] == Coverage::Folded || isFoldedConstant(index))
                         continue;
@@ -827,7 +833,8 @@ namespace
         std::pmr::vector<Type> _parameterTypes;        ///< The function's parameters.
         std::optional<VirtualRegister> _resultArea {}; ///< The caller's result area, when it passes one.
         uint32_t _entryInstruction = 0;                ///< The Entry pseudo-instruction.
-        uint32_t _handled = 0;                         ///< The instructions handled, every phase's (poll()).
+        uint64_t _handled = 0;                         ///< The work done, every phase's (poll()).
+        uint64_t _nextPoll = CancellationInterval;     ///< The work at which poll() next asks.
     };
 
     void FunctionSelection::emitRow(SelectionRow const& row, uint32_t index)
