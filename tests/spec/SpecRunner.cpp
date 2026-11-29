@@ -85,9 +85,10 @@
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/StackBounds.hpp>
-#include <isoline/reference/ReferenceInterpreter.hpp>
+#include <isoline/execution/testing/SystemCodeMemory.hpp>
 #include <isoline/platform/FaultInterception.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
@@ -1684,6 +1685,10 @@ namespace
         config.dispatch = options.engine.dispatch;
         config.mode = options.engine.mode;
         config.cpuFeatures = execution::HostCpuFeatureProbe {}.features();
+        // The runner makes code through the engine's row itself (instantiateModule()), not through an
+        // api::Engine, whose constructor would build the system's code memory.
+        if (config.engine == runtime::ExecutionEngine::Compiled)
+            config.codeMemory = execution::testing::sharedSystemCodeMemory();
         if (auto const rule = execution::hostFrameRule();
             rule && options.engine.mode == runtime::ExecutionMode::Deterministic)
             config.nativeStackBytes = execution::requiredNativeStack(*rule, runtime::StoreLimits {});
