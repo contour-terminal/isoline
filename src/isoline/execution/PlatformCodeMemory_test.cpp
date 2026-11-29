@@ -624,6 +624,19 @@ TEST_CASE("PlatformCodeMemory.branchTargetRows")
               == std::vector {
                   Protection::ReadWrite, Protection::ReadExecuteBranchTargets, Protection::ReadExecute });
     }
+    SECTION("a kernel that refuses PROT_BTI and then ReadExecute: refused, released")
+    {
+        rig.hardware.bti = CapabilityState::Supported;
+        rig.virtualMemory.branchTargets = BranchTargetKernel::RefusesAsUnknown;
+        rig.virtualMemory.refusedProtection = Protection::ReadExecute;
+        auto const sealed = sealWith(BranchTargetEnforcement::ArmBti);
+        REQUIRE_FALSE(sealed.has_value());
+        CHECK(sealed.error() == CodeMemoryError::ProtectRefused);
+        CHECK(rig.virtualMemory.protections
+              == std::vector {
+                  Protection::ReadWrite, Protection::ReadExecuteBranchTargets, Protection::ReadExecute });
+        CHECK(rig.live() == 0);
+    }
     SECTION("any other refusal of PROT_BTI: refused, released")
     {
         rig.hardware.bti = CapabilityState::Supported;
@@ -719,8 +732,12 @@ TEST_CASE("PlatformCodeMemory.sealedCodeRunsAndIsNotWritable")
     auto const body = isoline::platform::testing::returnConstantCode(ThisPlatform.architecture, 42);
     code.insert(code.end(), body.begin(), body.end());
     constexpr auto Entry = std::to_array<uint32_t>({ isoline::platform::testing::FirstFunctionOffset });
-    // The page tables say what the sealing thread may do, but behind the toggle (macOS arm64), where they say
-    // rwx and each thread's view is one of the two (JitMemory's tests).
+    // The region's current protection, as the kernel records it (/proc/self/maps; mach_vm_region's
+    // `protection`, not its `max_protection`). Every row seals to r-x, but behind the toggle (macOS arm64):
+    // there the region is mapped MAP_JIT read-write-execute and stays so, since the per-thread toggle
+    // (pthread_jit_write_protect_np) switches each thread's view between writable and executable without
+    // changing the region's protection. That the sealing thread's view is executable, never writable, is
+    // what fault.writeToSealedCodeFaults proves on every row, this one included, by a write that must fault.
     auto const expectedProtection =
         isoline::platform::togglesJitPerThread(ThisPlatform.codeMemory) ? std::string { "rwx" } : "r-x";
     SECTION("it runs, readable and executable")
@@ -786,6 +803,108 @@ TEST_CASE("PlatformCodeMemory.unavailableKindRefuses")
             CHECK(row.codeMemory == CodeMemoryKind::Unavailable);
     auto const system = makeSystemCodeMemory(std::make_shared<SystemVirtualMemory>());
     CHECK(system.has_value() == (ThisPlatform.codeMemory != CodeMemoryKind::Unavailable));
+}
+
+TEST_CASE("PlatformCodeMemory.everyRowIsWellFormed")
+{
+    // SealStepTable's static_assert, at run time too: the rows seal() interprets.
+    for (auto const& row: isoline::execution::SealStepTable)
+    {
+        INFO("kind " << std::to_underlying(row.kind));
+        CHECK(isWellFormed(row));
+    }
+    auto const steps = std::vector<SealStep> { SealStep::Reserve, SealStep::Copy };
+    CHECK_FALSE(isWellFormed(SealStepRow { .kind = CodeMemoryKind::Unavailable, .steps = steps }));
+    CHECK_FALSE(isWellFormed(SealStepRow { .kind = CodeMemoryKind::ReserveWriteThenExecute, .steps = {} }));
+    auto const remapped = std::vector<SealStep> { SealStep::Reserve, SealStep::Reserve, SealStep::Copy };
+    CHECK_FALSE(
+        isWellFormed(SealStepRow { .kind = CodeMemoryKind::ReserveWriteThenExecute, .steps = remapped }));
+    auto const jitFirst = std::vector<SealStep> { SealStep::MapJitReadWrite, SealStep::Copy };
+    CHECK_FALSE(
+        isWellFormed(SealStepRow { .kind = CodeMemoryKind::ReserveWriteThenExecute, .steps = jitFirst }));
+    auto const openedAfterTheCopy = std::vector<SealStep> {
+        SealStep::MapJitReadWriteExecute, SealStep::Copy, SealStep::OpenJitWrite, SealStep::CloseJitWrite
+    };
+    CHECK_FALSE(isWellFormed(
+        SealStepRow { .kind = CodeMemoryKind::MapJitWithThreadToggle, .steps = openedAfterTheCopy }));
+    auto const closedFirst =
+        std::vector<SealStep> { SealStep::MapJitReadWriteExecute, SealStep::CloseJitWrite };
+    CHECK_FALSE(
+        isWellFormed(SealStepRow { .kind = CodeMemoryKind::MapJitWithThreadToggle, .steps = closedFirst }));
+}
+
+TEST_CASE("PlatformCodeMemory.wellFormedRowsGoWritableCopySynchronizeExecutable")
+{
+    // Writable, copy, synchronize, executable: a row that leaves one out or lists one out of order is
+    // refused, whichever kind it is for.
+    using enum SealStep;
+    struct Case
+    {
+        char const* name;
+        CodeMemoryKind kind;
+        std::vector<SealStep> steps;
+    };
+    auto const cases = std::vector<Case> {
+        { "the copy before the pages are writable",
+          CodeMemoryKind::ReserveWriteThenExecute,
+          { Reserve, Copy, MakeWritable, SynchronizeInstructionCache, MakeExecutable } },
+        { "executable before synchronized",
+          CodeMemoryKind::ReserveWriteThenExecute,
+          { Reserve, MakeWritable, Copy, MakeExecutable, SynchronizeInstructionCache } },
+        { "synchronized before the copy",
+          CodeMemoryKind::ReserveWriteThenExecute,
+          { Reserve, MakeWritable, SynchronizeInstructionCache, Copy, MakeExecutable } },
+        { "never synchronized",
+          CodeMemoryKind::ReserveWriteThenExecute,
+          { Reserve, MakeWritable, Copy, MakeExecutable } },
+        { "reserved pages never made writable",
+          CodeMemoryKind::ReserveWriteThenExecute,
+          { Reserve, Copy, SynchronizeInstructionCache, MakeExecutable } },
+        { "reserved pages never made executable",
+          CodeMemoryKind::ReserveWriteThenExecute,
+          { Reserve, MakeWritable, Copy, SynchronizeInstructionCache } },
+        { "a second mapping after the first",
+          CodeMemoryKind::ReserveWriteThenExecute,
+          { Reserve, MapJitReadWrite, MakeWritable, Copy, SynchronizeInstructionCache, MakeExecutable } },
+        { "MAP_JIT pages never made executable",
+          CodeMemoryKind::MapJitWithProtection,
+          { MapJitReadWrite, Copy, SynchronizeInstructionCache } },
+        { "the toggle closed after the synchronization",
+          CodeMemoryKind::MapJitWithThreadToggle,
+          { MapJitReadWriteExecute, OpenJitWrite, Copy, SynchronizeInstructionCache, CloseJitWrite } },
+        { "the toggled region protected executable",
+          CodeMemoryKind::MapJitWithThreadToggle,
+          { MapJitReadWriteExecute,
+            OpenJitWrite,
+            Copy,
+            CloseJitWrite,
+            SynchronizeInstructionCache,
+            MakeExecutable } },
+    };
+    for (auto const& badRow: cases)
+    {
+        INFO(badRow.name);
+        CHECK_FALSE(isWellFormed(SealStepRow { .kind = badRow.kind, .steps = badRow.steps }));
+    }
+}
+
+TEST_CASE("PlatformCodeMemory.noneRowsDoNothing")
+{
+    // The rows of a platform without a control-flow guard or unwind registration (every one until Windows'
+    // own, Task 4): nothing enforced, marking and registering succeed without effect.
+    auto const guard = isoline::platform::NoControlFlowGuard {};
+    CHECK(guard.enforcement() == ControlFlowGuardEnforcement::Off);
+    auto noGuard = isoline::platform::NoControlFlowGuard {};
+    CHECK(noGuard.markCallTargets(Region {}, TestCallTargets).has_value());
+    auto registration = isoline::platform::NoUnwindRegistration {};
+    auto const registered = registration.registerTable(Region {}, TestCode);
+    REQUIRE(registered.has_value());
+    CHECK(*registered == nullptr);
+    CHECK(isoline::platform::makeSystemControlFlowGuard()->enforcement() == ControlFlowGuardEnforcement::Off);
+    auto const system = isoline::platform::makeSystemUnwindRegistration();
+    auto const systemRegistered = system->registerTable(Region {}, TestCode);
+    REQUIRE(systemRegistered.has_value());
+    CHECK(*systemRegistered == nullptr);
 }
 
 TEST_CASE("PlatformCodeMemory.mapsWholeGranules")

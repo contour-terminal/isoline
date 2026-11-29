@@ -672,6 +672,12 @@ exclude src/isoline/api/Engine.cpp prepare-out-of-memory std::bad_alloc while pr
 # case or by every compile, whose failing side ends the process before it writes a profile; and the refusals of
 # sigaltstack that no thread outside its own signal handler can provoke (sigaltstack-query-refused,
 # sigaltstack-disable-refused). No line or branch lost its coverage.
+#
+# P7 Task 3's fix round set src/isoline/execution/PlatformCodeMemory.cpp (a file of Task 3's) from 88.65 to 87.61 in
+# branches: the failing sides of the two Requires of the pages' owner (adopted once; asked for its pages only once
+# adopted), which only a malformed SealStepTable row could reach, and SealStepTable's static_assert (isWellFormed())
+# refuses every such row at compile time, so neither seal() nor a contract case can take them. No line or branch lost
+# its coverage.
 exclude src/isoline/c/Error.cpp immortal-error-lifetime the immortal error's holder: constinit, so its constructor runs at compile time, and its destructor, which destroys nothing, runs at exit after the profile is written
 exclude src/isoline/cli/FileAccess.cpp non-utf8-path a path that core::pathFromUtf8 refuses: only Windows refuses one (text that is not UTF-8), and the coverage run is Linux's; SystemFileAccess.files covers it under wine
 exclude src/isoline/cli/RunFailures.cpp exhaustive-switch storeReason()'s fall-through after a switch whose every case returns; -Wswitch makes a new StoreError without a case a build error
@@ -771,13 +777,13 @@ exclude src/isoline/compiler/x86_64/Selector.cpp result-register-of-another-row 
 exclude src/isoline/compiler/x86_64/Selector.cpp sequence-without-case emitSequence() of a Sequence without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/compiler/x86_64/Selector.cpp stored-immediate-without-case immediateValueOf() of a StoredImmediate without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/compiler/x86_64/Selector.cpp upper-bound-without-case upperBoundOf() of an UpperBound without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/execution/CodeMemoryPosix.cpp address-space-refused seal() of code mmap refuses: only an exhausted address space or a mapping limit refuses anonymous read-write pages, which no test can bring about on a shared machine; CodeMemory.sealedCodeIsNotWritable covers the mapping
-exclude src/isoline/execution/CodeMemoryPosix.cpp execute-refused seal() of pages mprotect refuses to make read-execute: only a policy that forbids executable memory (SELinux execmem, a hardened runtime) refuses it, which the test process runs under none of; the pages are unmapped by their owner either way
 exclude src/isoline/execution/CompiledExecutor.cpp no-backend-on-this-host create() on a host without a compiled backend: the coverage run is x86-64's, whose backend exists; Contract.deterministicRefusesASmallGrant checks the refusal where it runs on another host (qemu arm64 until P6)
 exclude src/isoline/execution/FaultClassification.cpp location-without-case countdownAt() of a FaultSiteLocationKind without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/execution/FaultHandler.cpp atfork-refused pthread_atfork refusing (ENOMEM): no test can make the system run out of fork-handler slots
 exclude src/isoline/execution/FaultHandler.cpp fork-child the fork child's reset of the faults in flight: it runs only in a child of fork(), which FaultHandler.forkChildStartsWithNoFaultInFlight ends with _exit, writing no profile
 exclude src/isoline/execution/FaultHandler.cpp no-host-target a config without roles on a host no backend generates code for: the coverage run is x86-64's, which has a backend; FaultHandler.defaultRolesAreTheHostTargets takes this branch on arm64
+exclude src/isoline/execution/PlatformCodeMemory.cpp system-code-memory-unavailable makeSystemCodeMemory() on a platform that generates no code (CodeMemoryKind::Unavailable): the coverage host's row generates code; PlatformCodeMemory.unavailableKindRefuses checks the kind through PlatformCodeMemory::create()
+exclude src/isoline/execution/PlatformCodeMemory.cpp system-instruction-cache-refused the system's instruction cache refusing to build (membarrier SYNC_CORE registration refused): only Linux arm64 registers, never the x86-64 coverage host; InstructionCache's tests refuse the registration through the seam
 exclude src/isoline/execution/Profiler.cpp output-without-case recordCode() of a ProfilerOutput without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/execution/RuntimeStubs.cpp host-call-out-of-memory callHost() when the global heap refuses a wide call's values or a wider scratch: std::vector draws on the standard allocator, which no test can make fail without exhausting the host; the mapping is the stub's own pending(), which every refused poll of the stub covers
 exclude src/isoline/execution/StackBoundsPosix.cpp stack-query-refused lowestUsableAddress() of a thread whose stack glibc cannot report: only a sandbox without /proc (the main thread's query reads /proc/self/maps) refuses it, which the test process does not run in; StackBounds.unknownBoundsRefuseTheEntry covers what the caller does with Unavailable through an injected IStackBounds
@@ -813,15 +819,15 @@ src/isoline/Contracts.cpp                                 100.00 -
 src/isoline/Features.hpp                                  100.00 100.00
 src/isoline/Version.hpp                                   100.00 -
 src/isoline/api/CallError.hpp                             100.00 -
-src/isoline/api/Engine.cpp                                98.14 81.96
+src/isoline/api/Engine.cpp                                98.52 85.33
 src/isoline/api/Engine.hpp                                100.00 -
 src/isoline/api/EngineIdentity.hpp                        100.00 -
-src/isoline/api/ExecutionEngines.cpp                      100.00 92.10
+src/isoline/api/ExecutionEngines.cpp                      100.00 95.55
 src/isoline/api/Extern.cpp                                100.00 66.66
 src/isoline/api/Extern.hpp                                100.00 -
 src/isoline/api/Imports.cpp                               100.00 90.00
 src/isoline/api/Imports.hpp                               100.00 -
-src/isoline/api/Module.cpp                                100.00 91.42
+src/isoline/api/Module.cpp                                100.00 91.89
 src/isoline/api/Module.hpp                                100.00 -
 src/isoline/api/Store.cpp                                 99.50 95.23
 src/isoline/api/Store.hpp                                 100.00 100.00
@@ -1031,22 +1037,23 @@ src/isoline/component/validate/Validator.cpp              98.23 90.87
 src/isoline/component/validate/Validator.hpp              100.00 -
 src/isoline/execution/AlternateSignalStack.cpp            100.00 80.95
 src/isoline/execution/AlternateSignalStack.hpp            100.00 -
-src/isoline/execution/CodeMemory.hpp                      100.00 100.00
-src/isoline/execution/CodeMemoryPosix.cpp                 90.47 66.66
+src/isoline/execution/CodeMemory.hpp                      100.00 -
 src/isoline/execution/CodeRegistry.cpp                    100.00 87.75
 src/isoline/execution/CodeRegistry.hpp                    100.00 50.00
 src/isoline/execution/CompiledExecutor.cpp                99.50 79.61
 src/isoline/execution/CompiledExecutor.hpp                100.00 -
-src/isoline/execution/CompiledModuleCode.cpp              100.00 69.56
+src/isoline/execution/CompiledModuleCode.cpp              100.00 73.07
 src/isoline/execution/CompiledModuleCode.hpp              100.00 -
 src/isoline/execution/CpuFeatureProbe.hpp                 100.00 100.00
 src/isoline/execution/CpuFeatureProbeX86_64.cpp           100.00 -
 src/isoline/execution/CpuidGnu.cpp                        100.00 -
 src/isoline/execution/FaultClassification.cpp             98.55 94.73
 src/isoline/execution/FaultClassification.hpp             100.00 -
-src/isoline/execution/FaultHandler.cpp                    91.07 85.00
+src/isoline/execution/FaultHandler.cpp                    91.22 85.00
 src/isoline/execution/FaultHandler.hpp                    100.00 -
 src/isoline/execution/InlineCells.hpp                     100.00 100.00
+src/isoline/execution/PlatformCodeMemory.cpp              98.31 87.61
+src/isoline/execution/PlatformCodeMemory.hpp              100.00 90.00
 src/isoline/execution/Profiler.cpp                        99.16 93.33
 src/isoline/execution/Profiler.hpp                        100.00 -
 src/isoline/execution/ProfilerFiles.cpp                   100.00 92.59
@@ -1098,6 +1105,8 @@ src/isoline/platform/AlternateStackPosix.cpp              95.65 71.42
 src/isoline/platform/AuxiliaryVector.hpp                  100.00 -
 src/isoline/platform/AuxiliaryVectorLinux.cpp             100.00 -
 src/isoline/platform/ChainAction.hpp                      100.00 -
+src/isoline/platform/ControlFlowGuard.hpp                 100.00 -
+src/isoline/platform/ControlFlowGuardNone.cpp             100.00 -
 src/isoline/platform/FaultCodes.hpp                       100.00 100.00
 src/isoline/platform/FaultContext.hpp                     100.00 -
 src/isoline/platform/FaultContextLinuxX86_64.cpp          100.00 -
@@ -1117,9 +1126,11 @@ src/isoline/platform/Membarrier.hpp                       100.00 -
 src/isoline/platform/MembarrierLinux.cpp                  92.85 50.00
 src/isoline/platform/NativeFaultContext.hpp               100.00 50.00
 src/isoline/platform/PlatformTable.hpp                    100.00 66.66
+src/isoline/platform/UnwindRegistration.hpp               100.00 -
+src/isoline/platform/UnwindRegistrationNone.cpp           100.00 -
 src/isoline/platform/VirtualMemory.cpp                    100.00 66.66
 src/isoline/platform/VirtualMemory.hpp                    100.00 90.47
-src/isoline/platform/VirtualMemoryPosix.cpp               99.01 76.47
+src/isoline/platform/VirtualMemoryPosix.cpp               99.07 77.77
 src/isoline/reference/Numerics.cpp                        100.00 75.00
 src/isoline/reference/ReferenceInterpreter.cpp            98.64 94.18
 src/isoline/reference/ReferenceInterpreter.hpp            100.00 -

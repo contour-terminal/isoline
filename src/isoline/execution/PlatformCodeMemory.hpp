@@ -372,4 +372,14 @@ class PlatformCodeMemory final: public ICodeMemory
 [[nodiscard]] std::expected<std::shared_ptr<ICodeMemory>, CodeMemoryError> makeSystemCodeMemory(
     std::shared_ptr<platform::IVirtualMemory> virtualMemory);
 
+/// The code memory of @p row over this system's seams, as makeSystemCodeMemory() builds ThisPlatform's: for a
+/// test on a host whose own row maps no code (an architecture without a backend), which still seals the code
+/// it compiles for another one, and never runs it (execution/testing/SystemCodeMemory.hpp).
+/// @param row The platform row whose sealing it follows.
+/// @param virtualMemory The virtual memory it reserves and protects in.
+/// @return It; or Unavailable where @p row maps no code, or InstructionCacheSyncRefused when the instruction
+///         cache could not be built.
+[[nodiscard]] std::expected<std::shared_ptr<ICodeMemory>, CodeMemoryError> makeSystemCodeMemoryOf(
+    platform::PlatformRow const& row, std::shared_ptr<platform::IVirtualMemory> virtualMemory);
+
 } // namespace isoline::execution
