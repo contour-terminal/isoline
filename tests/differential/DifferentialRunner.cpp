@@ -450,7 +450,7 @@ namespace
             return std::unexpected { refusalOf(compiled.error()) };
         auto memory = execution::PortableCodeMemory {};
         auto sealed = execution::CompiledModuleCode::create(
-            std::make_shared<compiler::CompiledCode const>(std::move(*compiled)), memory);
+            std::make_shared<compiler::CompiledCode const>(std::move(*compiled)), memory, nullptr);
         if (!sealed)
             return std::unexpected { LoweringRefusal::Refused };
         return std::shared_ptr<runtime::ModuleCode const> { std::move(*sealed) };

@@ -21,6 +21,9 @@ enum class CodeMemoryError : uint8_t
 {
     MapRefused,     ///< The system refused the read-write pages (out of address space or memory).
     ProtectRefused, ///< The system refused to make them read-execute.
+    /// The fault handler's registry holds as many modules' guard-page code as it may (CodeRegistry: Full):
+    /// the code could not be registered, so it is not handed out.
+    RegistryFull,
 };
 
 /// Code sealed into executable memory, unmapped when destroyed. Its bytes never change.

@@ -216,6 +216,28 @@ TEST_CASE("Engine.prepareThreadPerMode")
     }
 }
 
+TEST_CASE("Engine.guardModeLoadsWithItsHandler")
+{
+    // A guard-mode engine hands its fault handler to the code it loads (CompiledModuleCode::create()); its
+    // compile stays explicit until the api turns guard pages on (Task 17), so the module loads and registers
+    // nothing.
+    if (isoline::HostArchitecture != isoline::compiler::machine::Architecture::X64)
+        SKIP("the compiled engine runs on x86-64 hosts");
+    auto const fake = FakeHandler {};
+    auto config = guardConfig(fake.handler);
+    config.cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features();
+    auto const engine = Engine { config };
+    auto const empty = std::to_array<std::byte>({ std::byte { 0x00 },
+                                                  std::byte { 0x61 },
+                                                  std::byte { 0x73 },
+                                                  std::byte { 0x6D },
+                                                  std::byte { 0x01 },
+                                                  std::byte { 0x00 },
+                                                  std::byte { 0x00 },
+                                                  std::byte { 0x00 } });
+    CHECK(engine.load(empty).has_value());
+}
+
 TEST_CASE("Engine.prepareAndReleaseOnManyThreads", "[threading]")
 {
     // Eight small-stacked threads prepare (nested, twice each) and release their alternate signal stacks at

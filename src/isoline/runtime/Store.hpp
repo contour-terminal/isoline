@@ -578,6 +578,23 @@ class Store
     /// @return Its StoreLimits.
     [[nodiscard]] StoreLimits const& limits() const noexcept { return _limits; }
 
+    /// The layout guard-page code relies on in this store (StoreServices::guardPageLayout).
+    /// @return It; std::nullopt where every access is checked explicitly.
+    [[nodiscard]] std::optional<MemoryLayout> const& guardPageLayout() const noexcept
+    {
+        return _guardPageLayout;
+    }
+
+    /// Whether the memory at @p address provides what code that accesses it as a memory of @p type relies on
+    /// under guardPageLayout() (memoryRequirementsFor()): the check an imported memory meets at
+    /// instantiation, as every memory meets it at allocation and after every grow.
+    /// Precondition (checked): @p address is a memory of the store.
+    /// @param address The memory.
+    /// @param type The type its accessing code declares for it (an import's).
+    /// @return Whether it provides the guard and the reach.
+    [[nodiscard]] bool providesGuardPageLayout(MemAddr address,
+                                               binary::MemoryType const& type) const noexcept;
+
     /// How much of @p limit the store holds: what an embedder reads before adding to a budget the
     /// guests share. StackValues reads the static costs of the frames in progress (chargeFrame()),
     /// NestedInvocations the invocations in progress (InvocationScope), and Steps the steps the

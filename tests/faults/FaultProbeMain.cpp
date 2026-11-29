@@ -14,16 +14,25 @@
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include "FaultProbe.hpp"
 #include <isoline/HostTarget.hpp>
+#include <isoline/binary/Types.hpp>
 #include <isoline/compiler/machine/RegisterRoles.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/FaultHandler.hpp>
+#include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/platform/FaultInterception.hpp>
 #include <isoline/platform/ThisPlatform.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/platform/testing/FaultingCode.hpp>
+#include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/HostFunction.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/Store.hpp>
+#include <isoline/runtime/Value.hpp>
 
 namespace isoline::faults
 {
@@ -56,10 +65,48 @@ namespace
         return std::to_underlying(ProbeExit::Survived);
     }
 
+    /// A host fault inside a host function that guard-page code called: the fault is at no site of the
+    /// module, though the module's code is on the stack beneath it, so it goes to the disposition the process
+    /// started with and the process dies of it.
+    int hostFaultInHostCall()
+    {
+        if (auto const installed = installFaultHandler(); !installed)
+            return std::to_underlying(installed.error());
+        constexpr auto Calling = std::string_view {
+            R"((module (import "host" "f" (func $f)) (memory 1) (func (call $f) (drop (i32.load (i32.const 0))))))"
+        };
+        auto const imports = [](runtime::Store& store) {
+            auto const address = store.addHostFunction(
+                binary::FuncType {},
+                runtime::makeHostFunction([](runtime::HostContext& /*context*/,
+                                             std::span<runtime::Value const> /*arguments*/,
+                                             std::span<runtime::Value> /*results*/) noexcept
+                                              -> std::expected<void, runtime::Abrupt> {
+                    hostFault();
+                    return {};
+                }));
+            return address ? std::vector { runtime::ExternValue { .kind = binary::ExternKind::Func,
+                                                                  .address = *address } }
+                           : std::vector<runtime::ExternValue> {};
+        };
+        auto const layout = runtime::MemoryLayout { .reservationBytes = uint64_t { 1 } << 20,
+                                                    .guardBytes = uint64_t { 1 } << 16 };
+        auto instance = execution::testing::CompiledInstance::create(
+            execution::testing::moduleOf(Calling),
+            execution::testing::guardConfig(runtime::ExecutionMode::Deterministic, layout),
+            execution::testing::InstanceOptions { .imports = imports,
+                                                  .faultHandler = installedFaultHandler() });
+        if (!instance)
+            return std::to_underlying(ProbeExit::InstallFailed);
+        std::ignore = (*instance)->call(0, {});
+        return std::to_underlying(ProbeExit::Survived);
+    }
+
     /// The scenarios of every platform.
     constexpr auto CommonScenarios = std::to_array<ProbeScenario>({
         { .name = "host-fault", .run = &hostFaultUnderTheHandler },
         { .name = "host-fault-after-uninstall", .run = &hostFaultAfterUninstall },
+        { .name = "host-fault-in-host-call", .run = &hostFaultInHostCall },
     });
 
     /// The scenario named @p name, common or the platform's.

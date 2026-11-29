@@ -15,6 +15,7 @@
 #include <utility>
 
 #include <isoline/HostTarget.hpp>
+#include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/InlineCells.hpp>
 #include <isoline/meta/Check.hpp>
@@ -127,6 +128,8 @@ CompiledExecutor::StoreBinding& CompiledExecutor::bindingOf(runtime::Store& stor
         _binding = std::make_unique<StoreBinding>(store, *this);
     // One store's state: the depth count, the lease and the scratch are that store's.
     Require(_binding->store == &store);
+    // The layout its guard-page code relies on is the one the store's memories provide.
+    Require(store.guardPageLayout() == _config.guardPageLayout);
     return *_binding;
 }
 
@@ -139,6 +142,10 @@ void CompiledExecutor::prepareInstance(runtime::Store& store, uint32_t moduleIns
     ISOLINE_INVARIANT(code != nullptr);
     auto const mode = code->mode();
     ISOLINE_INVARIANT(mode == _config.mode);
+    // Guard-page code relies on the layout it was compiled for: the store's (bindingOf()), checked.
+    auto const& compiled = code->compiled().config;
+    Require(compiled.boundsMode != compiler::BoundsMode::GuardPages
+            || std::optional { compiled.layout } == _config.guardPageLayout);
     auto prepared = std::make_unique<InstanceBinding>();
     for (auto const address: instance.memories)
         prepared->memories.push_back(&store.memory(address).view());

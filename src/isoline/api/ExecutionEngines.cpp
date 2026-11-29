@@ -158,10 +158,13 @@ namespace
         auto compiled = compiler.compile(module, sealer);
         if (!compiled)
             return std::unexpected { loadErrorOf(compiled.error()) };
+        // The handler registers guard-page code; explicit code ignores it.
         return sealer.take()
-            .transform([&](std::unique_ptr<execution::ISealedCode>&& sealed) {
+            .and_then([&](std::unique_ptr<execution::ISealedCode>&& sealed) {
                 return execution::CompiledModuleCode::create(
-                    std::make_shared<compiler::CompiledCode const>(std::move(*compiled)), std::move(sealed));
+                    std::make_shared<compiler::CompiledCode const>(std::move(*compiled)),
+                    std::move(sealed),
+                    config.guardPages ? config.guardPages->faultHandler : nullptr);
             })
             .transform_error([](execution::CodeMemoryError /*error*/) {
                 return LoadError { EngineUnavailable { EngineUnavailableReason::CodeMemoryRefused } };

@@ -6,27 +6,37 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <memory>
+#include <optional>
 #include <span>
 #include <utility>
+
+#include <isoline/compiler/BoundsMode.hpp>
 
 namespace isoline::execution
 {
 
 std::expected<std::shared_ptr<CompiledModuleCode const>, CodeMemoryError> CompiledModuleCode::create(
-    std::shared_ptr<compiler::CompiledCode const> code, ICodeMemory& memory)
+    std::shared_ptr<compiler::CompiledCode const> code,
+    ICodeMemory& memory,
+    std::shared_ptr<FaultHandler> const& handler)
 {
     Require(code != nullptr && code->code.size() == code->codeBytes);
     auto sealed = memory.seal(code->code);
     if (!sealed)
         return std::unexpected { sealed.error() };
-    return create(std::move(code), std::move(*sealed));
+    return create(std::move(code), std::move(*sealed), handler);
 }
 
-std::shared_ptr<CompiledModuleCode const> CompiledModuleCode::create(
-    std::shared_ptr<compiler::CompiledCode const> code, std::unique_ptr<ISealedCode> sealed)
+std::expected<std::shared_ptr<CompiledModuleCode const>, CodeMemoryError> CompiledModuleCode::create(
+    std::shared_ptr<compiler::CompiledCode const> code,
+    std::unique_ptr<ISealedCode> sealed,
+    std::shared_ptr<FaultHandler> const& handler)
 {
     Require(code != nullptr && sealed != nullptr && sealed->code().size() == code->codeBytes);
+    auto const guarded = code->config.boundsMode == compiler::BoundsMode::GuardPages;
+    Require(!guarded || handler != nullptr);
     // Every entry lies past the pad, where UBSan's function check reads before it (LeadingPadBytes).
     auto const pastThePad = [](uint32_t offset) {
         return offset >= compiler::LeadingPadBytes;
@@ -34,16 +44,35 @@ std::shared_ptr<CompiledModuleCode const> CompiledModuleCode::create(
     Require(std::ranges::all_of(code->functionOffsets, pastThePad)
             && std::ranges::all_of(code->adapterOffsets, pastThePad)
             && (code->codeBytes == 0 || pastThePad(code->trampolineOffset)));
-    return std::make_shared<CompiledModuleCode const>(std::move(code), std::move(sealed));
+    auto registration = std::optional<CodeRegistration> {};
+    if (guarded)
+    {
+        // Before the code is handed to any executor: a fault at its first access already finds it.
+        auto const bytes = sealed->code();
+        auto const begin = reinterpret_cast<std::uintptr_t>(bytes.data());
+        auto registered = handler->registerCode(CodeRegion { .begin = begin,
+                                                             .end = begin + bytes.size(),
+                                                             .sites = code->faultSites,
+                                                             .layout = code->config.layout,
+                                                             .trapExit = begin + code->trapExitOffset });
+        if (!registered)
+            return std::unexpected { CodeMemoryError::RegistryFull };
+        registration.emplace(std::move(*registered));
+    }
+    return std::make_shared<CompiledModuleCode const>(
+        std::move(code), std::move(sealed), std::move(registration));
 }
 
 CompiledModuleCode::CompiledModuleCode(std::shared_ptr<compiler::CompiledCode const> code,
-                                       std::unique_ptr<ISealedCode> sealed):
+                                       std::unique_ptr<ISealedCode> sealed,
+                                       std::optional<CodeRegistration> registration):
     runtime::ModuleCode { runtime::ExecutionEngine::Compiled },
     _code { std::move(code) },
-    _sealed { std::move(sealed) }
+    _sealed { std::move(sealed) },
+    _registration { std::move(registration) }
 {
     Require(_code != nullptr && _sealed != nullptr);
+    Require(_registration.has_value() == (_code->config.boundsMode == compiler::BoundsMode::GuardPages));
 }
 
 compiler::EntryTrampoline CompiledModuleCode::trampoline() const noexcept

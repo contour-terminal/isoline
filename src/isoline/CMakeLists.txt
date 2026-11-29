@@ -559,6 +559,7 @@ if(ISOLINE_TESTING)
         "CompileCancellation"
         "CompileConfig"
         "CompileError"
+        "CompiledModuleCode"
         "Compiler|300"
         "ConstantDivision"
         "ConstantExpression"
@@ -724,7 +725,9 @@ if(ISOLINE_TESTING)
         # The tags and the cases run apart first: Catch2 reads a name pattern to the end of the argument. A name
         # pattern selects hidden cases too, which ~[.] leaves to their own tests.
         add_test(NAME isoline_test.${area} COMMAND isoline_test "~[.] ~[memory] ~[guardpages]${isolineTestAreaApart_${area}} ${area}.*")
-        set_tests_properties(isoline_test.${area} PROPERTIES LABELS "${labels}" TIMEOUT ${timeout})
+        # An area whose every case skips on this host (no backend to seal code for) exits 4: skipped.
+        set_tests_properties(isoline_test.${area} PROPERTIES LABELS "${labels}" TIMEOUT ${timeout}
+                                                             SKIP_RETURN_CODE 4)
     endforeach()
     # A cross build's emulator runs the binary there too; a list, passed with | between its items.
     string(REPLACE ";" "|" isolineAreaEmulator "${CMAKE_CROSSCOMPILING_EMULATOR}")
