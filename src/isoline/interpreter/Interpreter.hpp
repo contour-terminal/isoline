@@ -31,6 +31,17 @@ inline constexpr auto MaximumGrownChunkSlots = uint64_t { 65'536 };
 /// most: two slots, for a vector or a reference; a number takes one.
 inline constexpr auto SlotBytesPerValue = uint64_t { 2 * sizeof(Slot) };
 
+/// What an invocation's frame records and slot-chunk list are kept in between invocations (Interpreter.cpp).
+class InvocationStorage;
+
+/// Destroys an InvocationStorage, which only Interpreter.cpp defines.
+struct InvocationStorageDeleter
+{
+    /// Destroys @p storage.
+    /// @param storage The storage; may be null.
+    void operator()(InvocationStorage* storage) const noexcept;
+};
+
 /// Runs code lowered once, at load (lower()), through one dispatch: the interpreter.
 ///
 /// It honours the embedding contract as the reference interpreter does, at the same points: it polls at
@@ -59,17 +70,6 @@ inline constexpr auto SlotBytesPerValue = uint64_t { 2 * sizeof(Slot) };
 ///
 /// An instance is not thread-safe: its depth counter belongs to one thread at a time. Threads that execute
 /// concurrently each use an interpreter of their own.
-/// What an invocation's frame records and slot-chunk list are kept in between invocations (Interpreter.cpp).
-class InvocationStorage;
-
-/// Destroys an InvocationStorage, which only Interpreter.cpp defines.
-struct InvocationStorageDeleter
-{
-    /// Destroys @p storage.
-    /// @param storage The storage; may be null.
-    void operator()(InvocationStorage* storage) const noexcept;
-};
-
 class Interpreter final: public runtime::ICodeExecutor
 {
   public:
@@ -132,7 +132,8 @@ class Interpreter final: public runtime::ICodeExecutor
     /// The storage the last invocation that ended left for the next: its first block of frame records and the
     /// capacity of its slot-chunk list, so that a host-to-guest call allocates neither. An invocation takes
     /// it while it runs; one nested in it (a host function's re-entry) finds none and allocates its own, and
-    /// gives nothing back. Never the slot chunks themselves: those an invocation frees when it ends.
+    /// gives nothing back. Of the slot chunks, at most the first, where it is of FirstChunkSlots: every other
+    /// chunk an invocation frees when it ends.
     std::unique_ptr<InvocationStorage, InvocationStorageDeleter> _spare;
 };
 

@@ -4,6 +4,55 @@ The interpreter runs code lowered once, at load, from a validated module into op
 slots. This document grows with it; its sections state the design decisions an embedder or a contributor
 can rely on.
 
+## The internal form
+
+`api::Engine::load()` lowers a validated module once (`lower()`), into code every instance in every store shares
+(`LoweredModule`, `LoweredFunction`). The form is register-based and portable C++ alone:
+
+- **Code is words.** A function's code is a vector of 64-bit `Word`s. Each operation is a header word, which says
+  what the dispatch runs (`OperationId`, a label offset or a handler address: *The dispatches*), then its slot
+  operands, two 32-bit slot indices to a word, the destination first, then its 64-bit immediates. Its size is
+  `OperationRow::words`, fixed per operation. A branch's last immediate is its target, a word offset from the
+  start of the function's code.
+- **A frame is slots.** A slot is 64 bits. A frame holds the parameters, then the declared locals (`localSlots`),
+  then the operand stack, each entry's home slot fixed by the values below it; a function's results are written
+  from its first slot. A number takes one slot, zero-extended where it is 32 bits wide; a `v128` takes two, lane 0's
+  bits first; a reference takes two, its tag word (kind, heap) and then its address (`SlotClass`, `SlotWidths`).
+  Declared locals start as runs (`LocalInitRun`): zero, or the typed null of their heap, which names the heap as the
+  module does and maps it through the running instance, never by an index baked into the shared code.
+- **Lowering is one forward pass** over the body with an abstract operand stack whose entries are values in their
+  slots, forwarded `local.get`s, constants not yet written, and runs of a block's or a call's values, one entry for
+  all of them. A value is written to its slot only when something needs it there (a block boundary, a branch, a
+  `local.set` of the local it forwards), at most once. Data rows fold and fuse: a constant right operand into an
+  immediate twin (`ImmediateFold`), a comparison into the branch after it (`FusionTable`), a mul into the add of
+  its product (`MultiplyAddTable`), an i32 add into the load of its sum (the `LoadAdded` twins), and a one-slot
+  result straight into the local a `local.set` or `local.tee` right after it names (the `ResultWrite` column).
+  A fusion is decided on the stack's values, never on its entries: one run entry may hold every operand of a fused
+  pair (`Lowering.fusesAMulAddOverARunOfValues`). Dead code after a terminator is skipped to its block's `else`
+  or `end`.
+
+## Operations, and how to add one
+
+Every operation is one row of `Operations.def`:
+
+    ISOLINE_INTERPRETER_OPERATION(Name, "text", Form, Slots, Immediates, Family, Result)
+
+from which `OperationId`, `OperationTable` (its layout and size), the listing's names, every dispatch's header
+words and the tail-call handlers are generated. The `Family` row of `OperationFamilyTable` says which tail-call
+handler file holds its handler and whether the switch dispatch runs it inline or out of line. Its body is
+`operation<Id>()` (`Operations.hpp`), which picks the body of its kind (`numericOperation`, `memoryOperation`,
+`fusedBranch`, ...) by the tables it is a row of, so most operations have no body of their own. How an
+instruction becomes operations is a `LoweringRow` of `LoweringTable.hpp`: a Unary, Binary or BinaryImmediate row
+is lowered by the table alone, a Load or Store row by the memory access table, and a Special row by code of its own
+in `Lowering.cpp`. Adding an operation is therefore:
+
+1. a row in `Operations.def`, and, for a new kind, its body in `Operations.hpp`;
+2. a row in `LoweringTable.hpp` naming it, or, for a Special row, its case in `Lowering.cpp`;
+3. a test that runs it. The tables check themselves: `OperationTable.oneRowPerIdInOrder`,
+   `Dispatch.everyOperationHasOneHeaderWord` and `Dispatch.everyFamilyHasARow` fail on a row that is out of order
+   or unplaced, `LoweringRows.everyRowIsExercised` on a lowering row no test lowers, and a `static_assert` on an
+   operation larger than `MaxWordsPerBodyUnit` words, which would break the bound on lowered code.
+
 ## The dispatches
 
 How the interpreter moves from one operation to the next is a `Dispatch`, chosen when a module is loaded, as
@@ -31,6 +80,58 @@ of external linkage), so that one copy of its labels exists, at the offsets it p
 spelled once, in `Threaded.hpp`, with `__extension__`, so that `-Wpedantic` stays an error for everything else;
 the probe compiles `ThreadedProbe.cpp`, which includes that same spelling, with the target policy's warnings as
 errors.
+
+**The dispatch files' own compile budget.** Every operation's body is instantiated into each dispatch file, so
+those files are the build's largest: each must compile within 90 s and 3 GiB under `clang-asan` and
+`clang-coverage`, the slowest flavours. Measured on 2026-11-29 (Clang 22, the `-ftime-trace` total and the peak
+RSS of each file compiled alone, on a machine at load 28):
+
+| File | clang-asan | clang-coverage |
+|---|---|---|
+| SwitchDispatch.cpp | 9.9 s, 532 MiB | 6.5 s, 518 MiB |
+| SwitchDispatchCold.cpp | 8.7 s, 524 MiB | 4.2 s, 517 MiB |
+| ThreadedDispatch.cpp | 10.3 s, 566 MiB | 5.5 s, 540 MiB |
+| TailCallControl.cpp | 8.4 s, 512 MiB | 4.0 s, 503 MiB |
+| TailCallNumeric.cpp | 6.9 s, 485 MiB | 4.0 s, 483 MiB |
+| TailCallMemory.cpp | 8.4 s, 527 MiB | 4.2 s, 523 MiB |
+| TailCallSimd.cpp | 5.8 s, 469 MiB | 3.5 s, 475 MiB |
+| TailCallExceptions.cpp | 6.0 s, 441 MiB | 3.6 s, 459 MiB |
+
+An optimized build without sanitizers or coverage also holds every dispatch file's frames to 4 KiB
+(`-Wframe-larger-than=4096`, a policy row of `interpreter/CMakeLists.txt`), since a host's re-entry nests one per
+level; the others record their frame sizes (`-fstack-usage`).
+
+## The handler and the poll
+
+**The handler signature.** A tail-call handler is
+
+    Exit handler(Word const* pc, Slot* fp, Context* context, std::byte* memory0, uint64_t memory0Size,
+                 uint64_t stepsLeft);
+
+six integer arguments, all in registers on SysV x86-64 and AArch64: the operation, the frame, the cold state, memory
+0's base and size, and the step countdown. So a memory-0 access and its bounds check, and a poll's countdown, touch
+no memory before the guest's bytes. Every colder field lives behind `context`. The switch and threaded loops keep
+the same six as locals (`State`), and an operation's body takes them by reference and is inlined, so they stay in
+registers there too. Handlers are not `noexcept`: a `noexcept` function's terminate scope is a cleanup, which a
+guaranteed tail call may not skip.
+
+**The poll is one load and a decrement.** `runtime::PollGate` polls: an acquire load of the interrupt word through
+a pointer the `Context` holds (two dependent loads), and a decrement of `stepsLeft`, the argument. The countdown is
+the store's: the executor commits it on every way out of running code (a host call, an exit, a trap) and reloads it
+after, so the store's step count is the reference interpreter's at every site. Lowered code polls where the
+reference does, at every `PollSiteTable` site:
+
+- **FunctionEntry**, in the one frame-entry routine every call and the embedder's own invocation go through;
+- **LoopBackEdge**, in every transfer to a loop's label: the `.loop` twin of each branch (`jump.loop`,
+  `br_if.loop`, the fused comparisons' loop twins, `br_table`'s entries) and a `catch` clause whose label is a
+  loop's (`LoopPoll::Yes`);
+- **BulkGranule**, before each granule of a bulk operation;
+- **HostReturn**, after every host call;
+- **Unwind**, at every `UnwindPollItems` items of an unwind, and **Sweep**, at every `SweepPollItems` values of an
+  exception sweep.
+
+The step limit, `maxCallDepth` and the static stack cost therefore bind identically in both engines, in both
+execution modes; the differential harness compares the steps of every call.
 
 ## The lowering arena and the compile budget
 
@@ -72,20 +173,76 @@ A node-based container (`std::unordered_map`, `std::list`) allocates its nodes a
 types too, which no allocator can tell from bookkeeping. So lowering uses none.
 
 Its one map, from a forwarded local to the newest operand stack entry forwarding it, is no hash map
-either. It is a `LoweringVector` indexed by local, sized to the function's locals and allocated before
-the body is lowered, where a refusal is caught. Finding a local's chain is then O(1) in the worst case,
-whatever locals a body forwards. An open-addressing table over a published hash could be clustered on
-purpose: a 1 MB body forwarding 16'383 locals hashed into one half of the table, then setting locals hashed
-into that run, took 10^9 probes. The table costs O(locals) per function, once, which the frame's own slots
-for those locals already bound (`binary::DecodeLimits::maxLocals`).
+either. It is a `LoweringVector` indexed by local, one for the whole module (`ChainTable`), sized to its
+function of the most locals and allocated once, before any body is lowered, where a refusal is caught.
+Finding a local's chain is then O(1) in the worst case, whatever locals a body forwards. An open-addressing
+table over a published hash could be clustered on purpose: a 1 MB body forwarding 16'383 locals hashed into
+one half of the table, then setting locals hashed into that run, took 10^9 probes.
 `Lowering.forwardedLocalsCostTheSameHoweverChosen` keeps it so: the clustered shape must lower as fast as
 one whose locals are spread, within a factor of 3. The hash map took 27 times as long.
+
+**A function's locals cost its lowering nothing.** Each function resets only the chains it started (one per
+`local.get` or `local.tee` at most, the list reserved before its body), not the table. A table per function,
+assigned for every local, cost O(declared locals) per function: a three-byte declaration of 50'000 locals,
+in each of 20'000 functions of a 120 KB module, made lowering write 10^9 heads, a cost no body unit pays
+for. `MemoryBounds.declaredLocalsCostNoLoweringTime` loads that module within a factor of 3 of the same
+functions with one local each.
 
 *Rejected:* charging the bookkeeping too, and tolerating it in the tests. The `noexcept` refusals would
 remain. *Rejected:* building with `_ITERATOR_DEBUG_LEVEL=0`. It changes the ABI, which an embedder's debug
 build does not share. *Rejected:* refusing only at reservation points, with allocations that never throw.
 The temporaries and a standard library's growth pattern cannot all be reserved exactly, and a budget
 checked only at checkpoints would let the peak pass it.
+
+## The published bounds
+
+Lowered code is linear in the body, and so is lowering's work. A function's body counts in *body units*
+(`bodyUnits()`: its instructions, `br_table` labels, catch clauses, typed `select` types and local runs, each
+of which took at least one byte of the body), and per unit lowering emits at most
+`MaxWordsPerBodyUnit` code words, amortized over the function (a `br_table` label's record is
+`BranchTableEntryWords`), plus `FunctionOverheadWords` per function; it does at most `WorkPerBodyUnit` entries of
+abstract-stack work per unit (`LoweringStats::work`). Every operation fits its unit by a `static_assert`. The
+slot stack takes `SlotBytesPerValue` at most per value the stack budget charges, in chunks of `FirstChunkSlots` and
+up to `MaximumGrownChunkSlots` (*Calls, frames and the slot stack*). The values, generated from the constants
+(`PublishedLimits.interpreterBoundsMatchDocs`):
+
+<!-- interpreter-bounds:begin -->
+- `interpreter::MaxWordsPerBodyUnit`: 4 code words per body unit
+- `interpreter::FunctionOverheadWords`: 16 code words per function
+- `interpreter::BranchTableEntryWords`: 2 code words per br_table label
+- `interpreter::WorkPerBodyUnit`: 6 stack entries of work per body unit
+- `interpreter::FirstChunkSlots`: 256 slots
+- `interpreter::MaximumGrownChunkSlots`: 65536 slots
+- `interpreter::SlotBytesPerValue`: 16 bytes per stack value
+- `api::LoadLimits::maxCompileBytes`: 268435456 bytes by default
+<!-- interpreter-bounds:end -->
+
+**The peak is bounded, not only the result.** `loweringPeakBound()` is the most a module's lowering charges its
+arena at once: every function's reservation (`loweringReservation()`, which bounds what it keeps), the module's own
+tables and its chain table, and for the function whose lowering holds the most, its temporaries (the abstract
+stack and its index list at the validator's deepest operand stack, the open blocks, the local runs, the chains it
+starts), each reserved to its bound before its body is lowered, plus the copies that fit its code and records to
+their size. `MemoryBounds.fastLoweringIsLinear` loads every hostile shape of the lowering tests with exactly its
+bound as the compile budget, so a lowering that held a byte more is refused, and checks the bound linear in the
+module (at most 128 bytes per module byte). Measured under ASan (libstdc++), in bytes:
+
+| Shape | Module | Bound | Peak |
+|---|---|---|---|
+| 50'000 forwarded locals, a million operands | 4.25 M | 149 M | 96 M |
+| a 7 MB body of constants and drops | 7.0 M | 299 M | 149 M |
+| a million `br_if`s to a label of one value; of a thousand | 4.0 M | 224 M | 160 M |
+| 3'000'000 calls among 50'000 exnref locals | 6.0 M | 528 M | 336 M |
+| 50'000 nested `try_table`s around a million calls | 2.3 M | 198 M | 125 M |
+| 20'000 functions of 50'000 declared locals | 0.16 M | 15 M | 6 M |
+
+**What the 256 MiB default refuses.** Valid bodies near the decoder's largest (`maxFunctionBodySize`, 7'654'321
+bytes) take up to about 56 bytes of peak per body byte where every instruction is a call site whose frame holds
+exnrefs, the densest shape: there each call keeps a site record, two operand nodes and its code bound, and the
+copies that fit them double that for a moment. So the default budget refuses the exception-dense 6 MB body above
+(`CompileLimitExceeded`, at the budget, never past it), and loads every other shape. That is the budget's purpose,
+and `isImplementationLimit()` says a raised `LoadLimits::maxCompileBytes` lifts it; the default stays Contour's
+helper data limit's quarter, the embedder's to raise. The test checks both: a module whose peak passes the default
+is refused with it, one within it loads.
 
 ## Calls, frames and the slot stack
 
@@ -225,8 +382,8 @@ spread replace the three (`maskedOffset()`, `Memory.i32AccessMaskIsTheGeneralOne
 an optimization barrier (GCC and Clang), that subtraction is the check too: the access traps where the bytes left
 are negative, and the mask spreads their sign after an empty assembly statement has taken them in a register
 (`bytesLeftAfter()`, `maskOfBytesLeft()`, `barrierValue()`), so the compiler cannot fold it into the branch it
-follows; `scripts/check-spectre-select.py` checks that it survives, and that it feeds the access, in every
-dispatch. What remains is the
+follows; `scripts/check-spectre-select.py` checks that it survives and feeds the access, in every dispatch (what it
+proves, and where, is under *The check proves the mask feeds the access*). What remains is the
 masked access itself, which reads the access's width of bytes at the memory's base: for a memory smaller than
 the access, code ahead of the check reads past its end: `runtime::MaxAccessWidth` bytes past a memory of none,
 whatever its pages. They are the memory's own: a memory of `size` bytes keeps `MaxAccessWidth − min(size,
@@ -234,10 +391,10 @@ MaxAccessWidth)` bytes past its end, readable or guarded, at every size it grows
 `ILinearMemory::tailBytes()`). `HeapMemoryAllocator` keeps `MaxAccessWidth` zeroed bytes past every memory's end,
 and the store refuses, with `Refusal::Guard`, an embedder's memory that keeps fewer than its size needs
 (`MemoryRequest::requiredTailBytes`); a grow asks for its new size's tail (`GrowRequest::requiredTailBytes`), and a
-memory that cannot keep it refuses with `Refusal::Guard`, so `memory.grow` returns -1. The check itself still traps. An i32 address is read as 32 bits whatever its slot holds, so the
-one comparison of the i32 check is exact even for a slot left with high bits set
-(`Memory.i32AddressIgnoresTheSlotsHighBits`). Task 19 checks in the optimized handlers' disassembly that the
-select survived.
+memory that cannot keep it refuses with `Refusal::Guard`, so `memory.grow` returns -1. The check itself still
+traps. An i32 address is read as 32 bits whatever its slot holds, so the one comparison of the i32 check is exact
+even for a slot left with high bits set (`Memory.i32AddressIgnoresTheSlotsHighBits`); so is `memory.grow`'s
+delta (`Bulk.memoryGrowReadsAnI32DeltaAs32Bits`).
 
 **The cache is invalidated by `Store::memoryGeneration()`.** Its contract, which P5's compiled code relies on
 too: it starts at 0 and increases by one with every `Store::growMemory()` that adds at least one page, to any
@@ -278,9 +435,12 @@ gives with the check, so that code running ahead of a mispredicted check sees em
 memory or table. Without it a guest could train the check in bounds, then copy one byte from an out-of-bounds
 source: the speculative copy moves a host byte into guest memory, store-to-load forwarding hands it to the
 guest's next load, and a load dependent on that leaks it. A wide range (memory64, another memory, a table, a
-segment) takes `runtime::fits()` and `runtime::rangeMask()`: the sign of the items left after the range, of those
-left after its first item, and of the offset and the count themselves; sizes stay below 2^63, so for an offset
-and a count below 2^63 the differences cannot wrap past the sign. Every bounds check derives its mask from it:
+segment) takes the sign of the items left after the range, of those left after its first item, and of the offset
+and the count themselves; sizes stay below 2^63, so for an offset and a count below 2^63 the differences cannot
+wrap past the sign. Where the compiler has an optimization barrier, those four are or'ed into one value whose sign
+is the check, and the mask spreads it after `barrierValue()`, as the narrow ranges below do; without one (MSVC),
+`runtime::fits()` checks and `runtime::rangeMask()` masks (`Segment.rangeMaskAtTheEdges` holds both forms to the
+same decision at the 64-bit edges). Every bounds check derives its mask from it:
 `accessMask()` is the mask of an access's bytes, `elementMask()` of one element (`Segment.rangeMaskAtTheEdges`,
 every pair of 8-bit offsets and counts against a model, and the 64-bit edges). The memory-0 twins
 (`memory.fill.memory0`, `memory.copy.memory0`) take narrow ranges, offsets and counts below 2^32, whose items left
@@ -294,24 +454,45 @@ reference interpreter and P5's compiled stubs run too, so the mask protects ever
 code, along every path to the next dispatch, it follows the registers a sign select writes (x86-64's `cmovs`,
 `cmovns` and their signed kin, AArch64's `csel` on `lt`, `ge`, `mi` or `pl`, or the sign spread itself, `sar $0x3f`
 or `asr #63`, folded into a `bic` as Clang does on AArch64) through the arithmetic, the 32-bit moves and the stack
-spills that compute from them, and a row passes only where such a register forms the address of a load or a
-store, or the destination or source of a `memset`, `memmove` or `memcpy` call. A select on the trap's path, one
-on equality or a carry (the choice between two memories, `std::min()`), or one whose value no access reads proves
-nothing. A callee proves it from the arguments the caller tainted: GCC 14 calls `storeLittleEndian()` out of line
-with the masked address, and GCC's switch hands `runOutOfLine<Id>()` to the `runStep()` it jumps to. Red runs: an
-empty barrier statement leaves 175 findings over Clang's three dispatches (every i32 access and both twins), and
-the twins' mask dropped alone leaves the six twin rows, which a check of the select's presence passed, by the
-`std::min()` select of the granule size.
+spills that compute from them. A select on the trap's path, one on equality or a carry (the choice between two
+memories, `std::min()`), or one whose value no access reads proves nothing. A callee proves it from the arguments
+the caller tainted: GCC 14 calls `storeLittleEndian()` out of line with the masked address, and GCC's switch hands
+`runOutOfLine<Id>()` to the `runStep()` it jumps to; a callee outside a section of its own (an ordinary function,
+`storeReference()`) is read by its symbol. What a row must show:
+
+- **A masked access.** Such a register forms the address of a load or a store, or every address and the count of
+  a `memset`, `memmove` or `memcpy` call: a call whose count is unmasked writes or reads past the masked range.
+  A call a select reaches in part, on any path, is a finding: a masked byte copied on one path proves nothing of a
+  `memmove` on another (`copySegment()` with its count's mask dropped passed so until the count was required).
+- **Every access through the memory's base masked, where the base is an argument.** A second taint follows the
+  guest memory's base: memory 0's register in a tail-call handler (its fourth argument), and the base argument of
+  every `accessMemory<Id>()` instantiation, the access of every memory other than memory 0, which `load.indexed` and
+  `store.indexed` reach through a table of function pointers no trace follows, so the script checks each
+  instantiation in the objects directly (104 under Clang). Every access, and every bulk call, whose address the base
+  forms must also be formed by a select's value, on every path: one masked access does not excuse a second.
+
+The rows: every memory-0 load and store (and its `.memory64` and added twins), every bulk row, `table.get`,
+`table.set`, `call_indirect` and `return_call_indirect` (the element their resolution reads), under each dispatch,
+and every `accessMemory<Id>()`. **What it does not prove:** in the switch and threaded loops the base is a local of
+the loop, in a register no table names, so there only the first rule holds: a masked access on some path, not every
+access. Nor does it trace a loop's bound: `table.fill` writes element by element, so its count's mask is beyond
+it. Red runs, each against Clang's release build: an empty barrier statement leaves 175 findings over
+the three dispatches (every i32 access and both twins); the twins' mask dropped alone leaves the six twin rows,
+which a check of the select's presence passed, by the `std::min()` select of the granule size; the bulk counts'
+masks and the element mask dropped leave 78 findings on 33 rows (every bulk row but `table.fill`, `table.get`,
+`table.set` and both indirect calls, under all three); and one more load through the base, unmasked, in `accessMemory()` leaves
+208: its 104 instantiations and the 104 memory rows of the tail-call handlers, the loops none.
 
 **Table indices are masked like addresses.** `table.get`, `table.set` and `call_indirect` read their element at
-the index `elementChecked()` returns: the explicit `index >= size` check, then the index anded with
-`elementMask()`, which is `runtime::rangeMask()` of a one-element range, the same select derived from the same
-bound. An index of
+the index `elementChecked()` returns: where the compiler has an optimization barrier, the elements left after the
+element or'ed with the index, whose sign is the check and, spread after `barrierValue()`, the mask; elsewhere the
+explicit `index >= size` check, then the index anded with `elementMask()`, which is `runtime::rangeMask()` of a
+one-element range, the same select derived from the same bound. An index of
 2^63 or more, or any index into a table of no elements, masks to zero (`Tables.elementMaskAtTheEdges`, around
 0, size − 1, size, 2^32 − 1, 2^63 and 2^64 − 1). What remains: a masked index reads the table's first element,
 and for a table of no elements code ahead of the check may read one element at its base. Optimized for x86-64,
-the mask is `sub`, `or`, `or` and `cmovns` before the element's address is formed, in the `table.get` and
-`table.set` handlers and in `call_indirect`'s resolution.
+the mask is a `cmovs` on that sign before the element's address is formed, in the `table.get` and `table.set`
+handlers and in `call_indirect`'s resolution, which the Spectre check proves.
 
 **i32 operands of memories and tables are read as 32 bits.** An index, address, size, count or delta of a
 memory or table of i32 addresses is read as the low 32 bits of its slot (`narrowToAddressType()`), whatever
@@ -422,3 +603,44 @@ value too many or too few shows in the polls and the steps.
 3'000'000 calls); exnref-only roots (a sweep would charge fewer steps than the reference); a conservative scan of the
 slots (it keeps more alive, and traps `ExceptionLimitExceeded` at a different throw); a node made eagerly at every
 push (records for entries no site ever has below it, and a reservation for them in functions with no site at all).
+
+## Performance
+
+The bar of the interpreter is WAMR's fast interpreter as Contour builds it (`wamr-contour`): every shipped dispatch
+row, each of the 19 shootout guests on its own and the host-to-guest round trip, strictly below it, ratio and A/A
+spread together. The shipped rows are the dispatch each compiler gets by default: `tailcall` under Clang and under
+GCC 15 and later, `threaded` under GCC 14, and `switch` under MSVC, against WAMR built by the same MSVC (timed
+under Wine). How it is measured, and why each guest costs what it does, is [performance.md](performance.md).
+
+<!-- interpreter-performance:begin -->
+<!-- The wall-clock rows are filled in by the benchmark run (Task 19b, Step 4); until then they read "pending". -->
+**Wall time** (ratio over wamr-contour plus the A/A spread, per cell, < 1.00 each): **pending** the quiet-machine
+run of Task 19b, Step 4.
+
+**Instructions** (callgrind, ratio over wamr-contour; the MSVC row over wamr-contour-msvc, counted by `perf`
+under Wine), every cell at most 0.95, from `benchmarks/baseline-instructions.json`:
+
+| Guest | tailcall, Clang | tailcall, GCC 16 | threaded, GCC 14 | switch, MSVC (Wine) |
+|---|---|---|---|---|
+| ackermann | 0.484 | 0.488 | 0.473 | 0.154 |
+| base64 | 0.686 | 0.723 | 0.749 | 0.364 |
+| ctype | 0.579 | 0.624 | 0.622 | 0.286 |
+| ed25519 | 0.815 | 0.871 | 0.812 | 0.453 |
+| fib2 | 0.577 | 0.592 | 0.563 | 0.200 |
+| gimli | 0.849 | 0.857 | 0.839 | 0.440 |
+| heapsort | 0.434 | 0.461 | 0.410 | 0.166 |
+| keccak | 0.848 | 0.935 | 0.896 | 0.613 |
+| matrix | 0.868 | 0.926 | 0.786 | 0.494 |
+| memmove | 0.942 | 0.940 | 0.948 | 0.475 |
+| minicsv | 0.489 | 0.503 | 0.423 | 0.146 |
+| nestedloop | 0.610 | 0.659 | 0.543 | 0.223 |
+| random | 0.729 | 0.757 | 0.745 | 0.362 |
+| ratelimit | 0.756 | 0.800 | 0.751 | 0.391 |
+| seqhash | 0.807 | 0.835 | 0.807 | 0.520 |
+| sieve | 0.446 | 0.484 | 0.370 | 0.144 |
+| switch | 0.402 | 0.437 | 0.339 | 0.121 |
+| xblabla20 | 0.755 | 0.810 | 0.757 | 0.465 |
+| xchacha20 | 0.758 | 0.781 | 0.761 | 0.471 |
+| host→guest round trip | 0.891 | 0.941 | 0.935 | 0.345 |
+| **worst** | **0.942** | **0.941** | **0.948** | **0.613** |
+<!-- interpreter-performance:end -->

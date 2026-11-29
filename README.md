@@ -29,7 +29,10 @@ the two runtimes it carries today — is the first milestone that proves the run
 - **Fast.** An optimizing ahead-of-time compiler (own SSA IR, linear-scan register allocation,
   table-driven instruction selection) for **x86-64 and arm64**, with cachable `.isoline` objects. The bar
   is **at least Wasmtime's performance**, measured and published at equal safety settings. Where there is
-  no code generator, an **interpreter** runs on every other 64-bit architecture, little- and big-endian.
+  no code generator, an **interpreter** runs on every other 64-bit architecture, little- and big-endian:
+  register-based code lowered once at load, under guaranteed tail calls, computed goto or a portable switch,
+  held to WAMR's fast interpreter on every guest ([docs/interpreter.md](docs/interpreter.md),
+  [docs/performance.md](docs/performance.md)).
 - **Safe by construction.** Every limit is enforced and deterministic: memory, tables, call depth,
   execution steps, compile time and memory. A runaway guest can always be interrupted from another
   thread. Traps never escape as crashes, a guest can never exhaust the host's memory, executable memory is

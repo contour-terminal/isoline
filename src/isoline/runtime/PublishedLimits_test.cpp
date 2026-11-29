@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <format>
 #include <fstream>
@@ -14,7 +15,11 @@
 #include <string_view>
 #include <vector>
 
+#include <isoline/api/Engine.hpp>
 #include <isoline/api/Module.hpp>
+#include <isoline/interpreter/Code.hpp>
+#include <isoline/interpreter/Interpreter.hpp>
+#include <isoline/interpreter/Lowering.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 
@@ -28,6 +33,9 @@ namespace
 
 /// The embedding guide, whose generated blocks the tables must match.
 constexpr auto EmbeddingGuide = std::string_view { ISOLINE_SOURCE_DIR "/docs/embedding.md" };
+
+/// The interpreter's guide, whose bounds block the interpreter's constants must match.
+constexpr auto InterpreterGuide = std::string_view { ISOLINE_SOURCE_DIR "/docs/interpreter.md" };
 
 /// The lines of @p stream, read line by line: slurped through an istreambuf_iterator instead, GCC 14's
 /// release build reports a potential null dereference of the stream buffer.
@@ -100,6 +108,43 @@ std::vector<std::string> compileLimitLines()
     return lines;
 }
 
+/// One published bound of the interpreter: its name, its value and its unit.
+struct InterpreterBound
+{
+    std::string_view name; ///< The constant, as the code spells it.
+    uint64_t value;        ///< Its value.
+    std::string_view unit; ///< What it counts.
+};
+
+/// The interpreter's published bounds, in the order docs/interpreter.md lists them.
+constexpr auto InterpreterBounds = std::to_array<InterpreterBound>({
+    { "interpreter::MaxWordsPerBodyUnit",
+      isoline::interpreter::MaxWordsPerBodyUnit,
+      "code words per body unit" },
+    { "interpreter::FunctionOverheadWords",
+      isoline::interpreter::FunctionOverheadWords,
+      "code words per function" },
+    { "interpreter::BranchTableEntryWords",
+      isoline::interpreter::BranchTableEntryWords,
+      "code words per br_table label" },
+    { "interpreter::WorkPerBodyUnit",
+      isoline::interpreter::WorkPerBodyUnit,
+      "stack entries of work per body unit" },
+    { "interpreter::FirstChunkSlots", isoline::interpreter::FirstChunkSlots, "slots" },
+    { "interpreter::MaximumGrownChunkSlots", isoline::interpreter::MaximumGrownChunkSlots, "slots" },
+    { "interpreter::SlotBytesPerValue", isoline::interpreter::SlotBytesPerValue, "bytes per stack value" },
+    { "api::LoadLimits::maxCompileBytes", isoline::api::LoadLimits {}.maxCompileBytes, "bytes by default" },
+});
+
+/// The interpreter's bounds block: one line per InterpreterBounds row.
+std::vector<std::string> interpreterBoundLines()
+{
+    auto lines = std::vector<std::string> {};
+    for (auto const& row: InterpreterBounds)
+        lines.push_back(std::format("- `{}`: {} {}", row.name, row.value, row.unit));
+    return lines;
+}
+
 /// The lines as one text, for a failure's message: what to paste into the guide.
 std::string joined(std::vector<std::string> const& lines)
 {
@@ -130,4 +175,15 @@ TEST_CASE("PublishedLimits.docsMatchTables")
         REQUIRE(block.has_value());
         CHECK(*block == expected);
     }
+}
+
+TEST_CASE("PublishedLimits.interpreterBoundsMatchDocs")
+{
+    auto file = std::ifstream { std::string { InterpreterGuide } };
+    REQUIRE(file.is_open());
+    auto const expected = interpreterBoundLines();
+    INFO("block interpreter-bounds of " << InterpreterGuide << " should read:\n" << joined(expected));
+    auto const block = blockOf(linesOf(file), "interpreter-bounds");
+    REQUIRE(block.has_value());
+    CHECK(*block == expected);
 }

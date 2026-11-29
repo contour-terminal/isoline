@@ -74,6 +74,41 @@ position as index), and linking checks kinds and types as it does for named defi
 share one linking path, so the limits, the nested-instantiation budget and the errors after the lookup
 are the same.
 
+## Engines and dispatches
+
+An engine is chosen once, at construction (`EngineConfig::engine`), and never swapped behind the embedder's back:
+
+- **`ExecutionEngine::Interpreter`**, the default, is the production engine on every platform: modules are
+  lowered once, at load, into register-based code every store shares ([interpreter.md](interpreter.md)). It runs
+  under a `Dispatch`, also chosen at construction (`EngineConfig::dispatch`), by default `bestDispatch()`, the
+  fastest the build compiled. `availableDispatches()` lists them, in the order `switch`, `threaded`, `tailcall`
+  (`switch` is always compiled; `threaded` where the compiler has labels as values; `tailcall` where it guarantees
+  a tail call: Clang, GCC 15 and later without sanitizers), and `isAvailable()` answers for one; an engine of a
+  dispatch outside them is a programming error (checked). Every dispatch runs every module alike, with the same
+  traps, steps, polls and limits; they differ only in speed. The dispatch is part of an interpreter's
+  `EngineIdentity`, since lowered code is written for it.
+- **`ExecutionEngine::Reference`** is the reference interpreter: written for fidelity to the specification, not
+  for speed, it decodes nothing ahead and lowers nothing, so it ignores `dispatch` and `maxCompileBytes`. It is
+  the oracle of the differential harness and of Isoline's own tests. **It is not a production engine**: it runs
+  guests about twenty times slower (the geometric mean of its instructions over the interpreter's on the 19
+  shootout guests, `benchmarks/baseline-instructions.json`), and nothing about its speed is a contract.
+
+**Lowering has a budget.** The interpreter holds at most `LoadLimits::maxCompileBytes` (256 MiB by default) while
+it lowers a module, its code included, and refuses a module that needs more with `CompileLimitExceeded` at the
+first byte past it, never after its peak (*Errors*, below). What a module needs is linear in it; the densest valid
+shapes, bodies of call sites among exnref locals, need up to about 56 bytes per body byte, so the default refuses
+such a body above about 4.6 MB, and every less dense one loads. [interpreter.md](interpreter.md) publishes the
+bound (`interpreter::loweringPeakBound()`) and the measurements. An embedder that loads larger modules raises the
+limit; one that shares a process with others lowers it.
+
+**Production and deterministic agree, for now.** `EngineConfig::mode` is part of the identity, and fixed when a
+module is lowered. Today both modes compute the same results: the interpreter lowers every float operation to the
+reference's canonical-NaN kernels, and relaxed SIMD to its deterministic profile, in either mode, and both modes
+charge the same steps and stack. So nothing an interpreter's guest observes depends on the mode yet. The mode
+exists for engines whose production code may take the host's own float results (NaN payloads, relaxed SIMD's
+hardware choices), as the compiler will; an embedder that needs bit-identical results across hosts asks for
+`ExecutionMode::Deterministic` now, and keeps them when such an engine arrives (*Deterministic mode*, below).
+
 ## Threads
 
 - `Engine` and `Module` are immutable: share them, load and instantiate on any number of threads at

@@ -53,7 +53,7 @@ struct DispatchName
 [[nodiscard]] bool isAvailable(Dispatch dispatch) noexcept;
 
 /// The dispatch named @p name, compiled or not.
-/// @param name A name, as nameOf() spells it.
+/// @param name A name, as DispatchNames spells it.
 /// @return The dispatch, or nothing when no dispatch has that name.
 [[nodiscard]] std::optional<Dispatch> dispatchNamed(std::string_view name) noexcept;
 

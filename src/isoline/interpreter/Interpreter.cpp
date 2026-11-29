@@ -389,8 +389,10 @@ namespace
 /// is the interpreter's spare (Interpreter::_spare), empty of records, with the first block of records, at
 /// most the first chunk, and the buffers' capacity: the next outermost invocation runs in it as it is, so
 /// that entering and leaving the guest moves none of it. An invocation nested in another has one of its own,
-/// a member of it (Invocation::_nested), so that a host's call into the guest allocates no storage on the
-/// noexcept path that invokes it.
+/// a member of it (Invocation::_nested), so that a host's call into the guest allocates no storage object on
+/// the noexcept path that invokes it. Its frame records and slot chunks it allocates as its frames enter, as
+/// every invocation beyond the spare's capacity does: running out of host memory for them terminates, as it
+/// does anywhere in runtime::invokeChecked().
 class InvocationStorage
 {
   public:
