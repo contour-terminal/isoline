@@ -296,7 +296,7 @@ inline constexpr auto GeneralRegisterTable = std::to_array<RegisterRow>({
 /// constant expression's caller fails to compile on it).
 [[nodiscard]] constexpr GeneralRegister registerWithRole(RegisterRole role) noexcept
 {
-    auto const* const found = std::ranges::find(GeneralRegisterTable, role, &RegisterRow::role);
+    auto const found = std::ranges::find(GeneralRegisterTable, role, &RegisterRow::role);
     Require(found != GeneralRegisterTable.end());
     return found->reg;
 }
