@@ -1062,7 +1062,8 @@ std::pmr::vector<VirtualRegister> emitCall(Writer const& writer, CallShape const
         {
             auto const reg = writer.create(physicalRegister->registerClass);
             auto const position = resultIndexOf(shape.convention, *physicalRegister);
-            Require(position.has_value() && *position < shape.layout.results); // one of the row's positions
+            Require(position.value_or(shape.layout.results)
+                    < shape.layout.results); // one of the row's positions
             operands[shape.layout.result(*position)] = writer.def(reg);
             results.push_back(reg);
         }
@@ -1973,8 +1974,8 @@ std::expected<void, CompileError> FunctionEmitter::finish(CancellationPoll& poll
                 for (auto const& target: targets)
                     entry(target);
                 entry(operands[5]);
+                break;
             }
-            break;
         }
     }
     for (auto const& [code, label]: _trapSites)

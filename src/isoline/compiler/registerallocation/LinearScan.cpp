@@ -279,13 +279,13 @@ namespace
                     machine::ITarget const& target,
                     LiveIntervals const& live,
                     Layout const& layout,
-                    CompileCancellation const& cancellation,
+                    intermediate::IInterruption const& interruption,
                     std::pmr::memory_resource& memory):
             _function { function },
             _target { target },
             _live { live },
             _layout { layout },
-            _cancellation { cancellation },
+            _interruption { interruption },
             _memory { memory },
             _facts { memory },
             _uses { &memory },
@@ -313,7 +313,7 @@ namespace
                     if (++sinceLastLook == InstructionPollInterval)
                     {
                         sinceLastLook = 0;
-                        if (_cancellation.state() == CancellationState::Cancelled)
+                        if (_interruption.control() == intermediate::WalkControl::Stop)
                             return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
                     }
                     if (!readInstruction(instruction))
@@ -512,7 +512,7 @@ namespace
         machine::ITarget const& _target;
         LiveIntervals const& _live;
         Layout const& _layout;
-        CompileCancellation const& _cancellation;
+        intermediate::IInterruption const& _interruption;
         std::pmr::memory_resource& _memory;
         Facts _facts;
         std::pmr::vector<std::pair<uint32_t, UseSite>> _uses;    ///< (register, where it needs one)
@@ -567,12 +567,12 @@ namespace
              machine::ITarget const& target,
              Facts const& facts,
              Layout const& layout,
-             CompileCancellation const& cancellation,
+             intermediate::IInterruption const& interruption,
              std::pmr::memory_resource& memory):
             _target { target },
             _facts { facts },
             _layout { layout },
-            _cancellation { cancellation },
+            _interruption { interruption },
             _children { &memory },
             _queue { &memory },
             _holdings { &memory },
@@ -604,7 +604,7 @@ namespace
             auto reached = uint32_t { 0 };
             while (!_queue.empty())
             {
-                if (taken++ % PollInterval == 0 && _cancellation.state() == CancellationState::Cancelled)
+                if (taken++ % PollInterval == 0 && _interruption.control() == intermediate::WalkControl::Stop)
                     return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
                 ++_steps;
                 std::ranges::pop_heap(_queue, std::greater {});
@@ -1037,7 +1037,7 @@ namespace
         machine::ITarget const& _target;
         Facts const& _facts;
         Layout const& _layout;
-        CompileCancellation const& _cancellation;
+        intermediate::IInterruption const& _interruption;
         std::pmr::vector<Child> _children;
         std::pmr::vector<std::pair<uint32_t, uint32_t>> _queue; ///< (first live position, child), a min-heap.
         std::pmr::vector<Holding> _holdings;                    ///< Per register index.
@@ -1200,15 +1200,14 @@ namespace
 
         [[nodiscard]] std::expected<void, CompileError> fixedCopies()
         {
-            if (auto polled = _poll.step(_facts.copiesOut.size()); !polled)
+            // Counted up front, a copy each: neither walk does more per copy than a lookup and a move.
+            if (auto polled = _poll.step(_facts.copiesOut.size() + _facts.copiesIn.size()); !polled)
                 return polled;
             for (auto const& copy: _facts.copiesOut)
                 if (auto const to = _placements.at(copy.reg, copy.gap); to.kind != LocationKind::None)
                     add(copy.gap, Phase::Split, Location::of(copy.fixed), to);
             for (auto const& copy: _facts.copiesIn)
             {
-                if (auto polled = _poll.step(1); !polled)
-                    return polled;
                 auto const from = _placements.at(copy.reg, copy.gap);
                 if (from.kind == LocationKind::None)
                     return refused(); // uncovered(allocator-invariant)
@@ -1484,11 +1483,11 @@ std::expected<FrameLayout, CompileError> LinearScanAllocator::allocate(
     MachineFunction& function,
     machine::ITarget const& target,
     uint64_t frameCost,
-    CompileCancellation const& cancellation,
+    intermediate::IInterruption const& interruption,
     std::pmr::memory_resource& memory) const
 {
     // One count of the work for the walks before liveness and after the scan, which poll by their own.
-    auto poll = CancellationPoll { cancellation };
+    auto poll = CancellationPoll { interruption };
     if (auto verified = machine::verifyMachineFunction(function, target, poll); !verified)
         return std::unexpected { verified.error() };
     auto const graph = machine::controlFlowGraphOf(function, memory);
@@ -1500,16 +1499,16 @@ std::expected<FrameLayout, CompileError> LinearScanAllocator::allocate(
         return cancelledAllocation();
     auto order = machine::linearize(function, *loops, memory, poll.interruption());
     if (!order)
-        return std::unexpected { order.error() }; // uncovered(allocator-invariant)
-    auto const live = machine::computeLiveIntervals(function, *order, *loops, _limits, cancellation, memory);
+        return std::unexpected { order.error() };
+    auto const live = machine::computeLiveIntervals(function, *order, *loops, _limits, interruption, memory);
     if (!live)
         return std::unexpected { live.error() };
     auto const layout = Layout { *order, *live, memory };
-    auto const facts = FactsReader { function, target, *live, layout, cancellation, memory }.read();
+    auto const facts = FactsReader { function, target, *live, layout, interruption, memory }.read();
     if (!facts)
         return std::unexpected { facts.error() };
 
-    auto scan = Scan { function, target, *facts, layout, cancellation, memory };
+    auto scan = Scan { function, target, *facts, layout, interruption, memory };
     auto ran = scan.run();
     if (_work != nullptr)
         _work->steps += scan.steps();

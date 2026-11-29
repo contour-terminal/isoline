@@ -14,14 +14,17 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/compiler/machine/Liveness.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/testing/FakeTarget.hpp>
 
-using isoline::compiler::CompileCancellation;
 using isoline::compiler::CompileErrorCode;
 using isoline::compiler::CompileLimits;
+using isoline::compiler::intermediate::WalkControl;
+using isoline::compiler::intermediate::testing::FixedInterruption;
+using isoline::compiler::intermediate::testing::StoppingInterruption;
 using isoline::compiler::machine::BlockId;
 using isoline::compiler::machine::BlockOrder;
 using isoline::compiler::machine::computeLiveIntervals;
@@ -128,12 +131,12 @@ struct Analysed
         loops { function, memory },
         order { linearize(function, loops.loops, memory).value() },
         live {
-            computeLiveIntervals(function, order, loops.loops, CompileLimits {}, cancellation, memory).value()
+            computeLiveIntervals(function, order, loops.loops, CompileLimits {}, interruption, memory).value()
         }
     {
     }
 
-    CompileCancellation cancellation;
+    FixedInterruption interruption { WalkControl::Continue };
     LoopsOf loops;
     BlockOrder order;
     LiveIntervals live;
@@ -568,7 +571,7 @@ TEST_CASE("Liveness.refusesPastTheLiveSetCap")
     }
     terminate(function, done, {});
 
-    CompileCancellation cancellation;
+    FixedInterruption interruption { WalkControl::Continue };
     auto const loops = LoopsOf { function, memory };
     auto const order = linearize(function, loops.loops, memory);
     REQUIRE(order.has_value());
@@ -585,13 +588,13 @@ TEST_CASE("Liveness.refusesPastTheLiveSetCap")
     }
     auto limits = CompileLimits {};
     limits.maxLiveInEntries = needed - 1;
-    auto const refused = computeLiveIntervals(function, *order, loops.loops, limits, cancellation, memory);
+    auto const refused = computeLiveIntervals(function, *order, loops.loops, limits, interruption, memory);
     REQUIRE_FALSE(refused.has_value());
     CHECK(refused.error().code == CompileErrorCode::LiveSetTooLarge);
     CHECK(refused.error().requested == needed);
     CHECK(refused.error().limit == needed - 1);
     limits.maxLiveInEntries = needed;
-    CHECK(computeLiveIntervals(function, *order, loops.loops, limits, cancellation, memory).has_value());
+    CHECK(computeLiveIntervals(function, *order, loops.loops, limits, interruption, memory).has_value());
 }
 
 TEST_CASE("Liveness.pollsTheCancellation")
@@ -630,10 +633,9 @@ TEST_CASE("Liveness.pollsTheCancellation")
         auto const loops = LoopsOf { function, memory };
         auto const order = linearize(function, loops.loops, memory);
         REQUIRE(order.has_value());
-        CompileCancellation cancellation;
-        cancellation.cancel();
+        FixedInterruption const interruption { WalkControl::Stop };
         auto const live =
-            computeLiveIntervals(function, *order, loops.loops, CompileLimits {}, cancellation, memory);
+            computeLiveIntervals(function, *order, loops.loops, CompileLimits {}, interruption, memory);
         if (!isCancelled)
             CHECK(live.has_value());
         else
@@ -644,11 +646,50 @@ TEST_CASE("Liveness.pollsTheCancellation")
     }
 }
 
+TEST_CASE("Liveness.stopsAtEveryQuestion")
+{
+    // A line of 70'000 blocks of a constant and a jump: each of liveness's walks counts a block or an
+    // instruction a unit at a time past an interval, so a Stop answered to each question in turn ends it
+    // Cancelled in every walk, and it finishes once no answer stops it. Three units a block, so that the
+    // facts' 65'536th unit is a block's (one of two would always be an instruction's).
+    std::pmr::monotonic_buffer_resource memory;
+    auto function = MachineFunction { memory };
+    auto ids = std::vector<BlockId> {};
+    for ([[maybe_unused]] auto const index: std::views::iota(0U, 70'000U))
+        ids.push_back(function.createBlock(Hotness::Normal));
+    for (auto const index: std::views::iota(std::size_t { 0 }, ids.size()))
+    {
+        constant(function, ids[index], function.createVirtualRegister(RegisterClass::General));
+        if (index + 1 < ids.size())
+            terminate(function, ids[index], to(ids[index + 1]));
+        else
+            terminate(function, ids[index], {});
+    }
+    auto const loops = LoopsOf { function, memory };
+    auto const order = linearize(function, loops.loops, memory);
+    REQUIRE(order.has_value());
+    for (auto const continues: std::views::iota(uint64_t { 0 }))
+    {
+        INFO("stopped at question " << continues + 1);
+        REQUIRE(continues < 64);
+        auto const interruption = StoppingInterruption { continues };
+        auto const live =
+            computeLiveIntervals(function, *order, loops.loops, CompileLimits {}, interruption, memory);
+        if (live.has_value())
+        {
+            CHECK(continues > 1);
+            CHECK(interruption.questions() <= continues);
+            break;
+        }
+        CHECK(live.error().code == CompileErrorCode::Cancelled);
+    }
+}
+
 TEST_CASE("Liveness.refusesIllFormedFunctions")
 {
     // A value defined in two blocks, and a layout that splits a loop, are compiler bugs: refused, never run.
     std::pmr::monotonic_buffer_resource memory;
-    CompileCancellation cancellation;
+    FixedInterruption interruption { WalkControl::Continue };
     SECTION("a value redefined in another block")
     {
         auto function = MachineFunction { memory };
@@ -663,7 +704,7 @@ TEST_CASE("Liveness.refusesIllFormedFunctions")
         auto const order = linearize(function, loops.loops, memory);
         REQUIRE(order.has_value());
         auto const refused =
-            computeLiveIntervals(function, *order, loops.loops, CompileLimits {}, cancellation, memory);
+            computeLiveIntervals(function, *order, loops.loops, CompileLimits {}, interruption, memory);
         REQUIRE_FALSE(refused.has_value());
         CHECK(refused.error().code == CompileErrorCode::InternalVerificationFailed);
         CHECK(refused.error().pass == "liveness");
@@ -679,7 +720,7 @@ TEST_CASE("Liveness.refusesIllFormedFunctions")
         auto blocks = std::pmr::vector<BlockId> { { entry }, &memory };
         auto const order = BlockOrder { std::move(blocks), 2, memory };
         auto const refused =
-            computeLiveIntervals(function, order, loops.loops, CompileLimits {}, cancellation, memory);
+            computeLiveIntervals(function, order, loops.loops, CompileLimits {}, interruption, memory);
         REQUIRE_FALSE(refused.has_value());
         CHECK(refused.error().code == CompileErrorCode::InternalVerificationFailed);
     }
@@ -701,7 +742,7 @@ TEST_CASE("Liveness.refusesIllFormedFunctions")
         auto blocks = std::pmr::vector<BlockId> { { entry, header, exit, body }, &memory };
         auto const order = BlockOrder { std::move(blocks), 4, memory };
         auto const refused =
-            computeLiveIntervals(function, order, loops.loops, CompileLimits {}, cancellation, memory);
+            computeLiveIntervals(function, order, loops.loops, CompileLimits {}, interruption, memory);
         REQUIRE_FALSE(refused.has_value());
         CHECK(refused.error().code == CompileErrorCode::InternalVerificationFailed);
     }

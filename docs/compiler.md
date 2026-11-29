@@ -108,7 +108,10 @@ of work on one `CancellationPoll` (an instruction, its operands and immediates, 
 edge, a move: whatever the phase walks) and asking every 65'536 of them: translation, the passes and the IR
 verifier, selection, the machine verifier, the dominator tree, the loop nesting and the layout, liveness, the
 allocator's scan and its tails (the gap moves, their sequentialization, the operands' rewrite), and the encoder
-with its out-of-line paths. `Hostile.cancelsALargeFunctionPromptly` (release only, `ctest -L perf`) compiles a
+with its out-of-line paths. The phases after the passes ask the cancellation as an `intermediate::IInterruption`
+(the compile's `CancellationInterruption`), as the IR's walks do, so that the `CompileCancellation.stops*AtEveryQuestion`
+sweeps stop each phase at every question it asks, one run per question, over shapes that put the work in each of
+its walks. `Hostile.cancelsALargeFunctionPromptly` (release only, `ctest -L perf`) compiles a
 function of 600'000 blocks (1.9 s) and cancels it from another thread at each eighth of that time: each returns
 `Cancelled` 3 to 39 ms after the cancellation, the function's arena given back chunk by chunk; a cancellation the
 compile outruns fails the case.

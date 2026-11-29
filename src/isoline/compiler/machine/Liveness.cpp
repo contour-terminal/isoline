@@ -533,12 +533,13 @@ namespace
     };
 } // namespace
 
-std::expected<LiveIntervals, CompileError> computeLiveIntervals(MachineFunction const& function,
-                                                                BlockOrder const& order,
-                                                                intermediate::LoopNesting const& loops,
-                                                                CompileLimits const& limits,
-                                                                CompileCancellation const& cancellation,
-                                                                std::pmr::memory_resource& memory)
+std::expected<LiveIntervals, CompileError> computeLiveIntervals(
+    MachineFunction const& function,
+    BlockOrder const& order,
+    intermediate::LoopNesting const& loops,
+    CompileLimits const& limits,
+    intermediate::IInterruption const& interruption,
+    std::pmr::memory_resource& memory)
 {
     // Every position this reads is of a laid-out block: the layout covers every block a laid-out one jumps
     // to, and with it every reachable one.
@@ -546,7 +547,7 @@ std::expected<LiveIntervals, CompileError> computeLiveIntervals(MachineFunction 
         return illFormed();
     // One count of the work for the facts (a block and each instruction), the live-in sets (a block and each
     // edge into it) and the walk (an instruction).
-    auto poll = CancellationPoll { cancellation };
+    auto poll = CancellationPoll { interruption };
     auto const facts = BlockFacts::of(function, order, poll, memory);
     if (!facts)
         return std::unexpected { facts.error() };

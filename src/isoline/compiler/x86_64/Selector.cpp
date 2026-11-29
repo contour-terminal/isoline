@@ -204,7 +204,7 @@ namespace
             if (_handled < _nextPoll)
                 return {};
             _nextPoll = _handled + CancellationInterval;
-            if (_context.cancellation.state() == CancellationState::Cancelled)
+            if (_context.interruption.control() == intermediate::WalkControl::Stop)
                 return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
             return {};
         }

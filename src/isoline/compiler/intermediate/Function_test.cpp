@@ -18,6 +18,7 @@
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
+#include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/intermediate/Printer.hpp>
 #include <isoline/compiler/intermediate/Verifier.hpp>
@@ -33,6 +34,7 @@ using isoline::compiler::intermediate::Hotness;
 using isoline::compiler::intermediate::ImmediateField;
 using isoline::compiler::intermediate::immediateSchemaRow;
 using isoline::compiler::intermediate::ImmediateSchemaTable;
+using isoline::compiler::intermediate::InterruptionPoll;
 using isoline::compiler::intermediate::isTerminator;
 using isoline::compiler::intermediate::nameOf;
 using isoline::compiler::intermediate::operandSignatureRow;
@@ -439,6 +441,22 @@ TEST_CASE("Function.compactStopsInItsRepackingWalk")
     auto const interruption = StoppingInterruption { 1 };
     CHECK(function.compact(interruption) == WalkControl::Stop);
     CHECK(interruption.questions() == 2);
+}
+
+TEST_CASE("Function.anInterruptionPollAsksOncePerIntervalAndStaysStopped")
+{
+    // A poll asks once its steps reach an interval, and once answered Stop answers Stop without asking
+    // again; a poll of no interruption never stops.
+    auto const interruption = FixedInterruption { WalkControl::Stop };
+    auto poll = InterruptionPoll { &interruption };
+    CHECK(poll.take(InterruptionPoll::Interval - 1) == WalkControl::Continue);
+    CHECK(interruption.questions() == 0);
+    CHECK(poll.take(1) == WalkControl::Stop);
+    CHECK(poll.take(3 * InterruptionPoll::Interval) == WalkControl::Stop);
+    CHECK(interruption.questions() == 1);
+    CHECK(poll.control() == WalkControl::Stop);
+    auto unasked = InterruptionPoll { nullptr };
+    CHECK(unasked.take(3 * InterruptionPoll::Interval) == WalkControl::Continue);
 }
 
 TEST_CASE("Function.allocatesOnlyFromItsResource")

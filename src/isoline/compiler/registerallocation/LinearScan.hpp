@@ -43,6 +43,7 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/Target.hpp>
 
@@ -62,7 +63,8 @@ class IRegisterAllocator
     ///                 instruction has its moves; on failure it is left half-rewritten, to be dropped.
     /// @param target The target it was selected for.
     /// @param frameCost The Wasm stack values the function charges: what its frame is bounded by.
-    /// @param cancellation Polled every 4'096 intervals.
+    /// @param interruption The compile's cancellation (CancellationInterruption), asked every 4'096
+    ///                     intervals and every 65'536 units of the other walks' work.
     /// @param memory What the temporaries allocate from.
     /// @return The frame; FrameTooLarge past the target's frame rule; LiveSetTooLarge or Cancelled; or
     ///         InternalVerificationFailed (pass "register-allocation", "liveness", "frame" or
@@ -72,7 +74,7 @@ class IRegisterAllocator
         machine::MachineFunction& function,
         machine::ITarget const& target,
         uint64_t frameCost,
-        CompileCancellation const& cancellation,
+        intermediate::IInterruption const& interruption,
         std::pmr::memory_resource& memory) const = 0;
 
   protected:
@@ -111,7 +113,7 @@ class LinearScanAllocator final: public IRegisterAllocator
         machine::MachineFunction& function,
         machine::ITarget const& target,
         uint64_t frameCost,
-        CompileCancellation const& cancellation,
+        intermediate::IInterruption const& interruption,
         std::pmr::memory_resource& memory) const override;
 
   private:

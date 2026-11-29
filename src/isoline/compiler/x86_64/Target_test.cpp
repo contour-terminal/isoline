@@ -107,7 +107,6 @@ TEST_CASE("Target.allocatesAndEncodesEveryOpcodeOnItsRegisterFile")
           SelectionOptions { .optimization = Optimization::Passes, .features = AllFeatures } },
         { "Microsoft x64, baseline", SelectionOptions { .abi = OperatingSystemAbi::Windows } },
     };
-    auto const cancellation = isoline::compiler::CompileCancellation {};
     auto const allocator =
         isoline::compiler::registerallocation::LinearScanAllocator { isoline::compiler::CompileLimits {} };
     for (auto const& run: runs)
@@ -119,8 +118,11 @@ TEST_CASE("Target.allocatesAndEncodesEveryOpcodeOnItsRegisterFile")
                 auto after = selectOf(sample.module, run.options);
                 auto& memory = after->translated->memory;
                 auto const frameCost = after->translated->module->frameCost(0);
-                auto const frame =
-                    allocator.allocate(*after->function, *after->target, frameCost, cancellation, memory);
+                auto const frame = allocator.allocate(*after->function,
+                                                      *after->target,
+                                                      frameCost,
+                                                      isoline::compiler::x86_64::testing::neverInterrupted,
+                                                      memory);
                 REQUIRE(frame.has_value());
                 auto const checked = isoline::compiler::registerallocation::testing::checkAssignment(
                     *before->function, *after->function, *after->target, *frame, frameCost, memory);
@@ -132,8 +134,12 @@ TEST_CASE("Target.allocatesAndEncodesEveryOpcodeOnItsRegisterFile")
                 auto buffer = CodeBuffer { memory };
                 auto const functions = std::vector<CodeLabel> { buffer.createLabel(), buffer.createLabel() };
                 auto const labels = ModuleLabels { .functions = functions, .trapExit = buffer.createLabel() };
-                auto const encoded = after->target->encode(
-                    *after->function, *frame, labels, buffer, isoline::compiler::CompileCancellation {});
+                auto const encoded =
+                    after->target->encode(*after->function,
+                                          *frame,
+                                          labels,
+                                          buffer,
+                                          isoline::compiler::x86_64::testing::neverInterrupted);
                 REQUIRE(encoded.has_value());
                 for (auto const label: functions)
                     buffer.bind(label);
@@ -141,6 +147,19 @@ TEST_CASE("Target.allocatesAndEncodesEveryOpcodeOnItsRegisterFile")
                 CHECK(buffer.resolve().has_value());
                 CHECK(buffer.offset() > 0);
             }
+}
+
+TEST_CASE("Target.encodesAJumpFromTheLastBlockOfTheLayout")
+{
+    // An endless loop's back-edge is the last block's jump, which has no next block to fall through to: it
+    // is encoded as a jump.
+    auto builder = isoline::compiler::translation::testing::ModuleBuilder {};
+    builder.type(isoline::binary::FuncType { .params = {}, .results = {} });
+    builder.function(0, {}, { 0x03, 0x40, 0x0C, 0x00, 0x0B });
+    auto selected = selectOf(builder);
+    auto const trace = isoline::compiler::x86_64::testing::encodedOf(*selected);
+    CHECK(std::ranges::any_of(
+        trace, [](auto const& entry) { return entry.mnemonic == isoline::compiler::x86_64::Mnemonic::Jmp; }));
 }
 
 TEST_CASE("Target.selectsThroughItsSelector")
@@ -158,13 +177,14 @@ TEST_CASE("Target.selectsThroughItsSelector")
     REQUIRE(target.has_value());
     auto const config =
         isoline::compiler::CompileConfig { description, isoline::runtime::ExecutionMode::Production };
-    auto const cancellation = isoline::compiler::CompileCancellation {};
-    auto const context = isoline::compiler::machine::SelectionContext { .config = config,
-                                                                        .module = *translated->module,
-                                                                        .codeIndex = 0,
-                                                                        .importedFunctions = 0,
-                                                                        .cancellation = cancellation,
-                                                                        .memory = translated->memory };
+    auto const context = isoline::compiler::machine::SelectionContext {
+        .config = config,
+        .module = *translated->module,
+        .codeIndex = 0,
+        .importedFunctions = 0,
+        .interruption = isoline::compiler::x86_64::testing::neverInterrupted,
+        .memory = translated->memory
+    };
     auto const selected = target->select(*translated->function, context);
     REQUIRE(selected.has_value());
     CHECK(isoline::compiler::x86_64::testing::namesOf(*selected)
@@ -189,6 +209,14 @@ TEST_CASE("Target.constraintTablesRebuildAtRuntime")
     auto const direct = x64::detail::callRows<Constraints::DirectLayout.size()>(
         lead, x64::WasmInternalConvention, x64::detail::Positions::Each, x64::detail::Positions::Each);
     CHECK(std::ranges::equal(direct, Constraints::CallDirect));
+    // Without argument or result positions, the same call's rows are its leading row and its clobber row.
+    auto const bare = x64::detail::callRows<Constraints::DirectLayout.size()>(
+        lead, x64::WasmInternalConvention, x64::detail::Positions::None, x64::detail::Positions::None);
+    CHECK(bare[0] == lead[0]);
+    CHECK(bare[1].role == isoline::compiler::machine::OperandRole::Clobber);
+    CHECK(std::ranges::all_of(std::span { bare }.subspan(2), [](auto const& row) {
+        return row == isoline::compiler::machine::OperandConstraint {};
+    }));
     auto const leadCount = lead.size();
     CHECK(Constraints::wasmCall(leadCount).size() == Constraints::DirectLayout.size());
     CHECK(x64::detail::general(isoline::compiler::machine::OperandRole::Use).registerClass

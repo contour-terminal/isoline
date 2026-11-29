@@ -159,3 +159,15 @@ TEST_CASE("FunctionArena.keepsNothingForReuseOnceCancelled")
     }
     CHECK(upstream.charged() == 0);
 }
+
+TEST_CASE("FunctionArena.equalsOnlyItself")
+{
+    // What one arena allocated only it frees: it equals no other resource, another arena over the same
+    // upstream included.
+    auto upstream = CountingArena { Budget, *std::pmr::new_delete_resource() };
+    auto arena = FunctionArena { upstream, running, SmallSizes };
+    auto other = FunctionArena { upstream, running, SmallSizes };
+    CHECK(arena.is_equal(arena));
+    CHECK_FALSE(arena.is_equal(other));
+    CHECK_FALSE(arena.is_equal(*std::pmr::new_delete_resource()));
+}

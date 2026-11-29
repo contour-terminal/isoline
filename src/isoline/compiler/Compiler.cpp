@@ -18,6 +18,7 @@
 
 #include <isoline/binary/BodyUnits.hpp>
 #include <isoline/binary/Module.hpp>
+#include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/FunctionArena.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
@@ -127,6 +128,7 @@ namespace
             _target { target },
             _arena { arena },
             _cancellation { cancellation },
+            _interruption { cancellation },
             _module { module },
             _cap { artifactCapOf(config.limits,
                                  module.sourceBytes(),
@@ -263,9 +265,9 @@ namespace
             auto selected = selectFunction(input, memory);
             return selected.and_then([&](machine::MachineFunction& function) {
                 return allocator
-                    .allocate(function, _target, _module.frameCost(codeIndex), _cancellation, memory)
+                    .allocate(function, _target, _module.frameCost(codeIndex), _interruption, memory)
                     .and_then([&](machine::FrameLayout const& frame) {
-                        return _target.encode(function, frame, labels, state.buffer, _cancellation);
+                        return _target.encode(function, frame, labels, state.buffer, _interruption);
                     })
                     .transform_error([&](CompileError error) {
                         // Allocation and encoding know no code index: the function they refused is this one.
@@ -291,6 +293,7 @@ namespace
         machine::ITarget const& _target;
         runtime::ICountingArena& _arena;
         CompileCancellation const& _cancellation;
+        CancellationInterruption _interruption; ///< _cancellation, as allocation and encoding ask it.
         validate::ValidatedModule const& _module;
         uint64_t _cap;
         std::optional<uint32_t> _current {}; ///< The function being compiled, which a refusal names.
@@ -374,11 +377,12 @@ std::expected<machine::MachineFunction, CompileError> selectFunction(FunctionInp
                                                                .limits = input.config.limits,
                                                                .cancellation = input.cancellation },
                                memory);
+    auto const interruption = CancellationInterruption { input.cancellation };
     auto const selection = machine::SelectionContext { .config = input.config,
                                                        .module = input.module,
                                                        .codeIndex = input.codeIndex,
                                                        .importedFunctions = input.importedFunctions,
-                                                       .cancellation = input.cancellation,
+                                                       .interruption = interruption,
                                                        .memory = memory };
     return translated.and_then([&](intermediate::Function& function) {
         auto passes = optimization::PassContext { .module = input.module,

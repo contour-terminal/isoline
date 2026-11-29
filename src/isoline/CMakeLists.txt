@@ -332,7 +332,7 @@ if(ISOLINE_TESTING)
         "Code"
         "CodeBuffer"
         "CodeMemory"
-        "CompileCancellation"
+        "CompileCancellation|600"
         "CompileConfig"
         "CompileError"
         "Compiler|300"

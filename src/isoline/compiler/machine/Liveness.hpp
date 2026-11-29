@@ -37,6 +37,7 @@
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
+#include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 
@@ -77,8 +78,9 @@ struct LiveIntervals
 /// @param order Its layout, with contiguous loops (verifyContiguousLoops(), checked).
 /// @param loops The loop nesting of @p function's control-flow graph.
 /// @param limits The compile's caps: maxLiveInEntries.
-/// @param cancellation Polled every 65'536 units of work: a block and each instruction of the facts, a block
-///                     and each edge into it as the sets are explored, an instruction of the walk.
+/// @param interruption The compile's cancellation (CancellationInterruption), asked every 65'536 units of
+///                     work: a block and each instruction of the facts, a block and each edge into it as the
+///                     sets are explored, an instruction of the walk.
 /// @param memory What the intervals and the temporaries allocate from.
 /// @return The intervals, and the positions of the instructions and blocks; LiveSetTooLarge at the first
 ///         live-in entry past the cap (the entries requested so far, the cap as the limit); Cancelled; or
@@ -89,7 +91,7 @@ struct LiveIntervals
     BlockOrder const& order,
     intermediate::LoopNesting const& loops,
     CompileLimits const& limits,
-    CompileCancellation const& cancellation,
+    intermediate::IInterruption const& interruption,
     std::pmr::memory_resource& memory);
 
 } // namespace isoline::compiler::machine

@@ -32,6 +32,7 @@
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
+#include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
@@ -923,13 +924,14 @@ void hostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 /// expanded; the out-of-line paths after the body.
 /// @param trace Where each emitted row is recorded, for the shape tests; null for none.
 /// @return Nothing; or InternalVerificationFailed (pass "encoder") for an instruction no row encodes.
-[[nodiscard]] std::expected<void, CompileError> encodeFunction(machine::MachineFunction const& function,
-                                                               machine::FrameLayout const& frame,
-                                                               CallConventions const& conventions,
-                                                               machine::ModuleLabels const& labels,
-                                                               machine::CodeBuffer& buffer,
-                                                               CompileCancellation const& cancellation,
-                                                               std::pmr::vector<TraceEntry>* trace,
-                                                               std::pmr::memory_resource& memory);
+[[nodiscard]] std::expected<void, CompileError> encodeFunction(
+    machine::MachineFunction const& function,
+    machine::FrameLayout const& frame,
+    CallConventions const& conventions,
+    machine::ModuleLabels const& labels,
+    machine::CodeBuffer& buffer,
+    intermediate::IInterruption const& interruption,
+    std::pmr::vector<TraceEntry>* trace,
+    std::pmr::memory_resource& memory);
 
 } // namespace isoline::compiler::x86_64

@@ -18,6 +18,7 @@
 
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
@@ -49,8 +50,9 @@ struct SelectionContext
     /// How many functions the module imports: a direct call's function index less this is its code index.
     /// Counted once per module by its compile, so that no function scans the imports.
     uint32_t importedFunctions;
-    CompileCancellation const& cancellation; ///< Polled as selection proceeds.
-    std::pmr::memory_resource& memory;       ///< What the machine function allocates from.
+    intermediate::IInterruption const&
+        interruption;                  ///< The compile's cancellation, asked as selection proceeds.
+    std::pmr::memory_resource& memory; ///< What the machine function allocates from.
 };
 
 /// What a function's code reaches beyond itself in the module's code buffer: every function of the module,
@@ -113,7 +115,7 @@ class ITarget
     /// @param frame Its frame.
     /// @param labels The module's labels its calls and trap sites reach.
     /// @param buffer The module's code buffer.
-    /// @param cancellation The compile's, polled as encoding proceeds (CancellationPoll).
+    /// @param interruption The compile's cancellation, asked as encoding proceeds (CancellationPoll).
     /// @return Nothing; Cancelled; or why encoding refused (an instruction the target cannot encode: a
     ///         compiler bug).
     [[nodiscard]] virtual std::expected<void, CompileError> encode(
@@ -121,7 +123,7 @@ class ITarget
         FrameLayout const& frame,
         ModuleLabels const& labels,
         CodeBuffer& buffer,
-        CompileCancellation const& cancellation) const = 0;
+        intermediate::IInterruption const& interruption) const = 0;
 
     /// Emits the entry adapter of functions of @p type at @p buffer's current offset: what the entry
     /// trampoline calls (EntryTrampoline's adapter), with the pinned registers set and, in registers of the

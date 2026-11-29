@@ -34,15 +34,17 @@ class CancellationInterruption final: public intermediate::IInterruption
 
 /// The compile's cancellation, polled by a phase of a function's compile as it works: the phase counts its
 /// units of work (an instruction, each of its operands or targets, a block, an edge, a move: whatever it
-/// walks), and every intermediate::InterruptionPoll::Interval of them the cancellation is asked once. So a
+/// walks), and every intermediate::InterruptionPoll::Interval of them the cancellation is asked once. The
+/// cancellation reaches a phase as an intermediate::IInterruption (the compile's CancellationInterruption),
+/// as it reaches the IR's walks, so that a test can stop a phase at any one of its questions. So a
 /// phase polls as often over one br_table of 65'520 labels, one block of a million instructions or a million
 /// blocks of one, and no work of a phase goes uncounted (P5 Task 18).
 class CancellationPoll
 {
   public:
-    /// A poll of @p cancellation, which must outlive it.
-    explicit CancellationPoll(CompileCancellation const& cancellation) noexcept:
-        _interruption { cancellation }, _poll { &_interruption }
+    /// A poll of @p interruption, which must outlive it.
+    explicit CancellationPoll(intermediate::IInterruption const& interruption) noexcept:
+        _interruption { &interruption }, _poll { &interruption }
     {
     }
 
@@ -63,10 +65,10 @@ class CancellationPoll
     }
 
     /// The cancellation as an IR walk asks it.
-    [[nodiscard]] intermediate::IInterruption const& interruption() const noexcept { return _interruption; }
+    [[nodiscard]] intermediate::IInterruption const& interruption() const noexcept { return *_interruption; }
 
   private:
-    CancellationInterruption _interruption;
+    intermediate::IInterruption const* _interruption;
     intermediate::InterruptionPoll _poll;
 };
 
