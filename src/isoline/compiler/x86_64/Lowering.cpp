@@ -38,8 +38,8 @@ namespace
     /// Which register files a call's argument positions cover.
     enum class ArgumentFiles : uint8_t
     {
-        General,         ///< General only: a stub, whose operands are all words.
-        GeneralAndFloat, ///< General, then Float: a Wasm call.
+        General,         ///< General only: a stub, whose operands and results are all words.
+        GeneralAndFloat, ///< General, then Float: a Wasm call, its arguments and its results.
     };
 
     constexpr auto Int32Maximum = uint64_t { std::numeric_limits<int32_t>::max() };
@@ -194,12 +194,6 @@ namespace
             writer.emit(Mnemonic::Add64RR, { writer.useDef(address), writer.use(*index) });
         addConstant(writer, address, offset);
         return address;
-    }
-
-    /// The register files' clobber order under @p row, for the call layouts.
-    [[nodiscard]] std::size_t clobberCountOf(ConventionRow const& row) noexcept
-    {
-        return detail::clobberCount(row);
     }
 } // namespace
 
@@ -1015,17 +1009,17 @@ namespace
         return reg;
     }
 
-    /// The layout of a call of @p lead leading operands, with @p arguments' argument registers of @p files
-    /// and @p clobbers' clobbers.
+    /// The layout of a call of @p lead leading operands under @p row: its argument and result registers of
+    /// @p files, and its clobber set.
     [[nodiscard]] CallLayout callLayoutOf(std::size_t lead,
-                                          ConventionRow const& arguments,
-                                          ConventionRow const& clobbers,
+                                          ConventionRow const& row,
                                           ArgumentFiles files) noexcept
     {
-        auto const floats = files == ArgumentFiles::GeneralAndFloat ? arguments.floatArguments.size() : 0;
+        auto const floats = files == ArgumentFiles::GeneralAndFloat;
         return CallLayout { .lead = lead,
-                            .arguments = arguments.integerArguments.size() + floats,
-                            .clobbers = clobberCountOf(clobbers) };
+                            .arguments =
+                                row.integerArguments.size() + (floats ? row.floatArguments.size() : 0),
+                            .results = row.integerResults.size() + (floats ? row.floatResults.size() : 0) };
     }
 } // namespace
 
@@ -1057,22 +1051,19 @@ std::pmr::vector<VirtualRegister> emitCall(Writer const& writer, CallShape const
         writer.emit(Mnemonic::Lea64RM, { writer.def(pointer), at(Gpr::Rsp, resultArea) });
         place(*assignment.resultPointer, pointer);
     }
-    // Every register the convention clobbers is a definition: a result's, or a physical clobber.
+    // Every register the convention does not preserve is clobbered, and a result is a definition fixed to its
+    // register, written after the clobber.
     auto results = std::pmr::vector<VirtualRegister> { &memory };
     auto inMemory = std::pmr::vector<std::pair<std::size_t, uint32_t>> { &memory };
-    auto clobberIndex = std::size_t { 0 };
-    machine::forEachCallerSaved(
-        shape.convention, AllocatableGeneral, AllocatableFloat, [&](PhysicalRegister reg) {
-            operands[shape.layout.clobber(clobberIndex++)] = physicalAs(reg, OperandRole::Def);
-        });
+    operands[shape.layout.clobber()] = machine::ClobberOperand { .convention = shape.convention.convention };
     for (auto const [index, location]: core::views::enumerate(assignment.results.locations))
     {
         if (auto const* physicalRegister = std::get_if<PhysicalRegister>(&location))
         {
             auto const reg = writer.create(physicalRegister->registerClass);
-            auto const position = clobberIndexOf(shape.convention, *physicalRegister);
-            Require(position.has_value()); // a result register is one the call clobbers
-            operands[shape.layout.clobber(*position)] = writer.def(reg);
+            auto const position = resultIndexOf(shape.convention, *physicalRegister);
+            Require(position.has_value() && *position < shape.layout.results); // one of the row's positions
+            operands[shape.layout.result(*position)] = writer.def(reg);
             results.push_back(reg);
         }
         else
@@ -1109,8 +1100,7 @@ std::pmr::vector<VirtualRegister> callDirect(Writer const& writer,
     return emitCall(
         writer,
         CallShape { .pseudo = Pseudo::CallDirect,
-                    .layout = callLayoutOf(
-                        1, conventions.internal, conventions.internal, ArgumentFiles::GeneralAndFloat),
+                    .layout = callLayoutOf(1, conventions.internal, ArgumentFiles::GeneralAndFloat),
                     .convention = conventions.internal,
                     .lead = lead,
                     .arguments = arguments,
@@ -1133,8 +1123,7 @@ namespace
         auto values = emitCall(
             writer,
             CallShape { .pseudo = Pseudo::CallDispatched,
-                        .layout = callLayoutOf(
-                            2, conventions.internal, conventions.internal, ArgumentFiles::GeneralAndFloat),
+                        .layout = callLayoutOf(2, conventions.internal, ArgumentFiles::GeneralAndFloat),
                         .convention = conventions.internal,
                         .lead = lead,
                         .arguments = arguments,
@@ -1197,14 +1186,14 @@ VirtualRegister callStub(Writer const& writer,
         arguments.push_back(CallValue { .reg = operand, .type = Type::I64 });
     auto const lead = std::array { immediate(std::to_underlying(stub)) };
     auto const resultTypes = std::array { Type::I64, Type::I64 };
-    auto const results = emitCall(
-        writer,
-        CallShape { .pseudo = Pseudo::CallStub,
-                    .layout = callLayoutOf(1, conventions.host, conventions.host, ArgumentFiles::General),
-                    .convention = conventions.host,
-                    .lead = lead,
-                    .arguments = arguments,
-                    .results = resultTypes });
+    auto const results =
+        emitCall(writer,
+                 CallShape { .pseudo = Pseudo::CallStub,
+                             .layout = callLayoutOf(1, conventions.host, ArgumentFiles::General),
+                             .convention = conventions.host,
+                             .lead = lead,
+                             .arguments = arguments,
+                             .results = resultTypes });
     writer.emit(Mnemonic::Test64RR, { writer.use(results[0]), writer.use(results[0]) });
     writer.emit(Pseudo::TrapIfPending, { conditionOperand(ConditionCode::NotEqual) });
     return results[1];
@@ -1749,10 +1738,7 @@ namespace
     [[nodiscard]] Signature signatureOf(FunctionEmitter const& emitter, uint32_t instruction)
     {
         auto const operands = emitter.function().operands(instruction);
-        auto const layout = callLayoutOf(2,
-                                         emitter.conventions().internal,
-                                         emitter.conventions().internal,
-                                         ArgumentFiles::GeneralAndFloat);
+        auto const layout = callLayoutOf(2, emitter.conventions().internal, ArgumentFiles::GeneralAndFloat);
         auto const trailing = operands.subspan(layout.size());
         Require(!trailing.empty());
         auto const parameterCount = static_cast<std::size_t>(immediateOf(trailing[0]));

@@ -30,6 +30,9 @@ namespace
     /// Whether @p operand keeps @p row.
     [[nodiscard]] bool keeps(MachineOperand const& operand, OperandConstraint const& row) noexcept
     {
+        // A clobber row takes a clobber set, and a clobber set only a clobber row.
+        if ((row.role == OperandRole::Clobber) != std::holds_alternative<ClobberOperand>(operand))
+            return false;
         if (auto const* reg = std::get_if<RegisterOperand>(&operand))
         {
             if (reg->role != row.role || reg->name.registerClass != row.registerClass)
@@ -167,6 +170,10 @@ namespace
                         reg != nullptr && reg->role != OperandRole::Use
                         && reg->name.kind == RegisterKind::Physical)
                         defined = defined.with(reg->name.physicalRegister());
+                    else if (auto const* clobber = std::get_if<ClobberOperand>(&operand))
+                        forEachClobbered(target, clobber->convention, [&](PhysicalRegister reg) {
+                            defined = defined.with(reg);
+                        });
             }
             if (!isLocal)
                 return broken();

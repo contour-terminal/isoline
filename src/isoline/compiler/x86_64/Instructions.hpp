@@ -11,10 +11,11 @@
 // are known (Lowering.hpp), because they need code out of line (a trap site, a poll's slow path, a call's
 // host path, a jump table) or the frame (an incoming stack argument, the return's epilogue). A call's rows
 // hold one position per argument register of its convention, in the convention's order (a call that passes
-// fewer puts an Immediate in the others, a position whose row is not read), then a definition fixed to every
-// register the convention does not preserve, derived from its row (forEachCallerSaved()): a result is the
-// definition at its register's position, every other one a clobber. So every call's constraints are static
-// rows, whatever it passes.
+// fewer puts an Immediate in the others, a position whose row is not read), then one clobber position, which
+// takes a ClobberOperand naming the convention (every register its row does not preserve,
+// forEachClobbered()), then a definition fixed to each result register of the convention (General, then
+// Float), an Immediate where the call has no result in it. So every call's constraints are static rows,
+// whatever it passes, and its clobbers cost one operand, not one per register.
 
 #include <array>
 #include <cstddef>
@@ -176,39 +177,39 @@ namespace detail
                                             .fixed = reg.number };
     }
 
-    /// How many registers a call under @p row clobbers.
-    constexpr std::size_t clobberCount(machine::ConventionRow const& row) noexcept
-    {
-        auto count = std::size_t { 0 };
-        machine::forEachCallerSaved(
-            row, AllocatableGeneral, AllocatableFloat, [&](machine::PhysicalRegister) { ++count; });
-        return count;
-    }
+    /// The row of a call's clobber position: it takes a ClobberOperand.
+    inline constexpr auto ClobberRow = machine::OperandConstraint { .role = machine::OperandRole::Clobber };
 
-    /// The rows of an instruction of @p lead leading rows, then a fixed Use per argument register of @p
-    /// arguments (General, then Float when @p floats), then a fixed Def per register @p clobbers does not
-    /// preserve.
+    /// Whether a call's rows give its convention's argument or result registers positions.
+    enum class Positions : uint8_t
+    {
+        None, ///< None: a poll passes nothing and returns nothing.
+        Each, ///< One per register of the row, General then Float.
+    };
+
+    /// The rows of an instruction of @p lead leading rows, then a fixed Use per argument register of @p row
+    /// (General, then Float) when @p arguments says so, then the clobber row, then a fixed Def per result
+    /// register of @p row (General, then Float) when @p results says so.
     template <std::size_t Count, std::size_t Lead>
     constexpr std::array<machine::OperandConstraint, Count> callRows(
         std::array<machine::OperandConstraint, Lead> const& lead,
-        machine::ConventionRow const* arguments,
-        machine::ConventionRow const& clobbers) noexcept
+        machine::ConventionRow const& row,
+        Positions arguments,
+        Positions results) noexcept
     {
         auto rows = std::array<machine::OperandConstraint, Count> {};
         auto next = std::size_t { 0 };
         for (auto const& constraint: lead)
             rows[next++] = constraint;
-        if (arguments != nullptr)
-        {
-            for (auto const reg: arguments->integerArguments)
-                rows[next++] = fixedTo(machine::OperandRole::Use, reg);
-            for (auto const reg: arguments->floatArguments)
-                rows[next++] = fixedTo(machine::OperandRole::Use, reg);
-        }
-        machine::forEachCallerSaved(
-            clobbers, AllocatableGeneral, AllocatableFloat, [&](machine::PhysicalRegister reg) {
-                rows[next++] = fixedTo(machine::OperandRole::Def, reg);
-            });
+        if (arguments == Positions::Each)
+            for (auto const files: { row.integerArguments, row.floatArguments })
+                for (auto const reg: files)
+                    rows[next++] = fixedTo(machine::OperandRole::Use, reg);
+        rows[next++] = ClobberRow;
+        if (results == Positions::Each)
+            for (auto const files: { row.integerResults, row.floatResults })
+                for (auto const reg: files)
+                    rows[next++] = fixedTo(machine::OperandRole::Def, reg);
         return rows;
     }
 
@@ -217,42 +218,52 @@ namespace detail
     {
         return row.integerArguments.size() + row.floatArguments.size();
     }
+
+    /// How many result registers @p row has, both classes.
+    constexpr std::size_t resultCount(machine::ConventionRow const& row) noexcept
+    {
+        return row.integerResults.size() + row.floatResults.size();
+    }
 } // namespace detail
 
 /// Where a call's operands lie, by position: the leading operands, then one per argument register of its
-/// convention (General, then Float), then one per register it clobbers.
+/// convention (General, then Float), then its clobber set, then one per result register of its convention
+/// (General, then Float).
 struct CallLayout
 {
     std::size_t lead = 0;      ///< How many leading operands (the target, the row, the address).
     std::size_t arguments = 0; ///< How many argument positions follow them.
-    std::size_t clobbers = 0;  ///< How many clobber positions follow those.
+    std::size_t results = 0;   ///< How many result positions follow the clobber set.
 
     /// The position of argument register @p index (General first, then Float).
     [[nodiscard]] constexpr std::size_t argument(std::size_t index) const noexcept { return lead + index; }
 
-    /// The position of the clobber with index @p index.
-    [[nodiscard]] constexpr std::size_t clobber(std::size_t index) const noexcept
+    /// The position of the clobber set.
+    [[nodiscard]] constexpr std::size_t clobber() const noexcept { return lead + arguments; }
+
+    /// The position of result register @p index (General first, then Float).
+    [[nodiscard]] constexpr std::size_t result(std::size_t index) const noexcept
     {
-        return lead + arguments + index;
+        return lead + arguments + 1 + index;
     }
 
     /// How many operands the call has before any trailing Immediates.
-    [[nodiscard]] constexpr std::size_t size() const noexcept { return lead + arguments + clobbers; }
+    [[nodiscard]] constexpr std::size_t size() const noexcept { return lead + arguments + 1 + results; }
 };
 
-/// The position of @p reg among the registers a call under @p row clobbers; none when it preserves it.
-[[nodiscard]] constexpr std::optional<std::size_t> clobberIndexOf(machine::ConventionRow const& row,
-                                                                  machine::PhysicalRegister reg) noexcept
+/// The position of @p reg among @p row's result registers (General, then Float); none when it is not one.
+[[nodiscard]] constexpr std::optional<std::size_t> resultIndexOf(machine::ConventionRow const& row,
+                                                                 machine::PhysicalRegister reg) noexcept
 {
     auto index = std::size_t { 0 };
-    auto found = std::optional<std::size_t> {};
-    machine::forEachCallerSaved(
-        row, AllocatableGeneral, AllocatableFloat, [&](machine::PhysicalRegister clobbered) {
-            if (clobbered == reg)
-                found = index;
+    for (auto const files: { row.integerResults, row.floatResults })
+        for (auto const candidate: files)
+        {
+            if (candidate == reg)
+                return index;
             ++index;
-        });
-    return found;
+        }
+    return std::nullopt;
 }
 
 /// The pseudo-instructions' rows when the host convention is @p Host.
@@ -264,23 +275,22 @@ struct PseudoConstraints
     {
         return CallLayout { .lead = lead,
                             .arguments = detail::argumentCount(WasmInternalConvention),
-                            .clobbers = detail::clobberCount(WasmInternalConvention) };
+                            .results = detail::resultCount(WasmInternalConvention) };
     }
 
     /// CallDirect's layout: the code index, then a Wasm call's.
     static constexpr auto DirectLayout = wasmCall(1);
     /// CallDispatched's layout: the row (r10) and the function address (rax), then a Wasm call's.
     static constexpr auto DispatchedLayout = wasmCall(2);
-    /// CallStub's layout: the stub, the host convention's General arguments, its clobbers.
+    /// CallStub's layout: the stub, the host convention's General arguments, its clobbers, its General
+    /// results.
     static constexpr auto StubLayout = CallLayout { .lead = 1,
                                                     .arguments = Host.integerArguments.size(),
-                                                    .clobbers = detail::clobberCount(Host) };
+                                                    .results = Host.integerResults.size() };
     /// Poll's layout: its countdown and site, the host convention's clobbers.
-    static constexpr auto PollLayout =
-        CallLayout { .lead = 2, .arguments = 0, .clobbers = detail::clobberCount(Host) };
+    static constexpr auto PollLayout = CallLayout { .lead = 2, .arguments = 0, .results = 0 };
     /// PollStored's layout: its site, the host convention's clobbers.
-    static constexpr auto PollStoredLayout =
-        CallLayout { .lead = 1, .arguments = 0, .clobbers = detail::clobberCount(Host) };
+    static constexpr auto PollStoredLayout = CallLayout { .lead = 1, .arguments = 0, .results = 0 };
 
     static constexpr auto Branch =
         std::to_array({ detail::general(machine::OperandRole::Use), detail::NotRead, detail::NotRead });
@@ -314,26 +324,31 @@ struct PseudoConstraints
                                                      .registerClass = machine::RegisterClass::Float },
                         detail::NotRead });
     static constexpr auto Poll = detail::callRows<PollLayout.size()>(
-        std::array { detail::general(machine::OperandRole::UseDef), detail::NotRead }, nullptr, Host);
-    static constexpr auto PollStored =
-        detail::callRows<PollStoredLayout.size()>(std::array { detail::NotRead }, nullptr, Host);
-    static constexpr auto CallDirect = detail::callRows<DirectLayout.size()>(
-        std::array { detail::NotRead }, &WasmInternalConvention, WasmInternalConvention);
+        std::array { detail::general(machine::OperandRole::UseDef), detail::NotRead },
+        Host,
+        detail::Positions::None,
+        detail::Positions::None);
+    static constexpr auto PollStored = detail::callRows<PollStoredLayout.size()>(
+        std::array { detail::NotRead }, Host, detail::Positions::None, detail::Positions::None);
+    static constexpr auto CallDirect = detail::callRows<DirectLayout.size()>(std::array { detail::NotRead },
+                                                                             WasmInternalConvention,
+                                                                             detail::Positions::Each,
+                                                                             detail::Positions::Each);
     static constexpr auto CallDispatched = detail::callRows<DispatchedLayout.size()>(
         std::array { detail::fixedTo(machine::OperandRole::Use, physical(Gpr::R10)),
                      detail::fixedTo(machine::OperandRole::Use, physical(Gpr::Rax)) },
-        &WasmInternalConvention,
-        WasmInternalConvention);
+        WasmInternalConvention,
+        detail::Positions::Each,
+        detail::Positions::Each);
     static constexpr auto CallStub = [] {
         auto rows = std::array<machine::OperandConstraint, StubLayout.size()> {};
         auto next = std::size_t { 0 };
         rows[next++] = detail::NotRead;
         for (auto const reg: Host.integerArguments)
             rows[next++] = detail::fixedTo(machine::OperandRole::Use, reg);
-        machine::forEachCallerSaved(
-            Host, AllocatableGeneral, AllocatableFloat, [&](machine::PhysicalRegister reg) {
-                rows[next++] = detail::fixedTo(machine::OperandRole::Def, reg);
-            });
+        rows[next++] = detail::ClobberRow;
+        for (auto const reg: Host.integerResults)
+            rows[next++] = detail::fixedTo(machine::OperandRole::Def, reg);
         return rows;
     }();
     static constexpr auto Entry = std::to_array({ detail::NotRead, detail::NotRead, detail::NotRead });
