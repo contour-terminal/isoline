@@ -422,7 +422,10 @@ TEST_CASE("ModuleGenerator.branchesToLoopsInEveryShape")
         if (missing.empty())
             break;
         auto const module = generateModule(entropyOf(index), GeneratorLimits {});
-        for (auto const& function: loaded(module, index)->module().code)
+        // Held for the loop: a temporary in the range's initializer lives only as long as the loop where
+        // the compiler implements C++23's lifetime extension there (P2718), which GCC 14 does not.
+        auto const validated = loaded(module, index);
+        for (auto const& function: validated->module().code)
             for (auto const& [shape, count]: loopBranches(function))
                 missing.erase(shape);
     }
@@ -443,7 +446,10 @@ TEST_CASE("ModuleGenerator.fusedBranchesToLoopsAreFrequent")
     for (auto const index: std::views::iota(uint32_t { 0 }, Seeds))
     {
         auto const module = generateModule(entropyOf(index), GeneratorLimits {});
-        for (auto const& function: loaded(module, index)->module().code)
+        // Held for the loop: a temporary in the range's initializer lives only as long as the loop where
+        // the compiler implements C++23's lifetime extension there (P2718), which GCC 14 does not.
+        auto const validated = loaded(module, index);
+        for (auto const& function: validated->module().code)
             for (auto const& [shape, count]: loopBranches(function))
                 counts[shape] += count;
     }
