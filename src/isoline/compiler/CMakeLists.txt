@@ -2,7 +2,7 @@
 
 # isoline::compiler: the optimizing compiler from validated modules to native code, and what describes
 # it: its configuration, limits and errors, the features it compiles, the target it generates for, the
-# layout through which generated code reaches the runtime, (intermediate/) its SSA representation,
+# layout through which generated code reaches the runtime, its frame descriptions and Windows unwind tables, (intermediate/) its SSA representation,
 # (translation/) the translation of WebAssembly into it, (optimization/) the passes over it and
 # (machine/) the target seam and the target-independent machine layer: conventions, the host-call
 # boundary's type rule, layout, liveness, and
@@ -18,6 +18,7 @@ target_sources(isoline_core
         Compiler.cpp
         FeatureSupport.cpp
         FunctionArena.cpp
+        WindowsUnwind.cpp
         intermediate/Dominators.cpp
         intermediate/Function.cpp
         intermediate/MemoryStretches.cpp
@@ -69,6 +70,7 @@ target_sources(isoline_core
             CountingSort.hpp
             FunctionArena.hpp
             LiveInCharge.hpp
+            FrameDescription.hpp
             IndirectTargets.hpp
             intermediate/Dominators.hpp
             intermediate/Function.hpp
@@ -118,6 +120,7 @@ target_sources(isoline_core
             x86_64/Selection.def
             x86_64/Selector.hpp
             x86_64/SlotCopies.hpp
+            WindowsUnwind.hpp
             x86_64/Target.hpp)
 
 # When a compile verifies its functions (optimization::Verification, Compiler.cpp's BuildVerification): after

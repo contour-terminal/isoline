@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+// One frame description per function, adapter and the trampoline, feeding every unwind format (P7 Decision
+// "One frame description, feeding every unwind format"): each prologue emitter records, through
+// machine::CodeBuffer::recordUnwind(), one UnwindRecord per instruction that moves the stack pointer, saves a
+// callee-saved register or establishes the frame pointer, in prologue order; and one FrameDescription per
+// range of code that unwinds alike (machine::CodeBuffer::recordFrame()). Windows targets encode them into
+// RUNTIME_FUNCTIONs and unwind blobs (WindowsUnwind.hpp); POSIX registers none, its walkers follow the
+// frame-pointer chain. Position independent: every offset is into CompiledCode::code.
+
+#include <cstddef>
+#include <cstdint>
+
+namespace isoline::compiler
+{
+
+/// What one prologue instruction does to the frame, as an unwinder undoes it.
+enum class UnwindOperation : uint8_t
+{
+    /// x86-64 `push reg`: registerNumber is saved at the stack pointer, which moved down 8 bytes.
+    PushNonvolatile,
+    /// The frame pointer registerNumber is the stack pointer plus size bytes (x86-64 `mov rbp, rsp` with
+    /// size 0, or `lea rbp, [rsp + size]`; arm64 `mov x29, sp`).
+    SetFramePointer,
+    /// x86-64 `sub rsp, size` with size at most AllocateSmallLimit.
+    AllocateSmall,
+    /// x86-64 `sub rsp, size` (or a probe loop) with size past AllocateSmallLimit.
+    AllocateLarge,
+    /// x86-64 `movaps [frame + size], xmm<registerNumber>`: all 128 bits, size bytes above the frame's
+    /// base (the stack pointer at the end of the fixed allocation).
+    SaveXmm128,
+    /// arm64 `stp x29, x30, [sp, #-size]!` (P7 Task 5).
+    SaveFramePointerPair,
+    /// arm64 `stp x<registerNumber>, x<registerNumber + 1>, [sp, #size]` (P7 Task 5).
+    SaveRegisterPair,
+    /// arm64 `stp d<registerNumber>, d<registerNumber + 1>, [sp, #size]` (P7 Task 5).
+    SaveFloatPair,
+    /// arm64 `sub sp, sp, #size` (P7 Task 5).
+    AllocateStack,
+    /// arm64 `paciasp` (P7 Task 5).
+    SignReturnAddress,
+};
+
+/// The last UnwindOperation enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastUnwindOperation = UnwindOperation::SignReturnAddress;
+
+/// The number of UnwindOperation enumerators, as LastUnwindOperation counts them.
+inline constexpr auto UnwindOperationCount = static_cast<std::size_t>(LastUnwindOperation) + 1;
+
+/// Whether a frame signs its return address (arm64 pointer authentication; P6's OsHardeningRow decides).
+enum class ReturnAddressSigning : uint8_t
+{
+    None,           ///< It does not (every x86-64 frame).
+    KeyASpModifier, ///< `paciasp`: key A, the stack pointer as the modifier.
+};
+
+/// The largest allocation x86-64's AllocateSmall describes: Windows' UWOP_ALLOC_SMALL holds 8 to 128 bytes.
+inline constexpr auto AllocateSmallLimit = uint32_t { 128 };
+
+/// One prologue instruction's effect on the frame.
+struct UnwindRecord
+{
+    uint32_t function = 0;      ///< The index into CompiledCode::frames of the frame it belongs to.
+    uint8_t prologueOffset = 0; ///< The offset, from the frame's start, just past the instruction.
+    UnwindOperation operation = UnwindOperation::PushNonvolatile; ///< What it does.
+    uint8_t registerNumber = 0; ///< The register it saves or establishes: its hardware number.
+    uint32_t size = 0;          ///< Its bytes: the allocation, the frame pointer's or the save's offset.
+
+    /// Whether both are the same record.
+    [[nodiscard]] bool operator==(UnwindRecord const&) const = default;
+};
+
+/// One range of code that unwinds alike: a function, an out-of-line path entered with a frame of its own
+/// shape (x86-64's FunctionEntry poll slow path), an adapter, or the trampoline.
+struct FrameDescription
+{
+    uint32_t functionOffset = 0; ///< Where it starts in CompiledCode::code.
+    uint32_t functionBytes = 0;  ///< Its bytes.
+    /// The bytes of its prologue: the last record's prologueOffset; 0 for a range entered with its frame
+    /// already built, whose records describe that frame at its first byte.
+    uint32_t prologueBytes = 0;
+    uint32_t firstRecord = 0; ///< Its first record's index into CompiledCode::unwindRecords.
+    uint32_t recordCount = 0; ///< How many records it has, in prologue order.
+    ReturnAddressSigning signing = ReturnAddressSigning::None; ///< Whether it signs its return address.
+
+    /// Whether both are the same description.
+    [[nodiscard]] bool operator==(FrameDescription const&) const = default;
+};
+
+/// The x86-64 operation that describes `sub rsp, @p bytes`.
+/// @param bytes The allocation.
+/// @return AllocateSmall up to AllocateSmallLimit, else AllocateLarge.
+[[nodiscard]] constexpr UnwindOperation x86AllocationOf(uint64_t bytes) noexcept
+{
+    return bytes <= AllocateSmallLimit ? UnwindOperation::AllocateSmall : UnwindOperation::AllocateLarge;
+}
+
+} // namespace isoline::compiler

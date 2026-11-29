@@ -31,6 +31,7 @@
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/execution/testing/SentinelThunk.hpp>
 #include <isoline/execution/testing/SystemCodeMemory.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Value.hpp>
@@ -40,13 +41,13 @@ namespace x64 = isoline::compiler::x86_64;
 
 using isoline::compiler::EntryTrampoline;
 using isoline::compiler::machine::OperatingSystemAbi;
-using isoline::compiler::machine::PhysicalRegister;
 using isoline::compiler::machine::TargetDescription;
 using isoline::execution::SealRequest;
 using isoline::execution::testing::CompiledInstance;
 using isoline::execution::testing::hostConfig;
 using isoline::execution::testing::hostRunsCompiledCode;
 using isoline::execution::testing::moduleOf;
+using isoline::execution::testing::SentinelThunk;
 using isoline::execution::testing::systemCodeMemory;
 using isoline::runtime::F32;
 using isoline::runtime::F64;
@@ -62,187 +63,6 @@ namespace
 {
 
 constexpr auto Deterministic = isoline::runtime::ExecutionMode::Deterministic;
-
-/// The registers a SentinelThunk checks, at most: every General and every Float one.
-constexpr auto SentinelSlots = std::size_t { 32 };
-
-/// What every register is set to before the trampoline runs: its file and number in the low bits; an XMM
-/// register's high quadword holds the complement, so that all 128 bits are checked.
-[[nodiscard]] constexpr uint64_t sentinelOf(PhysicalRegister reg) noexcept
-{
-    auto const file = reg.registerClass == isoline::compiler::machine::RegisterClass::Float ? 0x100U : 0U;
-    return 0x5eed'0000'0000'0000ULL | file | reg.number;
-}
-
-/// The registers the host convention preserves, General then Float, in register order.
-[[nodiscard]] std::vector<PhysicalRegister> preservedOf(isoline::compiler::machine::ConventionRow const& host)
-{
-    auto preserved = std::vector<PhysicalRegister> {};
-    for (auto const number: std::views::iota(std::size_t { 0 }, x64::RegistersPerFile))
-        if (auto const reg = x64::physical(static_cast<x64::Gpr>(number)); host.calleeSaved.contains(reg))
-            preserved.push_back(reg);
-    for (auto const number: std::views::iota(std::size_t { 0 }, x64::RegistersPerFile))
-        if (auto const reg = x64::physical(static_cast<x64::Xmm>(number)); host.calleeSaved.contains(reg))
-            preserved.push_back(reg);
-    return preserved;
-}
-
-/// A thunk of EntryTrampoline's signature around @p trampoline: it saves what the host convention preserves,
-/// sets every such register to its sentinel (an XMM register all 128 bits, loaded from a 16-byte slot), calls
-/// the trampoline with its own arguments, writes what each register holds after into its 16-byte slot of
-/// observed() (by preservedOf()'s order), restores and returns the trampoline's status. So a trampoline that
-/// restored a register wrongly, or half of one, leaves something other than its sentinel there. Its slots'
-/// addresses are in its code, so it is neither copied nor moved.
-class SentinelThunk
-{
-  public:
-    explicit SentinelThunk(EntryTrampoline trampoline):
-        _host { x64::conventionRow(isoline::compiler::machine::hostConvention(hostDescription())) },
-        _preserved { preservedOf(_host) }
-    {
-        REQUIRE(_preserved.size() <= SentinelSlots);
-        for (auto const [index, reg]: core::views::enumerate(_preserved))
-        {
-            auto const slot = 2 * static_cast<std::size_t>(index);
-            _sentinels[slot] = sentinelOf(reg);
-            _sentinels[slot + 1] =
-                reg.registerClass == isoline::compiler::machine::RegisterClass::Float ? ~sentinelOf(reg) : 0;
-        }
-        auto const addressOf = [](std::span<uint64_t const> words) {
-            return x64::immediate(static_cast<int64_t>(reinterpret_cast<std::uintptr_t>(words.data())));
-        };
-        auto arena = std::pmr::monotonic_buffer_resource {};
-        auto buffer = isoline::compiler::machine::CodeBuffer { arena };
-        auto assembler = x64::Assembler { buffer, {}, nullptr };
-        auto const gpr = [](x64::Gpr reg) {
-            return x64::physicalOperand(reg);
-        };
-        auto const operandOf = [](PhysicalRegister reg) {
-            return isoline::compiler::machine::MachineOperand { isoline::compiler::machine::RegisterOperand {
-                .name = isoline::compiler::machine::RegisterName::of(reg),
-                .role = isoline::compiler::machine::OperandRole::Use } };
-        };
-        auto general = std::vector<PhysicalRegister> {};
-        auto floats = std::vector<PhysicalRegister> {};
-        for (auto const reg: _preserved)
-            (reg.registerClass == isoline::compiler::machine::RegisterClass::Float ? floats : general)
-                .push_back(reg);
-        std::erase(general, x64::physical(x64::Gpr::Rbp));
-        // The trampoline's arguments as the host passes them; the stack ones are copied to the outgoing area.
-        auto const parameters = std::vector(5, isoline::compiler::intermediate::Type::Pointer);
-        auto const results = std::array { isoline::compiler::intermediate::Type::I32 };
-        auto const call = isoline::compiler::machine::assignCall(_host, parameters, results, arena);
-        auto const outgoing = (static_cast<int64_t>(call.arguments.memoryBytes) + 15) / 16 * 16;
-        auto const pushed = int64_t { 8 } * static_cast<int64_t>(general.size());
-        auto const below = outgoing + (16 * static_cast<int64_t>(floats.size()));
-        auto const frame = ((pushed + below + 15) / 16 * 16) - pushed;
-        assembler.emit(x64::Mnemonic::Push64R, { gpr(x64::Gpr::Rbp) });
-        assembler.emit(x64::Mnemonic::Mov64RR, { gpr(x64::Gpr::Rbp), gpr(x64::Gpr::Rsp) });
-        for (auto const reg: general)
-            assembler.emit(x64::Mnemonic::Push64R, { operandOf(reg) });
-        assembler.emit(x64::Mnemonic::Sub64RI, { gpr(x64::Gpr::Rsp), x64::immediate(frame) });
-        for (auto const [index, reg]: core::views::enumerate(floats))
-            assembler.emit(
-                x64::Mnemonic::MovapsMR,
-                { x64::at(x64::Gpr::Rsp, outgoing + (16 * static_cast<int64_t>(index))), operandOf(reg) });
-        for (auto const& location: call.arguments.locations)
-            if (auto const* offset = std::get_if<isoline::compiler::machine::StackOffset>(&location))
-            {
-                assembler.emit(
-                    x64::Mnemonic::Mov64RM,
-                    { gpr(x64::Gpr::Rax), x64::at(x64::Gpr::Rbp, int64_t { 16 } + offset->bytes) });
-                assembler.emit(
-                    x64::Mnemonic::Mov64MR,
-                    { x64::at(x64::Gpr::Rsp, static_cast<int64_t>(offset->bytes)), gpr(x64::Gpr::Rax) });
-            }
-        // No preserved register is an argument register of either host convention, so the arguments stay.
-        // rax is no argument register of either host convention; the slots are 16-aligned, so movaps moves
-        // an XMM register's 128 bits whole.
-        assembler.emit(x64::Mnemonic::Mov64RI, { gpr(x64::Gpr::Rax), addressOf(_sentinels) });
-        for (auto const [index, reg]: core::views::enumerate(_preserved))
-        {
-            auto const slot = x64::at(x64::Gpr::Rax, 16 * static_cast<int64_t>(index));
-            if (reg.registerClass == isoline::compiler::machine::RegisterClass::Float)
-                assembler.emit(x64::Mnemonic::MovapsRM, { operandOf(reg), slot });
-        }
-        for (auto const reg: _preserved)
-            if (reg.registerClass == isoline::compiler::machine::RegisterClass::General)
-                assembler.emit(x64::Mnemonic::Mov64RI,
-                               { operandOf(reg), x64::immediate(std::bit_cast<int64_t>(sentinelOf(reg))) });
-        assembler.emit(
-            x64::Mnemonic::Mov64RI,
-            { gpr(x64::Gpr::Rax),
-              x64::immediate(static_cast<int64_t>(reinterpret_cast<std::uintptr_t>(trampoline))) });
-        assembler.emit(x64::Mnemonic::Call64R, { gpr(x64::Gpr::Rax) });
-        assembler.emit(x64::Mnemonic::Mov64RI, { gpr(x64::Gpr::R11), addressOf(_observed) });
-        for (auto const [index, reg]: core::views::enumerate(_preserved))
-            assembler.emit(reg.registerClass == isoline::compiler::machine::RegisterClass::General
-                               ? x64::Mnemonic::Mov64MR
-                               : x64::Mnemonic::MovapsMR,
-                           { x64::at(x64::Gpr::R11, 16 * static_cast<int64_t>(index)), operandOf(reg) });
-        for (auto const [index, reg]: core::views::enumerate(floats))
-            assembler.emit(
-                x64::Mnemonic::MovapsRM,
-                { operandOf(reg), x64::at(x64::Gpr::Rsp, outgoing + (16 * static_cast<int64_t>(index))) });
-        assembler.emit(x64::Mnemonic::Add64RI, { gpr(x64::Gpr::Rsp), x64::immediate(frame) });
-        for (auto const reg: general | std::views::reverse)
-            assembler.emit(x64::Mnemonic::Pop64R, { operandOf(reg) });
-        assembler.emit(x64::Mnemonic::Pop64R, { gpr(x64::Gpr::Rbp) });
-        assembler.emit(x64::Mnemonic::Ret, {});
-        REQUIRE_FALSE(assembler.failure().has_value());
-        // Off the mapping's first bytes, as every entry is (UBSan reads before an indirect call's target).
-        auto padded = std::vector<std::byte>(16, std::byte { 0xcc });
-        std::ranges::copy(std::as_bytes(buffer.bytes()), std::back_inserter(padded));
-        auto sealed = systemCodeMemory().seal(SealRequest { .code = padded });
-        REQUIRE(sealed.has_value());
-        _sealed = std::move(*sealed);
-    }
-
-    /// The thunk.
-    [[nodiscard]] EntryTrampoline entry() const noexcept
-    {
-        return reinterpret_cast<EntryTrampoline>(
-            reinterpret_cast<std::uintptr_t>(_sealed->code().data() + 16));
-    }
-
-    SentinelThunk(SentinelThunk const&) = delete;
-    SentinelThunk(SentinelThunk&&) = delete;
-    SentinelThunk& operator=(SentinelThunk const&) = delete;
-    SentinelThunk& operator=(SentinelThunk&&) = delete;
-    ~SentinelThunk() = default;
-
-    /// Checks that every register it checks held its sentinel after the trampoline, all 128 bits of an XMM
-    /// one; and clears what it observed for the next call.
-    void checkRestored()
-    {
-        for (auto const [index, reg]: core::views::enumerate(_preserved))
-        {
-            auto const slot = 2 * static_cast<std::size_t>(index);
-            CAPTURE(static_cast<int>(reg.registerClass), static_cast<int>(reg.number));
-            CHECK(_observed[slot] == _sentinels[slot]);
-            if (reg.registerClass == isoline::compiler::machine::RegisterClass::Float)
-                CHECK(_observed[slot + 1] == _sentinels[slot + 1]);
-        }
-        _observed = {};
-    }
-
-    /// The registers it checks, in the order it writes them.
-    [[nodiscard]] std::span<PhysicalRegister const> preserved() const noexcept { return _preserved; }
-
-    /// The host's description, as the tests compile for it.
-    [[nodiscard]] static TargetDescription hostDescription() noexcept
-    {
-        return TargetDescription { .architecture = isoline::compiler::machine::Architecture::X64,
-                                   .abi = isoline::HostOperatingSystemAbi };
-    }
-
-  private:
-    isoline::compiler::machine::ConventionRow _host;
-    std::vector<PhysicalRegister> _preserved;
-    std::unique_ptr<isoline::execution::ISealedCode> _sealed;
-    alignas(16) std::array<uint64_t, 2 * SentinelSlots> _sentinels {};
-    alignas(16) std::array<uint64_t, 2 * SentinelSlots> _observed {};
-};
 
 /// How a clobbering function leaves, by its code index less 2: a trap in its callee $g, a return through $id,
 /// or a memory.fill out of bounds, whose stub returns Pending.

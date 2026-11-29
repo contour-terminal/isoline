@@ -278,3 +278,46 @@ TEST_CASE("Contract.CompiledModuleCode.registeredExactlyWhenItNeedsIt", "[.contr
     std::ignore = CompiledModuleCode { code, std::move(*sealed), std::nullopt };
     FAIL("SURVIVED");
 }
+
+namespace
+{
+
+/// Explicit code of a small module, compiled for this host, to seal again altered.
+[[nodiscard]] isoline::compiler::CompiledCode explicitCode()
+{
+    auto const sealed = isoline::execution::testing::compileModule(
+        *isoline::execution::testing::moduleOf("(module (func (result i32) (i32.const 1)))"),
+        isoline::execution::testing::hostConfig(isoline::runtime::ExecutionMode::Production, {}));
+    REQUIRE(sealed.has_value());
+    return (*sealed)->compiled();
+}
+
+} // namespace
+
+TEST_CASE("Contract.CompiledModuleCode.callTargetsAreTheTrampoline", "[.contract]")
+{
+    // Code whose call targets are not exactly its trampoline: under Control Flow Guard the one call C++ makes
+    // into it would fail, or another address would be callable.
+    auto code = explicitCode();
+    code.callTargets.push_back(code.functionOffsets.front());
+    isoline::runtime::testing::endAtContractViolation();
+    std::ignore =
+        CompiledModuleCode::create(std::make_shared<isoline::compiler::CompiledCode const>(std::move(code)),
+                                   isoline::execution::testing::systemCodeMemory(),
+                                   nullptr);
+    FAIL("SURVIVED");
+}
+
+TEST_CASE("Contract.CompiledModuleCode.unwindTableLiesWithinTheCode", "[.contract]")
+{
+    // An unwind table past the code would be registered over bytes the code never held.
+    auto code = explicitCode();
+    code.unwindTableOffset = static_cast<uint32_t>(code.code.size());
+    code.unwindTableBytes = 12;
+    isoline::runtime::testing::endAtContractViolation();
+    std::ignore =
+        CompiledModuleCode::create(std::make_shared<isoline::compiler::CompiledCode const>(std::move(code)),
+                                   isoline::execution::testing::systemCodeMemory(),
+                                   nullptr);
+    FAIL("SURVIVED");
+}

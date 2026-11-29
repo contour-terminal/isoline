@@ -25,12 +25,14 @@ namespace isoline::execution
 [[nodiscard]] bool needsRegistration(compiler::CompiledCode const& code) noexcept;
 
 /// What sealing @p code, the bytes of @p compiled, asks of the platform: its call targets (the entry
-/// trampoline) and the landing pads it carries.
+/// trampoline), its unwind table and the landing pads it carries.
+/// Preconditions (checked): @p code holds compiled's codeBytes, its call targets are the trampoline alone, and
+/// its unwind table lies within it.
 /// @param compiled The code's metadata.
 /// @param code Its bytes: compiled's own, or the compile's code buffer (compiler::ICodeSealer).
 /// @return The request, which refers into both.
 [[nodiscard]] SealRequest sealRequestOf(compiler::CompiledCode const& compiled,
-                                        std::span<std::byte const> code) noexcept;
+                                        std::span<std::byte const> code);
 
 /// A module's compiled code sealed for running: what the compiled engine's instances hold as their
 /// runtime::ModuleCode (ModuleInstance::code), made once per module and shared by every instance of it in any

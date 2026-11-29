@@ -45,10 +45,15 @@ set(ISOLINE_PLATFORM_SOURCE_ROWS
     "core|AlternateStack|*|*|AlternateStackPosix.cpp"
     "core|AuxiliaryVector|Linux|*|AuxiliaryVectorLinux.cpp"
     "core|AuxiliaryVector|*|*|AuxiliaryVectorNone.cpp"
+    "core|ControlFlowGuard|Windows|X64|ControlFlowGuardWindows.cpp"
+    "core|ControlFlowGuard|Windows|Arm64|ControlFlowGuardWindows.cpp"
     "core|ControlFlowGuard|*|*|ControlFlowGuardNone.cpp"
+    "core|UnwindRegistration|Windows|X64|UnwindRegistrationWindows.cpp"
     "core|UnwindRegistration|*|*|UnwindRegistrationNone.cpp"
     "test|BackedMemory|Windows|*|testing/BackedMemoryWindows.cpp"
-    "test|BackedMemory|*|*|testing/BackedMemoryPosix.cpp")
+    "test|BackedMemory|*|*|testing/BackedMemoryPosix.cpp"
+    "test|VirtualUnwind|Windows|X64|testing/VirtualUnwindWindowsX64.cpp"
+    "test|VirtualUnwind|*|*|testing/VirtualUnwindNone.cpp")
 
 ## @brief The platform row of (@p system, @p architecture).
 ##

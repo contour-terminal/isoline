@@ -285,7 +285,12 @@ TEST_CASE("CodeDump.aTargetPastTheCodeHasNoRegion")
                                                         .hostScratchValues = {},
                                                         .adapterAreaBytes = {},
                                                         .dataRanges = {},
-                                                        .faultSites = {} };
+                                                        .faultSites = {},
+                                                        .frames = {},
+                                                        .unwindRecords = {},
+                                                        .callTargets = {},
+                                                        .unwindTableOffset = 0,
+                                                        .unwindTableBytes = 0 };
     auto const map = std::vector { CodeRegion {
         .kind = CodeRegionKind::Function, .functionIndex = 0, .name = "f", .offset = 0, .size = 5 } };
     auto const text = isoline::compiler::dumpText(
@@ -320,7 +325,12 @@ TEST_CASE("CodeDump.noDisassemblerForAnArchitectureWithoutARow")
         .hostScratchValues = {},
         .adapterAreaBytes = {},
         .dataRanges = {},
-        .faultSites = {}
+        .faultSites = {},
+        .frames = {},
+        .unwindRecords = {},
+        .callTargets = {},
+        .unwindTableOffset = 0,
+        .unwindTableBytes = 0
     };
     CHECK(
         isoline::compiler::dumpText(isoline::compiler::DumpFormat::Assembly,
@@ -358,7 +368,12 @@ constexpr auto DataRunsPerFunction = uint32_t { 8 };
                                                   .hostScratchValues = {},
                                                   .adapterAreaBytes = {},
                                                   .dataRanges = {},
-                                                  .faultSites = {} },
+                                                  .faultSites = {},
+                                                  .frames = {},
+                                                  .unwindRecords = {},
+                                                  .callTargets = {},
+                                                  .unwindTableOffset = 0,
+                                                  .unwindTableBytes = 0 },
         .map = {}
     };
     for (auto const index: std::views::iota(std::size_t { 0 }, functions))

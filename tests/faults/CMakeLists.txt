@@ -129,6 +129,19 @@ foreach(row IN LISTS faultProbeTests)
                          ENVIRONMENT "${environment}")
 endforeach()
 
+# ControlFlowGuard.cfgRejectsAMidFunctionCall: under enforced Control Flow Guard (a /guard:cf build,
+# ISOLINE_CONTROL_FLOW_GUARD, the windows-cfg-cet CI job), an indirect call 16 bytes into the trampoline fails
+# fast. Probe first, then require: the scenario exits 8 (ControlFlowGuardNotEnforced) where the build does not
+# enforce it, which fails the test rather than skipping it. Labelled windows-enforcement.
+if(WIN32 AND ISOLINE_CONTROL_FLOW_GUARD)
+    add_test(NAME ControlFlowGuard.cfgRejectsAMidFunctionCall
+             COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/expect_fault.py"
+                     --expect windows:0xC0000409 --output "the trampoline is a valid call target" --timeout 20
+                     -- $<TARGET_FILE:isoline_fault_probe> cfg-mid-function-call)
+    set_tests_properties(ControlFlowGuard.cfgRejectsAMidFunctionCall PROPERTIES
+                         LABELS "faults;windows-enforcement" TIMEOUT 60 ENVIRONMENT "${faultProbeEnvironment}")
+endif()
+
 # PlatformCodeMemory.btiEnforcedUnderQemu: an indirect branch to a target without a `bti j` pad, in code sealed
 # with PROT_BTI, raises SIGILL; one to a padded target lands; and .enforceable says whether this system can
 # enforce the pads at all. Probe first, then require: the probe binary asks the processor (HWCAP2_BTI), and

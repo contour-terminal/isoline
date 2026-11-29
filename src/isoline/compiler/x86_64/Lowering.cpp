@@ -1702,19 +1702,23 @@ namespace
         return frame.totalBytes - above;
     }
 
-    /// Visits each callee-saved General register @p frame saves with its slot's offset from the frame's
-    /// bottom: the top of the frame body, just below the saved frame pointer, in register order.
-    template <typename Visit>
-    void forEachSavedRegister(machine::FrameLayout const& frame, Visit const& visit)
+    /// The callee-saved General registers @p frame saves, in register order: each pushed below the saved
+    /// frame pointer, so the first lies just below it, at the top of the frame body.
+    [[nodiscard]] std::pmr::vector<PhysicalRegister> savedRegistersOf(machine::FrameLayout const& frame,
+                                                                      std::pmr::memory_resource& memory)
     {
         Require(frame.calleeSaved.countIn(RegisterClass::Float) == 0); // the internal convention saves no XMM
-        auto slot = bodyBytesOf(frame);
+        auto saved = std::pmr::vector<PhysicalRegister> { &memory };
         for (auto const& row: RegisterTable)
             if (row.reg.registerClass == RegisterClass::General && frame.calleeSaved.contains(row.reg))
-            {
-                slot -= X64StackRule.savedRegisterBytes[0];
-                visit(row.reg, static_cast<int64_t>(slot));
-            }
+                saved.push_back(row.reg);
+        return saved;
+    }
+
+    /// The bytes @p count pushes of General registers take.
+    [[nodiscard]] uint64_t pushedBytesOf(std::size_t count) noexcept
+    {
+        return uint64_t { X64StackRule.savedRegisterBytes[0] } * count;
     }
 
     /// The operand of physical General @p reg.
@@ -2035,9 +2039,18 @@ void allocateStack(Assembler& assembler, StackAllocation allocation, Gpr counter
 void enterFrame(FunctionEmitter& emitter)
 {
     auto& assembler = emitter.assembler();
+    auto& buffer = assembler.buffer();
     auto const body = bodyBytesOf(emitter.frame());
+    auto const saved = savedRegistersOf(emitter.frame(), emitter.memory());
+    // Each instruction that builds the frame is recorded as it is emitted (FrameDescription.hpp): the frame
+    // pointer is established at once, the callee-saved registers are pushed below it (so the unwinder pops
+    // them; Windows can describe no save below a frame pointer established before it), then the rest of the
+    // frame is allocated.
+    buffer.recordFrame(ReturnAddressSigning::None);
     assembler.emit(Mnemonic::Push64R, { gpr(Gpr::Rbp) });
+    buffer.recordUnwind(UnwindOperation::PushNonvolatile, std::to_underlying(Gpr::Rbp), 0);
     assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::Rbp), gpr(Gpr::Rsp) });
+    buffer.recordUnwind(UnwindOperation::SetFramePointer, std::to_underlying(Gpr::Rbp), 0);
     auto const exhausted = emitter.trapSiteOf(TrapCode::CallStackExhausted, std::nullopt);
     // The callee's entry in the reference's order: the FunctionEntry poll, the call depth, the stack values,
     // and only then the native stack (P5 Decision "Native stack limit"). Until the frame is allocated they
@@ -2072,22 +2085,30 @@ void enterFrame(FunctionEmitter& emitter)
         assembler.emit(Mnemonic::Cmp64RM, { gpr(Gpr::Rax), limit });
     }
     assembler.jumpTo(exhausted, ConditionCode::Below);
+    for (auto const reg: saved)
+    {
+        assembler.emit(Mnemonic::Push64R, { operandOf(reg) });
+        buffer.recordUnwind(UnwindOperation::PushNonvolatile, reg.number, 0);
+    }
     // Below the frame: a poll's slow path (pollPathBytes()), and a call's return address under it.
     auto const below =
         pollPathBytes(emitter.conventions(), emitter.memory()) + X64StackRule.returnAddressBytes;
-    allocateStack(assembler, StackAllocation { .bytes = body, .below = below }, Gpr::R11);
-    forEachSavedRegister(emitter.frame(), [&](PhysicalRegister reg, int64_t offset) {
-        assembler.emit(Mnemonic::Mov64MR, { at(Gpr::Rsp, offset), operandOf(reg) });
-    });
+    auto const rest = body - pushedBytesOf(saved.size());
+    allocateStack(assembler, StackAllocation { .bytes = rest, .below = below }, Gpr::R11);
+    if (rest != 0)
+        buffer.recordUnwind(x86AllocationOf(rest), 0, static_cast<uint32_t>(rest));
 }
 
 void leaveFrame(FunctionEmitter& emitter)
 {
+    // The canonical epilogue an unwinder recognizes: rsp back to the pushes, from the frame pointer; the
+    // pops; ret.
     auto& assembler = emitter.assembler();
-    forEachSavedRegister(emitter.frame(), [&](PhysicalRegister reg, int64_t offset) {
-        assembler.emit(Mnemonic::Mov64RM, { operandOf(reg), at(Gpr::Rsp, offset) });
-    });
-    assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::Rsp), gpr(Gpr::Rbp) });
+    auto const saved = savedRegistersOf(emitter.frame(), emitter.memory());
+    assembler.emit(Mnemonic::Lea64RM,
+                   { gpr(Gpr::Rsp), at(Gpr::Rbp, -static_cast<int64_t>(pushedBytesOf(saved.size()))) });
+    for (auto const reg: saved | std::views::reverse)
+        assembler.emit(Mnemonic::Pop64R, { operandOf(reg) });
     assembler.emit(Mnemonic::Pop64R, { gpr(Gpr::Rbp) });
     assembler.emit(Mnemonic::Ret, {});
 }
@@ -2695,7 +2716,7 @@ std::expected<void, CompileError> FunctionEmitter::finish(CancellationPoll& poll
                 break;
             case OutOfLinePath::Kind::PollSlow: pollSlowPath(*this, path); break;
             case OutOfLinePath::Kind::CopyMemory: copyMemorySlowPath(*this, path); break;
-            case OutOfLinePath::Kind::EntryPoll: entrySlowPath(*this, path); break;
+            case OutOfLinePath::Kind::EntryPoll: break; // last, a frame of its own (below)
             case OutOfLinePath::Kind::HostCall: hostCallPath(*this, path); break;
             case OutOfLinePath::Kind::JumpTable: {
                 // count + 1 entries: the targets, then the fallback (the clamp's entry); each the target's
@@ -2727,6 +2748,20 @@ std::expected<void, CompileError> FunctionEmitter::finish(CancellationPoll& poll
     }
     assembler.bind(_pendingExit);
     assembler.jumpTo(_labels->trapExit);
+    // The FunctionEntry poll's slow path runs before the frame is built, below the frame pointer the
+    // prologue established, its rsp its own: it unwinds as the frame it is entered with, which only its own
+    // description can say (the function's would pop registers not yet pushed). Last, so that the function's
+    // range ends where it starts.
+    auto& buffer = assembler.buffer();
+    for (auto const& path: _deferred)
+        if (path.kind == OutOfLinePath::Kind::EntryPoll)
+        {
+            buffer.recordFrame(ReturnAddressSigning::None);
+            buffer.recordUnwind(UnwindOperation::PushNonvolatile, std::to_underlying(Gpr::Rbp), 0);
+            buffer.recordUnwind(UnwindOperation::SetFramePointer, std::to_underlying(Gpr::Rbp), 0);
+            entrySlowPath(*this, path);
+        }
+    buffer.closeFrame();
     return {};
 }
 
