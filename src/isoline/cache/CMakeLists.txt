@@ -12,7 +12,12 @@ target_sources(isoline_cache
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
             BuildIdentity.hpp
-            Digest.hpp)
+            Digest.hpp
+            KeyError.hpp
+            KeyId.hpp
+            MacKey.hpp
+    PRIVATE
+        MacKey.cpp)
 target_link_libraries(isoline_cache PUBLIC core::base)
 isoline_apply_target_policy(isoline_cache)
 isoline_apply_language_features(isoline_cache)

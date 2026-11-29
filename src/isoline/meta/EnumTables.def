@@ -52,6 +52,9 @@ ISOLINE_KEYED_TABLE(binary::DataForms, "indexed by the data segment's flag byte;
 ISOLINE_LAST_ENUMERATOR(binary::LastSectionAnchor, "SectionEncodings' anchors start past BeforeFirst, not at 0")
 ISOLINE_LAST_ENUMERATOR(binary::LastNameShape, "its tables are source-local: ShapeCodecs and MultipleNameErrors")
 
+// isoline::cache
+ISOLINE_ENUM_TABLE(cache::KeyErrorTable, cache::LastKeyError, cache::KeyErrorRow::error)
+
 // isoline::interpreter
 ISOLINE_ENUM_TABLE(interpreter::OperationFamilyTable, interpreter::LastOperationFamily, interpreter::OperationFamilyRow::family)
 ISOLINE_ENUM_TABLE(interpreter::OperationTable, interpreter::LastOperationId, interpreter::OperationRow::id)
