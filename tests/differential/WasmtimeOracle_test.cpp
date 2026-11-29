@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <core/Environment.hpp>
+#include <core/Utils.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -304,12 +305,20 @@ TEST_CASE("WasmtimeOracle.readsResultsAsWasmtimePrintsThem")
         runtime::V128 { .lanes = { 0x0000'0002'0000'0001, 0x0000'0004'0000'0003 } },
     };
     CHECK(*values == expected);
+    // Each a copy of @p values with one changed, built element by element: GCC 16 at -O3 reads an element
+    // assignment into a copied vector as a potential null dereference (-Wnull-dereference).
+    auto const replaced =
+        [](std::vector<runtime::Value> const& values, std::size_t index, runtime::Value value) {
+            auto copy = std::vector<runtime::Value> {};
+            copy.reserve(values.size());
+            for (auto const [position, original]: core::views::enumerate(values))
+                copy.push_back(static_cast<std::size_t>(position) == index ? value : original);
+            return copy;
+        };
     // A NaN agrees with any NaN of Isoline's, whose bits Wasmtime does not print; other values exactly.
-    auto isoline = expected;
-    isoline[4] = runtime::F32 { 0xFFC0'0001 };
-    CHECK(agreesWithOracle(*result, CallOutcome { isoline }));
-    isoline[3] = runtime::F64 { 0 };
-    CHECK_FALSE(agreesWithOracle(*result, CallOutcome { isoline }));
+    auto const nanChanged = replaced(expected, 4, runtime::F32 { 0xFFC0'0001 });
+    CHECK(agreesWithOracle(*result, CallOutcome { nanChanged }));
+    CHECK_FALSE(agreesWithOracle(*result, CallOutcome { replaced(nanChanged, 3, runtime::F64 { 0 }) }));
     CHECK_FALSE(agreesWithOracle(
         *result, CallOutcome { runtime::Abrupt { runtime::Trap { runtime::TrapCode::Unreachable } } }));
 }
