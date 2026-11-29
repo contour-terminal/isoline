@@ -84,15 +84,20 @@ namespace
              .framePointer = registers->framePointer };
 }
 
+/// The fault handler installed on @p interception (a named function: GCC 14 cannot parse a Catch2 assertion
+/// in a lambda that initializes a member).
+[[nodiscard]] std::shared_ptr<FaultHandler> installedOn(FakeFaultInterception& interception)
+{
+    auto installed = FaultHandler::install(FaultHandlerConfig { .roles = pinnedRoles() }, interception);
+    REQUIRE(installed.has_value());
+    return std::move(*installed);
+}
+
 /// A fault handler on a fake interception: guard mode's configuration without a signal.
 struct FakeHandler
 {
     FakeFaultInterception interception {};
-    std::shared_ptr<FaultHandler> handler = [this] {
-        auto installed = FaultHandler::install(FaultHandlerConfig { .roles = pinnedRoles() }, interception);
-        REQUIRE(installed.has_value());
-        return std::move(*installed);
-    }();
+    std::shared_ptr<FaultHandler> handler = installedOn(interception);
 };
 
 /// A layout of whole pages on every platform row (64 KiB pages at most).
