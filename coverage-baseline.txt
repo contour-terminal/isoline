@@ -1042,6 +1042,9 @@ src/isoline/c/detail/Object.hpp                           100.00 -
 src/isoline/c/detail/Vector.hpp                           100.00 98.27
 src/isoline/c/val.h                                       100.00 -
 src/isoline/cache/BuildIdentity.hpp                       100.00 -
+src/isoline/cache/KeyCustody.cpp                          100.00 94.30
+src/isoline/cache/KeyError.hpp                            100.00 -
+src/isoline/cache/MacKey.cpp                              100.00 75.00
 src/isoline/cli/EngineChoice.cpp                          100.00 100.00
 src/isoline/cli/EntryPosix.cpp                            100.00 -
 src/isoline/cli/FeatureChoices.hpp                        100.00 -

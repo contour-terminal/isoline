@@ -33,7 +33,37 @@ struct AccessRewrite
 /// Makes one write fail after it wrote half its bytes, as a full disk or a lost mount does.
 struct WriteFailure
 {
+    /// How the write fails.
+    enum class Kind : std::uint8_t
+    {
+        Error, ///< It writes half its bytes, then answers Io.
+        Short, ///< It writes half its bytes and answers that it did, as a short write does.
+    };
+
     std::size_t failingWrite = 1; ///< Which write fails, counting every write of the tree from 1.
+    Kind kind = Kind::Error;      ///< How it fails.
+};
+
+/// The operations an OperationFailure can make fail.
+enum class FailedOperation : std::uint8_t
+{
+    Stat,              ///< stat() of the descriptor opened as the path.
+    OpenAt,            ///< openAt() of the path.
+    CreateDirectoryAt, ///< createDirectoryAt() of the path.
+    ReadDirectory,     ///< readDirectory() of the directory opened as the path.
+    DirectoryNext,     ///< One next() of a stream of the directory opened as the path.
+    Read,              ///< read() of the descriptor opened as the path.
+    SetTimes,          ///< setTimes() of the descriptor opened as the path.
+    Sync,              ///< sync() of the descriptor opened as the path.
+    LinkAt,            ///< linkAt() to the path, the new name.
+};
+
+/// Makes the first call of @c operation on @c path answer @c code, without reaching the file system.
+struct OperationFailure
+{
+    FailedOperation operation = FailedOperation::Stat; ///< The operation.
+    std::string path;                                  ///< Relative to the decorated root, `/`-separated.
+    core::fs::FsErrorCode code = core::fs::FsErrorCode::Io; ///< What it answers.
 };
 
 /// The moments DescriptorFaults::hook is called at.
@@ -41,6 +71,7 @@ enum class FaultMoment : std::uint8_t
 {
     AfterOpen,  ///< An openAt succeeded; the path is what it opened.
     BeforeLink, ///< A linkAt is about to run; the path is the new name.
+    BeforeRead, ///< A read is about to run; the path is the descriptor's.
 };
 
 /// What a tree of FailingDescriptor injects. Shared by every descriptor opened from the decorated root.
@@ -48,6 +79,7 @@ struct DescriptorFaults
 {
     std::vector<AccessRewrite> accessRewrites; ///< The stats to rewrite.
     std::optional<WriteFailure> writeFailure;  ///< The write to fail, if any.
+    std::vector<OperationFailure> failures;    ///< The calls to fail, each once; removed as they fire.
     /// Called at each FaultMoment with the path concerned, before the operation goes on: a test changes
     /// the tree there. Empty means nothing is called.
     std::function<core::async::Task<void>(FaultMoment, std::string const&)> hook;

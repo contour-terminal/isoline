@@ -14,6 +14,63 @@ using core::fs::DescriptorStat;
 using core::fs::FsResult;
 using core::fs::IDescriptor;
 
+namespace
+{
+    /// @return The error an OperationFailure of @p faults injects for @p operation on @p path, which
+    ///         is then spent, or nullopt.
+    [[nodiscard]] std::optional<core::fs::FsError> spend(DescriptorFaults& faults,
+                                                         FailedOperation operation,
+                                                         std::string const& path)
+    {
+        auto const failure = std::ranges::find_if(faults.failures, [&](OperationFailure const& candidate) {
+            return candidate.operation == operation && candidate.path == path;
+        });
+        if (failure == faults.failures.end())
+            return std::nullopt;
+        auto error = core::fs::FsError { .code = failure->code,
+                                         .systemCode = 0,
+                                         .context = "FailingDescriptor: an injected failure" };
+        faults.failures.erase(failure);
+        return error;
+    }
+
+    /// A directory stream whose next() can be made to fail, once per OperationFailure.
+    class FailingDirectoryStream final: public core::fs::IDirectoryStream
+    {
+      public:
+        FailingDirectoryStream(std::unique_ptr<core::fs::IDirectoryStream> inner,
+                               std::shared_ptr<DescriptorFaults> faults,
+                               std::string path):
+            _inner { std::move(inner) }, _faults { std::move(faults) }, _path { std::move(path) }
+        {
+        }
+
+        [[nodiscard]] Task<FsResult<std::optional<core::fs::DirectoryEntry>>> next() override
+        {
+            if (auto error = spend(*_faults, FailedOperation::DirectoryNext, _path))
+                return failedNext(std::move(*error));
+            return _inner->next();
+        }
+
+      private:
+        [[nodiscard]] static Task<FsResult<std::optional<core::fs::DirectoryEntry>>> failedNext(
+            core::fs::FsError error)
+        {
+            co_return std::unexpected { std::move(error) };
+        }
+
+        std::unique_ptr<core::fs::IDirectoryStream> _inner; ///< Where every call goes.
+        std::shared_ptr<DescriptorFaults> _faults;          ///< What the tree injects.
+        std::string _path;                                  ///< The directory's path from the decorated root.
+    };
+
+    template <typename T>
+    [[nodiscard]] Task<FsResult<T>> failed(core::fs::FsError error)
+    {
+        co_return std::unexpected { std::move(error) };
+    }
+} // namespace
+
 FailingDescriptor::FailingDescriptor(std::unique_ptr<IDescriptor> inner,
                                      std::shared_ptr<DescriptorFaults> faults,
                                      std::string path):
@@ -42,7 +99,11 @@ IDescriptor* FailingDescriptor::inner() const noexcept
 
 Task<FsResult<core::fs::ReadChunk>> FailingDescriptor::read(std::size_t maxBytes, std::uint64_t offset)
 {
-    return _inner->read(maxBytes, offset);
+    if (_faults->hook)
+        co_await _faults->hook(FaultMoment::BeforeRead, _path);
+    if (auto error = spend(*_faults, FailedOperation::Read, _path))
+        co_return std::unexpected { std::move(*error) };
+    co_return co_await _inner->read(maxBytes, offset);
 }
 
 Task<FsResult<std::size_t>> FailingDescriptor::write(std::vector<std::byte> bytes, std::uint64_t offset)
@@ -52,7 +113,7 @@ Task<FsResult<std::size_t>> FailingDescriptor::write(std::vector<std::byte> byte
         co_return co_await _inner->write(std::move(bytes), offset);
     bytes.resize(bytes.size() / 2);
     auto const written = co_await _inner->write(std::move(bytes), offset);
-    if (!written)
+    if (!written || _faults->writeFailure->kind == WriteFailure::Kind::Short)
         co_return written;
     co_return std::unexpected { core::fs::FsError { .code = core::fs::FsErrorCode::Io,
                                                     .systemCode = 0,
@@ -79,6 +140,8 @@ Task<FsResult<void>> FailingDescriptor::syncData()
 
 Task<FsResult<void>> FailingDescriptor::sync()
 {
+    if (auto error = spend(*_faults, FailedOperation::Sync, _path))
+        return failed<void>(std::move(*error));
     return _inner->sync();
 }
 
@@ -100,11 +163,15 @@ Task<FsResult<void>> FailingDescriptor::setSize(std::uint64_t size)
 Task<FsResult<void>> FailingDescriptor::setTimes(core::fs::NewTimestamp accessed,
                                                  core::fs::NewTimestamp modified)
 {
+    if (auto error = spend(*_faults, FailedOperation::SetTimes, _path))
+        return failed<void>(std::move(*error));
     return _inner->setTimes(accessed, modified);
 }
 
 Task<FsResult<DescriptorStat>> FailingDescriptor::stat()
 {
+    if (auto error = spend(*_faults, FailedOperation::Stat, _path))
+        co_return std::unexpected { std::move(*error) };
     auto stat = co_await _inner->stat();
     if (!stat)
         co_return stat;
@@ -121,7 +188,12 @@ Task<FsResult<core::fs::MetadataHash>> FailingDescriptor::metadataHash()
 
 Task<FsResult<std::unique_ptr<core::fs::IDirectoryStream>>> FailingDescriptor::readDirectory()
 {
-    return _inner->readDirectory();
+    if (auto error = spend(*_faults, FailedOperation::ReadDirectory, _path))
+        co_return std::unexpected { std::move(*error) };
+    auto stream = co_await _inner->readDirectory();
+    if (!stream)
+        co_return std::unexpected { std::move(stream).error() };
+    co_return std::make_unique<FailingDirectoryStream>(std::move(*stream), _faults, _path);
 }
 
 Task<FsResult<std::unique_ptr<IDescriptor>>> FailingDescriptor::openAt(core::fs::SymlinkPolicy policy,
@@ -130,6 +202,8 @@ Task<FsResult<std::unique_ptr<IDescriptor>>> FailingDescriptor::openAt(core::fs:
                                                                        core::fs::DescriptorFlags flags)
 {
     auto const childPath = pathOf(path);
+    if (auto error = spend(*_faults, FailedOperation::OpenAt, childPath))
+        co_return std::unexpected { std::move(*error) };
     auto opened = co_await _inner->openAt(policy, std::move(path), open, flags);
     if (!opened)
         co_return std::unexpected { std::move(opened).error() };
@@ -140,6 +214,8 @@ Task<FsResult<std::unique_ptr<IDescriptor>>> FailingDescriptor::openAt(core::fs:
 
 Task<FsResult<void>> FailingDescriptor::createDirectoryAt(std::string path, core::fs::CreationAccess access)
 {
+    if (auto error = spend(*_faults, FailedOperation::CreateDirectoryAt, pathOf(path)))
+        return failed<void>(std::move(*error));
     return _inner->createDirectoryAt(std::move(path), access);
 }
 
@@ -161,12 +237,12 @@ Task<FsResult<void>> FailingDescriptor::linkAt(core::fs::SymlinkPolicy policy,
                                                IDescriptor* newDirectory,
                                                std::string newPath)
 {
+    auto* const decorated = dynamic_cast<FailingDescriptor*>(newDirectory);
+    auto const linkPath = decorated ? decorated->pathOf(newPath) : newPath;
     if (_faults->hook)
-    {
-        auto* const decorated = dynamic_cast<FailingDescriptor*>(newDirectory);
-        auto const linkPath = decorated ? decorated->pathOf(newPath) : newPath;
         co_await _faults->hook(FaultMoment::BeforeLink, linkPath);
-    }
+    if (auto error = spend(*_faults, FailedOperation::LinkAt, linkPath))
+        co_return std::unexpected { std::move(*error) };
     co_return co_await _inner->linkAt(
         policy, std::move(oldPath), undecorated(newDirectory), std::move(newPath));
 }

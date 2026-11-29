@@ -12,8 +12,10 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <iterator>
@@ -44,9 +46,11 @@ using isoline::cache::testing::AccessRewrite;
 using isoline::cache::testing::completedTask;
 using isoline::cache::testing::CountingRandom;
 using isoline::cache::testing::DescriptorFaults;
+using isoline::cache::testing::FailedOperation;
 using isoline::cache::testing::FailingDescriptor;
 using isoline::cache::testing::FaultMoment;
 using isoline::cache::testing::MemoryFileSystemFixture;
+using isoline::cache::testing::OperationFailure;
 using isoline::cache::testing::WriteFailure;
 
 namespace
@@ -453,7 +457,8 @@ TEST_CASE("Key.staleTemporariesSwept")
     // Names a sweep must leave alone, however old: not exactly 32 lowercase hex digits between the two.
     auto const foreign = std::vector<std::string> { "cache.key.0123456789ABCDEF0123456789ABCDEF.partial",
                                                     "cache.key.0123.partial",
-                                                    "notes.partial" };
+                                                    "notes.partial",
+                                                    "cache.kez.0123456789abcdef0123456789abcdef.partial" };
     fixture.model().addFile("isoline/" + stale, "x");
     for (auto const& name: foreign)
         fixture.model().addFile("isoline/" + name, "x");
@@ -528,4 +533,295 @@ TEST_CASE("Key.failureDescribesPathReasonAndCause")
     auto const plain =
         isoline::cache::KeyFailure { .error = KeyError::Exposed, .path = "isoline", .cause = std::nullopt };
     CHECK(plain.describe() == "isoline: readable or writable by others");
+}
+
+namespace
+{
+
+/// The temporary the first creation under CountingRandom { 1 } writes: its name is the first 16 bytes drawn.
+constexpr auto FirstTemporary =
+    std::string_view { "isoline/cache.key.0102030405060708090a0b0c0d0e0f10.partial" };
+
+/// A stale temporary a case plants, older than any sweep's cutoff once the clock has moved.
+constexpr auto StaleTemporary =
+    std::string_view { "isoline/cache.key.ffffffffffffffffffffffffffffffff.partial" };
+
+/// What a failure case finds before the load.
+enum class KeySetup : std::uint8_t
+{
+    Nothing,        ///< An empty base.
+    KeyDirectory,   ///< The owner-only key directory, empty.
+    KeyFile,        ///< The key directory and a valid key in it.
+    StaleTemporary, ///< The key directory and a stale temporary in it.
+};
+
+/// One file system failure and what the load makes of it.
+struct FailureRow
+{
+    std::string_view name;            ///< What the row is about.
+    KeySetup setup;                   ///< What exists before.
+    FailedOperation operation;        ///< The operation that fails.
+    std::string_view path;            ///< Where.
+    FsErrorCode code;                 ///< With what.
+    std::optional<KeyError> error;    ///< The refusal; nullopt where the load still succeeds.
+    std::string_view failurePath;     ///< The path the refusal names.
+    std::optional<FsErrorCode> cause; ///< The cause the refusal carries.
+};
+
+constexpr auto FailureRows = std::to_array<FailureRow>({
+    { "the key directory's stat",
+      KeySetup::KeyDirectory,
+      FailedOperation::Stat,
+      "isoline",
+      FsErrorCode::Io,
+      KeyError::Unreadable,
+      "isoline",
+      FsErrorCode::Io },
+    { "creating a parent",
+      KeySetup::Nothing,
+      FailedOperation::CreateDirectoryAt,
+      "isoline",
+      FsErrorCode::InsufficientSpace,
+      KeyError::Unwritable,
+      "isoline",
+      FsErrorCode::InsufficientSpace },
+    { "opening the key directory",
+      KeySetup::KeyDirectory,
+      FailedOperation::OpenAt,
+      "isoline",
+      FsErrorCode::Access,
+      KeyError::Unreadable,
+      "isoline",
+      FsErrorCode::Access },
+    { "listing for the sweep",
+      KeySetup::StaleTemporary,
+      FailedOperation::ReadDirectory,
+      "isoline",
+      FsErrorCode::Io,
+      std::nullopt,
+      {},
+      std::nullopt },
+    { "a name the sweep cannot represent",
+      KeySetup::StaleTemporary,
+      FailedOperation::DirectoryNext,
+      "isoline",
+      FsErrorCode::IllegalByteSequence,
+      std::nullopt,
+      {},
+      std::nullopt },
+    { "an entry the sweep cannot read",
+      KeySetup::StaleTemporary,
+      FailedOperation::DirectoryNext,
+      "isoline",
+      FsErrorCode::Io,
+      std::nullopt,
+      {},
+      std::nullopt },
+    { "opening a stale temporary",
+      KeySetup::StaleTemporary,
+      FailedOperation::OpenAt,
+      StaleTemporary,
+      FsErrorCode::Access,
+      std::nullopt,
+      {},
+      std::nullopt },
+    { "reading the key",
+      KeySetup::KeyFile,
+      FailedOperation::Read,
+      "isoline/cache.key",
+      FsErrorCode::Io,
+      KeyError::Unreadable,
+      "isoline/cache.key",
+      FsErrorCode::Io },
+    { "creating the temporary",
+      KeySetup::KeyDirectory,
+      FailedOperation::OpenAt,
+      FirstTemporary,
+      FsErrorCode::Quota,
+      KeyError::Unwritable,
+      FirstTemporary,
+      FsErrorCode::Quota },
+    { "timing the temporary",
+      KeySetup::KeyDirectory,
+      FailedOperation::SetTimes,
+      FirstTemporary,
+      FsErrorCode::Io,
+      KeyError::Unwritable,
+      FirstTemporary,
+      FsErrorCode::Io },
+    { "syncing the temporary",
+      KeySetup::KeyDirectory,
+      FailedOperation::Sync,
+      FirstTemporary,
+      FsErrorCode::Io,
+      KeyError::Unwritable,
+      FirstTemporary,
+      FsErrorCode::Io },
+    { "linking the key",
+      KeySetup::KeyDirectory,
+      FailedOperation::LinkAt,
+      "isoline/cache.key",
+      FsErrorCode::Unsupported,
+      KeyError::Unwritable,
+      "isoline/cache.key",
+      FsErrorCode::Unsupported },
+    { "a winner gone before it is read",
+      KeySetup::KeyDirectory,
+      FailedOperation::LinkAt,
+      "isoline/cache.key",
+      FsErrorCode::Exist,
+      KeyError::Unreadable,
+      "isoline/cache.key",
+      FsErrorCode::NoEntry },
+});
+
+void prepare(MemoryFileSystemFixture& fixture, KeySetup setup)
+{
+    if (setup == KeySetup::Nothing)
+        return;
+    addKeyDirectory(fixture);
+    if (setup == KeySetup::KeyFile)
+        addKeyFile(fixture, keyText('k'));
+    if (setup == KeySetup::StaleTemporary)
+    {
+        fixture.model().addFile(StaleTemporary, "x");
+        fixture.clock().advance(std::chrono::hours { 2 });
+    }
+}
+
+} // namespace
+
+TEST_CASE("Key.fileSystemFailuresAreRefusals")
+{
+    for (auto const& row: FailureRows)
+    {
+        CAPTURE(row.name);
+        auto fixture = MemoryFileSystemFixture {};
+        prepare(fixture, row.setup);
+        auto faults = std::make_shared<DescriptorFaults>();
+        faults->failures.push_back(OperationFailure {
+            .operation = row.operation, .path = std::string { row.path }, .code = row.code });
+        auto root = FailingDescriptor { fixture.root(), faults };
+        auto random = CountingRandom { 1 };
+        auto const key = load(fixture, root, random);
+        CHECK(faults->failures.empty());
+        if (!row.error)
+        {
+            CHECK(key.has_value());
+            continue;
+        }
+        REQUIRE_FALSE(key.has_value());
+        CHECK(key.error().error == *row.error);
+        CHECK(key.error().path == row.failurePath);
+        REQUIRE(key.error().cause.has_value());
+        CHECK(key.error().cause->code == *row.cause);
+        // A failed creation leaves neither a key nor its temporary.
+        if (row.setup == KeySetup::KeyDirectory)
+            CHECK_FALSE(hasTemporary(namesIn(fixture, "isoline")));
+    }
+}
+
+TEST_CASE("Key.shortWriteLeavesNoKey")
+{
+    auto fixture = MemoryFileSystemFixture {};
+    addKeyDirectory(fixture);
+    auto faults = std::make_shared<DescriptorFaults>();
+    faults->writeFailure = WriteFailure { .failingWrite = 1, .kind = WriteFailure::Kind::Short };
+    auto root = FailingDescriptor { fixture.root(), faults };
+    auto random = CountingRandom { 1 };
+    auto const key = load(fixture, root, random);
+    REQUIRE_FALSE(key.has_value());
+    CHECK(key.error().error == KeyError::Unwritable);
+    CHECK(key.error().path == FirstTemporary);
+    CHECK(namesIn(fixture, "isoline").empty());
+}
+
+TEST_CASE("Key.refusedWinnerIsRefused")
+{
+    // The winner of a race left a key this call would refuse: it is refused, not replaced.
+    auto fixture = MemoryFileSystemFixture {};
+    addKeyDirectory(fixture);
+    auto faults = std::make_shared<DescriptorFaults>();
+    faults->hook = [&fixture](FaultMoment moment, std::string const& path) {
+        if (moment == FaultMoment::BeforeLink && path == "isoline/cache.key")
+            addKeyFile(fixture, keyText('w', MacKey::Bytes - 1));
+        return completedTask();
+    };
+    auto root = FailingDescriptor { fixture.root(), faults };
+    auto random = CountingRandom { 1 };
+    auto const key = load(fixture, root, random);
+    REQUIRE_FALSE(key.has_value());
+    CHECK(key.error().error == KeyError::WrongSize);
+    CHECK(contentOf(fixture, "isoline/cache.key") == keyText('w', MacKey::Bytes - 1));
+}
+
+namespace
+{
+
+/// Truncates isoline/cache.key to nothing, through a descriptor of its own.
+[[nodiscard]] Task<void> truncateTheKey(core::fs::testing::InMemoryDescriptorFileSystem* model)
+{
+    auto directory = co_await model->openPreopen(std::filesystem::path { "/isoline" },
+                                                 DescriptorFlags::Read | DescriptorFlags::MutateDirectory);
+    REQUIRE(directory.has_value());
+    auto file = co_await (*directory)
+                    ->openAt(SymlinkPolicy::NoFollow,
+                             "cache.key",
+                             OpenFlags::None,
+                             DescriptorFlags::Read | DescriptorFlags::Write);
+    REQUIRE(file.has_value());
+    auto const truncated = co_await (*file)->setSize(0);
+    REQUIRE(truncated.has_value());
+}
+
+} // namespace
+
+TEST_CASE("Key.keyThatShrinksIsRefused")
+{
+    // Truncated between the stat of its handle and the read: what is read decides, not what was stat'ed.
+    auto fixture = MemoryFileSystemFixture {};
+    addKeyDirectory(fixture);
+    addKeyFile(fixture, keyText('k'));
+    auto faults = std::make_shared<DescriptorFaults>();
+    auto truncated = false;
+    faults->hook = [&fixture, &truncated](FaultMoment moment, std::string const& path) {
+        if (moment != FaultMoment::BeforeRead || path != "isoline/cache.key" || truncated)
+            return completedTask();
+        truncated = true;
+        return truncateTheKey(&fixture.model());
+    };
+    auto root = FailingDescriptor { fixture.root(), faults };
+    auto random = CountingRandom { 1 };
+    auto const key = load(fixture, root, random);
+    CHECK(truncated);
+    REQUIRE_FALSE(key.has_value());
+    CHECK(key.error().error == KeyError::WrongSize);
+}
+
+TEST_CASE("Key.inTheBaseItself")
+{
+    // No key directory below the base: the base is the key directory, and is held to owner-only.
+    auto fixture = MemoryFileSystemFixture {};
+    auto root = fixture.root();
+    auto random = CountingRandom { 1 };
+    SECTION("an owner-only base")
+    {
+        fixture.makeOwnerOnly("", 0700);
+        auto const key = load(fixture, *root, random, {});
+        REQUIRE(key.has_value());
+        CHECK(handleStatOf(fixture, "cache.key").has_value());
+    }
+    SECTION("a shared base")
+    {
+        fixture.model().setAccessFacts(
+            "",
+            core::fs::AccessFacts { .owner = core::fs::AccessFacts::Owner::CurrentUser,
+                                    .posixMode = 0755,
+                                    .acl = core::fs::AccessFacts::AclState::Absent,
+                                    .entries = {} });
+        auto const key = load(fixture, *root, random, {});
+        REQUIRE_FALSE(key.has_value());
+        CHECK(key.error().error == KeyError::Exposed);
+        CHECK(key.error().path.empty());
+    }
 }
