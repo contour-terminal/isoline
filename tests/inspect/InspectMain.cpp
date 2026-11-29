@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// isoline_inspect: what the compiler generates for a module, for a person to read, until the isoline CLI's
-// `compile --dump` verb takes it over (P5 Task 18b, step 4): it compiles a module (binary, or text when its
-// name ends in .wat) for this host's target, its CPU's features and Production mode, and prints one of the
-// dumps compiler/CodeDump.hpp's DumpFormats name, of every region or of one function. Its options are rows
-// of InspectOptions, which the usage text is made from. Exits 0 on success, 1 when the module does not load
-// or compile, 2 on a command-line error.
+// isoline_inspect: what the compiler generates for a module, for a person or a profiler to read, until the
+// isoline CLI's `compile --dump` and `run --perf-map/--jitdump` take it over (P5 Task 18b, step 4). It
+// compiles a module (binary, or text when its name ends in .wat) for this host's target, its CPU's features
+// and Production mode, and prints one of the dumps compiler/CodeDump.hpp's DumpFormats name, of every region
+// or of one function; or, given --run, loads it on the compiled engine with the profiler output --profile
+// names (execution/Profiler.hpp) and calls its export, a [] -> [i32] function, --iterations times, telling
+// stderr its process id first (where perf's files are named after it). Its options are rows of
+// InspectOptions, which the usage text is made from. Exits 0 on success, 1 when the module does not load,
+// compile or run, 2 on a command-line error.
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -19,13 +23,17 @@
 #include <memory_resource>
 #include <optional>
 #include <print>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 #include <isoline/Features.hpp>
 #include <isoline/HostTarget.hpp>
+#include <isoline/api/Engine.hpp>
+#include <isoline/api/Store.hpp>
 #include <isoline/compiler/CodeDump.hpp>
 #include <isoline/compiler/CodeMap.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
@@ -33,6 +41,7 @@
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/execution/Profiler.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/text/TextLimits.hpp>
@@ -57,8 +66,11 @@ class StandardOutputSink final: public isoline::compiler::IDumpSink
 /// An option of the command line.
 enum class InspectOption : uint8_t
 {
-    Dump,     ///< `--dump=FORMAT`: the dump to print.
-    Function, ///< `--function=NAME|INDEX`: print one function's.
+    Dump,       ///< `--dump=FORMAT`: the dump to print.
+    Function,   ///< `--function=NAME|INDEX`: print one function's.
+    Run,        ///< `--run=EXPORT`: call it instead of printing a dump.
+    Iterations, ///< `--iterations=N`: how many times --run calls it.
+    Profile,    ///< `--profile=OUTPUT`: the profiler output of a --run.
 };
 
 /// One option: its spelling and its line of the usage text.
@@ -80,6 +92,18 @@ constexpr auto InspectOptions = std::to_array<InspectOptionRow>({
       .name = "function",
       .placeholder = "NAME|INDEX",
       .help = "Print one function's: by its name-section name, func[N], or its function index." },
+    { .option = InspectOption::Run,
+      .name = "run",
+      .placeholder = "EXPORT",
+      .help = "Call the exported [] -> [i32] function instead, on the compiled engine." },
+    { .option = InspectOption::Iterations,
+      .name = "iterations",
+      .placeholder = "N",
+      .help = "How many times --run calls it; 1 by default." },
+    { .option = InspectOption::Profile,
+      .name = "profile",
+      .placeholder = "OUTPUT",
+      .help = "What --run tells a profiler of the code: none (the default), perf-map or jitdump." },
 });
 
 static_assert(
@@ -88,7 +112,7 @@ static_assert(
         for (auto const& row: InspectOptions)
             if (static_cast<std::size_t>(row.option) != index++)
                 return false;
-        return index == static_cast<std::size_t>(InspectOption::Function) + 1;
+        return index == static_cast<std::size_t>(InspectOption::Profile) + 1;
     }(),
     "InspectOptions must hold one row per InspectOption, at the index of its enumerator");
 
@@ -243,6 +267,74 @@ struct Arguments
     return 0;
 }
 
+/// Loads the module on the compiled engine with the profiler output @p arguments name, and calls its export.
+[[nodiscard]] int run(Arguments const& arguments)
+{
+    auto const bytes = moduleBytesOf(arguments.input);
+    if (!bytes)
+    {
+        std::println(stderr, "isoline_inspect: {}", bytes.error());
+        return 1;
+    }
+    auto const profile =
+        isoline::execution::profilerOutputNamed(arguments.option(InspectOption::Profile).value_or("none"));
+    auto iterations = uint64_t { 1 };
+    if (auto const& count = arguments.option(InspectOption::Iterations))
+    {
+        auto const* const last = count->c_str() + count->size();
+        if (auto const parsed = std::from_chars(count->c_str(), last, iterations);
+            parsed.ptr != last || parsed.ec != std::errc {})
+            iterations = 0;
+    }
+    if (!profile || iterations == 0)
+    {
+        std::print(
+            stderr, "isoline_inspect: --profile or --iterations is not one of its values\n\n{}", usage());
+        return 2;
+    }
+    std::println(stderr,
+                 "pid {}",
+                 isoline::execution::hostProfilerSink()
+                     .transform([](auto const& sink) { return sink->processId(); })
+                     .value_or(0));
+    auto const engine = isoline::api::Engine { isoline::api::EngineConfig {
+        .features = isoline::api::compiledFeatures(),
+        .engine = isoline::api::ExecutionEngine::Compiled,
+        .cpuFeatures = isoline::execution::HostCpuFeatureProbe {}.features(),
+        .profilerOutput = *profile } };
+    auto const module = engine.load(*bytes);
+    if (!module)
+    {
+        std::println(stderr, "isoline_inspect: {}: the compiled engine refused it", arguments.input);
+        return 1;
+    }
+    auto allocator = isoline::api::HeapMemoryAllocator {};
+    auto store = isoline::api::Store::create(engine, allocator);
+    if (!store)
+    {
+        std::println(stderr, "isoline_inspect: no store for the compiled engine on this thread");
+        return 1;
+    }
+    auto const instance = (*store)->instantiate(*module, isoline::api::Imports {});
+    auto const function = instance ? instance->function(*arguments.option(InspectOption::Run)) : std::nullopt;
+    if (!function)
+    {
+        std::println(stderr,
+                     "isoline_inspect: {}: no instance exporting {}",
+                     arguments.input,
+                     *arguments.option(InspectOption::Run));
+        return 1;
+    }
+    auto results = std::array<isoline::api::Value, 1> {};
+    for ([[maybe_unused]] auto const iteration: std::views::iota(uint64_t { 0 }, iterations))
+        if (!instance->call(*function, {}, results))
+        {
+            std::println(stderr, "isoline_inspect: {} did not return", *arguments.option(InspectOption::Run));
+            return 1;
+        }
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char const* argv[])
@@ -253,5 +345,5 @@ int main(int argc, char const* argv[])
         std::print(stderr, "isoline_inspect: {}\n\n{}", arguments.error(), usage());
         return 2;
     }
-    return inspect(*arguments);
+    return arguments->option(InspectOption::Run) ? run(*arguments) : inspect(*arguments);
 }

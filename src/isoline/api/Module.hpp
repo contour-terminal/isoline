@@ -184,6 +184,9 @@ enum class EngineUnavailableReason : uint8_t
     /// The host's compiled backend refused this host's target description (an operating-system ABI it has no
     /// host convention for).
     TargetRefused,
+    /// The profiler output the engine asks for (EngineConfig::profilerOutput) cannot be written: the host has
+    /// no profiler files (perf's are Linux's), or its sink refused a record.
+    ProfilerUnavailable,
 };
 
 /// One row of EngineUnavailableTable: a reason, and how messages name it.
@@ -204,6 +207,8 @@ inline constexpr auto EngineUnavailableTable = std::to_array<EngineUnavailableRo
     { .reason = EngineUnavailableReason::CodeMemoryRefused, .text = "the system refused executable memory" },
     { .reason = EngineUnavailableReason::TargetRefused,
       .text = "the compiled backend does not serve this host's target" },
+    { .reason = EngineUnavailableReason::ProfilerUnavailable,
+      .text = "the profiler output asked for cannot be written on this host" },
 });
 
 static_assert(
@@ -212,7 +217,7 @@ static_assert(
         for (auto const& row: EngineUnavailableTable)
             if (static_cast<std::size_t>(row.reason) != index++)
                 return false;
-        return index == static_cast<std::size_t>(EngineUnavailableReason::TargetRefused) + 1;
+        return index == static_cast<std::size_t>(EngineUnavailableReason::ProfilerUnavailable) + 1;
     }(),
     "EngineUnavailableTable must hold one row per EngineUnavailableReason, in enumerator order");
 
