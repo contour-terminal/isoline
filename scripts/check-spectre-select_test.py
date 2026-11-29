@@ -200,6 +200,21 @@ class SpectreSelectTest(unittest.TestCase):
         self.assertIn("I32Load: an access through the memory's base no sign select masks, at 0: mov %esi, (%rdi)",
                       problems)
 
+    def test_a_jump_by_relocation_is_a_tail_call(self):
+        # GCC 16 ends callFunction() with a jump to the out-of-line callThrough(): in an object, the jump's
+        # displacement awaits its relocation and names the next instruction, which is not where it goes.
+        through = ".text._ZN7isoline11interpreter11callThroughEv"
+        handler = SELECTING.replace("  5e:\tjmp    *%rax\n", "  5e:\tjmp    63 <x>\n\t\t\t5f: R_X86_64_PLT32\t"
+                                    "_ZN7isoline11interpreter11callThroughEv-0x4\n"
+                                    "  63:\tmov    (%rcx,%rdx,1),%r11d\n  67:\tjmp    *%rax\n")
+        sections = {check.handlerSection(1): handler, through: "   0:\tret\n"}
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]), [])
+        # The callee is traced with the registers the jump hands it: its access through the base is unmasked.
+        sections[through] = "   0:\tmov    (%rcx,%rdx,1),%r11d\n   4:\tret\n"
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]),
+                         ["I32Load: an access through the memory's base no sign select masks, at "
+                          "0: mov (%rcx,%rdx,1), %r11d"])
+
     def test_a_function_whose_address_the_trace_takes_counts(self):
         # GCC's switch hands runOutOfLine<Id>() to the runStep() it jumps to.
         code = ("  10:\tmov    $0x0,%esi\n\t\t\t11: R_X86_64_32\t_ZN7isoline11interpreter12runOutOfLineIEEv\n"

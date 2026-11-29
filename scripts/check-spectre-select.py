@@ -482,7 +482,10 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, tainted=frozenset()
         flow = isa.control(instruction)
         arguments = frozenset(tainted.intersection(isa.ARGUMENTS))
         baseArguments = frozenset(based.intersection(isa.ARGUMENTS))
-        if isa.isCall(instruction) or (flow[0] == "jump" and flow[1] not in instructions):
+        # A jump by relocation leaves the function, a tail call: in an object its displacement awaits the
+        # relocation, and the target it names (the next instruction) is not where it goes.
+        tailCall = flow[0] == "jump" and calledSymbol(instruction) is not None
+        if isa.isCall(instruction) or tailCall or (flow[0] == "jump" and flow[1] not in instructions):
             symbol = calledSymbol(instruction)
             if symbol in BULK_CALLS:
                 positions, count = BULK_CALLS[symbol]
@@ -512,7 +515,7 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, tainted=frozenset()
                 bool(based.intersection(reads)) or (not overwrites and bool(based.intersection(destinations))))
             tainted = tainted.union(destinations) if fed else tainted.difference(destinations)
             based = based.union(destinations) if fromBase else based.difference(destinations)
-        if flow[0] == "stop":
+        if flow[0] == "stop" or tailCall:
             continue
         if flow[0] in ("jump", "branch"):
             pending.append((flow[1], tainted, based))
