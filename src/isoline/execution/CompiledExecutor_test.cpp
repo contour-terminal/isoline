@@ -938,9 +938,11 @@ TEST_CASE("Contract.executorDescribesItself")
                                               .functionOffsets = {},
                                               .adapterOffsets = {},
                                               .trampolineOffset = 0,
+                                              .trapExitOffset = 0,
                                               .frameCosts = {},
                                               .hostScratchValues = {},
-                                              .adapterAreaBytes = {} }),
+                                              .adapterAreaBytes = {},
+                                              .dataRanges = {} }),
         memory);
     REQUIRE_FALSE(code.has_value());
     CHECK(code.error() == isoline::execution::CodeMemoryError::ProtectRefused);

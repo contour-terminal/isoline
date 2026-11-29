@@ -331,6 +331,8 @@ if(ISOLINE_TESTING)
         "Calls|300"
         "Code"
         "CodeBuffer"
+        "CodeDump"
+        "CodeMap"
         "CodeMemory"
         "CompileCancellation|600"
         "CompileConfig"

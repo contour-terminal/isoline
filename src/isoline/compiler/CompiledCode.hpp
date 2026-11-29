@@ -16,6 +16,16 @@ namespace isoline::compiler
 /// checks every entry lies past it.
 inline constexpr auto LeadingPadBytes = std::size_t { 16 };
 
+/// A run of a module's code, by offset.
+struct CodeRange
+{
+    uint32_t offset = 0; ///< Where it starts.
+    uint32_t size = 0;   ///< How many bytes it spans.
+
+    /// Whether both are the same run.
+    [[nodiscard]] bool operator==(CodeRange const&) const = default;
+};
+
 /// A module's compiled code: the bytes Compiler::compile() generated and the metadata that runs them, made
 /// once per module and shared by every instance of it in any store.
 ///
@@ -32,6 +42,7 @@ struct CompiledCode
     std::vector<uint32_t> functionOffsets; ///< Per code index, its function's offset into code.
     std::vector<uint32_t> adapterOffsets;  ///< Per code index, its entry adapter's offset into code.
     uint32_t trampolineOffset = 0;         ///< The entry trampoline's offset into code.
+    uint32_t trapExitOffset = 0;           ///< The trap exit's offset into code, within the trampoline.
     std::vector<uint64_t> frameCosts;      ///< Per code index, its frame's cost in stack values (charged).
     /// Per imported function, in import order, the host-call scratch cells a call of it takes:
     /// max(params, results), the RawValue cells a CallHost of it marshals through
@@ -41,6 +52,9 @@ struct CompiledCode
     /// (machine::ITarget::entryAdapterAreaBytes()): what an entry into it checks against the native stack
     /// limit before it calls the trampoline.
     std::vector<uint64_t> adapterAreaBytes;
+    /// The runs of code that are data, not instructions (the jump tables), in offset order: what a
+    /// disassembler of it skips (CodeMap.hpp).
+    std::vector<CodeRange> dataRanges;
 
     /// Whether both are the same code with the same metadata.
     [[nodiscard]] bool operator==(CompiledCode const&) const = default;

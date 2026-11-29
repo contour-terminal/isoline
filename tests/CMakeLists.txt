@@ -7,6 +7,8 @@ add_subdirectory(differential)
 add_subdirectory(encoding)
 # Compiled code is byte-identical across two processes.
 add_subdirectory(determinism)
+# The compiler's code dumps and profiler output, for a person or a profiler to read the generated code.
+add_subdirectory(inspect)
 # The module generator and the fuzz targets, on the differential harness.
 add_subdirectory(fuzz)
 

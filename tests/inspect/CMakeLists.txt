@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# isoline_inspect: the compiler's code dumps (compiler/CodeDump.hpp) of a module, for a person to read, until the
+# isoline CLI's `compile --dump` takes them over (docs/inspecting-generated-code.md). It compiles for this host's
+# target, so its tests run where the host runs compiled code.
+add_executable(isoline_inspect InspectMain.cpp)
+target_link_libraries(isoline_inspect PRIVATE isoline::core isoline::text)
+isoline_apply_target_policy(isoline_inspect TEST)
+
+get_property(isolineHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
+if(isolineHostRunsCompiledCode AND NOT CMAKE_CROSSCOMPILING)
+    # Each row: a test's name, the tool's arguments after the module (| between them), and what its output
+    # must match.
+    set(isolineInspectTests
+        "map|--dump=map|00000000  16        pad            -      pad.*function       1      square\n.*trap exit      -      trap exit.*entry adapter  3      switch \\(entry adapter\\)"
+        "map-of-the-function-an-index-names|--dump=map|--function=3|  function       3      switch\n$"
+        "hex-of-one-function|--dump=hex|--function=switch|^switch \\(function, 0x[0-9a-f]+, [0-9]+ bytes\\):\n  [0-9a-f]+  ")
+    foreach(row IN LISTS isolineInspectTests)
+        string(REPLACE "|" ";" fields "${row}")
+        list(POP_FRONT fields name)
+        list(POP_BACK fields expected)
+        add_test(NAME inspect-${name}
+                 COMMAND isoline_inspect "${CMAKE_CURRENT_SOURCE_DIR}/named.wat" ${fields})
+        set_tests_properties(inspect-${name} PROPERTIES LABELS unit PASS_REGULAR_EXPRESSION "${expected}")
+    endforeach()
+    add_test(NAME inspect-refuses-an-unknown-function
+             COMMAND isoline_inspect "${CMAKE_CURRENT_SOURCE_DIR}/named.wat" --function=nothing)
+    set_tests_properties(inspect-refuses-an-unknown-function PROPERTIES LABELS unit WILL_FAIL TRUE)
+endif()
+
