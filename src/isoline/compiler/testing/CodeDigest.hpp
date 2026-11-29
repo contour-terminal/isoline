@@ -46,6 +46,13 @@ namespace isoline::compiler::testing
     words(code.frameCosts);
     words(code.hostScratchValues);
     words(code.adapterAreaBytes);
+    word(code.trapExitOffset);
+    word(code.dataRanges.size());
+    for (auto const& range: code.dataRanges)
+    {
+        word(range.offset);
+        word(range.size);
+    }
     return hasher.finish();
 }
 

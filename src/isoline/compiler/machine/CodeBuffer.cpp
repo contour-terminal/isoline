@@ -8,6 +8,7 @@
 #include <limits>
 #include <ranges>
 #include <utility>
+#include <vector>
 
 namespace isoline::compiler::machine
 {
@@ -118,6 +119,25 @@ std::expected<void, CompileError> CodeBuffer::resolve()
         patch(row, displacement, std::span { _bytes }.subspan(fixup.site, fieldBytes(row)));
     }
     return {};
+}
+
+std::vector<DataRange> CodeBuffer::dataRanges() const
+{
+    auto ranges = std::vector<DataRange> {};
+    for (auto const& fixup: _fixups)
+    {
+        auto const& row = fixupKindRow(fixup.request.kind);
+        if (row.placement != FieldPlacement::Data)
+            continue;
+        auto const size = uint64_t { fieldBytes(row) };
+        // Fixups are recorded as their fields are emitted, so their sites ascend: a field that starts where
+        // the last run ends extends it.
+        if (!ranges.empty() && ranges.back().offset + ranges.back().size == fixup.site)
+            ranges.back().size += size;
+        else
+            ranges.push_back(DataRange { .offset = fixup.site, .size = size });
+    }
+    return ranges;
 }
 
 } // namespace isoline::compiler::machine

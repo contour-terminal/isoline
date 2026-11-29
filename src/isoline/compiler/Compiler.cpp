@@ -140,6 +140,22 @@ namespace
         runtime::ICountingArena* _arena;
     };
 
+    /// The offset or size @p value as CompiledCode keeps it (narrowed()).
+    [[nodiscard]] uint32_t narrowedOffset(uint64_t value)
+    {
+        return narrowed(std::span { &value, 1 }).front();
+    }
+
+    /// The runs of @p buffer that are data, as CompiledCode keeps them.
+    [[nodiscard]] std::vector<CodeRange> dataRangesOf(machine::CodeBuffer const& buffer)
+    {
+        auto ranges = std::vector<CodeRange> {};
+        for (auto const& range: buffer.dataRanges())
+            ranges.push_back(
+                CodeRange { .offset = narrowedOffset(range.offset), .size = narrowedOffset(range.size) });
+        return ranges;
+    }
+
     /// One compile of one module.
     class ModuleCompile
     {
@@ -224,14 +240,17 @@ namespace
             }
             if (auto const capped = checkCap(buffer, std::nullopt); !capped)
                 return std::unexpected { capped.error() };
-            return buffer.resolve().transform(
-                [&] { return codeOf(buffer, functions, trampoline, adapters, std::move(adapterAreas)); });
+            return buffer.resolve().transform([&] {
+                return codeOf(
+                    buffer, functions, trampoline, labels.trapExit, adapters, std::move(adapterAreas));
+            });
         }
 
         /// The module's code once resolved, with its metadata.
         [[nodiscard]] CompiledCode codeOf(machine::CodeBuffer const& buffer,
                                           std::span<uint64_t const> functions,
                                           uint64_t trampoline,
+                                          machine::CodeLabel trapExit,
                                           std::span<uint64_t const> adapters,
                                           std::vector<uint64_t> adapterAreas) const
         {
@@ -247,9 +266,11 @@ namespace
                                   .functionOffsets = narrowed(functions),
                                   .adapterOffsets = narrowed(adapters),
                                   .trampolineOffset = narrowed(std::span { &trampoline, 1 }).front(),
+                                  .trapExitOffset = narrowedOffset(*buffer.labelOffset(trapExit)),
                                   .frameCosts = std::move(frameCosts),
                                   .hostScratchValues = hostScratchValuesOf(module),
-                                  .adapterAreaBytes = std::move(adapterAreas) };
+                                  .adapterAreaBytes = std::move(adapterAreas),
+                                  .dataRanges = dataRangesOf(buffer) };
         }
 
         /// Compiles the function of @p codeIndex at the buffer's offset, its bound reserved first.

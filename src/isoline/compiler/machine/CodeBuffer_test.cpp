@@ -234,3 +234,29 @@ TEST_CASE("CodeBuffer.fixupRangesFollowFromTheRows")
     zeroWidth.partCount = 1; // one part of no bits
     CHECK_FALSE(isWellFormed(zeroWidth));
 }
+
+TEST_CASE("CodeBuffer.dataRangesAreTheDataFields")
+{
+    // Two tables, the second right after the first, then a jump and a third table: the first two make one
+    // run, the jump's rel32 is no data, the third is a run of its own.
+    auto arena = Arena {};
+    auto buffer = CodeBuffer { arena.memory };
+    auto const target = buffer.createLabel();
+    buffer.bind(target);
+    auto const table = [&] {
+        auto const label = buffer.createLabel();
+        buffer.bind(label);
+        buffer.emitFixup(
+            FixupRequest { .kind = FixupKind::TableEntry32, .target = target, .anchor = label, .addend = 0 });
+        buffer.emitLittleEndian(0, 4);
+    };
+    table();
+    table();
+    jumpTo(buffer, target);
+    table();
+    using isoline::compiler::machine::DataRange;
+    CHECK(buffer.dataRanges()
+          == std::vector { DataRange { .offset = 0, .size = 8 }, DataRange { .offset = 13, .size = 4 } });
+    CHECK(fixupKindRow(FixupKind::Rel32).placement
+          == isoline::compiler::machine::FieldPlacement::Instruction);
+}

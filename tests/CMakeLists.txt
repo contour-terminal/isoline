@@ -17,6 +17,8 @@ add_subdirectory(fuzz)
 add_subdirectory(encoding)
 # Compiled code is byte-identical across two processes.
 add_subdirectory(determinism)
+# The compiler's code dumps and profiler output, for a person or a profiler to read the generated code.
+add_subdirectory(inspect)
 
 # The spec runner's self-test: a script with wrong assertions the runner must report and fail on.
 # Two are wrong in their values (1 + 2 is not 4, and dividing by zero is no overflow). The rest pin

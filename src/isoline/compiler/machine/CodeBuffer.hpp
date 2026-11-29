@@ -54,6 +54,13 @@ enum class Anchor : uint8_t
     Label,     ///< A label the fixup names (a jump table's).
 };
 
+/// Where a fixup's field lies: within an instruction, or as data of its own between instructions.
+enum class FieldPlacement : uint8_t
+{
+    Instruction, ///< A field of an instruction (a branch's rel32): disassembled with it.
+    Data,        ///< Data in the code (a jump table's entry): no instruction, which a disassembler skips.
+};
+
 /// One run of a fixup field: @c width bits of the displacement, from its bit @c sourceShift, placed at
 /// bit @c bitOffset of the field (little-endian, bit 0 the first byte's lowest).
 struct FixupPart
@@ -75,6 +82,8 @@ struct FixupKindRow
     uint8_t partCount = 0;                             ///< How many parts the field has.
     Signedness signedness = Signedness::Signed;        ///< Whether the displacement is signed.
     Anchor anchor = Anchor::FixupSite;                 ///< What the displacement is relative to.
+    /// Whether the field is data in the code.
+    FieldPlacement placement = FieldPlacement::Instruction;
 };
 
 /// Every FixupKind's row, in enumerator order. P6 appends arm64's Branch26, Branch19 and Branch14.
@@ -90,7 +99,8 @@ inline constexpr auto FixupKindTable = std::to_array<FixupKindRow>({
       .parts = { { { .bitOffset = 0, .width = 32, .sourceShift = 0 } } },
       .partCount = 1,
       .signedness = Signedness::Signed,
-      .anchor = Anchor::Label },
+      .anchor = Anchor::Label,
+      .placement = FieldPlacement::Data },
 });
 
 /// The parts of @p row in use.
@@ -208,6 +218,16 @@ struct FixupRequest
     int64_t addend = 0;
 };
 
+/// A run of a CodeBuffer's bytes that is data, not instructions (CodeBuffer::dataRanges()).
+struct DataRange
+{
+    uint64_t offset = 0; ///< Where it starts.
+    uint64_t size = 0;   ///< How many bytes it spans.
+
+    /// Whether both are the same run.
+    [[nodiscard]] constexpr bool operator==(DataRange const&) const noexcept = default;
+};
+
 /// The bytes an encoder emits, its labels and its fixups. Movable, not copyable: its containers allocate
 /// from the compile's arena.
 class CodeBuffer
@@ -250,6 +270,11 @@ class CodeBuffer
 
     /// The bytes emitted.
     [[nodiscard]] std::span<uint8_t const> bytes() const noexcept { return _bytes; }
+
+    /// The runs of bytes that are data rather than instructions: the fields of the fixups whose kind's row
+    /// places them as Data (FieldPlacement), adjacent ones joined, in offset order. What a disassembler of
+    /// the code skips (compiler::CompiledCode::dataRanges).
+    [[nodiscard]] std::vector<DataRange> dataRanges() const;
 
   private:
     /// A recorded fixup.

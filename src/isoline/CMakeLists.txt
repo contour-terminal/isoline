@@ -447,6 +447,8 @@ if(ISOLINE_TESTING)
         "Calls|300|interpreter"
         "Code|interpreter"
         "CodeBuffer"
+        "CodeDump"
+        "CodeMap"
         "CodeMemory"
         "CompileCancellation"
         "CompileConfig"

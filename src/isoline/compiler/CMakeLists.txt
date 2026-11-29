@@ -12,6 +12,8 @@
 # that constant folding is exact.
 target_sources(isoline_core
     PRIVATE
+        CodeDump.cpp
+        CodeMap.cpp
         CompileError.cpp
         Compiler.cpp
         FeatureSupport.cpp
@@ -49,6 +51,8 @@ target_sources(isoline_core
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
+            CodeDump.hpp
+            CodeMap.hpp
             CompileConfig.hpp
             CompiledCode.hpp
             CompileError.hpp
