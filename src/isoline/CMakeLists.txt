@@ -135,11 +135,13 @@ message(STATUS "[isoline] host-stack row: ${ISOLINE_NESTING_FLAVOUR}, ${isolineH
 # The cancellation sweeps' stride per build flavour (compiler/x86_64/CancellationSweep_test.cpp): every Nth
 # question of a phase answered Stop, and its last one always. Every question everywhere but under
 # ThreadSanitizer, whose instrumented compiles take the full sweep past its 600 s (CI 46260683013).
+# A target's own host-stack row (release-s390x) takes its flavour's stride.
 set(isolineSweepStrideRows "debug|1" "address|1" "thread|16" "coverage|1" "release|1")
+string(REGEX REPLACE "-.*$" "" isolineSweepFlavour "${isolineNestingFlavour}")
 foreach(row IN LISTS isolineSweepStrideRows)
     string(REPLACE "|" ";" fields "${row}")
     list(GET fields 0 flavour)
-    if(flavour STREQUAL isolineNestingFlavour)
+    if(flavour STREQUAL isolineSweepFlavour)
         list(GET fields 1 isolineSweepStride)
     endif()
 endforeach()

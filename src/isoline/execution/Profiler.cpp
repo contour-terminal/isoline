@@ -39,8 +39,12 @@ namespace
     /// Appends @p value's @p bytes low bytes, least significant first.
     void appendLittleEndian(std::vector<std::byte>& out, uint64_t value, std::size_t bytes)
     {
+        // Grown once and written in place: GCC 14's release build reads a push_back() per byte here as a
+        // delete at an offset into the vector (-Wfree-nonheap-object).
+        auto const start = out.size();
+        out.resize(start + bytes);
         for (auto const index: std::views::iota(std::size_t { 0 }, bytes))
-            out.push_back(static_cast<std::byte>((value >> (8 * index)) & 0xffU));
+            out[start + index] = static_cast<std::byte>((value >> (8 * index)) & 0xffU);
     }
 
     [[nodiscard]] bool isProfiled(compiler::CodeRegion const& region) noexcept

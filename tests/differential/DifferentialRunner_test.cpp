@@ -1145,7 +1145,8 @@ TEST_CASE("Differential.lane2ToleratesOnlyNaNValues")
     // The same bits stored to memory are a NaN-valued word in both: what a module of any NaN stores of 0 / 0
     // in Production. Canonicalized, it is a Finding (lane1IsExact).
     CHECK(verdictOf(verdictAt("memory")) == Verdict::NanPayload);
-    auto const memoryPlacement = std::ranges::find(placements, "memory", &NanPlacement::name);
+    auto const memoryPlacement =
+        std::ranges::find(placements, std::string_view { "memory" }, &NanPlacement::name);
     REQUIRE(memoryPlacement != placements.end());
     auto const canonicalStore = runWithOtherNan(*memoryPlacement, Lane::Production, ModuleNans::Canonical);
     REQUIRE_FALSE(canonicalStore.has_value());

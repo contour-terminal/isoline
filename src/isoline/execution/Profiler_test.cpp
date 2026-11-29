@@ -66,7 +66,11 @@ class RecordingSink final: public IProfilerSink
         std::vector<std::byte> record; ///< The pieces, joined.
     };
 
-    explicit RecordingSink(std::expected<void, ProfilerError> answer = {}): _answer { answer } {}
+    /// A sink that takes every record.
+    RecordingSink() = default;
+
+    /// A sink that refuses every record with @p refusal.
+    explicit RecordingSink(ProfilerError refusal): _answer { std::unexpected { refusal } } {}
 
     [[nodiscard]] uint32_t processId() const noexcept override { return 4242; }
     [[nodiscard]] uint32_t threadId() const noexcept override { return 7; }
@@ -94,7 +98,7 @@ class RecordingSink final: public IProfilerSink
     }
 
   private:
-    std::expected<void, ProfilerError> _answer;
+    std::expected<void, ProfilerError> _answer {};
     mutable std::mutex _mutex;
     std::vector<Append> _appends;
     mutable std::atomic<uint64_t> _clock { FirstTimestamp };
@@ -266,7 +270,7 @@ TEST_CASE("Profiler.recordsEachRegionOnce")
           == std::unexpected { ProfilerError::NoElfMachine });
     CHECK(sink.appends().size() == 1);
     // A refusing sink's refusal is the record's.
-    auto refusing = RecordingSink { std::unexpected { ProfilerError::FileRefused } };
+    auto refusing = RecordingSink { ProfilerError::FileRefused };
     CHECK(isoline::execution::recordCode(ProfilerOutput::PerfMap, refusing, profiled)
           == std::unexpected { ProfilerError::FileRefused });
 }
@@ -732,7 +736,7 @@ TEST_CASE("Profiler.aSinkRefusalRefusesTheLoad")
 {
     if (!isoline::execution::testing::hostRunsCompiledCode())
         return;
-    auto const sink = std::make_shared<RecordingSink>(std::unexpected { ProfilerError::FileRefused });
+    auto const sink = std::make_shared<RecordingSink>(ProfilerError::FileRefused);
     auto const loaded = engineFor(ProfilerOutput::JitDump, sink).load(bytesOf(Named));
     REQUIRE_FALSE(loaded.has_value());
     CHECK(loaded.error()

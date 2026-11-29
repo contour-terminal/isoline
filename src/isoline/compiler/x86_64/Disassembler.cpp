@@ -447,7 +447,8 @@ std::optional<machine::DisassembledInstruction> disassembleAt(std::span<std::byt
     Require(offset < code.size());
     // The instruction's bytes, as the decoder reads them: at most an instruction's longest.
     auto bytes = std::array<uint8_t, MaximumInstructionBytes> {};
-    auto const available = code.subspan(offset, std::min(MaximumInstructionBytes, code.size() - offset));
+    auto const available =
+        code.subspan(offset, std::min<std::size_t>(MaximumInstructionBytes, code.size() - offset));
     std::ranges::transform(
         available, bytes.begin(), [](std::byte byte) { return std::to_integer<uint8_t>(byte); });
     auto const decoded = decodeInstruction(std::span { bytes }.first(available.size()));

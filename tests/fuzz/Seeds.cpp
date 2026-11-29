@@ -154,7 +154,9 @@ std::vector<HostileSeed> hostileSeeds(SeedScale scale)
     return seeds;
 }
 
-std::vector<std::vector<std::byte>> generatedSeeds(uint32_t count, GeneratorMode mode)
+std::vector<std::vector<std::byte>> generatedSeeds(uint32_t count,
+                                                   GeneratorMode mode,
+                                                   GeneratorLimits const& limits)
 {
     auto seeds = std::vector<std::vector<std::byte>> {};
     auto state = uint64_t { 0 };
@@ -164,7 +166,7 @@ std::vector<std::vector<std::byte>> generatedSeeds(uint32_t count, GeneratorMode
         entropy.reserve(SeedEntropyBytes);
         for ([[maybe_unused]] auto const byte: std::views::iota(std::size_t { 0 }, SeedEntropyBytes))
             entropy.push_back(static_cast<std::byte>(splitMix(state) & 0xFFU));
-        seeds.push_back(generateModule(entropy, GeneratorLimits {}, mode));
+        seeds.push_back(generateModule(entropy, limits, mode));
     }
     return seeds;
 }

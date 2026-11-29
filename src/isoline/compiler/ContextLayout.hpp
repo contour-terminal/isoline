@@ -530,7 +530,7 @@ template <typename Record, typename Field, std::size_t Count>
 [[nodiscard]] constexpr bool rowsCoverEveryMember(
     std::array<ContextLayoutRow<Field>, Count> const& rows) noexcept
 {
-    if (Count != memberCount<Record>())
+    if constexpr (Count != memberCount<Record>())
         return false;
     auto end = std::size_t { 0 };
     auto index = std::size_t { 0 };
