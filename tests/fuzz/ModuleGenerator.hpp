@@ -46,7 +46,7 @@ struct GeneratorLimits
     /// The most empty functions it defines now and then past its own: in the store, as many function
     /// instances.
     uint32_t maxExtraFunctions = 8'192;
-    NanPolicy nans = NanPolicy::Raw;    ///< What the bodies do with the NaNs they make.
+    NanPolicy nans = NanPolicy::Raw; ///< What the bodies do with the NaNs they make.
 };
 
 /// The features every generated module validates under: WebAssembly 3.0, and the proposals Isoline runs

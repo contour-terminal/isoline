@@ -6,25 +6,38 @@
 // timeout or a compile past the RSS limit is one too, which -timeout and -rss_limit_mb set. Nothing is run,
 // so it fuzzes on every host.
 #include <cstddef>
-#include <cstdint>
-#include <cstdio>
-#include <print>
+#include <expected>
+#include <format>
 #include <span>
+#include <string>
 
 #include "FuzzTargets.hpp"
+#include "FuzzerEntry.hpp"
 
-extern "C" int LLVMFuzzerInitialize(int* /*argc*/, char*** /*argv*/)
+namespace
 {
-    return 0;
+
+std::expected<void, std::string> initialize()
+{
+    return {};
 }
 
-extern "C" int LLVMFuzzerTestOneInput(uint8_t const* data, std::size_t size)
+std::expected<void, std::string> run(std::span<std::byte const> input)
 {
-    auto const verdict = isoline::fuzz::runCompile(std::as_bytes(std::span { data, size }));
+    auto const verdict = isoline::fuzz::runCompile(input);
     if (!verdict)
-    {
-        std::println(stderr, "compile finding: {}", verdict.error());
-        __builtin_trap();
-    }
-    return 0;
+        return std::unexpected { std::format("isoline_compile_fuzzer: COMPILE FINDING: {}\n"
+                                             "isoline_compile_fuzzer: under libFuzzer, the \"Test unit "
+                                             "written to\" line below names this input "
+                                             "(docs/fuzzing.md, \"Triage\")\n",
+                                             verdict.error()) };
+    return {};
 }
+
+} // namespace
+
+isoline::fuzz::FuzzerEntry const isoline::fuzz::thisFuzzer {
+    .tool = isoline::fuzz::FuzzTool::CompileFuzzer,
+    .initialize = &initialize,
+    .run = &run,
+};

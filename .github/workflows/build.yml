@@ -342,7 +342,7 @@ jobs:
       - name: Build
         run: cmake --build --preset clang-fuzz-asan
       - name: Test the tools
-        # The five fuzz tools under libFuzzer: -h, an unknown option, and Ctrl+C (tests/fuzz/FuzzToolProcess_test.cpp).
+        # The seven fuzz tools under libFuzzer: -h, an unknown option, and Ctrl+C (tests/fuzz/FuzzToolProcess_test.cpp).
         run: ctest --test-dir out/clang-fuzz-asan -R '^isoline_fuzz_tools_test$' --output-on-failure
       - name: Seed
         # Each target's generated seeds within its -max_len (the table below), and the spec suite's binaries for

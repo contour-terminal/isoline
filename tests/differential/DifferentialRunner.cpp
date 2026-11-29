@@ -399,9 +399,10 @@ namespace
         return {};
     }
 
-    [[nodiscard]] LoweredCode lowerForInterpreter(interpreter::Dispatch dispatch,
-                                                  std::shared_ptr<validate::ValidatedModule const> const& module,
-                                                  runtime::ExecutionMode mode)
+    [[nodiscard]] LoweredCode lowerForInterpreter(
+        interpreter::Dispatch dispatch,
+        std::shared_ptr<validate::ValidatedModule const> const& module,
+        runtime::ExecutionMode mode)
     {
         auto lowered = interpreter::lower(
             *module,

@@ -7,7 +7,7 @@ the module generator works inside.
 **The rule for local campaigns: no fuzzing on the owner's machines between 22:00 and 08:00.** A smoke run of a
 minute is fine at any hour; a campaign is not. Run campaigns niced (`nice -n 19`), and one at a time.
 
-## The five tools
+## The seven tools
 
 Every tool prints its own usage with `-h` or `--help`, and exits with status 2 on an option it does not know.
 
@@ -16,6 +16,8 @@ Every tool prints its own usage with `-h` or `--help`, and exits with status 2 o
 | `isoline_differential_fuzzer` | A fuzz target: runs a generated module on every engine and compares them |
 | `isoline_load_fuzzer` | A fuzz target: decodes, validates and lowers a binary module |
 | `isoline_text_fuzzer` | A fuzz target: compiles the text format, then lowers what compiles |
+| `isoline_compile_fuzzer` | A fuzz target: compiles a generated or raw module for x86-64, running nothing |
+| `isoline_disassembler_fuzzer` | A fuzz target: disassembles x86-64 machine code and dumps it as assembly |
 | `isoline-fuzz-seeds` | Writes the load and text targets' generated seeds |
 | `isoline-fuzz-module` | Turns a differential input into the module it generates: a regression |
 
@@ -25,7 +27,8 @@ Every tool prints its own usage with `-h` or `--help`, and exits with status 2 o
 and then entropy. From the entropy, `generateModule()` builds a module that always validates. The seed
 chooses the arguments of each call and which call is interrupted. The module then runs on every engine of the
 build: the reference interpreter, which is the expected side, and the interpreter under each of its dispatches
-(`interpreter.switch`, `interpreter.tailcall` where the compiler has it). Each engine runs twice, unobserved
+(`interpreter.switch`, `interpreter.tailcall` where the compiler has it), and, on a host that runs compiled
+code, the compiled engine in the lane's mode (`compiled.deterministic`, `compiled.production`). Each engine runs twice, unobserved
 (the fast paths) and observed (with a poll observer). For each call, the harness compares these
 observables exactly, in this order (`ObservationFields`, `tests/differential/README.md`):
 
@@ -38,9 +41,13 @@ observables exactly, in this order (`ObservationFields`, `tests/differential/REA
 The first difference is a finding. It also checks the instantiation, and a generated module that does not
 validate is a finding against the generator (participant `generator`, field `validation`).
 
-*Lanes.* A lane is a way of lowering for the interpreter. Lane 1, `deterministic`, is the one every engine
-uses today, and it is the only active lane. Lane 2, `production`, lowers exactly as lane 1 until the optimizing
-compiler lowers it otherwise, so it is inactive and gets no campaign hours. `ISOLINE_FUZZ_LANE=deterministic` or
+*Lanes.* A lane is an execution mode, and how its modules are generated (`DifferentialLanes`). Both are
+active. Lane 1, `deterministic`, generates with `NanPolicy::Raw`, in the harness's mode or the compiled one (the
+seed's high half picks), and compares every observable exactly. Lane 2, `production`, where the compiled engine
+leaves a NaN as the CPU made it, generates in the compiled mode with `NanPolicy::Canonicalize`, and so compares
+exactly too. On any other module, the corpus's, lane 2 tolerates a difference solely in NaN-valued float
+results, globals and memory words (`Comparison.hpp`'s `LaneRules`). A compiled participant that refuses a
+feature it defers makes a run `Inconclusive`, never a pass of a finding. `ISOLINE_FUZZ_LANE=deterministic` or
 `ISOLINE_FUZZ_LANE=production` runs that one lane; unset, every active lane runs. The fuzzer's first line says
 which.
 
@@ -53,6 +60,18 @@ A lowering that is not linear in its input shows as a timeout, or as memory past
 **`isoline_text_fuzzer`.** It compiles each input as the WebAssembly text format, and gives what compiles to
 the load target. A crash in the text reader is a finding, and so is a broken lowering bound. A reader that is
 not linear in its source shows as a timeout.
+
+**`isoline_compile_fuzzer`.** Its first byte is a set of flags: bit 0 takes the rest as a raw module, else as
+the generator's entropy (within the compiled engine's features); bit 1 compiles for Deterministic mode; bit 2
+with every CPU feature; bit 3 generates with canonicalized NaNs. It compiles through the compiler alone, so it
+fuzzes on every host. A crash or an assertion is a finding, and so is a generated module the compiler refuses,
+or a raw one refused for a compiler bug (`RawCompileFindings`). A compile past the RSS limit or the timeout is
+one too.
+
+**`isoline_disassembler_fuzzer`.** It decodes each input as x86-64 machine code from every offset, and dumps it
+as one function's assembly: the disassembler meets truncated and hostile bytes in a dump of any code. A read
+past the bytes is AddressSanitizer's finding; an instruction longer than its bytes or 15, or one without a text,
+is the target's.
 
 ## Building
 
@@ -169,7 +188,7 @@ These lines are from real runs. Each section shows what one fuzzer printed for a
 ### The start
 
 ```text
-isoline_differential_fuzzer: comparing every engine against the reference interpreter in every active lane (deterministic; production is inactive until the compiler lowers it otherwise)
+isoline_differential_fuzzer: comparing every engine against the reference interpreter in every active lane (deterministic and production)
 INFO: Running with entropic power schedule (0xFF, 100).
 INFO: Seed: 4061222197
 INFO: Loaded 1 modules   (71430 inline 8-bit counters): 71430 [0xea1d18, 0xeb341e),
@@ -401,4 +420,4 @@ target, `tests/differential/edges`. A finding fails the job, and its files and l
 `-h`.
 
 The unit run of every other build replays the committed inputs through each target's replay main, and
-`isoline_fuzz_tools_test` runs the five tools with `-h`, an unknown option and Ctrl+C.
+`isoline_fuzz_tools_test` runs the seven tools with `-h`, an unknown option and Ctrl+C.

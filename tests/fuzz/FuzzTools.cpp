@@ -22,44 +22,45 @@ namespace isoline::fuzz
 namespace
 {
 
-/// How @p tool's last operand reads in its usage text: repeatable (`INPUT...`), optional (`[LANE]`) or plain.
-[[nodiscard]] std::string lastPlaceholder(FuzzToolRow const& tool)
-{
-    auto const& last = tool.operands.back();
-    switch (tool.operandCount)
+    /// How @p tool's last operand reads in its usage text: repeatable (`INPUT...`), optional (`[LANE]`) or
+    /// plain.
+    [[nodiscard]] std::string lastPlaceholder(FuzzToolRow const& tool)
     {
-        case OperandCount::Exactly: return std::string { last.placeholder };
-        case OperandCount::AtLeast: return std::format("{}...", last.placeholder);
-        case OperandCount::LastOptional: return std::format("[{}]", last.placeholder);
+        auto const& last = tool.operands.back();
+        switch (tool.operandCount)
+        {
+            case OperandCount::Exactly: return std::string { last.placeholder };
+            case OperandCount::AtLeast: return std::format("{}...", last.placeholder);
+            case OperandCount::LastOptional: return std::format("[{}]", last.placeholder);
+        }
+        return std::string { last.placeholder };
     }
-    return std::string { last.placeholder };
-}
 
-/// Whether @p given operands are as many as @p tool takes.
-[[nodiscard]] bool operandsFit(FuzzToolRow const& tool, std::size_t given) noexcept
-{
-    auto const rows = tool.operands.size();
-    switch (tool.operandCount)
+    /// Whether @p given operands are as many as @p tool takes.
+    [[nodiscard]] bool operandsFit(FuzzToolRow const& tool, std::size_t given) noexcept
     {
-        case OperandCount::Exactly: return given == rows;
-        case OperandCount::AtLeast: return given >= rows;
-        case OperandCount::LastOptional: return given == rows || given + 1 == rows;
+        auto const rows = tool.operands.size();
+        switch (tool.operandCount)
+        {
+            case OperandCount::Exactly: return given == rows;
+            case OperandCount::AtLeast: return given >= rows;
+            case OperandCount::LastOptional: return given == rows || given + 1 == rows;
+        }
+        return false;
     }
-    return false;
-}
 
-/// How many operands @p tool takes, as a refusal says it: "exactly 2", "at least 1", "2 or 3".
-[[nodiscard]] std::string operandsNeeded(FuzzToolRow const& tool)
-{
-    auto const rows = tool.operands.size();
-    switch (tool.operandCount)
+    /// How many operands @p tool takes, as a refusal says it: "exactly 2", "at least 1", "2 or 3".
+    [[nodiscard]] std::string operandsNeeded(FuzzToolRow const& tool)
     {
-        case OperandCount::Exactly: return std::format("exactly {}", rows);
-        case OperandCount::AtLeast: return std::format("at least {}", rows);
-        case OperandCount::LastOptional: return std::format("{} or {}", rows - 1, rows);
+        auto const rows = tool.operands.size();
+        switch (tool.operandCount)
+        {
+            case OperandCount::Exactly: return std::format("exactly {}", rows);
+            case OperandCount::AtLeast: return std::format("at least {}", rows);
+            case OperandCount::LastOptional: return std::format("{} or {}", rows - 1, rows);
+        }
+        return {};
     }
-    return {};
-}
     namespace corecli = ::core::cli;
 
     /// The width the usage texts are wrapped at.

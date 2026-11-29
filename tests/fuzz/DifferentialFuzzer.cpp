@@ -31,8 +31,7 @@ auto lanes = isoline::fuzz::LaneSelection::Active;
 {
     switch (selection)
     {
-        case isoline::fuzz::LaneSelection::Active:
-            return "every active lane (deterministic and production)";
+        case isoline::fuzz::LaneSelection::Active: return "every active lane (deterministic and production)";
         case isoline::fuzz::LaneSelection::Deterministic:
             return "the deterministic lane alone (ISOLINE_FUZZ_LANE)";
         case isoline::fuzz::LaneSelection::Production: return "the production lane alone (ISOLINE_FUZZ_LANE)";
