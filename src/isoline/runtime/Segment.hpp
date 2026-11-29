@@ -80,11 +80,14 @@ struct CheckedRanges
 };
 
 /// The check of @p ranges, ranges of offsets and counts of @p Width, and their Spectre mask (fits(),
-/// rangeMask()). A narrow range's end is below 2^33 and a size below 2^63, so the sign of the items left
-/// after it decides alone, rangeMask()'s other terms never set for it; where the compiler has an optimization
-/// barrier, those items left are the check too, and the mask spreads their sign after the barrier, so that it
-/// is computed from the data on the path the check lets through. Wide ranges take fits() and rangeMask(),
-/// every term of them. Two words, not an optional: GCC keeps an optional's flag in memory.
+/// rangeMask()). Where the compiler has an optimization barrier, the check is the sign of `left`, the items
+/// left after each range or'ed with, for a wide range, rangeMask()'s other terms: the items left after its
+/// first item, and the offset and the count themselves. With every size below 2^63 (memories and tables are
+/// allocated), that sign is set exactly where a range does not fit, and the mask spreads it after the
+/// barrier, so that it is computed from the data on the path the check lets through, never folded into the
+/// branch. A narrow range's end is below 2^33, so the items left after it decide alone. Without a barrier
+/// (MSVC), wide ranges take fits() and rangeMask(), every term of them. Two words, not an optional: GCC
+/// keeps an optional's flag in memory.
 /// @param ranges The ranges.
 /// @return The check and the mask.
 template <RangeWidth Width, std::size_t Count>
@@ -92,11 +95,16 @@ template <RangeWidth Width, std::size_t Count>
 checkedRanges(std::array<ItemRange, Count> const& ranges) noexcept
 {
     constexpr auto SignShift = std::numeric_limits<int64_t>::digits;
-    if constexpr (Width == RangeWidth::Narrow && HasOptimizationBarrier)
+    if constexpr (HasOptimizationBarrier)
     {
         auto left = int64_t { 0 };
         for (auto const& range: ranges)
+        {
             left |= static_cast<int64_t>(range.size - range.offset - range.count);
+            if constexpr (Width == RangeWidth::Wide)
+                left |= static_cast<int64_t>(range.size - range.offset) | static_cast<int64_t>(range.offset)
+                        | static_cast<int64_t>(range.count);
+        }
         return CheckedRanges { .left = left,
                                .mask = ~static_cast<uint64_t>(barrierValue(left) >> SignShift) };
     }

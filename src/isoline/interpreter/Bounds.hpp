@@ -87,9 +87,22 @@ template <uint32_t Width>
 /// @return The masked index, or nullopt.
 [[nodiscard]] inline std::optional<uint64_t> elementChecked(uint64_t index, uint64_t size) noexcept
 {
-    if (index >= size) [[unlikely]]
-        return std::nullopt;
-    return index & elementMask(index, size);
+    if constexpr (runtime::HasOptimizationBarrier)
+    {
+        // One value for the check and the mask: the elements left after the element, or'ed with the index,
+        // whose sign is set exactly where the element does not exist (sizes stay below 2^63). The mask
+        // spreads it after the barrier, so that the compiler cannot fold it into the check's branch.
+        auto const left = static_cast<int64_t>(size - index - 1) | static_cast<int64_t>(index);
+        if (left < 0) [[unlikely]]
+            return std::nullopt;
+        return index & maskOfBytesLeft(left);
+    }
+    else
+    {
+        if (index >= size) [[unlikely]]
+            return std::nullopt;
+        return index & elementMask(index, size);
+    }
 }
 
 } // namespace isoline::interpreter

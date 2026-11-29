@@ -432,7 +432,10 @@ TEST_CASE("Tables.elementMaskAtTheEdges")
     {
         INFO("index " << row.index << ", size " << row.size);
         CHECK(elementMask(row.index, row.size) == row.mask);
-        CHECK(isoline::interpreter::elementChecked(row.index, row.size).has_value() == (row.mask == All));
+        auto const checked = isoline::interpreter::elementChecked(row.index, row.size);
+        CHECK(checked.has_value() == (row.mask == All));
+        if (checked.has_value())
+            CHECK(*checked == row.index);
     }
     // Constant evaluation agrees, so the rows also pin what the compiler folds.
     static_assert(elementMask(Size - 1, Size) == All);

@@ -480,6 +480,17 @@ TEST_CASE("Segment.rangeMaskAtTheEdges")
         INFO("offset " << row.offset << ", count " << row.count << ", size " << row.size);
         CHECK(rangeMask<uint64_t>(row.offset, row.count, row.size) == row.mask);
         CHECK(fits(row.offset, row.count, row.size) == (row.mask == All));
+        // A wide range's check and mask, whichever form the build computes them in (the barrier's sign of
+        // the items left, or fits() and rangeMask()): the same decision, alone and beside a range that fits.
+        auto const alone = isoline::runtime::checkedRanges<RangeWidth::Wide>(std::array {
+            isoline::runtime::ItemRange { .offset = row.offset, .count = row.count, .size = row.size } });
+        CHECK((alone.left >= 0) == (row.mask == All));
+        CHECK(alone.mask == row.mask);
+        auto const paired = isoline::runtime::checkedRanges<RangeWidth::Wide>(std::array {
+            isoline::runtime::ItemRange { .offset = 0, .count = 1, .size = 1 },
+            isoline::runtime::ItemRange { .offset = row.offset, .count = row.count, .size = row.size } });
+        CHECK((paired.left >= 0) == (row.mask == All));
+        CHECK(paired.mask == row.mask);
     }
     static_assert(rangeMask<uint64_t>(16, Half + 16, Size) == 0);
     static_assert(rangeMask<uint64_t>(0, Size, Size) == All);

@@ -18,6 +18,8 @@ ISOLINE_INTERPRETER_OPERATION(I32Load, "i32.load", Load, 2, 1, Memory, AfterOper
 ISOLINE_INTERPRETER_OPERATION(I32Store, "i32.store", Store, 2, 1, Memory, Unforwardable)
 ISOLINE_INTERPRETER_OPERATION(LoadIndexed, "load.indexed", Load, 2, 2, Variable, Unforwardable)
 ISOLINE_INTERPRETER_OPERATION(MemoryFill, "memory.fill", Bulk, 3, 1, Variable, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(TableGet, "table.get", Special, 2, 1, Variable, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(CallIndirect, "call_indirect", Call, 2, 2, Control, Unforwardable)
 """
 
 SELECTING = "  56:\tcmovns %r10,%r14\n  5a:\tmov    (%rcx,%r14,1),%r10d\n  5e:\tjmp    *%rax\n"
@@ -36,12 +38,49 @@ def feeds(text, isa=check.X86, callee=lambda symbol, arguments: False):
 
 class SpectreSelectTest(unittest.TestCase):
     def test_checked_rows_are_the_memory_families_loads_and_stores_and_the_bulk_operations(self):
-        self.assertEqual(check.checkedOperations(OPERATIONS), [(1, "I32Load"), (2, "I32Store"), (4, "MemoryFill")])
+        self.assertEqual(check.checkedOperations(OPERATIONS),
+                         [(1, "I32Load"), (2, "I32Store"), (4, "MemoryFill"), (5, "TableGet"), (6, "CallIndirect")])
 
     def test_a_handler_without_a_select_is_refused(self):
         sections = {check.handlerSection(1): SELECTING, check.handlerSection(2): BRANCHING}
         problems = check.findings(lambda section: sections.get(section, ""), [(1, "I32Load"), (2, "I32Store")])
-        self.assertEqual(problems, ["I32Store: no sign select feeds an access: the Spectre mask was folded or lost"])
+        # Its access through memory 0's base (rcx, the handler's fourth argument) is unmasked too.
+        self.assertEqual(problems, ["I32Store: no sign select feeds an access: the Spectre mask was folded or lost",
+                                    "I32Store: an access through the memory's base no sign select masks, at "
+                                    "5a: mov (%rcx,%r10,1), %r10d"])
+
+    def test_every_access_through_the_base_must_be_masked(self):
+        # One masked access proves nothing of a second, through the base and the guest's own offset.
+        twice = SELECTING.replace("  5e:\tjmp    *%rax\n", "  5e:\tmov    (%rcx,%rdx,1),%r11d\n  62:\tjmp    *%rax\n")
+        sections = {check.handlerSection(1): twice}
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]),
+                         ["I32Load: an access through the memory's base no sign select masks, at "
+                          "5e: mov (%rcx,%rdx,1), %r11d"])
+        # On every path: a branch around the masked access to an unmasked one.
+        around = ("  50:\tjne    5e <x>\n" + SELECTING.replace("  5e:\tjmp    *%rax\n", "")
+                  + "  5e:\tmov    (%rcx,%rdx,1),%r11d\n  62:\tjmp    *%rax\n")
+        sections = {check.handlerSection(1): around}
+        self.assertEqual(len(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")])), 1)
+        # Without a base, as in the loops, the masked access alone proves the row.
+        self.assertTrue(feeds(twice))
+        # A trace past its budget proves nothing.
+        code = check.parseInstructions(SELECTING)
+        self.assertFalse(check.traceAccesses(code, min(code), lambda *arguments: False, base=frozenset({"rcx"}),
+                                             budget=1).proves())
+
+    def test_every_access_function_instantiation_is_checked(self):
+        # accessMemory<Id>(state, base, size, offset, lane): the base is its second argument, rsi.
+        masked = ".text._ZN7isoline11interpreter12accessMemoryILNS0_11OperationIdE5EEENS0_4FlowE"
+        unmasked = ".text._ZN7isoline11interpreter12accessMemoryILNS0_11OperationIdE6EEENS0_4FlowE"
+        sections = {masked: "  10:\tcmovns %r10,%r14\n  14:\tmov    (%rsi,%r14,1),%eax\n  18:\tret\n",
+                    unmasked: "  10:\tcmovns %r10,%r14\n  14:\tmov    (%rsi,%rdx,1),%eax\n  18:\tret\n"}
+        problems, checked = check.functionFindings(lambda section: sections.get(section, ""), set(sections))
+        self.assertEqual(checked, 2)
+        self.assertEqual(len(problems), 2)
+        self.assertTrue(all(problem.startswith(unmasked[len(".text."):]) for problem in problems))
+        # None at all is a finding: the rows would go unchecked.
+        problems, checked = check.functionFindings(lambda section: "", set())
+        self.assertEqual((problems, checked), (["accessMemory: no instantiation in the objects"], 0))
 
     def test_a_missing_handler_is_refused(self):
         self.assertEqual(check.findings(lambda section: "", [(1, "I32Load")]), ["I32Load: no handler in the object"])
@@ -92,21 +131,43 @@ class SpectreSelectTest(unittest.TestCase):
         clobbered = "  10:\tcmovs  %rbx,%rdi\n  14:\tcall   *0x18(%rax)\n  17:\tmov    (%rdi),%eax\n"
         self.assertFalse(feeds(clobbered))
 
-    def test_a_bulk_call_counts_its_address_arguments(self):
-        memset = "  10:\tcmovs  %r11,%rdi\n  14:\tadd    %rcx,%rdi\n  17:\tcall   1c <x>\n\t\t\t18: R_X86_64_PLT32\tmemset-0x4\n"
-        self.assertTrue(feeds(memset))
-        # memset's count is no address: masked alone, it proves nothing.
-        count = "  10:\tcmovs  %r11,%rdx\n  14:\tcall   19 <x>\n\t\t\t15: R_X86_64_PLT32\tmemset-0x4\n"
-        self.assertFalse(feeds(count))
-        # memmove's source is.
-        source = "  10:\tcmovs  %r11,%rsi\n  14:\tcall   19 <x>\n\t\t\t15: R_X86_64_PLT32\tmemmove-0x4\n"
-        self.assertTrue(feeds(source))
+    def test_a_bulk_call_counts_its_address_arguments_and_its_count(self):
+        call = "  1b:\tcall   20 <x>\n\t\t\t1c: R_X86_64_PLT32\t{}-0x4\n"
+        destination = "  10:\tcmovs  %r11,%rdi\n  14:\tadd    %rcx,%rdi\n"
+        count = "  17:\tand    %rdi,%rdx\n"
+        # memset's destination and its count, both masked, prove it.
+        self.assertTrue(feeds(destination + count + call.format("memset")))
+        # The destination alone does not: an unmasked count writes past it.
+        self.assertFalse(feeds(destination + call.format("memset")))
+        # Nor the count alone.
+        self.assertFalse(feeds("  10:\tcmovs  %r11,%rdx\n" + call.format("memset")))
+        # memmove's source is an address too: the destination and the count leave it unmasked.
+        self.assertFalse(feeds(destination + count + call.format("memmove")))
+        source = "  18:\tlea    (%rdi,%rdx,1),%rsi\n"
+        self.assertTrue(feeds(destination + count + source + call.format("memmove")))
+        # A masked byte on one path proves nothing of a memmove on another whose count is unmasked (copySegment()
+        # with its count's mask dropped: the count == 1 path copies one byte through the masked source).
+        paths = ("  10:\tcmovs  %r11,%rdi\n  14:\tlea    (%rdi,%r9,1),%rsi\n  18:\tcmp    $0x1,%rdx\n"
+                 "  1a:\tje     30 <x>\n" + call.format("memmove") + "  20:\tret\n"
+                 "  30:\tmovzbl (%rsi),%eax\n  33:\tmov    %al,(%rdi)\n  35:\tret\n")
+        code = check.parseInstructions(paths)
+        verdict = check.traceAccesses(code, min(code), lambda *arguments: False)
+        self.assertTrue(verdict.fed)
+        self.assertEqual(verdict.unmasked, ["1b: memmove without every address and its count masked"])
+        self.assertFalse(verdict.proves())
+        # Through memory 0's base, an unmasked destination is an unmasked access.
+        sections = {check.handlerSection(4): "  10:\tmov    %rcx,%rdi\n" + count + call.format("memset")
+                    + "  20:\tjmp    *%rax\n"}
+        problems = check.findings(lambda section: sections.get(section, ""), [(4, "MemoryFill")])
+        self.assertIn("MemoryFill: an access through the memory's base no sign select masks, at "
+                      "1b: memset without every address and its count masked", problems)
 
     def test_the_select_of_a_callee_counts(self):
         sections = {check.handlerSection(1): CALLING, CALLEE: SELECTING}
         self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]), [])
         sections[CALLEE] = BRANCHING
-        self.assertEqual(len(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")])), 1)
+        problems = check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")])
+        self.assertEqual(problems[0], "I32Load: no sign select feeds an access: the Spectre mask was folded or lost")
 
     def test_a_callee_accesses_through_its_tainted_arguments(self):
         # GCC 14 leaves storeLittleEndian() out of line: the masked address is its first argument.
@@ -118,7 +179,11 @@ class SpectreSelectTest(unittest.TestCase):
         self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]), [])
         # The same callee, handed an unmasked address, proves nothing.
         sections[check.handlerSection(1)] = caller.replace("sar    $0x3f,%rdi", "shr    $0x3f,%rdi")
-        self.assertEqual(len(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")])), 1)
+        problems = check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")])
+        self.assertEqual(problems[0], "I32Load: no sign select feeds an access: the Spectre mask was folded or lost")
+        # The address it hands on is memory 0's base and the guest's offset: the callee's access is unmasked.
+        self.assertIn("I32Load: an access through the memory's base no sign select masks, at 0: mov %esi, (%rdi)",
+                      problems)
 
     def test_a_function_whose_address_the_trace_takes_counts(self):
         # GCC's switch hands runOutOfLine<Id>() to the runStep() it jumps to.

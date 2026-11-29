@@ -46,10 +46,21 @@ OPERATIONS = ROOT / "src" / "isoline" / "interpreter" / "Operations.def"
 # The (form, family) of the rows whose handlers mask a memory or table access: memory 0's loads and stores, and
 # the bulk operations (the memory-0 twins behind runtime::checkedRanges()'s barrier among them).
 CHECKED_ROWS = {("Load", "Memory"), ("Store", "Memory"), ("LoadAdded", "Memory"), ("Bulk", "Variable")}
+# The rows checked by name: the table element accesses (elementChecked()), and the indirect calls, whose callee
+# resolution reads the table element at the masked index.
+CHECKED_NAMES = {"TableGet", "TableSet", "CallIndirect", "ReturnCallIndirect"}
+# The functions checked by their symbols, every instantiation in the objects, and the argument that holds the
+# guest memory's base: accessMemory<Id>(state, base, size, offset, lane), the access of a memory other than
+# memory 0 (load.indexed, store.indexed), which those rows reach through a table of function pointers no trace
+# follows.
+CHECKED_FUNCTIONS = (("accessMemory", 1),)
+# The handler argument that holds memory 0's base (Handler: pc, fp, context, memory0, memory0Size, stepsLeft).
+HANDLER_BASE_ARGUMENT = 3
 ROW = re.compile(r'ISOLINE_INTERPRETER_OPERATION\((\w+), "([^"]*)", (\w+), \d+, \d+, (\w+)')
-# The C library's bulk functions and the arguments that are addresses: memset's destination, memmove's and memcpy's
-# destination and source, by argument position.
-BULK_CALLS = {"memset": (0,), "memmove": (0, 1), "memcpy": (0, 1)}
+# The C library's bulk functions, the arguments that are addresses (memset's destination, memmove's and memcpy's
+# destination and source) and the count, by argument position: a call proves its mask only where every one of them
+# is tainted, the count too, which bounds how far past the masked address it writes or reads.
+BULK_CALLS = {"memset": ((0,), 2), "memmove": ((0, 1), 2), "memcpy": ((0, 1), 2)}
 # The paths a trace follows from one entry, at most: (instruction, taint) states visited.
 TRACE_BUDGET = 6000
 # An instruction or a relocation line, as GNU objdump ("  3e:\tmov ...") and llvm-objdump ("  3e:   \tmov ...")
@@ -65,7 +76,7 @@ def checkedOperations(operationsText):
     checked = []
     for index, line in enumerate(rows):
         match = ROW.match(line)
-        if match and (match.group(3), match.group(4)) in CHECKED_ROWS:
+        if match and ((match.group(3), match.group(4)) in CHECKED_ROWS or match.group(1) in CHECKED_NAMES):
             checked.append((index, match.group(1)))
     return checked
 
@@ -412,83 +423,182 @@ def calleeOf(instruction):
     return symbol if symbol and symbol.startswith("_ZN7isoline") else None
 
 
-def traceFeeds(instructions, start, calleeFeeds, isa=X86, tainted=frozenset(), budget=TRACE_BUDGET):
-    """Whether, on a path from @p start (along every branch, up to an indirect jump or a return), a sign select's
-    value forms the address of a memory access, or the path calls an isoline function that proves it
-    (@p calleeFeeds, given its symbol and the argument registers the path has tainted at the call). @p tainted are
-    the registers tainted at @p start: a callee's arguments."""
+class Verdict:
+    """What a trace found: whether a sign select's value forms the address of an access (fed), the accesses through
+    the guest memory's base that no select's value forms (unmasked, as messages), and whether every path was
+    followed within the budget (complete)."""
+
+    def __init__(self, fed=False, unmasked=(), complete=True):
+        self.fed = fed
+        self.unmasked = list(unmasked)
+        self.complete = complete
+
+    def merge(self, other):
+        self.fed = self.fed or other.fed
+        self.unmasked += other.unmasked
+        self.complete = self.complete and other.complete
+
+    def proves(self):
+        """Whether the trace proves the mask: a select feeds an access, and no access through the base escapes it."""
+        return self.fed and not self.unmasked and self.complete
+
+
+def asVerdict(result):
+    """A callee check's result as a Verdict: a bool from a test's callee proves or does not, nothing more."""
+    return result if isinstance(result, Verdict) else Verdict(fed=bool(result))
+
+
+def traceAccesses(instructions, start, calleeCheck, isa=X86, tainted=frozenset(), base=frozenset(),
+                  budget=TRACE_BUDGET):
+    """The Verdict of the paths from @p start (along every branch, up to an indirect jump or a return): whether a
+    sign select's value forms the address of a memory access, or of a bulk call's every address and its count, or an
+    isoline callee's proof does (@p calleeCheck, given its symbol and the argument registers the path has tainted
+    with the mask and with the base at the call). @p tainted are the registers the mask taints at @p start, @p base
+    those holding the guest memory's base (a callee's arguments). Every path is followed: every access whose address
+    the base forms must be formed by a select's value too, and a bulk call that a select's value reaches must have
+    every address and its count from one; anything else is unmasked."""
     addresses = sorted(instructions)
     following = {address: addresses[index + 1] for index, address in enumerate(addresses[:-1])}
-    pending = [(start, frozenset(tainted))]
+    pending = [(start, frozenset(tainted), frozenset(base))]
     seen = set()
-    while pending and len(seen) < budget:
-        address, tainted = pending.pop()
-        if (address, tainted) in seen or address not in instructions:
+    verdict = Verdict()
+    while pending:
+        if len(seen) >= budget:
+            verdict.complete = False
+            break
+        address, tainted, based = pending.pop()
+        if (address, tainted, based) in seen or address not in instructions:
             continue
-        seen.add((address, tainted))
+        seen.add((address, tainted, based))
         instruction = instructions[address]
-        if any(tainted.intersection(registers) for registers in isa.accesses(instruction)):
-            return True
+        for registers in isa.accesses(instruction):
+            if tainted.intersection(registers):
+                verdict.fed = True
+            elif based.intersection(registers):
+                verdict.unmasked.append(f"{address:x}: {instruction.mnemonic} {', '.join(instruction.operands)}")
         callee = calleeOf(instruction)
         flow = isa.control(instruction)
         arguments = frozenset(tainted.intersection(isa.ARGUMENTS))
+        baseArguments = frozenset(based.intersection(isa.ARGUMENTS))
         if isa.isCall(instruction) or (flow[0] == "jump" and flow[1] not in instructions):
             symbol = calledSymbol(instruction)
-            bulkAddresses = {isa.ARGUMENTS[position] for position in BULK_CALLS.get(symbol, ())}
-            if tainted.intersection(bulkAddresses):
-                return True
-            if callee and calleeFeeds(callee, arguments):
-                return True
+            if symbol in BULK_CALLS:
+                positions, count = BULK_CALLS[symbol]
+                required = {isa.ARGUMENTS[position] for position in (*positions, count)}
+                addressArguments = {isa.ARGUMENTS[position] for position in positions}
+                if required <= tainted:
+                    verdict.fed = True
+                elif tainted.intersection(addressArguments) or based.intersection(addressArguments):
+                    # Guarded in part: an unmasked address or count reaches past the masked range.
+                    verdict.unmasked.append(f"{address:x}: {symbol} without every address and its count masked")
+            elif callee:
+                verdict.merge(asVerdict(calleeCheck(callee, arguments, baseArguments)))
             tainted = tainted - isa.CLOBBERED
-        elif callee and calleeFeeds(callee, frozenset()):
-            return True
+            based = based - isa.CLOBBERED
+        elif callee:
+            verdict.merge(asVerdict(calleeCheck(callee, frozenset(), frozenset())))
         destinations, overwrites = isa.destinations(instruction)
         if destinations:
+            reads = isa.sources(instruction)
             if isa.seeds(instruction):
                 fed = True
             elif isa.zeroes(instruction):
                 fed = False
             else:
-                fed = bool(tainted.intersection(isa.sources(instruction))) or (
-                    not overwrites and bool(tainted.intersection(destinations)))
+                fed = bool(tainted.intersection(reads)) or (not overwrites and bool(tainted.intersection(destinations)))
+            fromBase = not isa.zeroes(instruction) and (
+                bool(based.intersection(reads)) or (not overwrites and bool(based.intersection(destinations))))
             tainted = tainted.union(destinations) if fed else tainted.difference(destinations)
+            based = based.union(destinations) if fromBase else based.difference(destinations)
         if flow[0] == "stop":
             continue
         if flow[0] in ("jump", "branch"):
-            pending.append((flow[1], tainted))
+            pending.append((flow[1], tainted, based))
             if flow[0] == "jump":
                 continue
         if address in following:
-            pending.append((following[address], tainted))
-    return False
+            pending.append((following[address], tainted, based))
+    return verdict
 
 
-def sectionFeeds(disassembleSection, section, isa=X86, tainted=frozenset(), seen=None):
-    """Whether the function of @p section proves its mask (traceFeeds() from its entry, @p tainted its tainted
-    argument registers), or an isoline function it calls does, to any depth."""
+def traceFeeds(instructions, start, calleeFeeds, isa=X86, tainted=frozenset(), base=frozenset(),
+               budget=TRACE_BUDGET):
+    """Whether traceAccesses() proves the mask: a select feeds an access, and with a base, no access escapes it.
+    @p calleeFeeds may take the symbol and the masked arguments alone, and answer a bool."""
+    def calleeCheck(symbol, arguments, baseArguments):
+        try:
+            return calleeFeeds(symbol, arguments, baseArguments)
+        except TypeError:
+            return calleeFeeds(symbol, arguments)
+    return traceAccesses(instructions, start, calleeCheck, isa, tainted, base, budget).proves()
+
+
+def sectionVerdict(disassembleSection, section, isa=X86, tainted=frozenset(), base=frozenset(), seen=None):
+    """The Verdict of the function of @p section (traceAccesses() from its entry, @p tainted and @p base its
+    tainted argument registers), with those of the isoline functions it calls, to any depth."""
     seen = set() if seen is None else seen
-    if (section, tainted) in seen:
-        return False
-    seen.add((section, tainted))
+    if (section, tainted, base) in seen:
+        return Verdict()
+    seen.add((section, tainted, base))
     instructions = parseInstructions(disassembleSection(section), isa)
     if not instructions:
-        return False
-    def calleeFeeds(symbol, arguments):
-        return sectionFeeds(disassembleSection, f".text.{symbol}", isa, arguments, seen)
-    return traceFeeds(instructions, min(instructions), calleeFeeds, isa, tainted)
+        return Verdict()
+    def calleeCheck(symbol, arguments, baseArguments):
+        return sectionVerdict(disassembleSection, f".text.{symbol}", isa, arguments, baseArguments, seen)
+    return traceAccesses(instructions, min(instructions), calleeCheck, isa, tainted, base)
+
+
+def sectionFeeds(disassembleSection, section, isa=X86, tainted=frozenset(), base=frozenset(), seen=None):
+    """Whether sectionVerdict() proves the mask."""
+    return sectionVerdict(disassembleSection, section, isa, tainted, base, seen).proves()
+
+
+def problemsOf(name, verdict):
+    """The messages of a Verdict that proves nothing, for the row or function @p name."""
+    if verdict.proves():
+        return []
+    problems = []
+    if not verdict.complete:
+        problems.append(f"{name}: the trace passed its budget of {TRACE_BUDGET} states: nothing proven")
+    elif not verdict.fed:
+        problems.append(f"{name}: no sign select feeds an access: the Spectre mask was folded or lost")
+    # Each access once, however many paths reach it.
+    problems += [f"{name}: an access through the memory's base no sign select masks, at {access}"
+                 for access in dict.fromkeys(verdict.unmasked)]
+    return problems
 
 
 def findings(disassembleSection, operations, isa=X86):
-    """The handlers whose mask feeds no access, as messages; @p disassembleSection gives a section's disassembly
-    with its relocations, or an empty string where the objects have no such section."""
+    """The handlers whose mask feeds no access, or that access the guest's memory 0 past it, as messages;
+    @p disassembleSection gives a section's disassembly with its relocations, or an empty string where the objects
+    have no such section."""
     problems = []
+    base = frozenset({isa.ARGUMENTS[HANDLER_BASE_ARGUMENT]})
     for value, name in operations:
         section = handlerSection(value)
         if not disassembleSection(section).strip():
             problems.append(f"{name}: no handler in the object")
-        elif not sectionFeeds(disassembleSection, section, isa):
-            problems.append(f"{name}: no sign select feeds an access: the Spectre mask was folded or lost")
+        else:
+            problems += problemsOf(name, sectionVerdict(disassembleSection, section, isa, base=base))
     return problems
+
+
+def functionFindings(disassembleSection, sections, isa=X86):
+    """The CHECKED_FUNCTIONS instantiations among @p sections whose mask feeds no access or that access the guest's
+    memory past it, as messages, and how many were checked; none found is a finding of its own."""
+    problems = []
+    checked = 0
+    for function, baseArgument in CHECKED_FUNCTIONS:
+        marker = f"{len(function)}{function}I"
+        instances = sorted(section for section in sections if section.startswith(f".text._ZN7isoline11interpreter{marker}"))
+        if not instances:
+            problems.append(f"{function}: no instantiation in the objects")
+        base = frozenset({isa.ARGUMENTS[baseArgument]})
+        for section in instances:
+            checked += 1
+            problems += problemsOf(section[len(".text."):],
+                                   sectionVerdict(disassembleSection, section, isa, base=base))
+    return problems, checked
 
 
 def operationEntries(relocationsText, count):
@@ -528,13 +638,12 @@ def loopFindings(dispatch, disassembleSection, relocationsOf, operations, count,
     section, targets = located
     instructions = parseInstructions(disassembleSection(section), isa)
     seen = set()
-    def calleeFeeds(symbol, arguments):
-        return sectionFeeds(disassembleSection, f".text.{symbol}", isa, arguments, seen)
+    def calleeCheck(symbol, arguments, baseArguments):
+        return sectionVerdict(disassembleSection, f".text.{symbol}", isa, arguments, baseArguments, seen)
     problems = []
     for value, name in operations:
         seen.clear()
-        if not traceFeeds(instructions, targets[value], calleeFeeds, isa):
-            problems.append(f"{dispatch} {name}: no sign select feeds an access: the Spectre mask was folded or lost")
+        problems += problemsOf(f"{dispatch} {name}", traceAccesses(instructions, targets[value], calleeCheck, isa))
     return problems
 
 
@@ -562,6 +671,13 @@ def main(argv=None):
         if path not in sectionsOf:
             sectionsOf[path] = set(re.findall(r"^\s*\d+\s+(\S+)", run("-h", path).stdout, re.MULTILINE))
         return sectionsOf[path]
+    symbolsOf = {}
+    def definedSymbols(path):
+        """The symbols @p path defines in a code section."""
+        if path not in symbolsOf:
+            symbolsOf[path] = set(re.findall(r"^[0-9a-f]+\s+[gwl]\s+[FO ]?\s*F?\s*\.text\S*\s+[0-9a-f]+\s+(?:\.hidden\s+)?(\S+)$",
+                                             run("-t", path).stdout, re.MULTILINE))
+        return symbolsOf[path]
     def disassembler(path):
         """A section's disassembly from @p path, or from the first other object that defines it (a callee in
         another translation unit, as the switch's cold operations are)."""
@@ -569,12 +685,23 @@ def main(argv=None):
         def disassemble(section):
             if section not in cache:
                 cache[section] = ""
-                for candidate in [path] + [other for other in objects if other != path]:
+                candidates = [path] + [other for other in objects if other != path]
+                for candidate in candidates:
                     if section in sectionNames(candidate):
                         completed = run("-dr", "--no-show-raw-insn", "-j", section, candidate)
                         if completed.returncode == 0 and "<" in completed.stdout:
                             cache[section] = completed.stdout
                             break
+                # A function of no section of its own (an ordinary function, outside -ffunction-sections): its
+                # symbol's code alone, from the object that defines it.
+                symbol = section[len(".text."):] if section.startswith(".text.") else None
+                if not cache[section] and symbol:
+                    for candidate in candidates:
+                        if symbol in definedSymbols(candidate):
+                            completed = run("-dr", "--no-show-raw-insn", f"--disassemble={symbol}", candidate)
+                            if completed.returncode == 0 and f"<{symbol}>:" in completed.stdout:
+                                cache[section] = completed.stdout
+                                break
             return cache[section]
         return disassemble
     def relocationsOf(path):
@@ -616,13 +743,23 @@ def main(argv=None):
             continue
         problems += loopFindings(dispatch, disassembler(path), relocationsOf(path), operations, count, isa)
         checked.append(dispatch)
+    functionsChecked = 0
+    if checked:
+        first = paths[checked[0]]
+        header = run("-f", first).stdout
+        isa = next(isa for marker, isa in ISAS.items() if marker in header)
+        sections = set().union(*(sectionNames(path) for path in objects))
+        functionProblems, functionsChecked = functionFindings(disassembler(first), sections, isa)
+        problems += functionProblems
     for problem in problems:
         print(problem)
     if problems:
-        print(f"check-spectre-select: {len(problems)} findings over {len(operations)} masked rows", file=sys.stderr)
+        print(f"check-spectre-select: {len(problems)} findings over {len(operations)} masked rows and "
+              f"{functionsChecked} access functions", file=sys.stderr)
         return 1
-    print(f"check-spectre-select: {len(operations)} masked rows feed their accesses from a sign select under "
-          f"{', '.join(checked)}")
+    print(f"check-spectre-select: {len(operations)} masked rows under {', '.join(checked)} and {functionsChecked} "
+          "access functions feed their accesses from a sign select, every access through the base masked where "
+          "the base is an argument")
     return 0
 
 
