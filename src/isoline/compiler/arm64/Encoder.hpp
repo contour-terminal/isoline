@@ -35,7 +35,8 @@ namespace isoline::compiler::arm64
 /// An instruction form of the encoding table: one enumerator per row of Encodings.def, in its order.
 enum class Mnemonic : uint8_t
 {
-#define ISOLINE_ARM64_ENCODING(mnemonic, baseWord, rowFields, rowRoles, width, spelling, alias, text) \
+#define ISOLINE_ARM64_ENCODING(                                                         \
+    mnemonic, baseWord, rowFields, rowRoles, width, destination, spelling, alias, text) \
     mnemonic,
 #include <isoline/compiler/arm64/Encodings.def>
 #undef ISOLINE_ARM64_ENCODING
@@ -54,7 +55,8 @@ namespace fields
     }
 
 // Each row's fields, named after its mnemonic.
-#define ISOLINE_ARM64_ENCODING(rowMnemonic, baseWord, rowFields, rowRoles, width, spelling, alias, text) \
+#define ISOLINE_ARM64_ENCODING(                                                            \
+    rowMnemonic, baseWord, rowFields, rowRoles, width, destination, spelling, alias, text) \
     inline constexpr auto rowMnemonic = uses rowFields;
 #include <isoline/compiler/arm64/Encodings.def>
 #undef ISOLINE_ARM64_ENCODING
@@ -70,7 +72,8 @@ namespace roles
     }
 
 // Each row's operand slots, named after its mnemonic.
-#define ISOLINE_ARM64_ENCODING(rowMnemonic, baseWord, rowFields, rowRoles, width, spelling, alias, text) \
+#define ISOLINE_ARM64_ENCODING(                                                            \
+    rowMnemonic, baseWord, rowFields, rowRoles, width, destination, spelling, alias, text) \
     inline constexpr auto rowMnemonic = slots rowRoles;
 #include <isoline/compiler/arm64/Encodings.def>
 #undef ISOLINE_ARM64_ENCODING
@@ -85,6 +88,7 @@ struct EncodingRow
     std::span<FieldUse const> fields;   ///< The fields it uses: its operands', in order, and fixed ones.
     std::span<OperandSlot const> slots; ///< Its explicit operands.
     RowWidth width;                     ///< The operand width its sf bit selects.
+    DestinationUse destination;         ///< Whether it reads its destination register too.
     OracleSpelling spelling;            ///< How llvm-mc is asked to disassemble it.
     PrintedAlias alias;                 ///< The alias llvm-mc prints it as, by its meaning; or None.
     std::string_view llvmTemplate;      ///< Its llvm-mc syntax, {n} naming the n-th explicit operand.
@@ -92,16 +96,17 @@ struct EncodingRow
 
 /// Every instruction form, in Mnemonic order.
 inline constexpr auto EncodingTable = std::to_array<EncodingRow>({
-#define ISOLINE_ARM64_ENCODING(                                                              \
-    rowMnemonic, rowBaseWord, rowFields, rowRoles, rowWidth, rowSpelling, rowAlias, rowText) \
-    EncodingRow { .mnemonic = Mnemonic::rowMnemonic,                                         \
-                  .name = #rowMnemonic,                                                      \
-                  .baseWord = (rowBaseWord),                                                 \
-                  .fields = fields::rowMnemonic,                                             \
-                  .slots = roles::rowMnemonic,                                               \
-                  .width = RowWidth::rowWidth,                                               \
-                  .spelling = OracleSpelling::rowSpelling,                                   \
-                  .alias = PrintedAlias::rowAlias,                                           \
+#define ISOLINE_ARM64_ENCODING(                                                                              \
+    rowMnemonic, rowBaseWord, rowFields, rowRoles, rowWidth, rowDestination, rowSpelling, rowAlias, rowText) \
+    EncodingRow { .mnemonic = Mnemonic::rowMnemonic,                                                         \
+                  .name = #rowMnemonic,                                                                      \
+                  .baseWord = (rowBaseWord),                                                                 \
+                  .fields = fields::rowMnemonic,                                                             \
+                  .slots = roles::rowMnemonic,                                                               \
+                  .width = RowWidth::rowWidth,                                                               \
+                  .destination = DestinationUse::rowDestination,                                             \
+                  .spelling = OracleSpelling::rowSpelling,                                                   \
+                  .alias = PrintedAlias::rowAlias,                                                           \
                   .llvmTemplate = (rowText) },
 #include <isoline/compiler/arm64/Encodings.def>
 #undef ISOLINE_ARM64_ENCODING
@@ -178,8 +183,9 @@ inline constexpr auto MnemonicCount = EncodingTable.size();
 
 /// Whether @p row's columns agree with each other: one slot per operand field, each fitting its field; no
 /// two fields (a memory slot's base and extension among them) sharing a bit, and none with a bit of the base
-/// word set; bit 31 of the base word set exactly for an X64 row, and a W32 row naming no X register; and a
-/// template naming each explicit operand exactly once.
+/// word set; bit 31 of the base word set exactly for an X64 row, and a W32 row naming no X register; a Kept
+/// destination only on a row with a destination operand; and a template naming each explicit operand exactly
+/// once.
 [[nodiscard]] constexpr bool isWellFormed(EncodingRow const& row) noexcept
 {
     auto const operands = static_cast<std::size_t>(std::ranges::count_if(
@@ -209,6 +215,11 @@ inline constexpr auto MnemonicCount = EncodingTable.size();
     }
     auto const sixtyFourBit = (row.baseWord & maskOf(fieldRow(Field::SixtyFourBit))) != 0;
     if (row.width != RowWidth::None && sixtyFourBit != (row.width == RowWidth::X64))
+        return false;
+    auto const hasDestination = std::ranges::any_of(row.fields, [](FieldUse const& use) {
+        return use.binding == FieldBinding::Operand && use.field == Field::Destination;
+    });
+    if (row.destination == DestinationUse::Kept && !hasDestination)
         return false;
     // Every {n} names an explicit operand, and each is named once.
     auto named = std::array<uint8_t, MaximumExplicitOperands> {};
