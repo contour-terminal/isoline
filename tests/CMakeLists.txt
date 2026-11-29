@@ -247,8 +247,11 @@ foreach(row IN LISTS isolineContractsConsumerRows)
     set(consumerStandard "${CMAKE_MATCH_4}")
     separate_arguments(consumerFlags UNIX_COMMAND "${CMAKE_MATCH_5}")
     set(consumerMessage "${CMAKE_MATCH_6}")
+    # A standard this CMake cannot ask the compiler for is left out, as a generate-time error otherwise:
+    # Ubuntu 24.04's CMake 3.28 knows no C++26 for GCC 14 (the s390x container).
     if(NOT consumerPath STREQUAL ISOLINE_CONTRACTS_PATH
-       OR NOT (consumerCompiler STREQUAL "*" OR consumerCompiler STREQUAL CMAKE_CXX_COMPILER_ID))
+       OR NOT (consumerCompiler STREQUAL "*" OR consumerCompiler STREQUAL CMAKE_CXX_COMPILER_ID)
+       OR NOT "cxx_std_${consumerStandard}" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
         continue()
     endif()
     set(consumerTarget "isoline_contracts_consumer_${consumerName}")
