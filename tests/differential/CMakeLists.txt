@@ -80,13 +80,24 @@ set(ISOLINE_DIFFERENTIAL_SAMPLE 8 CACHE STRING
     "Lane 2 and the Wasmtime oracle replay the corpus seeds divisible by this: 8 on pull requests, 1 nightly")
 math(EXPR isolineCorpusTimeout "3600 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 math(EXPR isolineLastShard "${ISOLINE_DIFFERENTIAL_SHARDS} - 1")
+# Each shard records what Wasmtime agreed on in isolineCorpusAgrees, and isoline_differential_corpus.total,
+# which requires every shard (a fixture), checks their sum against the pins (CorpusReplay_test.cpp's
+# PinnedAgrees): a drop spread over every shard, which no shard's own tolerance sees, fails there.
+set(isolineCorpusAgrees "${CMAKE_CURRENT_BINARY_DIR}/corpus-agrees")
+set(isolineCorpusEnvironment
+    "ISOLINE_DIFFERENTIAL_SHARDS=${ISOLINE_DIFFERENTIAL_SHARDS};ISOLINE_DIFFERENTIAL_SAMPLE=${ISOLINE_DIFFERENTIAL_SAMPLE};ISOLINE_DIFFERENTIAL_AGREES=${isolineCorpusAgrees}")
 foreach(shard RANGE ${isolineLastShard})
     set(name isoline_differential_corpus.${shard})
     add_test(NAME ${name} COMMAND isoline_differential_test "CorpusReplay.everyCorpusModuleAgrees")
     set_tests_properties(${name} PROPERTIES
                          LABELS differential TIMEOUT ${isolineCorpusTimeout} SKIP_RETURN_CODE 4
-                         ENVIRONMENT "ISOLINE_DIFFERENTIAL_SHARD=${shard};ISOLINE_DIFFERENTIAL_SHARDS=${ISOLINE_DIFFERENTIAL_SHARDS};ISOLINE_DIFFERENTIAL_SAMPLE=${ISOLINE_DIFFERENTIAL_SAMPLE}")
+                         FIXTURES_SETUP isolineCorpusShards
+                         ENVIRONMENT "ISOLINE_DIFFERENTIAL_SHARD=${shard};${isolineCorpusEnvironment}")
 endforeach()
+add_test(NAME isoline_differential_corpus.total COMMAND isoline_differential_test "CorpusReplay.everyShardTogetherAgrees")
+set_tests_properties(isoline_differential_corpus.total PROPERTIES
+                     LABELS differential SKIP_RETURN_CODE 4 FIXTURES_REQUIRED isolineCorpusShards
+                     ENVIRONMENT "${isolineCorpusEnvironment}")
 # Wasmtime on the edge modules, where ISOLINE_WASMTIME names it; skipped without it.
 add_test(NAME isoline_differential_oracle_edges COMMAND isoline_differential_test
          "WasmtimeOracle.agreesWithTheReferenceOnTheEdges")
