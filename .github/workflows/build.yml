@@ -190,6 +190,39 @@ jobs:
       - name: Test
         run: ctest --preset "${{ matrix.preset }}" --output-on-failure
 
+  # The one big-endian host: s390x, cross-compiled with GCC, the tests under qemu-user. Wasm memory and the
+  # canonical ABI's lowered values stay little-endian, so every byte-order slip (a native-order list copy, a
+  # host-order core value) fails here. The gcc-s390x test preset selects -L "unit|spec|component-spec|memory|c-api"
+  # -LE "perf|wallclock|benchmark"; scripts/s390x-podman.sh runs the same locally.
+  linux-gcc-s390x-qemu:
+    name: Linux GCC (s390x big-endian, qemu)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      # The fewest component-spec tests the selection may hold, all 190 of the three imported suites, so that a
+      # label or registration change cannot shrink the big-endian run unnoticed.
+      MIN_COMPONENT_SPEC_TESTS: 190
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install the s390x cross GCC ${{ env.GCC_VERSION }}, qemu-user and Ninja
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy "g++-$GCC_VERSION-s390x-linux-gnu" qemu-user ninja-build
+      - name: Configure
+        run: cmake --preset gcc-s390x
+      - name: Build
+        run: cmake --build --preset gcc-s390x
+      - name: Check the selection
+        run: |
+          count=$(ctest --preset gcc-s390x -N -L '^component-spec$' | grep -c ' Test *#')
+          echo "component-spec tests selected: $count (at least $MIN_COMPONENT_SPEC_TESTS)"
+          if [ "$count" -lt "$MIN_COMPONENT_SPEC_TESTS" ]; then
+            echo "::error::the s390x selection holds $count component-spec tests, fewer than $MIN_COMPONENT_SPEC_TESTS"
+            exit 1
+          fi
+      - name: Test
+        run: ctest --preset gcc-s390x -j "$(nproc)" --output-on-failure
+
   linux-clang-coverage:
     name: Linux Clang (coverage)
     runs-on: ubuntu-24.04
