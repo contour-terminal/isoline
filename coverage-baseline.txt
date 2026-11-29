@@ -8,6 +8,10 @@
 # these. They are failed preconditions (a Require or core::todo that a validated module never
 # trips).
 #
+# src/isoline/compiler/machine/Liveness.cpp's branch entry was lowered from 96.90 to 96.34 when its use positions stopped being sorted
+# (P5 Task 18, fix round 3): the backward walk keeps them in the order it finds them, its precondition that they come in descending
+# order a Require, whose failing sides no valid function takes, as every Require's are. No branch lost its coverage.
+#
 # src/isoline/api/ExecutionEngines.cpp (lines 100.00 to 99.26, branches 100.00 to 90.00) and src/isoline/api/Store.cpp (branches
 # 97.56 to 97.20) were lowered when the compiled engine got its row (P5 Task 16). The new uncovered branches are the failing sides of preconditions, which end their contract case's process before it
 # writes a profile (the compiled row's admits(): features outside compiledFeatures(), a Deterministic grant below
@@ -610,7 +614,7 @@ src/isoline/cli/Verbs.cpp                                 100.00 100.00
 src/isoline/cli/Verbs.hpp                                 100.00 -
 src/isoline/cli/main.cpp                                  100.00 100.00
 src/isoline/compiler/CancellationPoll.hpp                 100.00 100.00
-src/isoline/compiler/CompileConfig.hpp                    100.00 -
+src/isoline/compiler/CompileConfig.hpp                    100.00 100.00
 src/isoline/compiler/CompileError.cpp                     100.00 91.66
 src/isoline/compiler/CompileError.hpp                     100.00 -
 src/isoline/compiler/CompileLimits.hpp                    100.00 -
@@ -618,6 +622,7 @@ src/isoline/compiler/CompiledCode.hpp                     100.00 -
 src/isoline/compiler/Compiler.cpp                         100.00 90.38
 src/isoline/compiler/Compiler.hpp                         100.00 -
 src/isoline/compiler/ContextLayout.hpp                    97.43 92.30
+src/isoline/compiler/CountingSort.hpp                     100.00 90.90
 src/isoline/compiler/FeatureSupport.cpp                   98.37 90.90
 src/isoline/compiler/FeatureSupport.hpp                   100.00 100.00
 src/isoline/compiler/FunctionArena.cpp                    100.00 80.48
@@ -643,7 +648,7 @@ src/isoline/compiler/machine/FrameRule.hpp                100.00 97.05
 src/isoline/compiler/machine/HostBoundary.hpp             100.00 -
 src/isoline/compiler/machine/Linearize.cpp                99.55 92.74
 src/isoline/compiler/machine/Linearize.hpp                100.00 -
-src/isoline/compiler/machine/Liveness.cpp                 100.00 96.90
+src/isoline/compiler/machine/Liveness.cpp                 100.00 96.34
 src/isoline/compiler/machine/Liveness.hpp                 100.00 -
 src/isoline/compiler/machine/MachineFunction.cpp          100.00 77.21
 src/isoline/compiler/machine/MachineFunction.hpp          100.00 100.00
@@ -662,7 +667,7 @@ src/isoline/compiler/optimization/PassTable.hpp           100.00 -
 src/isoline/compiler/optimization/Rewrite.cpp             100.00 90.83
 src/isoline/compiler/optimization/Rewrite.hpp             100.00 -
 src/isoline/compiler/optimization/TrivialParameters.cpp   100.00 100.00
-src/isoline/compiler/registerallocation/LinearScan.cpp    99.40 90.52
+src/isoline/compiler/registerallocation/LinearScan.cpp    99.45 90.99
 src/isoline/compiler/registerallocation/LinearScan.hpp    100.00 -
 src/isoline/compiler/registerallocation/ParallelMoves.cpp 100.00 83.07
 src/isoline/compiler/registerallocation/SpillSlots.cpp    100.00 100.00

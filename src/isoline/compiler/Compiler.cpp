@@ -339,7 +339,7 @@ namespace
         "CompileWeightImmediates must hold one row per ImmediateKind, at the index of its enumerator");
 
     /// Whether CompileWeightOpcodes has a row for @p opcode.
-    [[nodiscard]] constexpr bool hasWeightRow(binary::Opcode opcode) noexcept
+    [[nodiscard]] consteval bool hasWeightRow(binary::Opcode opcode) noexcept
     {
         return std::ranges::any_of(CompileWeightOpcodes,
                                    [&](CompileWeightOpcode const& row) { return row.opcode == opcode; });

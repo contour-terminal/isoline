@@ -24,6 +24,8 @@
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
+#include <isoline/compiler/intermediate/Interruption.hpp>
+#include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
@@ -250,6 +252,24 @@ Allocation allocateBuilt(Build const& build,
     build(afterBuilder);
     result.frame = LinearScanAllocator { CompileLimits {} }.allocate(
         result.after, target, frameCost, CancellationInterruption { cancellation }, memory);
+    return result;
+}
+
+/// An allocation of @p build on @p target that asks @p interruption.
+Allocation allocateAsking(Build const& build,
+                          isoline::compiler::machine::ITarget const& target,
+                          uint64_t frameCost,
+                          std::pmr::memory_resource& memory,
+                          isoline::compiler::intermediate::IInterruption const& interruption)
+{
+    auto result =
+        Allocation { .before = MachineFunction { memory }, .after = MachineFunction { memory }, .frame = {} };
+    auto beforeBuilder = Builder { result.before, target };
+    build(beforeBuilder);
+    auto afterBuilder = Builder { result.after, target };
+    build(afterBuilder);
+    result.frame = LinearScanAllocator { CompileLimits {} }.allocate(
+        result.after, target, frameCost, interruption, memory);
     return result;
 }
 
@@ -1408,6 +1428,34 @@ class RandomFunction
 };
 
 } // namespace
+
+TEST_CASE("LinearScan.stopsAtEveryPoll")
+{
+    // Asked at every step, not every 65'536, a Stop answered to each question in turn lands at every poll of
+    // a small function's allocation, each of its walks, tables, counts and tails included: a loop of values
+    // live across a call, which spill on FakeTarget's two registers per class, copy into and out of fixed
+    // registers and move on the loop's edges. Each run ends Cancelled at the question that stopped it, and
+    // the run no answer stops allocates.
+    auto const interruptionAt = [](uint64_t continues) {
+        return isoline::compiler::intermediate::testing::StoppingInterruption { continues, 1 };
+    };
+    for (auto const continues: std::views::iota(uint64_t { 0 }))
+    {
+        INFO("stopped at question " << continues + 1);
+        REQUIRE(continues < 100'000);
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const interruption = interruptionAt(continues);
+        auto const allocation = allocateAsking(loopWith(6, true), FakeTarget {}, 64, memory, interruption);
+        if (allocation.frame.has_value())
+        {
+            CHECK(continues > 100);
+            CHECK(interruption.questions() <= continues);
+            break;
+        }
+        CHECK(allocation.frame.error().code == CompileErrorCode::Cancelled);
+        CHECK(interruption.questions() == continues + 1);
+    }
+}
 
 TEST_CASE("LinearScan.randomFunctionsCheck")
 {

@@ -98,14 +98,17 @@ TEST_CASE("SpillSlots.workIsNLogN")
 
 TEST_CASE("SpillSlots.stopsWhenCancelled")
 {
-    // 200'000 lifetimes: the count by start and the packing past an interval of the poll each, so that a
-    // cancellation asked first stops it, and one asked never lets it finish.
+    // 200'000 lifetimes: the count by start and the packing past an interval of the poll each, so that a Stop
+    // answered to each of its questions in turn stops it there, the packing's included.
     auto memory = std::pmr::monotonic_buffer_resource {};
     auto lifetimes = std::vector<SlotLifetime> {};
     for (auto const index: std::views::iota(0U, 200'000U))
         lifetimes.push_back(
             SlotLifetime { .start = 2 * (200'000 - index), .end = (2 * (200'000 - index)) + 3 });
-    for (auto const continues: { 0U, 1U, 2U, 3U, 4U })
+    auto const finished = FixedInterruption { WalkControl::Continue };
+    auto finishing = CancellationPoll { finished };
+    REQUIRE(isoline::compiler::registerallocation::packSpillSlots(lifetimes, finishing, memory).has_value());
+    for (auto const continues: std::views::iota(uint64_t { 0 }, finished.questions()))
     {
         INFO("stopped at question " << continues + 1);
         auto const interruption = StoppingInterruption { continues };

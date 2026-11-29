@@ -39,7 +39,12 @@ class StoppingInterruption final: public IInterruption
   public:
     /// An interruption that lets a walk go on @p continues times, then stops it.
     /// @param continues How many questions are answered Continue.
-    explicit StoppingInterruption(uint64_t continues) noexcept: _continues { continues } {}
+    /// @param interval The steps its polls take between two questions: 1 asks at every step.
+    explicit StoppingInterruption(uint64_t continues,
+                                  uint64_t interval = DefaultInterruptionInterval) noexcept:
+        _continues { continues }, _interval { interval }
+    {
+    }
 
     [[nodiscard]] WalkControl control() const noexcept override
     {
@@ -47,11 +52,14 @@ class StoppingInterruption final: public IInterruption
                                                                                : WalkControl::Stop;
     }
 
+    [[nodiscard]] uint64_t interval() const noexcept override { return _interval; }
+
     /// How often it was asked.
     [[nodiscard]] uint64_t questions() const noexcept { return _questions.load(std::memory_order_relaxed); }
 
   private:
     uint64_t _continues;
+    uint64_t _interval;
     mutable std::atomic<uint64_t> _questions { 0 };
 };
 
