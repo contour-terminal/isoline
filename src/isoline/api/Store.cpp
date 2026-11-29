@@ -23,9 +23,9 @@
 
 #include <isoline/api/CallError.hpp>
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
-#include <isoline/interpreter/ReferenceInterpreter.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
@@ -37,17 +37,12 @@ namespace isoline::api
 
 namespace
 {
-    /// A store's executor for @p engine: a case per ExecutionEngine and no default, so that -Wswitch
-    /// names this place when an engine is added.
-    [[nodiscard]] std::unique_ptr<runtime::ICodeExecutor> makeExecutor(ExecutionEngine engine)
+    /// A store's executor for @p config's engine, the interpreter running code lowered for its dispatch.
+    [[nodiscard]] std::unique_ptr<runtime::ICodeExecutor> makeExecutor(EngineConfig const& config)
     {
-        switch (engine)
-        {
-            case ExecutionEngine::Reference: return std::make_unique<interpreter::ReferenceInterpreter>();
-        }
-        // Every ExecutionEngine is a case above.
-        core::unreachable(); // uncovered(unknown-engine)
-    } // uncovered(unknown-engine)
+        // Engine's constructor checked that its engine has a row.
+        return engines::rowOf(config.engine)->executor(config.dispatch);
+    }
 
     /// Why the host may not define an entity of a value of @p type, if it may not: a concrete heap names
     /// a type index only a module's own types may name, and bot is the validator's own, no module's.
@@ -129,7 +124,7 @@ Store::Store(Engine const& engine, IMemoryAllocator& allocator, StoreOptions con
                                         // derived from maxMemoryBytes must check the effective limits).
                                         .requiredGuardBytes = engine.requiredGuardBytes(),
                                         .pollObserver = options.observer } },
-    _executor { makeExecutor(engine.config().engine) },
+    _executor { makeExecutor(engine.config()) },
     _alive { std::make_shared<std::monostate>() }
 {
 }
@@ -260,7 +255,7 @@ std::expected<Instance, InstantiateError> Store::link(
     try
     {
         instantiated.emplace(
-            runtime::instantiateReporting(_runtime, *_executor, module.validated(), externs));
+            runtime::instantiateReporting(_runtime, *_executor, module.validated(), module.code(), externs));
     }
     catch (std::bad_alloc const&)
     {
@@ -445,7 +440,7 @@ std::expected<Value, GlobalAccessError> Store::globalValue(Global const& global)
 {
     if (!global.isOf(*_id))
         return std::unexpected { GlobalAccessError::ForeignHandle };
-    auto const& value = _runtime.global(global.address()).value;
+    auto const value = _runtime.global(global.address()).value();
     // The embedder holds it now: an exnref must survive later sweeps.
     _runtime.markEscaped(value);
     return value;
@@ -460,7 +455,7 @@ std::expected<void, GlobalAccessError> Store::setGlobal(Global const& global, Va
         return std::unexpected { GlobalAccessError::Immutable };
     if (!checkValue(value, instance.type.type))
         return std::unexpected { GlobalAccessError::ValueMismatch };
-    instance.value = value;
+    instance.assign(value);
     return {};
 }
 
@@ -541,9 +536,9 @@ std::expected<Function, FunctionRefError> Store::function(Ref const& reference) 
     return Function { handleLink(), reference.address, _runtime.functionType(reference.address) };
 }
 
-std::expected<void, CallError> Store::call(Function const& function,
-                                           std::span<Value const> args,
-                                           std::span<Value> results) noexcept
+std::expected<void, CallError> Store::callThrough(Function const& function,
+                                                  std::span<Value const> const& args,
+                                                  std::span<Value> const& results) noexcept
 {
     if (!function.isOf(*_id))
         return std::unexpected { CallError { .detail = ForeignHandle {}, .refusedGrowth = {} } };
@@ -721,13 +716,13 @@ std::expected<Extern, ExportAccessError> Instance::exportAt(uint32_t index) cons
     return _store->externOf(exports[index].second);
 }
 
-std::expected<void, CallError> Instance::call(Function const& function,
-                                              std::span<Value const> args,
-                                              std::span<Value> results) const noexcept
+std::expected<void, CallError> Instance::callThrough(Function const& function,
+                                                     std::span<Value const> const& args,
+                                                     std::span<Value> const& results) const noexcept
 {
     if (!isAlive())
         return std::unexpected { CallError { .detail = StoreDeleted {}, .refusedGrowth = {} } };
-    return _store->call(function, args, results);
+    return _store->callThrough(function, args, results);
 }
 
 std::expected<std::span<std::byte>, MemoryAccessError> Instance::memoryRange(Memory const& memory,

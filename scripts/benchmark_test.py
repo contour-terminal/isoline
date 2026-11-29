@@ -1,0 +1,729 @@
+#!/usr/bin/env -S python3 -I
+# SPDX-License-Identifier: Apache-2.0
+"""Self-test of benchmark.py: its statistics, the bar, the A/A gate, the pins and the report, with fake
+runners on a fake clock, so that nothing is timed and nothing is built."""
+
+import hashlib
+import importlib.util
+import json
+import pathlib
+import sys
+import tempfile
+import unittest
+
+SCRIPT = pathlib.Path(__file__).resolve().parent / "benchmark.py"
+_spec = importlib.util.spec_from_file_location("benchmark", SCRIPT)
+benchmark = importlib.util.module_from_spec(_spec)
+sys.modules["benchmark"] = benchmark
+_spec.loader.exec_module(benchmark)
+
+
+class FakeClock:
+    """A monotonic clock that moves only when a fake runner runs."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+class FakeExecutor:
+    """Runs a command by advancing the clock: startup seconds, plus perIteration seconds per iteration of the
+    runner the command names (its first word), and prints the checksum JSON isoline-benchmark prints."""
+
+    def __init__(self, clock, perIteration, startup=0.05, noise=None):
+        self.clock = clock
+        self.perIteration = perIteration
+        self.startup = startup
+        self.noise = noise or (lambda runner, call: 0.0)
+        self.calls = {}
+
+    def run(self, command):
+        runner, iterations = command[0], int(command[2])
+        call = self.calls.get(runner, 0)
+        self.calls[runner] = call + 1
+        self.clock.now += self.startup + self.perIteration[runner] * iterations + self.noise(runner, call)
+        return json.dumps({"checksum": 42 + 0 * iterations, "load_ns": 1, "invoke_ns": 2})
+
+
+def fakeCommandOf(runner, guest, iterations, invocations):
+    return [runner.name, guest.file, str(iterations)]
+
+
+def guest(file, features="mvp,bulk-memory"):
+    return benchmark.Guest(file, "0" * 64, features)
+
+
+def kernelsOf(ratios, baseline="wamr-contour", runner="isoline-interpreter-tailcall", group="shootout"):
+    """Kernels whose runner takes ratio times the baseline's time per iteration."""
+    return {f"k{index}": {"group": group, "runners": {baseline: {"per_iteration": 1e-3},
+                                                       runner: {"per_iteration": ratio * 1e-3}}}
+            for index, ratio in enumerate(ratios)}
+
+
+class BenchmarkTest(unittest.TestCase):
+    def test_paired_difference_median(self):
+        # The fake clock gives each pair t(N) - t(0) exactly the kernel time; noise on one pair moves the mean
+        # but not the median.
+        clock = FakeClock()
+        runner = benchmark.runnerNamed("wamr-contour")
+        noise = lambda name, call: 0.5 if call == 4 else 0.0  # the third pair's t(N)
+        executor = FakeExecutor(clock, {"wamr-contour": 0.01}, noise=noise)
+        timer = benchmark.Timer(fakeCommandOf, executor, clock)
+        pairs, checksum = timer.pairs([runner], guest("shootout-fib2.wasm"), {"wamr-contour": 100}, 5)["wamr-contour"]
+        self.assertEqual(len(pairs), 5)
+        self.assertEqual(checksum, 42)
+        self.assertAlmostEqual(benchmark.pairedDifferenceMedian(pairs), 1.0)
+        self.assertAlmostEqual(benchmark.pairedDifferenceMedian([(3.0, 1.0), (2.5, 1.0), (9.0, 1.0)]), 2.0)
+
+    def test_runners_interleave_within_each_round(self):
+        # Every round times each runner's pair in turn; the even rounds N first, the odd ones 0 first.
+        clock = FakeClock()
+        calls = []
+        recorder = FakeExecutor(clock, {})
+        recorder.run = lambda command: calls.append((command[0], int(command[2]))) or json.dumps({"checksum": 1})
+        runners = [benchmark.runnerNamed("isoline-reference"), benchmark.runnerNamed("wamr-contour")]
+        benchmark.Timer(fakeCommandOf, recorder, clock).pairs(runners, guest("g.wasm"),
+                                                              {"isoline-reference": 7, "wamr-contour": 9}, 2)
+        self.assertEqual(calls, [("isoline-reference", 7), ("isoline-reference", 0), ("wamr-contour", 9),
+                                 ("wamr-contour", 0), ("isoline-reference", 0), ("isoline-reference", 7),
+                                 ("wamr-contour", 0), ("wamr-contour", 9)])
+
+    def test_iterations_reach_one_second(self):
+        # Each runner is calibrated on its own: 2 ms per iteration takes N = 500, 4 ms N = 250, and both report
+        # their time per iteration, so that the two compare whatever their N.
+        clock = FakeClock()
+        executor = FakeExecutor(clock, {"isoline-interpreter-tailcall": 0.002, "wamr-contour": 0.004})
+        timer = benchmark.Timer(fakeCommandOf, executor, clock)
+        runners = [benchmark.runnerNamed("isoline-interpreter-tailcall"), benchmark.runnerNamed("wamr-contour")]
+        entry = benchmark.measureGuest(timer, runners, guest("shootout-fib2.wasm"), runs=2, aa=False)
+        self.assertEqual(entry["runners"]["isoline-interpreter-tailcall"]["iterations"], 500)
+        self.assertEqual(entry["runners"]["wamr-contour"]["iterations"], 250)
+        self.assertAlmostEqual(entry["runners"]["isoline-interpreter-tailcall"]["per_iteration"], 0.002)
+        self.assertAlmostEqual(entry["runners"]["wamr-contour"]["per_iteration"], 0.004)
+        self.assertEqual(benchmark.iterationsFor(0.002), 500)
+        self.assertEqual(benchmark.iterationsFor(0.003), 334)
+        self.assertEqual(benchmark.iterationsFor(5.0), 1)
+
+    def test_pinned_iterations(self):
+        # A run pinned to a file takes each (guest, runner)'s N from it, refuses a runner it has none for, and
+        # writes back exactly what it ran.
+        clock = FakeClock()
+        executor = FakeExecutor(clock, {"isoline-reference": 0.002, "wamr-contour": 0.001})
+        timer = benchmark.Timer(fakeCommandOf, executor, clock)
+        runners = [benchmark.runnerNamed("isoline-reference"), benchmark.runnerNamed("wamr-contour")]
+        pinned = {"isoline-reference": 40, "wamr-contour": 80}
+        entry = benchmark.measureGuest(timer, runners, guest("shootout-fib2.wasm"), runs=1, iterations=pinned,
+                                       aa=False)
+        self.assertEqual({name: row["iterations"] for name, row in entry["runners"].items()}, pinned)
+        self.assertEqual(benchmark.pinnedIterations({"shootout-fib2": entry}), {"shootout-fib2": pinned})
+        with self.assertRaisesRegex(benchmark.Refused, "no pinned N for shootout-fib2 on wamr-contour"):
+            benchmark.measureGuest(timer, runners, guest("shootout-fib2.wasm"), runs=1,
+                                   iterations={"isoline-reference": 40}, aa=False)
+
+    def test_aa_spread_gate(self):
+        for runner in benchmark.RUNNERS:
+            with self.subTest(runner=runner.name):
+                verdicts = benchmark.aaVerdict({runner.name: [0.001, 0.015]})
+                self.assertEqual(verdicts[runner.name][1], benchmark.AA_VERDICT_OK)
+                verdicts = benchmark.aaVerdict({runner.name: [0.001, 0.025]})
+                self.assertEqual(verdicts[runner.name], (0.025, "repeat on a quieter machine"))
+        self.assertAlmostEqual(benchmark.aaSpread(1.0, 1.015), 0.015 / 1.0075)
+        # The A/A run is a second series of pairs of the same runner: a runner whose second series is 2.5 %
+        # slower is caught there, wamr-contour included. Call 0 is the checksum run, 1 to 4 the first series.
+        clock = FakeClock()
+        noise = lambda name, call: 0.025 if call in (5, 8) else 0.0  # the A/A series' t(N)s
+        executor = FakeExecutor(clock, {"wamr-contour": 0.001}, startup=0.0, noise=noise)
+        timer = benchmark.Timer(fakeCommandOf, executor, clock)
+        entry = benchmark.measureGuest(timer, [benchmark.runnerNamed("wamr-contour")], guest("g.wasm"), runs=2,
+                                       iterations=1000, aa=True)
+        self.assertGreater(entry["runners"]["wamr-contour"]["aa_spread"], benchmark.AA_SPREAD_LIMIT)
+
+    def test_gate_uses_shootout_only(self):
+        kernels = kernelsOf([0.9, 0.9])
+        kernels.update({f"m{index}": entry for index, entry in enumerate(kernelsOf([5.0, 9.0], group="micro").values())})
+        # The SIMD guest: no WAMR column, so no ratio, however slow the interpreter is.
+        kernels["simd"] = {"group": "micro", "runners": {"isoline-interpreter-tailcall": {"median": 50.0}}}
+        runners = [benchmark.runnerNamed("isoline-interpreter-tailcall"), benchmark.runnerNamed("wamr-contour")]
+        verdict = benchmark.barVerdict(kernels, runners, minimum=2)
+        self.assertAlmostEqual(verdict["rows"]["isoline-interpreter-tailcall"]["geomean"], 0.9)
+        self.assertEqual(verdict["rows"]["isoline-interpreter-tailcall"]["guests"], 2)
+        self.assertTrue(verdict["met"])
+        self.assertEqual(set(benchmark.ratiosOver(kernels, "isoline-interpreter-tailcall", "wamr-contour")),
+                         {"k0", "k1"})
+        self.assertFalse(benchmark.runnerNamed("wamr-contour").simd)
+        self.assertFalse(benchmark.runnerNamed("wamr-default").simd)
+        # measureGuest leaves the WAMR runners out of the SIMD guest.
+        clock = FakeClock()
+        executor = FakeExecutor(clock, {"isoline-interpreter-tailcall": 0.001, "wamr-contour": 0.001})
+        timer = benchmark.Timer(fakeCommandOf, executor, clock)
+        entry = benchmark.measureGuest(timer, runners, guest("micro-simd.wasm", "mvp,simd"), runs=1,
+                                       iterations=1, aa=False)
+        self.assertEqual(list(entry["runners"]), ["isoline-interpreter-tailcall"])
+
+    def test_geomean_bar(self):
+        # The cube root of 0.8 × 1.1 × 1.0 = 0.88.
+        self.assertAlmostEqual(benchmark.geomean([0.8, 1.1, 1.0]), 0.9583, places=4)
+        # A geomean below 1.00 is not the bar: every cell of a blocking row is (the owner's ruling).
+        runners = [benchmark.runnerNamed("isoline-interpreter-tailcall"), benchmark.runnerNamed("wamr-contour")]
+        verdict = benchmark.barVerdict(kernelsOf([0.8, 1.1, 0.9]), runners, minimum=3)
+        row = verdict["rows"]["isoline-interpreter-tailcall"]
+        self.assertAlmostEqual(row["geomean"], benchmark.geomean([0.8, 1.1, 0.9]))
+        self.assertEqual(row["worst"], "k1")
+        self.assertFalse(row["met"])
+        self.assertFalse(verdict["met"])
+        self.assertTrue(benchmark.barVerdict(kernelsOf([0.8, 0.95, 0.9]), runners, minimum=3)["met"])
+        # A cell counts only where its ratio plus its A/A spread (the larger of the two runners') is below 1.00.
+        kernels = kernelsOf([0.8, 0.95, 0.9])
+        kernels["k1"]["runners"]["wamr-contour"]["aa_spread"] = 0.06
+        verdict = benchmark.barVerdict(kernels, runners, minimum=3)
+        self.assertAlmostEqual(verdict["rows"]["isoline-interpreter-tailcall"]["cells"]["k1"]["spread"], 0.06)
+        self.assertFalse(verdict["met"])
+        kernels["k1"]["runners"]["wamr-contour"]["aa_spread"] = 0.04
+        self.assertTrue(benchmark.barVerdict(kernels, runners, minimum=3)["met"])
+
+    def test_only_the_blocking_rows_decide_the_bar(self):
+        # The rows a build ships are blocking; a dispatch no build makes its best is published, however slow.
+        kernels = kernelsOf([0.8, 0.9, 0.9])
+        for name, entry in kernelsOf([1.3, 1.3, 1.3], runner="isoline-interpreter-switch-gcc").items():
+            kernels[name]["runners"].update({k: v for k, v in entry["runners"].items() if k != "wamr-contour"})
+        ran = [benchmark.runnerNamed(name) for name in
+               ("isoline-interpreter-tailcall", "isoline-interpreter-switch-gcc", "wamr-contour")]
+        # A blocking row that did not run leaves the bar without a verdict.
+        self.assertIsNone(benchmark.barVerdict(kernels, list(benchmark.RUNNERS), minimum=3)["met"])
+        verdict = benchmark.barVerdict(kernels, ran, minimum=3)
+        self.assertEqual(verdict["rows"]["isoline-interpreter-switch-gcc"]["role"], "published")
+        self.assertFalse(verdict["rows"]["isoline-interpreter-switch-gcc"]["met"])
+        self.assertTrue(verdict["met"])
+        for entry in kernels.values():
+            for row in entry["runners"].values():
+                row.update({"iterations": 10, "cold_start": 0.01})
+        def reportOf(gate):
+            return benchmark.reportMarkdown({
+                "kernels": kernels, "runners": [r.name for r in ran], "bar": gate, "runs": 1, "aa": {},
+                "provenance": {"machine": {"machine": "x86_64"}, "flags": []}})
+        # The round trip is part of the bar: without it there is no verdict, with a missed one the bar is missed.
+        self.assertIn("): no verdict.", reportOf(verdict))
+        self.assertIn("**Round trip**: not measured", reportOf(verdict))
+        cell = {"against": "wamr-contour", "role": "blocking", "ratio": 0.99, "spread": 0.02, "met": False}
+        self.assertIn("): missed.", reportOf({**verdict, "round_trip": {"isoline-interpreter-tailcall": cell}}))
+        verdict["round_trip"] = {"isoline-interpreter-tailcall": {**cell, "ratio": 0.9, "met": True}}
+        report = reportOf(verdict)
+        self.assertIn("**Bar** (every blocking row below 1.00 on each shootout guest and in the round trip, its ratio "
+                      "plus its A/A spread): met.", report)
+        self.assertIn("**Round trip** isoline-interpreter-tailcall over wamr-contour: 0.900 ±2.0 % pass.", report)
+        self.assertIn("**Published row** isoline-interpreter-switch-gcc over wamr-contour: geomean 1.3000 over 3 "
+                      "shootout guests, worst k0 at 1.3000 (+0.0 % A/A), published.", report)
+        # The shipped dispatch of each build is the blocking row: tail calls under Clang and GCC 16, the threaded
+        # dispatch under GCC 14, Switch under MSVC (over the WAMR MSVC builds).
+        self.assertEqual({r.name for r in benchmark.RUNNERS if "blocking" in r.roles},
+                         {"isoline-interpreter-tailcall", "isoline-interpreter-tailcall-gcc",
+                          "isoline-interpreter-threaded-gcc14", "isoline-interpreter-switch-msvc"})
+        self.assertEqual(benchmark.runnerNamed("isoline-interpreter-switch-msvc").against, "wamr-contour-msvc")
+        self.assertEqual(benchmark.runnerNamed("wamr-contour-msvc").build, "msvc")
+        self.assertEqual({r.name for r in benchmark.RUNNERS if "published" in r.roles},
+                         {f"isoline-interpreter-{d}{c}" for d, c in (("switch", ""), ("switch", "-gcc"),
+                                                                     ("threaded", ""), ("threaded", "-gcc"))})
+
+    def test_run_refuses_a_tree_built_from_another_commit(self):
+        # Every tree carries the source it was built from (build's stamp); run takes binaries only from trees of
+        # the checkout's own commit and state, and records both in the JSON.
+        head = {"commit": "a" * 40, "dirty": False}
+        with tempfile.TemporaryDirectory() as directory:
+            trees = {"clang": pathlib.Path(directory) / "c", "gcc": pathlib.Path(directory) / "g"}
+            for tree in trees.values():
+                benchmark.writeStamp(tree, head)
+            runners = [benchmark.runnerNamed("isoline-interpreter-tailcall"),
+                       benchmark.runnerNamed("isoline-interpreter-threaded-gcc")]
+            self.assertEqual(benchmark.checkStamps(trees, runners, head),
+                             {"source": head, "trees": {"clang": head, "gcc": head}})
+            benchmark.writeStamp(trees["gcc"], {"commit": "b" * 40, "dirty": False})
+            with self.assertRaises(benchmark.Refused):
+                benchmark.checkStamps(trees, runners, head)
+            # A tree only a runner not selected comes from is not checked.
+            self.assertEqual(set(benchmark.checkStamps(trees, runners[:1], head)["trees"]), {"clang"})
+            benchmark.writeStamp(trees["clang"], {"commit": "a" * 40, "dirty": True})
+            with self.assertRaises(benchmark.Refused):
+                benchmark.checkStamps(trees, runners[:1], head)
+            (trees["clang"] / benchmark.STAMP_FILE).unlink()
+            with self.assertRaises(benchmark.Refused):
+                benchmark.checkStamps(trees, runners[:1], head)
+
+    def test_bar_refuses_too_few_shootout_guests(self):
+        self.assertEqual(benchmark.BAR_MINIMUM_SHOOTOUT_GUESTS, 19)
+        runners = [benchmark.runnerNamed("isoline-interpreter-tailcall"), benchmark.runnerNamed("wamr-contour")]
+        verdict = benchmark.barVerdict(kernelsOf([0.5] * 18), runners)
+        self.assertIsNone(verdict["met"])
+        self.assertEqual(verdict["rows"], {})
+        self.assertEqual(verdict["refused"], ["isoline-interpreter-tailcall has ratios over 18 shootout guests, "
+                                              "fewer than the 19 the bar is computed over"])
+        verdict = benchmark.barVerdict(kernelsOf([0.5] * 19), runners)
+        self.assertTrue(verdict["met"])
+        result = {"runs": 1, "runners": [r.name for r in runners], "kernels": kernelsOf([0.5] * 19), "aa": {},
+                  "bar": verdict, "provenance": {"machine": {"machine": "x86_64"}, "flags": []}}
+        for entry in result["kernels"].values():
+            for row in entry["runners"].values():
+                row.update({"iterations": 10, "cold_start": 0.01})
+        self.assertIn("**Blocking row** isoline-interpreter-tailcall over wamr-contour: geomean 0.5000 over 19",
+                      benchmark.reportMarkdown(result))
+        result["bar"] = benchmark.barVerdict(kernelsOf([0.5] * 18), runners)
+        self.assertIn("**No bar verdict**: isoline-interpreter-tailcall has ratios over 18",
+                      benchmark.reportMarkdown(result))
+
+    def test_cold_start_row(self):
+        clock = FakeClock()
+        executor = FakeExecutor(clock, {"isoline-reference": 0.001, "wamr-contour": 0.001}, startup=0.07)
+        timer = benchmark.Timer(fakeCommandOf, executor, clock)
+        runners = [benchmark.runnerNamed("isoline-reference"), benchmark.runnerNamed("wamr-contour")]
+        entry = benchmark.measureGuest(timer, runners, guest("shootout-sieve.wasm"), runs=3, iterations=10, aa=False)
+        for runner in ("isoline-reference", "wamr-contour"):
+            self.assertAlmostEqual(entry["runners"][runner]["cold_start"], 0.07)
+        result = {"runs": 3, "runners": [r.name for r in runners], "kernels": {"shootout-sieve": entry},
+                  "aa": {}, "bar": benchmark.barVerdict({"shootout-sieve": entry}, runners),
+                  "provenance": {"machine": {"machine": "x86_64"}, "flags": [{"flag": "-O2", "reason": ""}]}}
+        markdown = benchmark.reportMarkdown(result)
+        self.assertIn("### Cold start", markdown)
+        self.assertIn("| isoline-reference | 70.0 ms |", markdown)
+        self.assertIn("| wamr-contour | 70.0 ms |", markdown)
+
+    def test_guest_lock_is_checked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = pathlib.Path(directory)
+            (directory / "a.wasm").write_bytes(b"\0asm")
+            digest = hashlib.sha256(b"\0asm").hexdigest()
+            lock = directory / "guests.lock"
+            lock.write_text(f"# pins\na.wasm = {digest}\na.wasm.features = mvp\n")
+            self.assertEqual([g.file for g in benchmark.checkGuests(lock, directory)], ["a.wasm"])
+            (directory / "a.wasm").write_bytes(b"\0asm\1")
+            with self.assertRaisesRegex(benchmark.Refused, "is not the guest"):
+                benchmark.checkGuests(lock, directory)
+            (directory / "a.wasm").write_bytes(b"\0asm")
+            (directory / "b.wasm").write_bytes(b"\0asm")
+            with self.assertRaisesRegex(benchmark.Refused, "is not in"):
+                benchmark.checkGuests(lock, directory)
+            (directory / "b.wasm").unlink()
+            lock.write_text(f"a.wasm = {digest}\n")
+            with self.assertRaisesRegex(benchmark.Refused, "no features row"):
+                benchmark.checkGuests(lock, directory)
+        # The committed guests hold to their lock.
+        self.assertEqual(len(benchmark.checkGuests()), 25)
+
+    def test_wamr_patches_are_pinned(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = pathlib.Path(directory)
+            # Bytes, not text: a text write on Windows ends the line with CRLF, and the hash is of the bytes.
+            (directory / "one.patch").write_bytes(b"diff\n")
+            digest = hashlib.sha256(b"diff\n").hexdigest()
+            lock = directory / "patches.lock"
+            lock.write_text(f"contour.commit = abc\npatches = one.patch\nsha256.one.patch = {digest}\n")
+            self.assertEqual(benchmark.checkWamrPatches(lock, directory),
+                             {"contour_commit": "abc", "patches": {"one.patch": digest}})
+            (directory / "one.patch").write_bytes(b"diff changed\n")
+            with self.assertRaisesRegex(benchmark.Refused, "is not the patch"):
+                benchmark.checkWamrPatches(lock, directory)
+            lock.write_text("patches = one.patch\n")
+            with self.assertRaisesRegex(benchmark.Refused, "pins no SHA-256"):
+                benchmark.checkWamrPatches(lock, directory)
+        # The committed patches hold to their lock.
+        self.assertEqual(len(benchmark.checkWamrPatches()["patches"]), 2)
+
+    def test_flag_table_is_recorded(self):
+        recorded = benchmark.provenance(benchmark.checkGuests())
+        self.assertEqual([row["flag"] for row in recorded["flags"]], [flag.flag for flag in benchmark.FLAG_TABLE])
+        for flag in ("-O2", "-fno-lto", "-fcf-protection", "-D_FORTIFY_SOURCE=3", "-fstack-clash-protection",
+                     "-fstack-protector-strong", "-fPIE", "-pie", "-Wl,-z,relro", "-Wl,-z,now"):
+            self.assertIn(flag, [row["flag"] for row in recorded["flags"]])
+        self.assertNotIn("node", recorded["machine"])
+        compile = benchmark.flagsFor("compile", "x86_64")
+        self.assertLess(compile.index("-U_FORTIFY_SOURCE"), compile.index("-D_FORTIFY_SOURCE=3"))
+        self.assertIn("-fcf-protection", compile)
+        self.assertNotIn("-fcf-protection", benchmark.flagsFor("compile", "aarch64"))
+        self.assertNotIn("-pie", compile)
+        self.assertIn("-pie", benchmark.flagsFor("link", "x86_64"))
+        self.assertNotIn("-D_FORTIFY_SOURCE=3", benchmark.flagsFor("link", "x86_64"))
+        self.assertNotIn("-march=native", [row["flag"] for row in recorded["flags"]])
+        self.assertEqual(set(recorded["compilers"]), {build.name for build in benchmark.BUILDS})
+        for versions in recorded["compilers"].values():
+            self.assertLessEqual({"c", "cxx"}, set(versions))
+        # The MSVC row is timed under wine, whose version is recorded beside the compiler's.
+        self.assertIn("wine", recorded["compilers"]["msvc"])
+        # Each family takes its own rows: MSVC none of GCC's and Clang's, and they none of MSVC's.
+        msvc = benchmark.flagsFor("compile", "x86_64", family="msvc")
+        self.assertEqual(msvc[:3], ["/O2", "/Ob2", "/DNDEBUG"])
+        self.assertIn("/guard:cf", msvc)
+        self.assertNotIn("-O2", msvc)
+        self.assertNotIn("/O2", compile)
+        self.assertEqual(benchmark.flagsFor("link", "x86_64", family="msvc"),
+                         ["/guard:cf", "/OPT:REF", "/OPT:ICF", "/CETCOMPAT"])
+        self.assertIn("wasi-sdk", recorded["guest_compiler"])
+        self.assertEqual(recorded["wamr"]["commit"], "25bd7eb63e828e4bd242cc9b38d260b4b31c6605")
+        self.assertEqual(len(recorded["guests"]), 25)
+
+    def test_checksums_must_agree(self):
+        clock = FakeClock()
+        executor = FakeExecutor(clock, {"isoline-reference": 0.001, "wamr-contour": 0.001})
+        original = executor.run
+
+        def lying(command):
+            output = json.loads(original(command))
+            if command[0] == "wamr-contour":
+                output["checksum"] = 7
+            return json.dumps(output)
+
+        executor.run = lying
+        timer = benchmark.Timer(fakeCommandOf, executor, clock)
+        runners = [benchmark.runnerNamed("isoline-reference"), benchmark.runnerNamed("wamr-contour")]
+        with self.assertRaisesRegex(benchmark.Refused, "disagree"):
+            benchmark.measureGuest(timer, runners, guest("g.wasm"), runs=1, iterations=1, aa=False)
+
+    def test_wasmtime_checksum_is_unsigned(self):
+        runner = benchmark.runnerNamed("wasmtime")
+        self.assertEqual(benchmark.checksumOf(runner, "warning: experimental\n-1\n"), (1 << 64) - 1)
+        self.assertEqual(benchmark.checksumOf(benchmark.runnerNamed("wamr-contour"), '{"checksum": 5}'), 5)
+
+    def test_report_replaces_its_block(self):
+        with tempfile.TemporaryDirectory() as directory:
+            doc = pathlib.Path(directory) / "performance.md"
+            doc.write_text(f"# Performance\n\nbefore\n{benchmark.REPORT_BEGIN}\nold\n{benchmark.REPORT_END}\nafter\n")
+            benchmark.writeReport(doc, "new")
+            self.assertEqual(doc.read_text(), f"# Performance\n\nbefore\n{benchmark.REPORT_BEGIN}\nnew\n"
+                                              f"{benchmark.REPORT_END}\nafter\n")
+            doc.write_text("no markers\n")
+            with self.assertRaises(benchmark.Refused):
+                benchmark.writeReport(doc, "new")
+
+    def test_instruction_tolerance(self):
+        baseline = {"isoline-reference": {"a": 1000, "b": 1000}}
+        measured = {"isoline-reference": {"a": 1010, "b": 1011, "c": 5}}
+        self.assertEqual(benchmark.compareInstructions(baseline, measured),
+                         [("isoline-reference", "b", 1000, 1011), ("isoline-reference", "c", None, 5)])
+        self.assertEqual(benchmark.callgrindInstructions("events: Ir\nsummary: 12345\n"), 12345)
+        # The kernel's count leaves out what a run at 0 iterations counts: start, load, lowering.
+        self.assertEqual(benchmark.kernelInstructions(15000, 12000), 3000)
+        with self.assertRaises(benchmark.Refused):
+            benchmark.kernelInstructions(100, 200)
+
+    def test_merge_keeps_the_quieter_measurement(self):
+        def kernel(spread, time):
+            return {"group": "micro", "simd": False, "checksum": 1,
+                    "runners": {"wamr-contour": {"per_iteration": time, "aa_spread": spread, "pairs": [[1, 0]],
+                                                 "iterations": 1, "median": time, "cold_start": 0.0}}}
+        def run(kernels):
+            return {"runners": ["wamr-contour"], "kernels": kernels}
+        base = run({"a": kernel(0.05, 1.0), "b": kernel(0.01, 2.0)})
+        merged = benchmark.mergeRuns(base, [run({"a": kernel(0.03, 1.5), "b": kernel(0.02, 9.0)}),
+                                            run({"a": kernel(0.04, 7.0)})])
+        self.assertEqual(merged["kernels"]["a"]["runners"]["wamr-contour"]["per_iteration"], 1.5)
+        self.assertEqual(merged["kernels"]["b"]["runners"]["wamr-contour"]["per_iteration"], 2.0)
+        self.assertEqual(merged["merged"], {"a": 1, "b": 0})
+        self.assertEqual(merged["aa"]["wamr-contour"][1], benchmark.AA_VERDICT_REPEAT)
+        self.assertEqual(base["kernels"]["a"]["runners"]["wamr-contour"]["per_iteration"], 1.0)
+        with self.assertRaisesRegex(benchmark.Refused, "other runners"):
+            benchmark.mergeRuns(base, [{"runners": ["wasmtime"], "kernels": {}}])
+        with self.assertRaisesRegex(benchmark.Refused, "no row for"):
+            benchmark.mergeRuns(base, [run({"c": kernel(0.0, 1.0)})])
+
+    def test_call_instructions(self):
+        self.assertEqual(benchmark.callInstructions(5_000_000 + 1000 * 4_234, 5_000_000), 4_234)
+        self.assertEqual(benchmark.callInstructions(1_500, 1_000, invocations=100), 5)
+        with self.assertRaises(benchmark.Refused):
+            benchmark.callInstructions(1, 2)
+
+    def test_instruction_table(self):
+        instructions = {"wamr-contour": {"a.wasm": 200, "b.wasm": 100}, "isoline-interpreter-tailcall": {"a.wasm": 100}}
+        lines = benchmark.instructionsMarkdown(instructions, "wamr-contour")
+        self.assertIn("| a.wasm | 100 (0.50×) | 200 |", lines)
+        self.assertIn("| b.wasm | – | 100 |", lines)
+
+    def test_a_container_build_runs_in_its_image(self):
+        # GCC 14 is not the host's compiler: its tree is configured and built in a container, with the C++
+        # runtime linked statically, so that its binaries run on the host beside every other runner's.
+        gcc14 = benchmark.buildNamed("gcc14")
+        command = benchmark.inBuild(gcc14, ["cmake", "--version"])
+        self.assertEqual(command[:3], ["podman", "run", "--rm"])
+        self.assertIn(gcc14.container, command)
+        self.assertEqual(command[-2:], [gcc14.cmake, "--version"])
+        self.assertEqual(benchmark.inBuild(benchmark.buildNamed("clang"), ["cmake", "--version"]),
+                         ["cmake", "--version"])
+        configure = benchmark.configureCommand(gcc14, jobs=4, paceScheduler="", wamrArchive="")
+        self.assertIn("-DCMAKE_CXX_COMPILER=g++-14", configure)
+        linker = next(argument for argument in configure if argument.startswith("-DCMAKE_EXE_LINKER_FLAGS="))
+        self.assertIn("-static-libstdc++", linker)
+        self.assertIn("-pie", linker)
+        self.assertEqual(benchmark.buildNamed("gcc14").targets, ("isoline-benchmark",))
+        self.assertEqual(benchmark.runnerNamed("isoline-interpreter-threaded-gcc14").build, "gcc14")
+
+    def test_a_cross_build_takes_its_toolchain_and_launcher(self):
+        # MSVC's tree is configured with its toolchain file and its family's flags, and its binaries run through
+        # the tree's wine launcher, with their suffix.
+        msvc = benchmark.buildNamed("msvc")
+        configure = benchmark.configureCommand(msvc, jobs=4, paceScheduler="", wamrArchive="")
+        self.assertIn(f"-DCMAKE_TOOLCHAIN_FILE={benchmark.MSVC_TOOLCHAIN}", configure)
+        self.assertFalse(any(argument.startswith("-DCMAKE_CXX_COMPILER=") for argument in configure))
+        self.assertIn("-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded", configure)
+        self.assertIn("-DCMAKE_CXX_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG /Gw /Gy /guard:cf", configure)
+        self.assertEqual(msvc.targets, ("isoline-benchmark", "wamr-contour"))
+        commandOf = benchmark.commandFactory({"msvc": pathlib.Path("/m")}, None)
+        g = guest("shootout-fib2.wasm")
+        path = str(benchmark.GUESTS / "shootout-fib2.wasm")
+        # Without a display, which wine would otherwise load its graphics driver for at every start.
+        unset = ["env", "-u", "DISPLAY", "-u", "WAYLAND_DISPLAY"]
+        self.assertEqual(commandOf(benchmark.runnerNamed("isoline-interpreter-switch-msvc"), g, 5, 1),
+                         [*unset, str(pathlib.Path("/m")) + "/wine-run.sh",
+                          str(pathlib.Path("/m") / "benchmarks/isoline-benchmark.exe"), path, "5", "--engine",
+                          "interpreter", "--dispatch", "switch"])
+        self.assertEqual(commandOf(benchmark.runnerNamed("wamr-contour-msvc"), g, 0, 3)[len(unset) + 1:],
+                         [str(pathlib.Path("/m") / "benchmarks/wamr/wamr-contour/isoline-benchmark-wamr.exe"), path,
+                          "0", "--invocations", "3"])
+        # Its session keeps one wineserver for the tree's prefix, once any running one has gone.
+        self.assertEqual([benchmark.inTree(part, "/m") for part in msvc.session][:2],
+                         ["env", "WINEPREFIX=/m/wineprefix"])
+        self.assertEqual(msvc.counter, "perf")
+
+    def test_instruction_counters(self):
+        # A kernel row is the count at the counter's iterations less the one at 0, per iteration.
+        self.assertEqual(benchmark.kernelInstructions(1500, 500), 1000)
+        self.assertEqual(benchmark.kernelInstructions(10_000_500, 500, iterations=10), 1_000_000)
+        with self.assertRaises(benchmark.Refused):
+            benchmark.kernelInstructions(400, 500, iterations=10)
+        # perf stat -x, writes CSV: the count, the unit, the event.
+        perf = "# started on Sat Nov 28 23:00:00 2026\n\n7387923,,instructions:u,4396836,100.00,,\n"
+        self.assertEqual(benchmark.perfInstructions(perf), 7387923)
+        with self.assertRaises(benchmark.Refused):
+            benchmark.perfInstructions("# started\n")
+        self.assertEqual(benchmark.callgrindInstructions("events: Ir\nsummary: 1234\n"), 1234)
+        # Every build names a counter of the table; one whose process start varies runs more iterations.
+        for build in benchmark.BUILDS:
+            self.assertIn(build.counter, benchmark.INSTRUCTION_COUNTERS)
+        self.assertEqual(benchmark.INSTRUCTION_COUNTERS["callgrind"].iterations, benchmark.INSTRUCTION_ITERATIONS)
+        self.assertGreater(benchmark.INSTRUCTION_COUNTERS["perf"].iterations, 1)
+
+    def test_instruction_matrix(self):
+        # The blocking rows' instruction ratios over their baselines, per shootout guest and for the round trip;
+        # a cell at or above the target (instructions undershoot time) is a miss to tune.
+        counts = {"wamr-contour": {"shootout-a": 100, "shootout-b": 100, "micro-c": 100,
+                                   benchmark.CALL_INSTRUCTION_ROW: 1000},
+                  "isoline-interpreter-tailcall": {"shootout-a": 90, "shootout-b": 96, "micro-c": 500,
+                                                   benchmark.CALL_INSTRUCTION_ROW: 1500},
+                  "isoline-interpreter-switch": {"shootout-a": 200, "shootout-b": 200}}
+        rows, misses = benchmark.instructionMatrix(counts, list(benchmark.RUNNERS))
+        self.assertEqual(set(rows), {"isoline-interpreter-tailcall"})
+        self.assertEqual(rows["isoline-interpreter-tailcall"],
+                         {"shootout-a": 0.9, "shootout-b": 0.96, benchmark.CALL_INSTRUCTION_ROW: 1.5})
+        self.assertEqual(misses, [("isoline-interpreter-tailcall", benchmark.CALL_INSTRUCTION_ROW, 1.5),
+                                  ("isoline-interpreter-tailcall", "shootout-b", 0.96)])
+        self.assertEqual(benchmark.INSTRUCTION_TARGET, 0.95)
+        # --update merges the runners it measured into the baseline, keeping the others.
+        self.assertEqual(benchmark.mergedInstructions({"a": {"x": 1}, "b": {"x": 2}}, {"b": {"x": 3}}),
+                         {"a": {"x": 1}, "b": {"x": 3}})
+
+    def test_runner_commands(self):
+        commandOf = benchmark.commandFactory({"clang": pathlib.Path("/c"), "gcc": pathlib.Path("/g")},
+                                             pathlib.Path("/w/wasmtime"))
+        g = guest("shootout-fib2.wasm")
+        path = str(benchmark.GUESTS / "shootout-fib2.wasm")
+        # The binaries' paths as this platform spells them (backslashes on Windows).
+        isoline = str(pathlib.Path("/g") / "benchmarks/isoline-benchmark")
+        wamr = str(pathlib.Path("/c") / "benchmarks/wamr/wamr-contour/isoline-benchmark-wamr")
+        self.assertEqual(commandOf(benchmark.runnerNamed("isoline-interpreter-switch-gcc"), g, 5, 1),
+                         [isoline, path, "5", "--engine", "interpreter", "--dispatch", "switch"])
+        self.assertEqual(commandOf(benchmark.runnerNamed("isoline-interpreter-threaded"), g, 5, 1),
+                         [str(pathlib.Path("/c") / "benchmarks/isoline-benchmark"), path, "5", "--engine",
+                          "interpreter", "--dispatch", "threaded"])
+        self.assertEqual(commandOf(benchmark.runnerNamed("isoline-interpreter-tailcall-gcc"), g, 5, 1),
+                         [isoline, path, "5", "--engine", "interpreter", "--dispatch", "tailcall"])
+        self.assertEqual(commandOf(benchmark.runnerNamed("wamr-contour"), g, 5, 3),
+                         [wamr, path, "5", "--invocations", "3"])
+        self.assertEqual(commandOf(benchmark.runnerNamed("wasmtime"), g, 5, 1),
+                         [str(pathlib.Path("/w/wasmtime")), "run", "-C", "cache=n", "--invoke", "run", path, "5"])
+        with self.assertRaises(benchmark.Refused):
+            commandOf(benchmark.runnerNamed("wasmtime"), g, 0, 10)
+
+    def test_an_invalid_cell_stays_out_of_the_geomean(self):
+        # A time per iteration that is not positive (t(N) - t(0) under load) is no ratio: its cell is invalid and
+        # missed, the geomean and the worst cell are over the others, and neither the bar nor the report raises.
+        runners = [benchmark.runnerNamed("isoline-interpreter-tailcall"), benchmark.runnerNamed("wamr-contour")]
+        kernels = kernelsOf([0.8, 0.9, 0.7])
+        kernels["k1"]["runners"]["isoline-interpreter-tailcall"]["per_iteration"] = -0.38e-3
+        kernels["k2"]["runners"]["wamr-contour"]["per_iteration"] = 0.0
+        self.assertEqual(benchmark.ratiosOver(kernels, "isoline-interpreter-tailcall", "wamr-contour"),
+                         {"k0": 0.8, "k1": None, "k2": None})
+        verdict = benchmark.barVerdict(kernels, runners, minimum=3)
+        row = verdict["rows"]["isoline-interpreter-tailcall"]
+        self.assertEqual(row["invalid"], ["k1", "k2"])
+        self.assertTrue(row["cells"]["k1"]["invalid"])
+        self.assertIsNone(row["cells"]["k1"]["ratio"])
+        self.assertAlmostEqual(row["geomean"], 0.8)
+        self.assertEqual(row["worst"], "k0")
+        self.assertFalse(row["met"])
+        self.assertFalse(verdict["met"])
+        # Every cell invalid: no geomean, no worst cell, no exception.
+        for entry in kernels.values():
+            entry["runners"]["wamr-contour"]["per_iteration"] = -1.0
+        row = benchmark.barVerdict(kernels, runners, minimum=3)["rows"]["isoline-interpreter-tailcall"]
+        self.assertIsNone(row["geomean"])
+        self.assertIsNone(row["worst"])
+        result = {"date": "", "runs": 1, "runners": [r.name for r in runners], "kernels": kernels,
+                  "bar": benchmark.barVerdict(kernels, runners, minimum=3),
+                  "provenance": {"machine": {"machine": "x"}, "flags": []}}
+        for entry in kernels.values():
+            for row in entry["runners"].values():
+                row.update(iterations=1, cold_start=0.0)
+        self.assertIn("invalid", benchmark.reportMarkdown(result))
+
+    def test_a_run_keeps_its_samples_and_survives_a_failure(self):
+        # The samples are on disk after every runner's pair and every guest; a guest that fails is recorded and
+        # skipped, and the verdicts over what was measured never raise.
+        clock = FakeClock()
+        executor = FakeExecutor(clock, {"isoline-interpreter-tailcall": 0.002, "wamr-contour": 0.004})
+        run = executor.run
+
+        def failing(command):
+            if command[1] == "broken.wasm" and executor.calls.get(command[0], 0) >= 6:
+                raise OSError("the runner crashed")
+            return run(command)
+        executor.run = failing
+        timer = benchmark.Timer(fakeCommandOf, executor, clock)
+        runners = [benchmark.runnerNamed("isoline-interpreter-tailcall"), benchmark.runnerNamed("wamr-contour")]
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "run.samples.json"
+            log = benchmark.SampleLog(path, runners, {"commit": "c", "dirty": False})
+            writes = []
+            write = log.write
+            log.write = lambda: (write(), writes.append(json.loads(path.read_text())))
+            kernels = benchmark.measureGuests(timer, runners, [guest("shootout-fib2.wasm"), guest("broken.wasm")],
+                                              2, lambda g: 10, True, 1.0, log)
+            self.assertEqual(list(kernels), ["shootout-fib2"])
+            # Two series of two rounds of two runners: eight pairs, then the guest, for the first guest.
+            self.assertEqual([w["in_progress"]["series"] for w in writes[:8]], ["first"] * 4 + ["repeat"] * 4)
+            self.assertEqual(len(writes[3]["in_progress"]["pairs"]["wamr-contour"]), 2)
+            self.assertIsNone(writes[8]["in_progress"])
+            self.assertIn("shootout-fib2", writes[8]["kernels"])
+            saved = json.loads(path.read_text())
+            self.assertEqual(saved["runners"], ["isoline-interpreter-tailcall", "wamr-contour"])
+            self.assertIn("broken", saved["failed"])
+            self.assertIn("the runner crashed", saved["failed"]["broken"])
+            self.assertIn("shootout-fib2", saved["kernels"])
+        # The verdicts record an error instead of raising it.
+        broken = {"g": {"group": "shootout", "runners": {"wamr-contour": {}, "isoline-interpreter-tailcall": {}}}}
+        aa, bar, errors = benchmark.verdictsOf(broken, runners, True)
+        self.assertEqual(aa, {"isoline-interpreter-tailcall": (0.0, benchmark.AA_VERDICT_OK),
+                              "wamr-contour": (0.0, benchmark.AA_VERDICT_OK)})
+        self.assertIsNone(bar)
+        self.assertTrue(errors[0].startswith("bar: KeyError"))
+
+    def test_the_round_trip_interleaves_and_has_its_own_spread(self):
+        # Every round runs each runner once in turn; the per-call time is the median of the runner's own clock,
+        # and the A/A spread that of the two series' medians.
+        clock = FakeClock()
+        calls = []
+        invokeNs = {"isoline-interpreter-tailcall": [90, 91, 92, 100], "wamr-contour": [100, 100, 100, 104]}
+
+        class Executor:
+            def run(self, command):
+                calls.append(command[0])
+                ns = invokeNs[command[0]][sum(1 for c in calls if c == command[0]) - 1]
+                return json.dumps({"checksum": 1, "load_ns": 1, "invoke_ns": ns * 1000})
+
+        runners = [benchmark.runnerNamed("isoline-interpreter-tailcall"), benchmark.runnerNamed("wamr-contour")]
+        timer = benchmark.Timer(fakeCommandOf, Executor(), clock)
+        measured = benchmark.measureCalls(timer, runners, guest("micro-loop.wasm"), 1000, 2)
+        self.assertEqual(calls, ["isoline-interpreter-tailcall", "wamr-contour"] * 4)
+        self.assertAlmostEqual(measured["isoline-interpreter-tailcall"]["per_call"], 91.5e-9)
+        self.assertAlmostEqual(measured["wamr-contour"]["aa_spread"], aaOf(100, 102))
+        cells = benchmark.roundTripVerdict(measured, runners)
+        cell = cells["isoline-interpreter-tailcall"]
+        self.assertEqual(cell["against"], "wamr-contour")
+        self.assertAlmostEqual(cell["ratio"], 91.5 / 100.0)
+        self.assertAlmostEqual(cell["spread"], aaOf(90.5, 96))
+        self.assertTrue(cell["met"])
+
+    def test_lanes_combine_into_one_bar(self):
+        # Each lane's row keeps its own cells and round trip; the bar is met where every blocking row is, round
+        # trip included; a lane's failed guest or a missing round trip is a problem, not a pass.
+        def lane(runner, ratios, roundTrip, baseline="wamr-contour"):
+            runners = [benchmark.runnerNamed(runner), benchmark.runnerNamed(baseline)]
+            bar = benchmark.barVerdict(kernelsOf(ratios, baseline=baseline, runner=runner), runners, minimum=2)
+            bar["round_trip"] = {runner: {"against": baseline, "role": "blocking", "ratio": roundTrip,
+                                          "spread": 0.01, "met": roundTrip + 0.01 < 1.0}}
+            return {"bar": bar, "failed": {}, "errors": []}
+        lanes = {"clang": lane("isoline-interpreter-tailcall", [0.8, 0.9], 0.9),
+                 "msvc": lane("isoline-interpreter-switch-msvc", [0.5, 0.6], 0.3, baseline="wamr-contour-msvc")}
+        # Every blocking row must have run in some lane: two lanes of four leave the bar missed.
+        combined = benchmark.combineLanes(lanes)
+        self.assertFalse(combined["met"])
+        self.assertEqual(combined["problems"], ["isoline-interpreter-tailcall-gcc: no lane ran this blocking row",
+                                                "isoline-interpreter-threaded-gcc14: no lane ran this blocking row"])
+        lanes["gcc16"] = lane("isoline-interpreter-tailcall-gcc", [0.8, 0.9], 0.9)
+        lanes["gcc14"] = lane("isoline-interpreter-threaded-gcc14", [0.8, 0.9], 0.9)
+        combined = benchmark.combineLanes(lanes)
+        self.assertEqual(combined["problems"], [])
+        self.assertTrue(combined["met"])
+        self.assertEqual(combined["rows"]["isoline-interpreter-switch-msvc"]["lane"], "msvc")
+        table = benchmark.combinedMarkdown(combined)
+        self.assertIn("| round trip | 0.300 ±1.0 % pass | 0.900 ±1.0 % pass | 0.900 ±1.0 % pass | "
+                      "0.900 ±1.0 % pass |", table)
+        lanes["clang"] = lane("isoline-interpreter-tailcall", [0.8, 0.9], 0.995)
+        self.assertFalse(benchmark.combineLanes(lanes)["met"])
+        lanes["clang"] = lane("isoline-interpreter-tailcall", [0.8, 0.9], 0.9)
+        lanes["clang"]["failed"] = {"k1": "OSError: crashed"}
+        combined = benchmark.combineLanes(lanes)
+        self.assertFalse(combined["met"])
+        self.assertEqual(combined["problems"], ["clang: k1 failed: OSError: crashed"])
+
+    def test_a_repeat_whose_median_is_not_positive_is_invalid(self):
+        # A first median of 0.9 ms and a repeat of -1.5 ms is no A/A spread of 0 but a measurement error: the cell is
+        # invalid, missed and out of the geomean, and the bar is not met.
+        self.assertEqual(benchmark.aaSpread(0.9e-3, -1.5e-3), float("inf"))
+        self.assertEqual(benchmark.aaSpread(-1.5e-3, 0.9e-3), float("inf"))
+        self.assertEqual(benchmark.aaSpread(0.9e-3, 0.0), float("inf"))
+        runners = [benchmark.runnerNamed("isoline-interpreter-tailcall"), benchmark.runnerNamed("wamr-contour")]
+        kernels = kernelsOf([0.9, 0.8, 0.8])
+        kernels["k0"]["runners"]["isoline-interpreter-tailcall"]["aa_spread"] = benchmark.aaSpread(0.9e-3, -1.5e-3)
+        self.assertFalse(benchmark.validCell(kernels["k0"], "isoline-interpreter-tailcall", "wamr-contour"))
+        verdict = benchmark.barVerdict(kernels, runners, minimum=3)
+        row = verdict["rows"]["isoline-interpreter-tailcall"]
+        self.assertEqual(row["invalid"], ["k0"])
+        self.assertAlmostEqual(row["geomean"], 0.8)
+        self.assertFalse(row["met"])
+        self.assertFalse(verdict["met"])
+        # The same for the baseline's repeat, and for the round trip.
+        kernels = kernelsOf([0.9, 0.8, 0.8])
+        kernels["k1"]["runners"]["wamr-contour"]["aa_spread"] = benchmark.aaSpread(1e-3, -1e-3)
+        self.assertFalse(benchmark.barVerdict(kernels, runners, minimum=3)["met"])
+        calls = {"isoline-interpreter-tailcall": {"per_call": 90e-9, "aa_spread": benchmark.aaSpread(90e-9, -1e-9)},
+                 "wamr-contour": {"per_call": 100e-9, "aa_spread": 0.01}}
+        cell = benchmark.roundTripVerdict(calls, runners)["isoline-interpreter-tailcall"]
+        self.assertIsNone(cell["ratio"])
+        self.assertFalse(cell["met"])
+        self.assertEqual(benchmark.formatCell(cell), "invalid")
+        # The A/A verdict of such a runner asks for a repeat.
+        self.assertEqual(benchmark.aaVerdict({"wamr-contour": [0.001, float("inf")]})["wamr-contour"][1],
+                         benchmark.AA_VERDICT_REPEAT)
+
+    def test_merge_never_prefers_an_invalid_measurement(self):
+        def kernel(spread, time):
+            return {"group": "shootout", "simd": False, "checksum": 1,
+                    "runners": {"wamr-contour": {"per_iteration": time, "aa_spread": spread, "pairs": [[1, 0]],
+                                                 "iterations": 1, "median": time, "cold_start": 0.0}}}
+        def run(kernels):
+            return {"runners": ["wamr-contour"], "kernels": kernels}
+        invalid = benchmark.aaSpread(1e-3, -1e-3)
+        base = run({"a": kernel(0.02, 1.0), "b": kernel(invalid, 2.0), "c": kernel(0.01, -1.0)})
+        merged = benchmark.mergeRuns(base, [run({"a": kernel(invalid, 1.5), "b": kernel(0.05, 3.0),
+                                                 "c": kernel(0.03, 4.0)})])
+        # An invalid re-run never replaces a valid measurement, however small it reads; a valid one always
+        # replaces an invalid one, whatever its spread.
+        self.assertEqual(merged["merged"], {"a": 0, "b": 1, "c": 1})
+        merged = benchmark.mergeRuns(base, [run({"b": kernel(invalid, 5.0), "c": kernel(0.0, -2.0)})])
+        self.assertEqual(merged["merged"], {"a": 0, "b": 0, "c": 0})
+
+
+def aaOf(first, second):
+    """The A/A spread of two medians."""
+    return abs(first - second) / ((first + second) / 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

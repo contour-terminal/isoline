@@ -10,6 +10,10 @@ endif()
 if(ISOLINE_C_API)
     add_subdirectory(c)
 endif()
+# The differential harness: every engine on the same modules, and Wasmtime as the oracle.
+add_subdirectory(differential)
+# The module generator and the fuzz targets, on the differential harness.
+add_subdirectory(fuzz)
 
 # The spec runner's self-test: a script with wrong assertions the runner must report and fail on.
 # Two are wrong in their values (1 + 2 is not 4, and dividing by zero is no overflow). The rest pin
@@ -399,6 +403,26 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME check-conformance-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-conformance_test.py")
     set_tests_properties(check-conformance-selftest PROPERTIES LABELS lint)
+    # The Spectre select survives optimization (docs/interpreter.md, "Spectre"): every memory-0 load and
+    # store and every bulk operation of an optimized ELF build feeds its access from a sign select under every
+    # dispatch it builds: the tail-call handlers, the threaded dispatch's labels and the switch loop's cases
+    # (scripts/check-spectre-select.py, which traces the select's value to the access's address),
+    # and the checker's own fixtures. Unoptimized, sanitized or coverage builds keep the mask's arithmetic as
+    # written, so only an optimized one can lose it. Switch is built always, so every optimized ELF build runs it.
+    add_test(NAME check-spectre-select-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-spectre-select_test.py")
+    set_tests_properties(check-spectre-select-selftest PROPERTIES LABELS lint)
+    get_property(isolineDispatchNames GLOBAL PROPERTY ISOLINE_INTERPRETER_DISPATCH_NAMES)
+    find_program(ISOLINE_OBJDUMP NAMES objdump llvm-objdump)
+    if(isolineDispatchNames AND ISOLINE_OBJDUMP AND NOT WIN32 AND NOT APPLE
+       AND CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$" AND NOT ISOLINE_SANITIZE
+       AND NOT ISOLINE_COVERAGE)
+        add_test(NAME interpreter-spectre-select
+                 COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-spectre-select.py"
+                         --objdump "${ISOLINE_OBJDUMP}" --dispatches "${isolineDispatchNames}"
+                         --object "$<TARGET_OBJECTS:isoline_core>")
+        set_tests_properties(interpreter-spectre-select PROPERTIES LABELS "lint;interpreter")
+    endif()
     # The pinned-tool fetcher's lock rows, digest check and cache, on fixture archives: offline.
     add_test(NAME fetch-tools-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/fetch-tools_test.py")
@@ -567,6 +591,14 @@ if(NOT CMAKE_CROSSCOMPILING AND ISOLINE_CONTRACTS_PATH STREQUAL "native")
                      "-DREFUSED_FLAGS=${PROJECT_BINARY_DIR}/isoline-contract-refused-flags.txt"
                      -P "${PROJECT_SOURCE_DIR}/cmake/IsolineContractFlags.cmake")
     set_tests_properties(contract-flags-current PROPERTIES LABELS lint FAIL_REGULAR_EXPRESSION "CMake Error")
+    # The differential corpus generator's entropy, smith flags and validation, with a stand-in wasm-tools.
+    add_test(NAME make-differential-corpus-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/make-differential-corpus_test.py")
+    set_tests_properties(make-differential-corpus-selftest PROPERTIES LABELS lint)
+    # The benchmark script's statistics, gates, pins and report, with fake runners and a fake clock: offline.
+    add_test(NAME benchmark-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/benchmark_test.py")
+    set_tests_properties(benchmark-selftest PROPERTIES LABELS lint)
 endif()
 
 # How long the text memory suite may run before its timeout stops it: five minutes natively. Under ASan
@@ -614,7 +646,12 @@ if(NOT ISOLINE_SANITIZE STREQUAL "thread")
     # them, a Windows release build included (clangcl-cross-release, under wine).
     # It measures memory bounds, so it runs under the build's memory cap (cmake/IsolineCappedTest.cmake).
     isoline_add_capped_test(NAME isoline_memory_test TARGET isoline_memory_test LABELS unit
-        ARGS "$<IF:$<AND:$<BOOL:${MSVC}>,$<CONFIG:Debug>>,~[host-memory]~[branch-cost],~[branch-cost]>")
+        ARGS "$<IF:$<AND:$<BOOL:${MSVC}>,$<CONFIG:Debug>>,~[host-memory]~[branch-cost]~[lowering-bounds],~[branch-cost]~[lowering-bounds]>")
+    # The [lowering-bounds] case lowers the interpreter's hostile shapes, bodies of up to 7 MB, each twice where
+    # it passes the default compile budget: about three minutes under ASan, so a test of its own beside the
+    # rest of the suite, under the same caps.
+    isoline_add_capped_test(NAME isoline_lowering_bounds_test TARGET isoline_memory_test LABELS unit
+        ARGS "[lowering-bounds]")
     # The [branch-cost] cases bound validation time: branches whose labels carry a thousand operands,
     # which typed per operand per branch take about 18 s on clang-release, and far longer under a sanitizer
     # or an emulator. Checked in place, as the validator does, they take seconds, which the timeout holds
@@ -676,3 +713,59 @@ if(UNIX AND NOT CMAKE_CROSSCOMPILING AND Python3_Interpreter_FOUND)
     set_tests_properties(cli-binary-to-terminal PROPERTIES LABELS unit
                          PASS_REGULAR_EXPRESSION "a binary is not written to a terminal")
 endif()
+
+# The host-stack rows: unit cases run again under a small main-thread stack.
+include("${CMAKE_CURRENT_SOURCE_DIR}/stack/StackLimit.cmake")
+
+# The contract checks of the unit tests: each case tagged [.contract] in isoline_test violates one
+# Require on purpose, which ends its process, so the unit run hides it and it runs here, alone in a
+# process. Their names start with "Contract.", so no wildcard over an area ("Instantiate.*") reaches
+# them. A row passes on the Require's own text, so ending for any other reason fails it, as does a
+# case that survives (its FAIL names SURVIVED). The row is the case, then the Require's condition as
+# a regular expression.
+set(isolineContractRows
+    "Contract.Instantiate.codeMustMatchTheExecutor|engineOf\\(code\\.get\\(\\)\\) == executor\\.engine\\(\\)"
+    "Contract.Instantiate.nullCodeNeedsTheReference|engineOf\\(code\\.get\\(\\)\\) == executor\\.engine\\(\\)"
+    "Contract.Instantiate.referenceCodeIsNull|code == nullptr \\|\\| code->engine\\(\\) != ExecutionEngine::Reference"
+    "Contract.PollGate.observedPollNeedsTheStoresCountdown|stepsLeft == reload\\(\\)"
+    "Contract.PollGate.commitWithinTheBudget|stepsLeft <= _maxSteps"
+    "Contract.SlotCodec.storeIntoItsWidth|slots\\.size\\(\\) == width"
+    "Contract.SlotCodec.loadFromItsWidth|slots\\.size\\(\\) == width"
+    "Contract.SlotCodec.nullHeapIsTheInstances|typeIndex < instanceTypes\\.size\\(\\)"
+    "Contract.Code.everyContainerUsesTheArena|allocateFrom\\(_arena\\.get\\(\\), _functions\\)"
+    "Contract.CountingArena.releaseOnlyWhatIsReserved|bytes <= _reserved"
+    "Contract.HostCall.onlyHostFunctions|function\\.host != nullptr"
+    "Contract.HostCall.argumentsAsWideAsTheParams|args\\.size\\(\\) == type\\.params\\.size\\(\\)"
+    "Contract.HostCall.resultsAsWideAsTheResults|results\\.size\\(\\) == type\\.results\\.size\\(\\)"
+    "Contract.RawValue.globalAssignsItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
+    "Contract.Store.addGlobalOfItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
+    "Contract.Store.grownMemoryKeepsItsTail|keepsItsTail\\(\\*_memory\\)"
+    "Contract.Lowering.dispatchMustBeAvailable|isAvailable\\(config\\.dispatch\\)"
+    "Contract.Listing.wholeOperations|row\\.words <= code\\.size\\(\\)"
+    "Contract.Interpreter.dispatchMustBeAvailable|isAvailable\\(dispatch\\)"
+    "Contract.Engine.interpreterDispatchMustBeAvailable|engines::rowOf\\(_config\\.engine\\)->dispatch == engines::DispatchUse::None \\|\\| interpreter::isAvailable\\(_config\\.dispatch\\)"
+    "Contract.Engine.knownEngine|engines::rowOf\\(_config\\.engine\\) != nullptr")
+set(isolineContractCases)
+foreach(contract IN LISTS isolineContractRows)
+    string(FIND "${contract}" "|" separator)
+    string(SUBSTRING "${contract}" 0 ${separator} contractCase)
+    math(EXPR textBegin "${separator} + 1")
+    string(SUBSTRING "${contract}" ${textBegin} -1 contractText)
+    list(APPEND isolineContractCases "${contractCase}")
+    # The target's name, not its file: only then does CMake run it through CMAKE_CROSSCOMPILING_EMULATOR
+    # (qemu, wine) where the tests are cross-compiled.
+    add_test(NAME ${contractCase} COMMAND isoline_test "${contractCase}")
+    set_tests_properties(${contractCase} PROPERTIES
+                         LABELS unit
+                         PASS_REGULAR_EXPRESSION "Precondition failed\\. ${contractText}"
+                         FAIL_REGULAR_EXPRESSION "SURVIVED")
+endforeach()
+# Every [.contract] case of isoline_test has a row above, and every row a case: a case without a row
+# would never run.
+string(REPLACE ";" "," isolineContractCaseList "${isolineContractCases}")
+# A cross build's emulator runs the binary there too; a list, passed with | between its items.
+string(REPLACE ";" "|" isolineTestEmulator "${CMAKE_CROSSCOMPILING_EMULATOR}")
+add_test(NAME contract-rows-complete
+         COMMAND ${CMAKE_COMMAND} -DTEST_BINARY=$<TARGET_FILE:isoline_test> "-DTEST_EMULATOR=${isolineTestEmulator}"
+                 "-DEXPECTED=${isolineContractCaseList}" -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckContractRows.cmake")
+set_tests_properties(contract-rows-complete PROPERTIES LABELS unit)

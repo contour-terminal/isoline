@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <catch2/catch_test_macros.hpp>
+
+#include <array>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "SpecEngine.hpp"
+#include <isoline/Features.hpp>
+#include <isoline/api/ExecutionEngines.hpp>
+#include <isoline/interpreter/Dispatch.hpp>
+#include <isoline/interpreter/DispatchAvailability.hpp>
+#include <isoline/runtime/ExecutionMode.hpp>
+
+using isoline::FeatureSet;
+using isoline::interpreter::bestDispatch;
+using isoline::runtime::ExecutionEngine;
+using isoline::spectest::parseOptions;
+using isoline::spectest::SpecEngine;
+
+namespace
+{
+
+/// The options of a command line, as main() hands them over.
+[[nodiscard]] auto parsed(std::vector<char const*> const& arguments)
+{
+    return parseOptions(std::span { arguments });
+}
+
+} // namespace
+
+TEST_CASE("SpecEngine.optionsNameTheEngine")
+{
+    auto const* const interpreterRow = isoline::api::engines::rowOf(ExecutionEngine::Interpreter);
+    auto const reference = parsed({ "--features", "wasm3" });
+    REQUIRE(reference.has_value());
+    CHECK(reference->features == FeatureSet::wasm3());
+    CHECK(reference->engine.row->engine == ExecutionEngine::Reference);
+    auto const named = parsed({ "--engine", "reference", "--features", "all" });
+    REQUIRE(named.has_value());
+    CHECK(named->features == FeatureSet::all());
+    CHECK(named->engine.row->engine == ExecutionEngine::Reference);
+    auto const interpreter = parsed({ "--features", "wasm3", "--engine", "interpreter" });
+    REQUIRE(interpreter.has_value());
+    CHECK(interpreter->engine == SpecEngine { .row = interpreterRow, .dispatch = bestDispatch() });
+    for (auto const& [dispatch, name]: isoline::interpreter::configured::DispatchNames)
+    {
+        if (!isoline::interpreter::isAvailable(dispatch))
+            continue;
+        auto const spelled = std::string { name };
+        auto const chosen =
+            parsed({ "--dispatch", spelled.c_str(), "--engine", "interpreter", "--features", "wasm3" });
+        REQUIRE(chosen.has_value());
+        CHECK(chosen->engine == SpecEngine { .row = interpreterRow, .dispatch = dispatch });
+    }
+}
+
+TEST_CASE("SpecEngine.refusesWhatNamesNoRun")
+{
+    for (auto const& arguments: std::to_array<std::vector<char const*>>({
+             {},
+             { "--engine", "interpreter" },
+             { "--features" },
+             { "--features", "wasm4" },
+             { "--features", "wasm3", "--engine", "jit" },
+             { "--features", "wasm3", "--dispatch", "computed" },
+             { "--features", "wasm3", "--dispatch", "switch" },
+             { "--features", "wasm3", "--engine", "reference", "--dispatch", "switch" },
+             { "--features", "wasm3", "--features", "all" },
+             { "--features", "wasm3", "--engine", "interpreter", "--engine", "interpreter" },
+             { "--features",
+               "wasm3",
+               "--engine",
+               "interpreter",
+               "--dispatch",
+               "switch",
+               "--dispatch",
+               "switch" },
+             { "--features", "wasm3", "--fast" },
+         }))
+    {
+        INFO(arguments.size() << " arguments");
+        CHECK_FALSE(parsed(arguments).has_value());
+    }
+}

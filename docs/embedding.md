@@ -34,14 +34,22 @@ auto results = std::array<Value, 1> {};
 auto const called = instance->call(*instance->function("run"), args, results);
 ```
 
-1. **`Engine`** holds an `EngineConfig` and nothing else: the features modules are decoded and
-   validated with, the execution engine and mode, the `LoadLimits`, and the `StoreLimits` every store
-   made for it keeps to unless it overrides them (`StoreOptions`). The feature set must be closed over
-   its prerequisites (checked); `FeatureSet::withPrerequisites()` closes one.
-2. **`Module`** is what `Engine::load()` makes of a module's bytes: decoded, validated and described
-   (`imports()`, `exports()`), never linked. A module loads whatever it imports. It carries the
-   engine's `EngineIdentity` (engine, mode, features), and only a store of an engine of the same
-   identity instantiates it (`EngineMismatch` otherwise).
+1. **`Engine`** holds an `EngineConfig`, and the memory its lowered code comes from: the features modules
+   are decoded and validated with, the execution engine and mode, the interpreter's `Dispatch`, the
+   `LoadLimits`, and the `StoreLimits` every store made for it keeps to unless it overrides them
+   (`StoreOptions`). The feature set must be closed over its prerequisites (checked);
+   `FeatureSet::withPrerequisites()` closes one. The engine is the interpreter by default
+   (`ExecutionEngine::Interpreter`), under the fastest dispatch the build compiled (`bestDispatch()`; an interpreter
+   of a dispatch outside `availableDispatches()` is a programming error, checked);
+   `ExecutionEngine::Reference` runs the reference interpreter instead. The interpreter's code is
+   allocated from `EngineConfig::loweringMemory`, a `std::shared_ptr<std::pmr::memory_resource>` (the
+   global heap when null), which the code keeps alive for as long as any module or instance holds it.
+2. **`Module`** is what `Engine::load()` makes of a module's bytes: decoded, validated, described
+   (`imports()`, `exports()`) and, by the interpreter, lowered once (`code()`), never linked. Every store
+   that instantiates it runs that one lowered code. A module loads whatever it imports. It carries the
+   engine's `EngineIdentity` (engine, mode, features, and the dispatch of an interpreter's code), and only a
+   store of an engine of the same identity instantiates it (`EngineMismatch` otherwise): two reference
+   engines that differ only in `EngineConfig::dispatch` share their modules.
 3. **`Store`** is where instances live, with their memories, tables, globals, tags and host functions,
    under one `StoreLimits`: its engine's, or its own (`StoreOptions`, under *Limits*). Every limit caps
    the whole store, all its instances together.
@@ -65,6 +73,41 @@ definition of `("m", "x")` cannot. The module's engine is checked first (`Engine
 position as index), and linking checks kinds and types as it does for named definitions. Both forms
 share one linking path, so the limits, the nested-instantiation budget and the errors after the lookup
 are the same.
+
+## Engines and dispatches
+
+An engine is chosen once, at construction (`EngineConfig::engine`), and never swapped behind the embedder's back:
+
+- **`ExecutionEngine::Interpreter`**, the default, is the production engine on every platform: modules are
+  lowered once, at load, into register-based code every store shares ([interpreter.md](interpreter.md)). It runs
+  under a `Dispatch`, also chosen at construction (`EngineConfig::dispatch`), by default `bestDispatch()`, the
+  fastest the build compiled. `availableDispatches()` lists them, in the order `switch`, `threaded`, `tailcall`
+  (`switch` is always compiled; `threaded` where the compiler has labels as values; `tailcall` where it guarantees
+  a tail call: Clang, GCC 15 and later without sanitizers), and `isAvailable()` answers for one; an engine of a
+  dispatch outside them is a programming error (checked). Every dispatch runs every module alike, with the same
+  traps, steps, polls and limits; they differ only in speed. The dispatch is part of an interpreter's
+  `EngineIdentity`, since lowered code is written for it.
+- **`ExecutionEngine::Reference`** is the reference interpreter: written for fidelity to the specification, not
+  for speed, it decodes nothing ahead and lowers nothing, so it ignores `dispatch` and `maxCompileBytes`. It is
+  the oracle of the differential harness and of Isoline's own tests. **It is not a production engine**: it runs
+  guests about twenty times slower (the geometric mean of its instructions over the interpreter's on the 19
+  shootout guests, `benchmarks/baseline-instructions.json`), and nothing about its speed is a contract.
+
+**Lowering has a budget.** The interpreter holds at most `LoadLimits::maxCompileBytes` (256 MiB by default) while
+it lowers a module, its code included, and refuses a module that needs more with `CompileLimitExceeded` at the
+first byte past it, never after its peak (*Errors*, below). What a module needs is linear in it; the densest valid
+shapes, bodies of call sites among exnref locals, need up to about 56 bytes per body byte, so the default refuses
+such a body above about 4.6 MB, and every less dense one loads. [interpreter.md](interpreter.md) publishes the
+bound (`interpreter::loweringPeakBound()`) and the measurements. An embedder that loads larger modules raises the
+limit; one that shares a process with others lowers it.
+
+**Production and deterministic agree, for now.** `EngineConfig::mode` is part of the identity, and fixed when a
+module is lowered. Today both modes compute the same results: the interpreter lowers every float operation to the
+reference's canonical-NaN kernels, and relaxed SIMD to its deterministic profile, in either mode, and both modes
+charge the same steps and stack. So nothing an interpreter's guest observes depends on the mode yet. The mode
+exists for engines whose production code may take the host's own float results (NaN payloads, relaxed SIMD's
+hardware choices), as the compiler will; an embedder that needs bit-identical results across hosts asks for
+`ExecutionMode::Deterministic` now, and keeps them when such an engine arrives (*Deterministic mode*, below).
 
 ## Threads
 
@@ -133,14 +176,26 @@ embedder places guest memory in storage of its own.
   the `requiredGuardBytes` the engine's code needs past the end (`Engine::requiredGuardBytes()`, 0 for
   the interpreters, which check every access). A memory whose `guardBytes()` is smaller is refused with
   `Refusal::Guard`; the guard must hold after every grow, as long as the memory lives.
+- A memory of `size` bytes must keep `MaxAccessWidth − min(size, MaxAccessWidth)` bytes past its end
+  (`requiredTailBytesOf()`), readable (`ILinearMemory::tailBytes()`: storage the memory owns, never the guest's or
+  another object's) or guarded (`guardBytes()`), together, whatever its page size: a memory of no pages needs
+  `MaxAccessWidth`. The interpreter's Spectre mask sends an access that fails its bounds check to the
+  memory's base, and code running ahead of the check reads the access's width there, past the end of a memory
+  smaller than it. The store checks `MemoryRequest::requiredTailBytes` when the memory is allocated, refusing it
+  with `Refusal::Guard`. A grow asks for the new size's tail the same way: `ILinearMemory::grow()` takes a
+  `GrowRequest { newBytes, requiredTailBytes }`, and a memory that cannot keep that tail refuses with
+  `Refusal::Guard`, unchanged, so `memory.grow` returns -1 and the refusal is recorded. The store checks the rule
+  again after every grow it was granted, where a memory that grew without the tail lied: a contract violation,
+  since the grow cannot be undone. A fixed buffer, whose tail shrinks by what each grow adds, keeps the rule
+  once it holds `MaxAccessWidth` bytes with its guard.
 - Growth is the embedder's decision. The store calls `ILinearMemory::grow()` only within the request's
   maximum and the store's budget, and charges the budget only when it succeeds. A memory that declines
-  returns `Refusal::Embedder` (`HostMemory` when the host has none), and `memory.grow` returns -1. Any
-  other refusal an allocator invents is reported as `Embedder`.
+  returns `Refusal::Embedder` (`HostMemory` when the host has none, `Guard` when it cannot keep the tail), and
+  `memory.grow` returns -1. Any other refusal an allocator invents is reported as `Embedder`.
 - `bytes()` may move on every grow; whoever holds a span re-fetches it after every grow and every host
   call. A view of size 0 is valid at any address, even past the end, and views nothing.
-- `HeapMemoryAllocator`, the default, keeps each memory in a `std::vector` without a guard; a store
-  that requires a guard refuses it.
+- `HeapMemoryAllocator`, the default, keeps each memory in a `std::vector` without a guard, and
+  `MaxAccessWidth` zeroed bytes past its end; a store that requires a guard refuses it.
 - An allocator modelled on Contour's provision (the test double `ProvidedMemoryAllocator` is one) hands
   out exactly one memory, in a fixed buffer, and refuses every further request with `Embedder`. A store
   on such an allocator can hold one memory in all: a second instance with a memory, a module of several
@@ -273,8 +328,20 @@ builds with MSVC, and every other standard library, refuse as described; the mem
 ## Errors
 
 `Engine::load()` fails with a `LoadError`: `ModuleTooLarge` (before a byte is decoded),
-`HostMemoryExhausted`, a `DecodeError` or a `ValidationError`. `isImplementationLimit()` tells a refusal
-that raised `LoadLimits` would lift. A module that uses a proposal the engine does not enable is refused
+`HostMemoryExhausted`, a `DecodeError`, a `ValidationError`, or `CompileLimitExceeded` when lowering it
+for the interpreter would exceed one of its limits (`CompileLimit`). The refusal names the limit, the
+function it came at (its index in the code section, or `ModuleLevel`), and what was asked for and allowed,
+in the limit's unit:
+
+<!-- compile-limits:begin -->
+- **compile budget** (bytes): what lowering a module holds at once, its code included; LoadLimits::maxCompileBytes, and raising it lifts the refusal.
+- **frame slots** (slots): the slots of one function's frame, at most 2^32 - 1; only decode limits raised far past their defaults admit a function past it.
+- **code words** (words): the code words of one function, which 32-bit branch targets reach; only a body limit raised past a gigabyte admits a function past it.
+<!-- compile-limits:end -->
+
+The block is generated from `api::CompileLimitTable`, which the `isoline` tool's messages read too.
+`isImplementationLimit()` tells a refusal that raised `LoadLimits` would lift; of the compile limits, only
+the budget is one. A module that uses a proposal the engine does not enable is refused
 with the error the spec suite expects of an engine without it (an unknown opcode, a malformed section
 id, a second memory), and `requiredFeature()` names the proposal; the message appends it:
 `illegal opcode 0c (simd not enabled)`. Enabling it, closed over its prerequisites, gets the module past

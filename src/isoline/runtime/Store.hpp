@@ -5,7 +5,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <expected>
 #include <map>
 #include <memory>
@@ -23,6 +22,9 @@
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/ModuleCode.hpp>
+#include <isoline/runtime/RawValue.hpp>
+#include <isoline/runtime/StableVector.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
@@ -63,43 +65,25 @@ class ExceptionRootsRegistration;
 /// throw traps, and how many items it visits decides its step charge (PollSite::Sweep): every operand
 /// and every local of every active frame, of every invocation in progress. None is pruned as dead,
 /// however an engine knows it to be.
+/// What the registered holders give a sweep: the values it reads, and how many more it visits without
+/// reading them. A value of a type that holds no exnref (a number, a vector) refers to no exception, so a
+/// holder may count it instead of handing it out; it is visited, and charged, all the same.
+struct ExceptionRoots
+{
+    std::vector<std::span<Value const>> ranges; ///< The ranges of values the sweep reads.
+    uint64_t opaqueItems = 0;                   ///< The items it visits without reading them: no exnref.
+};
+
 class IExceptionRoots
 {
   public:
     virtual ~IExceptionRoots() = default;
 
-    /// Appends the ranges of values the holder keeps: every operand and local of its active frames.
-    /// They must stay unchanged while the sweep runs, which no guest code does.
-    /// @param ranges Receives the ranges.
-    virtual void appendExceptionRoots(std::vector<std::span<Value const>>& ranges) const = 0;
-};
-
-/// Registers an IExceptionRoots with a store for as long as it lives, so that a sweep keeps what the
-/// holder refers to. An intrusive list node: registering allocates nothing.
-class ExceptionRootsRegistration
-{
-  public:
-    /// Registers @p roots with @p store.
-    /// @param store The store; must outlive the registration.
-    /// @param roots The holder; must outlive the registration.
-    ExceptionRootsRegistration(Store& store, IExceptionRoots const& roots) noexcept;
-
-    /// Unregisters it.
-    ~ExceptionRootsRegistration();
-
-    ExceptionRootsRegistration(ExceptionRootsRegistration const&) = delete;
-    ExceptionRootsRegistration(ExceptionRootsRegistration&&) = delete;
-    ExceptionRootsRegistration& operator=(ExceptionRootsRegistration const&) = delete;
-    ExceptionRootsRegistration& operator=(ExceptionRootsRegistration&&) = delete;
-
-  private:
-    friend class Store;
-
-    Store* _store;                 ///< The store it is registered with.
-    IExceptionRoots const* _roots; ///< The holder.
-    ExceptionRootsRegistration* _previous =
-        nullptr;                       ///< The registration before it in the store's list; non-owning.
-    ExceptionRootsRegistration* _next; ///< The registration after it; non-owning.
+    /// Appends the values the holder keeps: every operand and local of its active frames, as ranges, or
+    /// as a count where a value's type holds no exnref (ExceptionRoots::opaqueItems). They must stay
+    /// unchanged while the sweep runs, which no guest code does.
+    /// @param roots Receives them.
+    virtual void appendExceptionRoots(ExceptionRoots& roots) const = 0;
 };
 
 /// A function instance: a module's function, or a host function.
@@ -147,26 +131,49 @@ class MemoryInstance
         return std::as_const(*_memory).bytes();
     }
 
+    /// Its storage, read-only: its tail and guard past the end (keepsItsTail()).
+    /// @return The storage.
+    [[nodiscard]] ILinearMemory const& storage() const noexcept { return *_memory; }
+
   private:
     friend class Store;
 
-    /// Grows the storage to @p newBytes, zeroed (ILinearMemory::grow()): only the store, which
-    /// charges the growth against its budget, grows a memory.
+    /// Grows the storage to @p newBytes, zeroed, asking it for the tail the new size needs
+    /// (ILinearMemory::grow(), GrowRequest): only the store, which charges the growth against its budget,
+    /// grows a memory. A storage that cannot keep that tail refuses with Guard; one that grew without it
+    /// anyway (keepsItsTail()) lied, breaking ILinearMemory's contract, which is checked: a refusal could not
+    /// undo the grow it already made.
     /// @param newBytes The new size in bytes.
     /// @return Nothing, or the storage's refusal.
     [[nodiscard]] std::expected<void, Refusal> grow(uint64_t newBytes) noexcept
     {
-        return _memory->grow(newBytes);
+        return _memory->grow(GrowRequest { .newBytes = newBytes }).transform([this] {
+            Require(keepsItsTail(*_memory));
+        });
     }
 
     std::unique_ptr<ILinearMemory> _memory;
 };
 
-/// A global instance.
+/// A global instance: its type and its raw cell, the value's two words (RawValue), which every engine
+/// reads and writes in the same encoding, generated code in place.
 struct GlobalInstance
 {
     binary::GlobalType type; ///< Its type.
-    Value value;             ///< Its current value.
+    RawValue cell;           ///< Its current value, encoded (encodeValue()).
+
+    /// Its current value, decoded as its type.
+    /// @return The value.
+    [[nodiscard]] Value value() const noexcept { return decodeValue(cell, type.type); }
+
+    /// Makes @p value its current value. Precondition (checked): @p value is of its type's kind, as
+    /// validation guarantees global.set's operand and the embedder's checked writes are.
+    /// @param value The value.
+    void assign(Value const& value) noexcept
+    {
+        Require(kindOf(value) == type.type.kind);
+        cell = encodeValue(value);
+    }
 };
 
 /// A tag instance: what marks an exception, and the types of the payload it carries.
@@ -203,12 +210,18 @@ struct ModuleInstance
     /// checks it).
     std::shared_ptr<validate::ValidatedModule const> validated;
     std::shared_ptr<binary::Module const> module; ///< validated's module, sharing its ownership.
-    std::vector<TypeId> types;                    ///< Its type section's types, by type index.
-    std::vector<FuncAddr> functions;              ///< The function index space: imports first.
-    std::vector<TableAddr> tables;                ///< The table index space: imports first.
-    std::vector<MemAddr> memories;                ///< The memory index space: imports first.
-    std::vector<GlobalAddr> globals;              ///< The global index space: imports first.
-    std::vector<TagAddr> tags;                    ///< The tag index space: imports first.
+
+    /// The code its executor runs, made of validated by that executor's engine, sharing its ownership;
+    /// null for the reference engine, which runs the validated module itself, and for a module
+    /// instance the embedder assembled.
+    std::shared_ptr<ModuleCode const> code;
+
+    std::vector<TypeId> types;       ///< Its type section's types, by type index.
+    std::vector<FuncAddr> functions; ///< The function index space: imports first.
+    std::vector<TableAddr> tables;   ///< The table index space: imports first.
+    std::vector<MemAddr> memories;   ///< The memory index space: imports first.
+    std::vector<GlobalAddr> globals; ///< The global index space: imports first.
+    std::vector<TagAddr> tags;       ///< The tag index space: imports first.
 
     /// The element segments' references, by segment index; nullopt once dropped.
     std::vector<std::optional<std::vector<Ref>>> elements;
@@ -293,10 +306,15 @@ class Store
     /// @return 1 + its params + its results.
     [[nodiscard]] static uint64_t typeUnits(binary::FuncType const& type) noexcept;
 
-    /// The type with TypeId @p id. Precondition (checked): it exists.
+    /// The type with TypeId @p id. Precondition (checked): it exists. Defined inline, as the lookups every
+    /// call from the host or between guests makes are (function(), functionType(), moduleInstance()).
     /// @param id The type's identity.
     /// @return The type, in store form; the reference stays valid as long as the store.
-    [[nodiscard]] binary::FuncType const& type(TypeId id) const;
+    [[nodiscard]] binary::FuncType const& type(TypeId id) const
+    {
+        Require(id < _types.size());
+        return *_types[id];
+    }
 
     /// Adds a host function, interning its type (internType()).
     ///
@@ -340,10 +358,11 @@ class Store
     /// @return Its address; LimitExceeded when the store holds StoreLimits::maxMemories memories
     ///         already or its bytes exceed those left; otherwise an AllocationFailure: TypeMaximum when
     ///         its size is past its type's reach, the allocator's refusal (Embedder, HostMemory), or
-    ///         Guard when the memory's guard is smaller than StoreServices::requiredGuardBytes.
+    ///         Guard when the memory's guard is smaller than StoreServices::requiredGuardBytes, or its tail
+    ///         and guard together than its MemoryRequest::requiredTailBytes.
     [[nodiscard]] std::expected<MemAddr, AllocationError> addMemory(binary::MemoryType type);
 
-    /// Adds a global.
+    /// Adds a global. Precondition (checked): @p value is of type.type's kind (GlobalInstance::assign()).
     ///
     /// Throws std::bad_alloc only when recording the global runs out of memory, and then leaves the store
     /// unchanged.
@@ -409,7 +428,7 @@ class Store
 
     /// The limits the store was constructed with.
     /// @return Its StoreLimits.
-    [[nodiscard]] StoreLimits const& limits() const noexcept;
+    [[nodiscard]] StoreLimits const& limits() const noexcept { return _limits; }
 
     /// How much of @p limit the store holds: what an embedder reads before adding to a budget the
     /// guests share. StackValues reads the static costs of the frames in progress (chargeFrame()),
@@ -454,7 +473,12 @@ class Store
     /// Whether one more invocation may begin (InvocationScope): fewer than
     /// StoreLimits::maxNestedInvocations are in progress.
     /// @return Nothing when it may; Trap{CallStackExhausted} when it may not.
-    [[nodiscard]] std::expected<void, Trap> checkInvocationNesting() const noexcept;
+    [[nodiscard]] std::expected<void, Trap> checkInvocationNesting() const noexcept
+    {
+        if (_invocationDepth >= _limits.maxNestedInvocations)
+            return trap(TrapCode::CallStackExhausted);
+        return {};
+    }
 
     /// How many host functions are running on the store (HostCallScope), nested ones included.
     /// @return Their count; 0 when no host function is running.
@@ -476,7 +500,7 @@ class Store
     {
         if (_pollObserver != nullptr)
             _pollObserver->onPoll(site);
-        if (_interrupter->state() == InterruptState::Interrupted)
+        if (_interrupt->state() == InterruptState::Interrupted)
             return trap(TrapCode::Interrupted);
         if (PollSiteTable[static_cast<std::size_t>(site)].charge == StepCharge::None)
             return {};
@@ -492,7 +516,7 @@ class Store
 
     /// How many functions the store holds: every FuncAddr below it exists.
     /// @return Their count.
-    [[nodiscard]] std::size_t functionCount() const noexcept;
+    [[nodiscard]] std::size_t functionCount() const noexcept { return _functions.size(); }
 
     /// Whether @p address names an exception this store holds, which an exnref may refer to: one it
     /// allocated (addException()) and no sweep reclaimed. A host's address of an exception it never
@@ -529,17 +553,29 @@ class Store
     /// @return The record.
     [[nodiscard]] GrowthRecord const& growthRecord() const noexcept;
 
-    /// The function at @p address. Precondition (checked): the address exists.
+    /// The function at @p address. Precondition (checked): the address exists. Defined inline: every call
+    /// from the host and every direct call between guests looks its callee up here.
     /// @param address The function's address.
     /// @return The function instance.
-    [[nodiscard]] FunctionInstance const& function(FuncAddr address) const;
+    [[nodiscard]] FunctionInstance const& function(FuncAddr address) const
+    {
+        Require(address < _functions.size());
+        return _functions[address];
+    }
     /// @copydoc function(FuncAddr) const
-    [[nodiscard]] FunctionInstance& function(FuncAddr address);
+    [[nodiscard]] FunctionInstance& function(FuncAddr address)
+    {
+        Require(address < _functions.size());
+        return _functions[address];
+    }
 
     /// The type of the function at @p address. Precondition (checked): the address exists.
     /// @param address The function's address.
     /// @return Its type, in store form.
-    [[nodiscard]] binary::FuncType const& functionType(FuncAddr address) const;
+    [[nodiscard]] binary::FuncType const& functionType(FuncAddr address) const
+    {
+        return type(function(address).typeId);
+    }
 
     /// The table at @p address. Precondition (checked): the address exists.
     /// @param address The table's address.
@@ -548,19 +584,37 @@ class Store
     /// @copydoc table(TableAddr) const
     [[nodiscard]] TableInstance& table(TableAddr address);
 
-    /// The memory at @p address. Precondition (checked): the address exists.
+    /// The memory at @p address. Precondition (checked): the address exists. Defined inline: an interpreter
+    /// reads memory 0 here at every entry, and at every call into another instance.
     /// @param address The memory's address.
     /// @return The memory instance.
-    [[nodiscard]] MemoryInstance const& memory(MemAddr address) const;
+    [[nodiscard]] MemoryInstance const& memory(MemAddr address) const
+    {
+        Require(address < _memories.size());
+        return _memories[address];
+    }
     /// @copydoc memory(MemAddr) const
-    [[nodiscard]] MemoryInstance& memory(MemAddr address);
+    [[nodiscard]] MemoryInstance& memory(MemAddr address)
+    {
+        Require(address < _memories.size());
+        return _memories[address];
+    }
 
-    /// The global at @p address. Precondition (checked): the address exists.
+    /// The global at @p address. Precondition (checked): the address exists. Defined inline: an interpreter's
+    /// every global.get and global.set looks its global up here (a C guest's stack pointer, in every call).
     /// @param address The global's address.
     /// @return The global instance.
-    [[nodiscard]] GlobalInstance const& global(GlobalAddr address) const;
+    [[nodiscard]] GlobalInstance const& global(GlobalAddr address) const
+    {
+        Require(address < _globals.size());
+        return _globals[address];
+    }
     /// @copydoc global(GlobalAddr) const
-    [[nodiscard]] GlobalInstance& global(GlobalAddr address);
+    [[nodiscard]] GlobalInstance& global(GlobalAddr address)
+    {
+        Require(address < _globals.size());
+        return _globals[address];
+    }
 
     /// The tag at @p address. Precondition (checked): the address exists.
     /// @param address The tag's address.
@@ -572,12 +626,21 @@ class Store
     /// @return The exception instance.
     [[nodiscard]] ExceptionInstance const& exception(ExnAddr address) const;
 
-    /// The module instance at @p address. Precondition (checked): the address exists.
+    /// The module instance at @p address. Precondition (checked): the address exists. Defined inline: a call
+    /// between guests finds its callee's instance here.
     /// @param address The module instance's address.
     /// @return The module instance.
-    [[nodiscard]] ModuleInstance const& moduleInstance(uint32_t address) const;
+    [[nodiscard]] ModuleInstance const& moduleInstance(uint32_t address) const
+    {
+        Require(address < _moduleInstances.size());
+        return _moduleInstances[address];
+    }
     /// @copydoc moduleInstance(uint32_t) const
-    [[nodiscard]] ModuleInstance& moduleInstance(uint32_t address);
+    [[nodiscard]] ModuleInstance& moduleInstance(uint32_t address)
+    {
+        Require(address < _moduleInstances.size());
+        return _moduleInstances[address];
+    }
 
     /// Grows a memory by @p deltaPages zeroed pages, as memory.grow does, and charges them against
     /// StoreLimits::maxMemoryBytes.
@@ -588,6 +651,32 @@ class Store
     ///         memory's own refusal (Embedder, HostMemory). The first refusal is recorded in
     ///         growthRecord().memory.
     [[nodiscard]] std::expected<uint64_t, Refusal> growMemory(MemAddr address, uint64_t deltaPages);
+
+    /// The generation of the store's memories: what an executor that caches a memory's bytes (its base
+    /// and size) compares, after code it does not control ran, to learn whether it must read them again.
+    ///
+    /// The contract, which every executor may rely on:
+    /// - It starts at 0 and only ever grows, by one per change, so two reads that compare equal saw the
+    ///   same memories; it is 64 bits wide and never wraps in a store's lifetime.
+    /// - Every growMemory() that grows a memory by at least one page increments it, whichever memory of
+    ///   the store grew and whoever asked (memory.grow, a host function, the embedder through the api),
+    ///   and whether or not the storage moved (an embedder-provided memory that moves included): a grow is
+    ///   the only way a memory's bytes() change their data or size (ILinearMemory::grow()).
+    /// - A refused grow, and a grow by zero pages, leave it unchanged, as they leave every memory.
+    /// - Adding a memory (instantiation) and dropping one (releaseTrailing()) leave it unchanged: they
+    ///   change no memory that executing code can have read.
+    /// So, while it is unchanged, MemoryInstance::bytes() of every memory of the store returns the data
+    /// and size it returned when the generation was last read. Like the rest of the store, it is read and
+    /// changed by the one thread that uses the store at a time.
+    /// @return The generation.
+    [[nodiscard]] uint64_t memoryGeneration() const noexcept { return _memoryGeneration; }
+
+    /// Where memoryGeneration() is kept: for generated code (P5), which loads the generation itself rather
+    /// than calling memoryGeneration(). The address is stable for the store's lifetime (a store is neither
+    /// copied nor moved), the value is the one memoryGeneration() returns and follows its contract, and it is
+    /// written only by growMemory(), on the thread that uses the store.
+    /// @return The counter's address.
+    [[nodiscard]] uint64_t const* memoryGenerationAddress() const noexcept;
 
     /// Grows a table by @p delta slots holding @p init, as table.grow does, and charges them against
     /// StoreLimits::maxTableElements.
@@ -603,6 +692,15 @@ class Store
     friend class HostCallScope;
     friend class InvocationScope;
     friend class ExceptionRootsRegistration;
+    friend class PollGate;
+
+    /// The steps the latest outermost invocation took so far: what PollGate::reload() counts down from.
+    /// @return Its steps, at most StoreLimits::maxSteps.
+    [[nodiscard]] uint64_t stepsTaken() const noexcept { return _steps; }
+
+    /// Records the steps the outermost invocation took: what PollGate::commit() writes back.
+    /// @param steps Its steps, at most StoreLimits::maxSteps.
+    void setStepsTaken(uint64_t steps) noexcept { _steps = steps; }
 
     /// What an exception arena slot holds.
     enum class ExceptionSlot : uint8_t
@@ -634,29 +732,32 @@ class Store
     IPollObserver* _pollObserver;
     IRoundingMode* _roundingMode; ///< How the floating-point scopes switch the rounding mode; never null.
     std::shared_ptr<Interrupter> _interrupter;
+    /// _interrupter's, raw: what every poll loads through, sparing the shared_ptr's indirection.
+    Interrupter const* _interrupt;
     StoreLimits _limits;
     GrowthRecord _growthRecord;       ///< The current refusal scope's first refused grow per kind.
     uint64_t _exceptionValues = 0;    ///< The payload values of every exception held.
     uint64_t _memoryBytes = 0;        ///< The bytes of every memory, charged against maxMemoryBytes.
+    uint64_t _memoryGeneration = 0;   ///< Every successful growth of a memory (memoryGeneration()).
     uint64_t _tableElements = 0;      ///< The slots of every table, charged against maxTableElements.
     uint64_t _typeUnits = 0;          ///< The type units of every interned type, charged against maxTypes.
     uint32_t _hostCalls = 0;          ///< The host functions running, nested ones included.
     uint32_t _invocationDepth = 0;    ///< The invocations in progress, nested ones included.
     uint64_t _steps = 0;              ///< The steps the latest outermost invocation took.
     uint64_t _chargedStackValues = 0; ///< The static costs of the frames in progress.
-    std::deque<FunctionInstance> _functions;
-    std::deque<TableInstance> _tables;
-    std::deque<MemoryInstance> _memories;
-    std::deque<GlobalInstance> _globals;
-    std::deque<TagInstance> _tags;
-    std::deque<ExceptionEntry> _exceptions; ///< The exception arena, by ExnAddr.
-    std::vector<ExnAddr> _freeExceptions;   ///< The Free slots, highest first: the lowest on top.
-    /// A sweep's ranges of executor values (IExceptionRoots), kept to reuse its capacity.
-    std::vector<std::span<Value const>> _exceptionRootRanges;
+    StableVector<FunctionInstance> _functions;
+    StableVector<TableInstance> _tables;
+    StableVector<MemoryInstance> _memories;
+    StableVector<GlobalInstance> _globals;
+    StableVector<TagInstance> _tags;
+    StableVector<ExceptionEntry> _exceptions; ///< The exception arena, by ExnAddr.
+    std::vector<ExnAddr> _freeExceptions;     ///< The Free slots, highest first: the lowest on top.
+    /// A sweep's executor values (IExceptionRoots), kept to reuse its ranges' capacity.
+    ExceptionRoots _sweepRoots;
     ExceptionRootsRegistration* _exceptionRoots = nullptr; ///< The registered roots' list; non-owning.
     std::vector<uint8_t> _exceptionMarks;    ///< A sweep's mark per slot, kept to reuse its capacity.
     std::vector<ExnAddr> _exceptionWorklist; ///< A sweep's mark stack, kept to reuse its capacity.
-    std::deque<ModuleInstance> _moduleInstances;
+    StableVector<ModuleInstance> _moduleInstances;
 
     /// Every interned type and its TypeId. An ordered map, not a hash table: types are the guest's
     /// to choose, and a lookup costs O(log n) comparisons whatever they are.
@@ -673,10 +774,13 @@ class RefusalScope
   public:
     /// Saves @p store's record and starts an empty one.
     /// @param store The store; must outlive the scope.
-    explicit RefusalScope(Store& store) noexcept;
+    explicit RefusalScope(Store& store) noexcept:
+        _store { &store }, _outer { std::exchange(store._growthRecord, GrowthRecord {}) }
+    {
+    }
 
     /// Restores the record saved at construction.
-    ~RefusalScope();
+    ~RefusalScope() { _store->_growthRecord = _outer; }
 
     RefusalScope(RefusalScope const&) = delete;
     RefusalScope(RefusalScope&&) = delete;
@@ -685,11 +789,54 @@ class RefusalScope
 
     /// This scope's record: the first refused grow of each kind since it began, nested scopes' aside.
     /// @return The store's current record.
-    [[nodiscard]] GrowthRecord const& record() const noexcept;
+    [[nodiscard]] GrowthRecord const& record() const noexcept { return _store->_growthRecord; }
 
   private:
     Store* _store;
     GrowthRecord _outer; ///< The record of the scope this one is nested in.
+};
+
+/// Registers an IExceptionRoots with a store for as long as it lives, so that a sweep keeps what the
+/// holder refers to. An intrusive list node: registering allocates nothing. Defined after Store, inline:
+/// every invocation of every engine registers its roots on entry and unregisters them on exit.
+class ExceptionRootsRegistration
+{
+  public:
+    /// Registers @p roots with @p store.
+    /// @param store The store; must outlive the registration.
+    /// @param roots The holder; must outlive the registration.
+    ExceptionRootsRegistration(Store& store, IExceptionRoots const& roots) noexcept:
+        _store { &store }, _roots { &roots }, _next { store._exceptionRoots }
+    {
+        if (_next != nullptr)
+            _next->_previous = this;
+        store._exceptionRoots = this;
+    }
+
+    /// Unregisters it.
+    ~ExceptionRootsRegistration()
+    {
+        if (_previous != nullptr)
+            _previous->_next = _next;
+        else
+            _store->_exceptionRoots = _next;
+        if (_next != nullptr)
+            _next->_previous = _previous;
+    }
+
+    ExceptionRootsRegistration(ExceptionRootsRegistration const&) = delete;
+    ExceptionRootsRegistration(ExceptionRootsRegistration&&) = delete;
+    ExceptionRootsRegistration& operator=(ExceptionRootsRegistration const&) = delete;
+    ExceptionRootsRegistration& operator=(ExceptionRootsRegistration&&) = delete;
+
+  private:
+    friend class Store;
+
+    Store* _store;                 ///< The store it is registered with.
+    IExceptionRoots const* _roots; ///< The holder.
+    ExceptionRootsRegistration* _previous =
+        nullptr;                       ///< The registration before it in the store's list; non-owning.
+    ExceptionRootsRegistration* _next; ///< The registration after it; non-owning.
 };
 
 /// Scopes one invocation of guest code on a store, for as long as it lives: what every entry into
@@ -707,7 +854,7 @@ class InvocationScope
     explicit InvocationScope(Store& store) noexcept;
 
     /// Ends the invocation.
-    ~InvocationScope();
+    ~InvocationScope() { --_store->_invocationDepth; }
 
     InvocationScope(InvocationScope const&) = delete;
     InvocationScope(InvocationScope&&) = delete;

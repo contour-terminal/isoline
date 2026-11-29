@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -12,6 +15,7 @@
 #include <isoline/api/EngineIdentity.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/binary/DecodeError.hpp>
+#include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/validate/ValidationError.hpp>
 
 namespace isoline::validate
@@ -88,15 +92,85 @@ struct HostMemoryExhausted
     bool operator==(HostMemoryExhausted const&) const = default;
 };
 
-/// Why Engine::load() refused a module: too large to decode, the host out of memory, malformed, or
-/// invalid.
-using LoadError = std::variant<ModuleTooLarge, HostMemoryExhausted, DecodeError, ValidationError>;
+/// Which of the interpreter's limits a module's lowering exceeded.
+enum class CompileLimit : uint8_t
+{
+    Budget =
+        0, ///< The bytes lowering holds at once, LoadLimits::maxCompileBytes: raising it lifts the refusal.
+    FrameSlots, ///< The slots one frame may have, which the code's 32-bit slot operands address.
+    CodeWords,  ///< The code words of one function, which the code's 32-bit branch targets reach.
+};
 
-/// Whether @p error refuses a module only for an implementation limit, which an engine with raised
-/// LoadLimits might load, rather than for being malformed or invalid, which no limits change.
+/// The last CompileLimit enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastCompileLimit = CompileLimit::CodeWords;
+
+/// One row of CompileLimitTable: a compile limit, the unit its requests and limits count in, and what it
+/// bounds.
+struct CompileLimitRow
+{
+    CompileLimit kind;     ///< The limit.
+    std::string_view name; ///< How messages and the embedding guide name it.
+    std::string_view unit; ///< What CompileLimitExceeded::requested and ::limit count.
+    std::string_view rule; ///< What it bounds, and what lifts it.
+};
+
+/// Every compile limit, in CompileLimit's order: the one table the CLI's messages and the embedding guide's
+/// generated block read.
+inline constexpr auto CompileLimitTable = std::to_array<CompileLimitRow>({
+    { .kind = CompileLimit::Budget,
+      .name = "compile budget",
+      .unit = "bytes",
+      .rule = "what lowering a module holds at once, its code included; LoadLimits::maxCompileBytes, "
+              "and raising it lifts the refusal" },
+    { .kind = CompileLimit::FrameSlots,
+      .name = "frame slots",
+      .unit = "slots",
+      .rule = "the slots of one function's frame, at most 2^32 - 1; only decode limits raised far past "
+              "their defaults admit a function past it" },
+    { .kind = CompileLimit::CodeWords,
+      .name = "code words",
+      .unit = "words",
+      .rule = "the code words of one function, which 32-bit branch targets reach; only a body limit "
+              "raised past a gigabyte admits a function past it" },
+});
+
+/// The row of @p kind.
+/// @param kind A compile limit.
+/// @return Its CompileLimitTable row.
+[[nodiscard]] constexpr CompileLimitRow const& compileLimitRow(CompileLimit kind) noexcept
+{
+    return CompileLimitTable[static_cast<std::size_t>(kind)];
+}
+
+/// The codeIndex of a CompileLimitExceeded that came outside any function: lowering the module's own
+/// records.
+inline constexpr auto ModuleLevel = std::numeric_limits<uint32_t>::max();
+
+/// A module the interpreter refused to lower: its code needs more than one of its limits allows.
+struct CompileLimitExceeded
+{
+    /// The function lowering was refused at, by its index in the code section; ModuleLevel when the
+    /// refusal came outside any function.
+    uint32_t codeIndex = 0;
+    uint64_t requested = 0; ///< What the refused reservation asked for, in its limit's unit.
+    uint64_t limit = 0;     ///< What the limit allows, in its unit (compileLimitRow()).
+    CompileLimit kind = CompileLimit::Budget; ///< Which limit.
+    /// Two refusals are equal when function, request, limit and kind are.
+    bool operator==(CompileLimitExceeded const&) const = default;
+};
+
+/// Why Engine::load() refused a module: too large to decode, the host out of memory, malformed, invalid,
+/// or too large to lower.
+using LoadError =
+    std::variant<ModuleTooLarge, HostMemoryExhausted, DecodeError, ValidationError, CompileLimitExceeded>;
+
+/// Whether @p error refuses a module only for an implementation limit rather than for being malformed or
+/// invalid, which no limits change. Raising LoadLimits lifts ModuleTooLarge, a decode or validation limit,
+/// and a CompileLimitExceeded of CompileLimit::Budget; the other compile limits are the interpreter's own
+/// bounds, which no LoadLimits raise (the reference engine loads such a module).
 /// @param error Why the module was refused.
-/// @return Whether a ModuleTooLarge, or a decode or validation error whose row is an implementation
-///         limit (binary::isImplementationLimit(), validate::isImplementationLimit()).
+/// @return Whether a ModuleTooLarge or a CompileLimitExceeded, or a decode or validation error whose row
+///         is an implementation limit (binary::isImplementationLimit(), validate::isImplementationLimit()).
 [[nodiscard]] bool isImplementationLimit(LoadError const& error) noexcept;
 
 /// The feature an engine must enable to get past @p error, when the module uses one it lacks.
@@ -107,12 +181,12 @@ using LoadError = std::variant<ModuleTooLarge, HostMemoryExhausted, DecodeError,
 ///         prerequisites) gets the module past that point, where another may be named.
 [[nodiscard]] std::optional<Feature> requiredFeature(LoadError const& error) noexcept;
 
-/// A module an Engine loaded: decoded, validated, and described.
+/// A module an Engine loaded: decoded, validated, described, and for the interpreter lowered.
 ///
 /// Its imports are only described, never resolved: a module loads whatever it imports, and whether
 /// they are satisfied is a question for instantiation. A module is immutable and cheap to copy, every
-/// copy sharing one validated module and one set of descriptions, so it may be instantiated by any
-/// number of stores, on any thread.
+/// copy sharing one validated module, one set of descriptions and one lowered code, so it may be
+/// instantiated by any number of stores, on any thread.
 class Module
 {
   public:
@@ -127,7 +201,12 @@ class Module
     /// @param key The passkey only an Engine has.
     /// @param validated The module, decoded and validated (checked: not null).
     /// @param engine The identity of the engine that loaded it.
-    Module(Key key, std::shared_ptr<validate::ValidatedModule const> validated, EngineIdentity const& engine);
+    /// @param code What the engine made of @p validated to run it: the interpreter's lowered module; null
+    ///             for the reference engine, which runs the validated module itself.
+    Module(Key key,
+           std::shared_ptr<validate::ValidatedModule const> validated,
+           EngineIdentity const& engine,
+           std::shared_ptr<runtime::ModuleCode const> code);
 
     /// A copy, sharing this module's contents.
     ///
@@ -168,6 +247,11 @@ class Module
     /// Deleted: the identity of a temporary module would dangle at the end of the expression.
     [[nodiscard]] EngineIdentity const& engine() const&& = delete;
 
+    /// What its engine made of it to run it, which every store instantiating it shares: lowered once,
+    /// when it was loaded.
+    /// @return The interpreter's lowered module; null for the reference engine.
+    [[nodiscard]] std::shared_ptr<runtime::ModuleCode const> const& code() const noexcept;
+
   private:
     friend class Store;
     friend struct testing::ModuleAccess;
@@ -177,9 +261,12 @@ class Module
     /// Describes @p validated's imports and exports.
     /// @param validated The module (checked: not null).
     /// @param engine The identity of the engine that loaded it.
+    /// @param code What the engine made of @p validated to run it; null for the reference engine.
     /// @return What every copy of the Module shares.
     [[nodiscard]] static std::shared_ptr<Contents const> describe(
-        std::shared_ptr<validate::ValidatedModule const> validated, EngineIdentity const& engine);
+        std::shared_ptr<validate::ValidatedModule const> validated,
+        EngineIdentity const& engine,
+        std::shared_ptr<runtime::ModuleCode const> code);
 
     /// The validated module it describes, which a Store instantiates.
     /// @return The validated module, shared with every copy of this one.

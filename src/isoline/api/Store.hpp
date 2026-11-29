@@ -337,7 +337,10 @@ class Store
     ///         ended (CallError).
     [[nodiscard]] std::expected<void, CallError> call(Function const& function,
                                                       std::span<Value const> args,
-                                                      std::span<Value> results) noexcept;
+                                                      std::span<Value> results) noexcept
+    {
+        return callThrough(function, args, results);
+    }
 
     /// Adds a host function to the store, outside any instantiation: to define it as an import
     /// (Imports::define()), or to hand it to the guest in a table. The same implementation and type,
@@ -496,6 +499,18 @@ class Store
     friend class Imports;
     friend struct testing::RuntimeAccess;
 
+    /// call(), out of line, its spans by reference. By value, with the error returned in memory, the
+    /// results span is the seventh word and passes on the stack, where the caller's compiler writes it as
+    /// two words and copies it as one sixteen-byte load no store forwards to: a stall of every call
+    /// (perf: ls_bad_status2.stli_other) that the inline call() leaves to the caller's own locals.
+    /// @param function A function of this store.
+    /// @param args Its arguments.
+    /// @param results Receives its results.
+    /// @return As call().
+    [[nodiscard]] std::expected<void, CallError> callThrough(Function const& function,
+                                                             std::span<Value const> const& args,
+                                                             std::span<Value> const& results) noexcept;
+
     /// The host functions of the store, by implementation and type: empty while an instantiation or
     /// define() has reserved the entry and not yet added the function.
     using HostFunctions = std::map<std::pair<IHostFunction const*, FuncType>, std::optional<FuncAddr>>;
@@ -634,7 +649,10 @@ class Instance
     ///         @p results has the wrong size; or how the call ended (CallError).
     [[nodiscard]] std::expected<void, CallError> call(Function const& function,
                                                       std::span<Value const> args,
-                                                      std::span<Value> results) const noexcept;
+                                                      std::span<Value> results) const noexcept
+    {
+        return callThrough(function, args, results);
+    }
 
     /// A view of @p size bytes of @p memory from @p address, valid until the memory grows or the next call
     /// into the store, either of which may move it.
@@ -659,6 +677,15 @@ class Instance
     friend class Store;
     friend class Imports;
     friend struct testing::RuntimeAccess;
+
+    /// call(), out of line, its spans by reference, as Store::callThrough() takes them, and for its reason.
+    /// @param function A function of this instance's store.
+    /// @param args Its arguments.
+    /// @param results Receives its results.
+    /// @return As call().
+    [[nodiscard]] std::expected<void, CallError> callThrough(Function const& function,
+                                                             std::span<Value const> const& args,
+                                                             std::span<Value> const& results) const noexcept;
 
     /// The instance at @p address of @p store.
     Instance(Store& store, uint32_t address) noexcept;

@@ -34,6 +34,17 @@ set(ISOLINE_EXPECT_LANGUAGE_FEATURES "" CACHE STRING
     "Fail the configure unless every C++26 language feature takes this path: empty (any), native or fallback")
 set_property(CACHE ISOLINE_EXPECT_LANGUAGE_FEATURES PROPERTY STRINGS "" native fallback)
 
+option(ISOLINE_FUZZING
+       "Build the libFuzzer targets of tests/fuzz, and instrument Isoline's own targets for them (Clang)" OFF)
+if(ISOLINE_FUZZING AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR "ISOLINE_FUZZING needs Clang: libFuzzer is part of its compiler runtime.")
+endif()
+
+# The benchmark runners (benchmarks/CMakeLists.txt): built in the trees scripts/benchmark.py configures with its
+# flag table, never by default. Their WAMR runners download WAMR's pinned source.
+option(ISOLINE_BENCHMARKS
+       "Build the benchmark runners of benchmarks/ (isoline-benchmark and the WAMR runners, which download WAMR)" OFF)
+
 set(ISOLINE_SANITIZE "" CACHE STRING
     "Sanitizer mode for Isoline's own targets: empty, address (ASan + UBSan) or thread")
 set_property(CACHE ISOLINE_SANITIZE PROPERTY STRINGS "" address thread)
@@ -41,3 +52,45 @@ set_property(CACHE ISOLINE_SANITIZE PROPERTY STRINGS "" address thread)
 # The C++26 language features' options, ISOLINE_<FEATURE> (AUTO, ON or OFF, default AUTO), are defined by
 # cmake/IsolineLanguageFeatures.cmake from its feature rows, so that a feature is one row there; see
 # docs/language-features.md.
+
+# The interpreter's tail-call dispatch (interpreter/CMakeLists.txt): AUTO compiles it where a probe
+# row below passes, OFF never does, which leaves the portable Switch dispatch alone.
+set(ISOLINE_INTERPRETER_DISPATCH_TAILCALL AUTO CACHE STRING
+    "The interpreter's TailCall dispatch: AUTO (where a probe row passes) or OFF")
+set_property(CACHE ISOLINE_INTERPRETER_DISPATCH_TAILCALL PROPERTY STRINGS AUTO OFF)
+
+# The interpreter's threaded dispatch (interpreter/CMakeLists.txt): AUTO compiles it where the threaded probe
+# passes, OFF never does.
+set(ISOLINE_INTERPRETER_DISPATCH_THREADED AUTO CACHE STRING
+    "The interpreter's Threaded dispatch: AUTO (where the labels-as-values probe passes) or OFF")
+set_property(CACHE ISOLINE_INTERPRETER_DISPATCH_THREADED PROPERTY STRINGS AUTO OFF)
+
+# The threaded probe rows: the compiler front ends (CMAKE_CXX_COMPILER_FRONTEND_VARIANT) that have labels as
+# values, a GNU extension. The probe compiles ThreadedProbe.cpp, the spelling ThreadedDispatch.cpp uses, with the
+# target policy's own flags and warnings as errors, wherever the build's front end is one of them. A front end no
+# row names is not probed, and gets no Threaded dispatch: MSVC's, cl.exe's and clang-cl's alike.
+set(ISOLINE_THREADED_PROBE_FRONTENDS "GNU")
+
+# The tail-call probe rows: a spelling of a guaranteed tail call, and the compiler families (CMAKE_CXX_COMPILER_ID)
+# that have it. The probe tries, in order, the rows whose families name the build's compiler: it compiles the
+# real TailCallControl.cpp with each spelling, with the target policy's own flags and warnings as errors, and
+# the first that compiles is the build's. A compiler no row names is not probed, and gets Switch alone: MSVC,
+# which has no guaranteed tail call. GCC has one from 15 on, so GCC 14 passes no row, nor does GCC with
+# AddressSanitizer, which keeps the handler's locals addressable across the tail call. Each compiler takes its
+# own spelling, though GCC 15 and later accept Clang's too.
+set(ISOLINE_TAILCALL_PROBE_ROWS "gnu::musttail" "clang::musttail")
+set(ISOLINE_TAILCALL_PROBE_FAMILIES "GNU" "Clang AppleClang")
+
+# How many times longer than its own TIMEOUT a unit-test area (src/isoline/CMakeLists.txt) may run: 1 where the
+# tests run natively, 4 where CMAKE_CROSSCOMPILING_EMULATOR runs them (qemu, wine), whose slowest area runs about
+# 8 times slower than natively and still ends well within it.
+if(CMAKE_CROSSCOMPILING_EMULATOR)
+    set(isolineDefaultTimeoutFactor 4)
+else()
+    set(isolineDefaultTimeoutFactor 1)
+endif()
+set(ISOLINE_TEST_TIMEOUT_FACTOR ${isolineDefaultTimeoutFactor} CACHE STRING
+    "The whole number every unit-test area's TIMEOUT is multiplied by: 4 under an emulator, else 1")
+if(NOT ISOLINE_TEST_TIMEOUT_FACTOR MATCHES "^[1-9][0-9]*$")
+    message(FATAL_ERROR "ISOLINE_TEST_TIMEOUT_FACTOR must be a positive whole number, not '${ISOLINE_TEST_TIMEOUT_FACTOR}'.")
+endif()

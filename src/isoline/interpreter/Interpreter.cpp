@@ -1,0 +1,1457 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <isoline/interpreter/Interpreter.hpp>
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cassert>
+#include <cfenv>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <expected>
+#include <iterator>
+#include <limits>
+#include <memory>
+#include <memory_resource>
+#include <optional>
+#include <ranges>
+#include <span>
+#include <type_traits>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include <isoline/interpreter/Backends.hpp>
+#include <isoline/interpreter/Bounds.hpp>
+#include <isoline/interpreter/Code.hpp>
+#include <isoline/interpreter/Context.hpp>
+#include <isoline/interpreter/DispatchAvailability.hpp>
+#include <isoline/interpreter/SlotCodec.hpp>
+#include <isoline/meta/Check.hpp>
+#include <isoline/runtime/FloatEnvironment.hpp>
+#include <isoline/runtime/HostCall.hpp>
+#include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/ValueWords.hpp>
+
+namespace isoline::interpreter
+{
+
+namespace
+{
+    using runtime::Abrupt;
+    using runtime::ExnAddr;
+    using runtime::FuncAddr;
+    using runtime::FunctionInstance;
+    using runtime::ModuleInstance;
+    using runtime::PollSite;
+    using runtime::Store;
+    using runtime::Trap;
+    using runtime::TrapCode;
+    using runtime::Value;
+
+    /// What runs code of each dispatch, indexed by the dispatch. The State by reference: by value it is
+    /// passed in memory (six words), which the caller fills field by field and then copies sixteen bytes at a
+    /// time, three loads no store forwards to, a stall of every entry that callgrind does not count.
+    using Runner = Exit (*)(State const&) noexcept;
+    inline constexpr auto Runners = std::to_array<Runner>({ &runSwitch, &runThreaded, &runTailCall });
+
+    static_assert(Runners.size() == std::to_underlying(LastDispatch) + 1, "a runner per Dispatch");
+
+    /// The code of @p instance, which must be interpreter code lowered for @p dispatch (checked).
+    [[nodiscard]] ISOLINE_INTERPRETER_BODY LoweredModule const& loweredModuleOf(
+        ModuleInstance const& instance, Dispatch dispatch)
+    {
+        Require(instance.code != nullptr && instance.code->engine() == runtime::ExecutionEngine::Interpreter);
+        auto const& lowered = static_cast<LoweredModule const&>(*instance.code);
+        Require(lowered.dispatch() == dispatch);
+        return lowered;
+    }
+
+    /// The most slots a move or a zeroing of a call's slots below runs one by one, rather than through
+    /// memmove or memset: as many as a call's arguments, results and runs of locals mostly are, which a
+    /// library call costs more than.
+    inline constexpr auto ShortSlotRun = std::size_t { 4 };
+
+    /// Moves exactly @p Count slots from @p source to @p destination, which may overlap: every slot read
+    /// before any is written, in straight-line code, as both compilers expand a memmove of a constant size.
+    /// Not through an array of the values: GCC keeps such an array in the frame, and so gives the function
+    /// that inlines it a stack protector, paid on every call and return.
+    template <std::size_t Count>
+    ISOLINE_INTERPRETER_BODY void moveShortRun(Slot* destination, Slot const* source) noexcept
+    {
+        std::memmove(destination, source, Count * sizeof(Slot));
+    }
+
+    /// Sets exactly @p Count slots, @p slots, to zero, in straight-line code.
+    template <std::size_t Count>
+    ISOLINE_INTERPRETER_BODY void zeroShortRun(std::span<Slot, Count> slots) noexcept
+    {
+        std::ranges::fill(slots, Slot { 0 });
+    }
+
+    /// runShortRun() for the counts from @p Count on: a comparison each, its straight-line code inline. A
+    /// function, not a lambda over an index sequence: a lambda is not forced inline
+    /// (ISOLINE_INTERPRETER_BODY), and GCC kept one out of line, taking the address of its captures, which
+    /// gave every caller a stack protector and a frame of spilled registers.
+    template <std::size_t Count, typename Run>
+    ISOLINE_INTERPRETER_BODY void runShortRunFrom(std::size_t count, Run const& run) noexcept
+    {
+        if constexpr (Count <= ShortSlotRun)
+        {
+            if (count == Count)
+            {
+                run.template operator()<Count>();
+                return;
+            }
+            runShortRunFrom<Count + 1>(count, run);
+        }
+    }
+
+    /// Runs @p run<N>() for N == @p count, which is at most ShortSlotRun: one comparison chain the compiler
+    /// turns into a jump to the straight-line code of that count, where a loop of guarded steps kept every
+    /// guard (GCC does not unroll it), even for a count of zero.
+    template <typename Run>
+    ISOLINE_INTERPRETER_BODY void runShortRun(std::size_t count, Run const& run) noexcept
+    {
+        // None and one, the counts most calls have, are tested first, ahead of the jump to the others.
+        if (count == 0)
+            return;
+        runShortRunFrom<1>(count, run);
+    }
+
+    /// Moves @p count slots from @p source to @p destination, which may overlap: in straight-line code where
+    /// they are few (ShortSlotRun), through memmove otherwise.
+    ISOLINE_INTERPRETER_BODY void moveSlots(Slot* destination, Slot const* source, std::size_t count) noexcept
+    {
+        if (count > ShortSlotRun) [[unlikely]]
+        {
+            std::memmove(destination, source, count * sizeof(Slot));
+            return;
+        }
+        runShortRun(count, [destination, source]<std::size_t Count>() noexcept {
+            moveShortRun<Count>(destination, source);
+        });
+    }
+
+    /// The most slots zeroSlots() sets in straight-line code, as two overlapping runs of half as many: the
+    /// locals of most functions, whose entry a library call would cost more than the zeroing itself.
+    inline constexpr auto ShortZeroRun = 4 * ShortSlotRun;
+
+    /// Sets @p slots to zero: in straight-line code where they are few (ShortZeroRun), through memset
+    /// otherwise.
+    ISOLINE_INTERPRETER_BODY void zeroSlots(std::span<Slot> slots) noexcept
+    {
+        if (slots.size() <= ShortSlotRun)
+        {
+            runShortRun(slots.size(), [slots]<std::size_t Count>() noexcept {
+                zeroShortRun(slots.template first<Count>());
+            });
+            return;
+        }
+        // The first and the last half-run, which overlap where the slots are fewer than both together.
+        auto const zeroEnds = [slots]<std::size_t Count>() noexcept {
+            zeroShortRun(slots.template first<Count>());
+            zeroShortRun(slots.template last<Count>());
+        };
+        if (slots.size() <= 2 * ShortSlotRun)
+            zeroEnds.template operator()<ShortSlotRun>();
+        else if (slots.size() <= ShortZeroRun)
+            zeroEnds.template operator()<ShortZeroRun / 2>();
+        else [[unlikely]]
+            std::ranges::fill(slots, Slot { 0 });
+    }
+
+    /// Fills @p slots, pair by pair, with @p pair: a run of reference locals with their null.
+    void fillPairs(std::span<Slot> slots, std::array<Slot, 2> pair) noexcept
+    {
+        for (auto const index: std::views::iota(std::size_t { 0 }, slots.size() / 2))
+            std::ranges::copy(pair, slots.subspan(2 * index, 2).begin());
+    }
+
+    /// Decodes the values of @p types from consecutive slots from @p slots into @p values.
+    ISOLINE_INTERPRETER_BODY void loadValues(std::span<binary::ValueType const> types,
+                                             Slot const* slots,
+                                             std::span<Value> values) noexcept
+    {
+        for (auto const index: std::views::iota(std::size_t { 0 }, types.size()))
+        {
+            // A number is its one slot, written in place (runtime::assignNumber()) without the codec's call.
+            if (runtime::isNumber(types[index].kind))
+            {
+                runtime::assignNumber(values[index], types[index].kind, *slots);
+                ++slots;
+                continue;
+            }
+            auto const width = slotWidth(slotClassOf(types[index]));
+            values[index] = loadValue(types[index], std::span { slots, width });
+            slots += width;
+        }
+    }
+
+    /// Encodes @p values, of @p types, into consecutive slots from @p slots.
+    /// @return The slot after the last value's.
+    ISOLINE_INTERPRETER_BODY Slot* storeValues(std::span<binary::ValueType const> types,
+                                               std::span<Value const> values,
+                                               Slot* slots) noexcept
+    {
+        for (auto const index: std::views::iota(std::size_t { 0 }, types.size()))
+        {
+            // A number is its one slot (runtime::numberBits()), written here without the codec's call.
+            if (runtime::isNumber(types[index].kind))
+            {
+                *slots++ = runtime::numberBits(values[index]);
+                continue;
+            }
+            auto const width = slotWidth(slotClassOf(types[index]));
+            storeValue(values[index], std::span { slots, width });
+            slots += width;
+        }
+        return slots;
+    }
+
+    /// Appends the values of @p types from consecutive slots from @p slots to @p values.
+    /// @param values A vector of Value, of any allocator.
+    /// @return The slot after the last value's.
+    template <typename Values>
+    Slot const* appendValues(std::span<binary::ValueType const> types, Slot const* slots, Values& values)
+    {
+        for (auto const& type: types)
+        {
+            auto const width = slotWidth(slotClassOf(type));
+            values.push_back(loadValue(type, std::span { slots, width }));
+            slots += width;
+        }
+        return slots;
+    }
+
+    /// The site of @p function whose operation starts at code offset @p offset, which must be one (checked).
+    [[nodiscard]] SiteRecord const& siteAt(LoweredFunction const& function, std::size_t offset)
+    {
+        auto const site = std::ranges::lower_bound(function.sites, offset, {}, &SiteRecord::codeOffset);
+        Require(site != function.sites.end() && site->codeOffset == offset);
+        return *site;
+    }
+
+    /// The site of @p function a frame of it is in while a callee runs: the call whose operation ends at code
+    /// offset @p returnOffset, where the caller goes on, the last site before it (checked).
+    [[nodiscard]] SiteRecord const& siteBefore(LoweredFunction const& function, std::size_t returnOffset)
+    {
+        auto const after =
+            std::ranges::upper_bound(function.sites, returnOffset - 1, {}, &SiteRecord::codeOffset);
+        Require(after != function.sites.begin());
+        return *std::prev(after);
+    }
+
+    /// A run of slots from a memory resource, given back when it ends; empty until assigned one.
+    class SlotChunk
+    {
+      public:
+        /// @p count slots, uninitialized, from @p memory.
+        SlotChunk(std::pmr::memory_resource* memory, uint64_t count):
+            _memory { memory },
+            _count { count },
+            _slots { static_cast<Slot*>(memory->allocate(count * sizeof(Slot), alignof(Slot))) }
+        {
+        }
+
+        SlotChunk(SlotChunk const&) = delete;
+        SlotChunk& operator=(SlotChunk const&) = delete;
+
+        SlotChunk(SlotChunk&& other) noexcept:
+            _memory { std::exchange(other._memory, nullptr) },
+            _count { std::exchange(other._count, 0) },
+            _slots { std::exchange(other._slots, nullptr) }
+        {
+        }
+
+        SlotChunk& operator=(SlotChunk&&) = delete;
+
+        ~SlotChunk() { release(); }
+
+        /// Its first slot; null when empty.
+        [[nodiscard]] Slot* slots() const noexcept { return _slots; }
+
+        /// The slots it holds.
+        [[nodiscard]] uint64_t count() const noexcept { return _count; }
+
+      private:
+        void release() noexcept
+        {
+            if (_slots != nullptr)
+                _memory->deallocate(_slots, _count * sizeof(Slot), alignof(Slot));
+            _slots = nullptr;
+        }
+
+        std::pmr::memory_resource* _memory = nullptr;
+        uint64_t _count = 0;
+        Slot* _slots = nullptr;
+    };
+
+    /// The index of the chunk before the first: where the arguments of the invocation's own function are,
+    /// which come from the embedder, not from a slot.
+    inline constexpr auto NoChunk = std::numeric_limits<std::size_t>::max();
+
+    /// What memory.grow returns where the grow was refused: -1, of the memory's address type once narrowed.
+    inline constexpr auto RefusedGrowth = std::numeric_limits<uint64_t>::max();
+
+    /// Where a frame's results go when it returns (Invocation::enterFrame()).
+    enum class FrameResults : uint8_t
+    {
+        ToCaller,   ///< To its caller's arguments: a call's frame, and a tail call's below another frame.
+        InOwnSlots, ///< To its own first slot: the invocation's own function's, and its tail callees'.
+    };
+
+    /// The function a call resolved to: a host function, or a module function with its code.
+    struct Callee
+    {
+        FunctionInstance const* host = nullptr;    ///< The host function; null for a module function.
+        ModuleInstance const* instance = nullptr;  ///< A module function's instance.
+        uint32_t instanceAddress = 0;              ///< Its address in the store.
+        LoweredModule const* module = nullptr;     ///< Its module's code.
+        LoweredFunction const* function = nullptr; ///< Its own code.
+    };
+
+    /// One active Wasm frame of an invocation.
+    struct Frame
+    {
+        LoweredFunction const* function = nullptr; ///< Its code.
+        LoweredModule const* module = nullptr;     ///< Its module's code, which a call by code index reaches.
+        ModuleInstance const* instance = nullptr;  ///< Its instance.
+        uint32_t instanceAddress = 0;              ///< The instance's address: the caller of a host callee.
+        Slot* fp = nullptr;                        ///< Its first slot.
+        /// Where its results go when it returns: its caller's arguments, in a chunk below its own that no
+        /// tail call replaces; for the invocation's own function, its own first slot.
+        Slot* results = nullptr;
+        Word const* returnPc = nullptr; ///< Where its caller goes on; null for the invocation's own function.
+        std::size_t chunk = 0;          ///< The chunk its slots are in.
+    };
+
+    /// The frame records of an invocation, a stack in blocks of FrameBlockSize: a push never copies the
+    /// records already there, as a growing vector would (64 MiB at once, unpolled, a million frames deep),
+    /// and a record stays where it is until it is popped. The blocks are kept for the frames entered later,
+    /// and freed when the stack ends. A block is allocated, not initialized: a record is constructed where
+    /// it is pushed, so an invocation's start writes one record, not a whole block of defaults (64 KiB, the
+    /// most of a host-to-guest call's work while it did). The newest record's address is kept: a call and a
+    /// return read the newest several times, which would otherwise find its block each time.
+    class FrameStack
+    {
+      public:
+        /// The records of one block.
+        static constexpr auto FrameBlockSize = std::size_t { 1'024 };
+
+        // A record is only ever overwritten or dropped, never destroyed: a block is freed as storage.
+        static_assert(std::is_trivially_copyable_v<Frame> && std::is_trivially_destructible_v<Frame>);
+
+        [[nodiscard]] bool empty() const noexcept { return _size == 0; }
+
+        [[nodiscard]] std::size_t size() const noexcept { return _size; }
+
+        /// The newest record. Precondition: the stack is not empty.
+        [[nodiscard]] Frame& back() noexcept { return *_newest; }
+
+        /// The record @p index from the oldest.
+        [[nodiscard]] Frame& at(std::size_t index) noexcept
+        {
+            return _blocks[index / FrameBlockSize][index % FrameBlockSize];
+        }
+
+        /// Pushes a record, the newest now, and returns its storage, for the caller to construct the record
+        /// in: beside the one below, unless it begins a block (firstOfNextBlock()), as every invocation's
+        /// first frame does.
+        [[nodiscard]] ISOLINE_INTERPRETER_BODY Frame* push()
+        {
+            if (_size % FrameBlockSize == 0)
+                _newest = firstOfNextBlock();
+            else
+                ++_newest;
+            ++_size;
+            return _newest;
+        }
+
+        /// Pops the newest record. Precondition: the stack is not empty.
+        void pop() noexcept
+        {
+            --_size;
+            // The record below the popped one is beside it, unless the popped one began its block.
+            if (_size % FrameBlockSize != 0)
+                --_newest;
+            else
+                _newest = _size == 0 ? nullptr : &at(_size - 1);
+        }
+
+        /// Drops every record, and frees every block but the first, which the next frames pushed reuse.
+        void clear() noexcept
+        {
+            _blocks.resize(std::min(_blocks.size(), std::size_t { 1 }));
+            _size = 0;
+            _newest = nullptr;
+        }
+
+      private:
+        /// The storage of the first record of the block after the newest record's: an invocation's first
+        /// frame's, or one past a full block's; the block is allocated where it is not kept from before
+        /// (grow()).
+        [[nodiscard]] ISOLINE_INTERPRETER_BODY Frame* firstOfNextBlock()
+        {
+            if (_size == _blocks.size() * FrameBlockSize) [[unlikely]]
+                grow();
+            return _blocks[_size / FrameBlockSize].get();
+        }
+
+        /// Starts a block, for a push into a full newest one.
+        ISOLINE_INTERPRETER_COLD void grow()
+        {
+            _blocks.push_back(Block { std::allocator<Frame> {}.allocate(FrameBlockSize) });
+        }
+
+        /// Gives a block's storage back.
+        struct BlockDeleter
+        {
+            void operator()(Frame* block) const noexcept
+            {
+                std::allocator<Frame> {}.deallocate(block, FrameBlockSize);
+            }
+        };
+
+        /// FrameBlockSize records' storage, those below the stack's size constructed.
+        using Block = std::unique_ptr<Frame[], BlockDeleter>;
+
+        std::vector<Block> _blocks;
+        std::size_t _size = 0;
+        Frame* _newest = nullptr; ///< The newest record; null while the stack is empty.
+    };
+} // namespace
+
+/// What an invocation keeps its frame records, slot chunks and host-call buffers in. Between invocations it
+/// is the interpreter's spare (Interpreter::_spare), empty of records, with the first block of records, at
+/// most the first chunk, and the buffers' capacity: the next outermost invocation runs in it as it is, so
+/// that entering and leaving the guest moves none of it. An invocation nested in another has one of its own,
+/// a member of it (Invocation::_nested), so that a host's call into the guest allocates no storage object on
+/// the noexcept path that invokes it. Its frame records and slot chunks it allocates as its frames enter, as
+/// every invocation beyond the spare's capacity does: running out of host memory for them terminates, as it
+/// does anywhere in runtime::invokeChecked().
+class InvocationStorage
+{
+  public:
+    /// The slot chunks, in the order the frames reached them; between invocations, at most the first, of
+    /// FirstChunkSlots, for the next invocation's first frames.
+    std::vector<SlotChunk> chunks;
+    FrameStack frames;                ///< The active frames, the invocation's own function first.
+    std::vector<Value> hostArguments; ///< A host call's arguments, reused by every host call.
+    std::vector<Value> hostResults;   ///< A host call's results, reused by every host call.
+    /// The values a sweep reads (Invocation::appendExceptionRoots()), decoded afresh by each sweep into the
+    /// same buffer, which comes from the slot memory, as the frames' slots it decodes do. Made at the first
+    /// sweep: an allocator-aware container of MSVC's debug library allocates a proxy from its allocator when
+    /// it is made, which an invocation that never sweeps must not take from the slot memory.
+    std::optional<std::pmr::vector<Value>> rootValues;
+};
+
+void InvocationStorageDeleter::operator()(InvocationStorage* storage) const noexcept
+{
+    std::default_delete<InvocationStorage> {}(storage);
+}
+
+/// One invocation's execution: its context, its frames and its slot chunks.
+///
+/// Frame records live in a FrameStack, never on the host stack: a call pushes one, a return pops one, and
+/// lowered code runs on in the same dispatch loop, so no depth of Wasm calls recurses on the host stack. A
+/// frame's slots are in a chunk: a callee's frame begins at its arguments, in its caller's chunk, where the
+/// whole frame fits there, and at the start of the next chunk otherwise, its arguments copied there once (a
+/// tail callee alone in its chunk takes that chunk). A chunk holds the frame's slots and at least
+/// chunkSlotsAt() its index, is kept for the frames entered later, and is freed when the invocation ends (the
+/// first, of FirstChunkSlots, is kept for the next invocation that takes the spare storage); a
+/// chunk too small for the frame that needs it is replaced, and every chunk after it freed. The bound this
+/// keeps is docs/interpreter.md's: 2 × A + min(2 × A, MaximumGrownChunkSlots) + FirstChunkSlots slots
+/// per invocation, A the slots of its frames active at once.
+///
+/// Every frame it entered is given back when it ends, however execution stopped: the depth and the stack
+/// charge of each (~Invocation()).
+class Invocation final: public runtime::IExceptionRoots
+{
+  public:
+    /// @param store The store to execute on.
+    /// @param interpreter The interpreter: what a host function it calls re-enters the guest through, the
+    ///        depth over every invocation in progress and the memory refreshes it keeps up to date, the
+    ///        dispatch the code was lowered for, the slot memory, and the spare storage the invocation
+    ///        takes, where there is one, and gives back when it ends.
+    ISOLINE_INTERPRETER_BODY Invocation(Store& store, Interpreter& interpreter):
+        _interpreter { &interpreter },
+        _taken { std::move(interpreter._spare) },
+        _nested {},
+        _storage { _taken != nullptr ? _taken.get() : &_nested.emplace() },
+        _context { store, *this },
+        _stepsLeft { _context.gate.reload() },
+        _rootsRegistration { store, *this }
+    {
+    }
+
+    Invocation(Invocation const&) = delete;
+    Invocation(Invocation&&) = delete;
+    Invocation& operator=(Invocation const&) = delete;
+    Invocation& operator=(Invocation&&) = delete;
+
+    /// Gives back the depth and the stack charges of the frames a trap left behind.
+    ISOLINE_INTERPRETER_BODY ~Invocation() override
+    {
+        _interpreter->_depth -= static_cast<uint32_t>(_storage->frames.size());
+        for (auto const index: std::views::iota(std::size_t { 0 }, _storage->frames.size()))
+            _context.store.releaseFrame(_storage->frames.at(index).function->frameCost);
+        if (_taken == nullptr)
+            return;
+        // The first chunk stays for the next invocation where it is of the first chunk's size: a host's every
+        // call into the guest would otherwise allocate and free it (2 KiB at most is kept).
+        auto const keep = std::size_t {
+            !_storage->chunks.empty() && _storage->chunks.front().count() == FirstChunkSlots ? 1U : 0U
+        };
+        while (_storage->chunks.size() > keep)
+            _storage->chunks.pop_back();
+        _storage->frames.clear();
+        // The sweep's buffer stays where it is no larger than the first chunk's slots: a guest that once
+        // swept a million values would otherwise keep their buffer for as long as the interpreter lives.
+        if (_storage->rootValues && _storage->rootValues->capacity() > FirstChunkSlots)
+            _storage->rootValues.reset();
+        _interpreter->_spare = std::move(_taken);
+    }
+
+    /// Invokes @p function, of @p type, with @p args and writes its results to @p results: a module
+    /// function's code runs from its frame, which enters as every frame does; a host function runs through
+    /// runtime::callHostFunction(), after its FunctionEntry poll, the embedder its caller.
+    [[nodiscard]] ISOLINE_INTERPRETER_BODY std::expected<void, Abrupt> run(FuncAddr function,
+                                                                           binary::FuncType const& type,
+                                                                           std::span<Value const> const& args,
+                                                                           std::span<Value> const& results)
+    {
+        auto const callee = entryCalleeAt(function);
+        if (auto const polled = _context.gate.poll(PollSite::FunctionEntry, _stepsLeft); !polled)
+            return stop(polled.error());
+        if (callee.host != nullptr)
+        {
+            // Committed first: the host call charges, polls and may invoke the guest through the store.
+            _context.gate.commit(_stepsLeft);
+            return runtime::callHostFunction(
+                _context.store, *_interpreter, *callee.host, std::nullopt, args, results);
+        }
+        auto const entered =
+            enterFrame(callee, nullptr, NoChunk, 0, nullptr, FrameResults::InOwnSlots, nullptr);
+        if (!entered)
+            return stop(entered.error());
+        storeValues(type.params, args, *entered);
+        auto state = State { .pc = callee.function->code.data(),
+                             .fp = *entered,
+                             .context = &_context,
+                             .memory0 = nullptr,
+                             .memory0Size = 0,
+                             .stepsLeft = _stepsLeft };
+        loadMemory0(state);
+        if (Runners[std::to_underlying(_interpreter->_dispatch)](state) == Exit::Trapped)
+            return std::unexpected { *_context.abrupt };
+        loadValues(type.results, _context.results, results);
+        return {};
+    }
+
+    /// Appends the values the reference interpreter's operand and locals stacks hold where a throw of this
+    /// invocation allocates its exception (Store::addException(), the only place a sweep runs while guest
+    /// code does): every local of every frame, and every operand its site's operand tree names (OperandNode),
+    /// the throwing frame's below the payload, every other frame's below its call's arguments. A reference
+    /// is decoded into a scratch buffer of the slot memory, reserved to the values' number: never more values
+    /// than the frames' stack charge. Every other value (a number, a vector) holds no exnref, so it is only
+    /// counted (runtime::ExceptionRoots::opaqueItems): the sweep visits it all the same, unread.
+    /// @param roots Receives the one range of references, and the count of the rest.
+    void appendExceptionRoots(runtime::ExceptionRoots& roots) const override
+    {
+        // A sweep runs only under no host function, so only within a throw of the innermost frame: the
+        // invocation's registration outlives its frames, but no sweep reaches it without one.
+        Require(!_storage->frames.empty());
+        Require(_throwOffset.has_value());
+        auto count = std::size_t { 0 };
+        forEachFrameSite([&](Frame const& frame, SiteRecord const& site) {
+            count += localCountOf(frame) + operandCountOf(*frame.function, site);
+        });
+        if (!_storage->rootValues)
+            _storage->rootValues.emplace(_interpreter->_slotMemory);
+        _storage->rootValues->clear();
+        _storage->rootValues->reserve(count);
+        auto opaque = uint64_t { 0 };
+        forEachFrameSite([&](Frame const& frame, SiteRecord const& site) {
+            appendLocals(frame, opaque);
+            appendOperands(frame, site, opaque);
+        });
+        roots.ranges.emplace_back(*_storage->rootValues);
+        roots.opaqueItems += opaque;
+    }
+
+    /// Runs throw from the current frame (throwException()).
+    [[nodiscard]] Flow throwFrom(State& state, uint32_t payloadSlot, uint32_t tag) noexcept
+    {
+        auto& store = _context.store;
+        auto const address = _context.instance->tags[tag];
+        auto const& params = store.type(store.tag(address).typeId).params;
+        auto payload = std::vector<Value> {};
+        payload.reserve(params.size());
+        appendValues(params, state.fp + payloadSlot, payload);
+        auto const offset = static_cast<std::size_t>(state.pc - _context.code);
+        // Committed first: a full arena sweeps, which polls through the store; its roots read this frame at
+        // the throw's site.
+        _context.gate.commit(state.stepsLeft);
+        _throwOffset = offset;
+        auto const exception = store.addException(address, std::move(payload));
+        _throwOffset.reset();
+        state.stepsLeft = _context.gate.reload();
+        if (!exception)
+            return leaveTrapped(_context, state.stepsLeft, exception.error());
+        return unwind(state, *exception, siteAt(*_storage->frames.back().function, offset));
+    }
+
+    /// Runs throw_ref from the current frame (throwReference()).
+    [[nodiscard]] Flow throwReferenceFrom(State& state, uint32_t referenceSlot) noexcept
+    {
+        if (isNullReference(state.fp[referenceSlot]))
+            return leaveTrapped(_context, state.stepsLeft, Trap { TrapCode::NullExceptionReference });
+        auto const reference = loadReference(std::span<Slot const, 2> { state.fp + referenceSlot, 2 });
+        // Validation typed it an exnref, and every exnref from a host is checked.
+        ISOLINE_INVARIANT(reference.kind == runtime::RefKind::Exn);
+        auto const offset = static_cast<std::size_t>(state.pc - _context.code);
+        return unwind(state, reference.address, siteAt(*_storage->frames.back().function, offset));
+    }
+
+    /// Calls what @p site names from the current frame (callFunction()). A call of a function of the frame's
+    /// own module by code index, the common case, builds its callee from the frame's record in registers;
+    /// every other is resolved apart (callThrough()), so that the common path carries none of the
+    /// resolution's state, nor the stack it takes.
+    [[nodiscard]] ISOLINE_INTERPRETER_BODY Flow call(State& state, CallSite const& site) noexcept
+    {
+        if (site.callee != CalleeKind::Internal) [[unlikely]]
+            return callThrough(state, site);
+        auto const& frame = _storage->frames.back();
+        return callResolved(state,
+                            site,
+                            Callee { .instance = frame.instance,
+                                     .instanceAddress = frame.instanceAddress,
+                                     .module = frame.module,
+                                     .function = &frame.module->functions()[site.index] });
+    }
+
+    /// call() of a callee the store names (an import, a table element, a reference): resolved, and its traps
+    /// raised, before anything else: before the frame a tail call replaces ends, and before the FunctionEntry
+    /// poll.
+    [[nodiscard]] ISOLINE_INTERPRETER_APART Flow callThrough(State& state, CallSite const& site) noexcept
+    {
+        auto const callee = resolve(state, site);
+        if (!callee)
+            return leaveTrapped(_context, state.stepsLeft, callee.error());
+        return callResolved(state, site, *callee);
+    }
+
+    /// call() of the callee @p site resolved to.
+    [[nodiscard]] ISOLINE_INTERPRETER_BODY Flow callResolved(State& state,
+                                                             CallSite const& site,
+                                                             Callee const& callee) noexcept
+    {
+        auto* const arguments = state.fp + site.argumentSlot;
+        if (site.mode == CallMode::Tail)
+            return tailCall(state, callee, arguments);
+        if (auto const polled = _context.gate.poll(PollSite::FunctionEntry, state.stepsLeft); !polled)
+            return leaveTrapped(_context, state.stepsLeft, polled.error());
+        if (callee.host != nullptr)
+            return callHostFrom(state, *callee.host, site, arguments);
+        // What the call needs of the caller's record, read before entering the callee's frame pushes one.
+        auto const callerChunk = _storage->frames.back().chunk;
+        auto const* const callerInstance = _storage->frames.back().instance;
+        auto const entered = enterFrame(callee,
+                                        arguments,
+                                        callerChunk,
+                                        callerChunk + 1,
+                                        state.pc + site.words,
+                                        FrameResults::ToCaller,
+                                        arguments);
+        if (!entered)
+            return leaveTrapped(_context, state.stepsLeft, entered.error());
+        state.pc = callee.function->code.data();
+        state.fp = *entered;
+        switchMemory0(state, callerInstance);
+        return Flow::Continue;
+    }
+
+    /// Calls the host function @p host from the current frame, @p site's call, its arguments (and results) at
+    /// @p arguments: apart from call(), so that a call of a Wasm callee does not reserve the host call's
+    /// state on the host stack.
+    [[nodiscard]] ISOLINE_INTERPRETER_APART Flow callHostFrom(State& state,
+                                                              FunctionInstance const& host,
+                                                              CallSite const& site,
+                                                              Slot* arguments) noexcept
+    {
+        auto const& caller = _storage->frames.back();
+        if (auto const called = callHost(state.stepsLeft, host, caller.instanceAddress, arguments, arguments);
+            !called)
+        {
+            // An exception the host threw goes on in the caller, from the call's site.
+            if (auto const* thrown = std::get_if<runtime::Thrown>(&called.error()))
+                return unwind(state,
+                              thrown->exception,
+                              siteAt(*caller.function, static_cast<std::size_t>(state.pc - _context.code)));
+            return leaveAbruptly(_context, state.stepsLeft, called.error());
+        }
+        // The host may have grown a memory, directly or through a guest it invoked.
+        refreshMemory0(state);
+        state.pc += site.words;
+        return Flow::Continue;
+    }
+
+    /// Returns from the current frame (returnFromFunction()).
+    [[nodiscard]] Flow returnFrom(State& state, uint32_t resultSlot) noexcept
+    {
+        auto const* const results = state.fp + resultSlot;
+        if (_storage->frames.size() == 1)
+            return leaveReturning(_context, state.stepsLeft, results);
+        // Read before leaveFrame() pops the record.
+        auto const& ending = _storage->frames.back();
+        moveSlots(ending.results, results, ending.function->resultSlots);
+        auto const* const returnPc = ending.returnPc;
+        auto const* const from = ending.instance;
+        leaveFrame();
+        return resumeCaller(state, returnPc, from);
+    }
+
+    /// Runs memory.grow from the current frame (growMemory()).
+    [[nodiscard]] Flow grow(State& state, uint32_t resultSlot, uint32_t deltaSlot, uint32_t memory) noexcept
+    {
+        auto const address = _context.instance->memories[memory];
+        auto const addressType = _context.store.memory(address).type.limits.addressType;
+        // An i32 delta is read as 32 bits, whatever the slot's high bits hold, as every i32 operand of a
+        // memory is (narrowToAddressType()); the result is written zero-extended, as an access that takes it
+        // for its address relies on (accessMemory()): memory.grow's -1 is all ones of the address type.
+        auto const grown =
+            _context.store.growMemory(address, narrowToAddressType(state.fp[deltaSlot], addressType))
+                .value_or(RefusedGrowth);
+        state.fp[resultSlot] = narrowToAddressType(grown, addressType);
+        // Whatever grew, memory 0 may be the memory that did, under another index too.
+        refreshMemory0(state);
+        return Flow::Continue;
+    }
+
+    /// The current frame's instance, as the store holds it: what a drop changes.
+    [[nodiscard]] ModuleInstance& currentInstance() noexcept
+    {
+        return _context.store.moduleInstance(_storage->frames.back().instanceAddress);
+    }
+
+  private:
+    /// The callee of a function address: a host function, or a module function and its code. Out of line
+    /// where a call resolves it (an import, a table element, a reference), whose paths the Spectre check
+    /// traces within its budget; inline at the entry (entryCalleeAt()).
+    [[nodiscard]] Callee calleeAt(FuncAddr address) const { return entryCalleeAt(address); }
+
+    /// calleeAt(), inline: out of line, the callee comes back through memory, on every entry.
+    [[nodiscard]] ISOLINE_INTERPRETER_BODY Callee entryCalleeAt(FuncAddr address) const
+    {
+        auto const& function = _context.store.function(address);
+        if (function.isHost())
+            return Callee { .host = &function };
+        auto const& instance = _context.store.moduleInstance(function.moduleInstance);
+        auto const& module = loweredModuleOf(instance, _interpreter->_dispatch);
+        return Callee { .instance = &instance,
+                        .instanceAddress = function.moduleInstance,
+                        .module = &module,
+                        .function = &module.functions()[function.codeIndex] };
+    }
+
+    /// The callee @p site names in the current frame through the store: an import, a table element or a
+    /// reference; a table element and a reference are checked as the reference interpreter checks them, in
+    /// its order. Precondition: @p site's callee is not CalleeKind::Internal, which call() builds itself.
+    /// @return The callee, or the trap: UndefinedElement and UninitializedElement naming the element,
+    ///         IndirectCallTypeMismatch, or NullFunctionReference.
+    [[nodiscard]] ISOLINE_INTERPRETER_BODY std::expected<Callee, Trap> resolve(State const& state,
+                                                                               CallSite const& site) const
+    {
+        auto const& instance = *_storage->frames.back().instance;
+        switch (site.callee)
+        {
+            case CalleeKind::Import: return calleeAt(instance.functions[site.index]);
+            case CalleeKind::Table: {
+                auto const& table = _context.store.table(instance.tables[site.table]);
+                // A table of i32 addresses reads its index as 32 bits, whatever the slot's high bits hold.
+                auto const index =
+                    narrowToAddressType(state.fp[site.operandSlot], table.type.limits.addressType);
+                // Spectre: the element is read at the masked index (elementChecked()), not at the guest's.
+                auto const checked = elementChecked(index, table.elements.size());
+                if (!checked)
+                    return std::unexpected { Trap { TrapCode::UndefinedElement,
+                                                    std::bit_cast<int64_t>(index) } };
+                auto const& element = table.elements[*checked];
+                if (element.kind == runtime::RefKind::Null)
+                    return std::unexpected { Trap { TrapCode::UninitializedElement,
+                                                    std::bit_cast<int64_t>(index) } };
+                if (_context.store.function(element.address).typeId != instance.types[site.index])
+                    return std::unexpected { Trap { TrapCode::IndirectCallTypeMismatch } };
+                return calleeAt(element.address);
+            }
+            // call() builds an internal callee itself, and resolves only the others here.
+            case CalleeKind::Internal: // uncovered(internal-callee-resolved)
+            case CalleeKind::Reference: break;
+        }
+        // A reference's slots are its tag word, then its address (storeValue()).
+        if (isNullReference(state.fp[site.operandSlot]))
+            return std::unexpected { Trap { TrapCode::NullFunctionReference } };
+        auto const address = static_cast<FuncAddr>(state.fp[site.operandSlot + 1]);
+        // Validation typed the reference, and every reference from a host is checked against its type, so
+        // a function of another type is the interpreter's own error (the reference interpreter's too).
+        Require(_context.store.function(address).typeId == instance.types[site.index]);
+        return calleeAt(address);
+    }
+
+    /// Enters the Wasm frame of @p callee: the one routine every Wasm frame goes through, right after the
+    /// FunctionEntry poll its caller took (a call polls before it tells a host callee from a Wasm one). It
+    /// checks StoreLimits::maxCallDepth (one count over every invocation in progress), then charges the
+    /// frame's static cost (Store::chargeFrame()), which leaveFrame() or ~Invocation() gives back; only then
+    /// does it place the frame's slots and initialize its declared locals, so a frame refused at its entry
+    /// allocates nothing.
+    /// @param callee The module function.
+    /// @param arguments Its arguments, in consecutive slots of @p argumentsChunk; null for the invocation's
+    ///        own function, whose arguments the caller stores into the frame.
+    /// @param argumentsChunk The chunk of @p arguments; NoChunk for the invocation's own function.
+    /// @param target The chunk the frame takes where it does not fit after its arguments (place()).
+    /// @param returnPc Where the caller goes on; null for the invocation's own function.
+    /// @param resultsAt Where its results go when it returns: to @p results, or to its own first slot.
+    /// @param results Its caller's slots its results go to (FrameResults::ToCaller); null otherwise.
+    /// @return The frame's first slot; or Trap{CallStackExhausted}, past the depth or the stack budget.
+    [[nodiscard]] ISOLINE_INTERPRETER_BODY std::expected<Slot*, Trap> enterFrame(Callee const& callee,
+                                                                                 Slot* arguments,
+                                                                                 std::size_t argumentsChunk,
+                                                                                 std::size_t target,
+                                                                                 Word const* returnPc,
+                                                                                 FrameResults resultsAt,
+                                                                                 Slot* results) noexcept
+    {
+        if (_interpreter->_depth >= _context.store.limits().maxCallDepth)
+            return std::unexpected { Trap { TrapCode::CallStackExhausted } };
+        auto const& function = *callee.function;
+        if (auto const charged = _context.store.chargeFrame(function.frameCost); !charged)
+            return std::unexpected { charged.error() };
+        auto const [fp, chunk] = place(function, arguments, argumentsChunk, target);
+        std::construct_at(_storage->frames.push(),
+                          Frame { .function = &function,
+                                  .module = callee.module,
+                                  .instance = callee.instance,
+                                  .instanceAddress = callee.instanceAddress,
+                                  .fp = fp,
+                                  .results = resultsAt == FrameResults::ToCaller ? results : fp,
+                                  .returnPc = returnPc,
+                                  .chunk = chunk });
+        ++_interpreter->_depth;
+        initializeLocals(*callee.instance, function, fp);
+        _context.instance = callee.instance;
+        _context.code = function.code.data();
+        return fp;
+    }
+
+    /// Copies a callee's @p count argument slots from @p arguments to @p destination. The invocation's own
+    /// function has none to copy: its arguments (@p arguments null) are stored into its frame afterwards.
+    ISOLINE_INTERPRETER_BODY static void copyArguments(Slot const* arguments,
+                                                       std::size_t count,
+                                                       Slot* destination) noexcept
+    {
+        if (arguments == nullptr)
+            return;
+        moveSlots(destination, arguments, count);
+    }
+
+    /// Where the frame of @p function goes, its arguments at @p arguments in @p argumentsChunk: there, where
+    /// the whole frame fits in the chunk; else at the start of chunk @p target, which is reused where it is
+    /// large enough and replaced (every chunk after it freed) where it is not, the arguments copied there
+    /// first. A new chunk holds the frame's slots, and at least chunkSlotsAt(@p target).
+    /// @param target The chunk after the arguments' (a call), or theirs where no other frame is left in it
+    ///        (a tail call), or 0 for the invocation's own function.
+    /// @return The frame's first slot, and its chunk.
+    [[nodiscard]] ISOLINE_INTERPRETER_BODY std::pair<Slot*, std::size_t> place(
+        LoweredFunction const& function,
+        Slot* arguments,
+        std::size_t argumentsChunk,
+        std::size_t target) noexcept
+    {
+        if (argumentsChunk != NoChunk)
+        {
+            auto const& chunk = _storage->chunks[argumentsChunk];
+            auto const offset = static_cast<uint64_t>(arguments - chunk.slots());
+            if (chunk.count() - offset >= function.frameSlots)
+                return { arguments, argumentsChunk };
+        }
+        auto const needed = std::max(chunkSlotsAt(target), uint64_t { function.frameSlots });
+        if (target < _storage->chunks.size() && _storage->chunks[target].count() >= needed)
+        {
+            // Only a call reuses a chunk: its arguments are in the chunk before, and a tail callee alone in a
+            // chunk large enough fits after its arguments, at the chunk's start, already.
+            auto* const fp = _storage->chunks[target].slots();
+            copyArguments(arguments, function.paramSlots, fp);
+            return { fp, target };
+        }
+        return placeInNewChunk(function, arguments, argumentsChunk, target, needed);
+    }
+
+    /// place() where no chunk holds the frame: chunk @p target is replaced by one of @p needed slots, every
+    /// chunk after it freed. Out of line, as the frames of most calls fit where they are: inline, its
+    /// allocation's and its list's code took registers every call and entry saved.
+    /// @return The frame's first slot, and its chunk.
+    [[nodiscard]] ISOLINE_INTERPRETER_COLD std::pair<Slot*, std::size_t> placeInNewChunk(
+        LoweredFunction const& function,
+        Slot* arguments,
+        std::size_t argumentsChunk,
+        std::size_t target,
+        uint64_t needed) noexcept
+    {
+        // No chunk after the arguments' holds an active frame, so they go before the new one is allocated:
+        // only a tail callee's arguments may be in the chunk it replaces, which is freed once they are
+        // copied.
+        auto const keep = argumentsChunk == target ? target + 1 : target;
+        while (_storage->chunks.size() > keep)
+            _storage->chunks.pop_back();
+        auto replacement = SlotChunk { _interpreter->_slotMemory, needed };
+        copyArguments(arguments, function.paramSlots, replacement.slots());
+        while (_storage->chunks.size() > target)
+            _storage->chunks.pop_back();
+        _storage->chunks.push_back(std::move(replacement));
+        return { _storage->chunks.back().slots(), target };
+    }
+
+    /// The slots a new chunk @p index holds at least: FirstChunkSlots for an invocation's first, twice the
+    /// chunk before for every later one, up to MaximumGrownChunkSlots. So an invocation that calls little
+    /// (a host re-entry, say) holds a small chunk, and one that recurses deep grows to large ones quickly.
+    [[nodiscard]] uint64_t chunkSlotsAt(std::size_t index) const noexcept
+    {
+        if (index == 0)
+            return FirstChunkSlots;
+        return std::min(MaximumGrownChunkSlots, 2 * _storage->chunks[index - 1].count());
+    }
+
+    /// Sets @p function's declared locals to their defaults: a Zero run's slots to zero, a Null run's
+    /// pairs to the null of its heap, which nullSlots() maps through @p instance's TypeIds once per run.
+    ISOLINE_INTERPRETER_BODY static void initializeLocals(ModuleInstance const& instance,
+                                                          LoweredFunction const& function,
+                                                          Slot* fp)
+    {
+        for (auto const& run: function.localInit)
+        {
+            auto const slots = std::span { fp + run.slotBase, run.slotCount };
+            switch (run.kind)
+            {
+                case LocalInit::Zero: zeroSlots(slots); break;
+                case LocalInit::Null: fillPairs(slots, nullSlots(run.heap, instance.types)); break;
+            }
+        }
+    }
+
+    /// Ends the current frame: gives back its depth and its stack charge.
+    ISOLINE_INTERPRETER_BODY void leaveFrame() noexcept
+    {
+        _context.store.releaseFrame(_storage->frames.back().function->frameCost);
+        _storage->frames.pop();
+        --_interpreter->_depth;
+    }
+
+    /// Goes on in the frame now current at @p returnPc, after the call that left it, whose registers held
+    /// the memory 0 of @p from, current (switchMemory0()): memory 0 is the caller's again.
+    [[nodiscard]] ISOLINE_INTERPRETER_BODY Flow resumeCaller(State& state,
+                                                             Word const* returnPc,
+                                                             ModuleInstance const* from) noexcept
+    {
+        auto const& caller = _storage->frames.back();
+        state.pc = returnPc;
+        state.fp = caller.fp;
+        _context.instance = caller.instance;
+        _context.code = caller.function->code.data();
+        switchMemory0(state, from);
+        return Flow::Continue;
+    }
+
+    /// Reads memory 0 of the current frame's instance into the registers @p state: its bytes and size, or
+    /// none where it has no memory; and records the generation they are of.
+    void loadMemory0(State& state) noexcept
+    {
+        _context.memoryGeneration = _context.store.memoryGeneration();
+        auto const& memories = _context.instance->memories;
+        if (memories.empty())
+        {
+            state.memory0 = nullptr;
+            state.memory0Size = 0;
+            return;
+        }
+        auto const bytes = _context.store.memory(memories.front()).bytes();
+        state.memory0 = bytes.data();
+        state.memory0Size = bytes.size();
+    }
+
+    /// Reads memory 0 into the registers @p state again where a memory grew since they were read
+    /// (Store::memoryGeneration()), as code the executor does not see may have grown it: a host function, or
+    /// a memory.grow of another index. Counted (Interpreter::memoryRefreshes()).
+    void refreshMemory0(State& state) noexcept
+    {
+        if (_context.store.memoryGeneration() == _context.memoryGeneration)
+            return;
+        ++_interpreter->_memoryRefreshes;
+        loadMemory0(state);
+    }
+
+    /// Makes the registers @p state hold the current frame's memory 0, where they held @p from's: read
+    /// afresh where the frame is another instance's (a call into, or a return from, another instance),
+    /// refreshed where it is the same instance's.
+    void enterMemory0(State& state, ModuleInstance const* from) noexcept
+    {
+        if (_context.instance != from)
+            loadMemory0(state);
+        else
+            refreshMemory0(state);
+    }
+
+    /// Makes the registers @p state hold the current frame's memory 0, where they held @p from's, current:
+    /// read afresh where the frame is another instance's, and kept where it is the same instance's. Current,
+    /// because every memory.grow, host call and change of instance since they were read read them again, so
+    /// a Wasm call's entry and its return, which only Wasm code ran before, check no generation.
+    ISOLINE_INTERPRETER_BODY void switchMemory0(State& state, ModuleInstance const* from) noexcept
+    {
+        if (_context.instance != from)
+            loadMemory0(state);
+    }
+
+    /// Tail-calls @p callee, whose arguments are at @p arguments: the current frame ends first, its charge
+    /// given back, and the callee enters in its place. A Wasm callee's frame replaces it, at its first slot,
+    /// so neither the depth nor the slots grow; a host callee runs, and its results are the frame's.
+    [[nodiscard]] Flow tailCall(State& state, Callee callee, Slot* arguments) noexcept
+    {
+        auto const ending = _storage->frames.back();
+        if (callee.host == nullptr)
+            moveSlots(ending.fp, arguments, callee.function->paramSlots);
+        leaveFrame();
+        if (auto const polled = _context.gate.poll(PollSite::FunctionEntry, state.stepsLeft); !polled)
+            return leaveTrapped(_context, state.stepsLeft, polled.error());
+        if (callee.host != nullptr)
+        {
+            // A host callee is called by the instance whose frame it replaces.
+            if (auto const called = callHost(
+                    state.stepsLeft, *callee.host, ending.instanceAddress, arguments, ending.results);
+                !called)
+            {
+                // The tail-calling frame is gone: an exception the host threw goes on in its caller, from the
+                // call it went on after, or ends the invocation where there is none.
+                auto const* thrown = std::get_if<runtime::Thrown>(&called.error());
+                if (thrown == nullptr || _storage->frames.empty())
+                    return leaveAbruptly(_context, state.stepsLeft, called.error());
+                auto const& caller = *_storage->frames.back().function;
+                return unwind(
+                    state,
+                    thrown->exception,
+                    siteBefore(caller, static_cast<std::size_t>(ending.returnPc - caller.code.data())));
+            }
+            if (_storage->frames.empty())
+                return leaveReturning(_context, state.stepsLeft, ending.results);
+            // The host may have grown a memory, directly or through a guest it invoked.
+            refreshMemory0(state);
+            return resumeCaller(state, ending.returnPc, ending.instance);
+        }
+        // Where no other frame is left in the ending frame's chunk, the callee takes that chunk, replacing it
+        // where it is too small: a chain of ever larger tail-called frames holds one chunk, not one each.
+        auto const alone = _storage->frames.empty() || _storage->frames.back().chunk != ending.chunk;
+        auto const target = alone ? ending.chunk : ending.chunk + 1;
+        // The invocation's own frame keeps its results in its own slots, which the replaced chunk may hold:
+        // its callee's go to the callee's own first slot, wherever that lands. Any other frame's go to its
+        // caller's arguments, in a chunk below, which no tail call replaces.
+        auto const resultsAt = _storage->frames.empty() ? FrameResults::InOwnSlots : FrameResults::ToCaller;
+        auto const entered =
+            enterFrame(callee, ending.fp, ending.chunk, target, ending.returnPc, resultsAt, ending.results);
+        if (!entered)
+            return leaveTrapped(_context, state.stepsLeft, entered.error());
+        state.pc = callee.function->code.data();
+        state.fp = *entered;
+        switchMemory0(state, ending.instance);
+        return Flow::Continue;
+    }
+
+    /// Runs the host function @p function, its arguments in slots from @p arguments, its results to slots
+    /// from @p results, through runtime::callHostFunction(), @p caller its caller: the countdown committed
+    /// before, since the host frame charges, polls and may invoke the guest through the store, and reloaded
+    /// after.
+    /// @return Nothing, or how the call ended abruptly.
+    [[nodiscard]] std::expected<void, Abrupt> callHost(uint64_t& stepsLeft,
+                                                       FunctionInstance const& function,
+                                                       uint32_t caller,
+                                                       Slot const* arguments,
+                                                       Slot* results) noexcept
+    {
+        auto const& type = _context.store.type(function.typeId);
+        _storage->hostArguments.resize(type.params.size());
+        _storage->hostResults.resize(type.results.size());
+        loadValues(type.params, arguments, _storage->hostArguments);
+        _context.gate.commit(stepsLeft);
+        auto const done = runtime::callHostFunction(
+            _context.store, *_interpreter, function, caller, _storage->hostArguments, _storage->hostResults);
+        stepsLeft = _context.gate.reload();
+        if (!done)
+            return done;
+        storeValues(type.results, _storage->hostResults, results);
+        return {};
+    }
+
+    // --- Exceptions ---
+
+    /// Unwinds @p exception from @p site of the current frame, frame by frame, as the reference interpreter
+    /// does, in a loop: the labels of a frame from its site out, the try_tables among them found through
+    /// their parent links, and the clauses of each until one catches; then the frame itself, ended, and its
+    /// caller's labels from its call's site. Every label, every clause tried and every frame left counts an
+    /// item, the count starting at this throw, and a poll at runtime::PollSite::Unwind comes at every
+    /// runtime::UnwindPollItems of them, in their order.
+    /// @return The registers where the catching clause goes on; or how execution stops: a poll's trap, or the
+    ///         exception, uncaught by every frame of the invocation (runtime::Thrown).
+    [[nodiscard]] Flow unwind(State& state, ExnAddr exception, SiteRecord const& site) noexcept
+    {
+        auto const tag = _context.store.exception(exception).tag;
+        // The instance whose memory 0 the registers hold, which the catching frame's replaces.
+        auto const* const from = _context.instance;
+        auto passed = uint64_t { 0 };
+        auto const pass = [&](uint64_t items) noexcept -> std::expected<void, Trap> {
+            auto const polls =
+                ((passed + items) / runtime::UnwindPollItems) - (passed / runtime::UnwindPollItems);
+            passed += items;
+            for ([[maybe_unused]] auto const poll: std::views::iota(uint64_t { 0 }, polls))
+            {
+                if (auto const polled = _context.gate.poll(PollSite::Unwind, state.stepsLeft); !polled)
+                    return std::unexpected { polled.error() };
+            }
+            return {};
+        };
+        auto const* current = &site;
+        while (true)
+        {
+            auto const& frame = _storage->frames.back();
+            auto const& function = *frame.function;
+            auto depth = current->labelDepth;
+            auto handler = current->innermostHandler;
+            while (handler != NoHandler)
+            {
+                auto const& record = function.handlers[handler];
+                // The labels out to the try_table's, its own included.
+                if (auto const passing = pass(depth - record.labelDepth + 1); !passing)
+                    return leaveTrapped(_context, state.stepsLeft, passing.error());
+                auto const clauses =
+                    std::span { function.catches }.subspan(record.clausesBegin, record.clausesCount);
+                for (auto const& clause: clauses)
+                {
+                    if (auto const passing = pass(1); !passing)
+                        return leaveTrapped(_context, state.stepsLeft, passing.error());
+                    if (!binary::catchesByTag(clause.kind) || frame.instance->tags[clause.tag] == tag)
+                        return takeCatch(state, clause, exception, from);
+                }
+                depth = record.labelDepth - 1;
+                handler = record.parent;
+            }
+            // The rest of its labels, then the frame, which ends.
+            if (auto const passing = pass(uint64_t { depth } + 1); !passing)
+                return leaveTrapped(_context, state.stepsLeft, passing.error());
+            auto const ending = _storage->frames.back();
+            leaveFrame();
+            if (_storage->frames.empty())
+                return leaveAbruptly(
+                    _context, state.stepsLeft, Abrupt { runtime::Thrown { .exception = exception } });
+            auto const& caller = *_storage->frames.back().function;
+            current = &siteBefore(caller, static_cast<std::size_t>(ending.returnPc - caller.code.data()));
+        }
+    }
+
+    /// Takes @p clause of the current frame for @p exception: hands its label the payload and the exnref the
+    /// clause's kind gives it, in the label's slots, makes the registers the frame's, memory 0 included where
+    /// the registers held @p from's, and goes on at the label (polling first for a loop's) or returns.
+    [[nodiscard]] Flow takeCatch(State& state,
+                                 CatchRecord const& clause,
+                                 ExnAddr exception,
+                                 ModuleInstance const* from) noexcept
+    {
+        auto const& frame = _storage->frames.back();
+        auto* slots = frame.fp + clause.resultSlot;
+        if (binary::catchesByTag(clause.kind))
+        {
+            auto const& caught = _context.store.exception(exception);
+            slots = storeValues(
+                _context.store.type(_context.store.tag(caught.tag).typeId).params, caught.payload, slots);
+        }
+        if (binary::handsReference(clause.kind))
+            storeReference(runtime::Ref { .kind = runtime::RefKind::Exn,
+                                          .heap = { .kind = binary::AbstractHeapType::Exn },
+                                          .address = exception },
+                           std::span<Slot, 2> { slots, 2 });
+        state.fp = frame.fp;
+        _context.instance = frame.instance;
+        _context.code = frame.function->code.data();
+        enterMemory0(state, from);
+        if (clause.continuation == CatchContinuation::Return)
+            return returnFrom(state, clause.resultSlot);
+        if (clause.poll == LoopPoll::Yes)
+        {
+            if (auto const polled = _context.gate.poll(PollSite::LoopBackEdge, state.stepsLeft); !polled)
+                return leaveTrapped(_context, state.stepsLeft, polled.error());
+        }
+        state.pc = _context.code + clause.target;
+        return Flow::Continue;
+    }
+
+    // --- Exception roots ---
+
+    /// Calls @p visit with every frame, the oldest first, and the site it is at: the newest at the throw
+    /// being allocated, every other at the call its callee returns after.
+    template <typename Visit>
+    void forEachFrameSite(Visit const& visit) const
+    {
+        for (auto const index: std::views::iota(std::size_t { 0 }, _storage->frames.size()))
+        {
+            auto const& frame = _storage->frames.at(index);
+            auto const& function = *frame.function;
+            if (index + 1 == _storage->frames.size())
+                visit(frame, siteAt(function, *_throwOffset));
+            else
+                visit(frame,
+                      siteBefore(function,
+                                 static_cast<std::size_t>(_storage->frames.at(index + 1).returnPc
+                                                          - function.code.data())));
+        }
+    }
+
+    /// The module function @p frame runs, as its module declares it.
+    [[nodiscard]] static binary::Function const& sourceOf(Frame const& frame)
+    {
+        return frame.instance->module->code[frame.function->codeIndex];
+    }
+
+    /// The locals of @p frame: its params and its declared locals.
+    [[nodiscard]] static std::size_t localCountOf(Frame const& frame)
+    {
+        auto const& source = sourceOf(frame);
+        auto count = std::size_t { frame.instance->module->types[source.typeIndex].params.size() };
+        for (auto const& run: source.locals)
+            count += run.count;
+        return count;
+    }
+
+    /// The values of the operand stack @p site of @p function names.
+    [[nodiscard]] static std::size_t operandCountOf(LoweredFunction const& function, SiteRecord const& site)
+    {
+        auto count = std::size_t { 0 };
+        for (auto node = site.operands; node != NoNode; node = function.operands[node].parent)
+            count += function.operands[node].count;
+        return count;
+    }
+
+    /// Appends the locals of @p frame to the roots' scratch buffer, the params first.
+    void appendLocals(Frame const& frame, uint64_t& opaque) const
+    {
+        auto const& source = sourceOf(frame);
+        auto const* slots =
+            appendRoots(frame.instance->module->types[source.typeIndex].params, frame.fp, opaque);
+        for (auto const& run: source.locals)
+        {
+            auto const width = slotWidth(slotClassOf(run.type));
+            if (run.type.kind != binary::ValueKind::Ref)
+            {
+                // A run of numbers or vectors: counted whole, none decoded.
+                opaque += run.count;
+                slots += std::size_t { run.count } * width;
+                continue;
+            }
+            for ([[maybe_unused]] auto const local: std::views::iota(uint32_t { 0 }, run.count))
+            {
+                _storage->rootValues->push_back(loadValue(run.type, std::span { slots, width }));
+                slots += width;
+            }
+        }
+    }
+
+    /// Appends a root of @p type in @p slots to the roots' scratch buffer where it is a reference, or counts
+    /// it in @p opaque where it holds no exnref (appendExceptionRoots()).
+    void appendRoot(binary::ValueType type, std::span<Slot const> slots, uint64_t& opaque) const
+    {
+        if (type.kind == binary::ValueKind::Ref)
+            _storage->rootValues->push_back(loadValue(type, slots));
+        else
+            ++opaque;
+    }
+
+    /// Appends the roots of @p types from consecutive slots from @p slots, as appendRoot() does each.
+    /// @return The slot after the last value's.
+    Slot const* appendRoots(std::span<binary::ValueType const> types,
+                            Slot const* slots,
+                            uint64_t& opaque) const
+    {
+        for (auto const& type: types)
+        {
+            auto const width = slotWidth(slotClassOf(type));
+            appendRoot(type, std::span { slots, width }, opaque);
+            slots += width;
+        }
+        return slots;
+    }
+
+    /// Appends the operands of @p frame that @p site's operand tree names to the roots' scratch buffer: a
+    /// slot's value, a forwarded local's, a constant's, or a run of a function type's results or params.
+    void appendOperands(Frame const& frame, SiteRecord const& site, uint64_t& opaque) const
+    {
+        auto const& function = *frame.function;
+        auto const& types = frame.instance->module->types;
+        for (auto index = site.operands; index != NoNode; index = function.operands[index].parent)
+        {
+            auto const& node = function.operands[index];
+            auto const type =
+                binary::ValueType { .kind = static_cast<binary::ValueKind>(node.typeOrSignature) };
+            switch (node.kind)
+            {
+                case OperandNodeKind::Slot:
+                case OperandNodeKind::Local:
+                    appendRoot(
+                        type, std::span { frame.fp + node.source, slotWidth(slotClassOf(type)) }, opaque);
+                    break;
+                case OperandNodeKind::Constant:
+                    appendRoot(type, std::span { &function.constants[node.source], 1 }, opaque);
+                    break;
+                case OperandNodeKind::Results:
+                    appendRoots(std::span { types[node.typeOrSignature].results }.first(node.count),
+                                frame.fp + node.source,
+                                opaque);
+                    break;
+                case OperandNodeKind::Params:
+                    appendRoots(std::span { types[node.typeOrSignature].params }.first(node.count),
+                                frame.fp + node.source,
+                                opaque);
+                    break;
+            }
+        }
+    }
+
+    /// Stops before any code ran: commits the countdown, as every way out does, and ends with @p trap.
+    [[nodiscard]] std::unexpected<Abrupt> stop(Trap trap) noexcept
+    {
+        _context.gate.commit(_stepsLeft);
+        return std::unexpected { Abrupt { trap } };
+    }
+
+    /// The interpreter it runs on: one pointer to everything an invocation shares with the invocations
+    /// before, after and around it, so that an entry stores one word for all of it, not a reference for each.
+    Interpreter* _interpreter;
+    /// The interpreter's spare storage, which the invocation took and runs in, and gives back when it ends;
+    /// null for a nested one, the spare being in use by an invocation it is nested in.
+    std::unique_ptr<InvocationStorage, InvocationStorageDeleter> _taken;
+    /// What a nested invocation runs in instead, its own, made where it took no spare.
+    std::optional<InvocationStorage> _nested;
+    /// What the invocation runs in: the spare it took, or its own.
+    InvocationStorage* _storage;
+    Context _context;
+    uint64_t _stepsLeft;
+    /// While a throw allocates its exception: the code offset of the throw, the newest frame's site.
+    std::optional<std::size_t> _throwOffset;
+    runtime::ExceptionRootsRegistration _rootsRegistration; ///< Last, so that it ends first.
+};
+
+Flow callFunction(State& state, CallSite const& site) noexcept
+{
+    return state.context->invocation.call(state, site);
+}
+
+Flow returnFromFunction(State& state, uint32_t resultSlot) noexcept
+{
+    return state.context->invocation.returnFrom(state, resultSlot);
+}
+
+Flow throwException(State& state, uint32_t payloadSlot, uint32_t tag) noexcept
+{
+    return state.context->invocation.throwFrom(state, payloadSlot, tag);
+}
+
+Flow throwReference(State& state, uint32_t referenceSlot) noexcept
+{
+    return state.context->invocation.throwReferenceFrom(state, referenceSlot);
+}
+
+Flow growMemory(State& state, uint32_t resultSlot, uint32_t deltaSlot, uint32_t memory) noexcept
+{
+    return state.context->invocation.grow(state, resultSlot, deltaSlot, memory);
+}
+
+void dropDataSegment(Context& context, uint32_t segment) noexcept
+{
+    context.invocation.currentInstance().data[segment].reset();
+}
+
+void dropElementSegment(Context& context, uint32_t segment) noexcept
+{
+    context.invocation.currentInstance().elements[segment].reset();
+}
+
+Flow leaveTrapped(Context& context, uint64_t stepsLeft, Trap trap) noexcept
+{
+    return leaveAbruptly(context, stepsLeft, Abrupt { trap });
+}
+
+Exit leaveTrapFlow(Context& context, uint64_t stepsLeft, Flow flow) noexcept
+{
+    static_cast<void>(leaveTrapped(context, stepsLeft, Trap { trapCodeOf(flow) }));
+    return Exit::Trapped;
+}
+
+Flow leaveAbruptly(Context& context, uint64_t stepsLeft, Abrupt abrupt) noexcept
+{
+    context.gate.commit(stepsLeft);
+    context.abrupt = abrupt;
+    return Flow::Trapped;
+}
+
+Flow leaveReturning(Context& context, uint64_t stepsLeft, Slot const* results) noexcept
+{
+    context.gate.commit(stepsLeft);
+    context.results = results;
+    return Flow::Returned;
+}
+
+Interpreter::Interpreter(Dispatch dispatch): Interpreter { dispatch, *std::pmr::new_delete_resource() }
+{
+}
+
+Interpreter::Interpreter(Dispatch dispatch, std::pmr::memory_resource& slotMemory):
+    _dispatch { dispatch }, _slotMemory { &slotMemory }, _spare { new InvocationStorage {} }
+{
+    Require(isAvailable(dispatch));
+}
+
+runtime::ExecutionEngine Interpreter::engine() const noexcept
+{
+    return runtime::ExecutionEngine::Interpreter;
+}
+
+Dispatch Interpreter::dispatch() const noexcept
+{
+    return _dispatch;
+}
+
+uint64_t Interpreter::memoryRefreshes() const noexcept
+{
+    return _memoryRefreshes;
+}
+
+std::expected<void, Abrupt> Interpreter::invoke(Store& store,
+                                                FuncAddr function,
+                                                std::span<Value const> const& args,
+                                                std::span<Value> const& results)
+{
+    // Float results are the spec's only in the default floating-point environment, which the
+    // invocation's scope establishes (runtime::FloatEnvironmentScope), as the scope reads it.
+    assert(runtime::hostRoundingMode(runtime::libraryRoundingMode(), runtime::readFloatControl())
+           == FE_TONEAREST);
+    // The invocation's scope, its nesting limit and its step budget, is the entry's to open.
+    Require(store.invocationDepth() > 0);
+    auto const& type = store.functionType(function);
+    // Its callers check the arguments' types and references (runtime::invokeChecked(); the start function
+    // has none), once per entry: here, the shape the slots are written in.
+    Require(args.size() == type.params.size());
+    Require(results.size() == type.results.size());
+    // Indeterminate, not erroneous, until its constructor ran: C++26 makes an automatic object's bytes
+    // erroneous before it is initialized, which GCC 16 implements by zero-filling every one first, a 288-byte
+    // memset per entry here; the constructor initializes every member the invocation reads.
+    Invocation invocation ISOLINE_INTERPRETER_INDETERMINATE { store, *this };
+    return invocation.run(function, type, args, results);
+}
+
+} // namespace isoline::interpreter

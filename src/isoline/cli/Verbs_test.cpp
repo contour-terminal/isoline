@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/Utils.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstddef>
 #include <filesystem>
 #include <format>
-#include <fstream>
-#include <iterator>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -363,15 +363,28 @@ TEST_CASE("Verbs.loadFailure")
     auto const exhausted = loadFailure(isoline::api::HostMemoryExhausted {}, "a.wat");
     CHECK(exhausted.refusal == Refusal::OutOfMemory);
     CHECK(exhausted.message == "a.wat: error: out of memory");
+    auto const uncompiled = loadFailure(
+        isoline::api::CompileLimitExceeded { .codeIndex = 3, .requested = 200, .limit = 128 }, "a.wat");
+    CHECK(uncompiled.refusal == Refusal::InputTooLarge);
+    CHECK(uncompiled.message
+          == "a.wat: error: lowering function 3 needs 200 bytes, past the compile budget of 128 bytes");
+    auto const tooManySlots =
+        loadFailure(isoline::api::CompileLimitExceeded { .codeIndex = isoline::api::ModuleLevel,
+                                                         .requested = 5'000'000'000,
+                                                         .limit = 4'294'967'295,
+                                                         .kind = isoline::api::CompileLimit::FrameSlots },
+                    "a.wat");
+    CHECK(
+        tooManySlots.message
+        == "a.wat: error: lowering the module-level records needs 5000000000 slots, past the frame slots of "
+           "4294967295 slots");
 }
 
 TEST_CASE("Verbs.readmeListsEveryRefusal")
 {
     // README.md's exit status table is Refusals, row for row.
-    auto readme = std::ifstream { std::filesystem::path { ISOLINE_SOURCE_DIR } / "README.md" };
-    REQUIRE(readme.is_open());
-    auto const text =
-        std::string { std::istreambuf_iterator<char> { readme }, std::istreambuf_iterator<char> {} };
+    auto const text = core::readFileAsString(std::filesystem::path { ISOLINE_SOURCE_DIR } / "README.md");
+    REQUIRE_FALSE(text.empty());
     auto table =
         std::string { "| Status | Refusal |\n| --- | --- |\n| 0 | none: the output was written |\n" };
     for (auto const& row: Refusals)

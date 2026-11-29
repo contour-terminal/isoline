@@ -34,7 +34,8 @@ set(_msvcWineTools
     "link" "CMAKE_LINKER"
     "lib"  "CMAKE_AR"
     "rc"   "CMAKE_RC_COMPILER"
-    "mt"   "CMAKE_MT")
+    "mt"   "CMAKE_MT"
+    "ml64" "CMAKE_ASM_MASM_COMPILER")
 set(_rows "${_msvcWineTools}")
 while(_rows)
     list(POP_FRONT _rows _tool _variable)

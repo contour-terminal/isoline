@@ -55,6 +55,11 @@ namespace isoline::testing
 /// bytes declare a run the text declares local by local.
 [[nodiscard]] std::vector<std::byte> wideLocalRuns(uint32_t functions, uint32_t locals);
 
+/// A module of @p functions functions, each of one run of @p locals i32 locals and an empty body, its
+/// sections written directly: no builder holds the locals one by one. Six bytes a function declare a run
+/// the binary format never expands.
+[[nodiscard]] std::vector<std::byte> declaredLocalRuns(uint32_t functions, uint32_t locals);
+
 /// A module of @p functions functions of one type of @p params i32 params, whose name section names the
 /// first parameter of each: the text writes every parameter inline, so that one can carry the name.
 [[nodiscard]] std::vector<std::byte> namedParameterFunctions(std::size_t params, uint32_t functions);

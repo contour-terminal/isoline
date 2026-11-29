@@ -124,8 +124,8 @@ struct InvocationResult
 [[nodiscard]] InvocationResult invokeChecked(Store& store,
                                              ICodeExecutor& executor,
                                              FuncAddr function,
-                                             std::span<Value const> args,
-                                             std::span<Value> results) noexcept;
+                                             std::span<Value const> const& args,
+                                             std::span<Value> const& results) noexcept;
 
 /// Checks what a host function of @p type ended with: results of its result types (checkValues(),
 /// their count included), or a Thrown of an exception the store holds (Store::isLiveException()).

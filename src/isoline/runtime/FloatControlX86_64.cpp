@@ -24,6 +24,7 @@ namespace
         .flushes = Flushes,
         .traps = ExceptionMasks,
         .flags = ExceptionFlags,
+        .rounding = RoundingControl,
     };
 } // namespace
 

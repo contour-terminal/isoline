@@ -19,8 +19,8 @@
 #include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
-#include <isoline/interpreter/ReferenceInterpreter.hpp>
 #include <isoline/meta/EnumRows.hpp>
+#include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -29,6 +29,7 @@
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
 #include <isoline/runtime/testing/ProvidedMemory.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
@@ -67,6 +68,7 @@ using isoline::runtime::TrapCode;
 using isoline::runtime::Value;
 using isoline::runtime::testing::GrowDecision;
 using isoline::runtime::testing::ProvidedMemoryAllocator;
+using isoline::runtime::testing::ReallocatingMemoryAllocator;
 
 namespace
 {
@@ -123,7 +125,7 @@ class LimitedStore
   private:
     HeapMemoryAllocator _heap;
     Store _store;
-    isoline::interpreter::ReferenceInterpreter _interpreter;
+    isoline::reference::ReferenceInterpreter _interpreter;
 };
 
 /// A module of @p count memories of @p pages pages each.
@@ -174,7 +176,7 @@ TEST_CASE("Store.constAccessors")
     CHECK(view.function(function).isHost());
     CHECK(view.table(*table).elements.size() == 1);
     CHECK(view.memory(*memory).bytes().size() == PageSize);
-    CHECK(view.global(global).value == Value { I32 { .bits = 7 } });
+    CHECK(view.global(global).value() == Value { I32 { .bits = 7 } });
     CHECK(&view.global(global) == &store.global(global));
 }
 
@@ -254,7 +256,12 @@ TEST_CASE("Store.internTypeHashConses")
     CHECK(store.function(host).typeId == takesI32);
     auto const defined = store.addModuleFunction(returnsI32, 0, 0);
     CHECK(store.function(defined).typeId == returnsI32);
-    CHECK(store.functionType(host) == FuncType { .params = { isoline::binary::I32 }, .results = {} });
+    // Element by element: GCC 16 at -O3 reads a whole FuncType comparison's empty vector as a potential
+    // null dereference (-Wnull-dereference).
+    auto const& hostType = store.functionType(host);
+    REQUIRE(hostType.params.size() == 1);
+    CHECK(hostType.params.front() == isoline::binary::I32);
+    CHECK(hostType.results.empty());
 }
 
 TEST_CASE("Store.findTypeDoesNotIntern")
@@ -341,13 +348,19 @@ class HeldRoots final: public isoline::runtime::IExceptionRoots
     /// @param held The values it keeps.
     explicit HeldRoots(std::vector<Value> held): _held { std::move(held) } {}
 
-    void appendExceptionRoots(std::vector<std::span<Value const>>& ranges) const override
+    /// @param held The values it hands out.
+    /// @param opaque How many more it keeps of a type that holds no exnref, which it only counts.
+    HeldRoots(std::vector<Value> held, uint64_t opaque): _held { std::move(held) }, _opaque { opaque } {}
+
+    void appendExceptionRoots(isoline::runtime::ExceptionRoots& roots) const override
     {
-        ranges.emplace_back(_held);
+        roots.ranges.emplace_back(_held);
+        roots.opaqueItems += _opaque;
     }
 
   private:
     std::vector<Value> _held;
+    uint64_t _opaque = 0;
 };
 
 /// A store of 16 exceptions and a tag of one i32 param.
@@ -547,6 +560,66 @@ TEST_CASE("Store.sweepChargesItsItems")
     CHECK(sweep.counter.count(PollSite::Sweep) == MeteredSweep::Polls);
     CHECK(store.used(Limit::Steps) == MeteredSweep::Polls);
     CHECK(store.liveExceptions() == 1);
+}
+
+TEST_CASE("Store.sweepChargesCountedRootsAsItReadsThem")
+{
+    // A holder may count the values of a type that holds no exnref instead of handing them out: the sweep
+    // takes the polls reading them would, after values handed out and before the arena's slots alike.
+    auto const pollsOf = [](HeldRoots const& roots) {
+        auto counter = isoline::runtime::testing::PollCounter { std::nullopt };
+        auto allocator = HeapMemoryAllocator {};
+        auto store = Store { StoreLimits { .maxExceptions = 2 },
+                             StoreServices { .allocator = allocator, .pollObserver = &counter } };
+        auto const tag = store.addTag(store.internType(FuncType {})).value();
+        auto const invocation = InvocationScope { store };
+        auto const registration = isoline::runtime::ExceptionRootsRegistration { store, roots };
+        REQUIRE(store.addException(tag, {}).has_value());
+        REQUIRE(store.addException(tag, {}).has_value());
+        REQUIRE(store.addException(tag, {}).has_value());
+        return counter.count(PollSite::Sweep);
+    };
+    constexpr auto Granule = isoline::runtime::SweepPollItems;
+    for (auto const& [handed, counted]:
+         std::to_array<std::pair<uint64_t, uint64_t>>({ { 0, 0 },
+                                                        { 0, 1 },
+                                                        { 1, Granule - 1 },
+                                                        { 1, Granule },
+                                                        { 3, 2 * Granule },
+                                                        { Granule, Granule + 7 } }))
+    {
+        INFO(handed << " handed out, " << counted << " counted");
+        auto const values = [](uint64_t count) {
+            return std::vector<Value>(count, I32 { .bits = 1 });
+        };
+        auto const read = pollsOf(HeldRoots { values(handed + counted) });
+        CHECK(pollsOf(HeldRoots { values(handed), counted }) == read);
+        // A poll before every SweepPollItems of the roots and the 2 arena slots, the first included.
+        CHECK(read == (handed + counted + 2 + Granule - 1) / Granule);
+    }
+}
+
+TEST_CASE("Store.interruptEndsASweepWithinCountedRoots")
+{
+    // The polls of counted roots are polls as every other: an interrupt observed at the second, which falls
+    // within them, ends the sweep there, and the allocation reports Interrupted with nothing reclaimed.
+    auto counter = isoline::runtime::testing::PollCounter { isoline::runtime::testing::PollTrigger {
+        .site = PollSite::Sweep, .ordinal = 2 } };
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits { .maxExceptions = 2 },
+                         StoreServices { .allocator = allocator, .pollObserver = &counter } };
+    counter.interruptAtTrigger(store.interrupter());
+    auto const tag = store.addTag(store.internType(FuncType {})).value();
+    auto const invocation = InvocationScope { store };
+    auto const roots = HeldRoots { {}, 3 * isoline::runtime::SweepPollItems };
+    auto const registration = isoline::runtime::ExceptionRootsRegistration { store, roots };
+    REQUIRE(store.addException(tag, {}).has_value());
+    REQUIRE(store.addException(tag, {}).has_value());
+    auto const added = store.addException(tag, {});
+    REQUIRE_FALSE(added.has_value());
+    CHECK(added.error() == Trap { TrapCode::Interrupted });
+    CHECK(counter.count(PollSite::Sweep) == 2);
+    CHECK(store.liveExceptions() == 2);
 }
 
 TEST_CASE("Store.interruptEndsASweepWithinOneGranule")
@@ -983,7 +1056,9 @@ class MisreportingAllocator final: public IMemoryAllocator
         [[nodiscard]] std::span<std::byte> bytes() noexcept override { return _bytes; }
         [[nodiscard]] std::span<std::byte const> bytes() const noexcept override { return _bytes; }
         [[nodiscard]] uint64_t guardBytes() const noexcept override { return 0; }
-        [[nodiscard]] std::expected<void, Refusal> grow(uint64_t) noexcept override
+        [[nodiscard]] uint64_t tailBytes() const noexcept override { return 0; }
+        [[nodiscard]] std::expected<void, Refusal> grow(
+            isoline::runtime::GrowRequest const& /*request*/) noexcept override
         {
             return std::unexpected { _growRefusal };
         }
@@ -1014,7 +1089,7 @@ TEST_CASE("Store.storageRefusalsAreAttributedToTheEmbedder")
         { .reported = Refusal::TypeMaximum, .allocation = Refusal::Embedder, .growth = Refusal::Embedder },
         { .reported = Refusal::Limit, .allocation = Refusal::Embedder, .growth = Refusal::Embedder },
         { .reported = Refusal::HostMemory, .allocation = Refusal::HostMemory, .growth = Refusal::HostMemory },
-        { .reported = Refusal::Guard, .allocation = Refusal::Guard, .growth = Refusal::Embedder },
+        { .reported = Refusal::Guard, .allocation = Refusal::Guard, .growth = Refusal::Guard },
         { .reported = Refusal::Embedder, .allocation = Refusal::Embedder, .growth = Refusal::Embedder },
     });
     // One row per refusal, each at the index of its enumerator, so none is tested twice and none left out.
@@ -1054,6 +1129,72 @@ TEST_CASE("Store.growingByNothingAsksNobody")
     CHECK(decisions.empty());
     CHECK(store.growthRecord() == GrowthRecord {});
     CHECK(store.memory(*memory).bytes().size() == PageSize);
+}
+
+TEST_CASE("Store.memoryGenerationCountsEveryGrowth")
+{
+    // The generation moves by one per memory that grew, whichever it was, and stays where nothing grew:
+    // refused grows, grows by nothing, and adding a memory.
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    CHECK(store.memoryGeneration() == 0);
+    auto const first = store.addMemory(oneToFourPages());
+    REQUIRE(first.has_value());
+    auto const second = store.addMemory(oneToFourPages());
+    REQUIRE(second.has_value());
+    CHECK(store.memoryGeneration() == 0);
+
+    CHECK(store.growMemory(*first, 1) == 1U);
+    CHECK(store.memoryGeneration() == 1);
+    CHECK(store.growMemory(*second, 2) == 1U);
+    CHECK(store.memoryGeneration() == 2);
+
+    CHECK(store.growMemory(*first, 0) == 2U);
+    CHECK(store.growMemory(*first, 3) == std::unexpected { Refusal::TypeMaximum });
+    CHECK(store.memoryGeneration() == 2);
+
+    auto const third = store.addMemory(oneToFourPages());
+    REQUIRE(third.has_value());
+    CHECK(store.memoryGeneration() == 2);
+}
+
+TEST_CASE("Store.memoryGenerationIgnoresDroppedMemories")
+{
+    // Dropping the memories of a failed instantiation (releaseTrailing()) changes no memory code read, so the
+    // generation stays; its address is the same throughout, and holds what memoryGeneration() returns.
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto const* const counter = store.memoryGenerationAddress();
+    auto const kept = store.addMemory(oneToFourPages());
+    REQUIRE(kept.has_value());
+    CHECK(store.growMemory(*kept, 1) == 1U);
+    CHECK(*counter == 1);
+    auto const firstDropped = static_cast<isoline::runtime::MemAddr>(store.memoryCount());
+    auto const dropped = store.addMemory(oneToFourPages());
+    REQUIRE(dropped.has_value());
+    CHECK(store.growMemory(*dropped, 1) == 1U);
+    CHECK(store.memoryGeneration() == 2);
+    store.releaseTrailing(static_cast<isoline::runtime::TableAddr>(store.tableCount()), firstDropped);
+    CHECK(store.memoryCount() == 1);
+    CHECK(store.memoryGeneration() == 2);
+    CHECK(store.memoryGenerationAddress() == counter);
+    CHECK(*counter == store.memoryGeneration());
+}
+
+TEST_CASE("Store.memoryGenerationIgnoresARefusingEmbedder")
+{
+    // An embedder that declines the grow leaves the memory, and so the generation, as they were.
+    auto allocator = ProvidedMemoryAllocator { 4 * PageSize, 0, [](uint64_t bytes) {
+                                                  return bytes <= 2 * PageSize ? GrowDecision::Grant
+                                                                               : GrowDecision::Refuse;
+                                              } };
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto const memory = store.addMemory(oneToFourPages());
+    REQUIRE(memory.has_value());
+    CHECK(store.growMemory(*memory, 1) == 1U);
+    CHECK(store.memoryGeneration() == 1);
+    CHECK(store.growMemory(*memory, 1) == std::unexpected { Refusal::Embedder });
+    CHECK(store.memoryGeneration() == 1);
 }
 
 TEST_CASE("Store.growthRecordIsPerKind")
@@ -1130,6 +1271,107 @@ TEST_CASE("Store.releaseTrailingReturnsTheBudgets")
     CHECK(store.tableCount() == 2);
 }
 
+TEST_CASE("Store.everyMemoryKeepsTheTailItsSizeNeeds")
+{
+    using isoline::runtime::MaxAccessWidth;
+    using isoline::runtime::requiredTailBytesOf;
+    auto const refused = std::unexpected { AllocationError {
+        AllocationFailure { .kind = ExternKind::Memory, .reason = Refusal::Guard } } };
+    auto const bytePages = [](uint64_t min, uint64_t max) {
+        return MemoryType { .limits = between(min, max), .pageSizeLog2 = 0 };
+    };
+    auto const noPages = MemoryType { .limits = between(0, 1) };
+
+    // The heap's memories: a masked access of MaxAccessWidth bytes at the base of a memory of no bytes, of
+    // small pages or of large ones, stays within its storage.
+    auto heap = HeapMemoryAllocator {};
+    auto onTheHeap = Store { StoreLimits {}, StoreServices { .allocator = heap } };
+    for (auto const& type: { bytePages(0, 4), noPages })
+    {
+        auto const address = onTheHeap.addMemory(type);
+        REQUIRE(address.has_value());
+        auto const& linear = std::as_const(onTheHeap).memory(*address).storage();
+        CHECK(linear.bytes().empty());
+        CHECK(linear.tailBytes() + linear.guardBytes() >= MaxAccessWidth);
+    }
+
+    // An embedder's memory of exactly its size: refused wherever it holds fewer than MaxAccessWidth bytes,
+    // whatever its pages, taken once it holds that many.
+    auto exact = MisreportingAllocator { std::nullopt, Refusal::Embedder };
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = exact } };
+    CHECK(store.addMemory(bytePages(4, 8)) == refused);
+    CHECK(store.addMemory(bytePages(0, 8)) == refused);
+    CHECK(store.addMemory(noPages) == refused);
+    CHECK(store.memoryCount() == 0);
+    CHECK(store.addMemory(bytePages(MaxAccessWidth, MaxAccessWidth)).has_value());
+    CHECK(store.addMemory(oneToFourPages()).has_value());
+
+    // One byte short, of readable slack and guard together, is refused; exactly enough is taken.
+    for (auto const guard: { uint64_t { 0 }, uint64_t { 1 } })
+    {
+        INFO("guard " << guard);
+        auto shortOfIt = ProvidedMemoryAllocator { MaxAccessWidth - 1 - guard, guard, grantAll };
+        auto withLess = Store { StoreLimits {}, StoreServices { .allocator = shortOfIt } };
+        CHECK(withLess.addMemory(bytePages(0, 1)) == refused);
+        auto enough = ProvidedMemoryAllocator { MaxAccessWidth - guard, guard, grantAll };
+        auto withEnough = Store { StoreLimits {}, StoreServices { .allocator = enough } };
+        CHECK(withEnough.addMemory(bytePages(0, 1)).has_value());
+    }
+
+    // A provided buffer of 16 bytes, whose tail shrinks by what each grow adds, keeps the rule at every size.
+    auto provided = ProvidedMemoryAllocator { 16, 0, grantAll };
+    auto withProvided = Store { StoreLimits {}, StoreServices { .allocator = provided } };
+    auto const address = withProvided.addMemory(bytePages(0, 16));
+    REQUIRE(address.has_value());
+    auto size = uint64_t { 0 };
+    for (auto const target:
+         { uint64_t { 0 }, uint64_t { 1 }, uint64_t { 8 }, uint64_t { 15 }, uint64_t { 16 } })
+    {
+        INFO("size " << target);
+        if (target > size)
+            REQUIRE(withProvided.growMemory(*address, target - size).has_value());
+        size = target;
+        auto const& linear = std::as_const(withProvided).memory(*address).storage();
+        CHECK(linear.bytes().size() == size);
+        CHECK(linear.tailBytes() + linear.guardBytes() >= requiredTailBytesOf(size));
+        CHECK(isoline::runtime::keepsItsTail(linear));
+    }
+}
+
+TEST_CASE("Store.growRefusesATailTheMemoryCannotKeep")
+{
+    // An embedder's memory that keeps 4 bytes past its end after a grow: a grow to a size that needs more is
+    // refused with Guard, recorded, and leaves the memory, its generation and the store's budget as they
+    // were; the request asks for exactly the new size's tail, so a size that needs 4 is taken.
+    using isoline::runtime::MaxAccessWidth;
+    auto allocator = ReallocatingMemoryAllocator { MaxAccessWidth, 4 };
+    auto store =
+        Store { StoreLimits { .maxMemoryBytes = MaxAccessWidth }, StoreServices { .allocator = allocator } };
+    auto const address = store.addMemory(MemoryType { .limits = between(0, 64), .pageSizeLog2 = 0 });
+    REQUIRE(address.has_value());
+    auto const& linear = std::as_const(store).memory(*address).storage();
+    auto const* const data = linear.bytes().data();
+    auto const generation = store.memoryGeneration();
+
+    for (auto const delta: { uint64_t { 1 }, MaxAccessWidth - 5 })
+    {
+        INFO("delta " << delta);
+        CHECK(store.growMemory(*address, delta) == std::unexpected { Refusal::Guard });
+        CHECK(store.growthRecord() == GrowthRecord { .memory = Refusal::Guard, .table = std::nullopt });
+        CHECK(linear.bytes().empty());
+        CHECK(linear.bytes().data() == data);
+        CHECK(linear.tailBytes() == MaxAccessWidth);
+        CHECK(store.memoryGeneration() == generation);
+    }
+
+    // Exactly the slack's worth of tail, then the whole budget: nothing was charged for the refusals.
+    CHECK(store.growMemory(*address, MaxAccessWidth - 4) == 0U);
+    CHECK(linear.bytes().size() == MaxAccessWidth - 4);
+    CHECK(store.growMemory(*address, 4) == MaxAccessWidth - 4);
+    CHECK(linear.bytes().size() == MaxAccessWidth);
+    CHECK(store.memoryGeneration() == generation + 2);
+}
+
 TEST_CASE("Store.memoryRequestNamesItsBounds")
 {
     /// Allocates on the heap, and keeps the last request.
@@ -1158,13 +1400,17 @@ TEST_CASE("Store.memoryRequestNamesItsBounds")
     CHECK(allocator.last->initialBytes == PageSize);
     CHECK(allocator.last->maximumBytes == 2 * PageSize);
     CHECK(allocator.last->requiredGuardBytes == 0);
+    CHECK(allocator.last->requiredTailBytes == 0);
 
     // Bounded by the store's limit, rounded down to whole pages.
     REQUIRE(store.addMemory(MemoryType { .limits = atLeast(0) }).has_value());
     CHECK(allocator.last->initialBytes == 0);
     CHECK(allocator.last->maximumBytes == 3 * PageSize);
+    // A memory of no bytes needs the whole width past its end, whatever its pages.
+    CHECK(allocator.last->requiredTailBytes == isoline::runtime::MaxAccessWidth);
     REQUIRE(store.addMemory(MemoryType { .limits = atLeast(0), .pageSizeLog2 = 0 }).has_value());
     CHECK(allocator.last->maximumBytes == (3 * PageSize) + 100);
+    CHECK(allocator.last->requiredTailBytes == isoline::runtime::MaxAccessWidth);
 }
 
 TEST_CASE("Store.refusalScopeRestoresTheOuterRecord")
@@ -1278,4 +1524,68 @@ TEST_CASE("Store.frameChargesCapTheirSum")
     store.releaseFrame(6);
     CHECK(store.chargedStackValues() == 0);
     CHECK(store.chargeFrame(10).has_value());
+}
+
+// The contract checks: each ends the process on purpose, so the unit run skips them and CTest runs
+// each alone (tests/CMakeLists.txt).
+
+TEST_CASE("Contract.Store.addGlobalOfItsOwnKind", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    std::ignore =
+        store.addGlobal(GlobalType { .type = isoline::binary::I32, .mutability = Mutability::Const },
+                        isoline::runtime::I64 { .bits = 1 });
+    FAIL("SURVIVED: an i32 global added with an i64 value");
+}
+
+TEST_CASE("Contract.Store.grownMemoryKeepsItsTail", "[.contract]")
+{
+    // An embedder's memory that drops its tail when it grows breaks ILinearMemory's contract, which the store
+    // checks after the grow: a refusal could not undo it.
+    isoline::runtime::testing::endAtContractViolation();
+    class Shedding final: public isoline::runtime::ILinearMemory
+    {
+      public:
+        [[nodiscard]] std::span<std::byte> bytes() noexcept override
+        {
+            return std::span { _storage }.first(static_cast<std::size_t>(_size));
+        }
+        [[nodiscard]] std::span<std::byte const> bytes() const noexcept override
+        {
+            return std::span { _storage }.first(static_cast<std::size_t>(_size));
+        }
+        [[nodiscard]] uint64_t guardBytes() const noexcept override { return 0; }
+        [[nodiscard]] uint64_t tailBytes() const noexcept override
+        {
+            return _size == 0 ? _storage.size() : 0;
+        }
+        /// Grows whatever tail the request asks for: it lies.
+        [[nodiscard]] std::expected<void, Refusal> grow(
+            isoline::runtime::GrowRequest const& request) noexcept override
+        {
+            _size = request.newBytes;
+            return {};
+        }
+
+      private:
+        std::vector<std::byte> _storage = std::vector<std::byte>(64);
+        uint64_t _size = 0;
+    };
+    class SheddingAllocator final: public IMemoryAllocator
+    {
+      public:
+        [[nodiscard]] std::expected<std::unique_ptr<isoline::runtime::ILinearMemory>, Refusal> allocate(
+            isoline::runtime::MemoryRequest const& /*request*/) noexcept override
+        {
+            return std::make_unique<Shedding>();
+        }
+    };
+    auto allocator = SheddingAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto const address = store.addMemory(MemoryType { .limits = between(0, 4), .pageSizeLog2 = 0 });
+    REQUIRE(address.has_value());
+    std::ignore = store.growMemory(*address, 1);
+    FAIL("SURVIVED: a memory grew past the tail its size needs");
 }

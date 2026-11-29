@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <memory>
 #include <new>
 #include <span>
@@ -36,23 +37,44 @@ namespace
         return {};
     }
 
-    /// A linear memory held in a std::vector: moved by every grow, and with no guard region.
+    /// A linear memory held in a std::vector: moved by every grow, with no guard region, and MaxAccessWidth
+    /// bytes past its end, at every size, that no access writes, so they stay zero, and which become the
+    /// guest's, zero, when it grows over them.
     class HeapLinearMemory final: public ILinearMemory
     {
       public:
-        [[nodiscard]] std::span<std::byte> bytes() noexcept override { return _bytes; }
+        [[nodiscard]] std::span<std::byte> bytes() noexcept override
+        {
+            return std::span { _storage }.first(static_cast<std::size_t>(_size));
+        }
 
-        [[nodiscard]] std::span<std::byte const> bytes() const noexcept override { return _bytes; }
+        [[nodiscard]] std::span<std::byte const> bytes() const noexcept override
+        {
+            return std::span { _storage }.first(static_cast<std::size_t>(_size));
+        }
 
         [[nodiscard]] uint64_t guardBytes() const noexcept override { return 0; }
 
-        [[nodiscard]] std::expected<void, Refusal> grow(uint64_t newBytes) noexcept override
+        [[nodiscard]] uint64_t tailBytes() const noexcept override { return _storage.size() - _size; }
+
+        /// Keeps Tail bytes past every end, at least what any size needs (requiredTailBytesOf()), so it never
+        /// refuses with Guard.
+        [[nodiscard]] std::expected<void, Refusal> grow(GrowRequest const& request) noexcept override
         {
-            return resizeZeroed(_bytes, newBytes);
+            static_assert(Tail >= requiredTailBytesOf(0));
+            if (request.newBytes > std::numeric_limits<uint64_t>::max() - Tail)
+                return std::unexpected { Refusal::HostMemory };
+            return resizeZeroed(_storage, request.newBytes + Tail).transform([&] {
+                _size = request.newBytes;
+            });
         }
 
       private:
-        std::vector<std::byte> _bytes;
+        /// The bytes kept past the end.
+        static constexpr auto Tail = MaxAccessWidth;
+
+        std::vector<std::byte> _storage; ///< The memory's bytes, then the tail.
+        uint64_t _size = 0;              ///< The accessible bytes.
     };
 } // namespace
 
@@ -62,7 +84,7 @@ std::expected<std::unique_ptr<ILinearMemory>, Refusal> HeapMemoryAllocator::allo
     try
     {
         auto memory = std::make_unique<HeapLinearMemory>();
-        return memory->grow(request.initialBytes).transform([&] {
+        return memory->grow(GrowRequest { .newBytes = request.initialBytes }).transform([&] {
             return std::unique_ptr<ILinearMemory> { std::move(memory) };
         });
     }

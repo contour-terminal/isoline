@@ -1,0 +1,103 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# The fuzz targets (docs/fuzzing.md): the module generator, the seeds, what each target does with one input, and
+# the five tools' command lines (FuzzTools.hpp), as a library the unit tests, the tools and the entry points share.
+
+add_library(isoline_fuzz STATIC FuzzTargets.cpp FuzzTools.cpp ModuleGenerator.cpp Seeds.cpp)
+target_include_directories(isoline_fuzz PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(isoline_fuzz PUBLIC isoline_differential isoline::text core::cli)
+isoline_apply_target_policy(isoline_fuzz)
+
+# The tools, one row each: its name and source.
+#   isoline-fuzz-module <input> <directory>: the module a differential input generates, as <seed>.wasm, the
+#     form of a differential regression.
+#   isoline-fuzz-seeds <load|text> <directory> <max-len>: a target's generated seeds, for a campaign or CI.
+set(isolineFuzzTools "isoline-fuzz-module|WriteModule.cpp" "isoline-fuzz-seeds|WriteSeeds.cpp")
+foreach(row IN LISTS isolineFuzzTools)
+    string(REPLACE "|" ";" fields "${row}")
+    list(GET fields 0 tool)
+    list(GET fields 1 source)
+    add_executable(${tool} ${source})
+    target_link_libraries(${tool} PRIVATE isoline_fuzz)
+    isoline_apply_target_policy(${tool} TEST)
+endforeach()
+
+add_executable(isoline_fuzz_test FuzzTargets_test.cpp FuzzTools_test.cpp ModuleGenerator_test.cpp OracleReplay_test.cpp)
+target_link_libraries(isoline_fuzz_test PRIVATE isoline_fuzz Catch2::Catch2WithMain)
+# FuzzRegressions reads the committed inputs from the source tree.
+target_compile_definitions(isoline_fuzz_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+isoline_apply_target_policy(isoline_fuzz_test TEST)
+math(EXPR isolineFuzzTestTimeout "900 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
+add_test(NAME isoline_fuzz_test COMMAND isoline_fuzz_test "~[.] ~[memory] ~[differential]")
+set_tests_properties(isoline_fuzz_test PROPERTIES LABELS unit TIMEOUT ${isolineFuzzTestTimeout})
+# The hostile seeds lower within the compile budget, under the build's memory cap.
+isoline_add_capped_test(NAME isoline_fuzz_test_memory TARGET isoline_fuzz_test LABELS unit ARGS "[memory]"
+                        TIMEOUT ${isolineFuzzTestTimeout})
+# The generator's import-free modules against Wasmtime, where ISOLINE_WASMTIME names it; skipped without it.
+# Label oracle-nightly, which only the nightly differential run selects.
+add_test(NAME isoline_fuzz_oracle COMMAND isoline_fuzz_test "GeneratedOracle.agreesWithWasmtime")
+set_tests_properties(isoline_fuzz_oracle PROPERTIES LABELS oracle-nightly SKIP_RETURN_CODE 4 TIMEOUT 3600)
+
+# The fuzz targets, one row each: its name, its source, and its committed inputs (regressions/<inputs>). Each
+# source defines the target's FuzzerEntry (FuzzerEntry.hpp), and a main is linked with it. Under ISOLINE_FUZZING
+# (the clang-fuzz presets) -fsanitize=fuzzer links libFuzzer's main into them, which calls LibFuzzerMain.cpp's
+# entry points, and every other Isoline target is only instrumented for it (cmake/IsolinePedantic.cmake). In
+# every other build they link FuzzReplayMain.cpp instead, which runs the inputs it is given: so clang-tidy checks
+# the entry points, and the unit run replays the committed inputs through them.
+set(isolineFuzzTargets
+    "isoline_differential_fuzzer|DifferentialFuzzer.cpp|differential"
+    "isoline_load_fuzzer|LoadFuzzer.cpp|load"
+    "isoline_text_fuzzer|TextFuzzer.cpp|text")
+set(isolineFuzzToolTargets isoline-fuzz-module isoline-fuzz-seeds)
+foreach(row IN LISTS isolineFuzzTargets)
+    string(REPLACE "|" ";" fields "${row}")
+    list(GET fields 0 target)
+    list(GET fields 1 source)
+    list(GET fields 2 inputs)
+    if(ISOLINE_FUZZING)
+        add_executable(${target} ${source} LibFuzzerMain.cpp)
+        target_compile_options(${target} PRIVATE -fsanitize=fuzzer)
+        target_link_options(${target} PRIVATE -fsanitize=fuzzer)
+    else()
+        add_executable(${target} ${source} FuzzReplayMain.cpp)
+        add_test(NAME ${target}.replay COMMAND ${target} "${CMAKE_CURRENT_SOURCE_DIR}/regressions/${inputs}")
+        set_tests_properties(${target}.replay PROPERTIES LABELS unit TIMEOUT ${isolineFuzzTestTimeout})
+    endif()
+    target_link_libraries(${target} PRIVATE isoline_fuzz)
+    isoline_apply_target_policy(${target} TEST)
+    list(APPEND isolineFuzzToolTargets ${target})
+endforeach()
+
+# The five tools as a person runs them (FuzzToolProcess_test.cpp): -h, an unknown option, and SIGINT and SIGTERM,
+# which testing/StopProbe<platform>.cpp sends. One row per platform.
+if(WIN32)
+    set(isolineStopProbeSource testing/StopProbeWindows.cpp)
+else()
+    set(isolineStopProbeSource testing/StopProbePosix.cpp)
+endif()
+if(ISOLINE_FUZZING)
+    set(isolineFuzzLibFuzzer 1)
+    # A target for the test alone, which raises a stop signal from inside an input (testing/StopProbeFuzzer.cpp).
+    add_executable(isoline_fuzz_stop_probe testing/StopProbeFuzzer.cpp LibFuzzerMain.cpp)
+    target_compile_options(isoline_fuzz_stop_probe PRIVATE -fsanitize=fuzzer)
+    target_link_options(isoline_fuzz_stop_probe PRIVATE -fsanitize=fuzzer)
+    target_link_libraries(isoline_fuzz_stop_probe PRIVATE isoline_fuzz)
+    isoline_apply_target_policy(isoline_fuzz_stop_probe TEST)
+    list(APPEND isolineFuzzToolTargets isoline_fuzz_stop_probe)
+else()
+    set(isolineFuzzLibFuzzer 0)
+endif()
+add_executable(isoline_fuzz_tools_test FuzzToolProcess_test.cpp ${isolineStopProbeSource})
+target_link_libraries(isoline_fuzz_tools_test PRIVATE isoline_fuzz Catch2::Catch2WithMain)
+target_compile_definitions(isoline_fuzz_tools_test PRIVATE
+    ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+    ISOLINE_FUZZ_TOOL_DIRECTORY="$<TARGET_FILE_DIR:isoline-fuzz-seeds>"
+    ISOLINE_EXECUTABLE_SUFFIX="${CMAKE_EXECUTABLE_SUFFIX}"
+    ISOLINE_FUZZ_LIBFUZZER=${isolineFuzzLibFuzzer})
+add_dependencies(isoline_fuzz_tools_test ${isolineFuzzToolTargets})
+isoline_apply_target_policy(isoline_fuzz_tools_test TEST)
+add_test(NAME isoline_fuzz_tools_test COMMAND isoline_fuzz_tools_test)
+# The tools it starts are a cross toolchain's, so its ISOLINE_EMULATED_CHILD_ENVIRONMENT goes with them.
+set_tests_properties(isoline_fuzz_tools_test PROPERTIES
+                     LABELS unit TIMEOUT ${isolineFuzzTestTimeout}
+                     ENVIRONMENT "${ISOLINE_EMULATED_CHILD_ENVIRONMENT}")

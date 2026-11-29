@@ -35,11 +35,6 @@ set(_isolineGnuStyleWarnings
 # Contour's set also names -Wdangling-reference, which only GCC knows and Contour switches off there
 # for its false positives (gcc.gnu.org commit 6b927b12), so it is left out here.
 
-# GCC >= 16 emits -Wnull-dereference false positives from inside libstdc++ and Catch2 headers: kept as
-# a warning, but not an error.
-set(_isolineGccOverrides
-    -Wno-error=null-dereference)
-
 # Test binaries only: Catch2's TEST_CASE expands __COUNTER__, which Clang flags as a C2y extension
 # under -pedantic. Contour's test targets carry the same flag.
 set(_isolineTestWarnings
@@ -70,6 +65,35 @@ set(_isolineMsvcCWarnings
     /W4
     /utf-8)
 
+# Floating-point contraction: off for every Isoline target, so that no compiler fuses a multiply and
+# an add into one fused multiply-add (one rounding instead of two). WebAssembly's f32 and f64
+# arithmetic is one correctly rounded operation per instruction, and the shared float kernels
+# (src/isoline/numerics/Float.hpp) are that operation; GCC contracts by default (-ffp-contract=fast)
+# wherever the target has an FMA instruction (arm64, s390x, x86-64 with -mfma), Clang within an
+# expression (-ffp-contract=on). One row per front end, applied unprobed, as a dropped flag would
+# be a silent semantic change:
+#  - GCC and Clang: -ffp-contract=off.
+#  - MSVC: /fp:precise, its default, named explicitly; since Visual Studio 2022 17.0 it generates no
+#    contractions (only /fp:contract or /fp:fast does).
+#  - clang-cl: its default is Clang's -ffp-model=precise, which contracts within an expression, so the
+#    GCC-style flag turns contraction off, passed through /clang:. Not after an explicit /fp:precise:
+#    Clang reports overriding the model it names (-Woverriding-option), which /WX makes an error.
+#  - Any other front end stops the configure: it has no row, and its default may contract (Intel's
+#    icx and icpx default to -fp-model=fast), so building with it would change results silently.
+set(_isolineGnuStyleFloatPolicy -ffp-contract=off)
+set(_isolineMsvcFloatPolicy /fp:precise)
+set(_isolineClangClFloatPolicy /clang:-ffp-contract=off)
+if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    set(_isolineFloatPolicy ${_isolineClangClFloatPolicy})
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    set(_isolineFloatPolicy ${_isolineMsvcFloatPolicy})
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+    set(_isolineFloatPolicy ${_isolineGnuStyleFloatPolicy})
+else()
+    message(FATAL_ERROR "[isoline] no floating-point contraction row for the compiler "
+                        "'${CMAKE_CXX_COMPILER_ID}': add one to cmake/IsolinePedantic.cmake.")
+endif()
+
 ## @brief Appends to @p outVar each flag of the remaining arguments the @p language compiler accepts.
 function(_isoline_supported_flags outVar language)
     set(accepted "")
@@ -98,14 +122,13 @@ set(ISOLINE_TEST_COMPILE_OPTIONS "")
 if(MSVC)
     _isoline_supported_flags(ISOLINE_CXX_WARNINGS CXX ${_isolineMsvcWarnings})
     _isoline_supported_flags(ISOLINE_C_WARNINGS C ${_isolineMsvcCWarnings})
+    list(APPEND ISOLINE_COMPILE_OPTIONS ${_isolineFloatPolicy})
     if(ISOLINE_WERROR)
         list(APPEND ISOLINE_COMPILE_OPTIONS /WX)
     endif()
 elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     _isoline_supported_flags(ISOLINE_CXX_WARNINGS CXX -fdiagnostics-color=always ${_isolineGnuStyleWarnings})
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-        _isoline_supported_flags(ISOLINE_CXX_WARNINGS CXX ${_isolineGccOverrides})
-    endif()
+    list(APPEND ISOLINE_COMPILE_OPTIONS ${_isolineFloatPolicy})
     _isoline_supported_flags(ISOLINE_C_WARNINGS C -fdiagnostics-color=always ${ISOLINE_C_API_GNU_WARNINGS})
     _isoline_supported_flags(ISOLINE_TEST_COMPILE_OPTIONS CXX ${_isolineTestWarnings})
     if(ISOLINE_WERROR)
@@ -132,6 +155,21 @@ if(_isolineSanitizerFlags AND MSVC)
 endif()
 list(APPEND ISOLINE_COMPILE_OPTIONS ${_isolineSanitizerFlags})
 list(APPEND ISOLINE_LINK_OPTIONS ${_isolineSanitizerFlags})
+
+# Fuzzing: every Isoline target is instrumented for libFuzzer's coverage feedback, which the fuzzer-no-link
+# runtime serves to the executables that are not fuzz targets; the targets themselves add -fsanitize=fuzzer,
+# which links libFuzzer's main (tests/fuzz/CMakeLists.txt).
+if(ISOLINE_FUZZING)
+    list(APPEND ISOLINE_COMPILE_OPTIONS -fsanitize=fuzzer-no-link)
+    list(APPEND ISOLINE_LINK_OPTIONS -fsanitize=fuzzer-no-link)
+    # Vendored core-cpp too, whose code the engine runs: its compiled libraries, as for the sanitizers below.
+    if(ISOLINE_VENDORED_CORE_CPP)
+        get_property(_isolineFuzzedCoreCppTargets GLOBAL PROPERTY CORE_CPP_TARGETS)
+        foreach(coreCppTarget IN LISTS _isolineFuzzedCoreCppTargets)
+            target_compile_options(${coreCppTarget} PRIVATE -fsanitize=fuzzer-no-link)
+        endforeach()
+    endif()
+endif()
 
 # The vendored core-cpp is compiled with the same sanitizers, so no core-cpp code runs uninstrumented
 # beside Isoline's (the mix that makes TSan report races that are not there). As a subproject
@@ -193,6 +231,16 @@ function(isoline_apply_build_options target)
     endif()
     set_property(GLOBAL APPEND PROPERTY ISOLINE_BUILD_OPTIONS
                  ${arg_COMPILE} ${arg_CXX_COMPILE} ${arg_C_COMPILE} ${arg_LINK})
+endfunction()
+
+## @brief The compile and link options Isoline's policy gives a C++ target it applies to: the C++ warnings,
+## the float policy, sanitizers and coverage, as isoline_apply_target_policy() applies them. What a
+## configure-time probe compiles with, so that it decides as the real build would.
+##
+## isoline_target_policy_flags(<compileOptionsVar> <linkOptionsVar>)
+function(isoline_target_policy_flags compileOptionsVar linkOptionsVar)
+    set(${compileOptionsVar} ${ISOLINE_COMPILE_OPTIONS} ${ISOLINE_CXX_WARNINGS} PARENT_SCOPE)
+    set(${linkOptionsVar} ${ISOLINE_LINK_OPTIONS} PARENT_SCOPE)
 endfunction()
 
 ## @brief Applies Isoline's warning sets, sanitizers, coverage and clang-tidy to @p target, its options

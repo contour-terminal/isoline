@@ -15,6 +15,7 @@ namespace
         [[nodiscard]] int get() const noexcept override { return std::fegetround(); }
         void set(int mode) noexcept override { std::fesetround(mode); }
     };
+
 } // namespace
 
 IRoundingMode& libraryRoundingMode() noexcept
@@ -27,10 +28,24 @@ IRoundingMode& libraryRoundingMode() noexcept
 // whenever one ran: a C library may implement fesetround() by rewriting the whole register, its sticky
 // flags included (wine's ucrtbase clears them), and the write puts the flags read before back.
 
+int roundingModeUnder(FloatControlLayout const& layout,
+                      IRoundingMode const& rounding,
+                      FloatControlWord control) noexcept
+{
+    if (layout.rounding != 0 && (control & layout.rounding) == 0)
+        return FE_TONEAREST;
+    return rounding.get();
+}
+
+int hostRoundingMode(IRoundingMode const& rounding, FloatControlWord control) noexcept
+{
+    return roundingModeUnder(hostFloatControlLayout(), rounding, control);
+}
+
 void establishFloatDefaults(IRoundingMode& rounding) noexcept
 {
     auto const control = readFloatControl();
-    auto const rounded = rounding.get() != FE_TONEAREST;
+    auto const rounded = hostRoundingMode(rounding, control) != FE_TONEAREST;
     if (rounded)
         rounding.set(FE_TONEAREST);
     if (auto const defaults = ieeeDefaults(hostFloatControlLayout(), control); rounded || defaults != control)
@@ -41,25 +56,37 @@ void establishFloatDefaults(IRoundingMode& rounding) noexcept
 // x86-64 fesetround() writes MXCSR besides the x87 control word), the register's write then wins at
 // entry, and the saved register's control bits at exit, even where the host had the two disagree.
 FloatEnvironmentScope::FloatEnvironmentScope(IRoundingMode& rounding) noexcept:
-    _rounding { &rounding }, _hostControl { readFloatControl() }, _hostRounding { rounding.get() }
+    FloatEnvironmentScope { rounding, hostFloatControlLayout(), readFloatControl() }
+{
+}
+
+FloatEnvironmentScope::FloatEnvironmentScope(IRoundingMode& rounding,
+                                             FloatControlLayout const& layout,
+                                             FloatControlWord control) noexcept:
+    _rounding { &rounding },
+    _hostControl { control },
+    _hostRounding { roundingModeUnder(layout, rounding, control) },
+    _restore { Restore::Nothing }
 {
     auto const rounded = _hostRounding != FE_TONEAREST;
     if (rounded)
         _rounding->set(FE_TONEAREST);
-    if (auto const defaults = ieeeDefaults(hostFloatControlLayout(), _hostControl);
-        rounded || defaults != _hostControl)
+    if (auto const defaults = ieeeDefaults(layout, _hostControl); rounded || defaults != _hostControl)
+    {
         writeFloatControl(defaults);
+        _restore = Restore::Environment;
+    }
 }
 
 FloatEnvironmentScope::~FloatEnvironmentScope()
 {
+    if (_restore == Restore::Nothing)
+        return;
+    // Read before the rounding switch, which may clear the guest's flags (the file's comment above).
     auto const current = readFloatControl();
-    auto const roundedElsewise = _hostRounding != FE_TONEAREST;
-    if (roundedElsewise)
+    if (_hostRounding != FE_TONEAREST)
         _rounding->set(_hostRounding);
-    auto const& layout = hostFloatControlLayout();
-    if (roundedElsewise || ieeeDefaults(layout, _hostControl) != _hostControl)
-        writeFloatControl(withControlOf(layout, current, _hostControl));
+    writeFloatControl(withControlOf(hostFloatControlLayout(), current, _hostControl));
 }
 
 } // namespace isoline::runtime

@@ -30,11 +30,121 @@ else()
 endif()
 message(STATUS "[isoline] float control row: ${isolineFloatControl}")
 add_library(isoline::core ALIAS isoline_core)
+
+# The host-stack rows, one per build flavour: the bytes one nested invocation takes at the most on the
+# reference and on the interpreter (runtime/NestedInvocationBytes.hpp, generated from the row), and the stack
+# of the tests' small threads (runtime/testing/SmallStackThread.hpp's SmallStackBytes). The engines' bytes are
+# the most the hidden case Calls.measureNestingStack measured on the flavour's builds (docs/interpreter.md
+# lists each), rounded up by half again to a multiple of 256; Calls.nestingStackCostIsPublished checks every
+# build against its row. The small thread holds maxNestedInvocations (100) nestings of the larger engine twice
+# over, rounded up to a MiB; a release build's is 512 KiB, where the dispatch files' frames are bounded
+# (-Wframe-larger-than=4096, interpreter/CMakeLists.txt). A row is the flavour, then the reference's, the
+# interpreter's and the small thread's bytes. A flavour may have a row of its own for one target architecture,
+# "<flavour>-<target>", which that target's builds take instead: s390x's ABI gives every frame a 160-byte
+# register save area, so its frames are larger than any other target's.
+set(isolineNestingRows
+    "release|3328|4864|524288"
+    "release-s390x|4864|6144|2097152"
+    "debug|13056|12544|3145728"
+    "address|12288|11264|3145728"
+    "thread|10752|9728|3145728"
+    "coverage|7424|7168|2097152")
+# The flavour: an instrumented build's (address, thread, coverage) first, then an optimized single-config GCC
+# or Clang build's (release); every other is debug, a multi-config generator's included, which may build
+# unoptimized, and MSVC's, whose frames no option bounds.
+if(ISOLINE_SANITIZE)
+    set(isolineNestingFlavour "${ISOLINE_SANITIZE}")
+elseif(ISOLINE_COVERAGE)
+    set(isolineNestingFlavour coverage)
+elseif(CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$"
+       AND (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU"
+            OR (NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")))
+    set(isolineNestingFlavour release)
+else()
+    set(isolineNestingFlavour debug)
+endif()
+# The targets with rows of their own: a row is the compiler's predefined macro that names the target, then
+# the suffix of its flavours' rows. A build for that target takes the flavour's row with the suffix when there
+# is one; chosen by the macros, as the float control row is, so that a cross build chooses right.
+set(isolineNestingTargets
+    "__s390x__|s390x")
+list(TRANSFORM isolineNestingRows REPLACE "\\|.*$" "" OUTPUT_VARIABLE isolineNestingFlavours)
+foreach(target IN LISTS isolineNestingTargets)
+    string(REPLACE "|" ";" fields "${target}")
+    list(GET fields 0 macro)
+    list(GET fields 1 suffix)
+    check_cxx_symbol_exists(${macro} "" ISOLINE_NESTING_TARGET_${suffix})
+    if(ISOLINE_NESTING_TARGET_${suffix} AND "${isolineNestingFlavour}-${suffix}" IN_LIST isolineNestingFlavours)
+        set(isolineNestingFlavour "${isolineNestingFlavour}-${suffix}")
+    endif()
+endforeach()
+foreach(row IN LISTS isolineNestingRows)
+    string(REPLACE "|" ";" fields "${row}")
+    list(GET fields 0 flavour)
+    if(flavour STREQUAL isolineNestingFlavour)
+        set(ISOLINE_NESTING_FLAVOUR "${flavour}")
+        list(GET fields 1 ISOLINE_NESTING_REFERENCE_BYTES)
+        list(GET fields 2 ISOLINE_NESTING_INTERPRETER_BYTES)
+        list(GET fields 3 isolineSmallStackBytes)
+    endif()
+endforeach()
+if(NOT ISOLINE_NESTING_FLAVOUR)
+    message(FATAL_ERROR "[isoline] no host-stack row for the build flavour '${isolineNestingFlavour}'")
+endif()
+message(STATUS "[isoline] host-stack row: ${ISOLINE_NESTING_FLAVOUR}")
+configure_file(runtime/NestedInvocationBytes.hpp.in
+               "${PROJECT_BINARY_DIR}/include/isoline/runtime/NestedInvocationBytes.hpp" @ONLY)
+# The optimization barrier (runtime/OptimizationBarrier.hpp): an empty GNU assembly statement on a GNU-compatible
+# front end, none elsewhere, decided here so that no installed header tests a compiler's macros.
+if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT)
+    set(isolineBarrierFrontend "${CMAKE_CXX_COMPILER_FRONTEND_VARIANT}")
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set(isolineBarrierFrontend GNU)
+else()
+    set(isolineBarrierFrontend "${CMAKE_CXX_COMPILER_ID}")
+endif()
+if(isolineBarrierFrontend STREQUAL "GNU")
+    set(isolineHasOptimizationBarrier true)
+    set(isolineOptimizationBarrierStatement "__asm__(\"\" : \"+r\"(value));")
+else()
+    set(isolineHasOptimizationBarrier false)
+    set(isolineOptimizationBarrierStatement "// No barrier: the value goes on as it is.")
+endif()
+# The attributes the compiler knows, asked of it here, so that no header or source tests a compiler's macros: each
+# row is the attribute, the cache variable its probe sets, and the definition it gives where the compiler knows it
+# and where it does not. The definitions land in the generated headers: the bulk helpers' forced inlining
+# (ISOLINE_RUNTIME_BULK, runtime/Segment.hpp) in OptimizationBarrier.hpp, an indeterminate automatic
+# (ISOLINE_INTERPRETER_INDETERMINATE, interpreter/Interpreter.cpp) and the call path's steps kept out of line
+# (ISOLINE_INTERPRETER_APART, ISOLINE_INTERPRETER_COLD) in DispatchAvailability.hpp.
+set(isolineAttributeRows
+    "gnu::always_inline|ISOLINE_HAS_ALWAYS_INLINE|isolineRuntimeBulkDefinition|ISOLINE_RUNTIME_BULK [[gnu::always_inline]] inline|ISOLINE_RUNTIME_BULK inline"
+    "indeterminate|ISOLINE_HAS_INDETERMINATE|ISOLINE_INTERPRETER_INDETERMINATE_DEFINITION|ISOLINE_INTERPRETER_INDETERMINATE [[indeterminate]]|ISOLINE_INTERPRETER_INDETERMINATE"
+    "gnu::noinline|ISOLINE_HAS_NOINLINE|ISOLINE_INTERPRETER_APART_DEFINITION|ISOLINE_INTERPRETER_APART [[gnu::noinline]]|ISOLINE_INTERPRETER_APART"
+    "gnu::cold|ISOLINE_HAS_COLD|ISOLINE_INTERPRETER_COLD_DEFINITION|ISOLINE_INTERPRETER_COLD [[gnu::cold, gnu::noinline]]|ISOLINE_INTERPRETER_COLD")
+include(CheckCXXSourceCompiles)
+foreach(attributeRow IN LISTS isolineAttributeRows)
+    string(REPLACE "|" ";" fields "${attributeRow}")
+    list(GET fields 0 attribute)
+    list(GET fields 1 probe)
+    list(GET fields 2 variable)
+    list(GET fields 3 known)
+    list(GET fields 4 unknown)
+    check_cxx_source_compiles("#if !__has_cpp_attribute(${attribute})\n#error unknown\n#endif\nint main() { return 0; }"
+                              ${probe})
+    if(${probe})
+        set(${variable} "#define ${known}")
+    else()
+        set(${variable} "#define ${unknown}")
+    endif()
+endforeach()
+configure_file(runtime/OptimizationBarrier.hpp.in
+               "${PROJECT_BINARY_DIR}/include/isoline/runtime/OptimizationBarrier.hpp" @ONLY)
 target_sources(isoline_core
     PRIVATE
         Contracts.cpp
         Version.cpp
         api/Engine.cpp
+        api/ExecutionEngines.cpp
         api/Extern.cpp
         api/Imports.cpp
         api/Module.cpp
@@ -46,16 +156,21 @@ target_sources(isoline_core
         binary/NameSection.cpp
         binary/Opcode.cpp
         binary/TypeCanon.cpp
-        interpreter/Numerics.cpp
-        interpreter/ReferenceInterpreter.cpp
-        interpreter/Simd.cpp
+        reference/Numerics.cpp
+        reference/ReferenceInterpreter.cpp
+        reference/Simd.cpp
         ${isolineFloatControl}
+        runtime/ConstantExpression.cpp
+        runtime/CountingArena.cpp
         runtime/FloatEnvironment.cpp
+        runtime/HostCall.cpp
         runtime/HostFunction.cpp
         runtime/Instantiate.cpp
         runtime/LinearMemory.cpp
+        runtime/PollGate.cpp
         runtime/Store.cpp
         runtime/ValueCheck.cpp
+        runtime/ValueWords.cpp
         validate/Subtyping.cpp
         validate/ValidatedModule.cpp
         validate/Validator.cpp
@@ -66,6 +181,7 @@ target_sources(isoline_core
             api/CallError.hpp
             api/Engine.hpp
             api/EngineIdentity.hpp
+            api/ExecutionEngines.hpp
             api/Extern.hpp
             api/Imports.hpp
             api/Module.hpp
@@ -87,31 +203,42 @@ target_sources(isoline_core
             binary/Opcodes.def
             binary/TypeCanon.hpp
             binary/Types.hpp
-            interpreter/Numerics.hpp
-            interpreter/ReferenceInterpreter.hpp
-            interpreter/Simd.hpp
             meta/EnumRows.hpp
             meta/FixedText.hpp
+            reference/Numerics.hpp
+            reference/ReferenceInterpreter.hpp
+            reference/Simd.hpp
             runtime/Abrupt.hpp
+            runtime/ConstantExpression.hpp
+            runtime/CountingArena.hpp
+            runtime/ExecutionMode.hpp
             runtime/FloatEnvironment.hpp
+            runtime/HostCall.hpp
             runtime/HostFunction.hpp
             runtime/Instantiate.hpp
             runtime/Interrupt.hpp
             runtime/Limits.hpp
             runtime/LinearMemory.hpp
+            runtime/ModuleCode.hpp
+            runtime/PollGate.hpp
+            runtime/RawValue.hpp
             runtime/Segment.hpp
+            runtime/StableVector.hpp
             runtime/Store.hpp
             runtime/Trap.hpp
             runtime/Value.hpp
             runtime/ValueCheck.hpp
             runtime/ValueCheckTables.hpp
+            runtime/ValueWords.hpp
             validate/Subtyping.hpp
             validate/ValidatedModule.hpp
             validate/ValidationError.hpp
             validate/Validator.hpp
             Version.hpp
             "${PROJECT_BINARY_DIR}/include/isoline/Contracts.hpp"
-            "${PROJECT_BINARY_DIR}/include/isoline/VersionConfig.hpp")
+            "${PROJECT_BINARY_DIR}/include/isoline/VersionConfig.hpp"
+            "${PROJECT_BINARY_DIR}/include/isoline/runtime/NestedInvocationBytes.hpp"
+            "${PROJECT_BINARY_DIR}/include/isoline/runtime/OptimizationBarrier.hpp")
 target_compile_features(isoline_core PUBLIC cxx_std_23)
 # Header-based like every target but the module consumers: never scanned for module dependencies, whatever
 # CMP0155 says (module isoline is a target of its own, isoline_core_module).
@@ -121,19 +248,32 @@ isoline_apply_target_policy(isoline_core)
 # After the policy: the native features' flags follow the warning set (cmake/IsolineLanguageFeatures.cmake).
 isoline_apply_language_features(isoline_core)
 
+add_subdirectory(numerics)
+add_subdirectory(interpreter)
 add_subdirectory(text)
 add_subdirectory(cli)
 
 # Module isoline: the public names of isoline_core's header set, re-exported by the generated isoline.cppm.
-# binary, runtime, validate, interpreter and meta are internal: isoline::api re-exports what of them is public.
+# binary, runtime, validate, interpreter, reference, numerics and meta are internal: isoline::api re-exports
+# what of them is public. isoline::api::engines, the engine rows, is public.
 isoline_add_module(
     NAME isoline
     LIBRARY isoline_core
     SOURCE isoline.cppm
-    NAMESPACES isoline isoline::api isoline::config
-    INTERNAL_NAMESPACES isoline::binary isoline::runtime isoline::validate isoline::interpreter isoline::meta
-    # isoline/Contracts.hpp's: the declarations of the set spell their contracts through them.
-    DEFINED_MACROS ISOLINE_DECLARATION_CONTRACTS ISOLINE_PRE ISOLINE_POST)
+    NAMESPACES isoline isoline::api isoline::api::engines isoline::config
+    INTERNAL_NAMESPACES isoline::binary isoline::runtime isoline::validate isoline::interpreter isoline::reference
+                        isoline::numerics isoline::meta
+    # isoline/Contracts.hpp's: the declarations of the set spell their contracts through them. And
+    # isoline/interpreter/DispatchAvailability.hpp's: the spelling of the tail calls the probe row passed with,
+    # of the operation bodies' forced inlining where the front end has it, and of the threaded dispatch's
+    # function, of the indeterminate invocation, and of the call path's steps kept out of line. And
+    # isoline/interpreter/Threaded.hpp's: the threaded dispatch's jump, pc pin and label mark. And
+    # isoline/runtime/Segment.hpp's: the forced inlining of the bulk helpers where the attribute exists.
+    DEFINED_MACROS ISOLINE_DECLARATION_CONTRACTS ISOLINE_PRE ISOLINE_POST ISOLINE_INTERPRETER_MUSTTAIL
+                   ISOLINE_INTERPRETER_BODY ISOLINE_INTERPRETER_THREADED_FUNCTION
+                   ISOLINE_INTERPRETER_THREADED_JUMP ISOLINE_INTERPRETER_THREADED_PIN
+                   ISOLINE_INTERPRETER_THREADED_MARK ISOLINE_RUNTIME_BULK
+                   ISOLINE_INTERPRETER_INDETERMINATE ISOLINE_INTERPRETER_APART ISOLINE_INTERPRETER_COLD)
 
 # The C API, a library of its own over isoline_core, with its own C++ tests (src/isoline/c/).
 if(ISOLINE_C_API)
@@ -163,17 +303,143 @@ if(ISOLINE_TESTING)
     foreach(directory IN LISTS isolineSeparateTestDirectories)
         list(FILTER isolineTestSources EXCLUDE REGEX "/${directory}/posix/[^/]*_test\\.cpp$")
     endforeach()
+    # The platform's half of runtime/testing/SmallStackThread.hpp, one row per platform.
+    if(WIN32)
+        list(APPEND isolineTestSources runtime/testing/SmallStackThreadWindows.cpp)
+    else()
+        list(APPEND isolineTestSources runtime/testing/SmallStackThreadPosix.cpp)
+    endif()
+    # The compiler's half of runtime/testing/StackAddress.hpp: GCC and Clang's frame-address builtin, or MSVC's
+    # (and clang-cl's) return-address intrinsic.
+    if(MSVC)
+        list(APPEND isolineTestSources runtime/testing/StackAddressMsvc.cpp)
+    else()
+        list(APPEND isolineTestSources runtime/testing/StackAddressGnu.cpp)
+    endif()
+    # Where contracts are native, the violation handler the [.contract] cases end through
+    # (runtime/testing/ContractViolation.hpp); clang-tidy, which parses no contracts, does not read it.
+    if(ISOLINE_CONTRACTS_PATH STREQUAL "native")
+        list(APPEND isolineTestSources runtime/testing/ContractViolationHandler.cpp)
+        set_source_files_properties(runtime/testing/ContractViolationHandler.cpp PROPERTIES SKIP_LINTING ON)
+    endif()
     add_executable(isoline_test ${isolineTestSources})
     target_link_libraries(isoline_test PRIVATE isoline::core Catch2::Catch2WithMain)
+    # The stack of the tests' small threads (SmallStackBytes): the host-stack row's, above.
+    target_compile_definitions(isoline_test PRIVATE ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes})
+    if(NOT WIN32)
+        find_package(Threads REQUIRED)
+        target_link_libraries(isoline_test PRIVATE Threads::Threads)
+    endif()
     # The source tree, from which tests derive the paths of their data: tests/spec, and docs/embedding.md,
     # whose generated blocks PublishedLimits_test checks against the tables.
     target_compile_definitions(isoline_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     isoline_apply_target_policy(isoline_test TEST)
-    # The [memory] cases (growth past a store's budgets, hostile deltas) run apart, under a hard memory
-    # cap, so that a broken bound fails small instead of starving a shared machine.
-    add_test(NAME isoline_test COMMAND isoline_test "~[memory]")
-    # A bound, so a test that would hang (an interrupt test whose poll went missing) fails instead.
-    set_tests_properties(isoline_test PROPERTIES LABELS unit TIMEOUT 600)
+    # The unit run, one test per area: an area is the part of a case's name before its first dot, and
+    # isoline_test.<area> runs every case of it ("<area>.*"), so that the areas run in parallel and each has a
+    # bound of its own. A row is the area, then its TIMEOUT in seconds when it is not the default, a bound
+    # that turns a hang (an interrupt test whose poll went missing) into a failure; ISOLINE_TEST_TIMEOUT_FACTOR
+    # multiplies each under an emulator. Then a label besides unit, when it has one: interpreter for the
+    # interpreter's own areas (src/isoline/interpreter), which `ctest -L interpreter` selects with the spec
+    # suite on that engine. isoline_test.areas checks that every case belongs to a row's area.
+    # The hidden cases run apart: the [.contract] ones in tests/CMakeLists.txt, the [perf] ones below. So do
+    # the [memory] cases (growth past a store's budgets, hostile deltas), under a hard memory cap, so that a
+    # broken bound fails small instead of starving a shared machine.
+    set(isolineTestDefaultTimeout 120)
+    set(isolineTestAreas
+        "BranchHints"
+        "Bulk|interpreter"
+        "ByteReader"
+        "Calls|300|interpreter"
+        "Code|interpreter"
+        "ConstantExpression"
+        "Contract"
+        "Contracts"
+        "CountingArena"
+        "DecodeError"
+        "Decoder"
+        "Dispatch|interpreter"
+        "Encoder|300"
+        "Engine"
+        "EnumRows"
+        "Exceptions|interpreter"
+        "Externs"
+        "Features"
+        "FixedText"
+        "FloatEnvironment"
+        "HeapMemoryAllocator"
+        "HostCall"
+        "HostFunction"
+        "Imports"
+        "Instantiate"
+        "Interpreter|interpreter"
+        "Interrupt"
+        "Interrupter"
+        "Limits"
+        "LinearMemory"
+        "LittleEndian|interpreter"
+        "Lowering|600|interpreter"
+        "LoweringRows|interpreter"
+        "Memory|interpreter"
+        "MemoryAccess"
+        "Module"
+        "ModuleEquality"
+        "NameSection"
+        "Numerics"
+        "Opcode"
+        "OpcodeNames"
+        "OperationTable|interpreter"
+        "PollGate"
+        "ProvidedMemoryAllocator"
+        "PublishedLimits"
+        "RawValue"
+        "Readme"
+        "ReallocatingMemoryAllocator"
+        "ReferenceInterpreter|300"
+        "Relaxed"
+        "Segment"
+        "Simd|300|interpreter"
+        "SimdKernels"
+        "SlotCodec|interpreter"
+        "StableVector"
+        "Store"
+        "Subtyping"
+        "Tables|interpreter"
+        "Threads"
+        "Trap"
+        "TypeCanon"
+        "Types"
+        "ValidatedModule"
+        "Validator"
+        "Value"
+        "ValueCheck"
+        "Version")
+    set(isolineTestAreaNames)
+    foreach(row IN LISTS isolineTestAreas)
+        if(row MATCHES "^([A-Za-z]+)(\\|([0-9]+))?(\\|(interpreter))?$")
+            set(area "${CMAKE_MATCH_1}")
+            set(timeout "${CMAKE_MATCH_3}")
+            set(labels unit ${CMAKE_MATCH_5})
+        else()
+            message(FATAL_ERROR "isolineTestAreas: expected '<area>[|<seconds>][|interpreter]', got '${row}'")
+        endif()
+        if(NOT timeout)
+            set(timeout ${isolineTestDefaultTimeout})
+        endif()
+        math(EXPR timeout "${timeout} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
+        list(APPEND isolineTestAreaNames "${area}")
+        # The tags first: Catch2 reads a name pattern to the end of the argument. A name pattern selects
+        # hidden cases too, which ~[.] leaves to their own tests.
+        add_test(NAME isoline_test.${area} COMMAND isoline_test "~[.] ~[memory] ${area}.*")
+        set_tests_properties(isoline_test.${area} PROPERTIES LABELS "${labels}" TIMEOUT ${timeout})
+    endforeach()
+    # A cross build's emulator runs the binary there too; a list, passed with | between its items.
+    string(REPLACE ";" "|" isolineAreaEmulator "${CMAKE_CROSSCOMPILING_EMULATOR}")
+    string(REPLACE ";" "," isolineTestAreaList "${isolineTestAreaNames}")
+    add_test(NAME isoline_test.areas
+             COMMAND ${CMAKE_COMMAND} -DTEST_BINARY=$<TARGET_FILE:isoline_test>
+                     "-DTEST_EMULATOR=${isolineAreaEmulator}" "-DSELECTION=~[memory]"
+                     "-DAREAS=${isolineTestAreaList}" -P "${PROJECT_SOURCE_DIR}/tests/CheckTestAreas.cmake")
+    set_tests_properties(isoline_test.areas PROPERTIES LABELS unit)
     isoline_add_capped_test(NAME isoline_test_memory TARGET isoline_test LABELS unit ARGS "[memory]")
     # The interrupt latency the specification publishes (p99 interrupt-to-return within 10 ms) is a
     # property of optimized code: measured in release builds only, by the hidden [perf] cases, which
@@ -253,4 +519,10 @@ if(ISOLINE_TESTING)
         LINK_LIBRARIES ${isolineEnumTablesLinks} Catch2::Catch2
         HEADER_TARGETS isoline_core isoline_text isoline_cli
         EXCLUDE ${isolineDeclarationContractsExcludes})
+    # The test helpers it reads include runtime/testing/SmallStackThread.hpp, whose stack size is the build's
+    # host-stack row, as isoline_test's is.
+    if(TARGET isoline_declaration_contracts_check)
+        target_compile_definitions(isoline_declaration_contracts_check
+                                   PRIVATE ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes})
+    endif()
 endif()

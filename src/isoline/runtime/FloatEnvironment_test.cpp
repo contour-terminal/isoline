@@ -14,7 +14,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
-#include <isoline/interpreter/ReferenceInterpreter.hpp>
+#include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
@@ -28,7 +28,7 @@ using isoline::binary::FuncType;
 using isoline::binary::testing::code;
 using isoline::binary::testing::localGet;
 using isoline::binary::testing::ModuleBuilder;
-using isoline::interpreter::ReferenceInterpreter;
+using isoline::reference::ReferenceInterpreter;
 using isoline::runtime::F32;
 using isoline::runtime::FloatControlWord;
 using isoline::runtime::FloatEnvironmentScope;
@@ -147,6 +147,7 @@ TEST_CASE("FloatEnvironment.layoutRowIsConsistent")
     CHECK(ieeeDefaults(layout, ieeeDefaults(layout, flushing)) == ieeeDefaults(layout, flushing));
     CHECK((layout.traps & ~(layout.cleared | layout.set)) == 0);
     CHECK((layout.flags & (layout.cleared | layout.set)) == 0);
+    CHECK((layout.rounding & ~layout.cleared) == 0);
 }
 
 TEST_CASE("FloatEnvironment.scopeRestoresTheHostEnvironment")
@@ -196,6 +197,81 @@ TEST_CASE("FloatEnvironment.defaultsAreReestablishedOverAFlushingHost")
     CHECK(std::fegetround() == FE_TONEAREST);
     CHECK((readFloatControl() & hostFloatControlLayout().flushes) == 0);
     CHECK(governed(readFloatControl()) == governed(ieeeDefaults(hostFloatControlLayout(), flushing)));
+}
+
+namespace
+{
+
+/// The C library's rounding mode, counting its reads.
+class CountingRoundingMode final: public IRoundingMode
+{
+  public:
+    [[nodiscard]] int get() const noexcept override
+    {
+        ++_reads;
+        return std::fegetround();
+    }
+
+    void set(int mode) noexcept override { std::fesetround(mode); }
+
+    /// How often get() ran.
+    [[nodiscard]] int reads() const noexcept { return _reads; }
+
+  private:
+    mutable int _reads = 0; ///< The reads so far.
+};
+
+} // namespace
+
+TEST_CASE("FloatEnvironment.roundingModeIsReadWhereTheRegisterDeparts")
+{
+    auto const host = HostFloatEnvironment {};
+    auto counting = CountingRoundingMode {};
+    {
+        auto const scope = FloatEnvironmentScope { counting };
+    }
+    isoline::runtime::establishFloatDefaults(counting);
+    // A register that carries the rounding control and says round-to-nearest answers for the C library:
+    // neither the scope nor the defaults read its mode (on x86-64 an x87 store no load forwards from).
+    CHECK(counting.reads() == (hostFloatControlLayout().rounding != 0 ? 0 : 2));
+    std::fesetround(FE_UPWARD);
+    CHECK(isoline::runtime::hostRoundingMode(counting, readFloatControl()) == FE_UPWARD);
+    {
+        auto const scope = FloatEnvironmentScope { counting };
+        CHECK(std::fegetround() == FE_TONEAREST);
+    }
+    CHECK(std::fegetround() == FE_UPWARD);
+}
+
+TEST_CASE("FloatEnvironment.roundingModeRuleOfEveryRow")
+{
+    auto const host = HostFloatEnvironment {};
+    std::fesetround(FE_DOWNWARD);
+    auto counting = CountingRoundingMode {};
+    // A row whose register carries no rounding control (portable) asks the C library every time, even
+    // where the register reads all zero.
+    auto const portable = isoline::runtime::FloatControlLayout {};
+    CHECK(isoline::runtime::roundingModeUnder(portable, counting, 0) == FE_DOWNWARD);
+    CHECK(counting.reads() == 1);
+    // A row with rounding control answers round-to-nearest for a register that says so, unread ...
+    auto const withRounding = isoline::runtime::FloatControlLayout { .rounding = 0b11 };
+    CHECK(isoline::runtime::roundingModeUnder(withRounding, counting, 0) == FE_TONEAREST);
+    CHECK(counting.reads() == 1);
+    // ... and asks the C library where the register departs.
+    CHECK(isoline::runtime::roundingModeUnder(withRounding, counting, 0b01) == FE_DOWNWARD);
+    CHECK(counting.reads() == 2);
+}
+
+TEST_CASE("FloatEnvironment.guestRoundsToNearestUnderADownwardHost")
+{
+    auto module = FloatModule {};
+    auto const host = HostFloatEnvironment {};
+    std::fesetround(FE_DOWNWARD);
+    // 1/3 rounds up to nearest (0x3EAAAAAB), and down downward (0x3EAAAAAA).
+    constexpr auto Three = uint32_t { 0x4040'0000 };
+    CHECK(module.divide(One, Three) == 0x3EAA'AAAB);
+    // The host's mode is its own again.
+    CHECK(std::fegetround() == FE_DOWNWARD);
 }
 
 TEST_CASE("FloatEnvironment.scopeLeavesTheDefaultsAlone")

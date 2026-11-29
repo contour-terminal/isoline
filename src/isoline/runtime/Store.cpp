@@ -5,7 +5,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <expected>
 #include <limits>
 #include <map>
@@ -122,7 +121,7 @@ namespace
         std::to_array({ Refusal::Embedder, Refusal::HostMemory, Refusal::Guard });
 
     /// The refusals ILinearMemory::grow() may report.
-    constexpr auto GrowRefusals = std::to_array({ Refusal::Embedder, Refusal::HostMemory });
+    constexpr auto GrowRefusals = std::to_array({ Refusal::Embedder, Refusal::HostMemory, Refusal::Guard });
 
     /// @p refusal as the embedder's allocator or memory reported it, attributed to whom it belongs:
     /// one of @p documented stays as it is; any other (TypeMaximum, Limit) is the store's alone to
@@ -163,10 +162,10 @@ namespace
     /// Appends @p instance to @p instances.
     /// @return Its address.
     template <typename Instance>
-    [[nodiscard]] uint32_t append(std::deque<Instance>& instances, Instance instance)
+    [[nodiscard]] uint32_t append(StableVector<Instance>& instances, Instance instance)
     {
         Require(instances.size() < std::numeric_limits<uint32_t>::max());
-        instances.push_back(std::move(instance));
+        instances.append(std::move(instance));
         return static_cast<uint32_t>(instances.size() - 1);
     }
 } // namespace
@@ -183,6 +182,7 @@ Store::Store(StoreLimits limits, StoreServices services):
     _pollObserver { services.pollObserver },
     _roundingMode { services.roundingMode },
     _interrupter { std::make_shared<Interrupter>() },
+    _interrupt { _interrupter.get() },
     _limits { limits },
     _growthRecord {}
 {
@@ -223,12 +223,6 @@ std::optional<TypeId> Store::findType(binary::FuncType const& type) const
 TypeId Store::typeCount() const noexcept
 {
     return static_cast<TypeId>(_types.size());
-}
-
-binary::FuncType const& Store::type(TypeId id) const
-{
-    Require(id < _types.size());
-    return *_types[id];
 }
 
 std::expected<FuncAddr, LimitExceeded> Store::addHostFunction(binary::FuncType type,
@@ -296,6 +290,7 @@ std::expected<MemAddr, AllocationError> Store::addMemory(binary::MemoryType type
         .initialBytes = *initialBytes,
         .maximumBytes = std::min(pages, _limits.maxMemoryBytes / pageBytes) * pageBytes,
         .requiredGuardBytes = _requiredGuardBytes,
+        .requiredTailBytes = requiredTailBytesOf(*initialBytes),
     };
     return _allocator->allocate(request)
         .transform_error([](Refusal refusal) { return embedderRefusal(refusal, AllocationRefusals); })
@@ -305,6 +300,9 @@ std::expected<MemAddr, AllocationError> Store::addMemory(binary::MemoryType type
             Require(memory != nullptr);
             Require(std::as_const(*memory).bytes().size() == request.initialBytes);
             if (memory->guardBytes() < request.requiredGuardBytes)
+                return std::unexpected { Refusal::Guard };
+            // The tail, readable or guarded, that a speculative access past a small memory's end reads.
+            if (!keepsItsTail(*memory))
                 return std::unexpected { Refusal::Guard };
             return memory;
         })
@@ -320,7 +318,10 @@ std::expected<MemAddr, AllocationError> Store::addMemory(binary::MemoryType type
 
 GlobalAddr Store::addGlobal(binary::GlobalType type, Value value)
 {
-    return append(_globals, GlobalInstance { .type = type, .value = value });
+    // Through assign(), whose check that the value is of the type's kind is the precondition.
+    auto global = GlobalInstance { .type = type, .cell = {} };
+    global.assign(value);
+    return append(_globals, global);
 }
 
 std::expected<TagAddr, LimitExceeded> Store::addTag(TypeId typeId)
@@ -366,8 +367,11 @@ std::expected<ExnAddr, Trap> Store::addException(TagAddr tag, std::vector<Value>
 
 void Store::markEscaped(Value const& value) noexcept
 {
-    if (auto const address = exceptionOf(value); address && isLiveException(*address))
-        _exceptions[*address].slot = ExceptionSlot::Escaped;
+    // Not through exceptionOf(): GCC builds its optional in memory field by field and reads it back whole,
+    // a load no store forwards to, a stall of every result of every call.
+    if (auto const* reference = std::get_if<Ref>(&value);
+        reference && reference->kind == RefKind::Exn && isLiveException(reference->address))
+        _exceptions[reference->address].slot = ExceptionSlot::Escaped;
 }
 
 std::size_t Store::liveExceptions() const noexcept
@@ -411,7 +415,7 @@ std::expected<void, Trap> Store::sweepExceptions(std::span<Value const> pending)
         markValue(reference);
     };
     auto const markGlobal = [&markValue](GlobalInstance const& global) {
-        markValue(global.value);
+        markValue(global.value());
     };
     auto const markSlot = [&worklist, this](ExnAddr address) {
         if (_exceptions[address].slot == ExceptionSlot::Escaped)
@@ -439,13 +443,28 @@ std::expected<void, Trap> Store::sweepExceptions(std::span<Value const> pending)
         }
         return scanned;
     };
-    _exceptionRootRanges.clear();
+    _sweepRoots.ranges.clear();
+    _sweepRoots.opaqueItems = 0;
     auto const* registration = _exceptionRoots;
     while (registration != nullptr)
     {
-        registration->_roots->appendExceptionRoots(_exceptionRootRanges);
+        registration->_roots->appendExceptionRoots(_sweepRoots);
         registration = registration->_next;
     }
+    // The items the roots count rather than hand out are visited all the same, as many polls as reading
+    // them one by one takes: one at every multiple of SweepPollItems among their visit indices. A poll's
+    // outcome depends on its index alone, so where among the roots they are visited changes nothing.
+    auto const visitOpaque = [&](uint64_t count) -> Swept {
+        auto const first = (visited + SweepPollItems - 1) / SweepPollItems;
+        auto const end = (visited + count + SweepPollItems - 1) / SweepPollItems;
+        visited += count;
+        for ([[maybe_unused]] auto const index: std::views::iota(first, end))
+        {
+            if (auto const polled = poll(PollSite::Sweep); !polled)
+                return polled;
+        }
+        return {};
+    };
     auto arena = std::views::iota(ExnAddr { 0 }, static_cast<ExnAddr>(_exceptions.size()));
 
     // Marks the roots, then what they reach through payloads, with no recursion.
@@ -464,14 +483,14 @@ std::expected<void, Trap> Store::sweepExceptions(std::span<Value const> pending)
         }
         return {};
     };
-    auto const marked =
-        scan(pending, markValue)
-            .and_then([&] { return scan(_globals, markGlobal); })
-            .and_then([&] { return scan(exnTables, markReference); })
-            .and_then(scanKeptSegments)
-            .and_then([&] { return scan(_exceptionRootRanges | std::views::join, markValue); })
-            .and_then([&] { return scan(arena, markSlot); })
-            .and_then(trace);
+    auto const marked = scan(pending, markValue)
+                            .and_then([&] { return scan(_globals, markGlobal); })
+                            .and_then([&] { return scan(exnTables, markReference); })
+                            .and_then(scanKeptSegments)
+                            .and_then([&] { return scan(_sweepRoots.ranges | std::views::join, markValue); })
+                            .and_then([&] { return visitOpaque(_sweepRoots.opaqueItems); })
+                            .and_then([&] { return scan(arena, markSlot); })
+                            .and_then(trace);
     if (!marked)
         return marked;
 
@@ -529,11 +548,6 @@ std::expected<void, LimitExceeded> Store::checkInstanceDemand(InstanceDemand con
     return {};
 }
 
-StoreLimits const& Store::limits() const noexcept
-{
-    return _limits;
-}
-
 uint64_t Store::used(Limit limit) const noexcept
 {
     struct Usage
@@ -574,13 +588,6 @@ uint64_t Store::used(Limit limit) const noexcept
     return Usages[static_cast<std::size_t>(limit)].held(*this);
 }
 
-std::expected<void, Trap> Store::checkInvocationNesting() const noexcept
-{
-    if (_invocationDepth >= _limits.maxNestedInvocations)
-        return trap(TrapCode::CallStackExhausted);
-    return {};
-}
-
 uint32_t Store::hostCallsInProgress() const noexcept
 {
     return _hostCalls;
@@ -589,11 +596,6 @@ uint32_t Store::hostCallsInProgress() const noexcept
 std::size_t Store::moduleInstanceCount() const noexcept
 {
     return _moduleInstances.size();
-}
-
-std::size_t Store::functionCount() const noexcept
-{
-    return _functions.size();
 }
 
 bool Store::isLiveException(ExnAddr address) const noexcept
@@ -619,34 +621,17 @@ std::size_t Store::tagCount() const noexcept
 void Store::releaseTrailing(TableAddr firstTable, MemAddr firstMemory) noexcept
 {
     ISOLINE_PRECONDITION(firstTable <= _tables.size() && firstMemory <= _memories.size());
-    auto const tables = std::ranges::subrange { _tables.begin() + firstTable, _tables.end() };
-    for (auto const& table: tables)
-        _tableElements -= table.elements.size();
-    _tables.erase(tables.begin(), tables.end());
-    auto const memories = std::ranges::subrange { _memories.begin() + firstMemory, _memories.end() };
-    for (auto const& memory: memories)
-        _memoryBytes -= memory.bytes().size();
-    _memories.erase(memories.begin(), memories.end());
+    for (auto const address: std::views::iota(firstTable, static_cast<TableAddr>(_tables.size())))
+        _tableElements -= _tables[address].elements.size();
+    _tables.truncate(firstTable);
+    for (auto const address: std::views::iota(firstMemory, static_cast<MemAddr>(_memories.size())))
+        _memoryBytes -= _memories[address].bytes().size();
+    _memories.truncate(firstMemory);
 }
 
 GrowthRecord const& Store::growthRecord() const noexcept
 {
     return _growthRecord;
-}
-
-FunctionInstance const& Store::function(FuncAddr address) const
-{
-    return at(_functions, address);
-}
-
-FunctionInstance& Store::function(FuncAddr address)
-{
-    return at(_functions, address);
-}
-
-binary::FuncType const& Store::functionType(FuncAddr address) const
-{
-    return type(function(address).typeId);
 }
 
 TableInstance const& Store::table(TableAddr address) const
@@ -659,26 +644,6 @@ TableInstance& Store::table(TableAddr address)
     return at(_tables, address);
 }
 
-MemoryInstance const& Store::memory(MemAddr address) const
-{
-    return at(_memories, address);
-}
-
-MemoryInstance& Store::memory(MemAddr address)
-{
-    return at(_memories, address);
-}
-
-GlobalInstance const& Store::global(GlobalAddr address) const
-{
-    return at(_globals, address);
-}
-
-GlobalInstance& Store::global(GlobalAddr address)
-{
-    return at(_globals, address);
-}
-
 TagInstance const& Store::tag(TagAddr address) const
 {
     return at(_tags, address);
@@ -688,16 +653,6 @@ ExceptionInstance const& Store::exception(ExnAddr address) const
 {
     Require(isLiveException(address));
     return _exceptions[address].instance;
-}
-
-ModuleInstance const& Store::moduleInstance(uint32_t address) const
-{
-    return at(_moduleInstances, address);
-}
-
-ModuleInstance& Store::moduleInstance(uint32_t address)
-{
-    return at(_moduleInstances, address);
 }
 
 std::expected<uint64_t, Refusal> Store::growMemory(MemAddr address, uint64_t deltaPages)
@@ -719,12 +674,18 @@ std::expected<uint64_t, Refusal> Store::growMemory(MemAddr address, uint64_t del
                     .transform_error([](Refusal refusal) { return embedderRefusal(refusal, GrowRefusals); })
                     .transform([&] {
                         _memoryBytes += added;
+                        ++_memoryGeneration;
                         return oldPages;
                     });
             });
     if (!grown)
         recordFirst(_growthRecord.memory, grown.error());
     return grown;
+}
+
+uint64_t const* Store::memoryGenerationAddress() const noexcept
+{
+    return &_memoryGeneration;
 }
 
 std::expected<uint64_t, Refusal> Store::growTable(TableAddr address, uint64_t delta, Ref init)
@@ -743,21 +704,6 @@ std::expected<uint64_t, Refusal> Store::growTable(TableAddr address, uint64_t de
     return grown;
 }
 
-RefusalScope::RefusalScope(Store& store) noexcept:
-    _store { &store }, _outer { std::exchange(store._growthRecord, GrowthRecord {}) }
-{
-}
-
-RefusalScope::~RefusalScope()
-{
-    _store->_growthRecord = _outer;
-}
-
-GrowthRecord const& RefusalScope::record() const noexcept
-{
-    return _store->_growthRecord;
-}
-
 InvocationScope::InvocationScope(Store& store) noexcept:
     _store { &store }, _floatEnvironment { *store._roundingMode }
 {
@@ -766,11 +712,6 @@ InvocationScope::InvocationScope(Store& store) noexcept:
     if (_store->_invocationDepth == 0)
         _store->_steps = 0;
     ++_store->_invocationDepth;
-}
-
-InvocationScope::~InvocationScope()
-{
-    --_store->_invocationDepth;
 }
 
 HostCallScope::HostCallScope(Store& store) noexcept: _store { &store }
@@ -782,24 +723,6 @@ HostCallScope::~HostCallScope()
 {
     --_store->_hostCalls;
     establishFloatDefaults(*_store->_roundingMode);
-}
-
-ExceptionRootsRegistration::ExceptionRootsRegistration(Store& store, IExceptionRoots const& roots) noexcept:
-    _store { &store }, _roots { &roots }, _next { store._exceptionRoots }
-{
-    if (_next != nullptr)
-        _next->_previous = this;
-    store._exceptionRoots = this;
-}
-
-ExceptionRootsRegistration::~ExceptionRootsRegistration()
-{
-    if (_previous != nullptr)
-        _previous->_next = _next;
-    else
-        _store->_exceptionRoots = _next;
-    if (_next != nullptr)
-        _next->_previous = _previous;
 }
 
 } // namespace isoline::runtime

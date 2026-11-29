@@ -124,6 +124,24 @@ Failure loadFailure(api::LoadError const& error, std::string_view input)
                 return Failure { .refusal = Refusal::OutOfMemory,
                                  .message = std::format("{}: error: out of memory", input) };
             },
+            [input](api::CompileLimitExceeded const& tooLarge) {
+                // The verbs load with the reference engine, which lowers nothing: only an embedder's
+                // interpreter refuses this way.
+                auto const& limit = api::compileLimitRow(tooLarge.kind);
+                auto const where = tooLarge.codeIndex == api::ModuleLevel
+                                       ? std::string { "the module-level records" }
+                                       : std::format("function {}", tooLarge.codeIndex);
+                return Failure { .refusal = Refusal::InputTooLarge,
+                                 .message =
+                                     std::format("{}: error: lowering {} needs {} {}, past the {} of {} {}",
+                                                 input,
+                                                 where,
+                                                 tooLarge.requested,
+                                                 limit.unit,
+                                                 limit.name,
+                                                 tooLarge.limit,
+                                                 limit.unit) };
+            },
             [input](binary::DecodeError const& decode) {
                 return Failure { .refusal = Refusal::ModuleMalformed,
                                  .message =
@@ -167,8 +185,10 @@ namespace
                                     bytes.error().position.line,
                                     bytes.error().position.column,
                                     text::specMessage(bytes.error())));
+        // The reference engine: a verb decodes and validates, and runs nothing, so it lowers nothing.
         auto const engine = api::Engine { api::EngineConfig {
             .features = featuresOf(context.features),
+            .engine = api::ExecutionEngine::Reference,
             .load = api::LoadLimits { .maxModuleBytes = context.limits.maxModuleBytes } } };
         if (auto const loaded = engine.load(*bytes); !loaded)
             return std::unexpected { loadFailure(loaded.error(), input) };
