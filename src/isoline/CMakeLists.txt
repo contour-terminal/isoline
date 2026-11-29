@@ -132,6 +132,20 @@ if(NOT ISOLINE_NESTING_FLAVOUR)
     message(FATAL_ERROR "[isoline] no host-stack row for the build flavour '${isolineNestingFlavour}'")
 endif()
 message(STATUS "[isoline] host-stack row: ${ISOLINE_NESTING_FLAVOUR}, ${isolineHostArchitecture}")
+# The cancellation sweeps' stride per build flavour (compiler/x86_64/CancellationSweep_test.cpp): every Nth
+# question of a phase answered Stop, and its last one always. Every question everywhere but under
+# ThreadSanitizer, whose instrumented compiles take the full sweep past its 600 s (CI 46260683013).
+set(isolineSweepStrideRows "debug|1" "address|1" "thread|16" "coverage|1" "release|1")
+foreach(row IN LISTS isolineSweepStrideRows)
+    string(REPLACE "|" ";" fields "${row}")
+    list(GET fields 0 flavour)
+    if(flavour STREQUAL isolineNestingFlavour)
+        list(GET fields 1 isolineSweepStride)
+    endif()
+endforeach()
+if(NOT isolineSweepStride)
+    message(FATAL_ERROR "[isoline] no cancellation-sweep stride for the build flavour '${isolineNestingFlavour}'")
+endif()
 # The small threads' stack, for the other test directories that run one (tests/spec's runner).
 set_property(GLOBAL PROPERTY ISOLINE_SMALL_STACK_BYTES ${isolineSmallStackBytes})
 configure_file(runtime/NestedInvocationBytes.hpp.in
@@ -404,7 +418,8 @@ if(ISOLINE_TESTING)
     # run on, by CMake's name for it: what HostTarget_test checks the generated host ABI, which the
     # compiler's predefined macros chose, against.
     target_compile_definitions(isoline_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
-                                                   ISOLINE_TEST_SYSTEM_NAME="${CMAKE_SYSTEM_NAME}")
+                                                   ISOLINE_TEST_SYSTEM_NAME="${CMAKE_SYSTEM_NAME}"
+                                                   ISOLINE_CANCELLATION_SWEEP_STRIDE=${isolineSweepStride})
     # The architectures CMake registers the compiled engine's tests for, which TargetTable_test checks against
     # the target table.
     list(JOIN isolineCompiledArchitectures "," isolineCompiledArchitectureList)
@@ -433,7 +448,7 @@ if(ISOLINE_TESTING)
         "Code|interpreter"
         "CodeBuffer"
         "CodeMemory"
-        "CompileCancellation"
+        "CompileCancellation|1200"
         "CompileConfig"
         "CompileError"
         "Compiler|300"

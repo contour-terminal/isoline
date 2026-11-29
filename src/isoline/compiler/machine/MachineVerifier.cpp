@@ -183,12 +183,13 @@ namespace
 
     /// A compile never cancelled: what the checks poll when their caller has no cancellation.
     CompileCancellation const neverCancelled {};
+    CancellationInterruption const neverInterrupted { neverCancelled };
 } // namespace
 
 std::expected<void, CompileError> verifyAllocatedMachineFunction(MachineFunction const& function,
                                                                  ITarget const& target)
 {
-    auto poll = CancellationPoll { neverCancelled };
+    auto poll = CancellationPoll { neverInterrupted };
     return operandsKeepTheirRows(function, target, poll).and_then([&] {
         return edgesMatchTheirTargets(function, poll);
     });
@@ -197,7 +198,7 @@ std::expected<void, CompileError> verifyAllocatedMachineFunction(MachineFunction
 std::expected<void, CompileError> verifyMachineFunction(MachineFunction const& function,
                                                         ITarget const& target)
 {
-    auto poll = CancellationPoll { neverCancelled };
+    auto poll = CancellationPoll { neverInterrupted };
     return verifyMachineFunction(function, target, poll);
 }
 

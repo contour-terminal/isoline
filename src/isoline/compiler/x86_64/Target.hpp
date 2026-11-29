@@ -56,7 +56,7 @@ class X64Target final: public machine::ITarget
         machine::FrameLayout const& frame,
         machine::ModuleLabels const& labels,
         machine::CodeBuffer& buffer,
-        CompileCancellation const& cancellation) const override;
+        intermediate::IInterruption const& interruption) const override;
 
     /// The entry adapter of @p type (Trampoline.cpp): called with the function's code in r11 and the
     /// RawValue cells in r10, it keeps the cells' address in its frame, passes the arguments under the

@@ -651,11 +651,12 @@ TEST_CASE("Selector.stopsWhenCancelled")
                                                SpectreGuard::Enabled };
         auto cancellation = isoline::compiler::CompileCancellation {};
         cancellation.cancel();
+        auto const interruption = isoline::compiler::CancellationInterruption { cancellation };
         auto const context = isoline::compiler::machine::SelectionContext { .config = config,
                                                                             .module = *translated->module,
                                                                             .codeIndex = 0,
                                                                             .importedFunctions = 0,
-                                                                            .cancellation = cancellation,
+                                                                            .interruption = interruption,
                                                                             .memory = translated->memory };
         auto selector =
             isoline::compiler::x86_64::Selector { options.features, target->conventions(), SelectionTable };

@@ -132,10 +132,10 @@ std::expected<void, CompileError> X64Target::encode(machine::MachineFunction con
                                                     machine::FrameLayout const& frame,
                                                     machine::ModuleLabels const& labels,
                                                     machine::CodeBuffer& buffer,
-                                                    CompileCancellation const& cancellation) const
+                                                    intermediate::IInterruption const& interruption) const
 {
     auto memory = std::pmr::unsynchronized_pool_resource { &function.memory() };
-    return encodeFunction(function, frame, conventions(), labels, buffer, cancellation, nullptr, memory);
+    return encodeFunction(function, frame, conventions(), labels, buffer, interruption, nullptr, memory);
 }
 
 namespace
@@ -181,11 +181,11 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
                                                  CallConventions const& conventions,
                                                  machine::ModuleLabels const& labels,
                                                  machine::CodeBuffer& buffer,
-                                                 CompileCancellation const& cancellation,
+                                                 intermediate::IInterruption const& interruption,
                                                  std::pmr::vector<TraceEntry>* trace,
                                                  std::pmr::memory_resource& memory)
 {
-    auto poll = CancellationPoll { cancellation };
+    auto poll = CancellationPoll { interruption };
     auto const cancelled = std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
     auto const graph = machine::controlFlowGraphOf(function, memory);
     auto const dominators = intermediate::DominatorTree::of(graph, memory, poll.interruption());
@@ -196,7 +196,7 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
         return cancelled;
     auto order = machine::linearize(function, *loops, memory, poll.interruption());
     if (!order)
-        return std::unexpected { order.error() }; // uncovered(layout-breaks-a-loop)
+        return std::unexpected { order.error() };
     auto blockLabels = std::pmr::vector<machine::CodeLabel> { &memory };
     blockLabels.reserve(function.blockCount());
     for ([[maybe_unused]] auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))

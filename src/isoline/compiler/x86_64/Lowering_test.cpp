@@ -18,6 +18,7 @@
 
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
@@ -35,7 +36,9 @@ namespace
 {
 
 /// A compile that is not cancelled, for the encoder's polls.
-isoline::compiler::CompileCancellation const running {};
+isoline::compiler::CompileCancellation const notCancelled {};
+/// notCancelled, as the encoder asks it.
+isoline::compiler::CancellationInterruption const running { notCancelled };
 
 using isoline::binary::FuncType;
 using isoline::binary::testing::code;

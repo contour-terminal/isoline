@@ -102,9 +102,9 @@ class TableTarget final: public machine::ITarget
         machine::FrameLayout const& frame,
         machine::ModuleLabels const& labels,
         machine::CodeBuffer& buffer,
-        CompileCancellation const& cancellation) const override
+        intermediate::IInterruption const& interruption) const override
     {
-        return _inner.encode(function, frame, labels, buffer, cancellation);
+        return _inner.encode(function, frame, labels, buffer, interruption);
     }
     void emitEntryAdapter(binary::FuncType const& type, machine::CodeBuffer& buffer) const override
     {

@@ -19,6 +19,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
@@ -31,6 +32,7 @@
 #include <isoline/compiler/registerallocation/testing/AssignmentChecker.hpp>
 #include <isoline/compiler/x86_64/testing/X64FakeTarget.hpp>
 
+using isoline::compiler::CancellationInterruption;
 using isoline::compiler::CompileCancellation;
 using isoline::compiler::CompileError;
 using isoline::compiler::CompileErrorCode;
@@ -73,6 +75,9 @@ using isoline::compiler::x86_64::testing::X64WindowsFakeTarget;
 
 namespace
 {
+/// A compile never cancelled, as an allocation asks it.
+CompileCancellation const neverCancelled {};
+CancellationInterruption const neverInterrupted { neverCancelled };
 
 /// General register @p number, as an operand's name.
 RegisterName generalRegister(uint8_t number)
@@ -244,7 +249,7 @@ Allocation allocateBuilt(Build const& build,
     auto afterBuilder = Builder { result.after, target };
     build(afterBuilder);
     result.frame = LinearScanAllocator { CompileLimits {} }.allocate(
-        result.after, target, frameCost, cancellation, memory);
+        result.after, target, frameCost, CancellationInterruption { cancellation }, memory);
     return result;
 }
 
@@ -720,7 +725,7 @@ uint64_t scanWorkOf(Build const& build, uint64_t frameCost)
     build(builder);
     auto work = ScanWork {};
     auto const frame = LinearScanAllocator { CompileLimits {}, work }.allocate(
-        function, FakeTarget {}, frameCost, CompileCancellation {}, memory);
+        function, FakeTarget {}, frameCost, neverInterrupted, memory);
     REQUIRE(frame.has_value());
     return work.steps;
 }
@@ -1474,9 +1479,9 @@ class ForwardingTarget: public isoline::compiler::machine::ITarget
         FrameLayout const& frame,
         isoline::compiler::machine::ModuleLabels const& labels,
         isoline::compiler::machine::CodeBuffer& buffer,
-        isoline::compiler::CompileCancellation const& cancellation) const override
+        isoline::compiler::intermediate::IInterruption const& interruption) const override
     {
-        return _fake.encode(function, frame, labels, buffer, cancellation);
+        return _fake.encode(function, frame, labels, buffer, interruption);
     }
     void emitEntryAdapter(isoline::binary::FuncType const& type,
                           isoline::compiler::machine::CodeBuffer& buffer) const override
@@ -1544,7 +1549,7 @@ std::expected<FrameLayout, CompileError> allocateOn(Build const& build,
     auto function = MachineFunction { memory };
     auto builder = Builder { function };
     build(builder);
-    return LinearScanAllocator { limits }.allocate(function, target, 64, CompileCancellation {}, memory);
+    return LinearScanAllocator { limits }.allocate(function, target, 64, neverInterrupted, memory);
 }
 
 /// Whether @p result is the allocator's refusal of a function it cannot take.
@@ -1909,8 +1914,8 @@ TEST_CASE("LinearScan.honoursCancellationMidScan")
         auto function = MachineFunction { memory };
         auto builder = Builder { function };
         manyLiveValues(5'000)(builder);
-        auto const result =
-            LinearScanAllocator { CompileLimits {} }.allocate(function, target, 5'000, cancellation, memory);
+        auto const result = LinearScanAllocator { CompileLimits {} }.allocate(
+            function, target, 5'000, CancellationInterruption { cancellation }, memory);
         return std::pair { result.has_value() ? std::optional<CompileErrorCode> {}
                                               : std::optional { result.error().code },
                            target.asked() };

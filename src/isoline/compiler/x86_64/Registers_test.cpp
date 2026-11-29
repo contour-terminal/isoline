@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/Utils.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -18,6 +20,7 @@
 #include <isoline/compiler/machine/FrameRule.hpp>
 #include <isoline/compiler/machine/Registers.hpp>
 #include <isoline/compiler/machine/Target.hpp>
+#include <isoline/compiler/x86_64/Instructions.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 
@@ -37,6 +40,7 @@ using isoline::compiler::x86_64::physical;
 using isoline::compiler::x86_64::RegisterRole;
 using isoline::compiler::x86_64::registerRow;
 using isoline::compiler::x86_64::RegisterTable;
+using isoline::compiler::x86_64::resultIndexOf;
 using isoline::compiler::x86_64::X64FrameRule;
 using isoline::compiler::x86_64::X64StackRule;
 using isoline::compiler::x86_64::Xmm;
@@ -86,6 +90,21 @@ TEST_CASE("Registers.pinsTheContextRegisters")
     // The internal convention preserves the pinned registers: a callee keeps its caller's context.
     for (auto const reg: { Gpr::Rbp, Gpr::R14, Gpr::R15 })
         CHECK(conventionRow(Convention::WasmInternal).calleeSaved.contains(physical(reg)));
+}
+
+TEST_CASE("Registers.resultIndexOfNamesOnlyAResultRegister")
+{
+    // A call's result registers are numbered integer results first, float results after; a register no
+    // result is returned in has no index.
+    for (auto const convention: { Convention::SystemV, Convention::Windows64, Convention::WasmInternal })
+    {
+        auto const& row = conventionRow(convention);
+        for (auto const [index, reg]: core::views::enumerate(row.integerResults))
+            CHECK(resultIndexOf(row, reg) == static_cast<std::size_t>(index));
+        for (auto const [index, reg]: core::views::enumerate(row.floatResults))
+            CHECK(resultIndexOf(row, reg) == row.integerResults.size() + static_cast<std::size_t>(index));
+        CHECK_FALSE(resultIndexOf(row, physical(Gpr::Rsp)).has_value());
+    }
 }
 
 TEST_CASE("Registers.frameAndStackRules")

@@ -16,6 +16,7 @@
 #include <vector>
 
 #include <isoline/binary/Types.hpp>
+#include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/registerallocation/testing/AssignmentChecker.hpp>
@@ -883,7 +884,12 @@ TEST_CASE("Contract.assignmentsCheckOnWholeModules")
             REQUIRE(before.has_value());
             REQUIRE(after.has_value());
             auto const frameCost = validated->frameCost(codeIndex);
-            auto const frame = allocator.allocate(*after, *target, frameCost, cancellation, memory);
+            auto const frame =
+                allocator.allocate(*after,
+                                   *target,
+                                   frameCost,
+                                   isoline::compiler::CancellationInterruption { cancellation },
+                                   memory);
             REQUIRE(frame.has_value());
             auto const assignment = isoline::compiler::registerallocation::testing::checkAssignment(
                 *before, *after, *target, *frame, frameCost, memory);

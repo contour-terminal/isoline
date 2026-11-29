@@ -1,0 +1,436 @@
+// SPDX-License-Identifier: Apache-2.0
+// Every question a phase of a function's compile asks its cancellation, answered Stop in turn: the phase ends
+// Cancelled at whichever of its polls the Stop lands on, and finishes once no answer stops it. A sweep per
+// phase (the IR verifier, selection, allocation, encoding) over shapes that put the work, and with it the
+// questions, in each of their walks.
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <expected>
+#include <functional>
+#include <memory_resource>
+#include <optional>
+#include <ranges>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <isoline/binary/Types.hpp>
+#include <isoline/binary/testing/Code.hpp>
+#include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/intermediate/Interruption.hpp>
+#include <isoline/compiler/intermediate/Verifier.hpp>
+#include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
+#include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/Target.hpp>
+#include <isoline/compiler/optimization/PassTable.hpp>
+#include <isoline/compiler/registerallocation/LinearScan.hpp>
+#include <isoline/compiler/translation/testing/Translation.hpp>
+#include <isoline/compiler/x86_64/Target.hpp>
+#include <isoline/compiler/x86_64/testing/Selection.hpp>
+#include <isoline/runtime/ExecutionMode.hpp>
+
+using isoline::binary::FuncType;
+using isoline::binary::I32;
+using isoline::binary::Limits;
+using isoline::binary::testing::Bytes;
+using isoline::compiler::CompileConfig;
+using isoline::compiler::CompileError;
+using isoline::compiler::CompileErrorCode;
+using isoline::compiler::CompileLimits;
+using isoline::compiler::intermediate::IInterruption;
+using isoline::compiler::intermediate::WalkControl;
+using isoline::compiler::intermediate::testing::StoppingInterruption;
+using isoline::compiler::machine::CodeBuffer;
+using isoline::compiler::machine::CodeLabel;
+using isoline::compiler::machine::ModuleLabels;
+using isoline::compiler::machine::SelectionContext;
+using isoline::compiler::registerallocation::LinearScanAllocator;
+using isoline::compiler::translation::testing::ModuleBuilder;
+using isoline::compiler::translation::testing::translateOf;
+using isoline::compiler::x86_64::testing::descriptionOf;
+using isoline::compiler::x86_64::testing::importedFunctionsOf;
+using isoline::compiler::x86_64::testing::neverInterrupted;
+using isoline::compiler::x86_64::testing::SelectionOptions;
+using isoline::compiler::x86_64::testing::selectOf;
+using isoline::runtime::ExecutionMode;
+
+namespace
+{
+
+/// How a phase run under a StoppingInterruption ended.
+enum class Outcome : uint8_t
+{
+    Finished,  ///< It ran to its end.
+    Cancelled, ///< A Stop ended it.
+    Refused,   ///< It failed otherwise: a test or compiler bug.
+};
+
+/// @p result's outcome: Cancelled for CompileErrorCode::Cancelled.
+template <typename Value>
+[[nodiscard]] Outcome outcomeOf(std::expected<Value, CompileError> const& result) noexcept
+{
+    if (result.has_value())
+        return Outcome::Finished;
+    return result.error().code == CompileErrorCode::Cancelled ? Outcome::Cancelled : Outcome::Refused;
+}
+
+/// The most questions a sweep answers before it gives up on a phase that never finishes.
+constexpr auto MaximumQuestions = uint64_t { 4'096 };
+
+/// Every how many questions a sweep stops at: 1, every question, but where the build's flavour makes the
+/// full sweep too slow for its bound (src/isoline/CMakeLists.txt's isolineSweepStrideRows, by flavour).
+constexpr auto SweepStride = uint64_t { ISOLINE_CANCELLATION_SWEEP_STRIDE };
+static_assert(SweepStride >= 1);
+
+/// Runs @p phase under a StoppingInterruption that answers Stop at @p continues questions in.
+/// @return How it ended, and the questions it asked.
+[[nodiscard]] std::pair<Outcome, uint64_t> stoppedAt(
+    std::function<Outcome(IInterruption const&)> const& phase, uint64_t continues)
+{
+    auto const interruption = StoppingInterruption { continues };
+    auto const outcome = phase(interruption);
+    return { outcome, interruption.questions() };
+}
+
+/// Which end of a phase's questions a sweep stops at.
+enum class SweptEnd : uint8_t
+{
+    First, ///< The first ones, from the phase's start.
+    Last,  ///< The last ones, before the phase's end: for walks that come last in a long phase.
+};
+
+/// The questions a sweep stops at: so many of them, from one end.
+struct Swept
+{
+    SweptEnd end = SweptEnd::First;        ///< Which end.
+    uint64_t questions = MaximumQuestions; ///< How many; MaximumQuestions from the first sweeps them all.
+};
+
+/// Runs @p phase once uncancelled, then once per one of its last @p questions answered Stop: each ends
+/// Cancelled at that question.
+/// @return The questions the uncancelled run asked.
+uint64_t sweepLast(std::function<Outcome(IInterruption const&)> const& phase, uint64_t questions)
+{
+    auto const [outcome, asked] = stoppedAt(phase, MaximumQuestions);
+    REQUIRE(outcome == Outcome::Finished);
+    for (auto const continues: std::views::iota(asked - std::min(asked, questions), asked))
+    {
+        auto const [stopped, stoppedAsked] = stoppedAt(phase, continues);
+        INFO("stopped at question " << continues + 1 << " of " << asked);
+        CHECK(stopped == Outcome::Cancelled);
+        CHECK(stoppedAsked == continues + 1);
+    }
+    return asked;
+}
+
+/// Runs @p phase once per SweepStride-th question it asks, the first run's first question answered Stop, the
+/// next run's (1 + SweepStride)th, and so on until a run finishes or the runs reach @p swept's questions:
+/// every stopped run ends Cancelled, a finishing run was answered Continue throughout. Once one finishes, its
+/// last question is answered Stop too, if the stride passed it over. Its last questions instead, every one,
+/// when @p swept says so (sweepLast()).
+/// @param phase One run of the phase, asking the interruption it is given.
+/// @param swept The questions stopped at; by default all of them.
+/// @return The questions the finishing run asked; the questions swept when the sweep ended before it.
+uint64_t sweep(std::function<Outcome(IInterruption const&)> const& phase, Swept swept = {})
+{
+    if (swept.end == SweptEnd::Last)
+        return sweepLast(phase, swept.questions);
+    auto const questions = swept.questions;
+    for (auto const continues: std::views::iota(uint64_t { 0 }, questions)
+                                   | std::views::filter([](uint64_t at) { return at % SweepStride == 0; }))
+    {
+        auto const [outcome, asked] = stoppedAt(phase, continues);
+        INFO("stopped at question " << continues + 1);
+        REQUIRE(outcome != Outcome::Refused);
+        if (outcome != Outcome::Finished)
+            continue;
+        CHECK(asked <= continues);
+        if (asked != 0 && (asked - 1) % SweepStride != 0)
+        {
+            auto const [last, lastAsked] = stoppedAt(phase, asked - 1);
+            INFO("stopped at its last question, " << asked);
+            CHECK(last == Outcome::Cancelled);
+            CHECK(lastAsked == asked);
+        }
+        return asked;
+    }
+    if (questions == MaximumQuestions)
+        FAIL("the phase never finished");
+    return questions;
+}
+
+/// The phases a sweep stops.
+enum class Phase : uint8_t
+{
+    Verification, ///< The IR verifier.
+    Selection,    ///< Instruction selection.
+    Allocation,   ///< Register allocation, with its machine verifier, layout and liveness.
+    Encoding,     ///< The encoder, with its layout and out-of-line paths.
+};
+
+/// Every phase.
+constexpr auto EveryPhase =
+    std::to_array<Phase>({ Phase::Verification, Phase::Selection, Phase::Allocation, Phase::Encoding });
+
+/// A function's shape, as a module whose function 0 is the one swept, and the phases it is swept through:
+/// each run of a sweep compiles the function again up to the phase, so a large shape sweeps only the phases
+/// whose walks it is there for, and the allocation of one whose walks come first only its first questions.
+struct Shape
+{
+    std::string_view name;               ///< What it is.
+    std::function<ModuleBuilder()> make; ///< Its module.
+    std::vector<Phase> phases;           ///< The phases it is swept through.
+    Swept allocationSwept {};            ///< The questions its allocation sweep stops at.
+};
+
+/// @p count repetitions of @p piece.
+[[nodiscard]] Bytes repeated(Bytes const& piece, uint32_t count)
+{
+    auto bytes = Bytes {};
+    bytes.reserve(piece.size() * count);
+    for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, count))
+        bytes.insert(bytes.end(), piece.begin(), piece.end());
+    return bytes;
+}
+
+/// A module of one function of type (i32) -> () with @p locals extra i32 locals and @p body.
+[[nodiscard]] ModuleBuilder oneFunction(uint32_t locals, Bytes body)
+{
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = { I32 }, .results = {} });
+    builder.function(0, std::vector(locals, I32), std::move(body));
+    return builder;
+}
+
+/// @p loops loops, each swapping 8 pairs of 16 live locals before its back-edge.
+[[nodiscard]] ModuleBuilder loopsOfSwaps(uint32_t loops)
+{
+    auto swaps = Bytes { 0x03, 0x40 };
+    for (auto const pair: std::views::iota(uint8_t { 0 }, uint8_t { 8 }))
+    {
+        auto const first = static_cast<uint8_t>(1 + (2 * pair));
+        auto const second = static_cast<uint8_t>(first + 1);
+        swaps.insert(swaps.end(), { 0x20, first, 0x20, second, 0x21, first, 0x21, second });
+    }
+    swaps.insert(swaps.end(), { 0x20, 0x00, 0x0D, 0x00, 0x0B });
+    return oneFunction(16, repeated(swaps, loops));
+}
+
+/// The shapes: each puts its work, and so its questions, in other walks of the phases. A walk that counts a
+/// unit at a time is stopped in only once it takes an interval (65'536 units) on its own.
+[[nodiscard]] std::vector<Shape> shapes()
+{
+    auto const every = std::vector<Phase>(EveryPhase.begin(), EveryPhase.end());
+    return {
+        // One block of 24'000 additions: the instruction walks.
+        { "a long block",
+          [] { return oneFunction(0, repeated({ 0x20, 0x00, 0x20, 0x00, 0x6A, 0x21, 0x00 }, 24'000)); },
+          every },
+        // One block of 70'000 additions: the allocator's read of the facts, which asks once per 65'536
+        // instructions.
+        { "a longer block",
+          [] { return oneFunction(0, repeated({ 0x20, 0x00, 0x20, 0x00, 0x6A, 0x21, 0x00 }, 70'000)); },
+          { Phase::Allocation } },
+        // 8'000 ifs in a row: blocks and edges.
+        { "many ifs",
+          [] {
+              return oneFunction(
+                  0,
+                  repeated({ 0x20, 0x00, 0x04, 0x40, 0x20, 0x00, 0x41, 0x01, 0x6A, 0x21, 0x00, 0x0B },
+                           8'000));
+          },
+          every },
+        // 35'000 loops in a row, each its own back-edge: the walks a block or a loop member at a time (the
+        // dominator tree's, the loop nesting's, the layout's; Liveness.stopsAtEveryQuestion has liveness's).
+        // They come first in an allocation, whose sweep stops at only the first 40 of its 96 questions.
+        { "many loops",
+          [] { return oneFunction(0, repeated({ 0x03, 0x40, 0x20, 0x00, 0x0D, 0x00, 0x0B }, 35'000)); },
+          { Phase::Allocation, Phase::Encoding },
+          Swept { .end = SweptEnd::First, .questions = 40 } },
+        // One br_table of 65'000 labels to two targets in turn: a switch's targets and its jump table.
+        { "a wide br_table",
+          [] {
+              auto body =
+                  Bytes { 0x02, 0x40, 0x02, 0x40, 0x20, 0x00, 0x0E, 0xE8, 0xFB, 0x03 }; // 65'000 labels
+              auto const labels = repeated({ 0x00, 0x01 }, 32'500);
+              body.insert(body.end(), labels.begin(), labels.end());
+              body.insert(body.end(), { 0x00, 0x0B, 0x0B });
+              return oneFunction(0, std::move(body));
+          },
+          every },
+        // 8'000 calls of a function of (i32) -> (i32): the fixed copies and clobbers around each call.
+        { "many calls",
+          [] {
+              auto builder = ModuleBuilder {};
+              builder.type(FuncType { .params = { I32 }, .results = {} });
+              builder.type(FuncType { .params = { I32 }, .results = { I32 } });
+              builder.function(0, {}, repeated({ 0x20, 0x00, 0x10, 0x01, 0x21, 0x00 }, 8'000));
+              builder.function(1, {}, { 0x20, 0x00 });
+              return builder;
+          },
+          every },
+        // 1'000 loops, each swapping 8 pairs of 16 live locals before its back-edge: the edge moves and
+        // their parallel moves.
+        { "many loops of swaps", [] { return loopsOfSwaps(1'000); }, every },
+        // 6'000 such loops: their parallel moves' sequentialization, a move at a time, past an interval of
+        // its own (96'000 moves), so that a question lands in it whatever the walks before it count. It comes
+        // last in an allocation, whose sweep stops at only its last 8 questions.
+        { "more loops of swaps",
+          [] { return loopsOfSwaps(6'000); },
+          { Phase::Allocation },
+          Swept { .end = SweptEnd::Last, .questions = 8 } },
+        // 3'000 loads and stores: the memory walks.
+        { "memory accesses",
+          [] {
+              auto builder = oneFunction(
+                  0, repeated({ 0x20, 0x00, 0x20, 0x00, 0x28, 0x02, 0x00, 0x36, 0x02, 0x00 }, 3'000));
+              builder.memory(Limits { .min = 1, .max = std::nullopt });
+              return builder;
+          },
+          every },
+        // 70'000 unsigned divisions: a trap path each, the encoder's out-of-line paths past an interval.
+        { "many divisions",
+          [] { return oneFunction(0, repeated({ 0x20, 0x00, 0x20, 0x00, 0x6E, 0x21, 0x00 }, 70'000)); },
+          { Phase::Encoding } },
+    };
+}
+
+/// The shapes of @p phase.
+[[nodiscard]] std::vector<Shape> shapesOf(Phase phase)
+{
+    auto all = shapes();
+    auto selected = std::vector<Shape> {};
+    for (auto& shape: all)
+        if (std::ranges::contains(shape.phases, phase))
+            selected.push_back(std::move(shape));
+    return selected;
+}
+
+/// The modes the IR verifier sweeps a shape in: Deterministic adds the fuel countdown and its walks. The
+/// phases after it walk the same machine code in either mode, a countdown being instructions like any
+/// other, and sweep Production only.
+constexpr auto Modes =
+    std::to_array<ExecutionMode>({ ExecutionMode::Production, ExecutionMode::Deterministic });
+
+/// The selection options of a shape in @p mode.
+[[nodiscard]] SelectionOptions optionsIn(ExecutionMode mode)
+{
+    auto options = SelectionOptions {};
+    options.translation.mode = mode;
+    return options;
+}
+
+} // namespace
+
+TEST_CASE("CompileCancellation.stopsTheVerifierAtEveryQuestion")
+{
+    for (auto const& shape: shapesOf(Phase::Verification))
+        for (auto const mode: Modes)
+        {
+            INFO(shape.name << (mode == ExecutionMode::Deterministic ? ", deterministic" : ", production"));
+            auto const translated = translateOf(shape.make(), optionsIn(mode).translation);
+            REQUIRE(translated->function.has_value());
+            auto const minimums = isoline::compiler::optimization::memoryMinimumBytesOf(*translated->module,
+                                                                                        translated->memory);
+            auto const questions = sweep([&](IInterruption const& interruption) {
+                auto const verified =
+                    isoline::compiler::intermediate::verify(*translated->function, minimums, interruption);
+                if (!verified)
+                    return Outcome::Refused;
+                return *verified == WalkControl::Continue ? Outcome::Finished : Outcome::Cancelled;
+            });
+            CHECK(questions > 0);
+        }
+}
+
+TEST_CASE("CompileCancellation.stopsSelectionAtEveryQuestion")
+{
+    for (auto const& shape: shapesOf(Phase::Selection))
+    {
+        INFO(shape.name);
+        auto const options = SelectionOptions {};
+        auto const translated = translateOf(shape.make(), options.translation);
+        REQUIRE(translated->function.has_value());
+        auto const target = isoline::compiler::x86_64::X64Target::create(descriptionOf(options));
+        REQUIRE(target.has_value());
+        auto const config =
+            CompileConfig { descriptionOf(options), ExecutionMode::Production, options.spectre };
+        auto const questions = sweep([&](IInterruption const& interruption) {
+            auto memory = std::pmr::monotonic_buffer_resource {};
+            auto const context =
+                SelectionContext { .config = config,
+                                   .module = *translated->module,
+                                   .codeIndex = 0,
+                                   .importedFunctions = importedFunctionsOf(translated->module->module()),
+                                   .interruption = interruption,
+                                   .memory = memory };
+            return outcomeOf(target->select(*translated->function, context));
+        });
+        CHECK(questions > 0);
+    }
+}
+
+TEST_CASE("CompileCancellation.stopsAllocationAtEveryQuestion")
+{
+    // Each run allocates the function selected afresh, from its translation: an allocation stopped midway
+    // leaves it half-rewritten.
+    for (auto const& shape: shapesOf(Phase::Allocation))
+    {
+        INFO(shape.name);
+        auto const options = SelectionOptions {};
+        auto const translated = translateOf(shape.make(), options.translation);
+        REQUIRE(translated->function.has_value());
+        auto const target = isoline::compiler::x86_64::X64Target::create(descriptionOf(options));
+        REQUIRE(target.has_value());
+        auto const config =
+            CompileConfig { descriptionOf(options), ExecutionMode::Production, options.spectre };
+        auto const allocator = LinearScanAllocator { CompileLimits {} };
+        auto const questions = sweep(
+            [&](IInterruption const& interruption) {
+                auto memory = std::pmr::monotonic_buffer_resource {};
+                auto const context =
+                    SelectionContext { .config = config,
+                                       .module = *translated->module,
+                                       .codeIndex = 0,
+                                       .importedFunctions = importedFunctionsOf(translated->module->module()),
+                                       .interruption = neverInterrupted,
+                                       .memory = memory };
+                auto selected = target->select(*translated->function, context);
+                REQUIRE(selected.has_value());
+                return outcomeOf(allocator.allocate(
+                    *selected, *target, translated->module->frameCost(0), interruption, memory));
+            },
+            shape.allocationSwept);
+        CHECK(questions > 0);
+    }
+}
+
+TEST_CASE("CompileCancellation.stopsEncodingAtEveryQuestion")
+{
+    for (auto const& shape: shapesOf(Phase::Encoding))
+    {
+        INFO(shape.name);
+        auto const selected = selectOf(shape.make(), SelectionOptions {});
+        auto& memory = selected->translated->memory;
+        auto const frame =
+            LinearScanAllocator { CompileLimits {} }.allocate(*selected->function,
+                                                              *selected->target,
+                                                              selected->translated->module->frameCost(0),
+                                                              neverInterrupted,
+                                                              memory);
+        REQUIRE(frame.has_value());
+        auto const questions = sweep([&](IInterruption const& interruption) {
+            auto buffer = CodeBuffer { memory };
+            auto const functions = std::vector<CodeLabel> { buffer.createLabel(), buffer.createLabel() };
+            auto const labels = ModuleLabels { .functions = functions, .trapExit = buffer.createLabel() };
+            return outcomeOf(
+                selected->target->encode(*selected->function, *frame, labels, buffer, interruption));
+        });
+        CHECK(questions > 0);
+    }
+}

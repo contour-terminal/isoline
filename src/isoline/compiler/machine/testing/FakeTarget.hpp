@@ -445,7 +445,7 @@ class BasicFakeTarget final: public ITarget
         FrameLayout const& /*frame*/,
         ModuleLabels const& /*labels*/,
         CodeBuffer& /*buffer*/,
-        CompileCancellation const& /*cancellation*/) const override
+        intermediate::IInterruption const& /*interruption*/) const override
     {
         return {};
     }

@@ -22,6 +22,7 @@
 #include <vector>
 
 #include <isoline/binary/Module.hpp>
+#include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
@@ -42,6 +43,8 @@ namespace isoline::compiler::x86_64::testing
 
 /// A compile never cancelled: what the shape tests encode under.
 inline CompileCancellation const neverCancelled {};
+/// neverCancelled, as selection, allocation and encoding ask it.
+inline CancellationInterruption const neverInterrupted { neverCancelled };
 
 /// Every CPU feature a selection row requires.
 inline constexpr auto AllFeatures = machine::CpuFeatures {}
@@ -116,13 +119,14 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
     selected->target.emplace(std::move(*target));
     auto const config = CompileConfig { descriptionOf(options), options.translation.mode, options.spectre };
     auto const cancellation = CompileCancellation {};
+    auto const interruption = CancellationInterruption { cancellation };
     auto const& module = *selected->translated->module;
     auto const context =
         machine::SelectionContext { .config = config,
                                     .module = module,
                                     .codeIndex = options.translation.codeIndex,
                                     .importedFunctions = importedFunctionsOf(module.module()),
-                                    .cancellation = cancellation,
+                                    .interruption = interruption,
                                     .memory = selected->translated->memory };
     if (options.optimization == Optimization::Passes)
     {
@@ -176,13 +180,12 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
 [[nodiscard]] inline std::pmr::vector<TraceEntry> encodedOf(Selected& selected)
 {
     auto& memory = selected.translated->memory;
-    auto const cancellation = CompileCancellation {};
     auto& function = *selected.function;
     auto const allocator = registerallocation::LinearScanAllocator { CompileLimits {} };
     auto const frame = allocator.allocate(function,
                                           *selected.target,
                                           selected.translated->module->frameCost(selected.codeIndex),
-                                          cancellation,
+                                          neverInterrupted,
                                           memory);
     REQUIRE(frame.has_value());
     auto buffer = machine::CodeBuffer { memory };
@@ -190,7 +193,7 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
     auto const labels = machine::ModuleLabels { .functions = functions, .trapExit = buffer.createLabel() };
     auto trace = std::pmr::vector<TraceEntry> { &memory };
     auto const encoded = encodeFunction(
-        function, *frame, selected.target->conventions(), labels, buffer, neverCancelled, &trace, memory);
+        function, *frame, selected.target->conventions(), labels, buffer, neverInterrupted, &trace, memory);
     REQUIRE(encoded.has_value());
     for (auto const label: functions)
         buffer.bind(label);
