@@ -80,7 +80,8 @@ set(isolineDifferentialUnit "~[.] ~[memory] ~[differential]")
 set(isolineDifferentialShards
     "spec-interpreters|4|\"Differential.agreesOnTheSpecSelftests\""
     "spec-compiled|4|\"Differential.compiledAgreesOnTheSpecSelftests\""
-    "rest|1|${isolineDifferentialUnit} ~\"Differential.agreesOnTheSpecSelftests\" ~\"Differential.compiledAgreesOnTheSpecSelftests\"")
+    "spec-seeds|4|\"Differential.specLane2HoldsWhateverTheSeed\""
+    "rest|1|${isolineDifferentialUnit} ~\"Differential.agreesOnTheSpecSelftests\" ~\"Differential.compiledAgreesOnTheSpecSelftests\" ~\"Differential.specLane2HoldsWhateverTheSeed\"")
 # One ctest entry of the unit run: @name runs the cases of @spec, with @environment.
 function(isolineAddDifferentialUnitEntry name spec environment)
     add_test(NAME isoline_differential_test.${name} COMMAND isoline_differential_test "${spec}")
