@@ -188,6 +188,12 @@ std::size_t instructionsOf(Function const& function)
 class CountingResource final: public std::pmr::memory_resource
 {
   public:
+    /// A counting resource over the heap.
+    CountingResource() noexcept = default;
+
+    /// A counting resource over @p upstream, which must outlive it.
+    explicit CountingResource(std::pmr::memory_resource& upstream) noexcept: _upstream { &upstream } {}
+
     /// How many bytes were allocated through it so far, freed ones included.
     [[nodiscard]] uint64_t allocated() const noexcept { return _allocated; }
 
@@ -195,12 +201,12 @@ class CountingResource final: public std::pmr::memory_resource
     void* do_allocate(std::size_t bytes, std::size_t alignment) override
     {
         _allocated += bytes;
-        return std::pmr::new_delete_resource()->allocate(bytes, alignment);
+        return _upstream->allocate(bytes, alignment);
     }
 
     void do_deallocate(void* pointer, std::size_t bytes, std::size_t alignment) override
     {
-        std::pmr::new_delete_resource()->deallocate(pointer, bytes, alignment);
+        _upstream->deallocate(pointer, bytes, alignment);
     }
 
     [[nodiscard]] bool do_is_equal(std::pmr::memory_resource const& other) const noexcept override
@@ -208,6 +214,7 @@ class CountingResource final: public std::pmr::memory_resource
         return this == &other;
     }
 
+    std::pmr::memory_resource* _upstream = std::pmr::new_delete_resource();
     uint64_t _allocated = 0;
 };
 
@@ -221,6 +228,9 @@ struct Fixture
     BlockId entry = builder.createBlock();
 
     Fixture() { builder.switchTo(entry); }
+
+    /// A fixture whose function allocates from @p upstream, which must outlive it.
+    explicit Fixture(std::pmr::memory_resource& upstream): memory { upstream } { builder.switchTo(entry); }
 
     /// A constant of @p type with the bits @p bits.
     ValueId constant(Type type, uint64_t bits)
@@ -1852,26 +1862,90 @@ std::vector<TimedShape> timedShapes()
     };
 }
 
-/// The fastest run of @p shape's passes over its function at each of @p sizes, in seconds, interleaved (each
-/// size once per round, five rounds) so that a load burst slows every size alike.
+/// What every timed run allocates from: one buffer, its pages touched once, which each run allocates from
+/// again from its start and gives nothing back. Over the heap, a run of 40'000 sometimes paid for the pages
+/// glibc had given back to the system after the run before (its trim and mmap thresholds adapt as a process
+/// frees), and a linear pass measured a ratio of 3.15 against the bound of 3 on gcc-release.
+class TimedMemory
+{
+  public:
+    /// The buffer's bytes: past them a run allocates from the heap, which secondsOfOneRun() fails.
+    static constexpr auto Bytes = std::size_t { 256 } << 20;
+
+    TimedMemory(): _buffer(Bytes, std::byte { 1 }) {}
+
+    /// A run's resource: the buffer from its start.
+    [[nodiscard]] std::pmr::monotonic_buffer_resource run() noexcept
+    {
+        return std::pmr::monotonic_buffer_resource { _buffer.data(), _buffer.size() };
+    }
+
+  private:
+    std::vector<std::byte> _buffer;
+};
+
+/// One run of @p shape's passes over a fresh function of @p size, allocated from @p memory, in seconds: the
+/// passes alone, the building left out.
+double secondsOfOneRun(TimedShape const& shape, uint32_t size, TimedMemory& memory)
+{
+    auto resource = memory.run();
+    auto fixture = Fixture { resource };
+    shape.build(fixture, size);
+    auto passes = Passes {};
+    auto context = passes.contextFor(fixture.memory, Verification::AtEnd);
+    auto const start = std::chrono::steady_clock::now();
+    auto const ran = runPasses(fixture.function, context, shape.rows);
+    auto const seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    REQUIRE(ran.has_value());
+    REQUIRE(fixture.memory.allocated() < TimedMemory::Bytes / 4 * 3); // within the buffer, alignment and all
+    return seconds;
+}
+
+/// The least time a sample of secondsOf() takes: a run of under a millisecond is mostly the scheduler's
+/// noise, so a sample is as many runs as it takes to reach this, and their mean.
+constexpr auto MinimumSampleSeconds = 0.020;
+
+/// The fastest sample of @p shape's passes over its function at each of @p sizes, in seconds per run,
+/// interleaved (each size once per round, five rounds) so that a load burst slows every size alike. A sample
+/// is the mean of as many runs as the first round needed to take MinimumSampleSeconds at that size, every run
+/// on the same TimedMemory.
 std::vector<double> secondsOf(TimedShape const& shape, std::span<uint32_t const> sizes)
 {
+    auto memory = TimedMemory {};
+    auto runs = std::vector<uint32_t>(sizes.size(), 1);
+    for (auto const [position, size]: core::views::enumerate(sizes))
+    {
+        auto total = secondsOfOneRun(shape, size, memory);
+        while (total < MinimumSampleSeconds)
+        {
+            runs[position] *= 2;
+            total = 0;
+            for ([[maybe_unused]] auto const run: std::views::iota(uint32_t { 0 }, runs[position]))
+                total += secondsOfOneRun(shape, size, memory);
+        }
+    }
     auto best = std::vector<double>(sizes.size(), std::numeric_limits<double>::max());
     for ([[maybe_unused]] auto const round: std::views::iota(0, 5))
         for (auto const [position, size]: core::views::enumerate(sizes))
         {
-            auto fixture = Fixture {};
-            shape.build(fixture, size);
-            auto passes = Passes {};
-            auto context = passes.contextFor(fixture.memory, Verification::AtEnd);
-            auto const start = std::chrono::steady_clock::now();
-            auto const ran = runPasses(fixture.function, context, shape.rows);
-            auto const seconds =
-                std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-            REQUIRE(ran.has_value());
-            best[position] = std::min(best[position], seconds);
+            auto total = 0.0;
+            for ([[maybe_unused]] auto const run: std::views::iota(uint32_t { 0 }, runs[position]))
+                total += secondsOfOneRun(shape, size, memory);
+            best[position] = std::min(best[position], total / runs[position]);
         }
     return best;
+}
+
+/// A pass that is quadratic on purpose: for each instruction it walks every instruction, changing nothing.
+/// What Optimization.timingCatchesAQuadraticPass checks secondsOf()'s bound against.
+PassOutcome quadraticWalk(intermediate::Function& function, PassContext& /*context*/)
+{
+    auto volatile seen = uint64_t { 0 };
+    for (auto const outer: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+        for (auto const inner: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+            seen = seen
+                   + (function.instruction(inner).operation == function.instruction(outer).operation ? 1 : 0);
+    return {};
 }
 
 } // namespace
@@ -2083,6 +2157,23 @@ TEST_CASE("Optimization.everyPassIsLinear", "[.timing]")
                         << sizes[1]);
         CHECK(seconds[1] / seconds[0] < 3.0);
     }
+}
+
+TEST_CASE("Optimization.timingCatchesAQuadraticPass", "[.timing]")
+{
+    // The bound of everyPassIsLinear fails a pass that is quadratic: a walk of every instruction per
+    // instruction more than triples its time from one size to its double. A quarter of everyPassIsLinear's
+    // sizes, since the ratio of a quadratic walk is four at any size, and its 40'000 took the row past its
+    // 900 s under ASan (16 times the work); the 20 ms sample keeps the smaller release runs above noise.
+    auto const sizes = std::to_array<uint32_t>({ 5'000, 10'000 });
+    auto const shape = TimedShape {
+        .name = "a quadratic walk",
+        .rows = { PassRow { .pass = Pass::FoldConstants, .name = "quadratic-walk", .run = &quadraticWalk } },
+        .build = constantChain
+    };
+    auto const seconds = secondsOf(shape, sizes);
+    INFO(seconds[0] << " s at " << sizes[0] << ", " << seconds[1] << " s at " << sizes[1]);
+    CHECK(seconds[1] / seconds[0] >= 3.0);
 }
 
 TEST_CASE("Optimization.linearOnLongChains", "[.perf]")
