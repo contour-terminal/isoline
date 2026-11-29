@@ -69,25 +69,41 @@ set(isolineDifferentialEnvironment "ISOLINE_DIFFERENTIAL_CHILD=$<TARGET_FILE:iso
 list(APPEND isolineDifferentialEnvironment "ISOLINE_DIFFERENTIAL_SPEC_SAMPLE=${ISOLINE_DIFFERENTIAL_SPEC_SAMPLE}")
 list(APPEND isolineDifferentialEnvironment ${ISOLINE_EMULATED_CHILD_ENVIRONMENT})
 # The unit run in shards, which ctest runs side by side, each well within its timeout: one row per shard, its
-# name and its Catch2 test spec (a quoted name holds no space). The spec suite on the interpreters and on the
-# compiled engine are a shard each; the last row takes every other case, so that a new case lands in a shard,
-# and isoline_differential_test.shards checks that the shards list the unit run's cases, each once.
+# name, how many parts it is split into, and its Catch2 test spec (a quoted name holds no space). The spec
+# suite on the interpreters, on the compiled engine, and in lane 2 under shifted seeds are a shard each, split
+# into parts: ctest entries <shard>.<part>, each comparing every parts-th binary. DifferentialRunner_test.cpp's
+# specBinariesOfThisPart() takes its part through partOf(), the one split, which
+# Differential.specPartsTakeEveryBinaryOnce checks takes each binary once for any count of parts. The last row
+# takes every other case, so that a new case lands in a shard, and isoline_differential_test.shards checks that
+# the shards list the unit run's cases, each once.
 set(isolineDifferentialUnit "~[.] ~[memory] ~[differential]")
 set(isolineDifferentialShards
-    "spec-interpreters|\"Differential.agreesOnTheSpecSelftests\""
-    "spec-compiled|\"Differential.compiledAgreesOnTheSpecSelftests\""
-    "rest|${isolineDifferentialUnit} ~\"Differential.agreesOnTheSpecSelftests\" ~\"Differential.compiledAgreesOnTheSpecSelftests\"")
+    "spec-interpreters|4|\"Differential.agreesOnTheSpecSelftests\""
+    "spec-compiled|4|\"Differential.compiledAgreesOnTheSpecSelftests\""
+    "rest|1|${isolineDifferentialUnit} ~\"Differential.agreesOnTheSpecSelftests\" ~\"Differential.compiledAgreesOnTheSpecSelftests\"")
+# One ctest entry of the unit run: @name runs the cases of @spec, with @environment.
+function(isolineAddDifferentialUnitEntry name spec environment)
+    add_test(NAME isoline_differential_test.${name} COMMAND isoline_differential_test "${spec}")
+    set_tests_properties(isoline_differential_test.${name} PROPERTIES
+                         LABELS unit TIMEOUT ${isolineDifferentialTimeout} ENVIRONMENT "${environment}")
+endfunction()
 set(isolineDifferentialShardSpecs)
 foreach(row IN LISTS isolineDifferentialShards)
-    string(FIND "${row}" "|" bar)
-    string(SUBSTRING "${row}" 0 ${bar} shard)
-    math(EXPR specStart "${bar} + 1")
+    string(REPLACE "|" ";" fields "${row}")
+    list(POP_FRONT fields shard parts)
+    # The spec is what follows the second bar.
+    string(LENGTH "${shard}|${parts}|" specStart)
     string(SUBSTRING "${row}" ${specStart} -1 spec)
     list(APPEND isolineDifferentialShardSpecs "${spec}")
-    add_test(NAME isoline_differential_test.${shard} COMMAND isoline_differential_test "${spec}")
-    set_tests_properties(isoline_differential_test.${shard} PROPERTIES
-                         LABELS unit TIMEOUT ${isolineDifferentialTimeout}
-                         ENVIRONMENT "${isolineDifferentialEnvironment}")
+    if(parts EQUAL 1)
+        isolineAddDifferentialUnitEntry(${shard} "${spec}" "${isolineDifferentialEnvironment}")
+    else()
+        math(EXPR lastPart "${parts} - 1")
+        foreach(part RANGE ${lastPart})
+            isolineAddDifferentialUnitEntry(${shard}.${part} "${spec}"
+                "${isolineDifferentialEnvironment};ISOLINE_DIFFERENTIAL_SPEC_PART=${part};ISOLINE_DIFFERENTIAL_SPEC_PARTS=${parts}")
+        endforeach()
+    endif()
 endforeach()
 add_test(NAME isoline_differential_test.shards
          COMMAND "${CMAKE_COMMAND}" "-DBINARY=$<TARGET_FILE:isoline_differential_test>"
