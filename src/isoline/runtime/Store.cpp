@@ -644,16 +644,6 @@ TableInstance& Store::table(TableAddr address)
     return at(_tables, address);
 }
 
-MemoryInstance const& Store::memory(MemAddr address) const
-{
-    return at(_memories, address);
-}
-
-MemoryInstance& Store::memory(MemAddr address)
-{
-    return at(_memories, address);
-}
-
 TagInstance const& Store::tag(TagAddr address) const
 {
     return at(_tags, address);
@@ -733,24 +723,6 @@ HostCallScope::~HostCallScope()
 {
     --_store->_hostCalls;
     establishFloatDefaults(*_store->_roundingMode);
-}
-
-ExceptionRootsRegistration::ExceptionRootsRegistration(Store& store, IExceptionRoots const& roots) noexcept:
-    _store { &store }, _roots { &roots }, _next { store._exceptionRoots }
-{
-    if (_next != nullptr)
-        _next->_previous = this;
-    store._exceptionRoots = this;
-}
-
-ExceptionRootsRegistration::~ExceptionRootsRegistration()
-{
-    if (_previous != nullptr)
-        _previous->_next = _next;
-    else
-        _store->_exceptionRoots = _next;
-    if (_next != nullptr)
-        _next->_previous = _previous;
 }
 
 } // namespace isoline::runtime

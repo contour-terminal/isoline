@@ -86,34 +86,6 @@ class IExceptionRoots
     virtual void appendExceptionRoots(ExceptionRoots& roots) const = 0;
 };
 
-/// Registers an IExceptionRoots with a store for as long as it lives, so that a sweep keeps what the
-/// holder refers to. An intrusive list node: registering allocates nothing.
-class ExceptionRootsRegistration
-{
-  public:
-    /// Registers @p roots with @p store.
-    /// @param store The store; must outlive the registration.
-    /// @param roots The holder; must outlive the registration.
-    ExceptionRootsRegistration(Store& store, IExceptionRoots const& roots) noexcept;
-
-    /// Unregisters it.
-    ~ExceptionRootsRegistration();
-
-    ExceptionRootsRegistration(ExceptionRootsRegistration const&) = delete;
-    ExceptionRootsRegistration(ExceptionRootsRegistration&&) = delete;
-    ExceptionRootsRegistration& operator=(ExceptionRootsRegistration const&) = delete;
-    ExceptionRootsRegistration& operator=(ExceptionRootsRegistration&&) = delete;
-
-  private:
-    friend class Store;
-
-    Store* _store;                 ///< The store it is registered with.
-    IExceptionRoots const* _roots; ///< The holder.
-    ExceptionRootsRegistration* _previous =
-        nullptr;                       ///< The registration before it in the store's list; non-owning.
-    ExceptionRootsRegistration* _next; ///< The registration after it; non-owning.
-};
-
 /// A function instance: a module's function, or a host function.
 struct FunctionInstance
 {
@@ -612,12 +584,21 @@ class Store
     /// @copydoc table(TableAddr) const
     [[nodiscard]] TableInstance& table(TableAddr address);
 
-    /// The memory at @p address. Precondition (checked): the address exists.
+    /// The memory at @p address. Precondition (checked): the address exists. Defined inline: an interpreter
+    /// reads memory 0 here at every entry, and at every call into another instance.
     /// @param address The memory's address.
     /// @return The memory instance.
-    [[nodiscard]] MemoryInstance const& memory(MemAddr address) const;
+    [[nodiscard]] MemoryInstance const& memory(MemAddr address) const
+    {
+        Require(address < _memories.size());
+        return _memories[address];
+    }
     /// @copydoc memory(MemAddr) const
-    [[nodiscard]] MemoryInstance& memory(MemAddr address);
+    [[nodiscard]] MemoryInstance& memory(MemAddr address)
+    {
+        Require(address < _memories.size());
+        return _memories[address];
+    }
 
     /// The global at @p address. Precondition (checked): the address exists. Defined inline: an interpreter's
     /// every global.get and global.set looks its global up here (a C guest's stack pointer, in every call).
@@ -813,6 +794,49 @@ class RefusalScope
   private:
     Store* _store;
     GrowthRecord _outer; ///< The record of the scope this one is nested in.
+};
+
+/// Registers an IExceptionRoots with a store for as long as it lives, so that a sweep keeps what the
+/// holder refers to. An intrusive list node: registering allocates nothing. Defined after Store, inline:
+/// every invocation of every engine registers its roots on entry and unregisters them on exit.
+class ExceptionRootsRegistration
+{
+  public:
+    /// Registers @p roots with @p store.
+    /// @param store The store; must outlive the registration.
+    /// @param roots The holder; must outlive the registration.
+    ExceptionRootsRegistration(Store& store, IExceptionRoots const& roots) noexcept:
+        _store { &store }, _roots { &roots }, _next { store._exceptionRoots }
+    {
+        if (_next != nullptr)
+            _next->_previous = this;
+        store._exceptionRoots = this;
+    }
+
+    /// Unregisters it.
+    ~ExceptionRootsRegistration()
+    {
+        if (_previous != nullptr)
+            _previous->_next = _next;
+        else
+            _store->_exceptionRoots = _next;
+        if (_next != nullptr)
+            _next->_previous = _previous;
+    }
+
+    ExceptionRootsRegistration(ExceptionRootsRegistration const&) = delete;
+    ExceptionRootsRegistration(ExceptionRootsRegistration&&) = delete;
+    ExceptionRootsRegistration& operator=(ExceptionRootsRegistration const&) = delete;
+    ExceptionRootsRegistration& operator=(ExceptionRootsRegistration&&) = delete;
+
+  private:
+    friend class Store;
+
+    Store* _store;                 ///< The store it is registered with.
+    IExceptionRoots const* _roots; ///< The holder.
+    ExceptionRootsRegistration* _previous =
+        nullptr;                       ///< The registration before it in the store's list; non-owning.
+    ExceptionRootsRegistration* _next; ///< The registration after it; non-owning.
 };
 
 /// Scopes one invocation of guest code on a store, for as long as it lives: what every entry into
