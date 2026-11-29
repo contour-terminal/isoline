@@ -68,6 +68,21 @@ class SpectreSelectTest(unittest.TestCase):
         self.assertFalse(check.traceAccesses(code, min(code), lambda *arguments: False, base=frozenset({"rcx"}),
                                              budget=1).proves())
 
+    def test_a_trace_cut_by_its_budget_is_a_finding_never_a_proof(self):
+        # The masked handler proves its row with the whole budget, and nothing once the budget cuts its trace:
+        # an incomplete trace is a finding even where every access it saw was masked.
+        code = check.parseInstructions(SELECTING)
+        whole = check.traceAccesses(code, min(code), lambda *arguments: False, base=frozenset({"rcx"}))
+        self.assertTrue(whole.proves())
+        self.assertEqual(check.problemsOf("I32Load", whole), [])
+        cut = check.traceAccesses(code, min(code), lambda *arguments: False, base=frozenset({"rcx"}), budget=1)
+        self.assertFalse(cut.complete)
+        self.assertFalse(cut.proves())
+        self.assertEqual(check.problemsOf("I32Load", cut),
+                         [f"I32Load: the trace passed its budget of {check.TRACE_BUDGET} states: nothing proven"])
+        # The budget is the one the checked rows trace with.
+        self.assertEqual(check.TRACE_BUDGET, 24000)
+
     def test_every_access_function_instantiation_is_checked(self):
         # accessMemory<Id>(state, base, size, offset, lane): the base is its second argument, rsi.
         masked = ".text._ZN7isoline11interpreter12accessMemoryILNS0_11OperationIdE5EEENS0_4FlowE"
