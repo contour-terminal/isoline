@@ -27,6 +27,7 @@
 #include <isoline/compiler/arm64/Registers.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
+#include <isoline/compiler/intermediate/TruncationBounds.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -50,20 +51,6 @@ namespace
     /// How many units of work selection does between polls of its cancellation: each instruction it handles,
     /// and each of its operands and immediates (a switch's targets among them) one more.
     constexpr auto CancellationInterval = uint64_t { 65'536 };
-
-    /// Whether every value fmov's 8-bit immediate stands for is a float as well as a double: ±(16 … 31) / 16
-    /// × 2^(−3 … 4) needs 5 significant bits and a small exponent, so a float constant's
-    /// encodeFloatImmediate() of its value widened is exact at 32 bits too.
-    constexpr bool EveryFloatImmediateIsAFloat = [] {
-        for (auto const encoded: std::views::iota(0, 256))
-        {
-            auto const value = decodeFloatImmediate(static_cast<uint8_t>(encoded));
-            if (static_cast<double>(static_cast<float>(value)) != value)
-                return false;
-        }
-        return true;
-    }();
-    static_assert(EveryFloatImmediateIsAFloat, "every fmov immediate must be a float exactly");
 
     /// The operand width of an integer type: W for I32, X for every other (I64, Ref, Pointer).
     [[nodiscard]] constexpr OperandWidth widthOf(Type type) noexcept
@@ -152,6 +139,15 @@ namespace
           .state = std::nullopt,
           .view = MemoryViewField::Bytes },
     });
+
+    /// Whether every TruncateChecked row's root is a trapping truncation with bounds, which its emitter
+    /// reads.
+    constexpr auto EveryCheckedTruncationHasBounds =
+        std::ranges::all_of(SelectionTable, [](SelectionRow const& row) {
+            return row.emitter.kind != EmitterKind::TruncateChecked
+                   || intermediate::truncationBoundsOf(row.root).has_value();
+        });
+    static_assert(EveryCheckedTruncationHasBounds);
 
     static_assert(
         [] {
@@ -420,85 +416,6 @@ namespace
         uint8_t bit = 0;                  ///< The bit.
         ZeroTest test = ZeroTest::IsZero; ///< Whether the branch is taken when the bit is clear (tbz) or set.
         Match match {};                   ///< What it folds.
-    };
-
-    /// Appends instructions to one block of a machine function.
-    class Writer
-    {
-      public:
-        Writer(machine::MachineFunction& function, machine::BlockId block) noexcept:
-            _function { &function }, _block { block }
-        {
-        }
-
-        [[nodiscard]] machine::BlockId block() const noexcept { return _block; }
-
-        void moveTo(machine::BlockId block) noexcept { _block = block; }
-
-        [[nodiscard]] VirtualRegister create(RegisterClass registerClass) const
-        {
-            return _function->createVirtualRegister(registerClass);
-        }
-
-        [[nodiscard]] MachineOperand use(VirtualRegister reg) const
-        {
-            return machine::RegisterOperand { .name = _function->name(reg),
-                                              .role = machine::OperandRole::Use };
-        }
-
-        [[nodiscard]] MachineOperand def(VirtualRegister reg) const
-        {
-            return machine::RegisterOperand { .name = _function->name(reg),
-                                              .role = machine::OperandRole::Def };
-        }
-
-        [[nodiscard]] MachineOperand useDef(VirtualRegister reg) const
-        {
-            return machine::RegisterOperand { .name = _function->name(reg),
-                                              .role = machine::OperandRole::UseDef };
-        }
-
-        /// The memory operand [@p base, #@p displacement].
-        [[nodiscard]] MachineOperand at(VirtualRegister base, int64_t displacement = 0) const
-        {
-            return machine::MemoryOperand { .base = _function->name(base), .displacement = displacement };
-        }
-
-        /// The memory operand [@p base, @p index, lsl #log2(@p scale)].
-        [[nodiscard]] MachineOperand indexed(VirtualRegister base, VirtualRegister index, uint8_t scale) const
-        {
-            return machine::MemoryOperand { .base = _function->name(base),
-                                            .index = _function->name(index),
-                                            .scale = scale };
-        }
-
-        /// Appends @p pseudo with @p operands.
-        /// @return The instruction's index.
-        [[nodiscard]] uint32_t append(Pseudo pseudo, std::span<MachineOperand const> operands) const
-        {
-            return _function->append(_block, opcodeOf(pseudo), operands);
-        }
-
-        void emit(Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) const
-        {
-            std::ignore = _function->append(
-                _block, opcodeOf(mnemonic), std::span { operands.begin(), operands.size() });
-        }
-
-        void emit(Pseudo pseudo, std::span<MachineOperand const> operands) const
-        {
-            std::ignore = _function->append(_block, opcodeOf(pseudo), operands);
-        }
-
-        void emit(Pseudo pseudo, std::initializer_list<MachineOperand> operands) const
-        {
-            std::ignore =
-                _function->append(_block, opcodeOf(pseudo), std::span { operands.begin(), operands.size() });
-        }
-
-      private:
-        machine::MachineFunction* _function;
-        machine::BlockId _block;
     };
 
     /// One function's selection.
@@ -1176,6 +1093,11 @@ namespace
                 case EmitterKind::RotateLeft:
                 case EmitterKind::Move:
                 case EmitterKind::Extend:
+                case EmitterKind::Divide:
+                case EmitterKind::Remainder:
+                case EmitterKind::TruncateChecked:
+                case EmitterKind::CopySign:
+                case EmitterKind::CanonicalizeNan:
                 case EmitterKind::Select:
                 case EmitterKind::CompareSelect:
                 case EmitterKind::Jump:
@@ -1625,34 +1547,9 @@ namespace
                                immediate(static_cast<int64_t>(immediatesOf(index)[0] & maskOf(width))),
                                immediate(std::to_underlying(width)) });
                 return;
-            case EmitterKind::FloatConstant: {
-                // fmov's immediate where it stands for the constant bit for bit; else the bits through a
-                // General register (the zero register's for +0).
-                auto const bitsWidth = instruction.type == Type::F32 ? OperandWidth::W32 : OperandWidth::X64;
-                auto const bits = immediatesOf(index)[0] & maskOf(bitsWidth);
-                auto const value =
-                    bitsWidth == OperandWidth::W32
-                        ? static_cast<double>(std::bit_cast<float>(static_cast<uint32_t>(bits)))
-                        : std::bit_cast<double>(bits);
-                // encodeFloatImmediate() matches the double bit for bit, and every immediate is a float too
-                // (EveryFloatImmediateIsAFloat), so an encoding is exact at either width.
-                auto const encoded = encodeFloatImmediate(value);
-                auto const result = resultOf(index);
-                if (encoded)
-                    _writer.emit(emitter.form, { _writer.def(result), immediate(*encoded) });
-                else if (bits == 0)
-                    _writer.emit(emitter.alternate,
-                                 { _writer.def(result), zeroRegister(machine::OperandRole::Use) });
-                else
-                {
-                    auto const general = _writer.create(RegisterClass::General);
-                    _writer.emit(Pseudo::MoveConstant,
-                                 { _writer.def(general),
-                                   immediate(static_cast<int64_t>(bits)),
-                                   immediate(std::to_underlying(bitsWidth)) });
-                    _writer.emit(emitter.alternate, { _writer.def(result), _writer.use(general) });
-                }
-            }
+            case EmitterKind::FloatConstant:
+                floatConstant(
+                    _writer, floatWidthOf(instruction.type), immediatesOf(index)[0], resultOf(index));
                 return;
             case EmitterKind::CompareZero:
             case EmitterKind::CompareImmediate:
@@ -1771,6 +1668,41 @@ namespace
                                use(operands[0]),
                                immediate(0),
                                immediate(emitter.parameter) });
+                return;
+            case EmitterKind::Divide:
+            case EmitterKind::Remainder: {
+                auto const division =
+                    Division { .width = width,
+                               .divide = emitter.form,
+                               .remainder = emitter.kind == EmitterKind::Remainder
+                                                ? std::optional { emitter.alternate }
+                                                : std::nullopt,
+                               .overflow = static_cast<DivisionOverflow>(emitter.parameter) };
+                define(index, divide(_writer, division, registerOf(operands[0]), registerOf(operands[1])));
+            }
+                return;
+            case EmitterKind::TruncateChecked: {
+                // Every TruncateChecked row's root has bounds (EveryCheckedTruncationHasBounds).
+                auto const bounds = intermediate::truncationBoundsOf(instruction.operation)
+                                        .value_or(intermediate::TruncationBoundRow {});
+                auto const truncation =
+                    CheckedTruncation { .source = floatWidthOf(_function.typeOf(operands[0])),
+                                        .convert = emitter.form,
+                                        .lowerBits = bounds.lower,
+                                        .upperBits = bounds.upper };
+                define(index, truncateChecked(_writer, truncation, registerOf(operands[0])));
+            }
+                return;
+            case EmitterKind::CopySign:
+                define(index,
+                       copySign(_writer,
+                                floatWidthOf(instruction.type),
+                                registerOf(operands[0]),
+                                registerOf(operands[1])));
+                return;
+            case EmitterKind::CanonicalizeNan:
+                define(index,
+                       canonicalizeNan(_writer, floatWidthOf(instruction.type), registerOf(operands[0])));
                 return;
             case EmitterKind::Select:
                 emitCompareWithZero(emitter.form, operands[2]);

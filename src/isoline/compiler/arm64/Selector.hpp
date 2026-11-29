@@ -29,11 +29,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <ranges>
 #include <span>
 #include <string_view>
+#include <type_traits>
 
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/arm64/DivisionOverflow.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
@@ -73,7 +76,7 @@ enum class EmitterKind : uint8_t
 {
     Nothing,             ///< Emits nothing: a removed instruction.
     Constant,            ///< An integer constant: MoveConstant, synthesized at its width.
-    FloatConstant,       ///< A float constant: fmov of its immediate (form), else its bits moved (alternate).
+    FloatConstant,       ///< A float constant of its type: floatConstant(), by FloatFormTable's forms.
     CompareZero,         ///< subs of the operand and #0 (form), then cset of condition: eqz.
     CompareImmediate,    ///< subs of an immediate (form), or adds of its negation (alternate); cset.
     Compare,             ///< subs of two registers (form), then cset of condition.
@@ -91,21 +94,26 @@ enum class EmitterKind : uint8_t
     RotateLeft,          ///< The amount negated, then a rotate right (form).
     Move,                ///< orr (form) from the zero register: a W-register copy that clears the upper word.
     Extend,              ///< A bitfield move (form) of bits 0 … parameter.
-    Select,              ///< A comparison of the condition with #0, then a conditional select by type.
-    CompareSelect,       ///< The folded comparison's flags, then a conditional select by type.
-    LoadContext,         ///< A context value: the step countdown, memory 0's base or bound.
-    StoreContext,        ///< The step countdown stored.
-    Poll,                ///< Pseudo::Poll on the countdown's copy, which it defines.
-    PollStored,          ///< Pseudo::PollStored.
-    EntryPoll,           ///< The FunctionEntry poll, run by the prologue: Pseudo::Entry's.
-    EnterFrame,          ///< The call depth, then the stack values, each trapping CallStackExhausted.
-    EntryCharge,         ///< The frame's charge, run by the prologue: Pseudo::Entry's.
-    LeaveFrame,          ///< The depth and the stack values given back.
-    Call,                ///< A direct call (Pseudo::CallDirect).
-    CallImport,          ///< A call of an import through its dispatch row (Pseudo::CallDispatched).
-    CallStub,            ///< A runtime stub under the host convention (Pseudo::CallStub), its status tested.
-    TrapIf,              ///< A comparison of the condition with #0, then Pseudo::TrapIf on ne.
-    TrapIfSubject,       ///< The same, its site storing the subject (Pseudo::TrapIfSubject).
+    Divide,          ///< A zero divisor trapped (cbz), the parameter's overflow check, the division (form).
+    Remainder,       ///< A zero divisor trapped, the division (form), the remainder by msub (alternate).
+    TruncateChecked, ///< NaN and the root's bounds trapped, then the truncating conversion (form).
+    CopySign,        ///< The magnitude's and the sign's bits through General registers: copySign().
+    CanonicalizeNan, ///< A NaN replaced by the canonical NaN of its width: canonicalizeNan().
+    Select,          ///< A comparison of the condition with #0, then a conditional select by type.
+    CompareSelect,   ///< The folded comparison's flags, then a conditional select by type.
+    LoadContext,     ///< A context value: the step countdown, memory 0's base or bound.
+    StoreContext,    ///< The step countdown stored.
+    Poll,            ///< Pseudo::Poll on the countdown's copy, which it defines.
+    PollStored,      ///< Pseudo::PollStored.
+    EntryPoll,       ///< The FunctionEntry poll, run by the prologue: Pseudo::Entry's.
+    EnterFrame,      ///< The call depth, then the stack values, each trapping CallStackExhausted.
+    EntryCharge,     ///< The frame's charge, run by the prologue: Pseudo::Entry's.
+    LeaveFrame,      ///< The depth and the stack values given back.
+    Call,            ///< A direct call (Pseudo::CallDirect).
+    CallImport,      ///< A call of an import through its dispatch row (Pseudo::CallDispatched).
+    CallStub,        ///< A runtime stub under the host convention (Pseudo::CallStub), its status tested.
+    TrapIf,          ///< A comparison of the condition with #0, then Pseudo::TrapIf on ne.
+    TrapIfSubject,   ///< The same, its site storing the subject (Pseudo::TrapIfSubject).
     // The control group, which starts here, branches; every kind before it computes a value.
     Jump,           ///< b (form), its arguments the edge's.
     Branch,         ///< cbnz (form) of the condition to the first target, b to the second.
@@ -131,7 +139,7 @@ struct Emission
     Mnemonic form = Mnemonic::Brk;           ///< Its main instruction form.
     Mnemonic alternate = Mnemonic::Brk;      ///< A second form: the negated immediate's, the second step's.
     ConditionCode condition = ConditionCode::Equal; ///< A comparison's condition: when its result is 1.
-    uint8_t parameter = 0;                          ///< A ShiftDirection, or an extension's top bit.
+    uint8_t parameter = 0; ///< A ShiftDirection, an extension's top bit, or a DivisionOverflow.
 
     /// Whether both emit alike.
     [[nodiscard]] constexpr bool operator==(Emission const&) const noexcept = default;
@@ -189,6 +197,14 @@ namespace emitters
     {
         return Emission { .kind = EmitterKind::Extend, .form = form, .parameter = topBit };
     }
+
+    /// A Divide by @p form (sdiv or udiv), checking @p overflow.
+    constexpr Emission divide(Mnemonic form, DivisionOverflow overflow) noexcept
+    {
+        return Emission { .kind = EmitterKind::Divide,
+                          .form = form,
+                          .parameter = static_cast<uint8_t>(overflow) };
+    }
 } // namespace emitters
 
 /// The Requires column's spelling: the CPU features a row needs, Baseline for none.
@@ -198,8 +214,10 @@ namespace requirements
     inline constexpr auto Cssc = machine::CpuFeatures {}.with(machine::CpuFeature::Cssc); ///< FEAT_CSSC.
 } // namespace requirements
 
-/// A row of the selection table: one enumerator per row of Selection.def, in its order. (A byte holds Tasks
-/// 8 and 9's rows; the task whose rows outgrow it widens it, which the compiler insists on.)
+/// A row of the selection table: one enumerator per row of Selection.def, in its order. A byte holds Tasks 8
+/// to 10's 220 rows, and clang-tidy's performance-enum-size refuses a wider type until the rows need it: the
+/// 257th row is a compile error here (an enumerator the byte cannot represent) and widens it to uint16_t,
+/// which SelectionTable's static_assert then holds the count to.
 enum class SelectionRowId : uint8_t
 {
 #define ISOLINE_ARM64_SELECTION(name, root, pattern, requirement, cost, emitter) name,
@@ -233,6 +251,7 @@ inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
                        using enum EmitterKind;                                                  \
                        using enum ConditionCode;                                                \
                        using enum ShiftDirection;                                               \
+                       using enum DivisionOverflow;                                             \
                        return rowEmitter;                                                       \
                    }() },
 #include <isoline/compiler/arm64/Selection.def>
@@ -242,6 +261,9 @@ inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
 /// How many selection rows there are.
 inline constexpr auto SelectionRowCount = SelectionTable.size();
 
+static_assert(SelectionRowCount - 1 <= std::numeric_limits<std::underlying_type_t<SelectionRowId>>::max(),
+              "every row has a SelectionRowId");
+
 /// One operation no row selects yet, and the P6 task that brings its rows.
 struct PendingOperation
 {
@@ -249,9 +271,8 @@ struct PendingOperation
     uint8_t owner;                     ///< The task of the plan that adds its rows.
 };
 
-/// Every operation without rows yet, in Operation order (P6 Task 8 ruling): Task 10's float, conversion and
-/// division lowerings; Task 11's memory, tables, references and globals. Each of those tasks moves its
-/// operations from here into Selection.def.
+/// Every operation without rows yet, in Operation order (P6 Task 8 ruling): Task 11's memory, tables,
+/// references and globals, which it moves from here into Selection.def.
 inline constexpr auto PendingOperationTable = std::to_array<PendingOperation>({
 #define ISOLINE_ARM64_PENDING(operationName, ownerTask) \
     PendingOperation { .operation = intermediate::Operation::operationName, .owner = (ownerTask) },

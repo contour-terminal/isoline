@@ -2,9 +2,10 @@
 
 # isoline::compiler::arm64: arm64's register file, its calling conventions and its frame rule, its
 # immediates (the logical-immediate table, constant synthesis, fmov's and add/sub's immediates), its
-# table-driven encoder, its instruction expansions and its branch layout, its selection table, its frame,
-# poll and call lowerings, its trampoline and entry adapters, and Arm64Target. Built on every host, as x86-64's
-# backend is: the compiler generates code for every target wherever it runs.
+# table-driven encoder, its instruction expansions and its branch layout, its selection table and its float,
+# conversion and division sequences, its frame, poll and call lowerings, its trampoline and entry adapters, and
+# Arm64Target. Built on every host, as x86-64's backend is: the compiler generates code for every target
+# wherever it runs.
 target_sources(isoline_core
     PRIVATE
         BranchLayout.cpp
@@ -12,6 +13,7 @@ target_sources(isoline_core
         Expansion.cpp
         Hardening.cpp
         Immediates.cpp
+        Lowering.cpp
         LoweringFrame.cpp
         Registers.cpp
         Selector.cpp
@@ -21,6 +23,7 @@ target_sources(isoline_core
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
             BranchLayout.hpp
+            DivisionOverflow.hpp
             Encoder.hpp
             EncodingFields.hpp
             Encodings.def

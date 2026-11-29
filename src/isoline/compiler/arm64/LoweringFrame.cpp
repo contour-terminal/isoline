@@ -811,13 +811,13 @@ void FunctionLowering::expand(IAssembler& assembler,
         // uncovered-begin(stored-poll-only-at-entry)
         case Pseudo::PollStored: poll(assembler, instruction, std::nullopt); return;
         // uncovered-end(stored-poll-only-at-entry)
-        // uncovered-begin(trap-if-producers-pending)
         case Pseudo::TrapIf:
             branch(assembler,
                    Mnemonic::BCond,
                    { operands[0], label() },
                    trapSiteOf(assembler, static_cast<TrapCode>(immediateOf(operands[1]))));
             return;
+        // uncovered-begin(trap-if-producers-pending)
         case Pseudo::TrapIfSubject: {
             auto const site = assembler.label();
             _deferred.push_back(OutOfLinePath { .kind = OutOfLinePath::Kind::TrapSubject,
@@ -832,6 +832,15 @@ void FunctionLowering::expand(IAssembler& assembler,
         case Pseudo::TrapIfPending:
             // The status is a uint32_t: its whole W register, never a narrower view.
             branch(assembler, Mnemonic::CbnzW, { operands[0], label() }, pendingExit(assembler));
+            return;
+        case Pseudo::TrapIfZero: {
+            // The register's own width: an I32's upper word is zero, but its cbz is cbz w all the same.
+            auto const width = static_cast<OperandWidth>(immediateOf(operands[2]));
+            branch(assembler,
+                   width == OperandWidth::W32 ? Mnemonic::CbzW : Mnemonic::CbzX,
+                   { operands[0], label() },
+                   trapSiteOf(assembler, static_cast<TrapCode>(immediateOf(operands[1]))));
+        }
             return;
         case Pseudo::Trap:
             branch(assembler,

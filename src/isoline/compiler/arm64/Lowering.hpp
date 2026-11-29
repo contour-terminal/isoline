@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-// arm64's encode-time sequences (P6 Task 9): the frame, the entry's steps, the polls, the calls, the traps
-// and the jump tables, once registers and the frame are known. They expand the frame's pseudo-instructions
+// arm64's lowering sequences, of two kinds by when they run.
+//
+// Selection-time sequences (P6 Task 10) append machine instructions over virtual registers through a Writer:
+// the exact float, conversion and division lowerings a selection row names (Selection.def) where one
+// instruction will not do. A trap is a pseudo-instruction branching to a trap site the encoder places out
+// of line (TrapIf on flags, TrapIfZero by cbz), so no sequence adds a block. No sequence writes FPCR: every
+// rounding is the instruction's own (frint*, fcvtz*), and no float multiply fuses with an add.
+//
+// Encode-time sequences (P6 Task 9): the frame, the entry's steps, the polls, the calls, the traps and the
+// jump tables, once registers and the frame are known. They expand the frame's pseudo-instructions
 // (Instructions.hpp) through the same IAssembler the branch layout sizes with (Expansion.hpp), so the
 // layout's sizes are the encoder's by construction, and the out-of-line paths (trap sites, slow paths, the
 // host-call path) follow the body.
@@ -29,20 +37,26 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <memory_resource>
 #include <optional>
 #include <ranges>
 #include <span>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/arm64/DivisionOverflow.hpp>
+#include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Expansion.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
+#include <isoline/compiler/machine/Registers.hpp>
 #include <isoline/compiler/machine/Target.hpp>
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -299,5 +313,221 @@ uint64_t emitFunction(machine::MachineFunction const& function,
                       std::span<BranchForm const> forms,
                       IAssembler& assembler,
                       std::pmr::memory_resource& memory);
+
+// --- Selection-time sequences (P6 Task 10)
+// ---------------------------------------------------------------------------------------------------
+
+/// Appends machine instructions to one block of a machine function during selection, over virtual registers:
+/// what the selector and the selection-time sequences write through.
+class Writer
+{
+  public:
+    /// A writer appending to @p block of @p function.
+    Writer(machine::MachineFunction& function, machine::BlockId block) noexcept:
+        _function { &function }, _block { block }
+    {
+    }
+
+    /// The block appended to.
+    [[nodiscard]] machine::BlockId block() const noexcept { return _block; }
+
+    /// Appends to @p block from now on.
+    void moveTo(machine::BlockId block) noexcept { _block = block; }
+
+    /// A new virtual register of @p registerClass.
+    [[nodiscard]] machine::VirtualRegister create(machine::RegisterClass registerClass) const
+    {
+        return _function->createVirtualRegister(registerClass);
+    }
+
+    /// @p reg, read.
+    [[nodiscard]] machine::MachineOperand use(machine::VirtualRegister reg) const
+    {
+        return machine::RegisterOperand { .name = _function->name(reg), .role = machine::OperandRole::Use };
+    }
+
+    /// @p reg, written.
+    [[nodiscard]] machine::MachineOperand def(machine::VirtualRegister reg) const
+    {
+        return machine::RegisterOperand { .name = _function->name(reg), .role = machine::OperandRole::Def };
+    }
+
+    /// @p reg, read and written.
+    [[nodiscard]] machine::MachineOperand useDef(machine::VirtualRegister reg) const
+    {
+        return machine::RegisterOperand { .name = _function->name(reg),
+                                          .role = machine::OperandRole::UseDef };
+    }
+
+    /// The memory operand [@p base, #@p displacement].
+    [[nodiscard]] machine::MachineOperand at(machine::VirtualRegister base, int64_t displacement = 0) const
+    {
+        return machine::MemoryOperand { .base = _function->name(base), .displacement = displacement };
+    }
+
+    /// The memory operand [@p base, @p index, lsl #log2(@p scale)].
+    [[nodiscard]] machine::MachineOperand indexed(machine::VirtualRegister base,
+                                                  machine::VirtualRegister index,
+                                                  uint8_t scale) const
+    {
+        return machine::MemoryOperand { .base = _function->name(base),
+                                        .index = _function->name(index),
+                                        .scale = scale };
+    }
+
+    /// Appends @p pseudo with @p operands.
+    /// @return The instruction's index.
+    [[nodiscard]] uint32_t append(Pseudo pseudo, std::span<machine::MachineOperand const> operands) const
+    {
+        return _function->append(_block, opcodeOf(pseudo), operands);
+    }
+
+    /// Appends @p mnemonic with @p operands.
+    void emit(Mnemonic mnemonic, std::initializer_list<machine::MachineOperand> operands) const
+    {
+        std::ignore =
+            _function->append(_block, opcodeOf(mnemonic), std::span { operands.begin(), operands.size() });
+    }
+
+    /// Appends @p pseudo with @p operands.
+    void emit(Pseudo pseudo, std::span<machine::MachineOperand const> operands) const
+    {
+        std::ignore = _function->append(_block, opcodeOf(pseudo), operands);
+    }
+
+    /// @copydoc emit(Pseudo, std::span<machine::MachineOperand const>) const
+    void emit(Pseudo pseudo, std::initializer_list<machine::MachineOperand> operands) const
+    {
+        std::ignore =
+            _function->append(_block, opcodeOf(pseudo), std::span { operands.begin(), operands.size() });
+    }
+
+  private:
+    machine::MachineFunction* _function;
+    machine::BlockId _block;
+};
+
+/// The width of a float a sequence works on.
+enum class FloatWidth : uint8_t
+{
+    Single, ///< F32: the S forms.
+    Double, ///< F64: the D forms.
+};
+
+/// The forms and constants of the sequences over a float of one width: a row of FloatFormTable.
+struct FloatForms
+{
+    FloatWidth width;       ///< The width; equal to the row's index.
+    OperandWidth bits;      ///< The General register width that holds its bits.
+    Mnemonic compare;       ///< fcmp.
+    Mnemonic select;        ///< fcsel.
+    Mnemonic toGeneral;     ///< fmov of its bits into a General register.
+    Mnemonic toFloat;       ///< fmov of a General register's bits into it.
+    Mnemonic fromImmediate; ///< fmov of an 8-bit float immediate.
+    Mnemonic andImmediate;  ///< and of a bit mask, at bits' width.
+    Mnemonic orr;           ///< orr of two registers, at bits' width.
+    uint64_t signMask;      ///< Its sign bit.
+    uint64_t canonicalNan;  ///< Its canonical NaN: positive, quiet, the payload's top bit alone.
+};
+
+/// Every float width's forms, in FloatWidth order.
+inline constexpr auto FloatFormTable = std::to_array<FloatForms>({
+    { .width = FloatWidth::Single,
+      .bits = OperandWidth::W32,
+      .compare = Mnemonic::FcmpS,
+      .select = Mnemonic::FcselS,
+      .toGeneral = Mnemonic::FmovWS,
+      .toFloat = Mnemonic::FmovSW,
+      .fromImmediate = Mnemonic::FmovSImmediate,
+      .andImmediate = Mnemonic::AndImmediateW,
+      .orr = Mnemonic::OrrW,
+      .signMask = 0x8000'0000,
+      .canonicalNan = 0x7FC0'0000 },
+    { .width = FloatWidth::Double,
+      .bits = OperandWidth::X64,
+      .compare = Mnemonic::FcmpD,
+      .select = Mnemonic::FcselD,
+      .toGeneral = Mnemonic::FmovXD,
+      .toFloat = Mnemonic::FmovDX,
+      .fromImmediate = Mnemonic::FmovDImmediate,
+      .andImmediate = Mnemonic::AndImmediateX,
+      .orr = Mnemonic::OrrX,
+      .signMask = 0x8000'0000'0000'0000,
+      .canonicalNan = 0x7FF8'0000'0000'0000 },
+});
+
+static_assert(std::to_underlying(FloatFormTable[0].width) == 0
+                  && std::to_underlying(FloatFormTable[1].width) == 1,
+              "FloatFormTable must hold Single's forms, then Double's");
+
+/// The forms of @p width.
+[[nodiscard]] constexpr FloatForms const& floatFormsOf(FloatWidth width) noexcept
+{
+    return FloatFormTable[std::to_underlying(width)];
+}
+
+/// The float width of @p type (Require: F32 or F64).
+[[nodiscard]] FloatWidth floatWidthOf(intermediate::Type type) noexcept;
+
+/// The trap at a trap site of @p code, taken on @p condition of the flags before it (Pseudo::TrapIf).
+void trapIf(Writer const& writer, ConditionCode condition, runtime::TrapCode code);
+
+/// The trap at a trap site of @p code, taken when @p value, at @p width, is zero: cbz (Pseudo::TrapIfZero).
+void trapIfZero(Writer const& writer,
+                OperandWidth width,
+                machine::VirtualRegister value,
+                runtime::TrapCode code);
+
+/// The float constant of @p bits at @p width into @p result: fmov's immediate where it stands for the bits
+/// exactly, the zero register's for +0, else the bits synthesized in a General register and moved.
+void floatConstant(Writer const& writer, FloatWidth width, uint64_t bits, machine::VirtualRegister result);
+
+/// @p value, or the canonical NaN of its width when it is a NaN: fcmp of it with itself, fcsel on vs. What
+/// Deterministic mode follows every NaN-producing operation with.
+[[nodiscard]] machine::VirtualRegister canonicalizeNan(Writer const& writer,
+                                                       FloatWidth width,
+                                                       machine::VirtualRegister value);
+
+/// The magnitude of @p magnitude with the sign of @p sign, on their bits through General registers: a NaN
+/// keeps its payload, as Wasm's copysign must.
+[[nodiscard]] machine::VirtualRegister copySign(Writer const& writer,
+                                                FloatWidth width,
+                                                machine::VirtualRegister magnitude,
+                                                machine::VirtualRegister sign);
+
+/// A trapping float-to-integer truncation: its conversion and the open interval it converts.
+struct CheckedTruncation
+{
+    FloatWidth source = FloatWidth::Single; ///< The float it reads.
+    Mnemonic convert = Mnemonic::FcvtzsWS;  ///< fcvtzs or fcvtzu at the result's width.
+    uint64_t lowerBits = 0; ///< The exclusive lower bound's bits (intermediate::TruncationBoundTable).
+    uint64_t upperBits = 0; ///< The exclusive upper bound's bits.
+};
+
+/// The trapping truncation @p truncation of @p value: a NaN traps InvalidConversionToInteger, a value at or
+/// below the lower bound or at or above the upper one IntegerOverflow, in that order, as numerics:: checks;
+/// then fcvtz*, exact on every value left.
+[[nodiscard]] machine::VirtualRegister truncateChecked(Writer const& writer,
+                                                       CheckedTruncation const& truncation,
+                                                       machine::VirtualRegister value);
+
+/// An integer division or remainder: arm64's sdiv and udiv trap on nothing, so the sequence checks.
+struct Division
+{
+    OperandWidth width = OperandWidth::W32;                  ///< The operands' width.
+    Mnemonic divide = Mnemonic::SdivW;                       ///< sdiv or udiv.
+    std::optional<Mnemonic> remainder {};                    ///< msub, for a remainder: a − quotient × b.
+    DivisionOverflow overflow = DivisionOverflow::Unchecked; ///< Whether the minimum by −1 traps.
+};
+
+/// @p a divided by @p b as @p division says: a zero @p b traps IntegerDivideByZero (cbz); under
+/// DivisionOverflow::Trapped, the minimum by −1 traps IntegerOverflow (cmn b, #1; csel of a or 0; cmp of it
+/// with #1, whose subtraction overflows exactly for the minimum; b.vs); then the division, and for a
+/// remainder msub. The minimum rem −1 is 0 with no special case: sdiv gives the minimum, and the minimum less
+/// itself is 0.
+[[nodiscard]] machine::VirtualRegister divide(Writer const& writer,
+                                              Division const& division,
+                                              machine::VirtualRegister a,
+                                              machine::VirtualRegister b);
 
 } // namespace isoline::compiler::arm64

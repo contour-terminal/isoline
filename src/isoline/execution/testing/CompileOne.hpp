@@ -6,6 +6,11 @@
 // CompiledInstance instantiates it in a store of its own through a CompiledExecutor, and calls its functions
 // as an embedder does (runtime::invokeChecked()), or through another trampoline, or runs a stub within a lent
 // budget. Test support, linked into no shipped binary.
+//
+// A compile here may rewrite each function's IR between the passes and selection (IrRewrite), through a
+// target that wraps the real one: IR no translation emits, such as a function stripped of translation's own
+// numeric checks (withoutNumericChecks()), so that what a backend's lowering checks by itself decides a run.
+// The seam is this harness's alone; the Compiler has none.
 
 #include <core/Assert.hpp>
 
@@ -25,6 +30,7 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
@@ -82,16 +88,27 @@ namespace isoline::execution::testing
 inline constexpr auto HarnessLimits =
     runtime::StoreLimits { .maxCallDepth = 500, .maxStackValues = 4'096, .maxNestedInvocations = 4 };
 
+/// A rewrite of each function's IR after the passes, right before selection: what a test compiles IR with
+/// that no translation emits. None for a compile as the engine's.
+using IrRewrite = std::function<void(compiler::intermediate::Function&)>;
+
+/// @p function without the trapIfs translation puts before a numeric instruction (translation's
+/// NumericRules checks): a division's zero divisor and overflowing quotient, a truncation's NaN and
+/// out-of-range operand. The instruction is left to trap by its backend's lowering alone.
+void withoutNumericChecks(compiler::intermediate::Function& function);
+
 /// Compiles @p module for @p config through the Compiler (on a budget no test reaches), and seals it,
 /// registering guard-page code with @p handler (Require: sealed and, for guard-page code, registered).
 /// @param handler The process's fault handler for guard-page code; null for explicit code.
 /// @param memory What seals it; the system's (systemCodeMemory()) when null.
+/// @param rewrite Applied to each function before selection; none for none.
 /// @return The module's code; or the compile error.
 [[nodiscard]] std::expected<std::shared_ptr<CompiledModuleCode const>, compiler::CompileError> compileModule(
     validate::ValidatedModule const& module,
     compiler::CompileConfig const& config,
     std::shared_ptr<FaultHandler> const& handler = nullptr,
-    ICodeMemory* memory = nullptr);
+    ICodeMemory* memory = nullptr,
+    IrRewrite rewrite = {});
 
 /// Whether a store is interrupted before its first call.
 enum class Interruption : uint8_t
@@ -130,11 +147,13 @@ class CompiledInstance
   public:
     /// Compiles @p module for @p config and instantiates it through a CompiledExecutor (Require: the executor
     /// is created, and the instance is).
+    /// @param rewrite Applied to each function before selection (compileModule()); none for none.
     /// @return The instance; or the compile error.
     [[nodiscard]] static std::expected<std::unique_ptr<CompiledInstance>, compiler::CompileError> create(
         std::shared_ptr<validate::ValidatedModule const> module,
         compiler::CompileConfig const& config,
-        InstanceOptions options = {});
+        InstanceOptions options = {},
+        IrRewrite rewrite = {});
 
     CompiledInstance(CompiledInstance const&) = delete;
     CompiledInstance(CompiledInstance&&) = delete;
