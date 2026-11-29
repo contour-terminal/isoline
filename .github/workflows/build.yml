@@ -408,6 +408,7 @@ jobs:
   # extracted, and the extracted tree is cached by the lock, so the ~2 GB archive is fetched once per change
   # of scripts/tools.lock. A failed fetch or check fails the job, and --no-tests=error fails it when the
   # oracle's test is not registered: it never passes by running nothing.
+  # The label is matched whole: ctest -L takes a regular expression, and oracle-nightly (tests/fuzz) is another.
   linux-encoding-oracle:
     name: Linux x86-64 encodings (llvm-mc oracle)
     runs-on: ubuntu-24.04
@@ -448,7 +449,7 @@ jobs:
       - name: Build
         run: cmake --build --preset clang-release --target isoline_encoding_samples
       - name: Check every encoding against llvm-mc
-        run: ctest --test-dir out/clang-release -L oracle --no-tests=error --output-on-failure
+        run: ctest --test-dir out/clang-release -L "^oracle$" --no-tests=error --output-on-failure
 
   macos-clang:
     name: macOS Apple Clang
