@@ -407,6 +407,7 @@ if(ISOLINE_TESTING)
         "Simd|300"
         "SimdKernels"
         "SlotCodec"
+        "SmallStackThread"
         "SpillSlots"
         "StackBounds"
         "Store"
