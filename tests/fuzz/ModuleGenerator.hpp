@@ -19,6 +19,12 @@ struct GeneratorLimits
     uint32_t maxFunctions = 8;          ///< The most functions the module defines; its imports aside.
     uint32_t maxBodyInstructions = 400; ///< The most instructions of a body, operands and ends counted.
     uint32_t maxNesting = 16;           ///< The deepest nesting of blocks, loops, ifs and try_tables.
+    /// The most globals the module defines now and then past its one of each value type: a store's
+    /// instantiation appends every one, which a per-append cost would make quadratic.
+    uint32_t maxExtraGlobals = 32'768;
+    /// The most empty functions it defines now and then past its own: in the store, as many function
+    /// instances.
+    uint32_t maxExtraFunctions = 8'192;
 };
 
 /// The features every generated module validates under: WebAssembly 3.0, and the proposals Isoline runs
@@ -76,6 +82,10 @@ inline constexpr auto HostImports = std::to_array<HostImport>({
 /// more exceptions than the store holds, which sweeps. The module imports per @p mode, and defines two
 /// tables, three memories (the second 64-bit, the third of 1-byte pages), a global of each value type, two
 /// tags, an active and a passive segment of each kind, and exports every function it defines as `f<index>`.
+/// From the entropy left once all of that is built, now and then, a module also gets tails that only add
+/// entities after every other: a fused pair whose operands are the values of one call or block (a mul and the
+/// add of its product, an add and the load of its sum), and up to GeneratorLimits::maxExtraGlobals globals
+/// and maxExtraFunctions empty functions. An input written before the tails builds the module it did.
 /// The same entropy builds the same module; when the entropy runs out, every open block is closed and the
 /// module ends there, so an empty entropy builds a module of one empty function. Termination is not
 /// guaranteed: loops count down, but calls may recurse, so the runner's maxSteps bounds it.

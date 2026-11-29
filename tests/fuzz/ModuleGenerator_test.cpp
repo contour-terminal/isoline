@@ -380,7 +380,8 @@ TEST_CASE("ModuleGenerator.boundedOutput")
             auto const module = generateModule(entropy, limits);
             CHECK(module.size() <= maxModuleBytes(limits));
             auto const validated = loaded(module, limits.maxBodyInstructions);
-            CHECK(validated->module().code.size() <= limits.maxFunctions);
+            // The tails add the fused run's two functions and the extra ones.
+            CHECK(validated->module().code.size() <= limits.maxFunctions + 2 + limits.maxExtraFunctions);
             for (auto const& function: validated->module().code)
             {
                 CHECK(function.body.size() <= maxFunctionInstructions(limits));
@@ -479,4 +480,48 @@ TEST_CASE("ModuleGenerator.oracleModeImportsNothing")
         }
     }
     CHECK(numberParams > 0);
+}
+
+TEST_CASE("ModuleGenerator.tailsReachFusedRunsAndWideModules")
+{
+    // Inputs of the differential target's -max_len (8 KiB): now and then the entropy left after the module's
+    // own entities builds the tails. A fused pair over one entry of a call's or a block's values, which
+    // lowering once read before its stack's buffer; and thousands of globals and functions, which a store
+    // appending them at a cost per append instantiated in quadratic time.
+    constexpr auto Seeds = uint32_t { 200 };
+    constexpr auto Wide = std::size_t { 1'000 };
+    auto fusedRuns = 0;
+    auto wideGlobals = 0;
+    auto wideFunctions = 0;
+    for (auto const index: std::views::iota(uint32_t { 0 }, Seeds))
+    {
+        auto const module =
+            generateModule(randomBytes(std::size_t { 8 } << 10, 1'000 + index), GeneratorLimits {});
+        auto const validated = loaded(module, index);
+        auto const& decoded = validated->module();
+        if (decoded.globals.size() > Wide)
+            ++wideGlobals;
+        if (decoded.code.size() > Wide)
+            ++wideFunctions;
+        for (auto const& function: decoded.code)
+        {
+            auto const& body = function.body;
+            if (body.size() < 4)
+                continue;
+            // ... call or end, then the pair, then the body's end.
+            auto const before = body[body.size() - 4].opcode;
+            auto const first = body[body.size() - 3].opcode;
+            auto const second = body[body.size() - 2].opcode;
+            auto const fusedPair = (first == binary::Opcode::I32Mul && second == binary::Opcode::I32Add)
+                                   || (first == binary::Opcode::I64Mul && second == binary::Opcode::I64Add)
+                                   || (first == binary::Opcode::I32Add && second == binary::Opcode::I32Load);
+            if (fusedPair && (before == binary::Opcode::Call || before == binary::Opcode::End))
+                ++fusedRuns;
+        }
+    }
+    INFO("fused runs " << fusedRuns << ", wide globals " << wideGlobals << ", wide functions "
+                       << wideFunctions);
+    CHECK(fusedRuns > 0);
+    CHECK(wideGlobals > 0);
+    CHECK(wideFunctions > 0);
 }

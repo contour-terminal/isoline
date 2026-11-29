@@ -1953,6 +1953,89 @@ namespace
     /// its entries in both element segments, its body's size and its locals' runs.
     constexpr auto PerFunctionBytes = uint64_t { 160 };
 
+    /// What maxModuleBytes() allows for the fused-run tail (appendFusedRun()): its three types, its two
+    /// functions of at most three constants and a block each, and its export.
+    constexpr auto FusedRunBytes = uint64_t { 256 };
+    /// The most instructions a fused-run function's body holds, its end counted: a constant below the run,
+    /// the block, its values and its end (or the call), the pair, the end.
+    constexpr auto FusedRunInstructions = uint64_t { 8 };
+    /// What it allows per extra global: its type, mutability and i32.const 0, end.
+    constexpr auto PerExtraGlobalBytes = uint64_t { 8 };
+    /// What it allows per extra function: its type index and an empty body of its size, no locals and end.
+    constexpr auto PerExtraFunctionBytes = uint64_t { 8 };
+
+    /// A fused pair of FusedRunRows over the values of one call or block: lowering decides a fusion on the
+    /// stack's values, of which one entry may hold several.
+    struct FusedRunRow
+    {
+        binary::ValueType type; ///< The operands' type.
+        Bytes pair;             ///< The fused instructions: the mul and the add, or the add and a load.
+    };
+
+    /// The fused pairs a run of values feeds: i32 and i64 mul and add, and i32.add before an i32.load of
+    /// memory 0 (alignment 2, offset 0).
+    [[nodiscard]] std::span<FusedRunRow const> fusedRunRows()
+    {
+        static auto const rows = std::to_array<FusedRunRow>({
+            { .type = binary::I32, .pair = { 0x6C, 0x6A } },
+            { .type = binary::I64, .pair = { 0x7E, 0x7C } },
+            { .type = binary::I32, .pair = { 0x6A, 0x28, 0x02, 0x00 } },
+        });
+        return rows;
+    }
+
+    /// Appends a function of no params and one result whose fused pair takes the values of one call of a
+    /// helper, or of one block, as one stack entry: all three operands, or the two last beside a constant
+    /// below them. The helper and the types come after every other function and type, so that nothing before
+    /// them moves.
+    /// @param types The module's types so far; the new ones follow them.
+    /// @param functions The module's functions so far, its imports counted; the helper is function @p
+    /// functions, the fused function, exported, the one after it.
+    void appendFusedRun(binary::testing::ModuleBuilder& builder,
+                        Entropy& entropy,
+                        uint32_t types,
+                        uint32_t functions)
+    {
+        auto const& row = entropy.pick(fusedRunRows());
+        // A load's pair takes two operands, an add's address and its offset; a mul and add three.
+        auto const operands = row.pair.size() == 2 ? uint32_t { 3 } : uint32_t { 2 };
+        auto const inRun = operands - entropy.below(2); // all of them, or all but the lowest
+        auto const constant = [&] {
+            auto bytes =
+                Bytes { row.type.kind == binary::ValueKind::I32 ? uint8_t { 0x41 } : uint8_t { 0x42 } };
+            // Small values, so that a load's address stays within memory 0 now and then.
+            std::ranges::copy(binary::testing::encodeS64(static_cast<int64_t>(entropy.below(256))),
+                              std::back_inserter(bytes));
+            return bytes;
+        };
+        auto values = Bytes {};
+        for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, inRun))
+            std::ranges::copy(constant(), std::back_inserter(values));
+        auto const result = row.pair.size() == 2 ? row.type : binary::I32;
+        builder.type(binary::FuncType { .params = {}, .results = std::vector(inRun, row.type) });
+        builder.type(binary::FuncType { .params = {}, .results = { result } });
+        auto body = Bytes {};
+        if (inRun < operands)
+            body = constant();
+        // The helper returns the run's values; the fused function calls it, or pushes them from a block.
+        builder.function(types, {}, values);
+        if (entropy.isOneIn(2))
+        {
+            body.push_back(0x10); // call the helper
+            std::ranges::copy(binary::testing::encodeU32(functions), std::back_inserter(body));
+        }
+        else
+        {
+            body.push_back(0x02); // block of the run's type
+            std::ranges::copy(binary::testing::encodeS64(types), std::back_inserter(body));
+            std::ranges::copy(values, std::back_inserter(body));
+            body.push_back(0x0B);
+        }
+        std::ranges::copy(row.pair, std::back_inserter(body));
+        builder.function(types + 1, {}, std::move(body));
+        builder.exportFunction("f" + std::to_string(functions + 1), functions + 1);
+    }
+
 } // namespace
 
 uint64_t maxFunctionInstructions(GeneratorLimits const& limits) noexcept
@@ -1965,7 +2048,12 @@ uint64_t maxModuleBytes(GeneratorLimits const& limits) noexcept
 {
     auto const perFunction = saturatingSum(
         PerFunctionBytes, saturatingProduct(maxFunctionInstructions(limits), MaxInstructionBytes));
-    return saturatingSum(FixedModuleBytes, saturatingProduct(limits.maxFunctions, perFunction));
+    auto const tails =
+        saturatingSum(FusedRunBytes,
+                      saturatingSum(saturatingProduct(limits.maxExtraGlobals, PerExtraGlobalBytes),
+                                    saturatingProduct(limits.maxExtraFunctions, PerExtraFunctionBytes)));
+    return saturatingSum(saturatingSum(FixedModuleBytes, saturatingProduct(limits.maxFunctions, perFunction)),
+                         tails);
 }
 
 std::vector<std::byte> generateModule(std::span<std::byte const> entropyBytes, GeneratorLimits const& limits)
@@ -2075,6 +2163,26 @@ std::vector<std::byte> generateModule(std::span<std::byte const> entropyBytes,
     std::ranges::copy(u32(static_cast<uint32_t>(passiveData.size())), std::back_inserter(passiveSegment));
     passiveSegment.insert(passiveSegment.end(), passiveData.begin(), passiveData.end());
     builder.data(std::move(passiveSegment));
+
+    // The tails, from the entropy left: none once it ran out, so that an input written before them builds the
+    // module it did.
+    if (!entropy.isExhausted() && maxFunctionInstructions(limits) >= FusedRunInstructions
+        && entropy.isOneIn(2))
+        appendFusedRun(builder, entropy, static_cast<uint32_t>(layout.types.size()), functions);
+    if (!entropy.isExhausted() && entropy.isOneIn(8))
+    {
+        for ([[maybe_unused]] auto const index:
+             std::views::iota(uint32_t { 0 }, entropy.below(limits.maxExtraGlobals + 1)))
+            builder.global(
+                binary::GlobalType { .type = binary::I32, .mutability = binary::Mutability::Const },
+                { 0x41, 0x00 });
+    }
+    if (!entropy.isExhausted() && entropy.isOneIn(8))
+    {
+        for ([[maybe_unused]] auto const index:
+             std::views::iota(uint32_t { 0 }, entropy.below(limits.maxExtraFunctions + 1)))
+            builder.function(EmptyType, {}, {});
+    }
     return builder.build();
 }
 
