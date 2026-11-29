@@ -19,6 +19,13 @@ endif()
 # TEST: an unhandled exception ends it with its code rather than opening a dialog (core::testing_dialogs).
 isoline_apply_target_policy(isoline_fault_probe TEST)
 
+# The branch-target probe (src/isoline/execution/testing/BranchTargetProbe.cpp): built everywhere, run where
+# PROT_BTI exists (Linux arm64, below).
+add_executable(isoline_branch_target_probe
+               "${PROJECT_SOURCE_DIR}/src/isoline/execution/testing/BranchTargetProbe.cpp")
+target_link_libraries(isoline_branch_target_probe PRIVATE isoline::core)
+isoline_apply_target_policy(isoline_branch_target_probe TEST)
+
 find_package(Python3 COMPONENTS Interpreter)
 if(NOT Python3_Interpreter_FOUND)
     return()
@@ -41,6 +48,10 @@ set(faultProbeTests
     # Where compiled code runs: a host function's fault under guard-page code on the stack chains.
     "hostFaultDuringAGuestCallStillChains|POSIX_COMPILED|host-fault-in-host-call|signal:SEGV|-|the_guest's_fault_trapped"
     "hostFaultDuringAGuestCallStillChains|WINDOWS_COMPILED|host-fault-in-host-call|windows:0xC0000005|-|the_guest's_fault_trapped"
+    # Sealed code is never writable to the thread that sealed it, on any platform row: the write faults,
+    # SIGSEGV or (macOS, behind MAP_JIT's toggle) SIGBUS, after the positive control ran the code.
+    "writeToSealedCodeFaults|POSIX|write-sealed-code|signal:SEGV,signal:BUS|-|the_sealed_code_ran"
+    "writeToSealedCodeFaults|WINDOWS|write-sealed-code|windows:0xC0000005|-|the_sealed_code_ran"
     "chainsToAPreviousSigInfoHandler|POSIX|chain-to-siginfo|exit:42|-|-"
     "chainAppliesThePreviousMask|POSIX|chain-to-siginfo-with-mask|exit:44|-|-"
     "chainsToAPlainHandler|POSIX|chain-to-plain|exit:43|-|-"
@@ -109,3 +120,32 @@ foreach(row IN LISTS faultProbeTests)
     set_tests_properties(fault.${testName} PROPERTIES LABELS "faults;guardpages" TIMEOUT 60
                          ENVIRONMENT "${environment}")
 endforeach()
+
+# PlatformCodeMemory.btiEnforcedUnderQemu: an indirect branch to a target without a `bti j` pad, in code sealed
+# with PROT_BTI, raises SIGILL; one to a padded target lands; and .enforceable says whether this system can
+# enforce the pads at all. Probe first, then require: the probe binary asks the processor (HWCAP2_BTI), and
+# where BTI is there a seal that leaves the pads unenforced fails, never skips. On Linux arm64 only. Cross-
+# compiled, qemu runs it on its `max` CPU, which has BTI: there no skip is allowed at all, so a skip fails the
+# test. Natively, a processor without BTI skips, visibly (SkipStatus 4).
+get_property(faultProbePlatformRow GLOBAL PROPERTY ISOLINE_PLATFORM_ROW)
+if(faultProbePlatformRow STREQUAL "Linux|Arm64")
+    set(branchTargetSkip --skip-status 4)
+    if(CMAKE_CROSSCOMPILING_EMULATOR)
+        set(branchTargetSkip)
+    endif()
+    foreach(row IN ITEMS "enforceable|exit:0" "padless|signal:ILL" "padded|exit:0")
+        string(REPLACE "|" ";" fields "${row}")
+        list(GET fields 0 scenario)
+        list(GET fields 1 expectation)
+        add_test(NAME PlatformCodeMemory.btiEnforcedUnderQemu.${scenario}
+                 COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/expect_fault.py"
+                         --expect ${expectation} ${branchTargetSkip} --timeout 20
+                         -- ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:isoline_branch_target_probe> ${scenario})
+        set_tests_properties(PlatformCodeMemory.btiEnforcedUnderQemu.${scenario} PROPERTIES
+                             LABELS unit TIMEOUT 60 ENVIRONMENT "QEMU_CPU=max")
+        if(branchTargetSkip)
+            set_tests_properties(PlatformCodeMemory.btiEnforcedUnderQemu.${scenario} PROPERTIES
+                                 SKIP_RETURN_CODE 4)
+        endif()
+    endforeach()
+endif()

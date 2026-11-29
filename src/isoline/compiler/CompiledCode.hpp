@@ -8,6 +8,7 @@
 
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/FaultSite.hpp>
+#include <isoline/compiler/IndirectTargets.hpp>
 
 namespace isoline::compiler
 {
@@ -34,9 +35,9 @@ struct CodeRange
 /// It holds no pointer and no absolute address: the code is position independent (calls within it are
 /// rel32, jump tables RIP-relative, runtime addresses come through ExecutionState and InstanceContext), so
 /// the same bytes run wherever they are sealed, and P8 serializes the struct as it is. Its layout, in code
-/// order: a pad no entry lies in, every function of the code section, the entry trampoline with its trap
-/// exit, then one entry adapter per function. Equal input and configuration give an equal CompiledCode, byte
-/// for byte (Compiler.isDeterministic).
+/// order: a pad no entry lies in, every function of the code section, a pad to CallTargetAlignment, the entry
+/// trampoline with its trap exit, then one entry adapter per function. Equal input and configuration give an
+/// equal CompiledCode, byte for byte (Compiler.isDeterministic).
 struct CompiledCode
 {
     CompileConfig config; ///< How it was compiled: its target, mode, guard and caps.
@@ -65,6 +66,9 @@ struct CompiledCode
     /// codeOffset, unique, offsets into code: where the fault handler turns a fault into the site's trap.
     /// Empty in explicit mode.
     std::vector<FaultSite> faultSites;
+    /// Which landing pads the code carries at its indirect branch targets, which sealing may enforce
+    /// (execution::SealRequest::branchTargets): none until P6's arm64 rows emit BTI pads.
+    BranchTargetEnforcement branchTargets = BranchTargetEnforcement::None;
 
     /// Whether both are the same code with the same metadata.
     [[nodiscard]] bool operator==(CompiledCode const&) const = default;
@@ -83,10 +87,12 @@ class ICodeSealer
     ICodeSealer& operator=(ICodeSealer&&) = delete;
     virtual ~ICodeSealer() = default;
 
-    /// Seals @p code, a module's whole code; an implementation keeps its outcome, which the compile does not
-    /// read (a sealing failure is the engine's, not a compile error).
+    /// Seals @p code, a module's whole code, as @p compiled describes it (its call targets, landing pads and
+    /// unwind table); an implementation keeps its outcome, which the compile does not read (a sealing failure
+    /// is the engine's, not a compile error).
     /// @param code The code, valid for the call only.
-    virtual void seal(std::span<std::byte const> code) = 0;
+    /// @param compiled Its metadata; its code is empty.
+    virtual void seal(std::span<std::byte const> code, CompiledCode const& compiled) = 0;
 };
 
 } // namespace isoline::compiler

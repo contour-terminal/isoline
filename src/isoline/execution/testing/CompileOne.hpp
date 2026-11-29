@@ -74,11 +74,13 @@ inline constexpr auto HarnessLimits =
 /// Compiles @p module for @p config through the Compiler (on a budget no test reaches), and seals it,
 /// registering guard-page code with @p handler (Require: sealed and, for guard-page code, registered).
 /// @param handler The process's fault handler for guard-page code; null for explicit code.
+/// @param memory What seals it; the system's (systemCodeMemory()) when null.
 /// @return The module's code; or the compile error.
 [[nodiscard]] std::expected<std::shared_ptr<CompiledModuleCode const>, compiler::CompileError> compileModule(
     validate::ValidatedModule const& module,
     compiler::CompileConfig const& config,
-    std::shared_ptr<FaultHandler> const& handler = nullptr);
+    std::shared_ptr<FaultHandler> const& handler = nullptr,
+    ICodeMemory* memory = nullptr);
 
 /// Whether a store is interrupted before its first call.
 enum class Interruption : uint8_t
@@ -106,6 +108,9 @@ struct InstanceOptions
     /// The process's fault handler, which guard-page code registers with (Require: set for it). The store of
     /// guard-page code reserves its memories with the code's layout (runtime::ReservedMemoryAllocator).
     std::shared_ptr<FaultHandler> faultHandler {};
+    /// What seals the code; the system's (systemCodeMemory()) when null. Referenced, so it must outlive the
+    /// instance.
+    ICodeMemory* codeMemory = nullptr;
 };
 
 /// A compiled module instantiated in a store of its own, run by a CompiledExecutor of its config's mode.

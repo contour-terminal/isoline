@@ -13,6 +13,7 @@
 #include <new>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -224,6 +225,11 @@ namespace
                     return std::unexpected { capped.error() };
             }
             _current = std::nullopt;
+            // The trampoline is a call target (CallTargetAlignment); the pad, like the leading one, never
+            // runs.
+            static constexpr auto Pad = std::array<uint8_t, CallTargetAlignment> {};
+            buffer.emit(std::span { Pad }.first(
+                (CallTargetAlignment - (buffer.offset() % CallTargetAlignment)) % CallTargetAlignment));
             auto const trampoline = buffer.offset();
             _target.emitEntryTrampoline(buffer, labels.trapExit);
             if (auto const capped = checkCap(buffer, buffer.offset() - trampoline, std::nullopt); !capped)
@@ -264,14 +270,8 @@ namespace
             for (auto const codeIndex: std::views::iota(uint32_t { 0 }, functionCount))
                 frameCosts.push_back(_module.frameCost(codeIndex));
             auto const bytes = std::as_bytes(buffer.bytes());
-            // Sealed from the buffer, the code is never copied: the copy would lie outside the budget.
-            auto code = std::vector<std::byte> {};
-            if (_sealer != nullptr)
-                _sealer->seal(bytes);
-            else
-                code.assign(bytes.begin(), bytes.end());
-            return CompiledCode { .config = _config,
-                                  .code = std::move(code),
+            auto compiled = CompiledCode { .config = _config,
+                                  .code = {},
                                   .codeBytes = narrowedOffset(bytes.size()),
                                   .functionOffsets = narrowed(functions),
                                   .adapterOffsets = narrowed(adapters),
@@ -283,6 +283,12 @@ namespace
                                   .dataRanges = dataRangesOf(buffer),
                                   .faultSites = std::vector<FaultSite>(buffer.faultSites().begin(),
                                                                        buffer.faultSites().end()) };
+            // Sealed from the buffer, the code is never copied: the copy would lie outside the budget.
+            if (_sealer != nullptr)
+                _sealer->seal(bytes, compiled);
+            else
+                compiled.code.assign(bytes.begin(), bytes.end());
+            return compiled;
         }
 
         /// Compiles the function of @p codeIndex at the buffer's offset, its bound reserved first.

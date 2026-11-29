@@ -31,6 +31,7 @@
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/execution/testing/SystemCodeMemory.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
@@ -41,11 +42,12 @@ using isoline::compiler::EntryTrampoline;
 using isoline::compiler::machine::OperatingSystemAbi;
 using isoline::compiler::machine::PhysicalRegister;
 using isoline::compiler::machine::TargetDescription;
-using isoline::execution::PortableCodeMemory;
+using isoline::execution::SealRequest;
 using isoline::execution::testing::CompiledInstance;
 using isoline::execution::testing::hostConfig;
 using isoline::execution::testing::hostRunsCompiledCode;
 using isoline::execution::testing::moduleOf;
+using isoline::execution::testing::systemCodeMemory;
 using isoline::runtime::F32;
 using isoline::runtime::F64;
 using isoline::runtime::I32;
@@ -191,7 +193,7 @@ class SentinelThunk
         // Off the mapping's first bytes, as every entry is (UBSan reads before an indirect call's target).
         auto padded = std::vector<std::byte>(16, std::byte { 0xcc });
         std::ranges::copy(std::as_bytes(buffer.bytes()), std::back_inserter(padded));
-        auto sealed = PortableCodeMemory {}.seal(padded);
+        auto sealed = systemCodeMemory().seal(SealRequest { .code = padded });
         REQUIRE(sealed.has_value());
         _sealed = std::move(*sealed);
     }
@@ -436,7 +438,7 @@ TEST_CASE("Trampoline.entryOverheadCoversTheEntry")
     REQUIRE_FALSE(assembler.failure().has_value());
     auto padded = std::vector<std::byte>(16, std::byte { 0xcc });
     std::ranges::copy(std::as_bytes(buffer.bytes()), std::back_inserter(padded));
-    auto sealed = PortableCodeMemory {}.seal(padded);
+    auto sealed = systemCodeMemory().seal(SealRequest { .code = padded });
     REQUIRE(sealed.has_value());
     auto const* recorder = (*sealed)->code().subspan(16).data();
     auto const target = x64::X64Target::create(hostConfig(Deterministic, {}).target);

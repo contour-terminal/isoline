@@ -220,6 +220,25 @@ TEST_CASE("VirtualMemory.branchTargetsFollowThePlatformRow")
     REQUIRE(memory.release(*reservation).has_value());
 }
 
+TEST_CASE("VirtualMemory.markedCallTargetsNeedAControlFlowGuard")
+{
+    // ReadExecuteMarkedCallTargets is PAGE_TARGETS_NO_UPDATE on Windows, which only a Control Flow Guard
+    // enforcing process takes (Windows CI, P7 Task 4: wine may reject the flag), and a refusal without a
+    // system call (code 0) on every platform without one.
+    if (ThisPlatform.controlFlowGuard != ControlFlowGuardKind::None)
+        SKIP("Windows takes PAGE_TARGETS_NO_UPDATE under Control Flow Guard only");
+    auto memory = SystemVirtualMemory {};
+    auto const reservation = memory.reserve(memory.allocationGranularity());
+    REQUIRE(reservation.has_value());
+    auto const page = Region { .base = reservation->base, .bytes = memory.pageSize() };
+    REQUIRE(memory.protect(page, Protection::ReadWrite).has_value());
+    auto const sealed = memory.protect(page, Protection::ReadExecuteMarkedCallTargets);
+    REQUIRE_FALSE(sealed.has_value());
+    CHECK(sealed.error()
+          == VirtualMemoryFailure { .error = VirtualMemoryError::CallTargetsUnsupported, .systemCode = 0 });
+    REQUIRE(memory.release(*reservation).has_value());
+}
+
 TEST_CASE("VirtualMemory.largeReservationCommitsNothing", "[guardpages][memory]")
 {
     // A Wasmtime-parity reservation (4 GiB + a 32 MiB guard) is address space only; committing part of it

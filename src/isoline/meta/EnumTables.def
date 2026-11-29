@@ -82,7 +82,7 @@ ISOLINE_LAST_ENUMERATOR(platform::LastControlFlowGuardKind, "a column of Platfor
 ISOLINE_LAST_ENUMERATOR(platform::LastUnwindRegistrationKind, "a column of PlatformTable; no table is indexed by it")
 ISOLINE_LAST_ENUMERATOR(platform::LastDecommitKind, "a column of PlatformTable; no table is indexed by it")
 ISOLINE_LAST_ENUMERATOR(platform::LastPageAccess, "a column of ProtectionTable; no table is indexed by it")
-ISOLINE_LAST_ENUMERATOR(platform::LastBranchTargetEnforcement, "a column of ProtectionTable; no table is indexed by it")
+ISOLINE_LAST_ENUMERATOR(compiler::LastBranchTargetEnforcement, "a column of ProtectionTable; no table is indexed by it")
 ISOLINE_LAST_ENUMERATOR(platform::LastCommitment, "a column of ProtectionTable; no table is indexed by it")
 ISOLINE_LAST_ENUMERATOR(platform::LastInstructionCacheInvalidation, "a column of InstructionCacheTable; no table is indexed by it")
 ISOLINE_LAST_ENUMERATOR(platform::LastOtherThreadSynchronization, "a column of InstructionCacheTable; no table is indexed by it")

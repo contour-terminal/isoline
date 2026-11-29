@@ -45,6 +45,8 @@ set(ISOLINE_PLATFORM_SOURCE_ROWS
     "core|AlternateStack|*|*|AlternateStackPosix.cpp"
     "core|AuxiliaryVector|Linux|*|AuxiliaryVectorLinux.cpp"
     "core|AuxiliaryVector|*|*|AuxiliaryVectorNone.cpp"
+    "core|ControlFlowGuard|*|*|ControlFlowGuardNone.cpp"
+    "core|UnwindRegistration|*|*|UnwindRegistrationNone.cpp"
     "test|BackedMemory|Windows|*|testing/BackedMemoryWindows.cpp"
     "test|BackedMemory|*|*|testing/BackedMemoryPosix.cpp")
 

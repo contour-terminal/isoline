@@ -49,12 +49,13 @@
 #include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/testing/FaultHandlerAccess.hpp>
+#include <isoline/execution/testing/SystemCodeMemory.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
 #include <isoline/interpreter/Lowering.hpp>
-#include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/platform/FaultInterception.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/HostFunction.hpp>
@@ -517,9 +518,10 @@ namespace
         auto compiled = compiler.compile(module);
         if (!compiled)
             return std::unexpected { refusalOf(compiled.error()) };
-        auto memory = execution::PortableCodeMemory {};
         auto sealed = execution::CompiledModuleCode::create(
-            std::make_shared<compiler::CompiledCode const>(std::move(*compiled)), memory, bounds.handler);
+            std::make_shared<compiler::CompiledCode const>(std::move(*compiled)),
+            execution::testing::systemCodeMemory(),
+            bounds.handler);
         if (!sealed)
             return std::unexpected { LoweringRefusal::Refused };
         return std::shared_ptr<runtime::ModuleCode const> { std::move(*sealed) };

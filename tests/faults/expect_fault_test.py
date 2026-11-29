@@ -53,6 +53,12 @@ class ExpectFaultTest(unittest.TestCase):
         self.assertEqual(expect("--expect", "exit:3", "--output", "the handler ran", child=child), 0)
         self.assertEqual(expect("--expect", "exit:3", "--output", "another", child=child), 1)
 
+    def test_skip_status(self):
+        # The skip status passes through, whatever was expected; any other ending is judged as before.
+        self.assertEqual(expect("--expect", "signal:ILL", "--skip-status", "4", child="raise SystemExit(4)"), 4)
+        self.assertEqual(expect("--expect", "exit:0", "--skip-status", "4", child="pass"), 0)
+        self.assertEqual(expect("--expect", "exit:0", "--skip-status", "4", child="raise SystemExit(5)"), 1)
+
     def test_malformed(self):
         self.assertEqual(expect("--expect", "status:3", child="pass"), 2)
         self.assertEqual(expect("--expect", "signal:NOSUCH", child="pass"), 2)

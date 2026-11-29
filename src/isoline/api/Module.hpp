@@ -17,6 +17,7 @@
 #include <isoline/api/Types.hpp>
 #include <isoline/binary/DecodeError.hpp>
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/execution/CodeMemory.hpp>
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/validate/ValidationError.hpp>
@@ -369,6 +370,12 @@ class Module
     /// @return The interpreter's lowered module, the compiled engine's execution::CompiledModuleCode; null
     ///         for the reference engine.
     [[nodiscard]] std::shared_ptr<runtime::ModuleCode const> const& code() const noexcept;
+
+    /// Whether the platform enforces the branch-target landing pads of its code (arm64 BTI), as the compiled
+    /// engine sealed it: a property of the sealing on this system, which the engine's identity leaves out.
+    /// @return The compiled code's state (execution::CompiledModuleCode::branchTargets()); NotRequested for
+    ///         the interpreters, whose code carries no pads.
+    [[nodiscard]] execution::BranchTargetState branchTargets() const noexcept;
 
   private:
     friend class Store;

@@ -700,6 +700,64 @@ jobs:
       - name: Test
         run: ctest --preset macos-clang --output-on-failure
 
+  # macOS under a hardened runtime with com.apple.security.cs.allow-jit alone, on both architectures (P7 Task 3):
+  # the code memory's MAP_JIT rows, the per-thread toggle on arm64 and the RW -> RX protection on Intel, each
+  # sealing and running code where the system enforces the entitlement.
+  macos-hardened-jit:
+    name: macOS hardened runtime, allow-jit (${{ matrix.architecture }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - architecture: arm64
+            runner: macos-15
+          - architecture: x86-64
+            runner: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ninja
+        run: brew install ninja
+      - name: Configure
+        run: cmake --preset macos-clang
+      - name: Build
+        run: cmake --build --preset macos-clang --target isoline_test isoline_fault_probe
+      # Both binaries that seal code: the suite, and the fault probe whose write to sealed code must fault.
+      - name: Sign with the hardened runtime and allow-jit only
+        run: |
+          for binary in out/macos-clang/src/isoline/isoline_test out/macos-clang/tests/faults/isoline_fault_probe; do
+            codesign --force --sign - --options runtime \
+              --entitlements tests/platform/allow-jit.entitlements "$binary"
+          done
+      # A check, not a print: each binary carries the hardened runtime flag, and its entitlements are exactly
+      # allow-jit, so the run below proves that allow-jit alone suffices.
+      - name: Check the hardened runtime and the allow-jit entitlement
+        run: |
+          set -euo pipefail
+          for binary in out/macos-clang/src/isoline/isoline_test out/macos-clang/tests/faults/isoline_fault_probe; do
+            codesign --display --verbose=2 "$binary" > signature.txt 2>&1
+            cat signature.txt
+            if ! grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime[^)]*\)' signature.txt; then
+              echo "::error::$binary is not signed with the hardened runtime"
+              exit 1
+            fi
+            codesign --display --entitlements - --xml "$binary" > entitlements.plist
+            if ! grep -q '<key>com.apple.security.cs.allow-jit</key>' entitlements.plist; then
+              echo "::error::$binary lacks the com.apple.security.cs.allow-jit entitlement"
+              exit 1
+            fi
+            python3 -I -c 'import plistlib, sys
+          entitlements = plistlib.load(open(sys.argv[1], "rb"))
+          sys.exit(0 if entitlements == {"com.apple.security.cs.allow-jit": True} else f"entitlements beyond allow-jit: {entitlements}")' entitlements.plist
+          done
+      - name: Platform code memory under the hardened runtime
+        run: out/macos-clang/src/isoline/isoline_test "PlatformCodeMemory.*"
+      - name: A write to sealed code faults under the hardened runtime
+        run: >
+          ctest --test-dir out/macos-clang --output-on-failure --no-tests=error
+          -R '^fault\.writeToSealedCodeFaults$'
+
   # macOS x86-64, compiled on the arm64 runner: the native fault context and the interception of the one
   # macOS architecture no runner of this workflow runs (P7 Task 13). Compile only.
   macos-x86_64-compile:

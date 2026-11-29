@@ -118,7 +118,10 @@ namespace
       public:
         explicit CodeMemorySealer(execution::ICodeMemory& memory) noexcept: _memory { memory } {}
 
-        void seal(std::span<std::byte const> code) override { _sealed = _memory.seal(code); }
+        void seal(std::span<std::byte const> code, compiler::CompiledCode const& compiled) override
+        {
+            _sealed = _memory.seal(execution::sealRequestOf(compiled, code));
+        }
 
         /// The sealed code, or why the code memory refused it (Require: seal() ran, as every compiled
         /// module's compile calls it).
@@ -140,12 +143,19 @@ namespace
     constexpr auto UnavailableOfCodeMemoryError = std::to_array<EngineUnavailableReason>({
         EngineUnavailableReason::CodeMemoryRefused, // MapRefused
         EngineUnavailableReason::CodeMemoryRefused, // ProtectRefused
+        EngineUnavailableReason::CodeMemoryRefused, // InstructionCacheSyncRefused
+        EngineUnavailableReason::CodeMemoryRefused, // ControlFlowGuardRefused
+        EngineUnavailableReason::CodeMemoryRefused, // UnwindRegistrationRefused
+        EngineUnavailableReason::NoBackendForHost,  // Unavailable
         EngineUnavailableReason::CodeRegistryFull,  // RegistryFull
     });
 
-    static_assert(UnavailableOfCodeMemoryError.size()
-                      == std::to_underlying(execution::CodeMemoryError::RegistryFull) + std::size_t { 1 },
-                  "one EngineUnavailableReason per CodeMemoryError, in its order");
+    static_assert(
+        UnavailableOfCodeMemoryError.size()
+                == std::to_underlying(execution::LastCodeMemoryError) + std::size_t { 1 }
+            && UnavailableOfCodeMemoryError[std::to_underlying(execution::CodeMemoryError::RegistryFull)]
+                   == EngineUnavailableReason::CodeRegistryFull,
+        "one EngineUnavailableReason per CodeMemoryError, in its order");
 
     /// How the compiled engine bounds-checks under @p config: explicitly, or by guard pages of its layout.
     [[nodiscard]] compiler::CompileConfig compileConfigOf(EngineConfig const& config,
@@ -178,8 +188,9 @@ namespace
                 : runtime::CountingArena { config.load.maxCompileBytes, *std::pmr::new_delete_resource() };
         auto const compiler =
             compiler::Compiler { compileConfigOf(config, target), target, arena, cancellation };
-        auto fallback = execution::PortableCodeMemory {};
-        auto sealer = CodeMemorySealer { config.codeMemory != nullptr ? *config.codeMemory : fallback };
+        // Engine's constructor gives every compiled engine one.
+        Require(config.codeMemory != nullptr);
+        auto sealer = CodeMemorySealer { *config.codeMemory };
         auto compiled = compiler.compile(module, sealer);
         if (!compiled)
             return std::unexpected { loadErrorOf(compiled.error()) };

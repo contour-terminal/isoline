@@ -106,6 +106,8 @@ if(isolinePlatformError)
     message(FATAL_ERROR "${isolinePlatformError} (CMake names the target system '${CMAKE_SYSTEM_NAME}')")
 endif()
 message(STATUS "[isoline] platform row: ${ISOLINE_PLATFORM_SYSTEM}, ${ISOLINE_PLATFORM_ARCHITECTURE}")
+# For the directories that register tests by platform row (tests/faults: the branch-target probe's rows).
+set_property(GLOBAL PROPERTY ISOLINE_PLATFORM_ROW "${ISOLINE_PLATFORM_SYSTEM}|${ISOLINE_PLATFORM_ARCHITECTURE}")
 message(STATUS "[isoline] float control row: ${isolineFloatControl}")
 message(STATUS "[isoline] host target: ${ISOLINE_HOST_ARCHITECTURE}, ${ISOLINE_HOST_OPERATING_SYSTEM_ABI}")
 add_library(isoline::core ALIAS isoline_core)
@@ -555,7 +557,6 @@ if(ISOLINE_TESTING)
         "CodeBuffer"
         "CodeDump"
         "CodeMap"
-        "CodeMemory"
         "CodeRegistry"
         "CompileCancellation"
         "CompileConfig"
@@ -637,6 +638,7 @@ if(ISOLINE_TESTING)
         "OperationTable|interpreter"
         "Optimization|300"
         "ParallelMoves"
+        "PlatformCodeMemory"
         "PlatformTable"
         "PollGate"
         "PolledGrowth"

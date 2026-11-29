@@ -204,8 +204,9 @@ TEST_CASE("Disassembler.namesBranchTargets")
 
 TEST_CASE("CodeDump.assemblyDecodesEveryInstruction")
 {
-    // A module over most of what the compiler emits: every byte of its code but the pad and the jump tables
-    // is an instruction the disassembler reads, so the dump holds no .byte past the pad.
+    // A module over most of what the compiler emits: every byte of its code but the pads and the jump tables
+    // is an instruction the disassembler reads, so the dump holds no .byte between the leading pad and the
+    // trampoline's (the trampoline is a call target, aligned), and none past that.
     auto const module = isoline::execution::testing::moduleOf(R"((module
       (import "host" "f" (func $host (param i32) (result i32)))
       (memory 1) (table 2 funcref) (global $g (mut i64) (i64.const 7))
@@ -242,8 +243,24 @@ TEST_CASE("CodeDump.assemblyDecodesEveryInstruction")
     auto const afterPad = text->find("square (function");
     REQUIRE(afterPad != std::string::npos);
     INFO(text->substr(afterPad));
+    auto const trampoline = text->find("trampoline (trampoline");
+    REQUIRE(trampoline != std::string::npos);
     CHECK(text->substr(0, afterPad).contains(".byte 0x00"));
-    CHECK(text->find(".byte", afterPad) == std::string::npos);
+    // The lines before the trampoline: the functions', then its pad, at most 15 zero bytes.
+    auto lines = std::vector<std::string_view> {};
+    for (auto const line:
+         std::views::split(std::string_view { *text }.substr(afterPad, trampoline - afterPad), '\n'))
+        if (!line.empty())
+            lines.emplace_back(line.begin(), line.end());
+    auto padBytes = std::size_t { 0 };
+    while (!lines.empty() && lines.back().ends_with(".byte 0x00"))
+    {
+        lines.pop_back();
+        ++padBytes;
+    }
+    CHECK(padBytes < 16);
+    CHECK(std::ranges::none_of(lines, [](std::string_view line) { return line.contains(".byte"); }));
+    CHECK(text->find(".byte", trampoline) == std::string::npos);
     // The jump table, as data; a call, with the function it reaches; a branch within its function.
     CHECK(text->contains(".long "));
     CHECK(text->contains("call "));

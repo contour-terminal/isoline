@@ -112,7 +112,11 @@ std::expected<void, VirtualMemoryFailure> SystemVirtualMemory::protect(Region re
             auto const& row = protectionRow(protection);
             if (row.commitment == Commitment::Decommit)
                 return decommitPages(region.base, size, _decommit);
-            auto const enforcesBranchTargets = row.branchTargets == BranchTargetEnforcement::On;
+            // No POSIX system checks indirect-call targets: there is nothing to leave unmarked.
+            if (row.callTargets == IndirectCallTargets::MarkedOnly)
+                return std::unexpected { VirtualMemoryFailure {
+                    .error = VirtualMemoryError::CallTargetsUnsupported } };
+            auto const enforcesBranchTargets = row.landingPads == LandingPadEnforcement::On;
             if (enforcesBranchTargets && ThisBranchTargetFlag == 0)
                 return std::unexpected { VirtualMemoryFailure {
                     .error = VirtualMemoryError::BranchTargetsUnsupported } };

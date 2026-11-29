@@ -117,10 +117,16 @@ struct EngineConfig
     /// default, as Wasmtime's dynamic heaps are. The interpreters ignore it.
     compiler::SpectreGuard spectre = compiler::SpectreGuard::Enabled;
 
-    /// Where the compiled engine seals its code for running, once per module; when null, mapped pages
-    /// (execution::PortableCodeMemory). Must be usable from every thread loading on the engine. The
-    /// interpreters ignore it.
+    /// Where the compiled engine seals its code for running, once per module; when null, the one
+    /// codeMemoryFactory builds over virtualMemory, once, in the engine's constructor. Must be usable from
+    /// every thread loading on the engine. The interpreters ignore it.
     std::shared_ptr<execution::ICodeMemory> codeMemory = nullptr;
+
+    /// What builds the compiled engine's code memory when codeMemory is null; when null, the system's
+    /// (execution::makeSystemCodeMemory()). Where it refuses, every load reports why: EngineUnavailable
+    /// {NoBackendForHost} for a platform without code memory (CodeMemoryError::Unavailable), else
+    /// {CodeMemoryRefused}. The interpreters ignore it.
+    execution::CodeMemoryFactory codeMemoryFactory = nullptr;
 
     /// What tells the compiled engine the running CPU's features, against which a load checks
     /// cpuFeatures; when null, CPUID's (execution::HostCpuFeatureProbe). The interpreters ignore it.

@@ -31,8 +31,12 @@ namespace
     /// @return Its page protection.
     [[nodiscard]] constexpr DWORD pageProtectionOf(ProtectionRow const& row) noexcept
     {
+        // PAGE_TARGETS_NO_UPDATE keeps Control Flow Guard from marking every address a valid call target.
+        auto const callTargets = row.callTargets == IndirectCallTargets::MarkedOnly
+                                     ? DWORD { PAGE_TARGETS_NO_UPDATE }
+                                     : DWORD { 0 };
         if (row.execute == PageAccess::Allowed)
-            return row.read == PageAccess::Allowed ? PAGE_EXECUTE_READ : PAGE_EXECUTE;
+            return (row.read == PageAccess::Allowed ? PAGE_EXECUTE_READ : PAGE_EXECUTE) | callTargets;
         if (row.write == PageAccess::Allowed)
             return PAGE_READWRITE;
         if (row.read == PageAccess::Allowed)
@@ -106,7 +110,7 @@ std::expected<void, VirtualMemoryFailure> SystemVirtualMemory::protect(Region re
     return detail::systemSize<SIZE_T>(region.bytes, VirtualMemoryError::ProtectRefused)
         .and_then([region, protection](SIZE_T bytes) -> std::expected<void, VirtualMemoryFailure> {
             auto const& row = protectionRow(protection);
-            if (row.branchTargets == BranchTargetEnforcement::On)
+            if (row.landingPads == LandingPadEnforcement::On)
                 return std::unexpected { VirtualMemoryFailure {
                     .error = VirtualMemoryError::BranchTargetsUnsupported } };
             switch (row.commitment)

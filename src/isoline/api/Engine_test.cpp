@@ -32,6 +32,8 @@
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/CompiledModuleCode.hpp>
+#include <isoline/execution/testing/SystemCodeMemory.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/validate/ValidationError.hpp>
 
@@ -586,7 +588,7 @@ class FakeCpu final: public isoline::api::ICpuFeatureProbe
     isoline::api::CpuFeatures _features;
 };
 
-/// Code memory that counts its seals, sealing through the portable one, or refusing every seal.
+/// Code memory that counts its seals, sealing through the system's, or refusing every seal.
 class CountingCodeMemory final: public isoline::api::ICodeMemory
 {
   public:
@@ -600,12 +602,12 @@ class CountingCodeMemory final: public isoline::api::ICodeMemory
     explicit CountingCodeMemory(Sealing sealing) noexcept: _sealing { sealing } {}
 
     [[nodiscard]] std::expected<std::unique_ptr<isoline::api::ISealedCode>, isoline::api::CodeMemoryError>
-    seal(std::span<std::byte const> bytes) override
+    seal(isoline::api::SealRequest const& request) override
     {
         _seals.fetch_add(1, std::memory_order_relaxed);
         if (_sealing == Sealing::Refused)
             return std::unexpected { isoline::api::CodeMemoryError::MapRefused };
-        return _memory.seal(bytes);
+        return isoline::execution::testing::systemCodeMemory().seal(request);
     }
 
     /// The seals asked for so far.
@@ -613,7 +615,6 @@ class CountingCodeMemory final: public isoline::api::ICodeMemory
 
   private:
     Sealing _sealing;
-    isoline::api::PortableCodeMemory _memory;
     std::atomic<uint32_t> _seals { 0 };
 };
 
@@ -818,6 +819,131 @@ TEST_CASE("Contract.Engine.deterministicCompiledNeedsAFittingGrant", "[.contract
         config.features = FeatureSet::wasm3();
     std::ignore = Engine { config };
     FAIL("SURVIVED: a Deterministic compiled engine whose grant its limits do not fit");
+}
+
+TEST_CASE("Engine.compiledRowAdmitsWhatItCompiles")
+{
+    // The compiled row's admission, asked directly: what Engine's constructor requires of a configuration
+    // (the contract cases above end the process at that Require; this is the predicate itself).
+    auto const& row = *isoline::api::engines::rowOf(ExecutionEngine::Compiled);
+    CHECK(row.admits(compiledConfig()));
+    auto uncompiled = compiledConfig();
+    uncompiled.features = FeatureSet::wasm3();
+    CHECK_FALSE(row.admits(uncompiled));
+    auto const rule = isoline::api::hostFrameRule();
+    if (!rule)
+        SKIP("no frame rule on this host: no Deterministic grant is checked");
+    auto tooSmall = compiledConfig();
+    tooSmall.mode = ExecutionMode::Deterministic;
+    tooSmall.nativeStackBytes = isoline::api::requiredNativeStack(*rule, tooSmall.store) - 1;
+    CHECK_FALSE(row.admits(tooSmall));
+    tooSmall.nativeStackBytes += 1;
+    CHECK(row.admits(tooSmall));
+}
+
+namespace
+{
+
+/// How often codeMemoryFactory's fakes below were asked to build one.
+std::atomic<uint32_t> codeMemoryBuilds { 0 };
+
+/// The virtual memory the last of them was given to build it over.
+std::shared_ptr<isoline::platform::IVirtualMemory> codeMemoryVirtualMemory = nullptr;
+
+/// Records one build over @p virtualMemory.
+void recordCodeMemoryBuild(std::shared_ptr<isoline::platform::IVirtualMemory> virtualMemory)
+{
+    codeMemoryBuilds.fetch_add(1, std::memory_order_relaxed);
+    codeMemoryVirtualMemory = std::move(virtualMemory);
+}
+
+/// A factory that refuses as a system whose instruction cache cannot be synchronized does.
+std::expected<std::shared_ptr<isoline::api::ICodeMemory>, isoline::api::CodeMemoryError> refusingFactory(
+    std::shared_ptr<isoline::platform::IVirtualMemory> virtualMemory)
+{
+    recordCodeMemoryBuild(std::move(virtualMemory));
+    return std::unexpected { isoline::api::CodeMemoryError::InstructionCacheSyncRefused };
+}
+
+/// A factory that refuses as a platform without code memory does.
+std::expected<std::shared_ptr<isoline::api::ICodeMemory>, isoline::api::CodeMemoryError> unavailableFactory(
+    std::shared_ptr<isoline::platform::IVirtualMemory> virtualMemory)
+{
+    recordCodeMemoryBuild(std::move(virtualMemory));
+    return std::unexpected { isoline::api::CodeMemoryError::Unavailable };
+}
+
+/// A factory that builds the system's code memory, its code reporting its landing pads Enforced.
+std::expected<std::shared_ptr<isoline::api::ICodeMemory>, isoline::api::CodeMemoryError> enforcingFactory(
+    std::shared_ptr<isoline::platform::IVirtualMemory> virtualMemory)
+{
+    recordCodeMemoryBuild(std::move(virtualMemory));
+    return std::make_shared<isoline::execution::testing::BranchTargetReportingCodeMemory>(
+        isoline::api::BranchTargetState::Enforced);
+}
+
+} // namespace
+
+TEST_CASE("Engine.codeMemoryFromItsFactory")
+{
+    // A compiled engine without a code memory builds one through its factory, once, in its constructor; a
+    // factory's refusal is every load's EngineUnavailable, as a refused seal is.
+    if (!hostRunsCompiledCode())
+        SKIP("no compiled backend on this host: every load is NoBackendForHost");
+    codeMemoryBuilds = 0;
+    codeMemoryVirtualMemory = nullptr;
+    SECTION("a refused code memory: CodeMemoryRefused")
+    {
+        auto config = compiledConfig();
+        config.codeMemoryFactory = &refusingFactory;
+        config.virtualMemory = std::make_shared<isoline::platform::SystemVirtualMemory>();
+        auto const engine = Engine { config };
+        CHECK(codeMemoryBuilds == 1);
+        CHECK(codeMemoryVirtualMemory == config.virtualMemory);
+        CHECK(unavailableOf(engine.load(addModuleBytes()))
+              == isoline::api::EngineUnavailableReason::CodeMemoryRefused);
+        CHECK(unavailableOf(engine.load(addModuleBytes()))
+              == isoline::api::EngineUnavailableReason::CodeMemoryRefused);
+        CHECK(codeMemoryBuilds == 1);
+    }
+    SECTION("a platform without code memory: NoBackendForHost")
+    {
+        auto config = compiledConfig();
+        config.codeMemoryFactory = &unavailableFactory;
+        CHECK(unavailableOf(Engine { config }.load(addModuleBytes()))
+              == isoline::api::EngineUnavailableReason::NoBackendForHost);
+    }
+    SECTION("a code memory given: the factory is never asked")
+    {
+        auto config = compiledConfig();
+        config.codeMemoryFactory = &refusingFactory;
+        config.codeMemory = std::make_shared<CountingCodeMemory>(CountingCodeMemory::Sealing::Granted);
+        CHECK(Engine { config }.load(addModuleBytes()).has_value());
+        auto interpreter = EngineConfig { .codeMemoryFactory = &refusingFactory };
+        std::ignore = Engine { interpreter };
+        CHECK(codeMemoryBuilds == 0);
+    }
+    SECTION("the module reports what its sealed code does of its landing pads")
+    {
+        auto config = compiledConfig();
+        config.codeMemoryFactory = &enforcingFactory;
+        auto const enforced = Engine { config }.load(addModuleBytes());
+        REQUIRE(enforced.has_value());
+        CHECK(enforced->branchTargets() == isoline::api::BranchTargetState::Enforced);
+        // The system's: this host's code carries no pads.
+        auto const system = Engine { compiledConfig() }.load(addModuleBytes());
+        REQUIRE(system.has_value());
+        CHECK(system->branchTargets() == isoline::api::BranchTargetState::NotRequested);
+        // The interpreters' code carries none either.
+        for (auto const engine: { ExecutionEngine::Reference, ExecutionEngine::Interpreter })
+        {
+            auto const interpreted = Engine { EngineConfig { .engine = engine } }.load(addModuleBytes());
+            REQUIRE(interpreted.has_value());
+            CHECK(interpreted->branchTargets() == isoline::api::BranchTargetState::NotRequested);
+        }
+        // The state is the sealing's, not the engine's: both engines share one identity.
+        CHECK(enforced->engine() == system->engine());
+    }
 }
 
 TEST_CASE("Engine.compiledNeedsCpuFeatures")

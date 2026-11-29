@@ -69,6 +69,7 @@ target_sources(isoline_core
             CountingSort.hpp
             FunctionArena.hpp
             LiveInCharge.hpp
+            IndirectTargets.hpp
             intermediate/Dominators.hpp
             intermediate/Function.hpp
             intermediate/Guards.hpp
