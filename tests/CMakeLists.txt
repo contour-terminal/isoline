@@ -764,6 +764,13 @@ if(NOT CMAKE_HOST_WIN32)
     set_tests_properties(make-aarch64-sysroot-selftest arm64-cross-selftest PROPERTIES LABELS lint)
 endif()
 
+# The CPU feature probe's selection (cmake/IsolineCpuFeatureProbe.cmake): every build selects its files, and
+# an arm64 build on an operating system without a row fails its configure by name.
+add_test(NAME CpuFeatureProbe.selectionCoversEveryPair
+         COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckCpuFeatureProbeSelection.cmake")
+set_tests_properties(CpuFeatureProbe.selectionCoversEveryPair PROPERTIES LABELS unit)
+
 # The compiler's translation handles every instruction of the features it compiles: no core::todo is
 # left under it (MemoryTranslation.everyCompiledOpcodeTranslates runs each of them).
 add_test(NAME compiler-translation-no-todo

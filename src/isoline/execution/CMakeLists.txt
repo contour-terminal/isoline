@@ -4,9 +4,9 @@
 # stack bounds and the native-stack arithmetic (IStackBounds), the running CPU's features (ICpuFeatureProbe),
 # and the runtime stubs generated code calls. Each platform's half is one file, chosen here from the compiler's
 # target (as runtime/'s FloatControl rows are), so that no source selects with #ifdef: the code memory by
-# operating system, the stack bounds by operating system, and the CPU probe by architecture and, on x86-64, by
-# the compiler's frontend for CPUID's intrinsic.
-# FreeBSD's thread stack query is another function in another header than Linux's (pthread_np.h).
+# operating system, the stack bounds by operating system, and the CPU probe by architecture, operating system
+# and, on x86-64, the compiler's frontend for CPUID's intrinsic.
+# The target operating system, once, from the compiler's predefined macros; every chain below is keyed off it.
 check_cxx_symbol_exists(__FreeBSD__ "" ISOLINE_TARGET_FREEBSD)
 # perf's profiler files (Profiler.hpp) are Linux's: every other host's sink refuses profiler output.
 check_cxx_symbol_exists(__linux__ "" ISOLINE_TARGET_LINUX)
@@ -16,30 +16,48 @@ else()
     set(isolineProfilerSink ProfilerSinkPortable.cpp)
 endif()
 if(ISOLINE_TARGET_WINDOWS)
+    set(isolineTargetOperatingSystem Windows)
+elseif(ISOLINE_TARGET_APPLE)
+    set(isolineTargetOperatingSystem Apple)
+elseif(ISOLINE_TARGET_FREEBSD)
+    set(isolineTargetOperatingSystem FreeBSD)
+elseif(ISOLINE_TARGET_LINUX)
+    set(isolineTargetOperatingSystem Linux)
+else()
+    set(isolineTargetOperatingSystem Unknown)
+endif()
+# FreeBSD's thread stack query is another function in another header than Linux's (pthread_np.h).
+if(isolineTargetOperatingSystem STREQUAL "Windows")
     set(isolineCodeMemory CodeMemoryWindows.cpp)
     set(isolineStackBounds StackBoundsWindows.cpp)
     # <windows.h>'s min and max macros would rewrite std::numeric_limits<>::max() in the headers that follow it.
     set_source_files_properties(CodeMemoryWindows.cpp StackBoundsWindows.cpp TARGET_DIRECTORY isoline_core
         PROPERTIES COMPILE_DEFINITIONS "NOMINMAX;WIN32_LEAN_AND_MEAN")
-elseif(ISOLINE_TARGET_APPLE)
+elseif(isolineTargetOperatingSystem STREQUAL "Apple")
     set(isolineCodeMemory CodeMemoryPosix.cpp)
     set(isolineStackBounds StackBoundsMacOS.cpp StackBoundsKeyPosix.cpp)
-elseif(ISOLINE_TARGET_FREEBSD)
+elseif(isolineTargetOperatingSystem STREQUAL "FreeBSD")
     set(isolineCodeMemory CodeMemoryPosix.cpp)
     set(isolineStackBounds StackBoundsFreeBsd.cpp StackBoundsKeyPosix.cpp)
 else()
     set(isolineCodeMemory CodeMemoryPosix.cpp)
     set(isolineStackBounds StackBoundsPosix.cpp StackBoundsKeyPosix.cpp)
 endif()
-if(isolineHostArchitecture STREQUAL "X64")
-    if(MSVC)
-        set(isolineCpuFeatureProbe CpuFeatureProbeX86_64.cpp CpuidMsvc.cpp)
-    else()
-        set(isolineCpuFeatureProbe CpuFeatureProbeX86_64.cpp CpuidGnu.cpp)
-    endif()
+# The CPU probe's row (cmake/IsolineCpuFeatureProbe.cmake), by the compiler's target architecture, operating
+# system and frontend; a build of a compiled architecture on an operating system without a row fails here.
+if(isolineHostArchitecture)
+    set(isolineProbeArchitecture ${isolineHostArchitecture})
 else()
-    set(isolineCpuFeatureProbe CpuFeatureProbePortable.cpp)
+    set(isolineProbeArchitecture None)
 endif()
+if(MSVC)
+    set(isolineCompilerFrontend Msvc)
+else()
+    set(isolineCompilerFrontend Gnu)
+endif()
+include(IsolineCpuFeatureProbe)
+isoline_cpu_feature_probe_sources(
+    ${isolineProbeArchitecture} ${isolineTargetOperatingSystem} ${isolineCompilerFrontend} isolineCpuFeatureProbe)
 # Where the stack is now: GCC and Clang's frame-address builtin, or MSVC's (and clang-cl's) return-address
 # intrinsic.
 if(MSVC)

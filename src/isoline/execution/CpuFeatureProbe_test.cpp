@@ -2,23 +2,33 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <fstream>
+#include <ios>
 #include <map>
+#include <optional>
+#include <string_view>
 #include <utility>
 
+#include <isoline/HostTarget.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
-#include <isoline/execution/testing/CompileOne.hpp>
 
+using isoline::compiler::machine::Architecture;
 using isoline::compiler::machine::CpuFeature;
 using isoline::compiler::machine::CpuFeatures;
+using isoline::compiler::machine::featuresOf;
 using isoline::execution::cpuid;
 using isoline::execution::cpuidFeaturesOf;
 using isoline::execution::CpuidRegisters;
+using isoline::execution::HardwareCapabilityWord;
 using isoline::execution::HostCpuFeatureProbe;
 using isoline::execution::ICpuFeatureProbe;
-using isoline::execution::testing::hostRunsCompiledCode;
+using isoline::execution::operatingSystemFeaturesOf;
+using isoline::execution::readHardwareCapabilityWord;
+using isoline::execution::readSysctlFlag;
 
 namespace
 {
@@ -58,21 +68,67 @@ class FakeCpuFeatureProbe final: public ICpuFeatureProbe
 };
 
 /// The bit @p bit of @p word.
-[[nodiscard]] bool bitOf(uint32_t word, unsigned bit) noexcept
+[[nodiscard]] bool bitOf(uint64_t word, unsigned bit) noexcept
 {
     return ((word >> bit) & 1U) != 0;
 }
+
+/// The auxiliary vector entries Linux describes the process with, by type: read from /proc/self/auxv (pairs
+/// of 64-bit type and value, ending at AT_NULL), apart from the getauxval() the probe calls.
+[[nodiscard]] std::map<uint64_t, uint64_t> auxiliaryVector()
+{
+    auto entries = std::map<uint64_t, uint64_t> {};
+    auto file = std::ifstream { "/proc/self/auxv", std::ios::binary };
+    auto raw = std::array<char, 2 * sizeof(uint64_t)> {};
+    while (file.read(raw.data(), raw.size()))
+    {
+        auto const entry = std::bit_cast<std::array<uint64_t, 2>>(raw);
+        if (entry[0] == 0)
+            break;
+        entries[entry[0]] = entry[1];
+    }
+    return entries;
+}
+
+/// A system's hardware-capability words: the given values, or none at all (macOS, Windows). One type for
+/// every case, so that the cases share one instantiation of operatingSystemFeaturesOf().
+struct FakeWords
+{
+    std::optional<std::array<uint64_t, isoline::execution::HardwareCapabilityWordCount>> values;
+
+    [[nodiscard]] std::optional<uint64_t> operator()(HardwareCapabilityWord word) const noexcept
+    {
+        if (!values)
+            return std::nullopt;
+        return (*values)[std::to_underlying(word)];
+    }
+};
+
+/// A system's sysctls: the one name that reads 1, or none at all (Linux, FreeBSD, Windows).
+struct FakeSysctls
+{
+    std::optional<std::string_view> present;
+
+    [[nodiscard]] std::optional<bool> operator()(char const* name) const noexcept
+    {
+        if (!present)
+            return std::nullopt;
+        return std::string_view { name } == *present;
+    }
+};
 
 } // namespace
 
 TEST_CASE("CpuFeatureProbe.consistentWithCpuid")
 {
     auto const features = HostCpuFeatureProbe {}.features();
-    if (!hostRunsCompiledCode())
+    if (isoline::HostArchitecture != Architecture::X64)
     {
-        // No CPUID: the architecture's baseline, which no selection row needs more than yet.
-        CHECK(features == CpuFeatures {});
+        // No CPUID: features of the host's own architecture at most (arm64AgreesWithTheKernel checks which),
+        // and none where it has no compiler.
         CHECK(cpuid(1, 0) == CpuidRegisters {});
+        auto const own = isoline::HostArchitecture ? featuresOf(*isoline::HostArchitecture) : CpuFeatures {};
+        CHECK(own.containsAll(features));
         return;
     }
     // The Intel SDM's bits, spelled here rather than read from the table, so that a row of the wrong bit
@@ -127,4 +183,85 @@ TEST_CASE("CpuFeatureProbe.readsTheTableRows")
         ICpuFeatureProbe const& probe = fake;
         CHECK(probe.features() == CpuFeatures {}.with(CpuFeature::Sse41));
     }
+}
+
+TEST_CASE("CpuFeatureProbe.readsTheArm64Rows")
+{
+    auto const noWords = FakeWords {};
+    auto const noSysctls = FakeSysctls {};
+    SECTION("a hardware-capability bit: HWCAP2_CSSC, bit 34 of AT_HWCAP2, and nothing else")
+    {
+        auto const cssc = FakeWords { .values = std::array<uint64_t, 2> { 0, uint64_t { 1 } << 34U } };
+        CHECK(operatingSystemFeaturesOf(cssc, noSysctls) == CpuFeatures {}.with(CpuFeature::Cssc));
+        auto const others =
+            FakeWords { .values = std::array<uint64_t, 2> { ~uint64_t { 0 }, ~(uint64_t { 1 } << 34U) } };
+        CHECK(operatingSystemFeaturesOf(others, noSysctls) == CpuFeatures {});
+    }
+    SECTION("macOS's sysctl names, read where there are no words")
+    {
+        auto const cssc = FakeSysctls { .present = "hw.optional.arm.FEAT_CSSC" };
+        CHECK(operatingSystemFeaturesOf(noWords, cssc) == CpuFeatures {}.with(CpuFeature::Cssc));
+        CHECK(operatingSystemFeaturesOf(noWords, FakeSysctls { .present = "hw.optional.arm.FEAT_LSE" })
+              == CpuFeatures {});
+        // Where the words exist, they decide: the sysctl is not asked.
+        auto const zeros = FakeWords { .values = std::array<uint64_t, 2> {} };
+        CHECK(operatingSystemFeaturesOf(zeros, cssc) == CpuFeatures {});
+    }
+    SECTION("a system with neither (Windows) reports none")
+    {
+        CHECK(operatingSystemFeaturesOf(noWords, noSysctls) == CpuFeatures {});
+    }
+}
+
+TEST_CASE("CpuFeatureProbe.readersBelongToTheirSystems")
+{
+    // Each reader answers on its own systems' arm64 builds only, and nowhere else.
+    constexpr auto SystemName = std::string_view { ISOLINE_TEST_SYSTEM_NAME };
+    INFO("system " << SystemName);
+    auto const isArm64 = isoline::HostArchitecture == Architecture::Arm64;
+    auto const hasWords = isArm64 && (SystemName == "Linux" || SystemName == "FreeBSD");
+    auto const hasSysctls = isArm64 && SystemName == "Darwin";
+    CHECK(readHardwareCapabilityWord(HardwareCapabilityWord::Hwcap).has_value() == hasWords);
+    CHECK(readSysctlFlag("hw.optional.arm.FEAT_LSE").has_value() == hasSysctls);
+}
+
+TEST_CASE("CpuFeatureProbe.arm64AgreesWithTheKernel")
+{
+    if (isoline::HostArchitecture != Architecture::Arm64)
+        SKIP("the host is no arm64");
+    constexpr auto SystemName = std::string_view { ISOLINE_TEST_SYSTEM_NAME };
+    INFO("system " << SystemName);
+    auto const features = HostCpuFeatureProbe {}.features();
+    if (SystemName == "Linux")
+    {
+        // The kernel's (or qemu's) auxiliary vector, read apart from getauxval(): AT_HWCAP2 is type 26,
+        // HWCAP2_CSSC its bit 34.
+        constexpr auto HardwareCapabilities = uint64_t { 16 };
+        constexpr auto HardwareCapabilities2 = uint64_t { 26 };
+        auto const vector = auxiliaryVector();
+        REQUIRE(vector.contains(HardwareCapabilities));
+        auto const found = vector.find(HardwareCapabilities2);
+        auto const word = found == vector.end() ? uint64_t { 0 } : found->second;
+        INFO("AT_HWCAP2 " << word);
+        CHECK(readHardwareCapabilityWord(HardwareCapabilityWord::Hwcap2) == word);
+        CHECK(readHardwareCapabilityWord(HardwareCapabilityWord::Hwcap) == vector.at(HardwareCapabilities));
+        CHECK(features.contains(CpuFeature::Cssc) == bitOf(word, 34));
+    }
+    else if (SystemName == "Darwin")
+    {
+        // The positive control: every Apple Silicon chip has LSE, so a reader that always says no fails here.
+        CHECK(readSysctlFlag("hw.optional.arm.FEAT_LSE") == std::optional<bool> { true });
+        auto const cssc = readSysctlFlag("hw.optional.arm.FEAT_CSSC").value_or(false);
+        INFO("FEAT_CSSC " << cssc);
+        CHECK(features.contains(CpuFeature::Cssc) == cssc);
+    }
+    else if (SystemName == "FreeBSD")
+    {
+        // Unproven: no CI row runs FreeBSD. HWCAP2_CSSC is bit 34 of AT_HWCAP2, as on Linux.
+        auto const word = readHardwareCapabilityWord(HardwareCapabilityWord::Hwcap2);
+        REQUIRE(word.has_value());
+        CHECK(features.contains(CpuFeature::Cssc) == bitOf(*word, 34));
+    }
+    else
+        CHECK(features == CpuFeatures {}); // Windows: IsProcessorFeaturePresent names none of them
 }
