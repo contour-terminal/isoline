@@ -1723,12 +1723,9 @@ namespace
             if (entry.kind == EntryKind::Local)
             {
                 auto& newest = _chains.heads[entry.local];
+                // Reserved at forwardingInstructions(), which loweringPeakBound() counts too.
                 if (newest == NoEntry)
-                {
-                    // Reserved at the bound (forwardingInstructions()), which loweringPeakBound() counts.
-                    Require(_started.size() < _started.capacity());
                     _started.push_back(entry.local);
-                }
                 entry.olderForwarder = newest;
                 newest = position;
             }

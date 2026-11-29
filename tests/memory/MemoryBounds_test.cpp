@@ -876,6 +876,29 @@ TEST_CASE("MemoryBounds.fastLoweringIsLinear", "[lowering-bounds]")
     }
 }
 
+TEST_CASE("MemoryBounds.brOnNullStartsNoChainPastItsReservation")
+{
+    // A br_on_null pops a forwarded local and pushes it again, which starts its chain anew: lowering reserves
+    // the chains a function starts for those too (and loweringPeakBound() counts them), so a body of one
+    // local.get and 64 br_on_nulls allocates exactly as often as one of a single br_on_null. Reserved for the
+    // local.get alone, the chains grew past it, one reallocation at each doubling.
+    namespace code = isoline::binary::testing;
+    auto const allocationsOf = [](std::size_t branches) {
+        auto body = code::localGet(0);
+        for ([[maybe_unused]] auto const branch: std::views::iota(std::size_t { 0 }, branches))
+            body.insert(body.end(), { 0xD5, 0x00 });
+        auto module = ModuleBuilder {};
+        module.type(FuncType { .params = { isoline::binary::FuncRef }, .results = {} });
+        module.function(0, {}, code::code({ body, code::drop() }));
+        auto const memory = std::make_shared<isoline::interpreter::testing::CountingResource>();
+        auto const engine = isoline::api::Engine { isoline::api::EngineConfig { .features = FeatureSet::all(),
+                                                                                .loweringMemory = memory } };
+        REQUIRE(engine.load(module.build()).has_value());
+        return memory->allocations();
+    };
+    CHECK(allocationsOf(64) == allocationsOf(1));
+}
+
 TEST_CASE("MemoryBounds.declaredLocalsCostNoLoweringTime")
 {
     // 20'000 functions of 50'000 declared locals each, six bytes a function: lowering costs each the chains

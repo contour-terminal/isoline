@@ -55,7 +55,7 @@ interpreter/Lowering.cpp | FunctionLowering::lowerElse | 1 | a throwing interfac
 interpreter/Lowering.cpp | FunctionLowering::lowerEnd | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerConditionalBranch | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerBrTable | 1 | a throwing interface
-interpreter/Lowering.cpp | FunctionLowering::push | 2 | a throwing interface
+interpreter/Lowering.cpp | FunctionLowering::push | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::pushRun | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::pop | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::leaveChain | 1 | a throwing interface
