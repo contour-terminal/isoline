@@ -16,15 +16,6 @@ namespace
         void set(int mode) noexcept override { std::fesetround(mode); }
     };
 
-    /// hostRoundingMode() under @p layout, the target's row, read once by its caller.
-    [[nodiscard]] int roundingModeOf(FloatControlLayout const& layout,
-                                     IRoundingMode const& rounding,
-                                     FloatControlWord control) noexcept
-    {
-        if (layout.rounding != 0 && (control & layout.rounding) == 0)
-            return FE_TONEAREST;
-        return rounding.get();
-    }
 } // namespace
 
 IRoundingMode& libraryRoundingMode() noexcept
@@ -37,9 +28,18 @@ IRoundingMode& libraryRoundingMode() noexcept
 // whenever one ran: a C library may implement fesetround() by rewriting the whole register, its sticky
 // flags included (wine's ucrtbase clears them), and the write puts the flags read before back.
 
+int roundingModeUnder(FloatControlLayout const& layout,
+                      IRoundingMode const& rounding,
+                      FloatControlWord control) noexcept
+{
+    if (layout.rounding != 0 && (control & layout.rounding) == 0)
+        return FE_TONEAREST;
+    return rounding.get();
+}
+
 int hostRoundingMode(IRoundingMode const& rounding, FloatControlWord control) noexcept
 {
-    return roundingModeOf(hostFloatControlLayout(), rounding, control);
+    return roundingModeUnder(hostFloatControlLayout(), rounding, control);
 }
 
 void establishFloatDefaults(IRoundingMode& rounding) noexcept
@@ -65,7 +65,7 @@ FloatEnvironmentScope::FloatEnvironmentScope(IRoundingMode& rounding,
                                              FloatControlWord control) noexcept:
     _rounding { &rounding },
     _hostControl { control },
-    _hostRounding { roundingModeOf(layout, rounding, control) },
+    _hostRounding { roundingModeUnder(layout, rounding, control) },
     _restore { Restore::Nothing }
 {
     auto const rounded = _hostRounding != FE_TONEAREST;

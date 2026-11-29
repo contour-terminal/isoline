@@ -243,6 +243,37 @@ TEST_CASE("FloatEnvironment.roundingModeIsReadWhereTheRegisterDeparts")
     CHECK(std::fegetround() == FE_UPWARD);
 }
 
+TEST_CASE("FloatEnvironment.roundingModeRuleOfEveryRow")
+{
+    auto const host = HostFloatEnvironment {};
+    std::fesetround(FE_DOWNWARD);
+    auto counting = CountingRoundingMode {};
+    // A row whose register carries no rounding control (portable) asks the C library every time, even
+    // where the register reads all zero.
+    auto const portable = isoline::runtime::FloatControlLayout {};
+    CHECK(isoline::runtime::roundingModeUnder(portable, counting, 0) == FE_DOWNWARD);
+    CHECK(counting.reads() == 1);
+    // A row with rounding control answers round-to-nearest for a register that says so, unread ...
+    auto const withRounding = isoline::runtime::FloatControlLayout { .rounding = 0b11 };
+    CHECK(isoline::runtime::roundingModeUnder(withRounding, counting, 0) == FE_TONEAREST);
+    CHECK(counting.reads() == 1);
+    // ... and asks the C library where the register departs.
+    CHECK(isoline::runtime::roundingModeUnder(withRounding, counting, 0b01) == FE_DOWNWARD);
+    CHECK(counting.reads() == 2);
+}
+
+TEST_CASE("FloatEnvironment.guestRoundsToNearestUnderADownwardHost")
+{
+    auto module = FloatModule {};
+    auto const host = HostFloatEnvironment {};
+    std::fesetround(FE_DOWNWARD);
+    // 1/3 rounds up to nearest (0x3EAAAAAB), and down downward (0x3EAAAAAA).
+    constexpr auto Three = uint32_t { 0x4040'0000 };
+    CHECK(module.divide(One, Three) == 0x3EAA'AAAB);
+    // The host's mode is its own again.
+    CHECK(std::fegetround() == FE_DOWNWARD);
+}
+
 TEST_CASE("FloatEnvironment.scopeLeavesTheDefaultsAlone")
 {
     auto const host = HostFloatEnvironment {};

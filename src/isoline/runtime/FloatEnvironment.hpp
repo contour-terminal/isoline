@@ -123,6 +123,16 @@ class IRoundingMode
 /// @return One of FE_TONEAREST, FE_UPWARD, FE_DOWNWARD and FE_TOWARDZERO.
 [[nodiscard]] int hostRoundingMode(IRoundingMode const& rounding, FloatControlWord control) noexcept;
 
+/// hostRoundingMode() under the row @p layout, which need not be the target's: so that every row's rule,
+/// a register with rounding control and one without (portable), is tested on whatever host runs the tests.
+/// @param layout The row.
+/// @param rounding How the rounding mode is read.
+/// @param control The register's value under @p layout.
+/// @return One of FE_TONEAREST, FE_UPWARD, FE_DOWNWARD and FE_TOWARDZERO.
+[[nodiscard]] int roundingModeUnder(FloatControlLayout const& layout,
+                                    IRoundingMode const& rounding,
+                                    FloatControlWord control) noexcept;
+
 /// Establishes the IEEE defaults on the calling thread: round-to-nearest-even as the C library
 /// sees it (std::fesetround()), and the control register's row (ieeeDefaults()). Writes only what
 /// differs. What an executor does when a host function returns (HostCallScope), so that a host that
