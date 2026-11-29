@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <optional>
 
@@ -10,7 +11,8 @@
 namespace isoline::execution::testing
 {
 
-/// The fault handler's seam for its tests: what its registry holds, which no embedder reads.
+/// The fault handler's seam for its tests: what its registry holds, and how many faults it converted, which
+/// no embedder reads.
 class FaultHandlerAccess
 {
   public:
@@ -22,6 +24,15 @@ class FaultHandlerAccess
                                                             std::uintptr_t pc) noexcept
     {
         return handler._registry.find(pc);
+    }
+
+    /// The faults @p handler turned into traps since it was installed: what a test reads to know that a trap
+    /// came from a fault, not from an explicit check.
+    /// @param handler The handler.
+    /// @return The count.
+    [[nodiscard]] static uint64_t convertedFaults(FaultHandler const& handler) noexcept
+    {
+        return handler._convertedFaults.load(std::memory_order_relaxed);
     }
 };
 

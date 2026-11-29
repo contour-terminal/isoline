@@ -17,6 +17,7 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/interpreter/Lowering.hpp>
+#include <isoline/meta/EnumRows.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
@@ -115,8 +116,34 @@ enum class LaneSelection : uint8_t
 };
 
 /// The generator limits the differential target builds its modules with: the defaults, with each lane's
-/// NanPolicy.
+/// NanPolicy and its engine set's AccessEdges.
 inline constexpr auto DifferentialGeneratorLimits = GeneratorLimits {};
+
+/// Which engines the differential target compares: differential::EngineSets.
+using differential::EngineSet;
+using differential::engineSetNamed;
+
+/// How the differential target generates its modules for one engine set.
+struct EngineSetGeneration
+{
+    EngineSet set = EngineSet::Explicit;         ///< The set.
+    AccessEdges accessEdges = AccessEdges::Rare; ///< How often its modules' accesses lie at an edge.
+};
+
+/// Every EngineSet's generation, at its enumerator's index. The guard-page set biases its modules' accesses
+/// to the edges (AccessEdges::Biased), where guard-page code faults and explicit code branches. It runs only
+/// where Isoline's handler may install over every other (differential::everyEngineWithGuardPages()): its
+/// fuzzer is built only without sanitizers, and run with -handle_segv=0 -handle_bus=0
+/// (tests/fuzz/CMakeLists.txt).
+inline constexpr auto EngineSetGenerations = std::to_array<EngineSetGeneration>({
+    { .set = EngineSet::Explicit, .accessEdges = AccessEdges::Rare },
+    { .set = EngineSet::WithGuardPages, .accessEdges = AccessEdges::Biased },
+});
+
+static_assert(meta::firstMisplacedRow<differential::LastEngineSet>(EngineSetGenerations,
+                                                                   &EngineSetGeneration::set)
+                  == meta::NoMisplacedRow,
+              "EngineSetGenerations has one row per enumerator, at its index");
 
 /// Whether a run's verdict on a module of @p mode is a finding: a Finding, and an Inconclusive one of
 /// GeneratorMode::Compiled, whose modules are within the compiled engine's features.
@@ -133,9 +160,44 @@ inline constexpr auto DifferentialGeneratorLimits = GeneratorLimits {};
 [[nodiscard]] std::vector<std::byte> differentialModule(DifferentialInput const& input,
                                                         DifferentialLaneRow const& row);
 
+/// differentialModule() for engine set @p engines: its accesses as often at an edge as the set's row says.
+/// @param input The input, split.
+/// @param row The lane.
+/// @param engines The engine set.
+/// @return The module's bytes.
+[[nodiscard]] std::vector<std::byte> differentialModule(DifferentialInput const& input,
+                                                        DifferentialLaneRow const& row,
+                                                        EngineSet engines);
+
 /// How many of a lane's runs the differential target observes: one in eight (P5 Decision "Differential
 /// lanes"), since the observer forces the slow path of every poll, and the rest keep the fast paths fuzzed.
 inline constexpr auto DifferentialObservers = differential::ObserverPlan { .observedOneIn = 8 };
+
+/// The runner the differential target compares @p module with in @p row's lane: @p engines' participants,
+/// within the module's limits for them (differential::laneLimitsFor(), as the replay's:
+/// differential::replayRunner()), interrupted by @p seed's plan and observed one run in
+/// DifferentialObservers.
+/// @param module The module's bytes.
+/// @param row The lane.
+/// @param engines The engine set.
+/// @param seed The argument seed.
+/// @return The runner.
+[[nodiscard]] differential::DifferentialRunner differentialRunnerFor(std::span<std::byte const> module,
+                                                                     DifferentialLaneRow const& row,
+                                                                     EngineSet engines,
+                                                                     std::span<std::byte const> seed);
+
+/// differentialRunnerFor() of a module differential::loadForComparison() already loaded, so that it is not
+/// decoded again: what the differential target compares with.
+/// @param module The loaded module.
+/// @param row The lane.
+/// @param engines The engine set.
+/// @param seed The argument seed.
+/// @return The runner.
+[[nodiscard]] differential::DifferentialRunner differentialRunnerFor(validate::ValidatedModule const& module,
+                                                                     DifferentialLaneRow const& row,
+                                                                     EngineSet engines,
+                                                                     std::span<std::byte const> seed);
 
 /// Generates a module from @p input for each selected lane (its row's NanPolicy and generator mode) and runs
 /// it on every engine of the build for the lane, under differential::laneLimitsFor() (FuzzLimits, its steps
@@ -147,6 +209,14 @@ inline constexpr auto DifferentialObservers = differential::ObserverPlan { .obse
 /// @return The most severe verdict of the lanes (never Finding), or the first divergence.
 [[nodiscard]] std::expected<differential::Verdict, differential::Divergence> runDifferential(
     std::span<std::byte const> input, LaneSelection lanes);
+
+/// runDifferential() on engine set @p engines, its modules generated by the set's row (EngineSets).
+/// @param input The fuzzer's bytes (splitDifferentialInput()).
+/// @param lanes The lanes.
+/// @param engines The engine set.
+/// @return As runDifferential().
+[[nodiscard]] std::expected<differential::Verdict, differential::Divergence> runDifferential(
+    std::span<std::byte const> input, LaneSelection lanes, EngineSet engines);
 
 /// How a module fed to the load target ended.
 enum class LoadVerdict : uint8_t

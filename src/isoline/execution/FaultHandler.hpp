@@ -8,6 +8,7 @@
 // signal or a vectored exception: it classifies the fault (classifyFault()) and, for a trap, applies it
 // (applyTrap()), nothing else.
 
+#include <atomic>
 #include <cstdint>
 #include <expected>
 #include <memory>
@@ -105,6 +106,10 @@ class FaultHandler: public std::enable_shared_from_this<FaultHandler>
     CodeRegistry _registry;                      ///< The registered code.
     compiler::machine::RegisterRoles _roles;     ///< The pinned registers.
     platform::IFaultInterception* _interception; ///< Where it is installed.
+    /// The faults entry() turned into traps, for the tests (testing::FaultHandlerAccess): counted in the
+    /// signal handler, hence lock-free.
+    mutable std::atomic<uint64_t> _convertedFaults { 0 };
+    static_assert(std::atomic<uint64_t>::is_always_lock_free, "a signal handler counts the converted faults");
 };
 
 } // namespace isoline::execution

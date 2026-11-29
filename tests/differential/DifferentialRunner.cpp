@@ -5,12 +5,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <format>
 #include <memory>
 #include <memory_resource>
+#include <mutex>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -23,15 +25,19 @@
 
 #include "Arguments.hpp"
 #include "Comparison.hpp"
+#include "Corpus.hpp"
 #include "Observation.hpp"
 #include "RecordingHost.hpp"
+#include "WorkBudget.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/HostTarget.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/CompiledCode.hpp>
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
@@ -40,11 +46,15 @@
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/StackBounds.hpp>
+#include <isoline/execution/testing/FaultHandlerAccess.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
 #include <isoline/interpreter/Lowering.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
+#include <isoline/platform/FaultInterception.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/HostFunction.hpp>
@@ -52,6 +62,8 @@
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/ReservedMemoryAllocator.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
@@ -86,16 +98,48 @@ namespace
         { .mode = runtime::ExecutionMode::Production, .name = "compiled.production" },
     });
 
+    /// The name of the compiled participant on guard pages in each mode and published layout.
+    struct CompiledGuardParticipantName
+    {
+        runtime::ExecutionMode mode; ///< The mode.
+        runtime::LayoutRow layout;   ///< The published layout its code relies on.
+        std::string_view name;       ///< The participant's name.
+    };
+    constexpr auto CompiledGuardParticipantNames = std::to_array<CompiledGuardParticipantName>({
+        { .mode = runtime::ExecutionMode::Deterministic,
+          .layout = runtime::LayoutRow::WasmtimeParity,
+          .name = "compiled.deterministic.guard.wasmtime-parity" },
+        { .mode = runtime::ExecutionMode::Deterministic,
+          .layout = runtime::LayoutRow::Capped,
+          .name = "compiled.deterministic.guard.capped" },
+        { .mode = runtime::ExecutionMode::Production,
+          .layout = runtime::LayoutRow::WasmtimeParity,
+          .name = "compiled.production.guard.wasmtime-parity" },
+        { .mode = runtime::ExecutionMode::Production,
+          .layout = runtime::LayoutRow::Capped,
+          .name = "compiled.production.guard.capped" },
+    });
+    static_assert(
+        [] {
+            for (auto const& participant: CompiledParticipantNames)
+                for (auto const& layout: runtime::MemoryLayoutTable)
+                    if (std::ranges::count_if(CompiledGuardParticipantNames,
+                                              [&](auto const& row) {
+                                                  return row.mode == participant.mode
+                                                         && row.layout == layout.row;
+                                              })
+                        != 1)
+                        return false;
+            return CompiledGuardParticipantNames.size()
+                   == CompiledParticipantNames.size() * runtime::MemoryLayoutTable.size();
+        }(),
+        "CompiledGuardParticipantNames names each mode on each published layout once");
+
     /// What a compiled participant's thread holds above its grant: the harness's frames over the entry.
     constexpr auto CompiledThreadMarginBytes = std::size_t { 1 } << 20;
 
     /// The export name of the instantiation's own observation.
     constexpr auto InstantiationName = std::string_view { "(instantiation)" };
-
-    [[nodiscard]] std::string_view nameOf(Lane lane) noexcept
-    {
-        return lane == Lane::Deterministic ? "deterministic" : "production";
-    }
 
     [[nodiscard]] std::string_view nameOf(ObservationMode mode) noexcept
     {
@@ -278,11 +322,23 @@ namespace
         auto const& code = *lowered;
         auto executor = participant.makeExecutor(limits);
 
-        auto allocator = runtime::HeapMemoryAllocator {};
+        // A guard-page participant's memories reserved with its layout, which its code relies on; every other
+        // one's on the heap. The Capped layout reserves the memory cap it was laid out for, so a store may
+        // not hold more.
+        auto heap = runtime::HeapMemoryAllocator {};
+        auto virtualMemory = platform::SystemVirtualMemory {};
+        auto reserved = std::optional<runtime::ReservedMemoryAllocator> {};
+        if (participant.guardPageLayout)
+        {
+            Require(limits.maxMemoryBytes <= participant.guardPageLayout->reservationBytes);
+            reserved.emplace(virtualMemory, *participant.guardPageLayout);
+        }
+        auto& allocator = reserved ? static_cast<runtime::IMemoryAllocator&>(*reserved) : heap;
         auto observer = CallObserver { interruptions };
         auto store = runtime::Store {
             limits,
             runtime::StoreServices { .allocator = allocator,
+                                     .guardPageLayout = participant.guardPageLayout,
                                      .pollObserver = mode == ObservationMode::Observed ? &observer : nullptr,
                                      .dispatchRows = participant.dispatchRows }
         };
@@ -432,25 +488,38 @@ namespace
         return *lowered;
     }
 
-    /// @p module compiled for @p target in @p mode within LoweringBudget, and sealed.
+    /// How a compiled participant's code checks its accesses: explicitly (no layout, no handler), or on
+    /// guard pages of the layout, registered with the handler.
+    struct CompiledBounds
+    {
+        std::optional<runtime::MemoryLayout> layout;      ///< The layout guard-page code relies on.
+        std::shared_ptr<execution::FaultHandler> handler; ///< The process's handler, for guard-page code.
+    };
+
+    /// @p module compiled for @p target in @p mode within LoweringBudget, checking its accesses as @p bounds
+    /// says, and sealed (and, as guard-page code, registered).
     [[nodiscard]] LoweredCode compileFor(compiler::machine::ITarget const& target,
                                          runtime::ExecutionMode mode,
+                                         CompiledBounds const& bounds,
                                          validate::ValidatedModule const& module)
     {
         auto arena = runtime::CountingArena { LoweringBudget, *std::pmr::new_delete_resource() };
         auto const cancellation = compiler::CompileCancellation {};
-        auto const compiler = compiler::Compiler {
-            compiler::CompileConfig { target.description(), mode, compiler::SpectreGuard::Enabled },
-            target,
-            arena,
-            cancellation
+        auto const config = compiler::CompileConfig {
+            target.description(),
+            mode,
+            compiler::SpectreGuard::Enabled,
+            compiler::CompileLimits {},
+            bounds.layout ? compiler::BoundsMode::GuardPages : compiler::BoundsMode::Explicit,
+            bounds.layout.value_or(runtime::MemoryLayout {}),
         };
+        auto const compiler = compiler::Compiler { config, target, arena, cancellation };
         auto compiled = compiler.compile(module);
         if (!compiled)
             return std::unexpected { refusalOf(compiled.error()) };
         auto memory = execution::PortableCodeMemory {};
         auto sealed = execution::CompiledModuleCode::create(
-            std::make_shared<compiler::CompiledCode const>(std::move(*compiled)), memory, nullptr);
+            std::make_shared<compiler::CompiledCode const>(std::move(*compiled)), memory, bounds.handler);
         if (!sealed)
             return std::unexpected { LoweringRefusal::Refused };
         return std::shared_ptr<runtime::ModuleCode const> { std::move(*sealed) };
@@ -462,6 +531,58 @@ namespace
     {
         static auto const bounds = execution::ThreadStackBounds {};
         return bounds;
+    }
+
+    /// The name of the guard-page participant in @p mode on @p layout.
+    [[nodiscard]] std::string_view nameOf(runtime::ExecutionMode mode, runtime::LayoutRow layout) noexcept
+    {
+        auto const row = std::ranges::find_if(CompiledGuardParticipantNames, [&](auto const& candidate) {
+            return candidate.mode == mode && candidate.layout == layout;
+        });
+        Require(row != CompiledGuardParticipantNames.end());
+        return row->name;
+    }
+
+    /// This host's code generator with @p features. Precondition (checked): the host runs compiled code.
+    [[nodiscard]] std::shared_ptr<compiler::machine::ITarget const> hostTargetOf(
+        compiler::machine::CpuFeatures features)
+    {
+        Require(hasCompiledEngine());
+        auto target = compiler::machine::createTarget(compiler::machine::TargetDescription {
+            .architecture = *HostArchitecture, .abi = HostOperatingSystemAbi, .features = features });
+        Require(target.has_value());
+        return std::move(*target);
+    }
+
+    /// The compiled participant of @p target in @p mode, named @p name, its accesses checked as @p bounds
+    /// says: compiledParticipant() and compiledGuardParticipant().
+    [[nodiscard]] Participant compiledParticipantOf(runtime::ExecutionMode mode,
+                                                    std::shared_ptr<compiler::machine::ITarget const> target,
+                                                    std::string_view name,
+                                                    CompiledBounds bounds)
+    {
+        Require(hasCompiledEngine());
+        Require(target != nullptr && target->description().architecture == HostArchitecture);
+        auto const grant = compiledNativeStackBytes();
+        auto const layout = bounds.layout;
+        return Participant {
+            .name = name,
+            .makeExecutor = [mode, grant, layout](runtime::StoreLimits const& limits)
+                -> std::unique_ptr<runtime::ICodeExecutor> {
+                auto executor = execution::CompiledExecutor::create(
+                    execution::CompiledExecutorConfig { mode, grant, layout }, limits, threadStackBounds());
+                // A harness fault: the limits exceed FuzzLimits' grant, or the thread reports no bounds.
+                Guarantee(executor.has_value());
+                return std::move(*executor);
+            },
+            .lowerModule =
+                [mode, target = std::move(target), bounds = std::move(bounds)](
+                    std::shared_ptr<validate::ValidatedModule const> const& module,
+                    runtime::ExecutionMode /*lane*/) { return compileFor(*target, mode, bounds, *module); },
+            .dispatchRows = runtime::DispatchRows::Kept,
+            .threadStackBytes = compiledThreadStackBytes(),
+            .guardPageLayout = layout,
+        };
     }
 } // namespace
 
@@ -524,37 +645,114 @@ std::size_t compiledThreadStackBytes() noexcept
 
 Participant compiledParticipant(runtime::ExecutionMode mode, compiler::machine::CpuFeatures features)
 {
-    Require(hasCompiledEngine());
     auto const row = std::ranges::find(CompiledParticipantNames, mode, &CompiledParticipantName::mode);
-    auto target = compiler::machine::createTarget(compiler::machine::TargetDescription {
-        .architecture = *HostArchitecture, .abi = HostOperatingSystemAbi, .features = features });
-    Require(target.has_value());
-    return compiledParticipant(mode, std::move(*target), row->name);
+    return compiledParticipant(mode, hostTargetOf(features), row->name);
 }
 
 Participant compiledParticipant(runtime::ExecutionMode mode,
                                 std::shared_ptr<compiler::machine::ITarget const> target,
                                 std::string_view name)
 {
-    Require(hasCompiledEngine());
-    Require(target != nullptr && target->description().architecture == HostArchitecture);
-    auto const grant = compiledNativeStackBytes();
-    return Participant {
-        .name = name,
-        .makeExecutor =
-            [mode, grant](runtime::StoreLimits const& limits) -> std::unique_ptr<runtime::ICodeExecutor> {
-            auto executor = execution::CompiledExecutor::create(
-                execution::CompiledExecutorConfig { mode, grant }, limits, threadStackBounds());
-            // A harness fault: the limits exceed FuzzLimits' grant, or the thread reports no bounds.
-            Guarantee(executor.has_value());
-            return std::move(*executor);
-        },
-        .lowerModule = [mode, target = std::move(target)](
-                           std::shared_ptr<validate::ValidatedModule const> const& module,
-                           runtime::ExecutionMode /*lane*/) { return compileFor(*target, mode, *module); },
-        .dispatchRows = runtime::DispatchRows::Kept,
-        .threadStackBytes = compiledThreadStackBytes(),
+    return compiledParticipantOf(mode, std::move(target), name, CompiledBounds {});
+}
+
+std::shared_ptr<execution::FaultHandler> harnessFaultHandler()
+{
+    static auto mutex = std::mutex {};
+    static auto shared = std::weak_ptr<execution::FaultHandler> {};
+    auto const lock = std::scoped_lock { mutex };
+    if (auto live = shared.lock())
+        return live;
+    auto installed = execution::FaultHandler::install(execution::FaultHandlerConfig {},
+                                                      platform::systemFaultInterception());
+    // A harness fault: a handler of another owner is installed in this process.
+    Guarantee(installed.has_value());
+    shared = *installed;
+    return std::move(*installed);
+}
+
+runtime::MemoryLayout harnessLayoutOf(runtime::LayoutRow layout)
+{
+    return runtime::layoutOf(layout, FuzzLimits.maxMemoryBytes, platform::SystemVirtualMemory {}.pageSize());
+}
+
+Participant compiledGuardParticipant(runtime::ExecutionMode mode,
+                                     compiler::machine::CpuFeatures features,
+                                     runtime::LayoutRow layout)
+{
+    auto participant = compiledGuardParticipant(mode, hostTargetOf(features), layout, nameOf(mode, layout));
+    participant.exactPeer =
+        std::ranges::find(CompiledParticipantNames, mode, &CompiledParticipantName::mode)->name;
+    return participant;
+}
+
+Participant compiledGuardParticipant(runtime::ExecutionMode mode,
+                                     std::shared_ptr<compiler::machine::ITarget const> target,
+                                     runtime::LayoutRow layout,
+                                     std::string_view name)
+{
+    return compiledParticipantOf(
+        mode,
+        std::move(target),
+        name,
+        CompiledBounds { .layout = harnessLayoutOf(layout), .handler = harnessFaultHandler() });
+}
+
+namespace
+{
+    /// An executor that counts the faults the harness's handler converts while its outermost invoke runs.
+    class FaultCountingExecutor final: public runtime::ICodeExecutor
+    {
+      public:
+        FaultCountingExecutor(std::unique_ptr<runtime::ICodeExecutor> inner,
+                              std::shared_ptr<std::atomic<uint64_t>> converted):
+            _inner { std::move(inner) }, _converted { std::move(converted) }
+        {
+        }
+
+        [[nodiscard]] runtime::ExecutionEngine engine() const noexcept override { return _inner->engine(); }
+
+        [[nodiscard]] std::expected<void, runtime::Abrupt> invoke(
+            runtime::Store& store,
+            runtime::FuncAddr function,
+            std::span<runtime::Value const> const& args,
+            std::span<runtime::Value> const& results) override
+        {
+            if (_depth++ != 0)
+            {
+                auto outcome = _inner->invoke(store, function, args, results);
+                --_depth;
+                return outcome;
+            }
+            auto const handler = harnessFaultHandler();
+            auto const before = execution::testing::FaultHandlerAccess::convertedFaults(*handler);
+            auto outcome = _inner->invoke(store, function, args, results);
+            _converted->fetch_add(execution::testing::FaultHandlerAccess::convertedFaults(*handler) - before);
+            --_depth;
+            return outcome;
+        }
+
+        void prepareInstance(runtime::Store& store, uint32_t moduleInstance) noexcept override
+        {
+            _inner->prepareInstance(store, moduleInstance);
+        }
+
+      private:
+        std::unique_ptr<runtime::ICodeExecutor> _inner;
+        std::shared_ptr<std::atomic<uint64_t>> _converted;
+        uint32_t _depth =
+            0; ///< The invokes in progress: a host function's re-entry is counted by the outermost.
     };
+} // namespace
+
+Participant countingConvertedFaults(Participant participant, std::shared_ptr<std::atomic<uint64_t>> converted)
+{
+    participant.makeExecutor =
+        [makeExecutor = std::move(participant.makeExecutor), converted = std::move(converted)](
+            runtime::StoreLimits const& limits) -> std::unique_ptr<runtime::ICodeExecutor> {
+        return std::make_unique<FaultCountingExecutor>(makeExecutor(limits), converted);
+    };
+    return participant;
 }
 
 std::vector<Participant> everyEngine(Lane lane)
@@ -566,6 +764,25 @@ std::vector<Participant> everyEngine(Lane lane)
         participants.push_back(
             compiledParticipant(modeOf(lane), execution::HostCpuFeatureProbe {}.features()));
     return participants;
+}
+
+std::vector<Participant> everyEngineWithGuardPages(Lane lane)
+{
+    auto participants = everyEngine(lane);
+    if (!hasCompiledEngine())
+        return participants;
+    auto const features = execution::HostCpuFeatureProbe {}.features();
+    for (auto const& layout: runtime::MemoryLayoutTable)
+        participants.push_back(compiledGuardParticipant(modeOf(lane), features, layout.row));
+    return participants;
+}
+
+std::optional<EngineSet> engineSetNamed(std::string_view name) noexcept
+{
+    auto const row = std::ranges::find(EngineSets, name, &EngineSetRow::name);
+    if (row == EngineSets.end())
+        return std::nullopt;
+    return row->set;
 }
 
 bool isObserved(ObserverPlan plan, std::span<std::byte const> argumentSeed) noexcept
@@ -701,13 +918,7 @@ std::expected<Verdict, Divergence> DifferentialRunner::compare(
         verdict = std::max(verdict, other);
     };
     // The module is loaded once, and only for a memory divergence: what the runs once more need.
-    auto loaded =
-        std::optional<std::expected<std::shared_ptr<validate::ValidatedModule const>, Applicability>> {};
-    auto const loadedModule = [&]() -> auto const& {
-        if (!loaded)
-            loaded = loadForComparison(module);
-        return *loaded;
-    };
+    auto loaded = LoadedModule {};
     auto const* expected = static_cast<ParticipantObservation const*>(nullptr);
     for (auto const& actual: observations)
     {
@@ -716,110 +927,144 @@ std::expected<Verdict, Divergence> DifferentialRunner::compare(
             expected = &actual;
             continue;
         }
-        auto const who =
-            std::format("{} ({} lane, {})", actual.participant, nameOf(_lane), nameOf(actual.mode));
-        auto const isDeferred = [](ParticipantObservation const& observation) {
-            return !observation.observation
-                   && observation.observation.error() == LoweringRefusal::DeferredFeature;
-        };
-        if (isDeferred(*expected) || isDeferred(actual))
-        {
-            atLeast(Verdict::Inconclusive);
+        auto const compared = comparePair(loaded, module, argumentSeed, *expected, actual, rule);
+        if (!compared)
+            return std::unexpected { compared.error() };
+        atLeast(*compared);
+        auto const participant = std::ranges::find(_participants, actual.participant, &Participant::name);
+        if (participant == _participants.end() || !participant->exactPeer)
             continue;
-        }
-        if (expected->observation.has_value() != actual.observation.has_value())
-        {
-            auto const shown = [](ParticipantObservation const& observation) {
-                return observation.observation ? std::string { "lowered" }
-                                               : std::string { "refused to lower" };
-            };
-            return std::unexpected { Divergence { .participant = who,
-                                                  .field = "lowering",
-                                                  .expected = shown(*expected),
-                                                  .actual = shown(actual) } };
-        }
-        if (!actual.observation)
-            continue;
-        // A memory differing solely in NaN-valued words is what the rule tolerates of results and globals,
-        // stored: each such call's digest is taken as agreeing, and the comparison goes on past it.
-        auto tolerated = *actual.observation;
-        auto compared = differential::compare(*expected->observation, tolerated, rule);
-        auto const participantNamed = [this](std::string_view name) {
-            return std::ranges::find(_participants, name, &Participant::name);
-        };
-        auto const capture = [&](ParticipantObservation const& observation, std::size_t call) {
-            auto captured = Capture { .call = call, .bytes = {} };
-            if (auto const& validated = loadedModule(); validated) [[maybe_unused]]
-                auto const again = observeParticipant(*participantNamed(observation.participant),
-                                                      *validated,
-                                                      _lane,
-                                                      actual.mode,
-                                                      _limits,
-                                                      _interruptions,
-                                                      argumentSeed,
-                                                      _floats,
-                                                      &captured);
-            return std::move(captured.bytes);
-        };
-        // Which bytes float stores wrote by that call: the reference interpreter's run once more, observed.
-        auto const floatWordsAt = [&](std::size_t call) {
-            auto stores = FloatStoreWords {};
-            auto const witness = Participant {
-                .name = "reference",
-                .makeExecutor =
-                    [&stores](runtime::StoreLimits const& /*limits*/) {
-                        return std::make_unique<reference::ReferenceInterpreter>(stores);
-                    },
-                .lowerModule = referenceParticipant().lowerModule,
-            };
-            auto captured = Capture { .call = call, .bytes = {}, .floatStores = &stores };
-            if (auto const& validated = loadedModule(); validated) [[maybe_unused]]
-                auto const again = observeParticipant(witness,
-                                                      *validated,
-                                                      _lane,
-                                                      actual.mode,
-                                                      _limits,
-                                                      _interruptions,
-                                                      argumentSeed,
-                                                      _floats,
-                                                      &captured);
-            return std::move(captured.floatWords);
-        };
-        while (!compared && compared.error().field == "memoryHashes" && rule == NanRule::NanValuesTolerated)
-        {
-            auto const call = compared.error().call;
-            if (!differsOnlyInNanWords(capture(*expected, call), capture(actual, call), floatWordsAt(call)))
-                break;
-            auto& toleratedCall = call == 0 ? tolerated.instantiated : tolerated.calls[call - 1];
-            toleratedCall.memoryHashes = call == 0 ? expected->observation->instantiated.memoryHashes
-                                                   : expected->observation->calls[call - 1].memoryHashes;
-            atLeast(Verdict::NanPayload);
-            compared = differential::compare(*expected->observation, tolerated, rule);
-        }
-        if (compared)
-        {
-            atLeast(*compared);
-            continue;
-        }
-        auto difference = std::move(compared.error());
-        if (difference.field == "memoryHashes")
-        {
-            // A digest says that a memory differs, not where: both participants once more, keeping the
-            // memories of that call.
-            auto [expectedAt, actualAt] =
-                firstDifference(capture(*expected, difference.call), capture(actual, difference.call));
-            if (!expectedAt.empty())
-            {
-                difference.expected += std::format(" ({})", expectedAt);
-                difference.actual += std::format(" ({})", actualAt);
-            }
-        }
-        return std::unexpected { Divergence { .participant = who,
-                                              .field = std::move(difference.field),
-                                              .expected = std::move(difference.expected),
-                                              .actual = std::move(difference.actual) } };
+        auto const peer = std::ranges::find_if(observations, [&](ParticipantObservation const& candidate) {
+            return candidate.mode == actual.mode && candidate.participant == *participant->exactPeer;
+        });
+        // A harness fault: a participant with an exact peer runs only beside it (compiledGuardParticipant()).
+        Require(peer != observations.end());
+        auto const exact = comparePair(loaded, module, argumentSeed, *peer, actual, NanRule::Exact);
+        if (!exact)
+            return std::unexpected { exact.error() };
+        atLeast(*exact);
     }
     return verdict;
+}
+
+DifferentialRunner::LoadedModule::value_type const& DifferentialRunner::loadedModule(
+    LoadedModule& loaded, std::span<std::byte const> module)
+{
+    if (!loaded)
+        loaded = loadForComparison(module);
+    return *loaded;
+}
+
+std::expected<Verdict, Divergence> DifferentialRunner::comparePair(LoadedModule& loaded,
+                                                                   std::span<std::byte const> module,
+                                                                   std::span<std::byte const> argumentSeed,
+                                                                   ParticipantObservation const& expected,
+                                                                   ParticipantObservation const& actual,
+                                                                   NanRule rule) const
+{
+    auto const who = std::format("{} ({} lane, {})", actual.participant, nameOf(_lane), nameOf(actual.mode));
+    auto const isDeferred = [](ParticipantObservation const& observation) {
+        return !observation.observation
+               && observation.observation.error() == LoweringRefusal::DeferredFeature;
+    };
+    if (isDeferred(expected) || isDeferred(actual))
+        return Verdict::Inconclusive;
+    if (expected.observation.has_value() != actual.observation.has_value())
+    {
+        auto const shown = [](ParticipantObservation const& observation) {
+            return observation.observation ? std::string { "lowered" } : std::string { "refused to lower" };
+        };
+        return std::unexpected { Divergence {
+            .participant = who, .field = "lowering", .expected = shown(expected), .actual = shown(actual) } };
+    }
+    if (!actual.observation)
+        return Verdict::Agree;
+    // A memory differing solely in NaN-valued words is what the rule tolerates of results and globals,
+    // stored: each such call's digest is taken as agreeing, and the comparison goes on past it.
+    auto pairVerdict = Verdict::Agree;
+    auto tolerated = *actual.observation;
+    auto compared = differential::compare(*expected.observation, tolerated, rule);
+    auto const participantNamed = [this](std::string_view name) {
+        return std::ranges::find(_participants, name, &Participant::name);
+    };
+    auto const capture = [&](ParticipantObservation const& observation, std::size_t call) {
+        auto captured = Capture { .call = call, .bytes = {} };
+        if (auto const& validated = loadedModule(loaded, module); validated) [[maybe_unused]]
+            auto const again = observeParticipant(*participantNamed(observation.participant),
+                                                  *validated,
+                                                  _lane,
+                                                  actual.mode,
+                                                  _limits,
+                                                  _interruptions,
+                                                  argumentSeed,
+                                                  _floats,
+                                                  &captured);
+        return std::move(captured.bytes);
+    };
+    // Which bytes float stores wrote by that call: the reference interpreter's run once more, observed.
+    auto const floatWordsAt = [&](std::size_t call) {
+        auto stores = FloatStoreWords {};
+        auto const witness = Participant {
+            .name = "reference",
+            .makeExecutor =
+                [&stores](runtime::StoreLimits const& /*limits*/) {
+                    return std::make_unique<reference::ReferenceInterpreter>(stores);
+                },
+            .lowerModule = referenceParticipant().lowerModule,
+        };
+        auto captured = Capture { .call = call, .bytes = {}, .floatStores = &stores };
+        if (auto const& validated = loadedModule(loaded, module); validated) [[maybe_unused]]
+            auto const again = observeParticipant(witness,
+                                                  *validated,
+                                                  _lane,
+                                                  actual.mode,
+                                                  _limits,
+                                                  _interruptions,
+                                                  argumentSeed,
+                                                  _floats,
+                                                  &captured);
+        return std::move(captured.floatWords);
+    };
+    while (!compared && compared.error().field == "memoryHashes" && rule == NanRule::NanValuesTolerated)
+    {
+        auto const call = compared.error().call;
+        if (!differsOnlyInNanWords(capture(expected, call), capture(actual, call), floatWordsAt(call)))
+            break;
+        auto& toleratedCall = call == 0 ? tolerated.instantiated : tolerated.calls[call - 1];
+        toleratedCall.memoryHashes = call == 0 ? expected.observation->instantiated.memoryHashes
+                                               : expected.observation->calls[call - 1].memoryHashes;
+        pairVerdict = std::max(pairVerdict, Verdict::NanPayload);
+        compared = differential::compare(*expected.observation, tolerated, rule);
+    }
+    if (compared)
+        return std::max(pairVerdict, *compared);
+    auto difference = std::move(compared.error());
+    if (difference.field == "memoryHashes")
+    {
+        // A digest says that a memory differs, not where: both participants once more, keeping the
+        // memories of that call.
+        auto [expectedAt, actualAt] =
+            firstDifference(capture(expected, difference.call), capture(actual, difference.call));
+        if (!expectedAt.empty())
+        {
+            difference.expected += std::format(" ({})", expectedAt);
+            difference.actual += std::format(" ({})", actualAt);
+        }
+    }
+    return std::unexpected { Divergence { .participant = who,
+                                          .field = std::move(difference.field),
+                                          .expected = std::move(difference.expected),
+                                          .actual = std::move(difference.actual) } };
+}
+
+DifferentialRunner replayRunner(std::span<std::byte const> module,
+                                Lane lane,
+                                EngineSet engines,
+                                InterruptionPlan interruptions)
+{
+    auto participants = EngineSets[std::to_underlying(engines)].participants(lane);
+    auto const limits = laneLimitsFor(module, participants.size(), thisBuild().slowdown);
+    return DifferentialRunner { std::move(participants), lane, limits, interruptions };
 }
 
 } // namespace isoline::differential

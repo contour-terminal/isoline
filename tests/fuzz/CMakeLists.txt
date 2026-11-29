@@ -42,11 +42,38 @@ foreach(row IN LISTS isolineFuzzTestApartCases)
     list(GET fields 1 seconds)
     math(EXPR timeout "${seconds} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
     string(APPEND isolineFuzzTestApart " ~\"${case}\"")
-    add_test(NAME isoline_fuzz_test.${case} COMMAND isoline_fuzz_test "~[.] ~[memory] ~[differential] ${case}")
+    add_test(NAME isoline_fuzz_test.${case} COMMAND isoline_fuzz_test "~[.] ~[memory] ~[differential] ~[guardpages] ${case}")
     set_tests_properties(isoline_fuzz_test.${case} PROPERTIES LABELS unit TIMEOUT ${timeout})
 endforeach()
-add_test(NAME isoline_fuzz_test COMMAND isoline_fuzz_test "~[.] ~[memory] ~[differential]${isolineFuzzTestApart}")
+add_test(NAME isoline_fuzz_test COMMAND isoline_fuzz_test "~[.] ~[memory] ~[differential] ~[guardpages]${isolineFuzzTestApart}")
 set_tests_properties(isoline_fuzz_test PROPERTIES LABELS unit TIMEOUT ${isolineFuzzTestTimeout})
+# The [guardpages] cases run the compiled engine on guard pages and fault on purpose: apart, with the
+# guardpages label (which a ThreadSanitizer run excludes), and under AddressSanitizer with Isoline's handler
+# allowed over its own (ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT). Where the host runs no compiled code every
+# case skips (exit status 4).
+# Differential.guardOutOfBoundsAgrees runs its 1'000 seeds in ISOLINE_GUARD_SEED_SHARDS shards side by side
+# (under ASan, about 90 s each with all four running at once), each a test of its own; the other cases run in
+# one more.
+set(ISOLINE_GUARD_SEED_SHARDS 4 CACHE STRING
+    "How many ctest entries Differential.guardOutOfBoundsAgrees's seeds are split into")
+set(isolineGuardOutOfBounds "\"Differential.guardOutOfBoundsAgrees\"")
+add_test(NAME isoline_fuzz_test_guardpages
+         COMMAND isoline_fuzz_test "~[.] ~[memory] ~[differential] [guardpages] ~${isolineGuardOutOfBounds}")
+set(isolineGuardFuzzTests isoline_fuzz_test_guardpages)
+math(EXPR isolineLastGuardSeedShard "${ISOLINE_GUARD_SEED_SHARDS} - 1")
+foreach(shard RANGE ${isolineLastGuardSeedShard})
+    set(name isoline_fuzz_test_guardpages.out-of-bounds.${shard})
+    add_test(NAME ${name} COMMAND isoline_fuzz_test "${isolineGuardOutOfBounds}")
+    set_tests_properties(${name} PROPERTIES
+                         ENVIRONMENT "ISOLINE_GUARD_SEED_SHARD=${shard};ISOLINE_GUARD_SEED_SHARDS=${ISOLINE_GUARD_SEED_SHARDS}")
+    list(APPEND isolineGuardFuzzTests ${name})
+endforeach()
+set_tests_properties(${isolineGuardFuzzTests} PROPERTIES
+                     LABELS "unit;guardpages" TIMEOUT ${isolineFuzzTestTimeout} SKIP_RETURN_CODE 4)
+if(ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT)
+    set_tests_properties(${isolineGuardFuzzTests} PROPERTIES
+                         ENVIRONMENT_MODIFICATION "${ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT}")
+endif()
 # The hostile seeds lower within the compile budget, under the build's memory cap.
 isoline_add_capped_test(NAME isoline_fuzz_test_memory TARGET isoline_fuzz_test LABELS unit ARGS "[memory]"
                         TIMEOUT ${isolineFuzzTestTimeout})
@@ -55,24 +82,40 @@ isoline_add_capped_test(NAME isoline_fuzz_test_memory TARGET isoline_fuzz_test L
 add_test(NAME isoline_fuzz_oracle COMMAND isoline_fuzz_test "GeneratedOracle.agreesWithWasmtime")
 set_tests_properties(isoline_fuzz_oracle PROPERTIES LABELS oracle-nightly SKIP_RETURN_CODE 4 TIMEOUT 3600)
 
-# The fuzz targets, one row each: its name, its source, and its committed inputs (regressions/<inputs>). Each
-# source defines the target's FuzzerEntry (FuzzerEntry.hpp), and a main is linked with it. Under ISOLINE_FUZZING
-# (the clang-fuzz presets) -fsanitize=fuzzer links libFuzzer's main into them, which calls LibFuzzerMain.cpp's
-# entry points, and every other Isoline target is only instrumented for it (cmake/IsolinePedantic.cmake). In
-# every other build they link FuzzReplayMain.cpp instead, which runs the inputs it is given: so clang-tidy checks
-# the entry points, and the unit run replays the committed inputs through them.
+# The fuzz targets, one row each: its name, its source, its committed inputs (regressions/<inputs>), and
+# whether it runs guard pages (guard or plain). Each source defines the target's FuzzerEntry (FuzzerEntry.hpp),
+# and a main is linked with it. Under ISOLINE_FUZZING (the clang-fuzz presets) -fsanitize=fuzzer links
+# libFuzzer's main into them, which calls LibFuzzerMain.cpp's entry points, and every other Isoline target is
+# only instrumented for it (cmake/IsolinePedantic.cmake). In every other build they link FuzzReplayMain.cpp
+# instead, which runs the inputs it is given: so clang-tidy checks the entry points, and the unit run replays
+# the committed inputs through them.
+#
+# isoline_differential_guard_fuzzer is the differential target with the compiled engine on guard pages
+# beside the others (ISOLINE_FUZZ_GUARD_PAGES; DifferentialFuzzer.cpp). It is built only without a sanitizer
+# (spec §7, P7 Decision "Sanitizers coexist by mode"): in the plain clang-fuzz preset, run with
+# -handle_segv=0 -handle_bus=0 so that libFuzzer leaves the faults to Isoline's handler, and in clang-release
+# and clang-debug, whose unit run replays the committed inputs through it (label guardpages).
 set(isolineFuzzTargets
-    "isoline_differential_fuzzer|DifferentialFuzzer.cpp|differential"
-    "isoline_load_fuzzer|LoadFuzzer.cpp|load"
-    "isoline_compile_fuzzer|CompileFuzzer.cpp|compile"
-    "isoline_text_fuzzer|TextFuzzer.cpp|text"
-    "isoline_disassembler_fuzzer|DisassemblerFuzzer.cpp|disassembler")
+    "isoline_differential_fuzzer|DifferentialFuzzer.cpp|differential|plain"
+    "isoline_differential_guard_fuzzer|DifferentialFuzzer.cpp|differential|guard"
+    "isoline_load_fuzzer|LoadFuzzer.cpp|load|plain"
+    "isoline_compile_fuzzer|CompileFuzzer.cpp|compile|plain"
+    "isoline_text_fuzzer|TextFuzzer.cpp|text|plain"
+    "isoline_disassembler_fuzzer|DisassemblerFuzzer.cpp|disassembler|plain")
 set(isolineFuzzToolTargets isoline-fuzz-module isoline-fuzz-seeds)
 foreach(row IN LISTS isolineFuzzTargets)
     string(REPLACE "|" ";" fields "${row}")
     list(GET fields 0 target)
     list(GET fields 1 source)
     list(GET fields 2 inputs)
+    list(GET fields 3 bounds)
+    if(bounds STREQUAL "guard" AND NOT ISOLINE_SANITIZE STREQUAL "")
+        continue()
+    endif()
+    set(labels unit)
+    if(bounds STREQUAL "guard")
+        list(APPEND labels guardpages)
+    endif()
     if(ISOLINE_FUZZING)
         add_executable(${target} ${source} LibFuzzerMain.cpp)
         target_compile_options(${target} PRIVATE -fsanitize=fuzzer)
@@ -80,7 +123,10 @@ foreach(row IN LISTS isolineFuzzTargets)
     else()
         add_executable(${target} ${source} FuzzReplayMain.cpp)
         add_test(NAME ${target}.replay COMMAND ${target} "${CMAKE_CURRENT_SOURCE_DIR}/regressions/${inputs}")
-        set_tests_properties(${target}.replay PROPERTIES LABELS unit TIMEOUT ${isolineFuzzTestTimeout})
+        set_tests_properties(${target}.replay PROPERTIES LABELS "${labels}" TIMEOUT ${isolineFuzzTestTimeout})
+    endif()
+    if(bounds STREQUAL "guard")
+        target_compile_definitions(${target} PRIVATE ISOLINE_FUZZ_GUARD_PAGES=1)
     endif()
     target_link_libraries(${target} PRIVATE isoline_fuzz)
     isoline_apply_target_policy(${target} TEST)

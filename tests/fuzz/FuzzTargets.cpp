@@ -57,25 +57,22 @@ namespace
                                           .actual = std::string { differential::describe(applicability) } };
     }
 
-    /// Observes the module of @p input in @p row's lane and compares. The lanes' modules differ in their NaN
-    /// policy, so each lane observes its reference itself. A compiled-mode module the compiled participant
-    /// refuses a deferred feature of is the generator's divergence: its mode promises the compiled features.
+    /// Observes the module of @p input in @p row's lane on @p engines and compares. The lanes' modules differ
+    /// in their NaN policy, so each lane observes its reference itself. A compiled-mode module the compiled
+    /// participant refuses a deferred feature of is the generator's divergence: its mode promises the
+    /// compiled features.
     [[nodiscard]] std::expected<differential::Verdict, differential::Divergence> compareInLane(
-        DifferentialLaneRow const& row, DifferentialInput const& input, std::span<std::byte const> seed)
+        DifferentialLaneRow const& row,
+        differential::EngineSetRow const& engines,
+        DifferentialInput const& input,
+        std::span<std::byte const> seed)
     {
-        auto const module = differentialModule(input, row);
+        auto const module = differentialModule(input, row, engines.set);
         // Loaded once: the limits are sized from the same module the participants observe.
         auto const loaded = differential::loadForComparison(module);
         if (!loaded)
             return std::unexpected { generatorDivergence(loaded.error()) };
-        auto participants = differential::everyEngine(row.lane);
-        auto const limits =
-            differential::laneLimitsFor(**loaded, participants.size(), differential::thisBuild().slowdown);
-        auto const runner = differential::DifferentialRunner { std::move(participants),
-                                                               row.lane,
-                                                               limits,
-                                                               differential::interruptionFor(seed),
-                                                               DifferentialObservers };
+        auto const runner = differentialRunnerFor(**loaded, row, engines.set, seed);
         auto const observations = runner.observe(*loaded, seed);
         auto const nans = row.nans == NanPolicy::Canonicalize ? differential::ModuleNans::Canonical
                                                               : differential::ModuleNans::Arbitrary;
@@ -90,6 +87,32 @@ namespace
     }
 
 } // namespace
+
+differential::DifferentialRunner differentialRunnerFor(validate::ValidatedModule const& module,
+                                                       DifferentialLaneRow const& row,
+                                                       EngineSet engines,
+                                                       std::span<std::byte const> seed)
+{
+    auto participants = differential::EngineSets[std::to_underlying(engines)].participants(row.lane);
+    auto const limits =
+        differential::laneLimitsFor(module, participants.size(), differential::thisBuild().slowdown);
+    return differential::DifferentialRunner {
+        std::move(participants), row.lane, limits, differential::interruptionFor(seed), DifferentialObservers
+    };
+}
+
+differential::DifferentialRunner differentialRunnerFor(std::span<std::byte const> module,
+                                                       DifferentialLaneRow const& row,
+                                                       EngineSet engines,
+                                                       std::span<std::byte const> seed)
+{
+    auto participants = differential::EngineSets[std::to_underlying(engines)].participants(row.lane);
+    auto const limits =
+        differential::laneLimitsFor(module, participants.size(), differential::thisBuild().slowdown);
+    return differential::DifferentialRunner {
+        std::move(participants), row.lane, limits, differential::interruptionFor(seed), DifferentialObservers
+    };
+}
 
 DifferentialInput splitDifferentialInput(std::span<std::byte const> input) noexcept
 {
@@ -114,13 +137,27 @@ GeneratorMode generatorModeFor(DifferentialLaneRow const& row, uint64_t seed) no
 
 std::vector<std::byte> differentialModule(DifferentialInput const& input, DifferentialLaneRow const& row)
 {
+    return differentialModule(input, row, EngineSet::Explicit);
+}
+
+std::vector<std::byte> differentialModule(DifferentialInput const& input,
+                                          DifferentialLaneRow const& row,
+                                          EngineSet engines)
+{
     auto limits = DifferentialGeneratorLimits;
     limits.nans = row.nans;
+    limits.accessEdges = EngineSetGenerations[std::to_underlying(engines)].accessEdges;
     return generateModule(input.moduleEntropy, limits, generatorModeFor(row, input.seed));
 }
 
 std::expected<differential::Verdict, differential::Divergence> runDifferential(
     std::span<std::byte const> input, LaneSelection lanes)
+{
+    return runDifferential(input, lanes, EngineSet::Explicit);
+}
+
+std::expected<differential::Verdict, differential::Divergence> runDifferential(
+    std::span<std::byte const> input, LaneSelection lanes, EngineSet engines)
 {
     auto const split = splitDifferentialInput(input);
     auto const seed = differential::seedBytes(split.seed);
@@ -138,7 +175,8 @@ std::expected<differential::Verdict, differential::Divergence> runDifferential(
     {
         if (!isSelected(row))
             continue;
-        auto const compared = compareInLane(row, split, seed);
+        auto const compared =
+            compareInLane(row, differential::EngineSets[std::to_underlying(engines)], split, seed);
         if (!compared)
             return std::unexpected { compared.error() };
         verdict = std::max(verdict, *compared);

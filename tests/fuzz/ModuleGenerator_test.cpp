@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/Utils.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <map>
 #include <memory>
 #include <memory_resource>
@@ -19,6 +23,7 @@
 #include <variant>
 #include <vector>
 
+#include "FuzzTargets.hpp"
 #include "ModuleGenerator.hpp"
 #include <Comparison.hpp>
 #include <Corpus.hpp>
@@ -46,11 +51,15 @@
 #include <isoline/interpreter/Lowering.hpp>
 #include <isoline/numerics/CanonicalNan.hpp>
 #include <isoline/numerics/Float.hpp>
+#include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 #include <isoline/validate/ValidationError.hpp>
+#include <testing/EnvironmentNumber.hpp>
 
 using namespace isoline;
 using isoline::fuzz::generateModule;
@@ -888,4 +897,235 @@ TEST_CASE("ModuleGenerator.compiledModeCompiles")
         if (fuzz::GeneratorFeatures.has(row.feature))
             CHECK(fuzz::CompiledGeneratorFeatures.has(row.feature)
                   == (row.support == compiler::CompilerSupport::Compiled));
+}
+
+namespace
+{
+
+/// What an AccessEdges::Biased module's accesses reach, counted over its bodies' instructions.
+struct EdgeTally
+{
+    uint64_t guardOffsets = 0; ///< Accesses at offset guard − size or guard, of a published layout's guard.
+    uint64_t wrappedWords = 0; ///< i32.wrap_i64 of an i64.or with an i64.const whose upper word is not zero.
+    uint64_t lastAccesses =
+        0; ///< Loads whose address plus offset is the memory's end, at run time, less size.
+    uint64_t straddlings =
+        0;             ///< Loads of more than a byte whose address plus offset is the end less size − 1.
+    uint64_t ends = 0; ///< Loads whose address plus offset is the memory's end.
+    uint64_t addressTops = 0; ///< memory.size | −1: all ones, opaque.
+    /// End-relative loads whose subtrahend exceeds the memory's initial bytes: an address that wraps below 0
+    /// (a guard-sized offset subtracted), no edge at all.
+    uint64_t wrapping = 0;
+};
+
+/// The digest ModuleGenerator.rareEdgesGenerateAsBefore pins: of the generator's modules before the edge
+/// seeds were added (AccessEdges).
+constexpr auto RareEdgesDigest = uint64_t { 0x0FF8'9BE6'F4B3'937C };
+
+/// Whether @p call trapped out of bounds of a memory.
+[[nodiscard]] bool isOutOfBounds(differential::Observation const& call)
+{
+    auto const* abrupt = std::get_if<runtime::Abrupt>(&call.outcome);
+    if (abrupt == nullptr)
+        return false;
+    auto const* trap = std::get_if<runtime::Trap>(abrupt);
+    return trap != nullptr && trap->code == runtime::TrapCode::OutOfBoundsMemoryAccess;
+}
+
+/// The edges @p module's bodies reach.
+void tallyEdges(validate::ValidatedModule const& module, EdgeTally& tally)
+{
+    using enum binary::Opcode;
+    auto const isConstant = [](binary::Instruction const& instruction) {
+        return instruction.opcode == I32Const || instruction.opcode == I64Const;
+    };
+    for (auto const& function: module.module().code)
+    {
+        auto const body = std::span { function.body };
+        auto const opcodeAt = [&](std::size_t index, std::size_t back) {
+            return index >= back ? std::optional { body[index - back].opcode } : std::nullopt;
+        };
+        for (auto const [index, instruction]: core::views::enumerate(body))
+        {
+            auto const at = static_cast<std::size_t>(index);
+            if (auto const* access = binary::memoryAccessOf(instruction.opcode))
+            {
+                for (auto const& layout: runtime::MemoryLayoutTable)
+                    if (instruction.c == layout.guardBytes
+                        || instruction.c == layout.guardBytes - access->width)
+                    {
+                        ++tally.guardOffsets;
+                        break;
+                    }
+                // A load right after its address: memory.size, its page size's log2, a shift, the bytes
+                // below the end, and a subtraction.
+                auto const isEndRelative = opcodeAt(at, 1) == I32Sub && at >= 5 && isConstant(body[at - 2])
+                                           && opcodeAt(at, 3) == I32Shl && opcodeAt(at, 5) == MemorySize;
+                if (access->access == binary::MemoryAccessKind::Load && isEndRelative)
+                {
+                    auto const below = static_cast<uint32_t>(body[at - 2].c);
+                    auto const offset = instruction.c;
+                    auto const& memory = module.module().memories[instruction.b];
+                    if (below > (memory.limits.min << memory.pageSizeLog2))
+                        ++tally.wrapping;
+                    if (below == offset + access->width)
+                        ++tally.lastAccesses;
+                    else if (access->width > 1 && below == offset + access->width - 1)
+                        ++tally.straddlings;
+                    else if (below == offset)
+                        ++tally.ends;
+                }
+            }
+            if (instruction.opcode == I32WrapI64 && opcodeAt(at, 1) == I64Or && at >= 2
+                && body[at - 2].opcode == I64Const && (body[at - 2].c >> 32U) != 0)
+                ++tally.wrappedWords;
+            if (instruction.opcode == I32Or && at >= 2 && opcodeAt(at, 2) == MemorySize
+                && body[at - 1].opcode == I32Const && static_cast<uint32_t>(body[at - 1].c) == 0xFFFF'FFFFU)
+                ++tally.addressTops;
+        }
+    }
+}
+
+} // namespace
+
+TEST_CASE("ModuleGenerator.rareEdgesGenerateAsBefore")
+{
+    // AccessEdges::Rare draws exactly what the generator drew before the edge seeds: every committed input
+    // (tests/fuzz/regressions/differential) still generates the module it was found with. The digest is of
+    // the modules of the first seeds in every mode, from before the edge seeds were added.
+    constexpr auto Seeds = uint32_t { 300 };
+    auto digests = std::vector<std::byte> {};
+    for (auto const mode: { GeneratorMode::Harness, GeneratorMode::Oracle, GeneratorMode::Compiled })
+        for (auto const index: std::views::iota(uint32_t { 0 }, Seeds))
+        {
+            auto const digest =
+                differential::memoryDigest(generateModule(entropyOf(index), GeneratorLimits {}, mode));
+            for (auto const shift: std::views::iota(0U, 8U))
+                digests.push_back(static_cast<std::byte>((digest >> (8U * shift)) & 0xFFU));
+        }
+    CHECK(differential::memoryDigest(digests) == RareEdgesDigest);
+}
+
+TEST_CASE("ModuleGenerator.biasedAccessesReachEveryEdge")
+{
+    // AccessEdges::Biased modules validate, and their accesses reach every edge seed, each computed from
+    // memory.size at run time (the address plus the access's offset the edge exactly), far more often than
+    // the default's.
+    constexpr auto Seeds = uint32_t { 500 };
+    auto biased = EdgeTally {};
+    auto rare = EdgeTally {};
+    auto const biasedLimits = GeneratorLimits { .accessEdges = fuzz::AccessEdges::Biased };
+    for (auto const index: std::views::iota(uint32_t { 0 }, Seeds))
+    {
+        for (auto const mode: { GeneratorMode::Harness, GeneratorMode::Compiled })
+        {
+            tallyEdges(*loaded(generateModule(entropyOf(index), biasedLimits, mode), index), biased);
+            tallyEdges(*loaded(generateModule(entropyOf(index), GeneratorLimits {}, mode), index), rare);
+        }
+    }
+    UNSCOPED_INFO("biased: " << biased.guardOffsets << " guard offsets, " << biased.wrappedWords
+                             << " wrapped words, " << biased.lastAccesses << " last accesses, "
+                             << biased.straddlings << " straddlings, " << biased.ends << " ends, "
+                             << biased.addressTops << " address tops; rare: " << rare.wrappedWords
+                             << " wrapped words, " << rare.ends << " ends, " << rare.addressTops
+                             << " address tops");
+    // The guard's offsets only there; each edge, computed at run time, far more often (the default makes a
+    // pattern now and then of any values).
+    CHECK(biased.guardOffsets > 0);
+    CHECK(rare.guardOffsets == 0);
+    // No end-relative address wraps: a guard-sized offset is not subtracted from the end.
+    CHECK(biased.wrapping == 0);
+    auto const farMoreOften = [](uint64_t biasedCount, uint64_t rareCount) {
+        return biasedCount > 4 * std::max(rareCount, uint64_t { 1 });
+    };
+    CHECK(farMoreOften(biased.wrappedWords, rare.wrappedWords));
+    CHECK(farMoreOften(biased.lastAccesses, rare.lastAccesses));
+    CHECK(farMoreOften(biased.straddlings, rare.straddlings));
+    CHECK(farMoreOften(biased.ends, rare.ends));
+    CHECK(farMoreOften(biased.addressTops, rare.addressTops));
+}
+
+TEST_CASE("Differential.guardOutOfBoundsAgrees", "[guardpages]")
+{
+    // 1'000 compiled-mode modules of AccessEdges::Biased, in both lanes, on the reference, the compiled
+    // engine checking explicitly, and on guard pages on each published layout (spec §7): every out-of-bounds
+    // access traps alike, with the same steps and the same memory, whether its fault or its explicit check
+    // catches it. A guard-page access whose fault the handler does not know chains, and the test dies of
+    // SIGSEGV; and each layout's code faults in each lane (FaultHandlerAccess::convertedFaults()), so that
+    // its traps are known to come from its faults, not from explicit checks.
+    if (!differential::hasCompiledEngine())
+        SKIP("this host runs no compiled code");
+    constexpr auto Seeds = uint32_t { 1'000 };
+    auto const shards = differential::testing::numberFromEnvironment("ISOLINE_GUARD_SEED_SHARDS", 1);
+    auto const shard = differential::testing::numberFromEnvironment("ISOLINE_GUARD_SEED_SHARD", 0);
+    REQUIRE(shard < shards);
+    auto const isInShard = [&](uint32_t index) {
+        return index % shards == shard;
+    };
+    auto const shardSeeds =
+        static_cast<uint64_t>(std::ranges::count_if(std::views::iota(uint32_t { 0 }, Seeds), isInShard));
+    auto const features = execution::HostCpuFeatureProbe {}.features();
+    auto trapped = std::array<uint64_t, 2> {};
+    auto ran = std::array<uint64_t, 2> {};
+    for (auto const& row: fuzz::DifferentialLanes)
+    {
+        auto const mode = differential::modeOf(row.lane);
+        auto participants = std::vector { differential::referenceParticipant(),
+                                          differential::compiledParticipant(mode, features) };
+        auto faults = std::vector<std::shared_ptr<std::atomic<uint64_t>>> {};
+        for (auto const& layout: runtime::MemoryLayoutTable)
+        {
+            faults.push_back(std::make_shared<std::atomic<uint64_t>>(0));
+            participants.push_back(differential::countingConvertedFaults(
+                differential::compiledGuardParticipant(mode, features, layout.row), faults.back()));
+        }
+        // Without the tail of thousands of empty functions (as WriteSeeds.cpp's seeds): it holds no access,
+        // so no fault site, and compiled once per participant it made a few seeds most of the test's time.
+        auto const limits = GeneratorLimits { .maxExtraFunctions = 0,
+                                              .nans = row.nans,
+                                              .accessEdges = fuzz::AccessEdges::Biased };
+        auto const nans = row.nans == fuzz::NanPolicy::Canonicalize ? differential::ModuleNans::Canonical
+                                                                    : differential::ModuleNans::Arbitrary;
+        for (auto const index: std::views::iota(uint32_t { 0 }, Seeds) | std::views::filter(isInShard))
+        {
+            auto const module = generateModule(entropyOf(index), limits, GeneratorMode::Compiled);
+            auto const seed = differential::seedBytes(index);
+            auto const runner = differential::DifferentialRunner { participants,
+                                                                   row.lane,
+                                                                   differential::fuzzLimitsFor(module),
+                                                                   differential::interruptionFor(seed) };
+            auto const observations = runner.observe(module, seed);
+            REQUIRE(observations.has_value());
+            auto const verdict = runner.compare(module, seed, *observations, nans);
+            if (!verdict)
+                FAIL(std::format("entropy {} in {}: {} diverges in {}: expected {}, got {}",
+                                 index,
+                                 differential::nameOf(row.lane),
+                                 verdict.error().participant,
+                                 verdict.error().field,
+                                 verdict.error().expected,
+                                 verdict.error().actual));
+            if (*verdict == differential::Verdict::Inconclusive)
+                continue;
+            ++ran[std::to_underlying(row.lane)];
+            auto const& reference = observations->front().observation;
+            REQUIRE(reference.has_value());
+            if (std::ranges::any_of(reference->calls, isOutOfBounds))
+                ++trapped[std::to_underlying(row.lane)];
+        }
+        for (auto const [index, layout]: core::views::enumerate(runtime::MemoryLayoutTable))
+        {
+            INFO(differential::nameOf(row.lane)
+                 << " on " << layout.name << ": " << faults[index]->load() << " faults converted");
+            CHECK(faults[index]->load() > 0);
+        }
+    }
+    UNSCOPED_INFO("lane 1: " << ran[0] << " ran, " << trapped[0] << " trapped out of bounds; lane 2: "
+                             << ran[1] << " ran, " << trapped[1] << " trapped out of bounds");
+    // Every module is within the compiled features, and the edges make a good share of them trap.
+    for (auto const lane: differential::EveryLane)
+    {
+        CHECK(ran[std::to_underlying(lane)] == shardSeeds);
+        CHECK(trapped[std::to_underlying(lane)] * 4 > shardSeeds);
+    }
 }

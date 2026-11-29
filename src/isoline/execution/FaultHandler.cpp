@@ -144,6 +144,7 @@ platform::FaultVerdict FaultHandler::entry(platform::IFaultContext& context) noe
     if (trap == nullptr)
         return platform::FaultVerdict::Chain;
     applyTrap(context, *trap, handler->_roles);
+    handler->_convertedFaults.fetch_add(1, std::memory_order_relaxed);
     return platform::FaultVerdict::Resume;
 }
 

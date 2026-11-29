@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -16,9 +18,12 @@
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/machine/Target.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/execution/FaultHandler.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
+#include <isoline/meta/EnumRows.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 namespace isoline::differential
@@ -59,6 +64,58 @@ namespace isoline::differential
                                               std::shared_ptr<compiler::machine::ITarget const> target,
                                               std::string_view name);
 
+/// The process's fault handler on the system's interception (spec §7), while any guard-page participant
+/// holds it: installed by the first caller, shared by every later one, and uninstalled with the last holder,
+/// so that a run holds one and the next case installs afresh. Precondition (checked): no handler of another
+/// owner is installed in the process.
+/// @return The handler.
+[[nodiscard]] std::shared_ptr<execution::FaultHandler> harnessFaultHandler();
+
+/// The layout of published row @p layout for the harness's stores: of FuzzLimits' memory cap and the system's
+/// page size (runtime::layoutOf()).
+/// @param layout The published row.
+/// @return The layout.
+[[nodiscard]] runtime::MemoryLayout harnessLayoutOf(runtime::LayoutRow layout);
+
+/// compiledParticipant() on guard pages (spec §7): its code compiled for @p mode as BoundsMode::GuardPages
+/// relying on the harness's layout of @p layout (harnessLayoutOf()), registered with harnessFaultHandler(),
+/// which the participant holds; its executor serves stores of that layout, whose memories are reserved with
+/// it (Participant::guardPageLayout). An access the layout covers is checked by its fault, every other one
+/// explicitly, and each traps as the reference's explicit check does. Its stores may hold no more than
+/// FuzzLimits' memory cap (checked). Precondition (checked): the host runs compiled code, and @p features are
+/// its CPU's.
+/// @param mode The mode its code is compiled for and its executor runs.
+/// @param features The CPU features its code may use.
+/// @param layout The published layout its code relies on.
+/// @return The participant, named "compiled.<mode>.guard.<layout>", whose exact peer is compiledParticipant()
+/// in @p mode: it shares the code generator and the CPU, so where both run, they agree bit for bit.
+[[nodiscard]] Participant compiledGuardParticipant(runtime::ExecutionMode mode,
+                                                   compiler::machine::CpuFeatures features,
+                                                   runtime::LayoutRow layout);
+
+/// compiledGuardParticipant() for a target the caller made, under its own name: what a test whose target
+/// selects by a table of its own compares. Precondition (checked): the host runs compiled code, and @p target
+/// generates code for it.
+/// @param mode The mode its code is compiled for and its executor runs.
+/// @param target The code generator.
+/// @param layout The published layout its code relies on.
+/// @param name Its name in a Divergence: a string that outlives the participant.
+/// @return The participant.
+[[nodiscard]] Participant compiledGuardParticipant(runtime::ExecutionMode mode,
+                                                   std::shared_ptr<compiler::machine::ITarget const> target,
+                                                   runtime::LayoutRow layout,
+                                                   std::string_view name);
+
+/// @p participant, counting into @p converted the faults harnessFaultHandler() turns into traps while it runs
+/// a call (execution::testing::FaultHandlerAccess::convertedFaults(), read around each outermost invoke):
+/// what shows that a guard-page participant's traps came from its faults. Precondition: no other thread
+/// runs guard-page code meanwhile.
+/// @param participant The participant.
+/// @param converted Where the count goes.
+/// @return The participant, its executors counting.
+[[nodiscard]] Participant countingConvertedFaults(Participant participant,
+                                                  std::shared_ptr<std::atomic<uint64_t>> converted);
+
 /// How a compiled participant reports a compile error: DeferredFeature for UnsupportedFeature naming a
 /// feature whose CompilerFeatureTable row is Deferred, Refused for every other error, an UnsupportedFeature
 /// of a feature the table says it compiles among them (the compiler's bug).
@@ -84,6 +141,47 @@ namespace isoline::differential
 /// @param lane The lane.
 /// @return The participants.
 [[nodiscard]] std::vector<Participant> everyEngine(Lane lane);
+
+/// everyEngine(), and on a host that runs compiled code the compiled engine on guard pages in the lane's mode
+/// on each published layout (compiledGuardParticipant(), runtime::MemoryLayoutTable's order), after the
+/// explicit one: guard-page code compared with the interpreters and with explicit checks. Precondition: the
+/// build runs guard-page mode (not under ThreadSanitizer), and Isoline's handler may install over every other
+/// (AddressSanitizer's with allow_user_segv_handler=1, libFuzzer's with -handle_segv=0 -handle_bus=0).
+/// @param lane The lane.
+/// @return The participants.
+[[nodiscard]] std::vector<Participant> everyEngineWithGuardPages(Lane lane);
+
+/// Which engines a run compares.
+enum class EngineSet : uint8_t
+{
+    Explicit,       ///< Every engine of the build (everyEngine()): every access checked explicitly.
+    WithGuardPages, ///< And the compiled engine on guard pages (everyEngineWithGuardPages()).
+};
+
+/// The last EngineSet enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastEngineSet = EngineSet::WithGuardPages;
+
+/// One engine set: its name, as the tools take it, and its participants.
+struct EngineSetRow
+{
+    EngineSet set = EngineSet::Explicit; ///< The set.
+    std::string_view name; ///< Its name, as isoline-fuzz-module and isoline-differential-replay take it.
+    std::vector<Participant> (*participants)(Lane) = nullptr; ///< Its participants in a lane.
+};
+
+/// Every EngineSet, at its enumerator's index.
+inline constexpr auto EngineSets = std::to_array<EngineSetRow>({
+    { .set = EngineSet::Explicit, .name = "explicit", .participants = &everyEngine },
+    { .set = EngineSet::WithGuardPages, .name = "guard-pages", .participants = &everyEngineWithGuardPages },
+});
+
+static_assert(meta::firstMisplacedRow<LastEngineSet>(EngineSets, &EngineSetRow::set) == meta::NoMisplacedRow,
+              "EngineSets has one row per enumerator, at its index");
+
+/// The engine set named @p name.
+/// @param name A row's name.
+/// @return Its set; none when no row has the name.
+[[nodiscard]] std::optional<EngineSet> engineSetNamed(std::string_view name) noexcept;
 
 /// The compile budget an interpreter participant lowers within: api::LoadLimits::maxCompileBytes' default.
 inline constexpr auto LoweringBudget = uint64_t { 256 } << 20;
@@ -180,8 +278,9 @@ struct ParticipantObservation
 /// CallRounds times over, with arguments derived from the seed (argumentsFor()); after the instantiation and
 /// after each call, everything an Observation holds is read. The unobserved runs are compared with the first
 /// participant's unobserved run, the observed ones, on the runs its ObserverPlan observes, with its observed
-/// run. A participant that refused a deferred feature makes the run Inconclusive; any other difference the
-/// rule does not tolerate is a Finding.
+/// run. A participant that refused a deferred feature makes the run Inconclusive, as does, under
+/// NanValuesTolerated, a difference in a call after which the memories differ solely in NaN words (what it
+/// read of them is the CPU's); any other difference the rule does not tolerate is a Finding.
 class DifferentialRunner
 {
   public:
@@ -203,6 +302,9 @@ class DifferentialRunner
                        InterruptionPlan interruptions,
                        ObserverPlan observers = EveryRunObserved,
                        ArgumentFloats floats = ArgumentFloats::Any);
+
+    /// The limits every participant's store gets.
+    [[nodiscard]] runtime::StoreLimits const& limits() const noexcept { return _limits; }
 
     /// Runs @p module, whose floats carry @p nans, on every participant and compares.
     /// @param module The module's bytes. One the harness does not compare (loadForComparison()) is
@@ -248,7 +350,8 @@ class DifferentialRunner
         std::span<ParticipantObservation const> first = {}) const;
 
     /// Compares what observe() returned of @p module: each participant's observation with the first
-    /// participant's of the same mode, field by field, by the lane's rule for a module of @p nans. What run()
+    /// participant's of the same mode, field by field, by the lane's rule for a module of @p nans, and that
+    /// of a participant with an exact peer (Participant::exactPeer) with its peer's too, exactly. What run()
     /// does after observing. A memory divergence names the first offset that differs, from both participants
     /// run once more.
     /// @param module The module's bytes.
@@ -263,6 +366,25 @@ class DifferentialRunner
         ModuleNans nans = ModuleNans::Arbitrary) const;
 
   private:
+    /// The module a comparison loads once, and only for a memory divergence; none until then.
+    using LoadedModule =
+        std::optional<std::expected<std::shared_ptr<validate::ValidatedModule const>, Applicability>>;
+
+    /// @p loaded, loading @p module into it first where it holds none.
+    [[nodiscard]] static LoadedModule::value_type const& loadedModule(LoadedModule& loaded,
+                                                                      std::span<std::byte const> module);
+
+    /// Compares @p actual's observation with @p expected's, of the same mode, field by field by @p rule: what
+    /// compare() does per participant. A memory divergence names the first offset that differs, from both
+    /// participants run once more on @p module (loaded into @p loaded).
+    /// @return The verdict, or the divergence.
+    [[nodiscard]] std::expected<Verdict, Divergence> comparePair(LoadedModule& loaded,
+                                                                 std::span<std::byte const> module,
+                                                                 std::span<std::byte const> argumentSeed,
+                                                                 ParticipantObservation const& expected,
+                                                                 ParticipantObservation const& actual,
+                                                                 NanRule rule) const;
+
     std::vector<Participant> _participants;
     Lane _lane;
     runtime::StoreLimits _limits;
@@ -270,5 +392,18 @@ class DifferentialRunner
     ObserverPlan _observers;
     ArgumentFloats _floats;
 };
+
+/// isoline-differential-replay's runner for @p module: @p engines in @p lane, within the limits the fuzzer
+/// runs the module with (laneLimitsFor() for those participants in this build), so that a finding that
+/// exhausts its step budget reproduces, every run observed.
+/// @param module The module's bytes.
+/// @param lane The lane.
+/// @param engines The engine set.
+/// @param interruptions When its runs are interrupted.
+/// @return The runner.
+[[nodiscard]] DifferentialRunner replayRunner(std::span<std::byte const> module,
+                                              Lane lane,
+                                              EngineSet engines,
+                                              InterruptionPlan interruptions);
 
 } // namespace isoline::differential
