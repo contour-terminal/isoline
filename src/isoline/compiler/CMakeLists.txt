@@ -76,6 +76,7 @@ target_sources(isoline_core
             intermediate/Operations.def
             intermediate/PolledGrowth.hpp
             intermediate/Printer.hpp
+            intermediate/TruncationBounds.hpp
             intermediate/Verifier.hpp
             machine/CallingConvention.hpp
             machine/CodeBuffer.hpp

@@ -25,6 +25,7 @@
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
+#include <isoline/compiler/intermediate/TruncationBounds.hpp>
 #include <isoline/compiler/translation/LoopAssignments.hpp>
 #include <isoline/compiler/translation/MemoryTranslation.hpp>
 #include <isoline/compiler/translation/NumericRules.hpp>
@@ -740,7 +741,7 @@ namespace
 
     void Translation::checkTruncation(Operation operation, ValueId operand)
     {
-        auto const bounds = truncationBoundsOf(operation);
+        auto const bounds = intermediate::truncationBoundsOf(operation);
         Require(bounds.has_value());
         auto const& floating = checkOperationsOf(_function.typeOf(operand));
         trapIf(emitValue(floating.equal, Type::I32, std::array { operand, operand }),
