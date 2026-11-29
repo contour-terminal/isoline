@@ -10,18 +10,17 @@
 // share one emitter. Every operation with rows has a baseline row (no feature, pattern Any) last among them,
 // which every other row falls back to.
 //
-// The table is built task by task (P6 Task 8 ruling): an operation either has its rows here or stands in
-// PendingOperationTable with the task that brings them, and selecting a function that uses a pending one
-// refuses with UnsupportedTarget rather than guessing. Each later task empties its part of the pending table;
-// the last asserts it empty.
+// The table was built task by task (P6 Task 8 ruling, Tasks 8 to 11), through a table of the operations
+// still pending; Task 11 emptied it, and every operation now has its rows (isSelectionTableComplete()).
 //
 // Selection walks each block bottom-up to decide what each instruction folds: a single-use comparison into
 // its branch or select; a single-use shift by a constant into its user's shifted-register operand; a
 // single-use multiply into its user's madd or msub; a constant into an immediate. Every folded instruction is
-// Pure, so it moves to its user unchanged in meaning (P5 Decision "Effects are a column"; a load's fold,
-// which may pass only Pure and MayTrap instructions, is Task 11's). It then emits each block top-down, in
-// reverse postorder so that every value is defined before it is read, splitting critical edges as it goes
-// (R6): no block is added after selection. Constants are synthesized (synthesizeConstant(),
+// Pure, so it moves to its user unchanged in meaning (P5 Decision "Effects are a column"). A load or store
+// addresses an unclamped checkMemory of offset 0 itself ([base, index], RegisterOffsetAccess): the check is
+// still emitted where it stands, with its trap, and only the address moves. It then emits each block
+// top-down, in reverse postorder so that every value is defined before it is read, splitting critical edges
+// as it goes (R6): no block is added after selection. Constants are synthesized (synthesizeConstant(),
 // Pseudo::MoveConstant), and a constant shift amount is masked to its width before it folds, as Wasm masks
 // it.
 
@@ -66,10 +65,13 @@ enum class Pattern : uint8_t
     /// The function's entry: the FunctionEntry poll first in the entry block, or the frame's charge first or
     /// right after it, which the prologue runs (Pseudo::Entry).
     FunctionEntry,
+    /// A load's or store's address a checkMemory of offset 0 and one use, in the block, leaves to it under
+    /// SpectreGuard::Disabled: [base, index], uxtw for a 32-bit memory.
+    RegisterOffsetAccess,
 };
 
 /// The last Pattern enumerator.
-inline constexpr auto LastPattern = Pattern::FunctionEntry;
+inline constexpr auto LastPattern = Pattern::RegisterOffsetAccess;
 
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t
@@ -94,26 +96,46 @@ enum class EmitterKind : uint8_t
     RotateLeft,          ///< The amount negated, then a rotate right (form).
     Move,                ///< orr (form) from the zero register: a W-register copy that clears the upper word.
     Extend,              ///< A bitfield move (form) of bits 0 … parameter.
-    Divide,          ///< A zero divisor trapped (cbz), the parameter's overflow check, the division (form).
-    Remainder,       ///< A zero divisor trapped, the division (form), the remainder by msub (alternate).
-    TruncateChecked, ///< NaN and the root's bounds trapped, then the truncating conversion (form).
-    CopySign,        ///< The magnitude's and the sign's bits through General registers: copySign().
-    CanonicalizeNan, ///< A NaN replaced by the canonical NaN of its width: canonicalizeNan().
-    Select,          ///< A comparison of the condition with #0, then a conditional select by type.
-    CompareSelect,   ///< The folded comparison's flags, then a conditional select by type.
-    LoadContext,     ///< A context value: the step countdown, memory 0's base or bound.
-    StoreContext,    ///< The step countdown stored.
-    Poll,            ///< Pseudo::Poll on the countdown's copy, which it defines.
-    PollStored,      ///< Pseudo::PollStored.
-    EntryPoll,       ///< The FunctionEntry poll, run by the prologue: Pseudo::Entry's.
-    EnterFrame,      ///< The call depth, then the stack values, each trapping CallStackExhausted.
-    EntryCharge,     ///< The frame's charge, run by the prologue: Pseudo::Entry's.
-    LeaveFrame,      ///< The depth and the stack values given back.
-    Call,            ///< A direct call (Pseudo::CallDirect).
-    CallImport,      ///< A call of an import through its dispatch row (Pseudo::CallDispatched).
-    CallStub,        ///< A runtime stub under the host convention (Pseudo::CallStub), its status tested.
-    TrapIf,          ///< A comparison of the condition with #0, then Pseudo::TrapIf on ne.
-    TrapIfSubject,   ///< The same, its site storing the subject (Pseudo::TrapIfSubject).
+    Divide,           ///< A zero divisor trapped (cbz), the parameter's overflow check, the division (form).
+    Remainder,        ///< A zero divisor trapped, the division (form), the remainder by msub (alternate).
+    TruncateChecked,  ///< NaN and the root's bounds trapped, then the truncating conversion (form).
+    CopySign,         ///< The magnitude's and the sign's bits through General registers: copySign().
+    CanonicalizeNan,  ///< A NaN replaced by the canonical NaN of its width: canonicalizeNan().
+    Select,           ///< A comparison of the condition with #0, then a conditional select by type.
+    CompareSelect,    ///< The folded comparison's flags, then a conditional select by type.
+    LoadContext,      ///< A context value: the step countdown, memory 0's base or bound.
+    StoreContext,     ///< The step countdown stored.
+    Poll,             ///< Pseudo::Poll on the countdown's copy, which it defines.
+    PollStored,       ///< Pseudo::PollStored.
+    EntryPoll,        ///< The FunctionEntry poll, run by the prologue: Pseudo::Entry's.
+    EnterFrame,       ///< The call depth, then the stack values, each trapping CallStackExhausted.
+    EntryCharge,      ///< The frame's charge, run by the prologue: Pseudo::Entry's.
+    LeaveFrame,       ///< The depth and the stack values given back.
+    Call,             ///< A direct call (Pseudo::CallDirect).
+    CallImport,       ///< A call of an import through its dispatch row (Pseudo::CallDispatched).
+    CallStub,         ///< A runtime stub under the host convention (Pseudo::CallStub), its status tested.
+    TrapIf,           ///< A comparison of the condition with #0, then Pseudo::TrapIf on ne.
+    TrapIfSubject,    ///< The same, its site storing the subject (Pseudo::TrapIfSubject).
+    CheckMemory,      ///< checkMemory32() or checkMemory64(), by the index's type.
+    GuardAddress,     ///< guardAddress().
+    InBoundsAddress,  ///< inBoundsAddress().
+    Load,             ///< A load of LoadFormTable's form, addressed as the parameter (an AccessAddress) says.
+    Store,            ///< A store of StoreFormTable's form, addressed as the parameter says.
+    MemoryBase,       ///< A memory's base through the instance's views.
+    MemoryBound,      ///< A memory's size in bytes through the instance's views.
+    CheckTable,       ///< checkTable() on the table's view.
+    LoadTableElement, ///< loadRef().
+    StoreTableElement, ///< storeRef().
+    TableSize,         ///< A table's size through its view.
+    CheckDispatch,     ///< checkDispatch() on the store's dispatch view.
+    LoadDispatchType,  ///< A dispatch row's TypeId.
+    TypeId,            ///< A module type's TypeId.
+    RefNull,           ///< A null Ref's word.
+    RefFunc,           ///< A function's Ref word, from its address.
+    RefIsNull,         ///< Whether a Ref's kind is Null: tst of its kind byte, cset eq.
+    LoadGlobal,        ///< A global's cell read.
+    StoreGlobal,       ///< A global's cell written.
+    CallIndirect,      ///< A call through checkDispatch's row (Pseudo::CallDispatched).
     // The control group, which starts here, branches; every kind before it computes a value.
     Jump,           ///< b (form), its arguments the edge's.
     Branch,         ///< cbnz (form) of the condition to the first target, b to the second.
@@ -132,6 +154,13 @@ enum class ShiftDirection : uint8_t
     Right, ///< lsr or asr: the bitfield move's ubfx or sbfx form.
 };
 
+/// How a Load or Store row addresses memory: its parameter.
+enum class AccessAddress : uint8_t
+{
+    Unscaled,       ///< [pointer, #−bias]: ldur, stur.
+    RegisterOffset, ///< [base, index]: the address an unclamped checkMemory of offset 0 left to it.
+};
+
 /// The Emitter column: what interprets a row, and the data it is given.
 struct Emission
 {
@@ -139,7 +168,8 @@ struct Emission
     Mnemonic form = Mnemonic::Brk;           ///< Its main instruction form.
     Mnemonic alternate = Mnemonic::Brk;      ///< A second form: the negated immediate's, the second step's.
     ConditionCode condition = ConditionCode::Equal; ///< A comparison's condition: when its result is 1.
-    uint8_t parameter = 0; ///< A ShiftDirection, an extension's top bit, or a DivisionOverflow.
+    uint8_t parameter =
+        0; ///< A ShiftDirection, an extension's top bit, a DivisionOverflow or an AccessAddress.
 
     /// Whether both emit alike.
     [[nodiscard]] constexpr bool operator==(Emission const&) const noexcept = default;
@@ -205,6 +235,12 @@ namespace emitters
                           .form = form,
                           .parameter = static_cast<uint8_t>(overflow) };
     }
+
+    /// A memory access of @p kind (Load or Store), addressed as @p address says.
+    constexpr Emission access(EmitterKind kind, AccessAddress address) noexcept
+    {
+        return Emission { .kind = kind, .parameter = static_cast<uint8_t>(address) };
+    }
 } // namespace emitters
 
 /// The Requires column's spelling: the CPU features a row needs, Baseline for none.
@@ -214,11 +250,31 @@ namespace requirements
     inline constexpr auto Cssc = machine::CpuFeatures {}.with(machine::CpuFeature::Cssc); ///< FEAT_CSSC.
 } // namespace requirements
 
-/// A row of the selection table: one enumerator per row of Selection.def, in its order. A byte holds Tasks 8
-/// to 10's 220 rows, and clang-tidy's performance-enum-size refuses a wider type until the rows need it: the
-/// 257th row is a compile error here (an enumerator the byte cannot represent) and widens it to uint16_t,
-/// which SelectionTable's static_assert then holds the count to.
-enum class SelectionRowId : uint8_t
+/// Every row's name, in Selection.def's order, gathered before SelectionRowId so that its underlying type can
+/// follow the row count.
+inline constexpr auto SelectionDefinitionNames = std::to_array<std::string_view>({
+#define ISOLINE_ARM64_SELECTION(name, root, pattern, requirement, cost, emitter) #name,
+#include <isoline/compiler/arm64/Selection.def>
+#undef ISOLINE_ARM64_SELECTION
+});
+
+/// How many rows Selection.def has.
+inline constexpr auto SelectionDefinitionRows = SelectionDefinitionNames.size();
+
+/// The smallest unsigned type with a value for each of @p Rows rows: a byte up to 256, else 16 bits.
+template <std::size_t Rows>
+using SmallestRowIndex = std::conditional_t<(Rows <= 256), uint8_t, uint16_t>;
+
+static_assert(std::is_same_v<SmallestRowIndex<256>, uint8_t>
+                  && std::is_same_v<SmallestRowIndex<257>, uint16_t>,
+              "a byte numbers 256 rows, and the 257th widens the index");
+static_assert(SelectionDefinitionRows <= 65'536, "SmallestRowIndex numbers at most 65'536 rows");
+
+/// A row of the selection table: one enumerator per row of Selection.def, in its order. Its type is the
+/// smallest that numbers every row (SmallestRowIndex), so it widens by itself at the 257th row, and
+/// clang-tidy's performance-enum-size, which refuses a type wider than the enumerators need, holds at every
+/// row count.
+enum class SelectionRowId : SmallestRowIndex<SelectionDefinitionRows>
 {
 #define ISOLINE_ARM64_SELECTION(name, root, pattern, requirement, cost, emitter) name,
 #include <isoline/compiler/arm64/Selection.def>
@@ -261,24 +317,10 @@ inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
 /// How many selection rows there are.
 inline constexpr auto SelectionRowCount = SelectionTable.size();
 
-static_assert(SelectionRowCount - 1 <= std::numeric_limits<std::underlying_type_t<SelectionRowId>>::max(),
+static_assert(SelectionRowCount == SelectionDefinitionRows
+                  && SelectionRowCount - 1
+                         <= std::numeric_limits<std::underlying_type_t<SelectionRowId>>::max(),
               "every row has a SelectionRowId");
-
-/// One operation no row selects yet, and the P6 task that brings its rows.
-struct PendingOperation
-{
-    intermediate::Operation operation; ///< The operation.
-    uint8_t owner;                     ///< The task of the plan that adds its rows.
-};
-
-/// Every operation without rows yet, in Operation order (P6 Task 8 ruling): Task 11's memory, tables,
-/// references and globals, which it moves from here into Selection.def.
-inline constexpr auto PendingOperationTable = std::to_array<PendingOperation>({
-#define ISOLINE_ARM64_PENDING(operationName, ownerTask) \
-    PendingOperation { .operation = intermediate::Operation::operationName, .owner = (ownerTask) },
-#include <isoline/compiler/arm64/PendingSelection.def>
-#undef ISOLINE_ARM64_PENDING
-});
 
 /// Where an operation's rows lie in SelectionTable: [begin, end).
 struct RowRange
@@ -307,19 +349,17 @@ using RowRanges = std::array<RowRange, intermediate::OperationCount>;
     return ranges;
 }
 
-/// Per Operation, its rows in SelectionTable; an empty range for a pending one.
+/// Per Operation, its rows in SelectionTable.
 inline constexpr auto RowsByOperation = rowsByOperation(SelectionTable);
 
-/// Whether @p table is in order: one row per enumerator at its index; rows grouped by root operation in
-/// Operation order; every operation either pending or with rows, never both, its last row its baseline
-/// (needing no feature, matching Any); and @p pending in Operation order without repeats.
+/// Whether @p table is in order and complete: one row per enumerator at its index; rows grouped by root
+/// operation in Operation order; every operation with rows, its last row its baseline (needing no feature,
+/// matching Any).
 /// @param table The rows; SelectionTable by default.
 /// @param ranges Per operation, its rows in @p table; RowsByOperation by default.
-/// @param pending The operations without rows; PendingOperationTable by default.
 [[nodiscard]] constexpr bool isSelectionTableComplete(
     std::span<SelectionRow const> table = SelectionTable,
-    std::span<RowRange const> ranges = RowsByOperation,
-    std::span<PendingOperation const> pending = PendingOperationTable) noexcept
+    std::span<RowRange const> ranges = RowsByOperation) noexcept
 {
     auto index = std::size_t { 0 };
     auto previous = std::size_t { 0 };
@@ -330,23 +370,10 @@ inline constexpr auto RowsByOperation = rowsByOperation(SelectionTable);
             return false;
         previous = root;
     }
-    auto isPending = std::array<bool, intermediate::OperationCount> {};
-    auto next = std::size_t { 0 };
-    for (auto const& entry: pending)
+    for (auto const& range: ranges)
     {
-        auto const operation = static_cast<std::size_t>(entry.operation);
-        if (operation < next)
-            return false;
-        next = operation + 1;
-        isPending[operation] = true;
-    }
-    for (auto const operation: std::views::iota(std::size_t { 0 }, ranges.size()))
-    {
-        auto const& range = ranges[operation];
-        if ((range.begin == range.end) != isPending[operation])
-            return false;
         if (range.begin == range.end)
-            continue;
+            return false;
         auto const& baseline = table[range.end - 1];
         if (baseline.requirement != machine::CpuFeatures {} || baseline.pattern != Pattern::Any)
             return false;
@@ -356,8 +383,7 @@ inline constexpr auto RowsByOperation = rowsByOperation(SelectionTable);
 
 static_assert(
     isSelectionTableComplete(),
-    "SelectionTable must hold its rows in Operation order, every operation either pending or with its "
-    "baseline row last");
+    "SelectionTable must hold its rows in Operation order, every operation with its baseline row last");
 
 /// How often each row was selected, by one selector.
 struct SelectionStatistics
@@ -391,8 +417,7 @@ class Selector
     /// Selects @p function.
     /// @param function A verified, optimized function.
     /// @param context The compile's context: its configuration, the module, the cancellation and the arena.
-    /// @return The machine function, its critical edges split; Cancelled; or UnsupportedTarget for a function
-    ///         that uses an operation of PendingOperationTable.
+    /// @return The machine function, its critical edges split; or Cancelled.
     [[nodiscard]] std::expected<machine::MachineFunction, CompileError> select(
         intermediate::Function const& function, machine::SelectionContext const& context);
 

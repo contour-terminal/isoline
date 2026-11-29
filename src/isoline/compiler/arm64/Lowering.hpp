@@ -3,8 +3,9 @@
 
 // arm64's lowering sequences, of two kinds by when they run.
 //
-// Selection-time sequences (P6 Task 10) append machine instructions over virtual registers through a Writer:
-// the exact float, conversion and division lowerings a selection row names (Selection.def) where one
+// Selection-time sequences (P6 Tasks 10 and 11) append machine instructions over virtual registers through a
+// Writer: the exact float, conversion and division lowerings, and the memory, table and reference sequences
+// with their Spectre clamps (LoweringMemory.cpp), that a selection row names (Selection.def) where one
 // instruction will not do. A trap is a pseudo-instruction branching to a trap site the encoder places out
 // of line (TrapIf on flags, TrapIfZero by cbz), so no sequence adds a block. No sequence writes FPCR: every
 // rounding is the instruction's own (frint*, fcvtz*), and no float multiply fuses with an add.
@@ -47,12 +48,14 @@
 #include <vector>
 
 #include <isoline/binary/Types.hpp>
+#include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/arm64/DivisionOverflow.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Expansion.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
@@ -529,5 +532,271 @@ struct Division
                                               Division const& division,
                                               machine::VirtualRegister a,
                                               machine::VirtualRegister b);
+
+// --- Memories, tables, references and the Spectre guard (P6 Task 11)
+// ---------------------------------------------------------------------------------------------------
+//
+// A memory pointer's register holds the end of the access it was checked for: checkMemory's is base + index
+// + offset + size, the very value its bounds check compares, and under SpectreGuard::Enabled the value its
+// csel zeroes (P6 Decision "Bounds checks and the Spectre guard on arm64": the clamp covers the final
+// effective address). An access reaches its address back by a negative displacement alone, ldur/stur [p,
+// #−bias], where the bias is the size of the guard at the root of its pointer's chain (pointerBiasOf()); a
+// pointer whose clamp left 0 reaches −bias, which no EL0 mapping holds, never a byte the guest chose.
+// guardAddress keeps its operand's bias and clamps again; inBoundsAddress, which no guest index reaches, has
+// a bias of 0. No offset the guest chose is ever added to a register after its csel and csdb (Guards.hpp's
+// rule, tested by Arm64Memory.clampCoversTheStaticOffset).
+//
+// Every memory32 address computation reads the index through uxtw (Review Focus 2: an I32's register is
+// trusted for its low 32 bits only). A memory64 end is computed with adds and its carry folded into all ones
+// (csinv), so that one compare decides both the trap and the clamp: a wrapped end never passes the clamp
+// under a mispredicted overflow branch.
+
+/// Whether a checkMemory forms its pointer, or leaves its address to the one access that uses it.
+enum class AddressUse : uint8_t
+{
+    Formed,         ///< The pointer: the end, base + it, clamped under SpectreGuard::Enabled.
+    FoldedIntoUser, ///< None: its access addresses [base, index] itself (offset 0, SpectreGuard::Disabled).
+};
+
+/// One checkMemory's operands and immediates.
+struct MemoryCheck
+{
+    machine::VirtualRegister index {};            ///< The index, the memory's address type.
+    machine::VirtualRegister base {};             ///< The memory's base.
+    machine::VirtualRegister bound {};            ///< The memory's size in bytes.
+    uint64_t offset = 0;                          ///< The access's static offset.
+    uint64_t size = 0;                            ///< The access's width in bytes: the pointer's bias.
+    SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the pointer is clamped.
+    AddressUse address = AddressUse::Formed;      ///< Whether the pointer is formed.
+};
+
+/// checkMemory of a 32-bit memory: end = (offset + size, synthesized) + wIndex, uxtw, which never wraps;
+/// `cmp end, bound; b.hi trap`; then, when the pointer is formed, base + end, and under SpectreGuard::Enabled
+/// `csel …, xzr, ls; csdb`.
+/// @return The pointer, of bias check.size; none when its address is folded into its user.
+[[nodiscard]] std::optional<machine::VirtualRegister> checkMemory32(Writer const& writer,
+                                                                    MemoryCheck const& check);
+
+/// checkMemory of a 64-bit memory: end = index + (offset + size) by adds, a carry folded into all ones by
+/// `csinv …, xzr, lo`, so that the one compare, trap and clamp of checkMemory32() cover the overflow too.
+/// @return The pointer, of bias check.size; none when its address is folded into its user.
+[[nodiscard]] std::optional<machine::VirtualRegister> checkMemory64(Writer const& writer,
+                                                                    MemoryCheck const& check);
+
+/// guardAddress: @p pointer + @p offset, and under SpectreGuard::Enabled 0 kept 0 (`cmp pointer, #0; csel
+/// …, xzr, ne; csdb`); the bias is @p pointer's.
+[[nodiscard]] machine::VirtualRegister guardAddress(Writer const& writer,
+                                                    machine::VirtualRegister pointer,
+                                                    uint64_t offset,
+                                                    SpectreGuard spectre);
+
+/// inBoundsAddress: @p base + @p offset, a pointer of bias 0 (no index the guest chose reaches it).
+[[nodiscard]] machine::VirtualRegister inBoundsAddress(Writer const& writer,
+                                                       machine::VirtualRegister base,
+                                                       uint64_t offset);
+
+/// @p value + @p constant into a new register: one add immediate where it encodes, else the constant
+/// synthesized and added.
+[[nodiscard]] machine::VirtualRegister addConstant(Writer const& writer,
+                                                   machine::VirtualRegister value,
+                                                   uint64_t constant);
+
+/// One load form: a load of @p size bytes into a value of @p type, extended as @p extension says.
+struct LoadForm
+{
+    intermediate::Type type;           ///< The loaded value's type.
+    uint8_t size;                      ///< The bytes read.
+    intermediate::Extension extension; ///< How a narrower access widens (Zero for a full-width one).
+    Mnemonic unscaled;                 ///< ldur*: [pointer, #−bias].
+    Mnemonic registerOffset;           ///< ldr* [base, index]: an unclamped access at offset 0.
+};
+
+/// Every load a Load's immediates name: each type's widths and extensions, a full-width access under both
+/// extensions (it has nothing to extend).
+inline constexpr auto LoadFormTable = std::to_array<LoadForm>({
+    { intermediate::Type::I32, 1, intermediate::Extension::Zero, Mnemonic::LdurB, Mnemonic::LdrBRegister },
+    { intermediate::Type::I32,
+      1,
+      intermediate::Extension::Sign,
+      Mnemonic::LdursbW,
+      Mnemonic::LdrsbWRegister },
+    { intermediate::Type::I32, 2, intermediate::Extension::Zero, Mnemonic::LdurH, Mnemonic::LdrHRegister },
+    { intermediate::Type::I32,
+      2,
+      intermediate::Extension::Sign,
+      Mnemonic::LdurshW,
+      Mnemonic::LdrshWRegister },
+    { intermediate::Type::I32, 4, intermediate::Extension::Zero, Mnemonic::LdurW, Mnemonic::LdrWRegister },
+    { intermediate::Type::I32, 4, intermediate::Extension::Sign, Mnemonic::LdurW, Mnemonic::LdrWRegister },
+    { intermediate::Type::I64, 1, intermediate::Extension::Zero, Mnemonic::LdurB, Mnemonic::LdrBRegister },
+    { intermediate::Type::I64,
+      1,
+      intermediate::Extension::Sign,
+      Mnemonic::LdursbX,
+      Mnemonic::LdrsbXRegister },
+    { intermediate::Type::I64, 2, intermediate::Extension::Zero, Mnemonic::LdurH, Mnemonic::LdrHRegister },
+    { intermediate::Type::I64,
+      2,
+      intermediate::Extension::Sign,
+      Mnemonic::LdurshX,
+      Mnemonic::LdrshXRegister },
+    { intermediate::Type::I64, 4, intermediate::Extension::Zero, Mnemonic::LdurW, Mnemonic::LdrWRegister },
+    { intermediate::Type::I64, 4, intermediate::Extension::Sign, Mnemonic::Ldursw, Mnemonic::LdrswRegister },
+    { intermediate::Type::I64, 8, intermediate::Extension::Zero, Mnemonic::LdurX, Mnemonic::LdrXRegister },
+    { intermediate::Type::I64, 8, intermediate::Extension::Sign, Mnemonic::LdurX, Mnemonic::LdrXRegister },
+    { intermediate::Type::F32, 4, intermediate::Extension::Zero, Mnemonic::LdurS, Mnemonic::LdrSRegister },
+    { intermediate::Type::F64, 8, intermediate::Extension::Zero, Mnemonic::LdurD, Mnemonic::LdrDRegister },
+});
+
+/// One store form: a store of @p size bytes of a value of @p type.
+struct StoreForm
+{
+    intermediate::Type type; ///< The stored value's type.
+    uint8_t size;            ///< The bytes written: its own width, or an integer's narrower low bytes.
+    Mnemonic unscaled;       ///< stur*: [pointer, #−bias].
+    Mnemonic registerOffset; ///< str* [base, index]: an unclamped access at offset 0.
+};
+
+/// Every store a Store names.
+inline constexpr auto StoreFormTable = std::to_array<StoreForm>({
+    { intermediate::Type::I32, 1, Mnemonic::SturB, Mnemonic::StrBRegister },
+    { intermediate::Type::I32, 2, Mnemonic::SturH, Mnemonic::StrHRegister },
+    { intermediate::Type::I32, 4, Mnemonic::SturW, Mnemonic::StrWRegister },
+    { intermediate::Type::I64, 1, Mnemonic::SturB, Mnemonic::StrBRegister },
+    { intermediate::Type::I64, 2, Mnemonic::SturH, Mnemonic::StrHRegister },
+    { intermediate::Type::I64, 4, Mnemonic::SturW, Mnemonic::StrWRegister },
+    { intermediate::Type::I64, 8, Mnemonic::SturX, Mnemonic::StrXRegister },
+    { intermediate::Type::F32, 4, Mnemonic::SturS, Mnemonic::StrSRegister },
+    { intermediate::Type::F64, 8, Mnemonic::SturD, Mnemonic::StrDRegister },
+});
+
+/// The load form of a @p size byte access into @p type, extended by @p extension (Require: one exists).
+[[nodiscard]] LoadForm const& loadFormOf(intermediate::Type type,
+                                         uint8_t size,
+                                         intermediate::Extension extension) noexcept;
+
+/// The store form of a @p size byte access of a @p type value (Require: one exists).
+[[nodiscard]] StoreForm const& storeFormOf(intermediate::Type type, uint8_t size) noexcept;
+
+/// The field of @p bytes (1, 2, 4 or 8) at @p offset in the record @p record points at, zero-extended: the
+/// scaled unsigned offset where it reaches, else the offset synthesized and the register-offset form, so that
+/// a field of any index (a table's view, a global's cell, a function's address) is reached.
+[[nodiscard]] machine::VirtualRegister loadField(Writer const& writer,
+                                                 machine::VirtualRegister record,
+                                                 uint64_t offset,
+                                                 std::size_t bytes);
+
+/// One checkTable's operands: the index and the table's view, loaded.
+struct TableCheck
+{
+    machine::VirtualRegister index {};                      ///< The index.
+    intermediate::Type indexType = intermediate::Type::I32; ///< I32 for a 32-bit table, I64 for a 64-bit one.
+    machine::VirtualRegister data {};                       ///< TableView::data.
+    machine::VirtualRegister size {};                       ///< TableView::size.
+    runtime::TrapCode code =
+        runtime::TrapCode::Unreachable; ///< The trap: UndefinedElement names the index as its subject.
+    SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the pointer is clamped.
+};
+
+/// checkTable: an I32 index zero-extended by a W move, `cmp index, size; b.hs trap`, the element's address
+/// data + index << log2(sizeof(Ref)), and under SpectreGuard::Enabled `csel …, xzr, lo; csdb`. Its fields
+/// are then read at their RefLayout offsets, within the element or the first bytes past 0.
+[[nodiscard]] machine::VirtualRegister checkTable(Writer const& writer, TableCheck const& check);
+
+/// One checkDispatch's operands.
+struct DispatchCheck
+{
+    machine::VirtualRegister reference {}; ///< The non-null Ref's word.
+    machine::VirtualRegister index {};     ///< The element index it came from: the trap's subject.
+    intermediate::Type indexType = intermediate::Type::I32;  ///< The index's type.
+    machine::VirtualRegister view {};                        ///< The store's DispatchView.
+    runtime::TrapCode code = runtime::TrapCode::Unreachable; ///< The trap.
+    SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the address and the pointer are clamped.
+};
+
+/// checkDispatch: the reference's address (word >> 32) against the view's rows (`b.hs trap`, naming the
+/// element index), then its row's address through its chunk. Under SpectreGuard::Enabled the address is
+/// clamped to 0 (csel, csdb) before its chunk is loaded, and the row's address to 0 where it traps.
+[[nodiscard]] machine::VirtualRegister checkDispatch(Writer const& writer, DispatchCheck const& check);
+
+/// The dispatch row of function address @p address in @p view: chunk address >> log2(DispatchChunkRows) of
+/// the view's chunks, row address % DispatchChunkRows in it. What checkDispatch and an import's call reach.
+[[nodiscard]] machine::VirtualRegister dispatchRowOf(Writer const& writer,
+                                                     machine::VirtualRegister view,
+                                                     machine::VirtualRegister address);
+
+/// Where a table element's fields lie: the immediates of loadTableElement and storeTableElement.
+struct RefOffsets
+{
+    int64_t kind = 0;          ///< Ref::kind.
+    int64_t heapKind = 0;      ///< Ref::heap's kind.
+    int64_t heapTypeIndex = 0; ///< Ref::heap's type index.
+    int64_t address = 0;       ///< Ref::address.
+};
+
+/// A table element at @p pointer read field by field into a Ref's word: kind | heap.kind << 8 | address <<
+/// 32 (ldurb, ldurb, orr lsl 8, ldur w, orr lsl 32), never as one 16-byte copy.
+[[nodiscard]] machine::VirtualRegister loadRef(Writer const& writer,
+                                               machine::VirtualRegister pointer,
+                                               RefOffsets const& offsets);
+
+/// A Ref's word @p word written into the table element at @p pointer field by field, its heap type index 0.
+void storeRef(Writer const& writer,
+              machine::VirtualRegister pointer,
+              machine::VirtualRegister word,
+              RefOffsets const& offsets);
+
+/// The registers the Ref cell sequences name (refWordFromCellOf(), refWordToCellOf()).
+enum class RefRegister : uint8_t
+{
+    Word, ///< The Ref's word.
+    Low,  ///< Word 0 of the cell: kind | heap kind << 8.
+    High, ///< Word 1 of the cell: the address.
+};
+
+/// The Ref word of a RawValue cell whose words are at @p low and @p high into Word: ldrh of the kinds into
+/// Low, ldr w of the address into High, Word = Low | High << 32. @p reg names each register in an operand
+/// role, @p emit emits a row; Low may name Word's register where they are physical.
+template <typename Emit, typename Reg>
+void refWordFromCellOf(Emit const& emit,
+                       Reg const& reg,
+                       machine::MachineOperand const& low,
+                       machine::MachineOperand const& high)
+{
+    using machine::OperandRole;
+    emit(Mnemonic::LdrH, { reg(RefRegister::Low, OperandRole::Def), low });
+    emit(Mnemonic::LdrW, { reg(RefRegister::High, OperandRole::Def), high });
+    emit(Mnemonic::OrrShiftedX,
+         { reg(RefRegister::Word, OperandRole::Def),
+           reg(RefRegister::Low, OperandRole::Use),
+           reg(RefRegister::High, OperandRole::Use),
+           machine::Immediate { .value = 0 },
+           machine::Immediate { .value = intermediate::RefWordAddressShift } });
+}
+
+/// A Ref's word in Word written into a RawValue cell whose words are at @p low and @p high: its kinds (bits
+/// 0–15, uxth) through Low into word 0, its address (bits 32–63) through High into word 1:
+/// refWordFromCellOf()'s inverse.
+template <typename Emit, typename Reg>
+void refWordToCellOf(Emit const& emit,
+                     Reg const& reg,
+                     machine::MachineOperand const& low,
+                     machine::MachineOperand const& high)
+{
+    using machine::OperandRole;
+    // uxth is ubfm #0, #15; lsr #32 is ubfm #32, #63.
+    emit(Mnemonic::UbfmX,
+         { reg(RefRegister::Low, OperandRole::Def),
+           reg(RefRegister::Word, OperandRole::Use),
+           machine::Immediate { .value = 0 },
+           machine::Immediate { .value = 15 } });
+    emit(Mnemonic::StrX, { reg(RefRegister::Low, OperandRole::Use), low });
+    emit(Mnemonic::UbfmX,
+         { reg(RefRegister::High, OperandRole::Def),
+           reg(RefRegister::Word, OperandRole::Use),
+           machine::Immediate { .value = intermediate::RefWordAddressShift },
+           machine::Immediate { .value = 63 } });
+    emit(Mnemonic::StrX, { reg(RefRegister::High, OperandRole::Use), high });
+}
 
 } // namespace isoline::compiler::arm64

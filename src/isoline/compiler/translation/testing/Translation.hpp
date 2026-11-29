@@ -76,12 +76,13 @@ struct Translated
     }
 };
 
-/// Translates function @p options.codeIndex of @p builder's module, which must validate; a translated
+/// Translates function @p options.codeIndex of the module @p bytes encode, which must validate; a translated
 /// function must verify.
-inline std::unique_ptr<Translated> translateOf(ModuleBuilder const& builder, Options const& options = {})
+inline std::unique_ptr<Translated> translateOf(std::vector<std::byte> const& bytes,
+                                               Options const& options = {})
 {
     auto result = std::make_unique<Translated>();
-    auto loaded = ValidatedModule::load(builder.build(), isoline::FeatureSet::all(), binary::DecodeLimits {});
+    auto loaded = ValidatedModule::load(bytes, isoline::FeatureSet::all(), binary::DecodeLimits {});
     REQUIRE(loaded.has_value());
     result->module = std::move(*loaded);
     auto const index = ModuleIndex { result->module->module(), result->memory };
@@ -105,6 +106,12 @@ inline std::unique_ptr<Translated> translateOf(ModuleBuilder const& builder, Opt
     REQUIRE(verified.has_value());
     result->function.emplace(std::move(*translated));
     return result;
+}
+
+/// The module @p builder builds, translated as translateOf() of its bytes.
+inline std::unique_ptr<Translated> translateOf(ModuleBuilder const& builder, Options const& options = {})
+{
+    return translateOf(builder.build(), options);
 }
 
 /// The refusal of @p translated; fails the test if it translated.

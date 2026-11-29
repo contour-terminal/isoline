@@ -329,13 +329,15 @@ void refWordToCell(IAssembler& assembler,
                    GeneralRegister first,
                    GeneralRegister second)
 {
-    // Word 0: kind | heap kind << 8, the low halfword (uxth is ubfm #0, #15); word 1: the address.
-    emit(assembler, Mnemonic::UbfmX, { reg(first), reg(word), immediate(0), immediate(15) });
-    emit(assembler, Mnemonic::StrX, { reg(first), at(base, cell) });
-    emit(assembler,
-         Mnemonic::UbfmX,
-         { reg(second), reg(word), immediate(intermediate::RefWordAddressShift), immediate(63) });
-    emit(assembler, Mnemonic::StrX, { reg(second), at(base, cell + WordBytes) });
+    refWordToCellOf(
+        [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) {
+            emit(assembler, mnemonic, operands);
+        },
+        [&](RefRegister which, machine::OperandRole /*role*/) {
+            return reg(std::array { word, first, second }[std::to_underlying(which)]);
+        },
+        at(base, cell),
+        at(base, cell + WordBytes));
 }
 
 void refWordFromCell(IAssembler& assembler,
@@ -344,12 +346,16 @@ void refWordFromCell(IAssembler& assembler,
                      int64_t cell,
                      GeneralRegister temporary)
 {
-    emit(assembler, Mnemonic::LdrH, { reg(word), at(base, cell) });
-    emit(assembler, Mnemonic::LdrW, { reg(temporary), at(base, cell + WordBytes) });
-    emit(
-        assembler,
-        Mnemonic::OrrShiftedX,
-        { reg(word), reg(word), reg(temporary), immediate(0), immediate(intermediate::RefWordAddressShift) });
+    // Word 0's kinds go straight into the word's own register, which the or then completes.
+    refWordFromCellOf(
+        [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) {
+            emit(assembler, mnemonic, operands);
+        },
+        [&](RefRegister which, machine::OperandRole /*role*/) {
+            return reg(std::array { word, word, temporary }[std::to_underlying(which)]);
+        },
+        at(base, cell),
+        at(base, cell + WordBytes));
 }
 
 void transferSlot(IAssembler& assembler,
@@ -631,7 +637,6 @@ void FunctionLowering::trapSite(IAssembler& assembler, TrapCode code, std::optio
     expandConstant(assembler, Scratch, word, OperandWidth::W32, *_memory);
     emit(assembler, Mnemonic::StrW, { reg(Scratch), stateAt(ExecutionStateField::Pending) });
     if (subject)
-    // uncovered-begin(trap-if-producers-pending)
     {
         emit(assembler,
              Mnemonic::StrX,
@@ -639,7 +644,6 @@ void FunctionLowering::trapSite(IAssembler& assembler, TrapCode code, std::optio
                stateAt(ExecutionStateField::Pending,
                        static_cast<int64_t>(layoutOf(PendingAbruptField::SubjectBits).offset)) });
     }
-    // uncovered-end(trap-if-producers-pending)
     branch(assembler, Mnemonic::B, { label() }, localOf(_labels->trapExit));
 }
 
@@ -817,7 +821,6 @@ void FunctionLowering::expand(IAssembler& assembler,
                    { operands[0], label() },
                    trapSiteOf(assembler, static_cast<TrapCode>(immediateOf(operands[1]))));
             return;
-        // uncovered-begin(trap-if-producers-pending)
         case Pseudo::TrapIfSubject: {
             auto const site = assembler.label();
             _deferred.push_back(OutOfLinePath { .kind = OutOfLinePath::Kind::TrapSubject,
@@ -828,7 +831,6 @@ void FunctionLowering::expand(IAssembler& assembler,
             branch(assembler, Mnemonic::BCond, { operands[0], label() }, site);
         }
             return;
-            // uncovered-end(trap-if-producers-pending)
         case Pseudo::TrapIfPending:
             // The status is a uint32_t: its whole W register, never a narrower view.
             branch(assembler, Mnemonic::CbnzW, { operands[0], label() }, pendingExit(assembler));
@@ -881,12 +883,10 @@ void FunctionLowering::finish(IAssembler& assembler)
         auto const path = _deferred[index];
         switch (path.kind)
         {
-            // uncovered-begin(trap-if-producers-pending)
             case OutOfLinePath::Kind::TrapSubject:
                 assembler.bind(path.label);
                 trapSite(assembler, path.code, path.reg);
                 break;
-                // uncovered-end(trap-if-producers-pending)
             case OutOfLinePath::Kind::PollSlow: pollSlowPath(assembler, path); break;
             case OutOfLinePath::Kind::EntryPoll: entrySlowPath(assembler, path); break;
             case OutOfLinePath::Kind::HostCall: hostCallPath(assembler, path); break;

@@ -11,6 +11,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -22,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/binary/Module.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
@@ -34,7 +37,10 @@
 #include <isoline/compiler/machine/MachineVerifier.hpp>
 #include <isoline/compiler/machine/Target.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/optimization/PassTable.hpp>
 #include <isoline/compiler/translation/testing/Translation.hpp>
+#include <isoline/text/TextLimits.hpp>
+#include <isoline/text/TopLevel.hpp>
 
 namespace isoline::compiler::arm64::testing
 {
@@ -62,6 +68,14 @@ enum class FrameRewrite : uint8_t
     None,         ///< The translation as it is: its frame, polls and returns included.
 };
 
+/// Whether a test optimizes the translated function before selection.
+enum class Optimization : uint8_t
+{
+    None,   ///< Its translation as it is.
+    Passes, ///< PassTable's passes first, verified after each: what produces guardAddress and
+            ///< inBoundsAddress.
+};
+
 /// How a test selects.
 struct SelectionOptions
 {
@@ -73,6 +87,8 @@ struct SelectionOptions
     std::function<void(intermediate::Function&)> rewrite {}; ///< Applied last: IR no translation emits.
     /// The rows selected by: SelectionTable, or one of its shape the test owns (and keeps alive).
     std::span<SelectionRow const> table = SelectionTable;
+    SpectreGuard spectre = SpectreGuard::Enabled;   ///< Whether checked addresses are clamped.
+    Optimization optimization = Optimization::None; ///< Whether the passes run first.
 };
 
 /// @p function without its frame's operations: its FunctionEntry poll, its step countdown's load and store
@@ -120,32 +136,54 @@ struct Selected
                                         .features = features };
 }
 
-/// Function @p options.translation.codeIndex of @p builder's module selected for @p options.
+/// How many functions @p module imports.
+[[nodiscard]] inline uint32_t importedFunctionsOf(binary::Module const& module) noexcept
+{
+    return static_cast<uint32_t>(std::ranges::count_if(
+        module.imports, [](binary::Import const& entry) { return entry.kind == binary::ExternKind::Func; }));
+}
+
+/// Function @p options.translation.codeIndex of the module @p bytes encode, selected for @p options.
 /// @return The machine function, which passed the machine verifier; or why selection refused.
-inline std::expected<std::unique_ptr<Selected>, CompileError> trySelect(
-    translation::testing::ModuleBuilder const& builder, SelectionOptions const& options = {})
+inline std::expected<std::unique_ptr<Selected>, CompileError> trySelect(std::vector<std::byte> const& bytes,
+                                                                        SelectionOptions const& options = {})
 {
     auto selected = std::make_unique<Selected>();
-    selected->translated = translation::testing::translateOf(builder, options.translation);
+    selected->translated = translation::testing::translateOf(bytes, options.translation);
     REQUIRE(selected->translated->function.has_value());
     auto& function = *selected->translated->function;
+    auto const description = descriptionOf(options.features);
+    auto const config = CompileConfig { description, options.translation.mode, options.spectre };
+    auto cancellation = CompileCancellation {};
+    auto const& module = *selected->translated->module;
+    if (options.optimization == Optimization::Passes)
+    {
+        auto const minimums = optimization::memoryMinimumBytesOf(module, selected->translated->memory);
+        auto passContext =
+            optimization::PassContext { .module = module,
+                                        .config = config,
+                                        .cancellation = cancellation,
+                                        .memory = selected->translated->memory,
+                                        .verification = optimization::Verification::AfterEachPass,
+                                        .codeIndex = options.translation.codeIndex,
+                                        .memoryMinimumBytes = minimums };
+        auto const optimized = optimization::runPasses(function, passContext, optimization::PassTable);
+        REQUIRE(optimized.has_value());
+    }
     if (options.frame == FrameRewrite::WithoutFrame)
         withoutFrame(function);
     if (options.rewrite)
         options.rewrite(function);
-    auto const description = descriptionOf(options.features);
-    auto const config = CompileConfig { description, options.translation.mode, SpectreGuard::Enabled };
-    auto cancellation = CompileCancellation {};
     if (options.cancellation == translation::testing::Cancellation::Cancelled)
         cancellation.cancel();
     auto const interruption = CancellationInterruption { cancellation };
-    auto const& module = *selected->translated->module;
-    auto const context = machine::SelectionContext { .config = config,
-                                                     .module = module,
-                                                     .codeIndex = options.translation.codeIndex,
-                                                     .importedFunctions = 0,
-                                                     .interruption = interruption,
-                                                     .memory = selected->translated->memory };
+    auto const context =
+        machine::SelectionContext { .config = config,
+                                    .module = module,
+                                    .codeIndex = options.translation.codeIndex,
+                                    .importedFunctions = importedFunctionsOf(module.module()),
+                                    .interruption = interruption,
+                                    .memory = selected->translated->memory };
     auto selector =
         Selector { options.features, arm64::conventionRow(machine::Convention::WasmInternal), options.table };
     auto machineFunction = selector.select(function, context);
@@ -160,16 +198,40 @@ inline std::expected<std::unique_ptr<Selected>, CompileError> trySelect(
     return selected;
 }
 
-/// Function @p options.translation.codeIndex of @p builder's module selected for @p options; it must
+/// Function @p options.translation.codeIndex of @p builder's module selected for @p options.
+/// @return The machine function, which passed the machine verifier; or why selection refused.
+inline std::expected<std::unique_ptr<Selected>, CompileError> trySelect(
+    translation::testing::ModuleBuilder const& builder, SelectionOptions const& options = {})
+{
+    return trySelect(builder.build(), options);
+}
+
+/// The module of WebAssembly text @p wat, encoded (it must compile).
+[[nodiscard]] inline std::vector<std::byte> bytesOf(std::string_view wat)
+{
+    auto bytes = text::compileText(wat, text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    return std::move(*bytes);
+}
+
+/// Function @p options.translation.codeIndex of the module @p bytes encode selected for @p options; it must
 /// translate, select and pass the machine verifier.
-inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder const& builder,
+inline std::unique_ptr<Selected> selectOf(std::vector<std::byte> const& bytes,
                                           SelectionOptions const& options = {})
 {
-    auto selected = trySelect(builder, options);
+    auto selected = trySelect(bytes, options);
     if (!selected)
         UNSCOPED_INFO("refused: " << describe(selected.error()));
     REQUIRE(selected.has_value());
     return std::move(*selected);
+}
+
+/// Function @p options.translation.codeIndex of @p builder's module selected for @p options, as selectOf() of
+/// its bytes.
+inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder const& builder,
+                                          SelectionOptions const& options = {})
+{
+    return selectOf(builder.build(), options);
 }
 
 /// One selected instruction: its opcode's name and its operands.
