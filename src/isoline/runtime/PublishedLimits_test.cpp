@@ -20,6 +20,8 @@
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
 #include <isoline/interpreter/Lowering.hpp>
+#include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/Compiler.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 
@@ -36,6 +38,9 @@ constexpr auto EmbeddingGuide = std::string_view { ISOLINE_SOURCE_DIR "/docs/emb
 
 /// The interpreter's guide, whose bounds block the interpreter's constants must match.
 constexpr auto InterpreterGuide = std::string_view { ISOLINE_SOURCE_DIR "/docs/interpreter.md" };
+
+/// The compiler's guide, whose generated block the compiler's published constants must match.
+constexpr auto CompilerGuide = std::string_view { ISOLINE_SOURCE_DIR "/docs/compiler.md" };
 
 /// The lines of @p stream, read line by line: slurped through an istreambuf_iterator instead, GCC 14's
 /// release build reports a potential null dereference of the stream buffer.
@@ -145,6 +150,59 @@ std::vector<std::string> interpreterBoundLines()
     return lines;
 }
 
+/// One published constant of the compiler: its name, its value and its unit, and what it bounds.
+struct CompilerConstant
+{
+    std::string name;
+    uint64_t value;
+    std::string_view unit;
+    std::string rule;
+};
+
+/// The compiler-constants block: one line per published constant of the compiler, with its value.
+std::vector<std::string> compilerConstantLines()
+{
+    auto const limits = isoline::compiler::CompileLimits {};
+    auto constants = std::vector<CompilerConstant> {};
+    for (auto const& row: isoline::compiler::CompileWeights)
+        constants.push_back(CompilerConstant {
+            .name = std::format("CompileWeights {}", row.name),
+            .value = row.bytesPerUnit,
+            .unit = "bytes per unit",
+            .rule = std::format("the compile memory a unit of the class reserves, measured on {}",
+                                row.measuredBy) });
+    constants.insert(
+        constants.end(),
+        {
+            { .name = "CompileFunctionOverheadBytes",
+              .value = isoline::compiler::CompileFunctionOverheadBytes,
+              .unit = "bytes",
+              .rule = "what every function reserves besides, however small its body" },
+            { .name = "artifactBytesPerModuleByte",
+              .value = limits.artifactBytesPerModuleByte,
+              .unit = "bytes per module byte",
+              .rule = "the artifact cap's share of the module's size" },
+            { .name = "artifactBytesPerFunction",
+              .value = limits.artifactBytesPerFunction,
+              .unit = "bytes per function",
+              .rule =
+                  "the artifact cap's allowance for each function's prologue, epilogue and entry adapter" },
+            { .name = "artifactBytesPerSwitchTarget",
+              .value = limits.artifactBytesPerSwitchTarget,
+              .unit = "bytes per br_table label",
+              .rule = "the artifact cap's allowance for each jump table entry" },
+            { .name = "artifactBytesFloor",
+              .value = limits.artifactBytesFloor,
+              .unit = "bytes",
+              .rule = "the artifact cap of the smallest module" },
+        });
+    auto lines = std::vector<std::string> {};
+    for (auto const& constant: constants)
+        lines.push_back(
+            std::format("- `{}`: {} {}, {}.", constant.name, constant.value, constant.unit, constant.rule));
+    return lines;
+}
+
 /// The lines as one text, for a failure's message: what to paste into the guide.
 std::string joined(std::vector<std::string> const& lines)
 {
@@ -184,6 +242,18 @@ TEST_CASE("PublishedLimits.interpreterBoundsMatchDocs")
     auto const expected = interpreterBoundLines();
     INFO("block interpreter-bounds of " << InterpreterGuide << " should read:\n" << joined(expected));
     auto const block = blockOf(linesOf(file), "interpreter-bounds");
+    REQUIRE(block.has_value());
+    CHECK(*block == expected);
+}
+
+TEST_CASE("PublishedLimits.compilerConstantsMatchDocs")
+{
+    auto file = std::ifstream { std::string { CompilerGuide } };
+    REQUIRE(file.is_open());
+    auto const lines = linesOf(file);
+    auto const expected = compilerConstantLines();
+    INFO("block compiler-constants of " << CompilerGuide << " should read:\n" << joined(expected));
+    auto const block = blockOf(lines, "compiler-constants");
     REQUIRE(block.has_value());
     CHECK(*block == expected);
 }

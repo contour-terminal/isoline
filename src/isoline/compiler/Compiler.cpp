@@ -240,7 +240,7 @@ namespace
             // The function's bound, charged before any of its work: what is left of the previous one's goes
             // back first, so that a reservation never piles on another.
             _arena.release(_arena.reserved());
-            auto const reservation = compileReservationOf(units);
+            auto const reservation = compileReservationOf(source);
             if (auto const reserved = _arena.reserve(reservation); !reserved)
                 return std::unexpected { CompileError { .code = CompileErrorCode::BudgetExceeded,
                                                         .function = codeIndex,
@@ -297,12 +297,52 @@ namespace
     };
 } // namespace
 
-uint64_t compileReservationOf(uint64_t units) noexcept
+namespace
 {
-    constexpr auto Largest = std::numeric_limits<uint64_t>::max();
-    if (units > (Largest - CompileFunctionOverheadBytes) / CompileBytesPerBodyByte)
-        return Largest;
-    return (CompileBytesPerBodyByte * units) + CompileFunctionOverheadBytes;
+    /// Every opcode's weight class, by its index: CompileWeightOpcodes' rows, MemoryAccess for one whose
+    /// immediate is a memory argument, Plain elsewhere.
+    constexpr auto WeightClassOfOpcode = [] {
+        auto classes = std::array<CompileWeightClass, binary::OpcodeCount> {};
+        for (auto const& info: binary::OpcodeTable)
+        {
+            auto const isAccess = info.immediate == binary::ImmediateKind::MemArg
+                                  || info.immediate == binary::ImmediateKind::MemArgLane;
+            classes[std::to_underlying(info.opcode)] =
+                isAccess ? CompileWeightClass::MemoryAccess : CompileWeightClass::Plain;
+        }
+        for (auto const& row: CompileWeightOpcodes)
+            classes[std::to_underlying(row.opcode)] = row.weightClass;
+        return classes;
+    }();
+
+    /// The bytes a unit of @p weightClass reserves.
+    [[nodiscard]] constexpr uint64_t weightOf(CompileWeightClass weightClass) noexcept
+    {
+        return CompileWeights[std::to_underlying(weightClass)].bytesPerUnit;
+    }
+
+    // A body has at most a few million units (DecodeLimits, maxFunctionBodyUnits) and a weight is a few
+    // kilobytes: their products and sums stay far from uint64_t's range.
+    static_assert(std::ranges::all_of(CompileWeights, [](CompileWeightRow const& row) {
+        return row.bytesPerUnit < (1U << 20);
+    }));
+} // namespace
+
+CompileWeightClass classOf(binary::Opcode opcode) noexcept
+{
+    return WeightClassOfOpcode[std::to_underlying(opcode)];
+}
+
+uint64_t compileReservationOf(binary::Function const& function) noexcept
+{
+    auto bytes = CompileFunctionOverheadBytes;
+    for (auto const& instruction: function.body)
+        bytes += weightOf(WeightClassOfOpcode[std::to_underlying(instruction.opcode)]);
+    bytes += weightOf(CompileWeightClass::SwitchLabel) * function.brTableLabels.size();
+    bytes +=
+        weightOf(CompileWeightClass::Plain) * (function.catchClauses.size() + function.selectTypes.size());
+    bytes += weightOf(CompileWeightClass::Local) * uint64_t { function.localCount };
+    return bytes;
 }
 
 uint64_t artifactCapOf(CompileLimits const& limits,

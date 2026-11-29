@@ -465,6 +465,7 @@ if(ISOLINE_TESTING)
         "HostBoundary"
         "HostCall"
         "HostFunction"
+        "Hostile|600"
         "HostTarget"
         "Imports"
         "Instantiate"
@@ -569,8 +570,20 @@ if(ISOLINE_TESTING)
     # excludes the perf label (CMakePresets.json): a plain `ctest --preset` on a loaded box, or under an
     # emulator (wine, qemu), does not run it.
     if(CMAKE_BUILD_TYPE STREQUAL "Release")
-        add_test(NAME isoline_interrupt_latency COMMAND isoline_test "[perf]")
+        add_test(NAME isoline_interrupt_latency COMMAND isoline_test "[perf]~\"Hostile.compileTimeOf16MiBModule\"")
         set_tests_properties(isoline_interrupt_latency PROPERTIES LABELS perf TIMEOUT 300)
+        # Spec §10's compile time, on the pinned 16 MiB smith module: the fixture makes it (fetching the pinned
+        # wasm-tools), so the perf run measures it rather than skipping it; the case fails when it is missing.
+        find_package(Python3 COMPONENTS Interpreter)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME compile-time-module
+                     COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/make-compile-time-module.py")
+            set_tests_properties(compile-time-module PROPERTIES LABELS perf TIMEOUT 900
+                                 FIXTURES_SETUP compileTimeModule)
+            add_test(NAME isoline_compile_time COMMAND isoline_test "Hostile.compileTimeOf16MiBModule")
+            set_tests_properties(isoline_compile_time PROPERTIES LABELS perf TIMEOUT 300
+                                 FIXTURES_REQUIRED compileTimeModule)
+        endif()
     endif()
 
     # The reflection checks (docs/language-features.md), only where reflection is native: their test,

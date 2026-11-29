@@ -171,8 +171,11 @@ handling and wide arithmetic, which roadmap row P5b completes. An embedder's `ap
 engine is constructed with features within that subset (checked), so it decodes and validates exactly the
 modules the other engines do with those features. Its own caps are `compiler::CompileLimits`, each refused with
 a named `CompileRefused`: `maxFunctionInstructions` of 4'000'000 IR instructions per function, the block
-parameter, branch argument, pool and live-set caps, and the artifact cap of max(64 KiB, 4 bytes per module byte
-+ 1'024 bytes per function + 4 bytes per `br_table` label).
+parameter, branch argument, pool and live-in caps (`maxLiveInEntries`, 2^24 values live into blocks), and the
+artifact cap of max(64 KiB, 4 bytes per module byte + 1'024 bytes per function + 4 bytes per `br_table` label).
+A function's compile memory is its units' weights by class plus 187'854 bytes (`docs/compiler.md`), out of
+`LoadLimits::maxCompileBytes`: the default 256 MiB compiles a function of about 289'000 plain units, or of 50'000
+units of calls, and refuses a larger one `BudgetExceeded` before any of its work.
 
 **Pinned totals**, for each mode alike, over the 248 imported files:
 

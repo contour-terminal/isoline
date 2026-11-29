@@ -306,12 +306,12 @@ TEST_CASE("Compiler.refusesPastTheBudgetAtTheFirstOverrun")
         body.append(" (drop (local.get ").append(std::to_string(index)).append("))");
     auto const wat =
         "(module (func $small) (func (param i32) (local" + repeated(" i64", 50'000) + ")" + body + "))";
-    auto const units = isoline::binary::bodyUnits(moduleOf(wat)->module().code[1]);
+    auto const reservation = isoline::compiler::compileReservationOf(moduleOf(wat)->module().code[1]);
     auto const compiled = compileOf(wat, config, arena, CompileCancellation {});
     REQUIRE_FALSE(compiled.has_value());
     CHECK(compiled.error().code == CompileErrorCode::BudgetExceeded);
     CHECK(compiled.error().function == 1);
-    CHECK(compiled.error().requested == isoline::compiler::compileReservationOf(units));
+    CHECK(compiled.error().requested == reservation);
     CHECK(compiled.error().limit == budget);
     CHECK(arena.peak() <= budget);
     CHECK(arena.charged() == 0);
@@ -420,30 +420,55 @@ TEST_CASE("Compiler.refusesAFunctionTooLarge")
     CHECK(compiled.error().requested == 5);
     // Before its bound is reserved: a body over the cap is refused for its size, never for a budget its
     // reservation would exceed.
+    auto const tightWat = std::string_view { "(module (func (drop (i32.add (i32.const 1) (i32.const 2)))))" };
     auto arena =
-        CountingArena { isoline::compiler::compileReservationOf(5) - 1, *std::pmr::new_delete_resource() };
-    auto const tight = compileOf("(module (func (drop (i32.add (i32.const 1) (i32.const 2)))))",
-                                 config,
-                                 arena,
-                                 CompileCancellation {});
+        CountingArena { isoline::compiler::compileReservationOf(moduleOf(tightWat)->module().code.front())
+                            - 1,
+                        *std::pmr::new_delete_resource() };
+    auto const tight = compileOf(tightWat, config, arena, CompileCancellation {});
     REQUIRE_FALSE(tight.has_value());
     CHECK(tight.error().code == CompileErrorCode::FunctionTooLarge);
 }
 
-TEST_CASE("Compiler.reservationSaturates")
+TEST_CASE("Compiler.reservationSumsItsUnitsWeights")
 {
+    // A function's reservation is the weight of each of its units, by class (CompileWeights), plus the
+    // overhead: here a call, a call_indirect, a memory.fill, a load, a division, a br_table of 3 labels and 5
+    // declared locals in two runs, beside its plain instructions.
+    using isoline::compiler::CompileWeightClass;
+    using isoline::compiler::CompileWeights;
+    auto const weight = [](CompileWeightClass weightClass) {
+        return CompileWeights[static_cast<std::size_t>(weightClass)].bytesPerUnit;
+    };
     auto const config = hostConfig(ExecutionMode::Production, {});
     auto const target = isoline::compiler::x86_64::X64Target::create(config.target);
     REQUIRE(target.has_value());
     auto arena = CountingArena { LargeBudget, *std::pmr::new_delete_resource() };
     auto const cancellation = CompileCancellation {};
     CHECK(Compiler { config, *target, arena, cancellation }.config() == config);
-    CHECK(isoline::compiler::compileReservationOf(0) == isoline::compiler::CompileFunctionOverheadBytes);
-    CHECK(isoline::compiler::compileReservationOf(10)
-          == (10 * isoline::compiler::CompileBytesPerBodyByte)
-                 + isoline::compiler::CompileFunctionOverheadBytes);
-    CHECK(isoline::compiler::compileReservationOf(std::numeric_limits<uint64_t>::max())
-          == std::numeric_limits<uint64_t>::max());
+    auto const module = moduleOf(R"((module
+        (type $t (func))
+        (memory 1)
+        (table 1 funcref)
+        (func $f (param i32) (local i32 i32) (local i64 i64 i64)
+            (loop (loop))
+            (drop (i32.div_u (i32.load (i32.const 0)) (i32.const 3)))
+            (call $f (i32.const 0))
+            (call_indirect (type $t) (i32.const 0))
+            (memory.fill (i32.const 0) (i32.const 0) (i32.const 0))
+            (block (block (br_table 0 1 0 (local.get 0)))))))");
+    auto const& function = module->module().code.front();
+    auto const plain = function.body.size() - 5;
+    CHECK(isoline::compiler::compileReservationOf(function)
+          == isoline::compiler::CompileFunctionOverheadBytes + weight(CompileWeightClass::MemoryAccess)
+                 + weight(CompileWeightClass::CheckedArithmetic) + weight(CompileWeightClass::Call)
+                 + weight(CompileWeightClass::CallIndirect) + weight(CompileWeightClass::StubCall)
+                 + (3 * weight(CompileWeightClass::SwitchLabel)) + (5 * weight(CompileWeightClass::Local))
+                 + (plain * weight(CompileWeightClass::Plain)));
+    // An empty body (its end alone) reserves the overhead and one plain unit.
+    auto const empty = moduleOf("(module (func))");
+    CHECK(isoline::compiler::compileReservationOf(empty->module().code.front())
+          == isoline::compiler::CompileFunctionOverheadBytes + weight(CompileWeightClass::Plain));
 }
 
 TEST_CASE("Compiler.compilesABrTableOfOnlyItsDefault")
