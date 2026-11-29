@@ -354,7 +354,7 @@ jobs:
           find tests/spec -name '*.wasm' -size -256k -print0 | while IFS= read -r -d '' module; do
             cp "$module" "out/fuzz/seeds/load/spec-$(sha256sum < "$module" | cut -c1-16).wasm"
           done
-          mkdir -p out/fuzz/seeds/differential out/fuzz/seeds/compile
+          mkdir -p out/fuzz/seeds/differential out/fuzz/seeds/compile out/fuzz/seeds/disassembler
       - name: Fuzz
         # Five minutes per target and active lane, side by side on the runner's cores, from the committed inputs
         # (tests/fuzz/regressions/<target>) and the generated seeds. One row per run: its name, its target, its
@@ -369,6 +369,7 @@ jobs:
             "compile|isoline_compile_fuzzer|compile|262144|"
             "load|isoline_load_fuzzer|load|262144|"
             "text|isoline_text_fuzzer|text|262144|"
+            "disassembler|isoline_disassembler_fuzzer|disassembler|4096|"
           )
           pids=()
           for row in "${runs[@]}"; do

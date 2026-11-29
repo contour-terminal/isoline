@@ -72,6 +72,12 @@ struct RegressionRow
                   auto const verdict = fuzz::runCompile(input);
                   return verdict ? std::string {} : verdict.error();
               } },
+        { .directory = "disassembler",
+          .failure =
+              [](std::span<std::byte const> input) {
+                  auto const verdict = fuzz::runDisassembly(input);
+                  return verdict ? std::string {} : verdict.error();
+              } },
     };
 }
 
@@ -340,4 +346,25 @@ TEST_CASE("CompileFuzzer.compilesGeneratedModules")
     auto const refused = fuzz::runCompile(simd);
     REQUIRE(refused.has_value());
     CHECK(*refused == fuzz::CompileVerdict::Refused);
+}
+
+TEST_CASE("DisassemblerFuzzer.readsEveryOffset")
+{
+    // No bytes, every byte value in turn, and a run of each value cut short: each decodes within its bytes
+    // from every offset, and dumps.
+    CHECK(fuzz::runDisassembly({}).has_value());
+    auto every = std::vector<std::byte> {};
+    for (auto const value: std::views::iota(0, 256))
+        every.push_back(static_cast<std::byte>(value));
+    auto const verdict = fuzz::runDisassembly(every);
+    if (!verdict)
+        UNSCOPED_INFO(verdict.error());
+    CHECK(verdict.has_value());
+    for (auto const value: std::views::iota(0, 256))
+    {
+        auto const run =
+            std::vector<std::byte>(fuzz::LongestInstructionBytes - 1, static_cast<std::byte>(value));
+        INFO("byte " << value);
+        CHECK(fuzz::runDisassembly(run).has_value());
+    }
 }

@@ -14,7 +14,8 @@ if(isolineHostRunsCompiledCode AND NOT CMAKE_CROSSCOMPILING)
     set(isolineInspectTests
         "map|--dump=map|00000000  16        pad            -      pad.*function       1      square\n.*trap exit      -      trap exit.*entry adapter  3      switch \\(entry adapter\\)"
         "map-of-the-function-an-index-names|--dump=map|--function=3|  function       3      switch\n$"
-        "hex-of-one-function|--dump=hex|--function=switch|^switch \\(function, 0x[0-9a-f]+, [0-9]+ bytes\\):\n  [0-9a-f]+  ")
+        "hex-of-one-function|--dump=hex|--function=switch|^switch \\(function, 0x[0-9a-f]+, [0-9]+ bytes\\):\n  [0-9a-f]+  "
+        "asm-of-one-function|--dump=asm|--function=square|^square \\(function, .*\n  [0-9a-f]+  .*imul ")
     foreach(row IN LISTS isolineInspectTests)
         string(REPLACE "|" ";" fields "${row}")
         list(POP_FRONT fields name)

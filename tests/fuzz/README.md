@@ -1,10 +1,11 @@
 # Fuzz targets
 
-Four libFuzzer targets, two tools, and the module generator the differential and compile targets are driven by.
+Five libFuzzer targets, two tools, and the module generator the differential and compile targets are driven by.
 What each target does with one input lives in `FuzzTargets.hpp`, a library the unit tests share. Each entry point
-(`DifferentialFuzzer.cpp`, `CompileFuzzer.cpp`, `LoadFuzzer.cpp`, `TextFuzzer.cpp`) defines a `FuzzerEntry` of
-one call, and the two mains (`LibFuzzerMain.cpp` under libFuzzer, `FuzzReplayMain.cpp` elsewhere) own the command
-line, the signals and what a finding does. The tools' usage texts and command lines are one table, `FuzzTools.hpp`.
+(`DifferentialFuzzer.cpp`, `CompileFuzzer.cpp`, `LoadFuzzer.cpp`, `TextFuzzer.cpp`, `DisassemblerFuzzer.cpp`)
+defines a `FuzzerEntry` of one call, and the two mains (`LibFuzzerMain.cpp` under libFuzzer, `FuzzReplayMain.cpp`
+elsewhere) own the command line, the signals and what a finding does. The tools' usage texts and command lines are
+one table, `FuzzTools.hpp`.
 
 What each target checks, how to build, run and read them, and what to do with a finding is in the guide,
 [docs/fuzzing.md](../../docs/fuzzing.md). This file is about how the module generator works inside.

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <limits>
 #include <memory>
 #include <memory_resource>
 #include <optional>
@@ -22,10 +23,14 @@
 #include <isoline/Features.hpp>
 #include <isoline/HostTarget.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
+#include <isoline/compiler/CodeDump.hpp>
+#include <isoline/compiler/CodeMap.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/CompiledCode.hpp>
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
+#include <isoline/compiler/x86_64/Disassembler.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/Lowering.hpp>
@@ -276,6 +281,55 @@ std::expected<CompileVerdict, std::string> runCompile(std::span<std::byte const>
                                              request.source == CompileSource::Generated ? "generated" : "raw",
                                              compiler::describe(compiled.error())) };
     return CompileVerdict::Refused;
+}
+
+std::expected<void, std::string> runDisassembly(std::span<std::byte const> bytes)
+{
+    auto raw = std::vector<uint8_t> {};
+    raw.reserve(bytes.size());
+    for (auto const byte: bytes)
+        raw.push_back(std::to_integer<uint8_t>(byte));
+    for (auto const offset: std::views::iota(std::size_t { 0 }, raw.size()))
+    {
+        auto const rest = std::span { raw }.subspan(offset);
+        auto const decoded = compiler::x86_64::decodeInstruction(rest);
+        if (!decoded)
+            continue;
+        if (decoded->length == 0 || decoded->length > rest.size()
+            || decoded->length > LongestInstructionBytes)
+            return std::unexpected { std::format(
+                "the instruction at {} is {} bytes long, of {} left", offset, decoded->length, rest.size()) };
+        if (compiler::x86_64::textOf(*decoded).empty())
+            return std::unexpected { std::format("the instruction at {} has no text", offset) };
+    }
+    if (bytes.size() > std::numeric_limits<uint32_t>::max())
+        return {};
+    auto const code = compiler::CompiledCode {
+        .config = compiler::CompileConfig { compiler::machine::TargetDescription {
+                                                .architecture = compiler::machine::Architecture::X64,
+                                                .abi = compiler::machine::OperatingSystemAbi::SystemV,
+                                                .features = {} },
+                                            runtime::ExecutionMode::Production },
+        .code = { bytes.begin(), bytes.end() },
+        .functionOffsets = { 0 },
+        .adapterOffsets = {},
+        .trampolineOffset = 0,
+        .trapExitOffset = 0,
+        .frameCosts = {},
+        .hostScratchValues = {},
+        .adapterAreaBytes = {},
+        .dataRanges = {}
+    };
+    auto const map = std::vector { compiler::CodeRegion { .kind = compiler::CodeRegionKind::Function,
+                                                          .functionIndex = 0,
+                                                          .name = "f",
+                                                          .offset = 0,
+                                                          .size = static_cast<uint32_t>(bytes.size()) } };
+    auto const dumped = compiler::dumpText(
+        compiler::DumpFormat::Assembly, compiler::DumpInput { .code = code, .map = map, .selection = map });
+    if (!dumped)
+        return std::unexpected { std::format("the dump failed: {}", compiler::describe(dumped.error())) };
+    return {};
 }
 
 } // namespace isoline::fuzz

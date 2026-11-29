@@ -262,4 +262,14 @@ inline constexpr auto CompileFuzzBudget = uint64_t { 256 } << 20;
 ///         module), the error as text.
 [[nodiscard]] std::expected<CompileVerdict, std::string> runCompile(std::span<std::byte const> input);
 
+/// The most bytes an x86-64 instruction takes.
+inline constexpr auto LongestInstructionBytes = std::size_t { 15 };
+
+/// Decodes @p bytes from each offset with x86-64's disassembler, and dumps them as one function's code in
+/// the assembly format: every instruction it reads lies within the bytes, at most LongestInstructionBytes
+/// long, and has a text; the dump renders. Reading past the bytes is the sanitizer's finding.
+/// @param bytes The code.
+/// @return Nothing; or the rule broken, as text.
+[[nodiscard]] std::expected<void, std::string> runDisassembly(std::span<std::byte const> bytes);
+
 } // namespace isoline::fuzz

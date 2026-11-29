@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <isoline/compiler/x86_64/InstructionText.hpp>
+
+#include <core/Assert.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <format>
+#include <span>
+#include <string>
+#include <string_view>
+#include <variant>
+
+#include <isoline/compiler/x86_64/Registers.hpp>
+
+namespace isoline::compiler::x86_64
+{
+
+namespace
+{
+    using machine::ConstantOperand;
+    using machine::MachineOperand;
+    using machine::MemoryOperand;
+    using machine::RegisterName;
+    using machine::RegisterOperand;
+
+    /// The register names Intel syntax gives a General register's narrower widths.
+    constexpr auto General32Names = std::to_array<std::string_view>({ "eax",
+                                                                      "ecx",
+                                                                      "edx",
+                                                                      "ebx",
+                                                                      "esp",
+                                                                      "ebp",
+                                                                      "esi",
+                                                                      "edi",
+                                                                      "r8d",
+                                                                      "r9d",
+                                                                      "r10d",
+                                                                      "r11d",
+                                                                      "r12d",
+                                                                      "r13d",
+                                                                      "r14d",
+                                                                      "r15d" });
+    constexpr auto General16Names = std::to_array<std::string_view>({ "ax",
+                                                                      "cx",
+                                                                      "dx",
+                                                                      "bx",
+                                                                      "sp",
+                                                                      "bp",
+                                                                      "si",
+                                                                      "di",
+                                                                      "r8w",
+                                                                      "r9w",
+                                                                      "r10w",
+                                                                      "r11w",
+                                                                      "r12w",
+                                                                      "r13w",
+                                                                      "r14w",
+                                                                      "r15w" });
+    constexpr auto General8Names = std::to_array<std::string_view>({ "al",
+                                                                     "cl",
+                                                                     "dl",
+                                                                     "bl",
+                                                                     "spl",
+                                                                     "bpl",
+                                                                     "sil",
+                                                                     "dil",
+                                                                     "r8b",
+                                                                     "r9b",
+                                                                     "r10b",
+                                                                     "r11b",
+                                                                     "r12b",
+                                                                     "r13b",
+                                                                     "r14b",
+                                                                     "r15b" });
+
+    /// The condition-code suffixes llvm-mc prints, by ConditionCode.
+    constexpr auto ConditionSuffixes = std::to_array<std::string_view>(
+        { "o", "no", "b", "ae", "e", "ne", "be", "a", "s", "ns", "p", "np", "l", "ge", "le", "g" });
+    static_assert(ConditionSuffixes.size() == ConditionCodeCount);
+
+    std::string_view registerNameOf(OperandKind kind, RegisterName const& name)
+    {
+        auto const number = static_cast<std::size_t>(name.number) % RegistersPerFile;
+        switch (kind)
+        {
+            case OperandKind::General8: return General8Names[number];
+            case OperandKind::General16: return General16Names[number];
+            case OperandKind::General32: return General32Names[number];
+            default: return registerRow(name.physicalRegister()).name;
+        }
+    }
+
+    std::string_view sizePrefixOf(OperandKind kind)
+    {
+        switch (kind)
+        {
+            case OperandKind::Memory8: return "byte ptr ";
+            case OperandKind::Memory16: return "word ptr ";
+            case OperandKind::Memory32: return "dword ptr ";
+            case OperandKind::Memory64: return "qword ptr ";
+            case OperandKind::Memory128: return "xmmword ptr ";
+            default: return "";
+        }
+    }
+
+    /// `[base + scale*index ± displacement]`, as llvm-mc prints it: a scale of 1 unwritten, no zero
+    /// displacement, `[rip + d]` for a rip-relative operand.
+    std::string addressText(MachineOperand const& operand, int64_t relative)
+    {
+        if (std::holds_alternative<ConstantOperand>(operand))
+        {
+            if (relative == 0)
+                return std::string { "[rip]" };
+            return relative < 0 ? std::format("[rip - {}]", -relative) : std::format("[rip + {}]", relative);
+        }
+        auto const& address = std::get<MemoryOperand>(operand);
+        auto text = std::string { "[" };
+        auto separator = std::string_view {};
+        if (address.base.kind == machine::RegisterKind::Physical)
+        {
+            text += registerNameOf(OperandKind::General64, address.base);
+            separator = " + ";
+        }
+        if (address.index.kind == machine::RegisterKind::Physical)
+        {
+            text += separator;
+            if (address.scale != 1)
+                text += std::format("{}*", address.scale);
+            text += registerNameOf(OperandKind::General64, address.index);
+            separator = " + ";
+        }
+        if (address.displacement != 0 || separator.empty())
+        {
+            if (separator.empty())
+                text += std::format("{}", address.displacement);
+            else if (address.displacement < 0)
+                text += std::format(" - {}", -address.displacement);
+            else
+                text += std::format(" + {}", address.displacement);
+        }
+        return text + "]";
+    }
+
+    /// The text of one explicit operand of @p kind.
+    std::string operandText(OperandKind kind, MachineOperand const& operand, int64_t relative)
+    {
+        if (isRegisterKind(kind))
+            return std::string { registerNameOf(kind, std::get<RegisterOperand>(operand).name) };
+        if (isMemoryKind(kind))
+            return std::string { sizePrefixOf(kind) } + addressText(operand, relative);
+        if (kind == OperandKind::Label)
+            return std::format("{}", relative);
+        auto const value = std::get<machine::Immediate>(operand).value;
+        switch (kind)
+        {
+            case OperandKind::Condition:
+                return std::string { ConditionSuffixes[static_cast<std::size_t>(value)] };
+            case OperandKind::Unsigned8:
+            case OperandKind::Rounding: return std::format("{}", static_cast<uint64_t>(value) & 0xffU);
+            case OperandKind::Unsigned32:
+                return std::format("{}", static_cast<uint64_t>(value) & 0xffff'ffffU);
+            default: return std::format("{}", value);
+        }
+    }
+} // namespace
+
+std::string instructionText(Mnemonic mnemonic, std::span<MachineOperand const> operands, int64_t relative)
+{
+    auto const& row = encodingRow(mnemonic);
+    auto const slots = explicitSlots(row);
+    Require(operands.size() == slots.size());
+    auto const& text = row.intelTemplate;
+    auto rendered = std::string {};
+    auto position = std::size_t { 0 };
+    while (position < text.size())
+    {
+        if (text[position] == '{')
+        {
+            auto const operand = static_cast<std::size_t>(text[position + 1] - '0');
+            rendered += operandText(slots[operand].kind, operands[operand], relative);
+            position += 3;
+            continue;
+        }
+        rendered += text[position];
+        ++position;
+    }
+    return rendered;
+}
+
+} // namespace isoline::compiler::x86_64

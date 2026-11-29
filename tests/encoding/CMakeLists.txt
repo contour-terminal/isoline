@@ -47,4 +47,11 @@ if(isolineLlvmMc)
                      --llvm-mc "${isolineLlvmMc}"
                      --golden "${CMAKE_CURRENT_SOURCE_DIR}/x86_64.golden")
     set_tests_properties(encoding-oracle PROPERTIES LABELS oracle)
+    # The disassembler on the same samples: what it reads in the encoder's bytes is what llvm-mc reads.
+    add_test(NAME disassembler-oracle
+             COMMAND ${CMAKE_COMMAND} "-DSAMPLES=$<TARGET_FILE:isoline_encoding_samples>"
+                     "-DPYTHON=${Python3_EXECUTABLE}" "-DCHECKER=${PROJECT_SOURCE_DIR}/scripts/check-encodings.py"
+                     "-DLLVM_MC=${isolineLlvmMc}" "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/decoded-samples.txt"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/RunDisassemblerOracle.cmake")
+    set_tests_properties(disassembler-oracle PROPERTIES LABELS oracle)
 endif()
