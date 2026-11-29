@@ -53,6 +53,7 @@ target_sources(isoline_core
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
+            CancellationPoll.hpp
             CodeDump.hpp
             CodeMap.hpp
             CompileConfig.hpp
@@ -68,6 +69,7 @@ target_sources(isoline_core
             intermediate/Dominators.hpp
             intermediate/Function.hpp
             intermediate/Guards.hpp
+            intermediate/Interruption.hpp
             intermediate/MemoryStretches.hpp
             intermediate/Operation.hpp
             intermediate/Operations.def
@@ -99,6 +101,7 @@ target_sources(isoline_core
             x86_64/Disassembler.hpp
             x86_64/Encoder.hpp
             x86_64/Encodings.def
+            x86_64/EncodingSamples.hpp
             x86_64/Instructions.hpp
             x86_64/InstructionText.hpp
             x86_64/Lowering.hpp

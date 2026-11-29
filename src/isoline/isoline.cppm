@@ -6,6 +6,7 @@
 module;
 
 #include <isoline/Features.hpp>
+#include <isoline/HostTarget.hpp>
 #include <isoline/Version.hpp>
 #include <isoline/VersionConfig.hpp>
 #include <isoline/api/CallError.hpp>
@@ -28,6 +29,8 @@ using isoline::FeatureRow;
 using isoline::featureRow;
 using isoline::FeatureSet;
 using isoline::FeatureTable;
+using isoline::HostArchitecture;
+using isoline::HostOperatingSystemAbi;
 using isoline::LastFeature;
 using isoline::Standard;
 using isoline::UnmetPrerequisite;
@@ -43,11 +46,19 @@ using isoline::api::availableDispatches;
 using isoline::api::bestDispatch;
 using isoline::api::CallError;
 using isoline::api::CallFailure;
+using isoline::api::CodeMemoryError;
+using isoline::api::compiledFeatures;
+using isoline::api::CompileError;
+using isoline::api::CompileErrorCode;
 using isoline::api::CompileLimit;
 using isoline::api::CompileLimitExceeded;
 using isoline::api::CompileLimitRow;
 using isoline::api::compileLimitRow;
+using isoline::api::CompileLimits;
 using isoline::api::CompileLimitTable;
+using isoline::api::CompileRefused;
+using isoline::api::CpuFeature;
+using isoline::api::CpuFeatures;
 using isoline::api::DecodeError;
 using isoline::api::DecodeLimits;
 using isoline::api::DefineError;
@@ -56,6 +67,11 @@ using isoline::api::Engine;
 using isoline::api::EngineConfig;
 using isoline::api::EngineIdentity;
 using isoline::api::EngineMismatch;
+using isoline::api::EngineUnavailable;
+using isoline::api::EngineUnavailableReason;
+using isoline::api::EngineUnavailableRow;
+using isoline::api::engineUnavailableRow;
+using isoline::api::EngineUnavailableTable;
 using isoline::api::ExecutionEngine;
 using isoline::api::ExecutionMode;
 using isoline::api::ExnAddr;
@@ -83,11 +99,15 @@ using isoline::api::GrowRequest;
 using isoline::api::GrowthRecord;
 using isoline::api::HeapMemoryAllocator;
 using isoline::api::HostContext;
+using isoline::api::HostCpuFeatureProbe;
 using isoline::api::HostFailure;
 using isoline::api::HostFailureKind;
+using isoline::api::hostFrameRule;
 using isoline::api::HostMemoryExhausted;
 using isoline::api::I32;
 using isoline::api::I64;
+using isoline::api::ICodeMemory;
+using isoline::api::ICpuFeatureProbe;
 using isoline::api::IHostFunction;
 using isoline::api::ILinearMemory;
 using isoline::api::IMemoryAllocator;
@@ -103,10 +123,13 @@ using isoline::api::InvalidType;
 using isoline::api::InvalidTypeReason;
 using isoline::api::IPollObserver;
 using isoline::api::isAvailable;
+using isoline::api::ISealedCode;
 using isoline::api::isImplementationLimit;
+using isoline::api::IStackBounds;
 using isoline::api::IThreadResource;
 using isoline::api::LastCallFailure;
 using isoline::api::LastCompileLimit;
+using isoline::api::LastEngineUnavailableReason;
 using isoline::api::LastExportAccessError;
 using isoline::api::LastFunctionRefError;
 using isoline::api::LastGlobalAccessError;
@@ -135,14 +158,19 @@ using isoline::api::Module;
 using isoline::api::ModuleLevel;
 using isoline::api::ModuleTooLarge;
 using isoline::api::PollSite;
+using isoline::api::PortableCodeMemory;
 using isoline::api::PrepareError;
 using isoline::api::Ref;
 using isoline::api::RefKind;
 using isoline::api::Refusal;
 using isoline::api::requiredFeature;
+using isoline::api::requiredNativeStack;
+using isoline::api::SpectreGuard;
+using isoline::api::StackBoundsError;
 using isoline::api::Standard;
 using isoline::api::Store;
 using isoline::api::StoreDeleted;
+using isoline::api::StoreError;
 using isoline::api::StoreId;
 using isoline::api::StoreLimits;
 using isoline::api::StoreOptions;
@@ -155,6 +183,7 @@ using isoline::api::Tag;
 using isoline::api::TagAddr;
 using isoline::api::TagType;
 using isoline::api::ThreadPreparation;
+using isoline::api::ThreadStackBounds;
 using isoline::api::Thrown;
 using isoline::api::Trap;
 using isoline::api::TrapCode;
@@ -170,12 +199,17 @@ using isoline::api::ValueType;
 
 export namespace isoline::api::engines
 {
+using isoline::api::engines::checkCompiledHost;
 using isoline::api::engines::CodeOutcome;
-using isoline::api::engines::CodeRequest;
+using isoline::api::engines::CompileUse;
 using isoline::api::engines::DispatchUse;
 using isoline::api::engines::EngineRow;
+using isoline::api::engines::ExecutorOutcome;
+using isoline::api::engines::ExecutorRequest;
+using isoline::api::engines::loadErrorOf;
 using isoline::api::engines::rowNamed;
 using isoline::api::engines::rowOf;
+using isoline::api::engines::targetRefusalOf;
 } // namespace isoline::api::engines
 
 export namespace isoline::config
