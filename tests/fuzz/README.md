@@ -27,8 +27,9 @@ own and tests and decrements a counter local at its head, leaving through that b
 to it is bounded: its back edge, and a br, br_if (a comparison right before it, which the interpreter fuses,
 half the time), br_table, br_on_null or catch clause from inside it. Calls may still recurse, and
 `FuzzLimits.maxSteps` bounds them; a module that throws runs with `ThrowingModuleSteps` (10'000) instead, as
-each throw on a full exception arena sweeps it, which charges a step per 4'096 items it visits
-(`fuzzLimitsFor()`). A step that would take the body past its budget is rolled back, and the
+each throw on a full exception arena sweeps it, which charges a step per 4'096 items it visits, and a module
+whose longest body has n instructions with at most `FuzzInstructionBudget` (2'000'000) / n, as a step is a poll
+and a body runs straight through at most once between two (`fuzzLimitsFor()`). A step that would take the body past its budget is rolled back, and the
 open blocks are closed, so a body holds at most `maxFunctionInstructions()` instructions and a module at most
 `maxModuleBytes()` bytes.
 

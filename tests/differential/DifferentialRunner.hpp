@@ -55,7 +55,17 @@ loadForComparison(std::span<std::byte const> module);
 /// fuzz smoke's timeouts, tests/fuzz/regressions/differential/timeout-sweep-per-throw-*.bin).
 inline constexpr auto ThrowingModuleSteps = uint64_t { 10'000 };
 
-/// The limits a generated module runs with: FuzzLimits, with ThrowingModuleSteps where it throws.
+/// The instructions one call of a generated module may run on one participant, at the most: a step is a
+/// poll, and between two polls a body runs straight at most once through, so a module whose longest body has
+/// n instructions runs FuzzInstructionBudget / n steps at the most (fuzzLimitsFor()). Without it a body of
+/// 100 straight-line instructions ending in a tail call to itself bought FuzzLimits' 100'000 steps 10⁷
+/// instructions a participant, 10.9 s under ASan across a lane's participants (the fuzz smoke's timeout,
+/// tests/fuzz/regressions/differential/timeout-long-body-tail-call.bin); a body of 20 or fewer keeps every
+/// step.
+inline constexpr auto FuzzInstructionBudget = uint64_t { 2'000'000 };
+
+/// The limits a generated module runs with: FuzzLimits, with ThrowingModuleSteps where it throws, and at most
+/// FuzzInstructionBudget over its longest body's instructions steps.
 /// @param module The module's bytes; one the harness does not compare gets FuzzLimits.
 /// @return The limits of every participant's store.
 [[nodiscard]] runtime::StoreLimits fuzzLimitsFor(std::span<std::byte const> module);
