@@ -666,9 +666,12 @@ class Invocation final: public runtime::IExceptionRoots
     {
         auto const address = _context.instance->memories[memory];
         auto const addressType = _context.store.memory(address).type.limits.addressType;
-        // An i32 delta is held zero-extended already; the result must be too, as an access that takes it for
-        // its address relies on (accessMemory()): memory.grow's -1 is all ones of the address type.
-        auto const grown = _context.store.growMemory(address, state.fp[deltaSlot]).value_or(RefusedGrowth);
+        // An i32 delta is read as 32 bits, whatever the slot's high bits hold, as every i32 operand of a
+        // memory is (narrowToAddressType()); the result is written zero-extended, as an access that takes it
+        // for its address relies on (accessMemory()): memory.grow's -1 is all ones of the address type.
+        auto const grown =
+            _context.store.growMemory(address, narrowToAddressType(state.fp[deltaSlot], addressType))
+                .value_or(RefusedGrowth);
         state.fp[resultSlot] = narrowToAddressType(grown, addressType);
         // Whatever grew, memory 0 may be the memory that did, under another index too.
         refreshMemory0(state);

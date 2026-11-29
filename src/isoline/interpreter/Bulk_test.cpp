@@ -425,6 +425,30 @@ TEST_CASE("Bulk.memory32OperandsIgnoreTheSlotsHighBits")
           == TrapCode::OutOfBoundsMemoryAccess);
 }
 
+TEST_CASE("Bulk.memoryGrowReadsAnI32DeltaAs32Bits")
+{
+    // Code written by hand grows i32 memory 0 by a slot holding 0xFFFF'FFFF'0000'0001: the delta of a memory
+    // of i32 addresses is read as its low 32 bits, one page, so the grow succeeds and gives the old size, 1.
+    // Read whole, the delta is refused and gives -1.
+    auto const dispatch = GENERATE(from_range(availableDispatches()));
+    auto module = withSmallMemory(
+        isoline::interpreter::testing::functionOf(
+            { binary::I64 }, { binary::I32 }, {}, code({ localGet(0), op(0xA7), { 0x40, 0x00 } })),
+        AddressType::I32);
+    // By hand: memory.grow s1, s0, #0; return s1.
+    auto const byHand = [dispatch](LoweredModule const& lowered) {
+        REQUIRE(lowered.functions().front().frameSlots >= 2);
+        return handWritten(lowered,
+                           { headerWord(dispatch, OperationId::MemoryGrow),
+                             isoline::interpreter::indexPairWord(1, 0),
+                             0,
+                             headerWord(dispatch, OperationId::Return),
+                             1 });
+    };
+    auto harness = Harness { module, interpreterUnder(dispatch), byHand };
+    CHECK(harness.result(0, { I64 { 0xFFFF'FFFF'0000'0001 } }) == Value { I32 { 1 } });
+}
+
 TEST_CASE("Bulk.everyMemory32OperandIgnoresTheSlotsHighBits")
 {
     // Code written by hand runs memory.copy and memory.init over i32 memory 0 from three slots holding i64s,
