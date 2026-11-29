@@ -1,0 +1,12 @@
+;; RUN: wast --assert defaulcomponent names itself `n` in its own `component-name` section,
+;; but it's printed with the name its parent gives it, which is none.
+(component binary
+  "\00asm\0d\00\01\00"
+  "\04\32"                                ;; component section
+    "\00asm\0d\00\01\00"
+    "\00\13\0ecomponent-name\00\02\01n"   ;; component name: "n"
+    "\14\02\01\7d"                        ;; type section: u8
+    "\04\0f"                              ;; component section
+      "\00asm\0d\00\01\00"
+      "\06\05\01\03\02\01\00"             ;; alias outer 1 0 (type)
+)

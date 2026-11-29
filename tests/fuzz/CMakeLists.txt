@@ -101,3 +101,6 @@ add_test(NAME isoline_fuzz_tools_test COMMAND isoline_fuzz_tools_test)
 set_tests_properties(isoline_fuzz_tools_test PROPERTIES
                      LABELS unit TIMEOUT ${isolineFuzzTestTimeout}
                      ENVIRONMENT "${ISOLINE_EMULATED_CHILD_ENVIRONMENT}")
+
+# The component model's fuzz targets, with mains of their own (ComponentFuzzers.cmake).
+include(ComponentFuzzers.cmake)

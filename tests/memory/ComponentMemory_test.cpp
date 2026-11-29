@@ -10,6 +10,7 @@
 // interned, holding no more than the types read so far.
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -21,18 +22,31 @@
 #include <optional>
 #include <ranges>
 #include <string>
+#include <string_view>
 #include <tuple>
+#include <utility>
+#include <variant>
 #include <vector>
 
 #include "AllocationCounter.hpp"
+#include <isoline/api/Engine.hpp>
 #include <isoline/component/Features.hpp>
 #include <isoline/component/Limits.hpp>
+#include <isoline/component/api/Component.hpp>
+#include <isoline/component/api/ComponentStore.hpp>
+#include <isoline/component/api/Linker.hpp>
+#include <isoline/component/api/Typed.hpp>
+#include <isoline/component/api/testing/ApiFixtures.hpp>
 #include <isoline/component/binary/Decoder.hpp>
 #include <isoline/component/binary/testing/Builder.hpp>
 #include <isoline/component/binary/testing/ComponentFixtures.hpp>
 #include <isoline/component/binary/testing/DecoderFixtures.hpp>
+#include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/ComponentPlan.hpp>
+#include <isoline/component/runtime/ComponentStore.hpp>
+#include <isoline/component/runtime/testing/Recursion.hpp>
+#include <isoline/component/runtime/testing/StoreFixtures.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/component/validate/ValidatedComponent.hpp>
 #include <isoline/component/validate/Validator.hpp>
@@ -272,6 +286,23 @@ Bytes listChain(uint32_t lists)
     return builder.build();
 }
 
+/// A component of @p levels record types, t_i = record { a_i: t_{i-1}, b_i: t_{i-1} } over u32: a type
+/// graph of 2 × levels edges whose effective size doubles with every level.
+[[nodiscard]] ComponentBuilder doublingRecords(uint32_t levels)
+{
+    auto builder = ComponentBuilder {};
+    auto previous = builder.type(TypeDefinition { .type = PrimitiveValueType::U32 });
+    for (auto const level: std::views::iota(uint32_t { 1 }, levels + 1))
+    {
+        auto const child = TypeIndex { .index = previous };
+        previous = builder.type(TypeDefinition {
+            .type = RecordType {
+                .fields = { LabeledType { .label = std::format("a{}", level), .type = child },
+                            LabeledType { .label = std::format("b{}", level), .type = child } } } });
+    }
+    return builder;
+}
+
 /// What validating under a budget came to.
 struct BudgetedValidation
 {
@@ -366,16 +397,7 @@ TEST_CASE("TypeArena.doublingChainInBudget")
 {
     // 1'000 levels of t_i = record { a_i: t_{i-1}, b_i: t_{i-1} }, distinct labels per level: refused
     // at effective size, the validation holding under 4 MiB beyond the pool it is handed.
-    auto builder = ComponentBuilder {};
-    auto previous = builder.type(TypeDefinition { .type = PrimitiveValueType::U32 });
-    for (auto const level: std::views::iota(uint32_t { 1 }, uint32_t { 1'001 }))
-    {
-        auto const child = TypeIndex { .index = previous };
-        previous = builder.type(TypeDefinition {
-            .type = RecordType {
-                .fields = { LabeledType { .label = std::format("a{}", level), .type = child },
-                            LabeledType { .label = std::format("b{}", level), .type = child } } } });
-    }
+    auto const builder = doublingRecords(1'000);
     auto const outcome = validateUnderBudget(builder.pool(), std::size_t { 4 } << 20U);
     CHECK(outcome.budget == Budget::Kept);
     REQUIRE(outcome.error.has_value());
@@ -701,9 +723,10 @@ TEST_CASE("Values.buildLinearMemory")
             builder.begin(2).string(text).scalar(index).end();
         builder.end();
         auto const values = builder.finish();
+        auto const peakBytes = scope.peakBytes();
         REQUIRE(values.has_value());
         CHECK(values->hostBytes() == budget->live());
-        return scope.peakBytes();
+        return peakBytes;
     };
     auto const single = peakFor(50'000);
     auto const twice = peakFor(100'000);
@@ -731,8 +754,9 @@ std::size_t planningPeak(ComponentBuilder const& builder)
     REQUIRE(validated.has_value());
     auto const scope = AllocationScope {};
     auto const plans = buildPlans(**validated);
+    auto const peakBytes = scope.peakBytes();
     CHECK(plans.plans.size() == (*validated)->pool.components.size());
-    return scope.peakBytes();
+    return peakBytes;
 }
 
 } // namespace
@@ -771,4 +795,462 @@ TEST_CASE("ComponentPlan.longNamesCopiedOnce")
     INFO(std::format("peak {} bytes at n, {} at 2n", single, twice));
     CHECK(single >= std::size_t { 2'000 } * 2 * 1'000);
     CHECK(twice * 10 <= single * 22);
+}
+
+// The whole path's share, each case under a hostile input of the plan's list (Task 24): a component
+// loaded through api::Component::load, instantiated in a ComponentStore and called. Each asserts that
+// what the host holds grows linearly in the input (at 2n at most 2.2 times what it holds at n, or 3.3
+// under the MSVC STL's growth factor), or that a cap the test sets refuses the input before the host
+// holds more than the test's budget.
+
+using isoline::component::api::ComponentConfig;
+using isoline::component::api::ComponentLoadError;
+using isoline::component::binary::CanonBuiltin;
+using isoline::component::binary::CanonDefinition;
+using isoline::component::binary::CanonOptionKind;
+using isoline::component::binary::DefinedValueType;
+using isoline::component::canonical::TrapCode;
+using isoline::component::runtime::InstantiationFailureKind;
+using isoline::component::runtime::StoreState;
+using isoline::component::runtime::testing::call;
+using isoline::component::runtime::testing::coreModule;
+using isoline::component::runtime::testing::functionType;
+using isoline::component::runtime::testing::Harness;
+using isoline::component::runtime::testing::HarnessOptions;
+using isoline::component::runtime::testing::measureHop;
+using isoline::component::runtime::testing::option;
+using isoline::component::runtime::testing::PageBytes;
+using isoline::component::runtime::testing::RecursionHarness;
+using isoline::component::runtime::testing::RecursionOptions;
+using isoline::component::runtime::testing::runOnStack;
+using isoline::component::runtime::testing::stackFor;
+using isoline::component::runtime::testing::trapCodeOf;
+using isoline::component::runtime::testing::u32Result;
+
+namespace
+{
+
+/// Whether a load gave a component.
+enum class LoadOutcome : uint8_t
+{
+    Refused, ///< It was refused.
+    Loaded,  ///< It loaded.
+};
+
+/// What loading one component came to, and what the load held at its peak.
+struct MeasuredLoad
+{
+    LoadOutcome outcome = LoadOutcome::Refused; ///< Whether it loaded.
+    std::optional<ComponentLimit> refusedAt;    ///< The cap the load was refused at, if it names one.
+    std::size_t peakBytes = 0;                  ///< The most the load held at once.
+};
+
+/// The cap a refused load names, if it names one.
+[[nodiscard]] std::optional<ComponentLimit> limitOf(ComponentLoadError const& error)
+{
+    if (auto const* decoding = std::get_if<DecodeError>(&error))
+        return exceededLimit(*decoding);
+    if (auto const* validating = std::get_if<ValidationError>(&error))
+        return isoline::component::validate::exceededLimit(*validating);
+    return std::nullopt;
+}
+
+/// Loads @p bytes on the Reference engine, measuring what the load holds. Nothing is asserted while it is
+/// measured.
+[[nodiscard]] MeasuredLoad measureLoad(Bytes const& bytes)
+{
+    auto engine = isoline::api::Engine { isoline::api::EngineConfig {} };
+    auto loader = isoline::component::api::EngineCoreModuleLoader { engine };
+    auto validator = isoline::component::api::EngineCoreModuleValidator { engine };
+    auto measured = MeasuredLoad {};
+    auto const scope = AllocationScope {};
+    {
+        auto loaded =
+            isoline::component::api::Component::load(engine, bytes, ComponentConfig {}, loader, validator);
+        if (loaded)
+            measured.outcome = LoadOutcome::Loaded;
+        else
+            measured.refusedAt = limitOf(loaded.error());
+    }
+    measured.peakBytes = scope.peakBytes();
+    return measured;
+}
+
+/// How much more than twice what n holds a linear hold may take at 2n, in tenths: what a container's growth
+/// factor allows, since a vector of n elements may sit just past a growth and one of 2n just before the
+/// next. libstdc++ and libc++ grow by 2, so their peaks double with the input (2.2, the plan's bound); the
+/// MSVC STL grows by 1.5, which takes a linear peak to as much as 3 times at 2n (3.3). A quadratic hold
+/// takes 4 times either way.
+#ifdef _MSVC_STL_VERSION
+constexpr auto LinearTenths = std::size_t { 33 };
+#else
+constexpr auto LinearTenths = std::size_t { 22 };
+#endif
+
+/// Whether @p twice, measured at an input twice @p single's, is within LinearTenths of it.
+[[nodiscard]] bool linear(std::size_t single, std::size_t twice)
+{
+    return twice * 10 <= single * LinearTenths;
+}
+
+/// A chain of @p depth components, each but the innermost nesting the next and instantiating it once.
+[[nodiscard]] Bytes nestedChain(uint32_t depth)
+{
+    auto builder = ComponentBuilder {};
+    for ([[maybe_unused]] auto const level: std::views::iota(uint32_t { 1 }, depth))
+    {
+        auto outer = ComponentBuilder {};
+        auto const child = outer.nested(std::move(builder));
+        std::ignore = outer.instantiate(child, {});
+        builder = std::move(outer);
+    }
+    return builder.build();
+}
+
+/// A component defining the resource r and exporting fill(n: u32) -> u32, which makes n handles of r and
+/// returns the last one's index, and drop-down(last: u32, n: u32), which drops the n handles last, last - 1,
+/// …: the order that frees a table's slots from its top down.
+[[nodiscard]] Bytes handleComponent()
+{
+    auto builder = ComponentBuilder {};
+    auto const resource = builder.resource();
+    auto const builtin = [&](CanonBuiltin which) {
+        return builder.canon(CanonDefinition {
+            .builtin = which, .immediates = { resource }, .options = {}, .result = std::nullopt });
+    };
+    auto const builtins = builder.coreInlineExports({
+        CoreInlineExport {
+            .name = "new", .sort = CoreSort::Func, .index = builtin(CanonBuiltin::ResourceNew) },
+        CoreInlineExport {
+            .name = "drop", .sort = CoreSort::Func, .index = builtin(CanonBuiltin::ResourceDrop) },
+    });
+    auto const instance = builder.coreInstantiate(builder.coreModule(coreModule(R"((module
+      (import "r" "new" (func $new (param i32) (result i32)))
+      (import "r" "drop" (func $drop (param i32)))
+      (func (export "fill") (param $n i32) (result i32)
+        (local $i i32) (local $last i32)
+        (block $done
+          (loop $next
+            (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+            (local.set $last (call $new (local.get $i)))
+            (local.set $i (i32.add (local.get $i) (i32.const 1)))
+            (br $next)))
+        (local.get $last))
+      (func (export "drop-down") (param $last i32) (param $n i32)
+        (block $done
+          (loop $next
+            (br_if $done (i32.eqz (local.get $n)))
+            (call $drop (local.get $last))
+            (local.set $last (i32.sub (local.get $last) (i32.const 1)))
+            (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+            (br $next)))))
+    )")),
+                                                  { { "r", builtins } });
+    auto const fillType = functionType(builder, { PrimitiveValueType::U32 }, PrimitiveValueType::U32);
+    auto const dropType =
+        functionType(builder, { PrimitiveValueType::U32, PrimitiveValueType::U32 }, std::nullopt);
+    std::ignore = builder.exportItem(
+        "fill",
+        Sort::Func,
+        builder.canonLift(builder.aliasCoreExport(instance, "fill", CoreSort::Func), {}, fillType));
+    std::ignore = builder.exportItem(
+        "drop-down",
+        Sort::Func,
+        builder.canonLift(builder.aliasCoreExport(instance, "drop-down", CoreSort::Func), {}, dropType));
+    return builder.build();
+}
+
+/// A store of handleComponent(), instantiated, under the default caps.
+struct HandleHarness
+{
+    HandleHarness(): harness { handleComponent() }, root { harness.instance() } {}
+
+    /// fill(n).
+    [[nodiscard]] isoline::component::runtime::testing::CallOutcome fill(uint32_t count) const
+    {
+        return call(*harness.store, root, "fill", [&](ValueBuilder& args) { args.scalar(count); });
+    }
+
+    /// drop-down(last, n).
+    [[nodiscard]] isoline::component::runtime::testing::CallOutcome dropDown(uint32_t last,
+                                                                             uint32_t count) const
+    {
+        return call(
+            *harness.store, root, "drop-down", [&](ValueBuilder& args) { args.scalar(last).scalar(count); });
+    }
+
+    Harness harness;
+    uint32_t root = 0;
+};
+
+/// A component exporting list(n: u32) -> list<u8> and text(n: u32) -> string, whose results claim n bytes
+/// at offset 16 of a memory of @p pages pages, whatever the memory holds.
+[[nodiscard]] Bytes lyingComponent(uint32_t pages)
+{
+    auto builder = ComponentBuilder {};
+    auto const instance = builder.coreInstantiate(builder.coreModule(coreModule(std::format(R"((module
+      (memory (export "mem") {})
+      (func $claim (param $n i32) (result i32)
+        (i32.store (i32.const 0) (i32.const 16))
+        (i32.store (i32.const 4) (local.get $n))
+        (i32.const 0))
+      (export "list" (func $claim))
+      (export "text" (func $claim)))
+    )",
+                                                                                            pages))),
+                                                  {});
+    auto const options = std::vector { option(CanonOptionKind::Memory,
+                                              builder.aliasCoreExport(instance, "mem", CoreSort::Memory)) };
+    auto const bytes = builder.type(
+        TypeDefinition { .type = DefinedValueType { ListType { .element = PrimitiveValueType::U8 } } });
+    std::ignore = builder.exportItem(
+        "list",
+        Sort::Func,
+        builder.canonLift(builder.aliasCoreExport(instance, "list", CoreSort::Func),
+                          options,
+                          functionType(builder, { PrimitiveValueType::U32 }, TypeIndex { .index = bytes })));
+    std::ignore = builder.exportItem(
+        "text",
+        Sort::Func,
+        builder.canonLift(builder.aliasCoreExport(instance, "text", CoreSort::Func),
+                          options,
+                          functionType(builder, { PrimitiveValueType::U32 }, PrimitiveValueType::String)));
+    return builder.build();
+}
+
+} // namespace
+
+TEST_CASE("ComponentMemory.deepTypes")
+{
+    // A list chain n deep, loaded: refused at its depth (TypeDepth), holding at 2n at most 2.2 times what it
+    // holds at n, so a deeper chain costs its bytes and no more.
+    auto const single = measureLoad(listChain(50'000));
+    auto const twice = measureLoad(listChain(100'000));
+    INFO(std::format("peak {} bytes at n, {} at 2n", single.peakBytes, twice.peakBytes));
+    CHECK(single.refusedAt == ComponentLimit::TypeDepth);
+    CHECK(twice.refusedAt == ComponentLimit::TypeDepth);
+    CHECK(linear(single.peakBytes, twice.peakBytes));
+}
+
+TEST_CASE("ComponentMemory.doublingGraphs")
+{
+    // n levels of records, each naming the previous twice, loaded: an effective size of 2^n, refused at
+    // maxTypeSize, the load holding at 2n levels at most 2.2 times what it holds at n.
+    auto const single = measureLoad(doublingRecords(500).build());
+    auto const twice = measureLoad(doublingRecords(1'000).build());
+    INFO(std::format("peak {} bytes at n, {} at 2n", single.peakBytes, twice.peakBytes));
+    CHECK(single.refusedAt == ComponentLimit::TypeSize);
+    CHECK(twice.refusedAt == ComponentLimit::TypeSize);
+    CHECK(linear(single.peakBytes, twice.peakBytes));
+}
+
+TEST_CASE("ComponentMemory.deepNesting")
+{
+    // Components nested n deep, each instantiating the next: loaded and instantiated, which walks the
+    // nesting on an explicit stack, holding at 2n at most 2.2 times what n holds. One past maxNesting is
+    // refused at load, and so is a thousand past it, under the budget of a component of its size.
+    auto const instantiated = [](uint32_t depth) {
+        auto const bytes = nestedChain(depth);
+        auto instances = std::size_t { 0 };
+        auto peakBytes = std::size_t { 0 };
+        {
+            auto const scope = AllocationScope {};
+            auto harness = Harness { bytes };
+            if (harness.instantiate().has_value())
+                instances = harness.store->resources().instances().size();
+            peakBytes = scope.peakBytes();
+        }
+        // Checked outside the measured scope, so that what Catch2 records is not counted.
+        CHECK(instances == depth);
+        return peakBytes;
+    };
+    auto const single = instantiated(45);
+    auto const twice = instantiated(90);
+    INFO(std::format("peak {} bytes at n, {} at 2n", single, twice));
+    CHECK(linear(single, twice));
+
+    auto const deepest = ComponentLimits {}.maxNesting;
+    CHECK(measureLoad(nestedChain(deepest)).outcome == LoadOutcome::Loaded);
+    CHECK(measureLoad(nestedChain(deepest + 1)).refusedAt == ComponentLimit::Nesting);
+    auto const hostile = nestedChain(deepest + 1'000);
+    auto const refused = measureLoad(hostile);
+    CHECK(refused.refusedAt == ComponentLimit::Nesting);
+    CHECK(refused.peakBytes <= componentBudget(hostile.size()));
+}
+
+TEST_CASE("ComponentMemory.exponentialInstantiation")
+{
+    // 40 levels, each instantiating the next twice: 2^39 instances if instantiated whole. The step cap
+    // the test sets refuses it, locking the store down, and the host holds at a cap of 2s steps at most 2.2
+    // times what it holds at s: what instantiation holds follows the steps it ran, not the instances the
+    // component describes.
+    auto const bytes = doublingComponent(40).build();
+    auto const refusedAt = [&](uint32_t steps) {
+        auto limits = ComponentLimits {};
+        limits.maxInstantiationSteps = steps;
+        limits.maxComponentInstances = 1'000'000; // so the step cap is the one that refuses
+        auto harness = Harness { bytes, HarnessOptions { .limits = limits } };
+        auto const scope = AllocationScope {};
+        auto outcome = harness.instantiate();
+        auto const peak = scope.peakBytes();
+        REQUIRE_FALSE(outcome.has_value());
+        CHECK(outcome.error().kind == InstantiationFailureKind::LimitExceeded);
+        CHECK(std::get<ComponentLimit>(outcome.error().detail) == ComponentLimit::InstantiationSteps);
+        CHECK(harness.store->state() == StoreState::LockedDown);
+        return peak;
+    };
+    auto const single = refusedAt(50'000);
+    auto const twice = refusedAt(100'000);
+    INFO(std::format("peak {} bytes at s, {} at 2s", single, twice));
+    CHECK(linear(single, twice));
+}
+
+TEST_CASE("ComponentMemory.lyingLengths")
+{
+    // A guest's results claim more than they hold: lengths past its memory trap OutOfBounds, and lengths
+    // within it past the budget the test sets trap LiveValueBytes. Either way the call is refused before
+    // the host holds the claim: what it holds stays within the budget's 64 KiB and a call's fixed bytes.
+    constexpr auto Pages = uint32_t { 64 }; // 4 MiB
+    constexpr auto ValueBudget = uint64_t { 64 } << 10;
+    constexpr auto FixedCallBytes = std::size_t { 256 } << 10;
+    struct Row
+    {
+        std::string_view result;
+        uint32_t claimed = 0;
+        TrapCode trap = TrapCode::Core;
+    };
+    auto const row = GENERATE(values({
+        Row { .result = "list", .claimed = 0xFFFF'FFFF, .trap = TrapCode::OutOfBounds },
+        Row { .result = "text", .claimed = 0x7FFF'FFFF, .trap = TrapCode::OutOfBounds },
+        Row { .result = "list", .claimed = (Pages * PageBytes) - 16, .trap = TrapCode::LiveValueBytes },
+        Row { .result = "text", .claimed = (Pages * PageBytes) - 16, .trap = TrapCode::LiveValueBytes },
+    }));
+    CAPTURE(row.result, row.claimed);
+    auto limits = ComponentLimits {};
+    limits.maxLiveValueBytes = ValueBudget;
+    auto harness = Harness { lyingComponent(Pages), HarnessOptions { .limits = limits } };
+    auto const root = harness.instance();
+    auto const scope = AllocationScope {};
+    auto outcome =
+        call(*harness.store, root, row.result, [&](ValueBuilder& args) { args.scalar(row.claimed); });
+    auto const peak = scope.peakBytes();
+    CHECK(trapCodeOf(outcome) == row.trap);
+    CHECK(peak <= ValueBudget + FixedCallBytes);
+    CHECK(harness.store->liveBytes()->live() == 0);
+}
+
+TEST_CASE("ComponentMemory.recursiveSelfCalls", "[.][heavy]")
+{
+    // The plan's full size (Calls.recursiveSelfCallIsBounded runs it at 8 MiB): 100 hops, each passing a
+    // list of 200 MiB, under a live-bytes budget of one and a half copies of it. Each hop's arguments are
+    // destroyed once lowered, so it fits; and the host holds at 200 MiB at most 2.2 times what it holds at
+    // 100 MiB. Hidden: an optimized build runs it (isoline_component_memory_test_heavy), as the sanitizer
+    // builds would take far past a timeout copying 40 GB.
+    constexpr auto Hops = uint32_t { 100 };
+    auto const cost = measureHop(isoline::api::ExecutionEngine::Reference);
+    auto const peakFor = [&](uint32_t length) {
+        auto recursion = RecursionHarness { RecursionOptions { .maxLiveValueBytes = length + (length / 2),
+                                                               .memoryPages = (length / PageBytes) + 2 } };
+        auto outcome = isoline::component::runtime::testing::CallOutcome { .result = {} };
+        auto const scope = AllocationScope {};
+        runOnStack(stackFor(Hops, cost), [&] { outcome = recursion.call(Hops, length); });
+        auto const peak = scope.peakBytes();
+        CHECK(u32Result(outcome) == length);
+        CHECK(recursion.harness.store->state() == StoreState::Live);
+        outcome.values.reset();
+        CHECK(recursion.harness.store->liveBytes()->live() == 0);
+        return peak;
+    };
+    auto const single = peakFor(uint32_t { 100 } << 20);
+    auto const twice = peakFor(uint32_t { 200 } << 20);
+    INFO(std::format("peak {} bytes at 100 MiB, {} at 200 MiB", single, twice));
+    CHECK(linear(single, twice));
+}
+
+TEST_CASE("ComponentMemory.typedUtf16LiftHoldsItsCharge")
+{
+    // A 100 MiB string in UTF-16 lifted typed (the direct route): the lift charges the store's live-value
+    // budget for its source and for its UTF-8 at the most that can take, before either is allocated, then
+    // converts into one buffer reserved once, so what the host holds at its peak stays within that charge;
+    // a budget of exactly it holds the lift.
+    constexpr auto CodeUnits = uint32_t { 50 } << 20;
+    constexpr auto SourceBytes = uint64_t { CodeUnits } * 2;
+    constexpr auto Utf8Bytes = uint64_t { CodeUnits } * 3;
+    constexpr auto ValueSlack = uint64_t { 64 } << 10; // the value's node and root
+    constexpr auto FixedCallBytes = std::size_t { 256 } << 10;
+    auto harness = isoline::component::api::testing::ApiHarness {};
+    auto const component = harness.load(isoline::component::runtime::testing::longUtf16Getter(CodeUnits));
+    auto limits = ComponentLimits {};
+    limits.maxLiveValueBytes = SourceBytes + Utf8Bytes + ValueSlack;
+    auto store = harness.store(limits);
+    auto instance = isoline::component::api::testing::instanceOf(
+        store.instantiate(component, isoline::component::api::Linker { ComponentConfig {} }));
+    auto get = isoline::component::api::typed::TypedFunction<std::string()>::bind(instance, "get");
+    REQUIRE(get.has_value());
+    auto peak = std::size_t { 0 };
+    {
+        auto const scope = AllocationScope {};
+        auto const text = (*get)();
+        peak = scope.peakBytes();
+        REQUIRE(text.has_value());
+        CHECK(text->size() == Utf8Bytes);
+    }
+    INFO(std::format("host peak {} bytes for a charge of at most {}", peak, limits.maxLiveValueBytes));
+    CHECK(peak <= limits.maxLiveValueBytes + FixedCallBytes);
+}
+
+TEST_CASE("ComponentMemory.handleCap")
+{
+    // A guest makes handles up to the store's cap, the default 1'000'000: the store holds them, and at 2n
+    // at most 2.2 times what n holds; one more traps Handles, before a slot is added, and locks the store
+    // down.
+    auto const cap = ComponentLimits {}.maxHandles;
+    auto half = HandleHarness {};
+    auto const halfScope = AllocationScope {};
+    auto const halfFilled = u32Result(half.fill(cap / 2));
+    auto const single = halfScope.retainedBytes();
+    CHECK(halfFilled == cap / 2);
+
+    auto full = HandleHarness {};
+    auto const fullScope = AllocationScope {};
+    auto const fullFilled = u32Result(full.fill(cap));
+    auto const twice = fullScope.retainedBytes();
+    CHECK(fullFilled == cap);
+    INFO(std::format("{} bytes held at n, {} at 2n", single, twice));
+    CHECK(linear(single, twice));
+
+    auto const pastScope = AllocationScope {};
+    auto const past = full.fill(1);
+    auto const retained = pastScope.retainedBytes();
+    CHECK(trapCodeOf(past) == TrapCode::Handles);
+    CHECK(full.harness.store->state() == StoreState::LockedDown);
+    CHECK(retained < twice / 100);
+}
+
+TEST_CASE("ComponentMemory.reverseDrops")
+{
+    // n resources made and dropped from the last down: what it held at 2n is at most 2.2 times what n
+    // held, and the slots freed are kept for reuse, so making n again takes them, from the bottom up, and
+    // holds a tenth of what the first n did.
+    constexpr auto Count = uint32_t { 100'000 };
+    auto const madeAndDropped = [](uint32_t count) {
+        auto harness = HandleHarness {};
+        auto const scope = AllocationScope {};
+        auto const last = u32Result(harness.fill(count));
+        auto const dropped = harness.dropDown(last, count).result.has_value();
+        auto const peak = scope.peakBytes();
+        auto const held = scope.retainedBytes();
+        CHECK(dropped);
+        auto const again = AllocationScope {};
+        auto const refilled = u32Result(harness.fill(count));
+        auto const reheld = again.retainedBytes();
+        CHECK(refilled == last);
+        CHECK(reheld * 10 < held);
+        CHECK(harness.harness.store->state() == StoreState::Live);
+        return peak;
+    };
+    auto const single = madeAndDropped(Count / 2);
+    auto const twice = madeAndDropped(Count);
+    INFO(std::format("peak {} bytes at n, {} at 2n", single, twice));
+    CHECK(linear(single, twice));
 }
