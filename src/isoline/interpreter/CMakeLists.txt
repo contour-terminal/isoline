@@ -368,3 +368,12 @@ target_sources(isoline_core
             Threaded.hpp
             "${isolineInterpreterAvailabilityHeader}")
 
+
+# The dispatch files this build does not select are the engine's where another compiler's probes pass, and
+# hashed into the build identity there (cmake/IsolineBuildIdentity.cmake).
+set(isolineUnselectedDispatchSources
+    ${isolineThreadedFiles} ${isolineThreadedUnavailableFiles}
+    ${isolineTailCallFamilyFiles} ${isolineTailCallUnavailableFiles})
+list(REMOVE_ITEM isolineUnselectedDispatchSources ${isolineDispatchSources})
+list(TRANSFORM isolineUnselectedDispatchSources PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+isoline_build_identity_alternatives(TARGET isoline_core FILES ${isolineUnselectedDispatchSources})

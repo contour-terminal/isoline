@@ -772,6 +772,7 @@ function(_isoline_apply_target_language_features target)
         set_target_properties(${target} PROPERTIES CXX_STANDARD ${standard} CXX_STANDARD_REQUIRED ON)
     endif()
     target_include_directories(${target} PRIVATE "${ISOLINE_PRIVATE_INCLUDE_DIR}")
+    target_sources(${target} PRIVATE ${ISOLINE_CONTRACTS_SEAM_FILES})
     if(NOT ISOLINE_CONTRACTS_PATH STREQUAL "native")
         return()
     endif()
@@ -1288,6 +1289,12 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
     ## The PRIVATE include directory of the generated contracts seam (_isoline_write_check_forwarder()).
     set(ISOLINE_PRIVATE_INCLUDE_DIR "${PROJECT_BINARY_DIR}/private")
     _isoline_write_check_forwarder("${ISOLINE_PRIVATE_INCLUDE_DIR}")
+    ## The seam's headers, which every target compiled through it lists as sources: the forwarder and both
+    ## paths' headers, so that the build identity (cmake/IsolineBuildIdentity.cmake) hashes what the
+    ## engine includes through it, although none of them is in a header set.
+    set(ISOLINE_CONTRACTS_SEAM_FILES "${ISOLINE_PRIVATE_INCLUDE_DIR}/isoline/meta/Check.hpp"
+        "${ISOLINE_LANGUAGE_FEATURES_ROOT}/src/isoline/meta/contracts/Check.hpp"
+        "${ISOLINE_LANGUAGE_FEATURES_ROOT}/src/isoline/meta/fallback/contracts/Check.hpp")
     ## Where a native build writes the proving expansion of isoline/Contracts.hpp, for the reflection
     ## check of the noexcept rule, and its fallback copy, for the export lint
     ## (_isoline_write_declaration_contracts()).

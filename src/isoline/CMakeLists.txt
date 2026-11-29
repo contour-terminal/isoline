@@ -264,6 +264,10 @@ foreach(attributeRow IN LISTS isolineAttributeRows)
 endforeach()
 configure_file(runtime/OptimizationBarrier.hpp.in
                "${PROJECT_BINARY_DIR}/include/isoline/runtime/OptimizationBarrier.hpp" @ONLY)
+# The rows this build does not select are the engine's on another target, and hashed into the build
+# identity there (cmake/IsolineBuildIdentity.cmake).
+isoline_build_identity_alternatives(TARGET isoline_core
+    FILES runtime/FloatControlArm64.cpp runtime/FloatControlPortable.cpp runtime/FloatControlX86_64.cpp)
 target_sources(isoline_core
     PRIVATE
         Contracts.cpp
@@ -396,6 +400,7 @@ if(ISOLINE_TESTING)
     add_subdirectory(testing)
 endif()
 add_subdirectory(cli)
+add_subdirectory(cache)
 
 # Module isoline: the public names of isoline_core's header set, re-exported by the generated isoline.cppm.
 # binary, runtime, validate, interpreter, reference, compiler, execution, numerics, meta and platform are internal:
@@ -434,7 +439,7 @@ if(ISOLINE_TESTING)
     # Those under a posix/ directory test what only POSIX systems have (signal dispositions), and those under a
     # linux/ directory what only Linux has (glibc's stack query), each added on those alone, so that no test
     # source checks for the platform.
-    set(isolineSeparateTestDirectories text cli meta/reflection)
+    set(isolineSeparateTestDirectories text cli cache meta/reflection)
     file(GLOB_RECURSE isolineTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
     foreach(directory IN LISTS isolineSeparateTestDirectories)
         list(FILTER isolineTestSources EXCLUDE REGEX "/${directory}/[^/]*_test\\.cpp$")
@@ -907,7 +912,7 @@ if(ISOLINE_TESTING)
                                           PROGRAM isoline_meta_surface_reflection)
     # The C API's private headers include its C headers (wasm.h among them): reached through its static
     # library where the C API is built, and left out where it is not.
-    set(isolineEnumTablesLinks isoline::cli)
+    set(isolineEnumTablesLinks isoline::cli isoline::cache)
     set(isolineEnumTablesExcludes "/testing/" "^isoline/meta/reflection/" "^isoline/meta/(fallback/)?contracts/")
     if(TARGET isoline::c_static)
         list(APPEND isolineEnumTablesLinks isoline::c_static)
@@ -943,7 +948,7 @@ if(ISOLINE_TESTING)
     isoline_add_declaration_contracts_proof(isoline_declaration_contracts_check
         SOURCES meta/reflection/DeclarationContractsCheck.cpp
         LINK_LIBRARIES ${isolineEnumTablesLinks} Catch2::Catch2
-        HEADER_TARGETS isoline_core isoline_text isoline_cli
+        HEADER_TARGETS isoline_core isoline_text isoline_cli isoline_cache
         EXCLUDE ${isolineDeclarationContractsExcludes})
     # The test helpers it reads include runtime/testing/SmallStackThread.hpp, whose stack size is the build's
     # host-stack row, api/testing/EngineRows.hpp, which reads whether the guard-page rows run, and
@@ -969,7 +974,7 @@ if(ISOLINE_TESTING)
     list(JOIN isolineEnumTablesLinks "," isolineCoreEnumTablesLinks)
     list(JOIN isolineEnumTablesExcludes "," isolineCoreEnumTablesExcludes)
     set(isolineEnumTablesChecks
-        "isoline_enum_tables_check|isoline/meta/reflection/CoreEnumTablesScope.hpp|isoline_core,isoline_text,isoline_cli|${isolineCoreEnumTablesLinks}|${isolineCoreEnumTablesExcludes},^isoline/component/"
+        "isoline_enum_tables_check|isoline/meta/reflection/CoreEnumTablesScope.hpp|isoline_core,isoline_text,isoline_cli,isoline_cache|${isolineCoreEnumTablesLinks}|${isolineCoreEnumTablesExcludes},^isoline/component/"
         "isoline_component_enum_tables_check|isoline/meta/reflection/ComponentEnumTablesScope.hpp|isoline_component,isoline_component_text|isoline::component,isoline::component_text|/testing/")
     foreach(row IN LISTS isolineEnumTablesChecks)
         string(REPLACE "|" ";" columns "${row}")
@@ -993,3 +998,8 @@ if(ISOLINE_TESTING)
         endif()
     endforeach()
 endif()
+
+# The build identity of the engine, in the cache library: last, once every directory beneath this one has
+# defined its targets and their link libraries, since the identity covers every isoline_* target linked
+# into isoline_core (D3 of the AOT cache plan).
+isoline_build_identity(TARGET isoline_cache ROOT isoline_core)

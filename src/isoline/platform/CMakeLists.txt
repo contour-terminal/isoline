@@ -9,6 +9,16 @@ configure_file(ThisPlatform.hpp.in "${PROJECT_BINARY_DIR}/include/isoline/platfo
 
 isoline_platform_sources(core "${ISOLINE_PLATFORM_SYSTEM}" "${ISOLINE_PLATFORM_ARCHITECTURE}" isolinePlatformSources)
 message(STATUS "[isoline] platform sources: ${isolinePlatformSources}")
+# Every other row's file is the engine's on another platform, and hashed into the build identity there
+# (cmake/IsolineBuildIdentity.cmake).
+set(isolineOtherPlatformSources "")
+foreach(row IN LISTS ISOLINE_PLATFORM_SOURCE_ROWS)
+    if(row MATCHES "^core[|].*[|]([^|]+)$" AND NOT CMAKE_MATCH_1 IN_LIST isolinePlatformSources)
+        list(APPEND isolineOtherPlatformSources "${CMAKE_CURRENT_SOURCE_DIR}/${CMAKE_MATCH_1}")
+    endif()
+endforeach()
+list(REMOVE_DUPLICATES isolineOtherPlatformSources)
+isoline_build_identity_alternatives(TARGET isoline_core FILES ${isolineOtherPlatformSources})
 target_sources(isoline_core
     PRIVATE
         HardwareCapabilities.cpp

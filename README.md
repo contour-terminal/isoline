@@ -157,7 +157,8 @@ Other presets: `clang-release`, `clang-coverage`, `gcc-debug`, `gcc-release`, `m
 with libFuzzer. Every preset builds into `out/<preset>/`.
 
 A top-level build installs as the CMake package `isoline` (`-DISOLINE_INSTALL=OFF` turns that off), with
-the components `core` (`isoline::core`) and `text` (`isoline::text`, the text format). The component model
+the components `core` (`isoline::core`), `text` (`isoline::text`, the text format) and `cache` (`isoline::cache`,
+the engine-free ahead-of-time cache). The component model
 (`isoline::component`, `isoline::component_text`) is not installed yet: an embedder of components builds
 Isoline as a subproject (`add_subdirectory`) for now. Its one dependency,
 [core-cpp](https://github.com/contour-terminal/core-cpp), is not installed with it: install core-cpp

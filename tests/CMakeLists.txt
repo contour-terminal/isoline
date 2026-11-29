@@ -25,6 +25,8 @@ add_subdirectory(determinism)
 add_subdirectory(inspect)
 # Outcomes that end a process: the fault handler's chaining, on a probe of its own.
 add_subdirectory(faults)
+# The build identity's lints: what its hash tracks, and that it misses no file of the engine.
+add_subdirectory(build-identity)
 
 # The spec runner's self-test: a script with wrong assertions the runner must report and fail on.
 # Two are wrong in their values (1 + 2 is not 4, and dividing by zero is no overflow). The rest pin

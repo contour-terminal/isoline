@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+// Generated at build time by cmake/IsolineBuildIdentityHash.cmake from src/isoline/cache/BuildIdentity.cpp.in.
+// The build identity is @ISOLINE_BUILD_IDENTITY_HEX@.
+#include <isoline/cache/BuildIdentity.hpp>
+
+#include <cstddef>
+
+namespace isoline::cache
+{
+
+BuildIdentity buildIdentity() noexcept
+{
+    return BuildIdentity { .value = Digest { @ISOLINE_BUILD_IDENTITY_BYTES@ } };
+}
+
+} // namespace isoline::cache

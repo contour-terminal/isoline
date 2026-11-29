@@ -63,6 +63,25 @@ else()
     set(isolineStackAddress StackAddressGnu.cpp)
 endif()
 message(STATUS "[isoline] execution rows: ${isolineStackBounds}, ${isolineCpuFeatureProbe}, ${isolineProfilerSink}")
+# The files the chains above and the CPU probe's other rows pick on another platform are the engine's there,
+# and hashed into the build identity there (cmake/IsolineBuildIdentity.cmake).
+set(isolineExecutionChoices
+    StackBoundsFreeBsd.cpp StackBoundsKeyPosix.cpp StackBoundsMacOS.cpp StackBoundsPosix.cpp StackBoundsWindows.cpp
+    StackAddressGnu.cpp StackAddressMsvc.cpp ProfilerSinkLinux.cpp ProfilerSinkPortable.cpp)
+foreach(row IN LISTS ISOLINE_CPU_FEATURE_PROBE_ROWS)
+    string(REGEX REPLACE "^.*[|]" "" rowSources "${row}")
+    string(REPLACE "," ";" rowSources "${rowSources}")
+    list(APPEND isolineExecutionChoices ${rowSources})
+endforeach()
+list(REMOVE_DUPLICATES isolineExecutionChoices)
+set(isolineOtherExecutionSources "")
+foreach(source IN LISTS isolineExecutionChoices)
+    if(NOT source IN_LIST isolineStackBounds AND NOT source IN_LIST isolineCpuFeatureProbe
+       AND NOT source STREQUAL isolineStackAddress AND NOT source STREQUAL isolineProfilerSink)
+        list(APPEND isolineOtherExecutionSources "${CMAKE_CURRENT_SOURCE_DIR}/${source}")
+    endif()
+endforeach()
+isoline_build_identity_alternatives(TARGET isoline_core FILES ${isolineOtherExecutionSources})
 target_sources(isoline_core
     PRIVATE
         ${isolineStackBounds}
