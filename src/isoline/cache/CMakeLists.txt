@@ -13,9 +13,13 @@ target_sources(isoline_cache
         FILES
             BuildIdentity.hpp
             CacheKey.hpp
+            CacheStorage.hpp
             detail/Hex.hpp
             Digest.hpp
             detail/Secret.hpp
+            detail/StorageSupport.hpp
+            DirectoryCacheStorage.hpp
+            InMemoryCacheStorage.hpp
             KeyCustody.hpp
             KeyError.hpp
             KeyId.hpp
@@ -23,6 +27,9 @@ target_sources(isoline_cache
             ObjectError.hpp
     PRIVATE
         CacheKey.cpp
+        CacheStorage.cpp
+        DirectoryCacheStorage.cpp
+        InMemoryCacheStorage.cpp
         KeyCustody.cpp
         MacKey.cpp)
 target_link_libraries(isoline_cache PUBLIC core::base core::async core::fs core::platform)
@@ -36,7 +43,9 @@ if(ISOLINE_TESTING)
         testing/CacheTestSupport.cpp
         testing/CacheTestSupport.hpp
         testing/FailingDescriptor.cpp
-        testing/FailingDescriptor.hpp)
+        testing/FailingDescriptor.hpp
+        testing/StorageTestSupport.cpp
+        testing/StorageTestSupport.hpp)
     target_include_directories(isoline_cache_testing PUBLIC "${PROJECT_SOURCE_DIR}/src")
     target_link_libraries(isoline_cache_testing PUBLIC isoline::cache core::testing)
     isoline_apply_target_policy(isoline_cache_testing)
@@ -65,6 +74,15 @@ if(ISOLINE_TESTING)
                              LABELS unit TIMEOUT 60 PASS_REGULAR_EXPRESSION "Precondition failed[.] std::ranges::all_of[(]keyDirectory, isNativeName[)]")
     endforeach()
 
+    # A cache directory path that is empty or holds a component that is no single name is a contract violation
+    # too, the same way.
+    foreach(preconditionCase IN ITEMS refusesAnEmptyPath refusesADotDotComponent)
+        add_test(NAME isoline_cache_precondition.storage.${preconditionCase}
+                 COMMAND isoline_cache_test "DirectoryStorage.${preconditionCase}")
+        set_tests_properties(isoline_cache_precondition.storage.${preconditionCase} PROPERTIES
+                             LABELS unit TIMEOUT 60 PASS_REGULAR_EXPRESSION "Precondition failed[.] (!path[.]empty[(][)]|std::ranges::all_of[(]path, isNativeName[)])")
+    endforeach()
+
     # Native Windows only: the hidden [.windows-native] cases need an elevated token, owners and DACLs,
     # which Wine has not; under Wine they skip, which Catch2 reports with exit code 4.
     if(WIN32)
@@ -87,5 +105,20 @@ if(ISOLINE_TESTING)
         isoline_apply_target_policy(isoline_cache_wipe_test TEST)
         add_test(NAME isoline_cache_wipe_test COMMAND isoline_cache_wipe_test)
         set_tests_properties(isoline_cache_wipe_test PROPERTIES LABELS unit TIMEOUT 120)
+    endif()
+
+    # A read refused for its size, seen by the peak of the bytes live meanwhile: the global allocation
+    # functions are replaced (core-cpp's ReplacedGlobalAllocation), so the case is a binary of its own. Not
+    # under TSan, for the reason the wipe case above gives.
+    if(NOT ISOLINE_SANITIZE STREQUAL "thread" AND TARGET core::testing AND EXISTS "${PROJECT_SOURCE_DIR}/vendor/core-cpp/src/core/testing/ReplacedGlobalAllocation.cpp"
+       AND ISOLINE_VENDORED_CORE_CPP)
+        add_executable(isoline_cache_allocation_test
+            allocation/StorageReadPeak_test.cpp
+            "${PROJECT_SOURCE_DIR}/vendor/core-cpp/src/core/testing/ReplacedGlobalAllocation.cpp")
+        target_link_libraries(isoline_cache_allocation_test PRIVATE isoline::cache isoline_cache_testing
+                                                                    Catch2::Catch2WithMain)
+        isoline_apply_target_policy(isoline_cache_allocation_test TEST)
+        add_test(NAME isoline_cache_allocation_test COMMAND isoline_cache_allocation_test)
+        set_tests_properties(isoline_cache_allocation_test PROPERTIES LABELS unit TIMEOUT 120)
     endif()
 endif()
