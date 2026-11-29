@@ -43,9 +43,29 @@ if(NOT TARGET core::base)
     # IsolinePedantic.cmake instruments the vendored copy's targets with Isoline's sanitizers. A
     # parent project's core-cpp is the parent's to instrument.
     set(ISOLINE_VENDORED_CORE_CPP ON)
+    set(ISOLINE_CORE_CPP_MANIFEST "${PROJECT_SOURCE_DIR}/vendor/core-cpp/MANIFEST")
 else()
     set(ISOLINE_VENDORED_CORE_CPP OFF)
     message(STATUS "[isoline] core-cpp: from the parent project")
+    # A parent's copy is vendored verbatim too (Contour's is): its MANIFEST is beside src/, two directories
+    # above core::base's. A parent whose core-cpp has none (a test's stand-in) leaves it out of the identity.
+    get_target_property(_isolineCoreBase core::base ALIASED_TARGET)
+    if(NOT _isolineCoreBase)
+        set(_isolineCoreBase core::base)
+    endif()
+    get_target_property(_isolineCoreBaseDirectory ${_isolineCoreBase} SOURCE_DIR)
+    cmake_path(SET ISOLINE_CORE_CPP_MANIFEST NORMALIZE "${_isolineCoreBaseDirectory}/../../MANIFEST")
+    if(NOT EXISTS "${ISOLINE_CORE_CPP_MANIFEST}")
+        message(STATUS "[isoline] core-cpp: the parent's copy has no MANIFEST at ${ISOLINE_CORE_CPP_MANIFEST}, so the "
+                       "build identity cannot cover it: a re-vendored core-cpp will not change the identity")
+        set(ISOLINE_CORE_CPP_MANIFEST "")
+    endif()
+endif()
+# The build identity hashes it (cmake/IsolineBuildIdentity.cmake): it lists every file of core-cpp with its
+# digest, so a re-vendored core-cpp is a new identity (spec §14 rule 4).
+if(ISOLINE_VENDORED_CORE_CPP AND NOT EXISTS "${ISOLINE_CORE_CPP_MANIFEST}")
+    message(FATAL_ERROR "[isoline] the vendored core-cpp has no MANIFEST at ${ISOLINE_CORE_CPP_MANIFEST}, which the "
+                        "build identity hashes: re-vendor it (vendor/README.md)")
 endif()
 
 if(ISOLINE_TESTING AND NOT TARGET Catch2::Catch2WithMain)

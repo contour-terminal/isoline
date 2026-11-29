@@ -13,22 +13,69 @@
 
 include_guard(GLOBAL)
 
-include(BuildIdentityExclusions)
+include("${CMAKE_CURRENT_LIST_DIR}/BuildIdentityExclusions.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/IsolineLinkedTargets.cmake")
 
 set(ISOLINE_BUILD_IDENTITY_HASH_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/IsolineBuildIdentityHash.cmake")
 set(ISOLINE_BUILD_IDENTITY_EXCLUSIONS_FILE "${CMAKE_CURRENT_LIST_DIR}/BuildIdentityExclusions.cmake")
+cmake_path(SET ISOLINE_BUILD_IDENTITY_TEMPLATE NORMALIZE
+           "${CMAKE_CURRENT_LIST_DIR}/../src/isoline/cache/BuildIdentity.cpp.in")
+set(ISOLINE_BUILD_IDENTITY_STANDARD_LIBRARY_PROBE "${CMAKE_CURRENT_LIST_DIR}/probes/StandardLibrary.cpp")
 
 # The settings the identity covers besides the files: (name, variable) rows, each hashed as
 # `setting <name>=<value>`. The configuration ($<CONFIG>, never CMAKE_BUILD_TYPE, which a multi-config
-# generator leaves empty) and every ISOLINE_* option are added to them.
+# generator leaves empty), the standard library (_isoline_build_identity_standard_library()) and every
+# ISOLINE_* option are added to them. The frontend variant tells clang from clang-cl, whose compiler id
+# and version are the same.
 set(ISOLINE_BUILD_IDENTITY_SETTINGS
     "compiler-id" CMAKE_CXX_COMPILER_ID
-    "compiler-version" CMAKE_CXX_COMPILER_VERSION)
+    "compiler-version" CMAKE_CXX_COMPILER_VERSION
+    "compiler-frontend" CMAKE_CXX_COMPILER_FRONTEND_VARIANT)
+
+# The compilers whose version the hash re-reads at build time, so that an upgraded compiler at the same
+# path changes the identity without a new configure: (compiler id, the argument that prints the version).
+# MSVC has no such argument (cl.exe prints its banner only beside an error); its version is the one the
+# configure read, and an upgrade installs it at a new path, which a configure must pick up anyway.
+set(ISOLINE_BUILD_IDENTITY_VERSION_ARGUMENTS
+    "GNU" "--version"
+    "Clang" "--version")
 
 # The cache types of the ISOLINE_* entries that are options: their values choose what is built. A path
 # (FILEPATH, PATH) names a tool or a place, which would make the identity depend on where the tree is,
-# and an INTERNAL entry is a result the compiler's own identity already decides.
+# and an INTERNAL entry is a result the compiler's own identity already decides. The options
+# isoline_option() declared (cmake/IsolineOptions.cmake) are added by name, since a parent project that
+# sets one as a normal variable leaves no cache entry (CMP0077); every value is read as a variable, so a
+# normal variable wins over the cache, as it does for the build.
 set(ISOLINE_BUILD_IDENTITY_OPTION_TYPES BOOL STRING)
+
+## @brief Sets @p outVar to the C++ standard library the compiler builds with, as
+## `<library>:<version macros>` (libstdc++, libc++ or msvc-stl), read from a probe compiled with the
+## build's own compiler and flags (cmake/probes/StandardLibrary.cpp). Cached: a tree changes its standard
+## library only with its compiler, which takes a new configure.
+function(_isoline_build_identity_standard_library outVar)
+    if(DEFINED ISOLINE_BUILD_IDENTITY_STANDARD_LIBRARY)
+        set(${outVar} "${ISOLINE_BUILD_IDENTITY_STANDARD_LIBRARY}" PARENT_SCOPE)
+        return()
+    endif()
+    set(probeOutput "${CMAKE_BINARY_DIR}/CMakeFiles/isoline-standard-library-probe${CMAKE_EXECUTABLE_SUFFIX}")
+    try_compile(compiled SOURCES "${ISOLINE_BUILD_IDENTITY_STANDARD_LIBRARY_PROBE}"
+                CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON COPY_FILE "${probeOutput}"
+                OUTPUT_VARIABLE probeLog)
+    set(library "")
+    if(compiled)
+        file(STRINGS "${probeOutput}" marker REGEX "ISOLINE_STANDARD_LIBRARY[[][^]]*[]]")
+        if(marker MATCHES "ISOLINE_STANDARD_LIBRARY[[]([^]]*)[]]")
+            set(library "${CMAKE_MATCH_1}")
+        endif()
+    endif()
+    if(library STREQUAL "")
+        message(FATAL_ERROR "isoline_build_identity: the standard library probe failed:\n${probeLog}")
+    endif()
+    message(STATUS "[isoline] build identity: standard library ${library}")
+    set(ISOLINE_BUILD_IDENTITY_STANDARD_LIBRARY "${library}" CACHE INTERNAL
+        "The C++ standard library the build identity names (cmake/IsolineBuildIdentity.cmake)")
+    set(${outVar} "${library}" PARENT_SCOPE)
+endfunction()
 
 ## @brief Records @p FILES, sources of @p TARGET that another platform selects in place of the ones this
 ## build compiles (one float control row of several), so that the completeness lint accepts them: they
@@ -129,13 +176,19 @@ function(_isoline_build_identity_targets_under directory outVar)
 endfunction()
 
 ## @brief Sets @p outVar to whether @p target owns files the build identity of @p root need not hash:
+##  - `engine`: a member of @p closure, the root's link closure, always: @p identityTarget too once the
+##    engine links it, and a library in a static-library cycle with the root, although it links the root;
 ##  - `twin`: a PIC twin (cmake/IsolinePicTwins.cmake), whose files are its original's, so it owns none;
 ##  - `other`: an executable or a utility (a test, the tool), @p identityTarget itself, or a library that
 ##    links @p root or its twin: none of them is linked into the engine;
-##  - `engine`: any other library, the engine's own and its link closure's among them.
-## A library that neither links the engine nor is linked by it is `engine` here: its files are orphans
-## unless the closure hashes them.
-function(_isoline_build_identity_owner_kind target root identityTarget outVar)
+##  - `engine`: any other library.
+## Past the membership test the decision reads no closure: a library that neither links the engine nor is
+## linked by it is `engine` here, so a walk that missed a library leaves its files orphans, not excused.
+function(_isoline_build_identity_owner_kind target root identityTarget closure outVar)
+    if(target IN_LIST closure)
+        set(${outVar} engine PARENT_SCOPE)
+        return()
+    endif()
     get_target_property(twinOf ${target} ISOLINE_PIC_TWIN_OF)
     get_target_property(type ${target} TYPE)
     if(twinOf)
@@ -171,17 +224,21 @@ endfunction()
 ## @brief Gives @p TARGET (the cache library) the build identity of @p ROOT (isoline_core): the source
 ## BuildIdentity.cpp, generated at build time from src/isoline/cache/BuildIdentity.cpp.in.
 ##
-##     isoline_build_identity(TARGET <cache target> ROOT <engine target>)
+##     isoline_build_identity(TARGET <cache target> ROOT <engine target> [INPUTS <name>=<file>...])
+##
+## INPUTS are files the engine is built from that belong to no target of this project, each under the name
+## the hash gives it: core-cpp's MANIFEST, which lists every one of its files with its digest.
 ##
 ## Called once, last in src/isoline/CMakeLists.txt, after every directory beneath it has defined its
 ## targets: the closure is read when it is called. It writes, per configuration, the manifest the hash
 ## reads (the closure's files and the settings), the files the targets outside the closure own and the
 ## directories that define targets (owned.txt: `file <path>` and `directory engine|other <path>` lines),
 ## and registers the command that hashes, which every input is a dependency of. The global properties
-## ISOLINE_BUILD_IDENTITY_INPUTS (what was hashed, written by the hash) and ISOLINE_BUILD_IDENTITY_OWNED
-## name those files for the completeness lint (tests/build-identity/).
+## ISOLINE_BUILD_IDENTITY_INPUTS (what was hashed, written by the hash), _OWNED, _MANIFEST,
+## _INCLUDE_DIRECTORIES (where the engine's includes resolve) and _STAMP name those files for the lints
+## (tests/build-identity/).
 function(isoline_build_identity)
-    cmake_parse_arguments(PARSE_ARGV 0 arg "" "TARGET;ROOT" "")
+    cmake_parse_arguments(PARSE_ARGV 0 arg "" "TARGET;ROOT" "INPUTS")
     if(NOT TARGET "${arg_TARGET}" OR NOT TARGET "${arg_ROOT}")
         message(FATAL_ERROR "isoline_build_identity: TARGET and ROOT must name targets")
     endif()
@@ -215,7 +272,7 @@ function(isoline_build_identity)
             list(APPEND owned ${alternatives})
         endif()
         get_target_property(targetDirectory ${target} SOURCE_DIR)
-        _isoline_build_identity_owner_kind(${target} ${arg_ROOT} ${arg_TARGET} kind)
+        _isoline_build_identity_owner_kind(${target} ${arg_ROOT} ${arg_TARGET} "${closure}" kind)
         if(kind STREQUAL "other")
             _isoline_build_identity_files_of(${target} owned)
             list(APPEND otherDirectories "${targetDirectory}")
@@ -232,22 +289,35 @@ function(isoline_build_identity)
     foreach(file IN LISTS files)
         string(APPEND manifest "file ${file}\n")
     endforeach()
+    foreach(input IN LISTS arg_INPUTS)
+        if(NOT input MATCHES "^([^= ]+)=(.+)$")
+            message(FATAL_ERROR "isoline_build_identity: INPUTS '${input}' is not <name>=<file>")
+        endif()
+        string(APPEND manifest "input ${CMAKE_MATCH_1} ${CMAKE_MATCH_2}\n")
+        list(APPEND files "${CMAKE_MATCH_2}")
+    endforeach()
     set(rows ${ISOLINE_BUILD_IDENTITY_SETTINGS})
     while(rows)
         list(POP_FRONT rows name variable)
         string(APPEND manifest "setting ${name}=${${variable}}\n")
     endwhile()
+    _isoline_build_identity_standard_library(standardLibrary)
+    string(APPEND manifest "setting standard-library=${standardLibrary}\n")
     string(APPEND manifest "setting config=$<CONFIG>\n")
+    get_property(optionNames GLOBAL PROPERTY ISOLINE_OPTION_NAMES)
     get_cmake_property(cacheVariables CACHE_VARIABLES)
-    list(SORT cacheVariables)
     foreach(variable IN LISTS cacheVariables)
         if(NOT variable MATCHES "^ISOLINE_")
             continue()
         endif()
         get_property(type CACHE ${variable} PROPERTY TYPE)
-        if(NOT type IN_LIST ISOLINE_BUILD_IDENTITY_OPTION_TYPES)
-            continue()
+        if(type IN_LIST ISOLINE_BUILD_IDENTITY_OPTION_TYPES)
+            list(APPEND optionNames ${variable})
         endif()
+    endforeach()
+    list(REMOVE_DUPLICATES optionNames)
+    list(SORT optionNames)
+    foreach(variable IN LISTS optionNames)
         if("${${variable}}" MATCHES "\n")
             message(FATAL_ERROR "isoline_build_identity: the option ${variable} holds a newline")
         endif()
@@ -269,18 +339,42 @@ function(isoline_build_identity)
     set(inputsFile "${directory}/inputs.txt")
     set(output "${directory}/BuildIdentity.cpp")
     set(stamp "${directory}/hash.stamp")
-    set(template "${PROJECT_SOURCE_DIR}/src/isoline/cache/BuildIdentity.cpp.in")
+    set(includeDirectoriesFile "${directory}/include-directories.txt")
+    set(template "${ISOLINE_BUILD_IDENTITY_TEMPLATE}")
     file(GENERATE OUTPUT "${manifestFile}" CONTENT "${manifest}")
     file(GENERATE OUTPUT "${ownedFile}" CONTENT "${ownedText}")
+    # Where the engine's includes resolve, for the lint's walk of them: every closure target's include
+    # directories, usage requirements included, in order.
+    set(includeDirectories "")
+    foreach(target IN LISTS closure)
+        string(APPEND includeDirectories "$<JOIN:$<TARGET_PROPERTY:${target},INCLUDE_DIRECTORIES>,\n>\n")
+    endforeach()
+    file(GENERATE OUTPUT "${includeDirectoriesFile}" CONTENT "${includeDirectories}" TARGET ${arg_ROOT})
+
+    # The compiler's version, re-read by the hash where a row says how; the compiler is a dependency, so
+    # an upgrade in place reruns it.
+    set(versionArguments "")
+    set(rows ${ISOLINE_BUILD_IDENTITY_VERSION_ARGUMENTS})
+    while(rows)
+        list(POP_FRONT rows compilerId argument)
+        if(compilerId STREQUAL CMAKE_CXX_COMPILER_ID)
+            set(versionArguments "-DCOMPILER=${CMAKE_CXX_COMPILER}" "-DCOMPILER_VERSION_ARGUMENT=${argument}")
+        endif()
+    endwhile()
+    set(compilerDependency "")
+    if(versionArguments)
+        set(compilerDependency "${CMAKE_CXX_COMPILER}")
+    endif()
 
     add_custom_command(
         OUTPUT "${stamp}"
         BYPRODUCTS "${output}" "${inputsFile}"
         COMMAND "${CMAKE_COMMAND}" "-DMANIFEST=${manifestFile}" "-DSOURCE_ROOT=${PROJECT_SOURCE_DIR}"
                 "-DBINARY_ROOT=${PROJECT_BINARY_DIR}" "-DTEMPLATE=${template}" "-DOUTPUT=${output}"
-                "-DINPUTS=${inputsFile}" "-DSTAMP=${stamp}" -P "${ISOLINE_BUILD_IDENTITY_HASH_SCRIPT}"
+                "-DINPUTS=${inputsFile}" "-DSTAMP=${stamp}" ${versionArguments}
+                -P "${ISOLINE_BUILD_IDENTITY_HASH_SCRIPT}"
         DEPENDS "${manifestFile}" "${template}" "${ISOLINE_BUILD_IDENTITY_HASH_SCRIPT}"
-                "${ISOLINE_BUILD_IDENTITY_EXCLUSIONS_FILE}" ${files}
+                "${ISOLINE_BUILD_IDENTITY_EXCLUSIONS_FILE}" ${compilerDependency} ${files}
         COMMENT "Hashing the build identity of ${arg_ROOT}"
         VERBATIM)
     # A target of this directory runs the command, so that every generator builds it before the cache
@@ -291,4 +385,7 @@ function(isoline_build_identity)
 
     set_property(GLOBAL PROPERTY ISOLINE_BUILD_IDENTITY_INPUTS "${inputsFile}")
     set_property(GLOBAL PROPERTY ISOLINE_BUILD_IDENTITY_OWNED "${ownedFile}")
+    set_property(GLOBAL PROPERTY ISOLINE_BUILD_IDENTITY_MANIFEST "${manifestFile}")
+    set_property(GLOBAL PROPERTY ISOLINE_BUILD_IDENTITY_INCLUDE_DIRECTORIES "${includeDirectoriesFile}")
+    set_property(GLOBAL PROPERTY ISOLINE_BUILD_IDENTITY_STAMP "${stamp}")
 endfunction()
