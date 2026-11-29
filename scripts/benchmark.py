@@ -437,9 +437,17 @@ def iterationsFor(perIteration, target=TARGET_SECONDS):
 
 
 def aaSpread(first, second):
-    """How far apart two medians of the same runner are, relative to their mean."""
-    mean = (first + second) / 2
-    return abs(first - second) / mean if mean > 0 else 0.0
+    """How far apart two medians of the same runner are, relative to their mean; infinite where either median is
+    zero or less, which measured the noise of a process start rather than the kernel (validSpread() is then
+    false, and the cell it enters is invalid, never the quietest)."""
+    if first <= 0 or second <= 0:
+        return math.inf
+    return abs(first - second) / ((first + second) / 2)
+
+
+def validSpread(spread):
+    """Whether an A/A spread of aaSpread() came from two positive medians."""
+    return math.isfinite(spread)
 
 
 def aaVerdict(spreads):
@@ -463,11 +471,18 @@ def worstSpread(kernel):
     return max((entry.get("aa_spread", 0.0) for entry in kernel["runners"].values()), default=0.0)
 
 
+def validKernel(kernel):
+    """Whether every runner of one guest's measurement has a positive time per iteration and a valid A/A spread:
+    a measurement a re-run may replace, and one that may replace another."""
+    return all(entry["per_iteration"] > 0 and validSpread(entry.get("aa_spread", 0.0))
+               for entry in kernel["runners"].values())
+
+
 def mergeRuns(base, reruns):
     """A benchmark.json of @p base with the guests @p reruns (benchmark.json results of the same runners, or
     Refused)
-    measured again spliced in: a guest's re-measurement replaces its measurement where its worst A/A spread
-    is smaller, in the order given. The A/A verdicts and the bar are computed again over the merged
+    measured again spliced in: a guest's valid re-measurement (validKernel()) replaces its measurement where
+    that is invalid or its worst A/A spread is larger, in the order given; an invalid one never does. The A/A verdicts and the bar are computed again over the merged
     kernels, and `merged` records, per guest, which input its numbers come from (0 the base, i the i-th
     re-run)."""
     merged = json.loads(json.dumps(base))
@@ -478,7 +493,8 @@ def mergeRuns(base, reruns):
         for guest, kernel in rerun["kernels"].items():
             if guest not in merged["kernels"]:
                 raise Refused(f"re-run {index} measured {guest}, which the base has no row for")
-            if worstSpread(kernel) < worstSpread(merged["kernels"][guest]):
+            current = merged["kernels"][guest]
+            if validKernel(kernel) and (not validKernel(current) or worstSpread(kernel) < worstSpread(current)):
                 merged["kernels"][guest] = kernel
                 sources[guest] = index
     runners = [runnerNamed(name) for name in merged["runners"]]
@@ -486,6 +502,23 @@ def mergeRuns(base, reruns):
     merged["bar"] = barVerdict(merged["kernels"], runners)
     merged["merged"] = sources
     return merged
+
+
+def barWithRoundTrip(gate):
+    """The bar of a benchmark.json's @p gate (barVerdict(), with `round_trip` as commandCalls() adds it) over the
+    shootout guests and the round trip: met where both are for every blocking row, missed where either misses,
+    and None (no verdict) where the guests leave none or the round trip was not measured for every blocking
+    row that ran."""
+    if gate["met"] is False:
+        return False
+    roundTrip = gate.get("round_trip") or {}
+    blocking = [name for name, row in gate["rows"].items() if row["role"] == "blocking"]
+    cells = [roundTrip.get(name) for name in blocking]
+    if any(cell is not None and not cell["met"] for cell in cells):
+        return False
+    if gate["met"] is None or any(cell is None for cell in cells):
+        return None
+    return True
 
 
 def geomean(ratios):
@@ -518,10 +551,12 @@ def ratiosOver(kernels, runner, baseline, group="shootout"):
 
 
 def validCell(entry, runner, baseline):
-    """Whether both runners' times per iteration in one guest's @p entry are positive: a paired difference
-    t(N) - t(0) whose median is zero or less measured the noise of a process start, not the kernel."""
+    """Whether both runners' times per iteration in one guest's @p entry are positive, and so are the repeat's
+    (validSpread()): a paired difference t(N) - t(0) whose median is zero or less, in either series, measured the
+    noise of a process start, not the kernel."""
     times = entry["runners"]
-    return times[runner]["per_iteration"] > 0 and times[baseline]["per_iteration"] > 0
+    return all(times[name]["per_iteration"] > 0 and validSpread(times[name].get("aa_spread", 0.0))
+               for name in (runner, baseline))
 
 
 def cellSpread(entry, runner, baseline):
@@ -821,9 +856,15 @@ def reportMarkdown(result, instructions=None):
     lines = [f"Measured {result.get('date', '')} on {result['provenance']['machine']['machine']}, "
              f"{result['runs']} pairs per runner and guest, by `scripts/benchmark.py run`.", ""]
     if "rows" in gate:
-        verdict = {True: "met", False: "missed", None: "no verdict"}[gate["met"]]
-        lines.append(f"**Bar** (every blocking row below {gate['bar']:.2f} on each shootout guest, its ratio plus its "
-                     f"A/A spread): {verdict}.")
+        verdict = {True: "met", False: "missed", None: "no verdict"}[barWithRoundTrip(gate)]
+        lines.append(f"**Bar** (every blocking row below {gate['bar']:.2f} on each shootout guest and in the round "
+                     f"trip, its ratio plus its A/A spread): {verdict}.")
+        roundTrip = gate.get("round_trip")
+        if roundTrip is None:
+            lines.append("**Round trip**: not measured (`scripts/benchmark.py calls`); without it the bar is met nowhere.")
+        else:
+            for name, cell in sorted(roundTrip.items()):
+                lines.append(f"**Round trip** {name} over {cell['against']}: {formatCell(cell)}.")
         for name, row in gate["rows"].items():
             missed = sum(1 for cell in row["cells"].values() if not cell["met"])
             state = ("met" if row["met"] else f"missed in {missed} of {row['guests']}") if row["role"] == "blocking" \
@@ -1184,7 +1225,7 @@ def roundTripVerdict(calls, runners):
         mine = calls[runner.name]
         theirs = calls[runner.against]
         spread = max(mine.get("aa_spread", 0.0), theirs.get("aa_spread", 0.0))
-        valid = mine["per_call"] > 0 and theirs["per_call"] > 0
+        valid = mine["per_call"] > 0 and theirs["per_call"] > 0 and validSpread(spread)
         ratio = mine["per_call"] / theirs["per_call"] if valid else None
         cells[runner.name] = {"against": runner.against, "role": role, "ratio": ratio, "spread": spread,
                               "met": valid and ratio + spread < BAR}
@@ -1222,8 +1263,8 @@ def commandCalls(arguments):
 def combineLanes(lanes):
     """The bar over runs of disjoint rows measured at once, each on cores of its own (a lane: one shipped row and
     its baseline, measured on one core): @p lanes is {name: benchmark.json}. Each row's cells come from its own
-    lane, its round trip too. Met where every blocking row is met in every shootout guest and in the round trip,
-    no lane failed a guest, and no row was refused; problems says what kept it from a verdict or a pass."""
+    lane, its round trip too. Met where every blocking row of RUNNERS ran in some lane and is met in every
+    shootout guest and in the round trip, no lane failed a guest, and no row was refused; problems says what kept it from a verdict or a pass."""
     rows = {}
     problems = []
     for name, lane in lanes.items():
@@ -1239,6 +1280,8 @@ def combineLanes(lanes):
             rows[runner] = {**row, "lane": name, "round_trip": roundTrip.get(runner)}
             if roundTrip.get(runner) is None:
                 problems.append(f"{name}: {runner} has no round trip")
+    problems += [f"{runner.name}: no lane ran this blocking row" for runner in RUNNERS
+                 if "blocking" in runner.roles and runner.name not in rows]
     blocking = [row for row in rows.values() if row["role"] == "blocking"]
     met = bool(blocking) and not problems and all(
         row["met"] and row["round_trip"] is not None and row["round_trip"]["met"] for row in blocking)

@@ -199,11 +199,20 @@ class BenchmarkTest(unittest.TestCase):
         for entry in kernels.values():
             for row in entry["runners"].values():
                 row.update({"iterations": 10, "cold_start": 0.01})
-        report = benchmark.reportMarkdown({
-            "kernels": kernels, "runners": [r.name for r in ran], "bar": verdict, "runs": 1, "aa": {},
-            "provenance": {"machine": {"machine": "x86_64"}, "flags": []}})
-        self.assertIn("**Bar** (every blocking row below 1.00 on each shootout guest, its ratio plus its A/A spread): "
-                      "met.", report)
+        def reportOf(gate):
+            return benchmark.reportMarkdown({
+                "kernels": kernels, "runners": [r.name for r in ran], "bar": gate, "runs": 1, "aa": {},
+                "provenance": {"machine": {"machine": "x86_64"}, "flags": []}})
+        # The round trip is part of the bar: without it there is no verdict, with a missed one the bar is missed.
+        self.assertIn("): no verdict.", reportOf(verdict))
+        self.assertIn("**Round trip**: not measured", reportOf(verdict))
+        cell = {"against": "wamr-contour", "role": "blocking", "ratio": 0.99, "spread": 0.02, "met": False}
+        self.assertIn("): missed.", reportOf({**verdict, "round_trip": {"isoline-interpreter-tailcall": cell}}))
+        verdict["round_trip"] = {"isoline-interpreter-tailcall": {**cell, "ratio": 0.9, "met": True}}
+        report = reportOf(verdict)
+        self.assertIn("**Bar** (every blocking row below 1.00 on each shootout guest and in the round trip, its ratio "
+                      "plus its A/A spread): met.", report)
+        self.assertIn("**Round trip** isoline-interpreter-tailcall over wamr-contour: 0.900 ±2.0 % pass.", report)
         self.assertIn("**Published row** isoline-interpreter-switch-gcc over wamr-contour: geomean 1.3000 over 3 "
                       "shootout guests, worst k0 at 1.3000 (+0.0 % A/A), published.", report)
         # The shipped dispatch of each build is the blocking row: tail calls under Clang and GCC 16, the threaded
@@ -641,11 +650,20 @@ class BenchmarkTest(unittest.TestCase):
             return {"bar": bar, "failed": {}, "errors": []}
         lanes = {"clang": lane("isoline-interpreter-tailcall", [0.8, 0.9], 0.9),
                  "msvc": lane("isoline-interpreter-switch-msvc", [0.5, 0.6], 0.3, baseline="wamr-contour-msvc")}
+        # Every blocking row must have run in some lane: two lanes of four leave the bar missed.
         combined = benchmark.combineLanes(lanes)
+        self.assertFalse(combined["met"])
+        self.assertEqual(combined["problems"], ["isoline-interpreter-tailcall-gcc: no lane ran this blocking row",
+                                                "isoline-interpreter-threaded-gcc14: no lane ran this blocking row"])
+        lanes["gcc16"] = lane("isoline-interpreter-tailcall-gcc", [0.8, 0.9], 0.9)
+        lanes["gcc14"] = lane("isoline-interpreter-threaded-gcc14", [0.8, 0.9], 0.9)
+        combined = benchmark.combineLanes(lanes)
+        self.assertEqual(combined["problems"], [])
         self.assertTrue(combined["met"])
         self.assertEqual(combined["rows"]["isoline-interpreter-switch-msvc"]["lane"], "msvc")
         table = benchmark.combinedMarkdown(combined)
-        self.assertIn("| round trip | 0.300 ±1.0 % pass | 0.900 ±1.0 % pass |", table)
+        self.assertIn("| round trip | 0.300 ±1.0 % pass | 0.900 ±1.0 % pass | 0.900 ±1.0 % pass | "
+                      "0.900 ±1.0 % pass |", table)
         lanes["clang"] = lane("isoline-interpreter-tailcall", [0.8, 0.9], 0.995)
         self.assertFalse(benchmark.combineLanes(lanes)["met"])
         lanes["clang"] = lane("isoline-interpreter-tailcall", [0.8, 0.9], 0.9)
@@ -653,6 +671,53 @@ class BenchmarkTest(unittest.TestCase):
         combined = benchmark.combineLanes(lanes)
         self.assertFalse(combined["met"])
         self.assertEqual(combined["problems"], ["clang: k1 failed: OSError: crashed"])
+
+    def test_a_repeat_whose_median_is_not_positive_is_invalid(self):
+        # A first median of 0.9 ms and a repeat of -1.5 ms is no A/A spread of 0 but a measurement error: the cell is
+        # invalid, missed and out of the geomean, and the bar is not met.
+        self.assertEqual(benchmark.aaSpread(0.9e-3, -1.5e-3), float("inf"))
+        self.assertEqual(benchmark.aaSpread(-1.5e-3, 0.9e-3), float("inf"))
+        self.assertEqual(benchmark.aaSpread(0.9e-3, 0.0), float("inf"))
+        runners = [benchmark.runnerNamed("isoline-interpreter-tailcall"), benchmark.runnerNamed("wamr-contour")]
+        kernels = kernelsOf([0.9, 0.8, 0.8])
+        kernels["k0"]["runners"]["isoline-interpreter-tailcall"]["aa_spread"] = benchmark.aaSpread(0.9e-3, -1.5e-3)
+        self.assertFalse(benchmark.validCell(kernels["k0"], "isoline-interpreter-tailcall", "wamr-contour"))
+        verdict = benchmark.barVerdict(kernels, runners, minimum=3)
+        row = verdict["rows"]["isoline-interpreter-tailcall"]
+        self.assertEqual(row["invalid"], ["k0"])
+        self.assertAlmostEqual(row["geomean"], 0.8)
+        self.assertFalse(row["met"])
+        self.assertFalse(verdict["met"])
+        # The same for the baseline's repeat, and for the round trip.
+        kernels = kernelsOf([0.9, 0.8, 0.8])
+        kernels["k1"]["runners"]["wamr-contour"]["aa_spread"] = benchmark.aaSpread(1e-3, -1e-3)
+        self.assertFalse(benchmark.barVerdict(kernels, runners, minimum=3)["met"])
+        calls = {"isoline-interpreter-tailcall": {"per_call": 90e-9, "aa_spread": benchmark.aaSpread(90e-9, -1e-9)},
+                 "wamr-contour": {"per_call": 100e-9, "aa_spread": 0.01}}
+        cell = benchmark.roundTripVerdict(calls, runners)["isoline-interpreter-tailcall"]
+        self.assertIsNone(cell["ratio"])
+        self.assertFalse(cell["met"])
+        self.assertEqual(benchmark.formatCell(cell), "invalid")
+        # The A/A verdict of such a runner asks for a repeat.
+        self.assertEqual(benchmark.aaVerdict({"wamr-contour": [0.001, float("inf")]})["wamr-contour"][1],
+                         benchmark.AA_VERDICT_REPEAT)
+
+    def test_merge_never_prefers_an_invalid_measurement(self):
+        def kernel(spread, time):
+            return {"group": "shootout", "simd": False, "checksum": 1,
+                    "runners": {"wamr-contour": {"per_iteration": time, "aa_spread": spread, "pairs": [[1, 0]],
+                                                 "iterations": 1, "median": time, "cold_start": 0.0}}}
+        def run(kernels):
+            return {"runners": ["wamr-contour"], "kernels": kernels}
+        invalid = benchmark.aaSpread(1e-3, -1e-3)
+        base = run({"a": kernel(0.02, 1.0), "b": kernel(invalid, 2.0), "c": kernel(0.01, -1.0)})
+        merged = benchmark.mergeRuns(base, [run({"a": kernel(invalid, 1.5), "b": kernel(0.05, 3.0),
+                                                 "c": kernel(0.03, 4.0)})])
+        # An invalid re-run never replaces a valid measurement, however small it reads; a valid one always
+        # replaces an invalid one, whatever its spread.
+        self.assertEqual(merged["merged"], {"a": 0, "b": 1, "c": 1})
+        merged = benchmark.mergeRuns(base, [run({"b": kernel(invalid, 5.0), "c": kernel(0.0, -2.0)})])
+        self.assertEqual(merged["merged"], {"a": 0, "b": 0, "c": 0})
 
 
 def aaOf(first, second):
