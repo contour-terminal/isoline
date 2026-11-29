@@ -22,4 +22,11 @@ bool renameReplacesAnOpenFile() noexcept
     return !runsUnderWine();
 }
 
+bool accessRefusalIsContention() noexcept
+{
+    // STATUS_ACCESS_DENIED on a rename onto, or a deletion of, a file another handle holds without sharing
+    // its deletion.
+    return true;
+}
+
 } // namespace isoline::cache::testing

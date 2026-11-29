@@ -14,6 +14,7 @@ target_sources(isoline_cache
             BuildIdentity.hpp
             CacheKey.hpp
             CacheStorage.hpp
+            detail/ContendedErrors.hpp
             detail/FileTime.hpp
             detail/Hex.hpp
             detail/OwnerOnlyDirectory.hpp
@@ -39,6 +40,15 @@ target_sources(isoline_cache
         InMemoryCacheStorage.cpp
         KeyCustody.cpp
         MacKey.cpp)
+# Which refusals mean another program holds an entry open differs per OS (detail/ContendedErrors.hpp).
+# The row this build does not select is the cache's on another platform, and hashed there.
+isoline_build_identity_alternatives(TARGET isoline_cache
+    FILES detail/ContendedErrorsPosix.cpp detail/ContendedErrorsWindows.cpp)
+if(WIN32)
+    target_sources(isoline_cache PRIVATE detail/ContendedErrorsWindows.cpp)
+else()
+    target_sources(isoline_cache PRIVATE detail/ContendedErrorsPosix.cpp)
+endif()
 target_link_libraries(isoline_cache PUBLIC core::base core::async core::fs core::platform)
 isoline_apply_target_policy(isoline_cache)
 isoline_apply_language_features(isoline_cache)

@@ -14,11 +14,15 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <iterator>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace isoline::cache::detail
@@ -35,6 +39,24 @@ enum class DirectoryRefusal : std::uint8_t
     Uncreatable,   ///< It is missing and could not be created.
     Unstatable,    ///< Its handle could not be asked who may reach it.
 };
+
+/// The last DirectoryRefusal enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastDirectoryRefusal = DirectoryRefusal::Unstatable;
+
+/// Whether @p rows, a subsystem's mapping of the walk's refusals to its own errors, has one row per
+/// DirectoryRefusal at the index of its enumerator, so that it is looked up by index and a missing row is a
+/// build error (each mapping static_asserts it).
+/// @param rows The mapping; each row's `refusal` names its enumerator.
+/// @return Whether it is complete and in order.
+template <typename Rows>
+[[nodiscard]] consteval bool coversEveryRefusal(Rows const& rows) noexcept
+{
+    return std::size(rows) == static_cast<std::size_t>(std::to_underlying(LastDirectoryRefusal)) + 1
+           && std::ranges::all_of(
+               std::views::iota(std::size_t { 0 }, std::size(rows)), [&rows](std::size_t index) {
+                   return static_cast<std::size_t>(std::to_underlying(rows[index].refusal)) == index;
+               });
+}
 
 /// A refused directory, and why.
 struct DirectoryFailure
@@ -81,7 +103,7 @@ inline constexpr auto AccessRefusals = std::to_array<AccessRefusal>({
 /// @return NotADirectory for a link or a file in its place, else Unopenable.
 [[nodiscard]] DirectoryRefusal openRefusalOf(core::fs::FsErrorCode code) noexcept;
 
-/// Decides on the open @p handle that its owner alone may reach it.
+/// Decides on the open @p handle that it is a directory its owner alone may reach.
 /// @p handle is borrowed: it outlives the returned task.
 /// @param handle An open directory.
 /// @param path Its path below the base, for the failure.

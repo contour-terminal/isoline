@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/cache/detail/ContendedErrors.hpp>
 #include <isoline/cache/detail/FileTime.hpp>
 #include <isoline/cache/detail/Hex.hpp>
 #include <isoline/cache/detail/OwnerOnlyDirectory.hpp>
@@ -62,14 +63,6 @@ namespace
         { .refusal = detail::DirectoryRefusal::Unstatable, .error = StorageErrorCode::Unavailable },
     });
 
-    /// A rename onto an entry or a removal of one refused with one of these is contended, not failed: another
-    /// program holds the entry open without sharing its deletion (Windows' sharing violation is Busy; a
-    /// reader without FILE_SHARE_DELETE, and Wine, answer Access).
-    constexpr auto ContendedErrors = std::to_array<FsErrorCode>({
-        FsErrorCode::Busy,
-        FsErrorCode::Access,
-    });
-
     /// An entry whose open answers one of these is a miss: absent, or something other than a regular file
     /// in its place (a link, which NoFollow refuses to open; a directory).
     constexpr auto EntryMissOpenErrors = std::to_array<FsErrorCode>({
@@ -106,11 +99,15 @@ namespace
         return parseCacheKey(name.substr(0, row.hexDigits));
     }
 
+    static_assert(detail::coversEveryRefusal(DirectoryRefusals),
+                  "DirectoryRefusals must hold one row per DirectoryRefusal, at the index of its enumerator");
+
     /// @return @p failure as the storage reports it (DirectoryRefusals).
     [[nodiscard]] std::unexpected<StorageError> directoryRefusalOf(detail::DirectoryFailure failure)
     {
-        auto const row = std::ranges::find(DirectoryRefusals, failure.refusal, &DirectoryRefusalRow::refusal);
-        return refuse(row->error, std::move(failure.path), std::move(failure.cause));
+        auto const error =
+            DirectoryRefusals[static_cast<std::size_t>(std::to_underlying(failure.refusal))].error;
+        return refuse(error, std::move(failure.path), std::move(failure.cause));
     }
 
     /// @return Whether @p name is a temporary's: StorageLayout's hex digits and suffix for tmp/.
@@ -195,7 +192,8 @@ StorageError DirectoryCacheStorage::refusalOf(StorageDirectory directory,
                                               std::string const& name,
                                               core::fs::FsError cause) const
 {
-    auto const contended = std::ranges::find(ContendedErrors, cause.code) != ContendedErrors.end();
+    auto const contended =
+        std::ranges::find(detail::contendedErrors(), cause.code) != detail::contendedErrors().end();
     return StorageError { .code = contended ? StorageErrorCode::Contended : StorageErrorCode::Io,
                           .path = pathOf(directory, name),
                           .cause = std::move(cause) };
@@ -236,7 +234,9 @@ Task<std::expected<std::optional<std::vector<std::byte>>, StorageError>> Directo
         co_return refuse(StorageErrorCode::TooLarge, pathOf(StorageDirectory::Objects, name));
 
     auto bytes = std::vector<std::byte> {};
-    bytes.reserve(static_cast<std::size_t>(stat->size));
+    // At most one chunk ahead of what was read: a sparse file that states a huge size forces no allocation
+    // before its bytes arrive.
+    bytes.reserve(static_cast<std::size_t>(std::min<std::uint64_t>(stat->size, TransferChunkBytes)));
     while (true)
     {
         // One byte past the cap is asked for, so that an entry that grew since its stat is still refused.

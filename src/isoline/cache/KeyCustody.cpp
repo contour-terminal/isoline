@@ -111,10 +111,13 @@ namespace
         { .refusal = detail::DirectoryRefusal::Unstatable, .error = KeyError::Unreadable },
     });
 
+    static_assert(detail::coversEveryRefusal(DirectoryRefusals),
+                  "DirectoryRefusals must hold one row per DirectoryRefusal, at the index of its enumerator");
+
     /// @return @p refusal as key custody reports it.
     [[nodiscard]] constexpr KeyError keyErrorOf(detail::DirectoryRefusal refusal) noexcept
     {
-        return std::ranges::find(DirectoryRefusals, refusal, &DirectoryRefusalRow::refusal)->error;
+        return DirectoryRefusals[static_cast<std::size_t>(std::to_underlying(refusal))].error;
     }
 
     static_assert(std::ranges::all_of(KeyRefusalRows,

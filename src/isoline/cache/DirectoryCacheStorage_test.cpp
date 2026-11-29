@@ -4,10 +4,17 @@
 // publication through temporaries, nothing followed inside it, and failures as values. Over the in-memory
 // file system unless a case says native.
 #include <core/Assert.hpp>
+#include <core/Random.hpp>
+#include <core/async/DetachedTask.hpp>
+#include <core/async/IExecutor.hpp>
+#include <core/async/ResumeOn.hpp>
+#include <core/async/ThreadPoolExecutor.hpp>
 #include <core/fs/AccessScope.hpp>
 #include <core/fs/Descriptor.hpp>
 #include <core/fs/FsError.hpp>
+#include <core/fs/NativeFileSystem.hpp>
 #include <core/fs/testing/InMemoryDescriptorFileSystem.hpp>
+#include <core/platform/Clock.hpp>
 #include <core/testing/ScopedTempDir.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -23,10 +30,13 @@
 #include <cstdlib>
 #include <expected>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -199,6 +209,69 @@ void openExpectingThePrecondition(std::vector<std::string> path)
     auto read = co_await storage->read(key, Unlimited);
     REQUIRE(read.has_value());
     seen->push_back(std::move(*read));
+}
+
+/// An IRandom whose every fill begins with a 64-bit counter, so that its names never repeat (CountingRandom's
+/// byte counter repeats one every 16 temporaries). Not thread-safe, on purpose: a storage that draws from it
+/// without serializing is a data race TSan reports.
+class SequenceRandom final: public core::IRandom
+{
+  public:
+    void fill(std::span<std::byte> out) override
+    {
+        std::ranges::fill(out, std::byte { 0 });
+        auto value = ++_draws;
+        for (auto& byte: out | std::views::take(sizeof(value)))
+        {
+            byte = static_cast<std::byte>(value & 0xFFU);
+            value >>= 8U;
+        }
+    }
+
+    /// @return How many fills were asked for.
+    [[nodiscard]] std::uint64_t draws() const noexcept { return _draws; }
+
+  private:
+    std::uint64_t _draws = 0; ///< How many fills were asked for, and the next one's value less one.
+};
+
+/// Writes the entry @p key of @p storage, counting a failure in @p failures and its end in @p finished.
+/// Detached: it runs on whichever thread resumes it, and frees itself.
+core::async::DetachedTask writeAndCount(core::async::IExecutor* pool,
+                                        isoline::cache::ICacheStorage* storage,
+                                        CacheKey key,
+                                        std::atomic<int>* failures,
+                                        std::atomic<int>* finished)
+{
+    // Onto a pool thread first: the write draws its temporary's name before it first suspends, so started
+    // here every draw would be this thread's.
+    co_await core::async::ResumeOn { *pool };
+    auto const written =
+        co_await storage->write(key, contentsOf(4'096, std::to_integer<std::uint8_t>(key.value[0])));
+    if (!written)
+        failures->fetch_add(1);
+    finished->fetch_add(1);
+}
+
+/// Awaits @p task, which resumes on a pool of threads, from this thread: detached, with its result handed
+/// over through a promise.
+template <typename T>
+core::async::DetachedTask completeInto(core::async::Task<T> task, std::shared_ptr<std::promise<T>> result)
+{
+    result->set_value(co_await std::move(task));
+}
+
+/// @return @p task's result, once a pool of threads completed it.
+template <typename T>
+[[nodiscard]] T awaitOnPool(core::async::Task<T> task)
+{
+    // Shared with the frame: set_value() may still touch the promise as this thread wakes.
+    auto result = std::make_shared<std::promise<T>>();
+    auto future = result->get_future();
+    completeInto(std::move(task), result);
+    if (future.wait_for(std::chrono::seconds { 60 }) != std::future_status::ready)
+        throw std::runtime_error { "awaitOnPool: the task did not complete within 60 s" };
+    return future.get();
 }
 
 /// Appends @p bytes to the file @p path beneath @p root.
@@ -886,11 +959,23 @@ TEST_CASE("DirectoryStorage.readerNeverSeesAPartialEntry")
     CHECK(*after == std::optional { replacement });
 }
 
-TEST_CASE("DirectoryStorage.contendedEntryStays")
+TEST_CASE("DirectoryStorage.refusedReplacementLeavesTheEntry")
 {
-    // Another program holds the entry open without sharing its deletion: neither the replacement nor the
-    // removal happens, both say so as Contended, and the present entry stays as it was.
-    auto const code = GENERATE(FsErrorCode::Busy, FsErrorCode::Access);
+    // A refused replacement or removal: neither happens, and the present entry stays as it was. Where the
+    // refusal means another program holds the entry open, both say so as Contended; else they are Io. Access
+    // is a sharing violation on Windows, and a real denial of permission on POSIX.
+    struct Row
+    {
+        FsErrorCode code;
+        StorageErrorCode expected;
+    };
+    auto const row =
+        GENERATE(Row { FsErrorCode::Busy, StorageErrorCode::Contended },
+                 Row { FsErrorCode::Access,
+                       isoline::cache::testing::accessRefusalIsContention() ? StorageErrorCode::Contended
+                                                                            : StorageErrorCode::Io },
+                 Row { FsErrorCode::NotPermitted, StorageErrorCode::Io });
+    auto const code = row.code;
     CAPTURE(code);
     auto fixture = MemoryFileSystemFixture {};
     auto faults = std::make_shared<DescriptorFaults>();
@@ -908,15 +993,16 @@ TEST_CASE("DirectoryStorage.contendedEntryStays")
 
     auto const written = fixture.run((*opened)->write(key, contentsOf(8, 2)));
     REQUIRE_FALSE(written.has_value());
-    CHECK(written.error().code == StorageErrorCode::Contended);
+    CHECK(written.error().code == row.expected);
     CHECK(written.error().path == entryPathOf(key));
-    CHECK_THAT(written.error().describe(),
-               Catch::Matchers::ContainsSubstring("is held open by another program"));
+    if (row.expected == StorageErrorCode::Contended)
+        CHECK_THAT(written.error().describe(),
+                   Catch::Matchers::ContainsSubstring("is held open by another program"));
     CHECK(fixture.run(listNames(&root, std::string { TemporariesDirectory })).empty());
 
     auto const removed = fixture.run((*opened)->remove(key));
     REQUIRE_FALSE(removed.has_value());
-    CHECK(removed.error().code == StorageErrorCode::Contended);
+    CHECK(removed.error().code == row.expected);
 
     auto const read = fixture.run((*opened)->read(key, Unlimited));
     REQUIRE(read.has_value());
@@ -998,6 +1084,44 @@ TEST_CASE("DirectoryStorage.readerNeverSeesAPartialEntryNatively", "[threading]"
     CHECK(misses == 0);
     CHECK(tornReads == 0);
     CHECK(reads > 0);
+}
+
+TEST_CASE("DirectoryStorage.oneStorageServesManyThreads", "[threading]")
+{
+    // One storage, its native file system resuming on a pool of threads: writes of distinct entries run at
+    // once, each drawing its temporary's name from the one random source (which the storage serializes, as
+    // SequenceRandom is not thread-safe) and calling the held descriptors concurrently.
+    constexpr auto Writes = 32;
+    auto const directory = core::testing::ScopedTempDir { "isoline-storage" };
+    auto home = core::async::ThreadPoolExecutor { 4 };
+    auto blocking = core::async::ThreadPoolExecutor { 4 };
+    auto const clock = core::platform::SystemWallClock {};
+    auto fileSystem = core::fs::makeNativeDescriptorFileSystem(home, blocking, clock, core::systemRandom());
+    REQUIRE(fileSystem.has_value());
+    auto random = SequenceRandom {};
+    auto failures = std::atomic<int> { 0 };
+    auto finished = std::atomic<int> { 0 };
+    {
+        auto base = awaitOnPool(
+            (*fileSystem)
+                ->openPreopen(directory.path(), DescriptorFlags::Read | DescriptorFlags::MutateDirectory));
+        REQUIRE(base.has_value());
+        auto opened = awaitOnPool(DirectoryCacheStorage::open(**base, { "isoline" }, random, clock));
+        REQUIRE(opened.has_value());
+        for (auto const index: std::views::iota(0, Writes))
+            writeAndCount(
+                &home, opened->get(), keyNumbered(static_cast<std::uint8_t>(index)), &failures, &finished);
+        auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds { 60 };
+        while (finished.load() < Writes && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds { 1 });
+        REQUIRE(finished.load() == Writes);
+        CHECK(failures.load() == 0);
+        auto const scan = awaitOnPool((*opened)->scan(Writes));
+        REQUIRE(scan.has_value());
+        CHECK(scan->entryCount == Writes);
+        CHECK(random.draws() == Writes);
+    }
+    CHECK(std::filesystem::is_empty(directory.path() / "isoline" / "tmp"));
 }
 
 TEST_CASE("DirectoryStorage.concurrentWritersAgree", "[threading]")
