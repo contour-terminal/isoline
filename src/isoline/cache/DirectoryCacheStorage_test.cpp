@@ -39,6 +39,7 @@
 #include <isoline/cache/detail/Hex.hpp>
 #include <isoline/cache/testing/CacheTestSupport.hpp>
 #include <isoline/cache/testing/FailingDescriptor.hpp>
+#include <isoline/cache/testing/PlatformFacts.hpp>
 #include <isoline/cache/testing/StorageTestSupport.hpp>
 
 using core::fs::AccessFacts;
@@ -180,6 +181,16 @@ void openExpectingThePrecondition(std::vector<std::string> path)
     auto const opened =
         fixture.run(DirectoryCacheStorage::open(*root, std::move(path), random, fixture.clock()));
     FAIL("the open went on past its precondition, " << (opened ? "with a storage" : "refused"));
+}
+
+/// @return Whether @p error is the refused rename onto an entry another handle holds open, which a system
+///         that cannot replace an open file answers (renameReplacesAnOpenFile()): a store failure, never a
+///         torn entry, and so tolerated there by the native racing cases.
+[[nodiscard]] bool isRefusedReplacement(StorageError const& error)
+{
+    return !isoline::cache::testing::renameReplacesAnOpenFile() && error.code == StorageErrorCode::Io
+           && error.cause && error.cause->code == FsErrorCode::Access
+           && error.path.starts_with("isoline/objects/");
 }
 
 /// Appends @p bytes to the file @p path beneath @p root.
@@ -854,6 +865,8 @@ TEST_CASE("DirectoryStorage.readerNeverSeesAPartialEntry", "[threading]")
     }
 
     auto writerDone = std::atomic<bool> { false };
+    auto firstFailure =
+        std::string {}; // Written by the writer before it sets writerDone, read after the join.
     auto writeFailures = std::atomic<int> { 0 };
     auto writer = std::thread { [&] {
         auto fixture = NativeFileSystemFixture {};
@@ -866,8 +879,8 @@ TEST_CASE("DirectoryStorage.readerNeverSeesAPartialEntry", "[threading]")
             {
                 auto const written = fixture.run(
                     (*opened)->write(key, contentsOf(EntryBytes, static_cast<std::uint8_t>(generation))));
-                if (!written)
-                    writeFailures.fetch_add(1);
+                if (!written && !isRefusedReplacement(written.error()) && writeFailures.fetch_add(1) == 0)
+                    firstFailure = written.error().describe();
             }
         }
         else
@@ -903,6 +916,7 @@ TEST_CASE("DirectoryStorage.readerNeverSeesAPartialEntry", "[threading]")
         }
     }
     writer.join();
+    CAPTURE(firstFailure);
     CHECK(writeFailures.load() == 0);
     CHECK(misses == 0);
     CHECK(tornReads == 0);
@@ -930,7 +944,8 @@ TEST_CASE("DirectoryStorage.concurrentWritersAgree", "[threading]")
         }
         for ([[maybe_unused]] auto const round: std::views::iota(0, Rounds))
         {
-            if (!fixture.run((*opened)->write(key, contentsOf(EntryBytes, fill))))
+            auto const written = fixture.run((*opened)->write(key, contentsOf(EntryBytes, fill)));
+            if (!written && !isRefusedReplacement(written.error()))
                 failures.fetch_add(1);
         }
     };
