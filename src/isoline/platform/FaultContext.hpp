@@ -16,14 +16,15 @@ enum class FaultKind : uint8_t
 {
     Other,           ///< Anything else: never a guest's trap.
     AccessViolation, ///< An access to a page it may not touch (SEGV_MAPERR, SEGV_ACCERR, a read or write AV).
-    BusError,        ///< macOS's and FreeBSD's SIGBUS for some PROT_NONE accesses (BUS_ADRERR).
+    BusError,        ///< macOS's SIGBUS for a PROT_NONE access, FreeBSD's in its compatibility translation.
 };
 
 /// Who raised the fault.
 enum class FaultOrigin : uint8_t
 {
     Kernel, ///< The kernel, for the faulting instruction.
-    Sent, ///< Another process or thread (kill, tgkill, sigqueue: si_code ≤ 0), whose address is meaningless.
+    Sent,   ///< Another process or thread (kill, tgkill, sigqueue: SentCodeTable), whose address is
+            ///< meaningless.
 };
 
 /// The faulting thread's state as the handler sees it. Every member is async-signal-safe: plain reads of the
@@ -36,7 +37,7 @@ class IFaultContext
     /// The fault's kind (si_code; Windows' ExceptionInformation[0]).
     [[nodiscard]] virtual FaultKind kind() const noexcept = 0;
 
-    /// Who raised it (si_code ≤ 0 is Sent; every Windows exception is Kernel).
+    /// Who raised it (a si_code of the system's SentCodeTable is Sent; every Windows exception is Kernel).
     [[nodiscard]] virtual FaultOrigin origin() const noexcept = 0;
 
     /// The address of the faulting instruction.

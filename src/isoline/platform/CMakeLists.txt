@@ -18,11 +18,15 @@ target_sources(isoline_core
         ${isolinePlatformSources}
     PUBLIC FILE_SET HEADERS
         FILES
+            ChainAction.hpp
+            FaultCodes.hpp
             FaultContext.hpp
+            FaultInterception.hpp
             HardwareCapabilities.hpp
             InstructionCache.hpp
             JitMemory.hpp
             Membarrier.hpp
+            NativeFaultContext.hpp
             Platform.hpp
             PlatformTable.hpp
             VirtualMemory.hpp

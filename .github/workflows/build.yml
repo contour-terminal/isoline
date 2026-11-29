@@ -606,7 +606,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
         run: |
           wget -q https://apt.llvm.org/llvm.sh
@@ -658,6 +658,21 @@ jobs:
       - name: Test
         run: ctest --preset macos-clang --output-on-failure
 
+  # macOS x86-64, compiled on the arm64 runner: the native fault context and the interception of the one
+  # macOS architecture no runner of this workflow runs (P7 Task 13). Compile only.
+  macos-x86_64-compile:
+    name: macOS x86-64 Apple Clang (compile)
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Ninja
+        run: brew install ninja
+      - name: Configure
+        run: cmake --preset macos-clang -DCMAKE_OSX_ARCHITECTURES=x86_64
+      - name: Build
+        run: cmake --build --preset macos-clang --target isoline_test
+
   # Native arm64: what qemu cannot show, a weakly ordered processor whose instruction fetch is not
   # coherent with stores, so that code written on one thread and run on others needs the instruction-cache
   # seam (src/isoline/platform/InstructionCache.hpp). Callgrind runs that case once more: whether
@@ -691,6 +706,36 @@ jobs:
         run: >
           valgrind --tool=callgrind --callgrind-out-file=/dev/null
           out/clang-release/src/isoline/isoline_test "InstructionCache.sealedOnOneThreadRunsOnEight"
+
+  # FreeBSD, x86-64 and arm64, in a VM: the native fault contexts and the fault-code rows of the one system
+  # no hosted runner is (P7 Task 13). The whole suite joins it in Task 20.
+  freebsd:
+    name: FreeBSD ${{ matrix.architecture }} Clang
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        architecture: [x86_64, aarch64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build and test in a FreeBSD VM
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "14.3"
+          arch: ${{ matrix.architecture }}
+          usesh: true
+          prepare: pkg install -y cmake ninja git python3 pkgconf
+          # The guard-page tests run twice: in FreeBSD's default protection-fault translation (SIGSEGV's
+          # SEGV_ACCERR), and in its compatibility translation (SIGBUS with UCODE_PAGEFLT).
+          run: |
+            set -e
+            cmake --preset clang-release -DISOLINE_CLANG_TIDY=OFF -DISOLINE_FETCH_DEPS=ON
+            cmake --build --preset clang-release --target isoline_test
+            out/clang-release/src/isoline/isoline_test "FaultContext.*,FaultCodes.*,ChainAction.*,FaultInterception.*"
+            sysctl machdep.prot_fault_translation=1
+            out/clang-release/src/isoline/isoline_test "[guardpages]"
+            sysctl machdep.prot_fault_translation=0
 
   # Sharded as the ASan job is: on a slow runner the build and the suite together reached the two-hour cap, so
   # each shard builds the tree and runs every shard-th ctest entry (ctest -I).
@@ -1051,6 +1096,23 @@ jobs:
         run: cmake --build --preset "${{ matrix.visualStudioPreset }}" --target isoline_module_test
       - name: Test the module consumer (Visual Studio generator)
         run: ctest --preset "${{ matrix.visualStudioPreset }}" --tests-regex "^isoline_module_test$" --output-on-failure
+
+  # Windows arm64, natively: the native fault context and the vectored handler of the architecture the x64
+  # job does not build (P7 Task 13). Compile only: Windows arm64 is tier 2.
+  windows-arm64-compile:
+    name: Windows arm64 MSVC (compile)
+    runs-on: windows-11-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Enter the MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: arm64
+      - name: Configure
+        run: cmake --preset msvc-debug
+      - name: Build
+        run: cmake --build --preset msvc-debug --target isoline_test
 
   clang-format:
     name: clang-format

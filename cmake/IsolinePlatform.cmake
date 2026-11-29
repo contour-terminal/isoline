@@ -28,6 +28,17 @@ set(ISOLINE_PLATFORM_SOURCE_ROWS
     "core|InstructionCache|*|*|InstructionCacheCoherent.cpp"
     "core|Membarrier|Linux|*|MembarrierLinux.cpp"
     "core|Membarrier|*|*|MembarrierNone.cpp"
+    "core|FaultContext|Linux|X64|FaultContextLinuxX86_64.cpp"
+    "core|FaultContext|Linux|Arm64|FaultContextLinuxArm64.cpp"
+    "core|FaultContext|MacOS|X64|FaultContextMacOSX86_64.cpp"
+    "core|FaultContext|MacOS|Arm64|FaultContextMacOSArm64.cpp"
+    "core|FaultContext|FreeBSD|X64|FaultContextFreeBSDX86_64.cpp"
+    "core|FaultContext|FreeBSD|Arm64|FaultContextFreeBSDArm64.cpp"
+    "core|FaultContext|Windows|X64|FaultContextWindowsX86_64.cpp"
+    "core|FaultContext|Windows|Arm64|FaultContextWindowsArm64.cpp"
+    "core|FaultContext|*|*|FaultContextNone.cpp"
+    "core|FaultInterception|Windows|*|FaultInterceptionWindows.cpp"
+    "core|FaultInterception|*|*|FaultInterceptionPosix.cpp"
     "test|BackedMemory|Windows|*|testing/BackedMemoryWindows.cpp"
     "test|BackedMemory|*|*|testing/BackedMemoryPosix.cpp")
 
