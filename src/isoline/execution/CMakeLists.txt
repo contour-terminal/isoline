@@ -59,6 +59,7 @@ target_sources(isoline_core
         CompiledExecutor.cpp
         CompiledModuleCode.cpp
         FaultClassification.cpp
+        FaultHandler.cpp
         Profiler.cpp
         ProfilerFiles.cpp
         RuntimeStubs.cpp
@@ -72,6 +73,7 @@ target_sources(isoline_core
             CompiledModuleCode.hpp
             CpuFeatureProbe.hpp
             FaultClassification.hpp
+            FaultHandler.hpp
             InlineCells.hpp
             Profiler.hpp
             ProfilerFiles.hpp

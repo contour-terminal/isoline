@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# The fault probe (FaultProbe.hpp): outcomes that end a process, each a ctest that runs one scenario under
+# expect_fault.py and asserts how it ends. Label faults (and guardpages, which a ThreadSanitizer run leaves
+# out: it installs a fault handler). The platform's scenarios are a file of their own, chosen here.
+if(WIN32)
+    set(faultProbeScenarios FaultProbeWindows.cpp)
+else()
+    set(faultProbeScenarios FaultProbePosix.cpp)
+endif()
+add_executable(isoline_fault_probe FaultProbeMain.cpp ${faultProbeScenarios})
+target_link_libraries(isoline_fault_probe PRIVATE isoline::core)
+if(NOT WIN32)
+    find_package(Threads REQUIRED)
+    target_link_libraries(isoline_fault_probe PRIVATE Threads::Threads)
+endif()
+# TEST: an unhandled exception ends it with its code rather than opening a dialog (core::testing_dialogs).
+isoline_apply_target_policy(isoline_fault_probe TEST)
+
+find_package(Python3 COMPONENTS Interpreter)
+if(NOT Python3_Interpreter_FOUND)
+    return()
+endif()
+
+# The script itself, on fake probes.
+add_test(NAME fault.expectFaultSelftest
+         COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/expect_fault_test.py")
+set_tests_properties(fault.expectFaultSelftest PROPERTIES LABELS lint TIMEOUT 120)
+
+# One row per test: its name, the systems it runs on (POSIX, LINUX, WINDOWS), the scenario, the
+# expected ending, the ending macOS has instead where it differs (- for none), and text its output must hold
+# (- for none; no spaces: underscores stand for them).
+set(faultProbeTests
+    "hostFaultDiesWithTheOriginalSignal|POSIX|host-fault|signal:SEGV|-|-"
+    "hostFaultDiesWithTheOriginalSignal|WINDOWS|host-fault|windows:0xC0000005|-|-"
+    "hostFaultAfterUninstallDies|POSIX|host-fault-after-uninstall|signal:SEGV|-|-"
+    "hostFaultAfterUninstallDies|WINDOWS|host-fault-after-uninstall|windows:0xC0000005|-|-"
+    "chainsToAPreviousSigInfoHandler|POSIX|chain-to-siginfo|exit:42|-|-"
+    "chainAppliesThePreviousMask|POSIX|chain-to-siginfo-with-mask|exit:44|-|-"
+    "chainsToAPlainHandler|POSIX|chain-to-plain|exit:43|-|-"
+    "previousIgnoreIsTreatedAsDefault|POSIX|previous-ignore|signal:SEGV|-|-"
+    "uninstallUnderAnotherHandlerPassesThrough|POSIX|uninstall-under-another|signal:SEGV|-|the_handler_over_Isoline's_ran"
+    "sentSegvDies|POSIX|sent-segv|signal:SEGV|-|-"
+    # macOS cannot tell a sent SIGSEGV from a fault (ChainActionTable's known limitation): fatal there.
+    "sentSegvUnderIgnoreContinues|POSIX|sent-segv-previous-ignore|exit:0|signal:SEGV|-"
+    "linuxBusErrorIsNeverIntercepted|LINUX|truncated-mapping-bus|signal:BUS|-|-")
+if(WIN32)
+    set(faultProbeSystems WINDOWS)
+elseif(ISOLINE_TARGET_LINUX)
+    set(faultProbeSystems POSIX LINUX)
+else()
+    set(faultProbeSystems POSIX)
+endif()
+# AddressSanitizer keeps out of the way (no SIGSEGV or SIGBUS handler of its own), so that the previous
+# disposition is the scenario's; wine starts no debugger for an unhandled exception.
+set(faultProbeEnvironment
+    "ASAN_OPTIONS=handle_segv=0:handle_sigbus=0:allow_user_segv_handler=1"
+    "WINEDLLOVERRIDES=winedbg.exe=d")
+foreach(row IN LISTS faultProbeTests)
+    string(REPLACE "|" ";" fields "${row}")
+    list(GET fields 0 testName)
+    list(GET fields 1 systems)
+    list(GET fields 2 scenario)
+    list(GET fields 3 expectation)
+    list(GET fields 4 appleExpectation)
+    list(GET fields 5 output)
+    if(NOT systems IN_LIST faultProbeSystems)
+        continue()
+    endif()
+    if(ISOLINE_TARGET_APPLE AND NOT appleExpectation STREQUAL "-")
+        set(expectation "${appleExpectation}")
+    endif()
+    set(outputArguments)
+    if(NOT output STREQUAL "-")
+        string(REPLACE "_" " " output "${output}")
+        set(outputArguments --output "${output}")
+    endif()
+    add_test(NAME fault.${testName}
+             COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/expect_fault.py"
+                     --expect ${expectation} ${outputArguments} --timeout 20
+                     -- ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:isoline_fault_probe> ${scenario})
+    set_tests_properties(fault.${testName} PROPERTIES LABELS "faults;guardpages" TIMEOUT 60
+                         ENVIRONMENT "${faultProbeEnvironment}")
+endforeach()

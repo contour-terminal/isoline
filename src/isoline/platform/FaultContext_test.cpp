@@ -52,6 +52,32 @@ struct Observation
 
 Observation observed {};
 
+/// What a test's entry read of PinnedEntry's pinned registers at its fault, in static storage.
+struct PinnedObservation
+{
+    std::size_t faults = 0;                                   ///< How many faults reached the entry.
+    std::uintptr_t programCounter = 0;                        ///< The last one's program counter.
+    std::uintptr_t executionState = 0;                        ///< The ExecutionState register's value.
+    std::uintptr_t instanceContext = 0;                       ///< The InstanceContext register's value.
+    std::uintptr_t framePointer = 0;                          ///< The frame pointer's value.
+    isoline::platform::testing::PinnedRegisters registers {}; ///< Which registers those are.
+    std::uintptr_t resumeAt = 0;                              ///< Where the entry redirects.
+};
+
+PinnedObservation pinnedObserved {};
+
+/// Reads the pinned registers and resumes at pinnedObserved.resumeAt.
+FaultVerdict observePinned(IFaultContext& context) noexcept
+{
+    ++pinnedObserved.faults;
+    pinnedObserved.programCounter = context.programCounter();
+    pinnedObserved.executionState = context.generalRegister(pinnedObserved.registers.executionState);
+    pinnedObserved.instanceContext = context.generalRegister(pinnedObserved.registers.instanceContext);
+    pinnedObserved.framePointer = context.generalRegister(pinnedObserved.registers.framePointer);
+    context.redirect(pinnedObserved.resumeAt);
+    return FaultVerdict::Resume;
+}
+
 /// Records the fault and resumes at observed.resumeAt.
 FaultVerdict observe(IFaultContext& context) noexcept
 {
@@ -120,6 +146,38 @@ TEST_CASE("FaultContext.realFaultReadsAndRedirects", "[guardpages]")
     CHECK(observed.programCounter == code.faultingInstruction());
     CHECK(observed.faultAddress == page);
     CHECK(observed.addressRegister == page);
+}
+
+TEST_CASE("FaultContext.pinnedRegistersReadFromTheirSlots", "[guardpages]")
+{
+    // PinnedEntry pins three values in the registers generated code pins (x86-64 r15, r14, rbp; arm64 x28,
+    // x27, x29), then faults: the context reads each from its own slot of the native register block, and the
+    // landing a fault is redirected to restores them, so the call returns -1 with the caller's registers
+    // intact. The values are never dereferenced.
+    if (ThisPlatform.codeMemory == isoline::platform::CodeMemoryKind::Unavailable)
+        SKIP("no code can be generated on this platform");
+    auto const registers = isoline::platform::testing::pinnedRegistersOf(ThisPlatform.architecture);
+    REQUIRE(registers.has_value());
+    auto const code = isoline::platform::testing::SealedFaultingCode {};
+    // Distinct in every byte, so that a slot read at a neighbour's offset or half of it differs.
+    auto const executionState = std::uintptr_t { 0x1122'3344'5566'7788 };
+    auto const instanceContext = std::uintptr_t { 0x2233'4455'6677'8899 };
+    auto const framePointer = std::uintptr_t { 0x3344'5566'7788'99AA };
+    pinnedObserved = PinnedObservation { .registers = *registers, .resumeAt = code.landingAddress() };
+    auto& interception = systemFaultInterception();
+    REQUIRE(interception.install(&observePinned).has_value());
+    auto const result = code.pinnedEntry(code.page(),
+                                         std::bit_cast<void*>(executionState),
+                                         std::bit_cast<void*>(instanceContext),
+                                         std::bit_cast<void*>(framePointer));
+    CHECK(interception.uninstall() == InterceptionState::Removed);
+
+    CHECK(result == -1);
+    CHECK(pinnedObserved.faults == 1);
+    CHECK(pinnedObserved.programCounter == code.base() + code.pinnedFaultOffset());
+    CHECK(pinnedObserved.executionState == executionState);
+    CHECK(pinnedObserved.instanceContext == instanceContext);
+    CHECK(pinnedObserved.framePointer == framePointer);
 }
 
 TEST_CASE("FaultInterception.secondInstallRefuses", "[guardpages]")
