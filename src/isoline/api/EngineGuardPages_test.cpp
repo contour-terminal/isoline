@@ -346,7 +346,8 @@ TEST_CASE("Engine.requiredGuardBytesFollowsTheMode")
 {
     // Explicit checks need no guard, on every engine; guard mode its layout's guard.
     auto const fake = FakeHandler {};
-    for (auto const engine: { ExecutionEngine::Reference, ExecutionEngine::Interpreter, ExecutionEngine::Compiled })
+    for (auto const engine:
+         { ExecutionEngine::Reference, ExecutionEngine::Interpreter, ExecutionEngine::Compiled })
     {
         auto config = EngineConfig { .features = isoline::api::compiledFeatures(), .engine = engine };
         CHECK(Engine { config }.requiredGuardBytes() == 0);
@@ -543,14 +544,18 @@ TEST_CASE("Engine.sharedStackOutlivesItsEngine")
         config.virtualMemory = std::move(memory);
         engineA.emplace(std::move(config));
     }
-    auto tokenA = std::optional { engineA->prepareThread() };
+    // On the heap: GCC 14 -O3 takes an optional of it for uninitialized when it is reset
+    // (-Wmaybe-uninitialized).
+    auto tokenA = std::make_unique<decltype(engineA->prepareThread())>(engineA->prepareThread());
     REQUIRE(tokenA->has_value());
     CHECK_FALSE((*tokenA)->empty());
     auto config = guardConfig(fake.handler);
     config.alternateStack = observed.lock();
     auto const engineB = Engine { config };
     config.alternateStack.reset();
-    auto tokenB = std::optional { engineB.prepareThread() };
+    // On the heap: GCC 14 -O3 takes an optional of it for uninitialized when it is reset
+    // (-Wmaybe-uninitialized).
+    auto tokenB = std::make_unique<decltype(engineB.prepareThread())>(engineB.prepareThread());
     REQUIRE(tokenB->has_value());
     CHECK_FALSE((*tokenB)->empty());
     CHECK(observed.lock()->installs == 1);

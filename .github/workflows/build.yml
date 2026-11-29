@@ -1221,6 +1221,9 @@ jobs:
         run: cmake --build --preset msvc-debug --target isoline_test isoline_fault_probe
       - name: The binaries carry Control Flow Guard
         shell: bash
+        # Git Bash would turn dumpbin's /options into paths.
+        env:
+          MSYS_NO_PATHCONV: "1"
         run: |
           set -euo pipefail
           for binary in out/msvc-debug/src/isoline/isoline_test.exe out/msvc-debug/tests/faults/isoline_fault_probe.exe; do
