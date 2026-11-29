@@ -1344,7 +1344,10 @@ namespace
                     return resource;
                 });
             default:
-                return std::unexpected { DecodeError { DecodeErrorCode::InvalidDestructor, offset, *byte } };
+                // In place: GCC 16 -O3 reads the moved temporary's disengaged optionals as uninitialized.
+                return Result<ResourceTypeDefinition> {
+                    std::unexpect, DecodeErrorCode::InvalidDestructor, offset, *byte
+                };
         }
     }
 
