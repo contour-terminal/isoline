@@ -97,9 +97,13 @@ RSS of each file compiled alone, on a machine at load 28):
 | TailCallSimd.cpp | 5.8 s, 469 MiB | 3.5 s, 475 MiB |
 | TailCallExceptions.cpp | 6.0 s, 441 MiB | 3.6 s, 459 MiB |
 
-An optimized build without sanitizers or coverage also holds every dispatch file's frames to 4 KiB
+An optimized GCC or Clang build without sanitizers or coverage also holds every dispatch file's frames to 4 KiB
 (`-Wframe-larger-than=4096`, a policy row of `interpreter/CMakeLists.txt`), since a host's re-entry nests one per
-level; the others record their frame sizes (`-fstack-usage`).
+level; the other GCC and Clang builds record their frame sizes (`-fstack-usage`). MSVC has no such option, so no
+MSVC build's frames are bounded at compile time: MSVC builds take the `debug` host-stack row
+(`src/isoline/CMakeLists.txt`), which `Calls.nestingStackCostIsPublished` holds them to. An MSVC Release build,
+every body forced inline (`__forceinline`), measured 8'304 bytes a nesting on the switch dispatch and 2'384 on the
+reference (msvc-wine's `cl.exe` 19.51, `/O2 /WX`, under Wine), within that row's 12'544 and 13'056.
 
 ## The handler and the poll
 
