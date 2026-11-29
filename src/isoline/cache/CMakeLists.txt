@@ -14,9 +14,13 @@ target_sources(isoline_cache
             BuildIdentity.hpp
             CacheKey.hpp
             CacheStorage.hpp
+            detail/FileTime.hpp
             detail/Hex.hpp
+            detail/OwnerOnlyDirectory.hpp
+            detail/PathNames.hpp
             Digest.hpp
             detail/Secret.hpp
+            detail/StaleTemporaries.hpp
             detail/StorageSupport.hpp
             DirectoryCacheStorage.hpp
             InMemoryCacheStorage.hpp
@@ -28,6 +32,9 @@ target_sources(isoline_cache
     PRIVATE
         CacheKey.cpp
         CacheStorage.cpp
+        detail/OwnerOnlyDirectory.cpp
+        detail/PathNames.cpp
+        detail/StaleTemporaries.cpp
         DirectoryCacheStorage.cpp
         InMemoryCacheStorage.cpp
         KeyCustody.cpp
@@ -77,7 +84,7 @@ if(ISOLINE_TESTING)
         add_test(NAME isoline_cache_precondition.${preconditionCase}
                  COMMAND isoline_cache_test "Key.${preconditionCase}")
         set_tests_properties(isoline_cache_precondition.${preconditionCase} PROPERTIES
-                             LABELS unit TIMEOUT 60 PASS_REGULAR_EXPRESSION "Precondition failed[.] std::ranges::all_of[(]keyDirectory, isNativeName[)]")
+                             LABELS unit TIMEOUT 60 PASS_REGULAR_EXPRESSION "Precondition failed[.] std::ranges::all_of[(]keyDirectory, detail::isNativeName[)]")
     endforeach()
 
     # A cache directory path that is empty or holds a component that is no single name is a contract violation
@@ -86,7 +93,7 @@ if(ISOLINE_TESTING)
         add_test(NAME isoline_cache_precondition.storage.${preconditionCase}
                  COMMAND isoline_cache_test "DirectoryStorage.${preconditionCase}")
         set_tests_properties(isoline_cache_precondition.storage.${preconditionCase} PROPERTIES
-                             LABELS unit TIMEOUT 60 PASS_REGULAR_EXPRESSION "Precondition failed[.] (!path[.]empty[(][)]|std::ranges::all_of[(]path, isNativeName[)])")
+                             LABELS unit TIMEOUT 60 PASS_REGULAR_EXPRESSION "Precondition failed[.] (!path[.]empty[(][)]|std::ranges::all_of[(]path, detail::isNativeName[)])")
     endforeach()
 
     # Native Windows only: the hidden [.windows-native] cases need an elevated token, owners and DACLs,

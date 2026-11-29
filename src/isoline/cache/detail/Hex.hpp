@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <optional>
 #include <span>
@@ -33,6 +34,13 @@ inline void appendLowerHex(std::string& out, std::span<std::byte const> bytes)
     if (position == std::string_view::npos)
         return std::nullopt;
     return position;
+}
+
+/// @param hex Characters.
+/// @return Whether every one of them is a lowercase hex digit.
+[[nodiscard]] constexpr bool isLowerHex(std::string_view hex) noexcept
+{
+    return std::ranges::all_of(hex, [](char digit) { return lowerHexValueOf(digit).has_value(); });
 }
 
 /// Reads @p hex, exactly two lowercase hex digits per byte of @p out, into @p out.

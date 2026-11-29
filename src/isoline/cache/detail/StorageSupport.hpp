@@ -2,12 +2,10 @@
 #pragma once
 
 /// @file
-/// What both storages share: the time a clock's now is stored as, and the bounded heap a scan keeps the
-/// oldest entries in.
+/// What both storages share: the bounded heap a scan keeps the oldest entries in.
 
 #include <core/fs/Descriptor.hpp>
 
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -16,10 +14,6 @@
 
 namespace isoline::cache::detail
 {
-
-/// @param when A wall-clock time.
-/// @return It as a file time, the nanoseconds below its second kept.
-[[nodiscard]] core::fs::FileTime fileTimeOf(std::chrono::system_clock::time_point when) noexcept;
 
 /// The @c wanted least recently used of the entries offered to it, held in a max-heap of at most that many,
 /// so that what it holds is bounded by @c wanted, not by how many are offered. Entries of one age are

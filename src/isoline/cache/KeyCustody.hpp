@@ -21,6 +21,7 @@
 
 #include <isoline/cache/KeyError.hpp>
 #include <isoline/cache/MacKey.hpp>
+#include <isoline/cache/detail/PathNames.hpp>
 
 namespace isoline::cache
 {
@@ -66,11 +67,8 @@ struct KeyCustodyConfig
     std::chrono::seconds staleTemporaryAge { 3'600 };
 };
 
-/// @param name A component of a key directory.
-/// @param policy The name rules of the file system it is created on (core::fs::nativePathPolicy()).
-/// @return Whether @p name is a single name: not empty, not `.` or `..`, and holding no NUL, none of
-///         @p policy's separators (`/`; `\\` too on Windows) and none of its forbidden characters.
-[[nodiscard]] bool isSingleName(std::string_view name, core::fs::PathPolicy const& policy) noexcept;
+/// What a key directory's components must each be: detail::isSingleName(), shared with the cache directory.
+using detail::isSingleName;
 
 /// Where a key directory lies: a directory opened by the operating system's own path resolution, and the
 /// components below it that loadOrCreateKey() walks without following links.

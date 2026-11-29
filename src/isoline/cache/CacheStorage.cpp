@@ -2,7 +2,6 @@
 #include <isoline/cache/CacheStorage.hpp>
 
 #include <algorithm>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -36,17 +35,6 @@ std::string StorageError::describe() const
 
 namespace detail
 {
-
-    core::fs::FileTime fileTimeOf(std::chrono::system_clock::time_point when) noexcept
-    {
-        auto const sinceEpoch = when.time_since_epoch();
-        auto const seconds = std::chrono::floor<std::chrono::seconds>(sinceEpoch);
-        return core::fs::FileTime {
-            .seconds = seconds.count(),
-            .nanoseconds = static_cast<std::uint32_t>(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(sinceEpoch - seconds).count()),
-        };
-    }
 
     namespace
     {
