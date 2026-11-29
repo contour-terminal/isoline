@@ -22,6 +22,8 @@
 
 #include <isoline/api/Engine.hpp>
 #include <isoline/component/canonical/Trap.hpp>
+#include <isoline/component/concurrency/Profile.hpp>
+#include <isoline/component/runtime/Builtins.hpp>
 #include <isoline/component/runtime/Calls.hpp>
 #include <isoline/meta/Check.hpp>
 
@@ -32,8 +34,30 @@ using canonical::Trap;
 using canonical::TrapCode;
 using canonical::trapOf;
 
+// The RequiresConcurrency refusal reads the profile: every built-in without a handler yet must raise it above
+// Synchronous however it is called, so that no unimplemented built-in reaches DefineBuiltin.
+static_assert(
+    [] {
+        for (auto const& handler: BuiltinHandlerTable)
+            if (handler.support == BuiltinSupport::Unimplemented
+                && concurrency::builtinProfile(handler.builtin, concurrency::BuiltinCall::Asynchronous)
+                       == concurrency::ConcurrencyProfile::Synchronous)
+                return false;
+        return true;
+    }(),
+    "every built-in without a handler must need the concurrency runtime, so that instantiation refuses it");
+
 namespace
 {
+    /// Whether @p code needs more than the synchronous runtime these steps run. Every host function this
+    /// store links returns before its caller does, so the profile is what the component's definitions need,
+    /// its nested components' included; a component it imports is checked where it is supplied
+    /// (checkImports()).
+    [[nodiscard]] bool needsConcurrency(ComponentCode const& code) noexcept
+    {
+        return code.plans->concurrency.definitions != concurrency::ConcurrencyProfile::Synchronous;
+    }
+
     /// The index of @p sort in a frame's slots.
     [[nodiscard]] constexpr std::size_t sortIndex(binary::Sort sort) noexcept
     {
@@ -618,7 +642,7 @@ std::expected<uint32_t, InstantiationFailure> ComponentStore::instantiate(
         return fail(InstantiationFailureKind::LockedDown);
     if (code.engine != _identity)
         return fail(InstantiationFailureKind::EngineMismatch);
-    if (code.plans->concurrency == ConcurrencyNeed::Required)
+    if (needsConcurrency(code))
         return fail(InstantiationFailureKind::RequiresConcurrency);
     if (auto checked = checkImports(code, imports); !checked)
         return std::unexpected { std::move(checked.error()) };
@@ -689,6 +713,11 @@ std::expected<void, InstantiationFailure> ComponentStore::checkImports(Component
         {
             if (component->code.engine != _identity)
                 return mismatch(index);
+            // The root instantiates it with its own slots, which the root's checks cover, so its own
+            // definitions are what is left to refuse: a component of an instance import's exports is one of
+            // these values too.
+            if (needsConcurrency(component->code))
+                return fail(InstantiationFailureKind::RequiresConcurrency);
         }
     }
     // The host resource types the imports mint, each identity once, fit the cap: checked before any is.

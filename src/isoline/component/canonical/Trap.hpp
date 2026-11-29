@@ -47,7 +47,8 @@ enum class TrapCode : uint8_t
     WrongResource,       ///< A resource lowered as another resource type than its own.
     UncaughtException,   ///< A core exception no handler caught reached the component boundary.
     StoreDeleted, ///< The component store is gone, or tearing down: what a host destructor's call meets.
-    Core,         ///< A core trap (Trap::core), its message the core's.
+    UnsupportedCallbackCode, ///< A callback-ABI core function returned a code past CallbackCode::Wait.
+    Core,                    ///< A core trap (Trap::core), its message the core's.
 };
 
 /// The last TrapCode enumerator; it must name whichever enumerator is listed last above.
@@ -97,6 +98,7 @@ inline constexpr auto TrapCodeTable = std::to_array<TrapCodeRow>({
     { .code = TrapCode::WrongResource, .format = "resource {} lowered as another resource type" },
     { .code = TrapCode::UncaughtException, .format = "uncaught exception" },
     { .code = TrapCode::StoreDeleted, .format = "component store is gone" },
+    { .code = TrapCode::UnsupportedCallbackCode, .format = "unsupported callback code: {}" },
     { .code = TrapCode::Core, .format = "{}" },
 });
 

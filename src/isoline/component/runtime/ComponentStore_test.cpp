@@ -811,6 +811,39 @@ TEST_CASE("ComponentStore.importsOfEverySort")
         wrongModule.values[0] = std::monostate {};
         refusedWith(wrongModule);
     }
+    SECTION("a supplied component that needs the concurrency runtime")
+    {
+        // An untrusted component of the import's type that defines a concurrency built-in, itself or in a
+        // component it nests, is refused as the root would be, before the first step: no step reaches a
+        // built-in without a handler.
+        auto const waitableSetNew = isoline::component::binary::CanonDefinition {
+            .builtin = isoline::component::binary::CanonBuiltin::WaitableSetNew,
+            .immediates = {},
+            .options = {},
+            .result = std::nullopt
+        };
+        auto child = liftedIdentity();
+        std::ignore = child.canon(waitableSetNew);
+        auto inner = ComponentBuilder {};
+        std::ignore = inner.canon(waitableSetNew);
+        auto grandchild = liftedIdentity();
+        std::ignore = grandchild.nested(inner);
+        auto loader = isoline::component::api::EngineCoreModuleLoader { harness.engine };
+        auto validator = isoline::component::api::EngineCoreModuleValidator { harness.engine };
+        for (auto const& [name, builder]: std::to_array<std::pair<std::string_view, ComponentBuilder const*>>(
+                 { { "a child", &child }, { "a grandchild", &grandchild } }))
+        {
+            INFO(name);
+            auto loaded = isoline::component::api::Component::load(
+                harness.engine, builder->build(), {}, loader, validator);
+            REQUIRE(loaded.has_value());
+            auto concurrent = resolved;
+            concurrent.values[1] = isoline::component::runtime::ComponentImport { .code = loaded->code() };
+            CHECK(failureOf(harness.instantiate(concurrent)).kind
+                  == InstantiationFailureKind::RequiresConcurrency);
+            CHECK(store.state() == StoreState::Live);
+        }
+    }
 }
 
 TEST_CASE("ComponentStore.hostResourceTypesByIdentity")

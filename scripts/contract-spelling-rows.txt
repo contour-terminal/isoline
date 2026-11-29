@@ -49,6 +49,10 @@ component/canonical/Layout.cpp | LayoutBuilder::child | 1 | a throwing interface
 component/canonical/Layout.cpp | LayoutBuilder::fixedList | 1 | a throwing interface
 component/canonical/Layout.cpp | LayoutTable::extend | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/canonical/Layout.cpp | flattenFunction | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/concurrency/Profile.cpp | DemandWalk::lowered | 1 | a throwing interface
+component/concurrency/Profile.cpp | DemandWalk::functionType | 1 | a throwing interface
+component/concurrency/Profile.cpp | DemandWalk::define | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+component/concurrency/Profile.cpp | DemandWalk::lower | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/canonical/LiftLower.cpp | coreKindOf | 1 | a throwing interface
 component/canonical/LiftLower.cpp | bitsOf | 1 | a throwing interface
 component/canonical/LiftLower.cpp | valueOf | 1 | a throwing interface

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <isoline/component/binary/Component.hpp>
+#include <isoline/component/concurrency/Profile.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/component/validate/ValidatedComponent.hpp>
 
@@ -242,20 +243,13 @@ struct ComponentPlan
     std::vector<ExportBinding> exports {};     ///< Its exports, in definition order.
 };
 
-/// Whether a component runs on the synchronous runtime, or needs the concurrency runtime P12 builds
-/// after validation (Tasks 11-13): an async lift or lower, a lift or lower of an `async` function type,
-/// or a concurrency built-in.
-enum class ConcurrencyNeed : uint8_t
-{
-    None,     ///< Every canonical definition runs synchronously.
-    Required, ///< One of them needs the concurrency runtime: instantiation refuses it before any step.
-};
-
 /// Every plan of a validated component, by pool index: the root's is 0.
 struct ComponentPlans
 {
-    std::vector<ComponentPlan> plans {};                 ///< One per entry of the pool.
-    ConcurrencyNeed concurrency = ConcurrencyNeed::None; ///< What its canonical definitions need.
+    std::vector<ComponentPlan> plans {}; ///< One per entry of the pool.
+    /// What its canonical definitions need of the concurrency runtime, which each instantiation combines
+    /// with the host functions its imports resolve to (concurrency::profileOf()).
+    concurrency::ConcurrencyDemand concurrency {};
 };
 
 /// The plans of a validated component: one per entry of its pool, each definition a step or none, so

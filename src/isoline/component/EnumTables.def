@@ -44,6 +44,11 @@ ISOLINE_KEYED_TABLE(component::validate::CanonRefusalTable, "keyed by the CanonB
 ISOLINE_KEYED_TABLE(component::validate::AsyncBuiltinTable, "keyed by the concurrency CanonBuiltins of implemented features but task.return, a subset")
 ISOLINE_ENUM_TABLE(component::validate::LabelKindTable, component::validate::LabelKind::FunctionParameter, component::validate::LabelKindRow::kind)
 
+// isoline::component::concurrency
+ISOLINE_KEYED_TABLE(component::concurrency::BlockingTable, "keyed by the CanonBuiltins past Lift and Lower, each at its enumerator less two")
+ISOLINE_ENUM_TABLE(component::concurrency::PackingTable, component::concurrency::LastPacking, component::concurrency::PackingRow::packing)
+ISOLINE_LAST_ENUMERATOR(component::concurrency::LastCallbackCode, "no table: unpackCallbackResult() traps on a code past it")
+
 // isoline::component::runtime
 ISOLINE_KEYED_TABLE(component::runtime::BuiltinHandlerTable, "keyed by the CanonBuiltins past Lift and Lower, each at its enumerator less two")
 

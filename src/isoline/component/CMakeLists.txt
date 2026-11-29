@@ -21,6 +21,8 @@ target_sources(isoline_component
         validate/CoreTypes.cpp
         validate/Names.cpp
         validate/Subtyping.cpp
+        concurrency/Events.cpp
+        concurrency/Profile.cpp
         runtime/Builtins.cpp
         runtime/HandleTable.cpp
         runtime/ComponentPlan.cpp
@@ -50,6 +52,8 @@ target_sources(isoline_component
             validate/Names.hpp
             validate/Subtyping.hpp
             validate/ValidatedComponent.hpp
+            concurrency/Events.hpp
+            concurrency/Profile.hpp
             runtime/Builtins.hpp
             runtime/HandleTable.hpp
             runtime/ComponentPlan.hpp
