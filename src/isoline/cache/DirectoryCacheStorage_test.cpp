@@ -182,6 +182,20 @@ void openExpectingThePrecondition(std::vector<std::string> path)
     FAIL("the open went on past its precondition, " << (opened ? "with a storage" : "refused"));
 }
 
+/// Appends @p bytes to the file @p path beneath @p root.
+[[nodiscard]] core::async::Task<void> appendTo(IDescriptor* root,
+                                               std::string path,
+                                               std::vector<std::byte> bytes)
+{
+    auto file = co_await root->openAt(SymlinkPolicy::NoFollow,
+                                      std::move(path),
+                                      OpenFlags::None,
+                                      DescriptorFlags::Read | DescriptorFlags::Write);
+    REQUIRE(file.has_value());
+    auto const appended = co_await (*file)->append(std::move(bytes));
+    REQUIRE(appended.has_value());
+}
+
 } // namespace
 
 TEST_CASE("DirectoryStorage.refusesAnEmptyPath", "[.precondition]")
@@ -363,6 +377,20 @@ TEST_CASE("DirectoryStorage.unavailableWhereADirectoryCannotBeHad")
         REQUIRE(opened.error().cause.has_value());
         CHECK(opened.error().cause->code == FsErrorCode::NotPermitted);
     }
+    SECTION("a creation the file system refuses")
+    {
+        auto faults = std::make_shared<DescriptorFaults>();
+        faults->failures.push_back(OperationFailure { .operation = FailedOperation::CreateDirectoryAt,
+                                                      .path = "user",
+                                                      .code = FsErrorCode::InsufficientSpace });
+        auto root = FailingDescriptor { fixture.root(), faults };
+        auto const opened = openOn(fixture, root, random, fixture.clock());
+        REQUIRE_FALSE(opened.has_value());
+        CHECK(opened.error().code == StorageErrorCode::Unavailable);
+        CHECK(opened.error().path == "user");
+        REQUIRE(opened.error().cause.has_value());
+        CHECK(opened.error().cause->code == FsErrorCode::InsufficientSpace);
+    }
     SECTION("an open the file system refuses")
     {
         auto faults = std::make_shared<DescriptorFaults>();
@@ -460,6 +488,87 @@ TEST_CASE("DirectoryStorage.shortWritesAreResumed")
     REQUIRE(read->has_value());
     CHECK(**read == contents);
     CHECK(faults->writes > 3);
+}
+
+TEST_CASE("DirectoryStorage.writeThatMakesNoProgressFails")
+{
+    // A write that answers it wrote nothing would be retried forever: it is a failure instead.
+    auto fixture = MemoryFileSystemFixture {};
+    auto faults = std::make_shared<DescriptorFaults>();
+    faults->writeFailure = WriteFailure { .failingWrite = 1, .kind = WriteFailure::Kind::Short };
+    auto root = FailingDescriptor { fixture.root(), faults };
+    auto random = CountingRandom { 1 };
+    auto const opened = openOn(fixture, root, random, fixture.clock());
+    REQUIRE(opened.has_value());
+    auto const written = fixture.run((*opened)->write(keyNumbered(2), contentsOf(1, 2)));
+    REQUIRE_FALSE(written.has_value());
+    CHECK(written.error().code == StorageErrorCode::Io);
+    REQUIRE(written.error().cause.has_value());
+    CHECK(written.error().cause->context == "write made no progress");
+    CHECK(fixture.run(listNames(&root, std::string { TemporariesDirectory })).empty());
+}
+
+TEST_CASE("DirectoryStorage.temporaryThatCannotBeCreatedFails")
+{
+    auto fixture = MemoryFileSystemFixture {};
+    auto faults = std::make_shared<DescriptorFaults>();
+    auto root = FailingDescriptor { fixture.root(), faults };
+    auto random = CountingRandom { 1 };
+    auto const opened = openOn(fixture, root, random, fixture.clock());
+    REQUIRE(opened.has_value());
+    auto const temporary = std::string { TemporariesDirectory } + "/" + firstTemporaryName(1);
+    faults->failures.push_back(OperationFailure {
+        .operation = FailedOperation::OpenAt, .path = temporary, .code = FsErrorCode::Quota });
+    auto const written = fixture.run((*opened)->write(keyNumbered(2), contentsOf(4, 2)));
+    REQUIRE_FALSE(written.has_value());
+    CHECK(written.error().code == StorageErrorCode::Io);
+    CHECK(written.error().path == temporary);
+}
+
+TEST_CASE("DirectoryStorage.temporaryNamesRunOut")
+{
+    // Every name drawn is taken: after a bounded number of draws the write fails rather than spinning.
+    auto fixture = MemoryFileSystemFixture {};
+    auto root = fixture.root();
+    auto random = CountingRandom { 1 };
+    auto const opened = openOn(fixture, *root, random, fixture.clock());
+    REQUIRE(opened.has_value());
+    for (auto const draw: std::views::iota(0U, 4U))
+        fixture.model().addFile(std::string { TemporariesDirectory } + "/"
+                                    + firstTemporaryName(static_cast<std::uint8_t>(1 + (16 * draw))),
+                                "taken");
+    auto const written = fixture.run((*opened)->write(keyNumbered(3), contentsOf(4, 3)));
+    REQUIRE_FALSE(written.has_value());
+    CHECK(written.error().code == StorageErrorCode::Io);
+    REQUIRE(written.error().cause.has_value());
+    CHECK(written.error().cause->code == FsErrorCode::Exist);
+    CHECK(random.fills() == 4);
+    CHECK(fixture.run(listNames(root.get(), std::string { ObjectsDirectory })).empty());
+}
+
+TEST_CASE("DirectoryStorage.entryThatGrowsPastTheCapIsRefused")
+{
+    // The size is decided on the handle, then the read is still held to the cap: an entry that grew
+    // between the two (a writer that does not rename) is refused, not read past the cap.
+    auto fixture = MemoryFileSystemFixture {};
+    auto faults = std::make_shared<DescriptorFaults>();
+    auto root = FailingDescriptor { fixture.root(), faults };
+    auto random = CountingRandom { 1 };
+    auto const opened = openOn(fixture, root, random, fixture.clock());
+    REQUIRE(opened.has_value());
+    REQUIRE(fixture.run((*opened)->write(keyNumbered(4), contentsOf(10, 4))).has_value());
+    auto const entry = entryPathOf(keyNumbered(4));
+    auto grown = false;
+    faults->hook = [&](isoline::cache::testing::FaultMoment moment, std::string const& path) {
+        if (moment != isoline::cache::testing::FaultMoment::BeforeRead || path != entry || grown)
+            return isoline::cache::testing::completedTask();
+        grown = true;
+        return appendTo(root.inner(), entry, contentsOf(100, 5));
+    };
+    auto const read = fixture.run((*opened)->read(keyNumbered(4), 20));
+    CHECK(grown);
+    REQUIRE_FALSE(read.has_value());
+    CHECK(read.error().code == StorageErrorCode::TooLarge);
 }
 
 TEST_CASE("DirectoryStorage.temporaryNameCollisionDrawsAgain")
@@ -607,6 +716,10 @@ TEST_CASE("DirectoryStorage.failuresAreValues")
     };
     auto const entry = entryPathOf(keyNumbered(8));
     auto const row = GENERATE_COPY(
+        Row { "write: rename", FailedOperation::RenameAt, entry },
+        Row { "touch: times", FailedOperation::SetTimesAt, entry },
+        Row { "remove: unlink", FailedOperation::UnlinkFileAt, entry },
+        Row { "scan: stat", FailedOperation::StatAt, entry },
         Row { "read: open", FailedOperation::OpenAt, entry },
         Row { "read: stat", FailedOperation::Stat, entry },
         Row { "read: read", FailedOperation::Read, entry },
@@ -627,7 +740,25 @@ TEST_CASE("DirectoryStorage.failuresAreValues")
         OperationFailure { .operation = row.operation, .path = row.path, .code = FsErrorCode::Io });
 
     auto error = std::optional<StorageError> {};
-    if (row.name.starts_with("read"))
+    if (row.name.starts_with("write"))
+    {
+        auto written = fixture.run((*opened)->write(keyNumbered(8), contentsOf(7, 2)));
+        REQUIRE_FALSE(written.has_value());
+        error = std::move(written).error();
+    }
+    else if (row.name.starts_with("touch"))
+    {
+        auto touched = fixture.run((*opened)->touch(keyNumbered(8)));
+        REQUIRE_FALSE(touched.has_value());
+        error = std::move(touched).error();
+    }
+    else if (row.name.starts_with("remove"))
+    {
+        auto removed = fixture.run((*opened)->remove(keyNumbered(8)));
+        REQUIRE_FALSE(removed.has_value());
+        error = std::move(removed).error();
+    }
+    else if (row.name.starts_with("read"))
     {
         auto read = fixture.run((*opened)->read(keyNumbered(8), Unlimited));
         REQUIRE_FALSE(read.has_value());
@@ -650,6 +781,47 @@ TEST_CASE("DirectoryStorage.failuresAreValues")
     REQUIRE(error->cause.has_value());
     CHECK(error->cause->code == FsErrorCode::Io);
     CHECK_THAT(error->describe(), Catch::Matchers::ContainsSubstring("cannot be read or written (io"));
+}
+
+TEST_CASE("DirectoryStorage.listingsSkipWhatTheyCannotUse")
+{
+    // An unrepresentable name is foreign to a scan and skipped by a sweep; an entry removed between its
+    // listing and its stat is not counted; a temporary that will not open is left for a later sweep.
+    auto fixture = MemoryFileSystemFixture {};
+    auto faults = std::make_shared<DescriptorFaults>();
+    auto root = FailingDescriptor { fixture.root(), faults };
+    auto random = CountingRandom { 1 };
+    auto const opened = openOn(fixture, root, random, fixture.clock());
+    REQUIRE(opened.has_value());
+    REQUIRE(fixture.run((*opened)->write(keyNumbered(1), contentsOf(3, 1))).has_value());
+    REQUIRE(fixture.run((*opened)->write(keyNumbered(2), contentsOf(5, 2))).has_value());
+    auto const unopenable = std::string { TemporariesDirectory } + "/" + firstTemporaryName(0x50);
+    fixture.model().addFile(unopenable, "");
+    fixture.clock().setNow(std::chrono::system_clock::time_point { std::chrono::seconds { 10 } });
+    faults->failures = {
+        OperationFailure { .operation = FailedOperation::DirectoryNext,
+                           .path = std::string { ObjectsDirectory },
+                           .code = FsErrorCode::IllegalByteSequence },
+        OperationFailure { .operation = FailedOperation::StatAt,
+                           .path = entryPathOf(keyNumbered(2)),
+                           .code = FsErrorCode::NoEntry },
+        OperationFailure { .operation = FailedOperation::DirectoryNext,
+                           .path = std::string { TemporariesDirectory },
+                           .code = FsErrorCode::IllegalByteSequence },
+        OperationFailure {
+            .operation = FailedOperation::OpenAt, .path = unopenable, .code = FsErrorCode::Access },
+    };
+    auto const scan = fixture.run((*opened)->scan(4));
+    REQUIRE(scan.has_value());
+    CHECK(scan->foreignNames == 1);
+    // The injected unrepresentable name hides no entry; one listed entry was removed before its stat.
+    CHECK(scan->entryCount == 1);
+    CHECK(scan->totalBytes == 3);
+    auto const removed = fixture.run((*opened)->removeTemporariesOlderThan(fileTimeAt(1'000)));
+    REQUIRE(removed.has_value());
+    CHECK(*removed == 0);
+    CHECK(fixture.run(listNames(&root, std::string { TemporariesDirectory }))
+          == std::vector<std::string> { firstTemporaryName(0x50) });
 }
 
 TEST_CASE("DirectoryStorage.describeNamesWhatAndWhy")

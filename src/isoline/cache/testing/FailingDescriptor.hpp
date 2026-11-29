@@ -57,6 +57,10 @@ enum class FailedOperation : std::uint8_t
     SetTimes,          ///< setTimes() of the descriptor opened as the path.
     Sync,              ///< sync() of the descriptor opened as the path.
     LinkAt,            ///< linkAt() to the path, the new name.
+    StatAt,            ///< statAt() of the path.
+    SetTimesAt,        ///< setTimesAt() of the path.
+    RenameAt,          ///< renameAt() to the path, the new name.
+    UnlinkFileAt,      ///< unlinkFileAt() of the path.
 };
 
 /// Makes the first call of @c operation on @c path answer @c code, without reaching the file system.

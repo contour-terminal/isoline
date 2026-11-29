@@ -1042,9 +1042,16 @@ src/isoline/c/detail/Object.hpp                           100.00 -
 src/isoline/c/detail/Vector.hpp                           100.00 98.27
 src/isoline/c/val.h                                       100.00 -
 src/isoline/cache/BuildIdentity.hpp                       100.00 -
+src/isoline/cache/CacheKey.cpp                            100.00 100.00
+src/isoline/cache/CacheKey.hpp                            100.00 -
+src/isoline/cache/CacheStorage.cpp                        100.00 91.66
+src/isoline/cache/CacheStorage.hpp                        100.00 -
+src/isoline/cache/DirectoryCacheStorage.cpp               100.00 95.23
+src/isoline/cache/InMemoryCacheStorage.cpp                100.00 100.00
 src/isoline/cache/KeyCustody.cpp                          100.00 92.45
 src/isoline/cache/KeyError.hpp                            100.00 -
 src/isoline/cache/MacKey.cpp                              100.00 75.00
+src/isoline/cache/detail/Hex.hpp                          100.00 100.00
 src/isoline/cache/detail/Secret.hpp                       100.00 50.00
 src/isoline/cli/EngineChoice.cpp                          100.00 100.00
 src/isoline/cli/EntryPosix.cpp                            100.00 -

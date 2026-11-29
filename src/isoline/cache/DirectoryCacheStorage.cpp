@@ -137,15 +137,14 @@ namespace
         return row == AccessRefusals.end() ? StorageErrorCode::AccessUnknown : row->error;
     }
 
-    /// Decides on the open @p handle whether it is a directory its owner alone may reach.
+    /// Decides on the open @p handle whether its owner alone may reach it. That it is a directory, the open
+    /// decided: OpenFlags::Directory with NoFollow opens nothing else.
     [[nodiscard]] Task<std::expected<void, StorageError>> checkDirectory(IDescriptor* handle,
                                                                          std::string path)
     {
         auto const stat = co_await handle->stat();
         if (!stat)
             co_return refuse(StorageErrorCode::Unavailable, std::move(path), stat.error());
-        if (stat->type != DescriptorType::Directory)
-            co_return refuse(StorageErrorCode::NotADirectory, std::move(path));
         if (auto const refusal = accessRefusalOf(stat->access))
             co_return refuse(*refusal, std::move(path));
         co_return std::expected<void, StorageError> {};
