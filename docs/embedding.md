@@ -253,7 +253,9 @@ host adapter takes one invocation per crossing (the adapter's `invoke()`), so a 
 nests N + 1 invocations, within the same limit. The frames of every invocation in progress share one
 stack budget (`maxStackValues`), one call depth (`maxCallDepth`: a Wasm frame a host function's
 `invoke()` reaches is one deeper than the frame that called the host) and one step budget (`maxSteps`,
-opened by the outermost).
+opened by the outermost). The stack budget is store-wide: a component store's suspended async tasks each
+keep their frames on a stack of their own, and all of them charge the one `maxStackValues`, so N
+suspended tasks never hold N times the cap.
 
 **One invocation across calls.** A component call is several core calls: `realloc`, the callee and
 `post-return`. `Store::openInvocation()` returns an `InvocationScope` (move-only) that holds one
@@ -700,6 +702,11 @@ from it and from the status-line world's types it shares (`src/isoline/component
 narrow part of WASI 0.2 besides its world, which the embedder binds in its own `Linker` (Isoline ships no WASI 0.2);
 its README lists the interfaces and what the adapter imports of each.
 
+A component that uses the component model's concurrency (🔀: an `async` function type lifted or lowered, the `async`
+option, or a concurrency built-in such as `waitable-set.wait` or `stream.read`) validates under
+`ComponentFeatureSet::wasi03()`, but its instantiation is refused before anything runs
+(`InstantiationFailureKind::RequiresConcurrency`, the store stays live) until the concurrency runtime lands.
+
 ### Hosting an extension
 
 **The world's types.** Each WIT type is a C++ type with a `TypeOf` row: records, enums and flags by
@@ -856,6 +863,17 @@ Every cap a component, its store and its calls are held to, with its default:
 - `maxCoreMatchingSteps` (10000000): steps of all core instantiations of one validation: one per import looked up and matched, and per export or inline export measured, plus one per 64 bytes of the names its lookups compare.
 - `maxNestedCalls` (80): invocations in progress at once in one ComponentStore's core store: the outermost component call and each hop back into a guest; one more traps CallStackExhausted.
 - `maxHostOwns` (1000000): owns one ComponentStore's host holds at once, each lifted to a host function or a call's caller or made by hostResource(); one more fails the call ResourceExhausted.
+- `maxTasks` (10000): live tasks of one ComponentStore and their implicit threads, a host-initiated root waiting for a fiber included; one more traps LimitExceeded.
+- `maxWaitables` (1000000): live waitables of one ComponentStore: subtasks and stream and future ends together.
+- `maxWaitableSets` (10000): live waitable sets of one ComponentStore.
+- `maxErrorContexts` (100000): live error contexts of one ComponentStore, which are not waitables and are counted apart.
+- `maxStreams` (100000): live stream and future pairs of one ComponentStore, each pair one however many of its ends live.
+- `maxPendingHostCalls` (10000): host Tasks one ComponentStore has in flight, each an async host function a guest called.
+- `maxBackgroundHostTasks` (10000): host tasks one ComponentStore owns, each spawn()ed by a host function.
+- `maxFibers` (256): live fiber stacks of one ComponentStore, pooled ones included; a guest-initiated entry past it traps, a host-initiated root waits for one.
+- `fiberStackBytes` (1114112): usable bytes of one fiber stack, guard pages aside: the engine's native stack grant plus the host's reserve, so a store reserves at most maxFibers x fiberStackBytes of them.
+- `maxConcurrencyStateBytes` (67108864): host bytes of one ComponentStore's concurrency records: tasks, threads, waitables, stream and future ends and execution chains.
+- `maxErrorContextMessageBytes` (4096): bytes of one error context's debug message, truncated to it at a UTF-8 boundary.
 <!-- component-limits:end -->
 
 The block is generated from `component::LimitTable` and `ComponentLimits {}`; `Limits.docsMatchTable`

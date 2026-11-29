@@ -5,6 +5,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -13,6 +14,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -263,6 +265,62 @@ TEST_CASE("ComponentStore.refusalsBeforeTheFirstStepDoNotLockDown")
         CHECK(failure.kind == InstantiationFailureKind::EngineMismatch);
         CHECK(store.state() == StoreState::Live);
         CHECK(store.resources().instances().size() == 0);
+    }
+    SECTION("a component that needs the concurrency runtime")
+    {
+        // Validation admits 🔀, which these synchronous steps do not run yet: an `async` type crossed
+        // either way, an `async` option, or a concurrency built-in is refused before the first step.
+        auto const asyncType = [](ComponentBuilder& builder) {
+            return builder.type(
+                TypeDefinition { .type = isoline::component::binary::FunctionTypeDefinition {
+                                     .asyncness = isoline::component::binary::Asyncness::Async,
+                                     .params = {},
+                                     .result = std::nullopt } });
+        };
+        auto liftedAsync = ComponentBuilder {};
+        auto const instance = liftedAsync.coreInstantiate(liftedAsync.coreModule(identityModule()), {});
+        std::ignore = liftedAsync.canonLift(
+            liftedAsync.aliasCoreExport(instance, "id", CoreSort::Func),
+            {},
+            liftedAsync.type(TypeDefinition { .type = isoline::component::binary::FunctionTypeDefinition {
+                                                  .asyncness = isoline::component::binary::Asyncness::Async,
+                                                  .params = { isoline::component::binary::LabeledType {
+                                                      .label = "x", .type = PrimitiveValueType::U32 } },
+                                                  .result = PrimitiveValueType::U32 } }));
+        auto loweredAsync = ComponentBuilder {};
+        std::ignore = loweredAsync.canonLower(
+            loweredAsync.import("f", ExternDesc { .sort = Sort::Func, .index = asyncType(loweredAsync) }),
+            {});
+        auto asyncOption = ComponentBuilder {};
+        std::ignore = asyncOption.canonLower(
+            asyncOption.import("f", ExternDesc { .sort = Sort::Func, .index = asyncType(asyncOption) }),
+            { isoline::component::binary::CanonOption {
+                .kind = isoline::component::binary::CanonOptionKind::Async, .index = 0 } });
+        auto builtin = ComponentBuilder {};
+        std::ignore = builtin.canon(isoline::component::binary::CanonDefinition {
+            .builtin = isoline::component::binary::CanonBuiltin::BackpressureInc,
+            .immediates = {},
+            .options = {},
+            .result = std::nullopt });
+        // A nested component's definitions count though the root never instantiates it.
+        auto nestedBuiltin = ComponentBuilder {};
+        std::ignore = nestedBuiltin.nested(builtin);
+        // The refusal comes before the imports are looked at, so none is given.
+        auto const cases = std::to_array<std::pair<std::string_view, ComponentBuilder const*>>({
+            { "an async lift", &liftedAsync },
+            { "an async-typed lower", &loweredAsync },
+            { "an async option", &asyncOption },
+            { "a concurrency built-in", &builtin },
+            { "a nested component's concurrency built-in", &nestedBuiltin },
+        });
+        for (auto const& [name, component]: cases)
+        {
+            INFO(name);
+            auto harness = Harness { component->build(), HarnessOptions { .engine = engine } };
+            CHECK(failureOf(harness.instantiate()).kind == InstantiationFailureKind::RequiresConcurrency);
+            CHECK(harness.store->state() == StoreState::Live);
+            CHECK(harness.store->resources().instances().size() == 0);
+        }
     }
     SECTION("missing imports")
     {

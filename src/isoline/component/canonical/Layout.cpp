@@ -391,26 +391,59 @@ std::expected<LayoutTable, LayoutError> computeLayouts(types::TypeArena const& a
     return table.extend(arena).transform([&] { return std::move(table); });
 }
 
+namespace
+{
+    /// Whether a function's parameters fit @p maxFlat flat core values.
+    /// @param layouts The layouts of the arena that holds @p function's types.
+    /// @param function A function type.
+    /// @param maxFlat MaxFlatParams or MaxFlatAsyncParams: a layout's flat list holds at most
+    ///                MaxFlatParams + 1 entries, enough to tell either from more.
+    /// @return Fits when the parameters' flattenings, concatenated, are at most @p maxFlat long.
+    [[nodiscard]] FlatShape flatParamsWithin(LayoutTable const& layouts,
+                                             types::FunctionTypeInfo const& function,
+                                             std::size_t maxFlat)
+    {
+        auto count = std::size_t { 0 };
+        for (auto const& [label, param]: function.params)
+        {
+            count += layouts[param].flat.size();
+            if (count > maxFlat)
+                return FlatShape::Overflows;
+        }
+        return FlatShape::Fits;
+    }
+} // namespace
+
 FlatShape flatParamsShape(LayoutTable const& layouts, types::FunctionTypeInfo const& function)
 {
-    auto count = std::size_t { 0 };
-    for (auto const& [label, param]: function.params)
-    {
-        count += layouts[param].flat.size();
-        if (count > MaxFlatParams)
-            return FlatShape::Overflows;
-    }
-    return FlatShape::Fits;
+    return flatParamsShape(layouts, function, FlattenContext::Lift, CallStyle::Synchronous);
+}
+
+FlatShape flatParamsShape(LayoutTable const& layouts,
+                          types::FunctionTypeInfo const& function,
+                          FlattenContext context,
+                          CallStyle style)
+{
+    // definitions.py:1749 flatten_functype: only an async lower passes fewer than MaxFlatParams.
+    auto const isAsyncLower = style != CallStyle::Synchronous && context == FlattenContext::Lower;
+    return flatParamsWithin(layouts, function, isAsyncLower ? MaxFlatAsyncParams : MaxFlatParams);
 }
 
 CoreSignature flattenFunction(LayoutTable const& layouts,
                               types::FunctionTypeInfo const& function,
                               FlattenContext context)
 {
-    // definitions.py's flatten_functype, synchronous, with 32-bit addresses.
-    Require(function.asyncness == binary::Asyncness::Sync);
+    return flattenFunction(layouts, function, context, CallStyle::Synchronous);
+}
+
+CoreSignature flattenFunction(LayoutTable const& layouts,
+                              types::FunctionTypeInfo const& function,
+                              FlattenContext context,
+                              CallStyle style)
+{
+    // definitions.py:1749 flatten_functype, with 32-bit addresses.
     auto signature = CoreSignature {};
-    if (flatParamsShape(layouts, function) == FlatShape::Overflows)
+    if (flatParamsShape(layouts, function, context, style) == FlatShape::Overflows)
         signature.params = { CoreValueKind::I32 };
     else
     {
@@ -420,16 +453,35 @@ CoreSignature flattenFunction(LayoutTable const& layouts,
             signature.params.insert(signature.params.end(), flat.begin(), flat.end());
         }
     }
-    if (!function.result)
-        return signature;
-    auto const& flat = layouts[*function.result].flat;
-    if (flat.size() <= MaxFlatResults)
-        signature.results = flat;
-    else if (context == FlattenContext::Lift)
-        signature.results = { CoreValueKind::I32 };
-    else
-        signature.params.push_back(CoreValueKind::I32);
-    return signature;
+    switch (style)
+    {
+        case CallStyle::Synchronous: {
+            if (!function.result)
+                return signature;
+            auto const& flat = layouts[*function.result].flat;
+            if (flat.size() <= MaxFlatResults)
+                signature.results = flat;
+            else if (context == FlattenContext::Lift)
+                signature.results = { CoreValueKind::I32 };
+            else
+                signature.params.push_back(CoreValueKind::I32);
+            return signature;
+        }
+        case CallStyle::AsyncCallback:
+        case CallStyle::AsyncStackful:
+            if (context == FlattenContext::Lower)
+            {
+                // The result is written through a pointer; the call returns the packed subtask state.
+                if (function.result)
+                    signature.params.push_back(CoreValueKind::I32);
+                signature.results = { CoreValueKind::I32 };
+            }
+            else if (style == CallStyle::AsyncCallback)
+                signature.results = { CoreValueKind::I32 };
+            return signature;
+    }
+    Require(false);
+    return signature; // uncovered(exhaustive-switch)
 }
 
 } // namespace isoline::component::canonical

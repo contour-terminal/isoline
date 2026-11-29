@@ -44,7 +44,7 @@ constexpr auto CorpusDirectories = std::to_array<std::string_view>({
 {
     auto features = isoline::component::ComponentFeatureSet::defaults();
     for (auto const& row: isoline::component::ComponentFeatureTable)
-        if (row.p11 != isoline::component::Implementation::Refused)
+        if (row.implementation != isoline::component::Implementation::Refused)
             features = features.with(row.feature);
     return features;
 }

@@ -237,15 +237,6 @@ Bytes minimalImmediates(CanonBuiltinRow const& row)
     return bytes;
 }
 
-/// The number of immediates of @p row's shape that CanonDefinition::immediates stores.
-std::size_t storedImmediates(CanonBuiltinRow const& row)
-{
-    return static_cast<std::size_t>(std::ranges::count_if(row.shape, [](Immediate kind) {
-        return kind == Immediate::Index || kind == Immediate::CoreValueType || kind == Immediate::Async
-               || kind == Immediate::Shared;
-    }));
-}
-
 } // namespace
 
 TEST_CASE("Decoder.layerOf")
@@ -939,7 +930,7 @@ TEST_CASE("Decoder.everyCanonRowDecodes")
         appendBytes(literal, expected.bytes);
         // The shape's smallest encoding is Binary.md's, for the rows P11 refuses too.
         CHECK(minimalImmediates(row) == literal);
-        CHECK(storedImmediates(row) == expected.stored);
+        CHECK(isoline::component::binary::storedImmediateCount(row.shape) == expected.stored);
         auto element = Bytes { std::byte { row.opcode } };
         appendBytes(element, literal);
         // Every row decodes whatever the set, as wasmparser's reader reads it: its gate is
@@ -952,6 +943,30 @@ TEST_CASE("Decoder.everyCanonRowDecodes")
             CHECK(canon.options.empty());
         }
     }
+}
+
+TEST_CASE("Decoder.storedImmediate")
+{
+    using isoline::component::binary::storedImmediate;
+    // ImmediateTable's stored column places each immediate: the Index before the Async.
+    auto const cancel = CanonDefinition { .builtin = CanonBuiltin::StreamCancelRead,
+                                          .immediates = { 5, 1 },
+                                          .options = {},
+                                          .result = std::nullopt };
+    CHECK(storedImmediate(cancel, Immediate::Index) == 5U);
+    CHECK(storedImmediate(cancel, Immediate::Async) == 1U);
+    // A shape without the immediate has none, and so has a definition storing fewer than its shape.
+    CHECK_FALSE(storedImmediate(cancel, Immediate::CoreValueType).has_value());
+    auto const truncated = CanonDefinition {
+        .builtin = CanonBuiltin::StreamCancelRead, .immediates = { 5 }, .options = {}, .result = std::nullopt
+    };
+    CHECK_FALSE(storedImmediate(truncated, Immediate::Async).has_value());
+    // Options and the sort byte take no entry: lift's core function is its first.
+    auto const lift = CanonDefinition {
+        .builtin = CanonBuiltin::Lift, .immediates = { 7, 2 }, .options = {}, .result = std::nullopt
+    };
+    CHECK(storedImmediate(lift, Immediate::Index) == 7U);
+    CHECK_FALSE(isoline::component::binary::isStored(Immediate::Options));
 }
 
 TEST_CASE("Decoder.canonTableSortedAndComplete")
@@ -1149,7 +1164,7 @@ TEST_CASE("Decoder.asyncFunctionTypeDecoded")
     auto const type = typeOf(async, ComponentFeatureSet::wasi03());
     REQUIRE(std::holds_alternative<FunctionTypeDefinition>(type.type));
     CHECK(std::get<FunctionTypeDefinition>(type.type).asyncness == Asyncness::Async);
-    // Without 🔀 too: the gate is validation's (Validator.asyncRefusedUntilP12).
+    // Without 🔀 too: the gate is validation's (Validator.gatesRefusedAtValidation).
     CHECK(typeOf(async, ComponentFeatureSet::defaults()) == type);
 }
 

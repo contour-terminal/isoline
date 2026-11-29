@@ -349,6 +349,9 @@ enum class InstantiationFailureKind : uint8_t
     Trap,                ///< A trap: a start function's lowered import, a built-in, a resource type cap.
     HostFailure,         ///< A host function a start function called failed.
     HostMemoryExhausted, ///< The host ran out of memory.
+    /// The component needs the concurrency runtime (runtime::ConcurrencyNeed::Required), which P12 runs
+    /// once its tasks, waitables and streams exist: nothing ran.
+    RequiresConcurrency,
 };
 
 /// A failed instantiation. Every failure after the first executed step locked the store down.

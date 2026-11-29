@@ -88,8 +88,10 @@ class IBuiltinHost
 /// Whether P11 runs a canonical built-in (R6: the refusal is zero).
 enum class BuiltinSupport : uint8_t
 {
-    Unimplemented, ///< Validation refuses it (🔀, 🧵, 📝 and ➡️ rows): P12 implements it.
-    Implemented,   ///< Instantiation makes a core function of it.
+    /// P12 implements it: validation refuses its 🧵 and ➡️ rows, and instantiation refuses a component
+    /// holding one of its 🔀 or 📝 rows (InstantiationFailureKind::RequiresConcurrency).
+    Unimplemented,
+    Implemented, ///< Instantiation makes a core function of it.
 };
 
 /// What a built-in's core function is made for: its store, the instance that defines it, and the

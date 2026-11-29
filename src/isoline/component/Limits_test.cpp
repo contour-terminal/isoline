@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -68,11 +69,67 @@ TEST_CASE("Limits.valuesReadTheirField")
     limits.maxCoreMatchingSteps = 26;
     limits.maxNestedCalls = 27;
     limits.maxHostOwns = 28;
+    limits.maxTasks = 29;
+    limits.maxWaitables = 30;
+    limits.maxWaitableSets = 31;
+    limits.maxErrorContexts = 32;
+    limits.maxStreams = 33;
+    limits.maxPendingHostCalls = 34;
+    limits.maxBackgroundHostTasks = 35;
+    limits.maxFibers = 36;
+    limits.fiberStackBytes = 37;
+    limits.maxConcurrencyStateBytes = 38;
+    limits.maxErrorContextMessageBytes = 39;
     for (auto const& row: LimitTable)
         CHECK(limitValue(limits, row.limit) == static_cast<uint64_t>(row.limit) + 1);
 
     CHECK(limitValue(ComponentLimits {}, ComponentLimit::ComponentBytes) == uint64_t { 256 } << 20);
     CHECK(limitValue(ComponentLimits {}, ComponentLimit::Nesting) == 100);
+}
+
+TEST_CASE("Limits.p12RowsPublished")
+{
+    // The concurrency caps (spec §7), appended in this order, each a row of its own: the one source of
+    // the fiber configuration (FiberStackConfig derives from maxFibers and fiberStackBytes).
+    struct Expected
+    {
+        ComponentLimit limit;
+        std::string_view name;
+        uint64_t value;
+    };
+    auto const expected = std::to_array<Expected>({
+        { .limit = ComponentLimit::Tasks, .name = "maxTasks", .value = 10'000 },
+        { .limit = ComponentLimit::Waitables, .name = "maxWaitables", .value = 1'000'000 },
+        { .limit = ComponentLimit::WaitableSets, .name = "maxWaitableSets", .value = 10'000 },
+        { .limit = ComponentLimit::ErrorContexts, .name = "maxErrorContexts", .value = 100'000 },
+        { .limit = ComponentLimit::Streams, .name = "maxStreams", .value = 100'000 },
+        { .limit = ComponentLimit::PendingHostCalls, .name = "maxPendingHostCalls", .value = 10'000 },
+        { .limit = ComponentLimit::BackgroundHostTasks, .name = "maxBackgroundHostTasks", .value = 10'000 },
+        { .limit = ComponentLimit::Fibers, .name = "maxFibers", .value = 256 },
+        { .limit = ComponentLimit::FiberStackBytes,
+          .name = "fiberStackBytes",
+          .value = (uint64_t { 1 } << 20) + (uint64_t { 64 } << 10) },
+        { .limit = ComponentLimit::ConcurrencyStateBytes,
+          .name = "maxConcurrencyStateBytes",
+          .value = uint64_t { 64 } << 20 },
+        { .limit = ComponentLimit::ErrorContextMessageBytes,
+          .name = "maxErrorContextMessageBytes",
+          .value = 4096 },
+    });
+    CHECK(static_cast<std::size_t>(expected.front().limit) == 28);
+    CHECK(expected.back().limit == isoline::component::LastComponentLimit);
+    for (auto const& entry: expected)
+    {
+        INFO(entry.name);
+        auto const& row = isoline::component::limitRow(entry.limit);
+        CHECK(row.name == entry.name);
+        CHECK_FALSE(row.rule.empty());
+        CHECK_FALSE(row.message.empty());
+        CHECK(limitValue(ComponentLimits {}, entry.limit) == entry.value);
+    }
+    // Waitables and error contexts are counted apart: an error context is no waitable (M12).
+    CHECK(isoline::component::limitRow(ComponentLimit::ErrorContexts).rule.contains("not waitables"));
+    CHECK(limitMessage(ComponentLimit::Fibers, 256) == "fibers exceed the limit of 256");
 }
 
 TEST_CASE("Limits.messages")

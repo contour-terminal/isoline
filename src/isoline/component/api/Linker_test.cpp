@@ -342,6 +342,37 @@ TEST_CASE("Linker.typeMismatchNamed")
     }
 }
 
+TEST_CASE("Linker.asyncImportRefusesSyncDefinition")
+{
+    // A host function is sync (FunctionTypeSpec has no asyncness): an `async` import refuses it, named or
+    // unnamed, in wasm-tools' words, which name the provided function's asyncness first.
+    auto harness = ApiHarness {};
+    auto builder = ComponentBuilder {};
+    std::ignore = builder.import(
+        "f",
+        ExternDesc { .sort = Sort::Func,
+                     .index = builder.type(TypeDefinition {
+                         .type = FunctionTypeDefinition {
+                             .asyncness = Asyncness::Async,
+                             .params = { LabeledType { .label = "p0", .type = PrimitiveValueType::U32 } },
+                             .result = PrimitiveValueType::U32 } }) });
+    auto const component = harness.load(builder.build());
+    for (auto const names: { ParameterNames::Named, ParameterNames::Unnamed })
+    {
+        auto linker = Linker { ComponentConfig {} };
+        require(linker.defineFunction(
+            "f",
+            FunctionTypeSpec { .params = { { "p0", primitive(linker, ValueKind::U32) } },
+                               .result = primitive(linker, ValueKind::U32),
+                               .names = names },
+            constantFunction(1)));
+        auto const outcome = outcomeOf(linker, component);
+        auto const* mismatch = std::get_if<TypeMismatch>(&outcome);
+        REQUIRE(mismatch != nullptr);
+        CHECK(mismatch->detail == "expected sync function, found async function");
+    }
+}
+
 TEST_CASE("Linker.instanceExportsAreChecked")
 {
     // An instance's exports are matched one by one: a missing one, and one of another type, name the

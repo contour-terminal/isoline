@@ -26,11 +26,13 @@ namespace
     // The accessor forms after their gate are unreachable while 📡 is refused: wasm-tools refuses a
     // `[constructor]` with an accessor (names.rs:938-945), and canonicalizes `[set]` apart from `[get]`
     // (names.rs:526-551). Implementing 📡 adds both here, and the accessor rules of Binary.md.
-    static_assert(componentFeatureRow(ComponentFeature::GettersSetters).p11 != Implementation::Implemented,
+    static_assert(componentFeatureRow(ComponentFeature::GettersSetters).implementation
+                      != Implementation::Implemented,
                   "implementing accessors needs their name rules here");
     // Nested namespaces and projections (🪺) parse only under their feature; while it is refused they
     // fail the grammar exactly as wasm-tools reports them without it.
-    static_assert(componentFeatureRow(ComponentFeature::NestedNamespaces).p11 != Implementation::Implemented,
+    static_assert(componentFeatureRow(ComponentFeature::NestedNamespaces).implementation
+                      != Implementation::Implemented,
                   "implementing nested names needs their grammar here");
 
     constexpr auto ConstructorPrefix = std::string_view { "[constructor]" };

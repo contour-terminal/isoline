@@ -107,10 +107,48 @@ if(ISOLINE_TESTING)
     else()
         target_sources(isoline_component_test PRIVATE runtime/testing/StackThreadPosix.cpp)
     endif()
+    # The suite runs as one ctest entry per group of test-name prefixes, a module's directory each, so that
+    # ctest runs them in parallel and each has a timeout of its own: whole, it takes about seven minutes under
+    # ASan on a loaded machine. Each row is `name|prefixes`; "rest" runs every case no row names. The
+    # [memory] cases run apart (below), and hidden cases only by name.
+    set(isolineComponentTestGroups
+        "validate|Validator,Subtyping,Names,CoreTypes"
+        "binary|Decoder,Encoder,Component,Builder,TypeArena"
+        "typed|Typed"
+        "calls|Calls,Linker,Extension,HostFunctions,HostResources"
+        "runtime|ComponentStore,ComponentPlan,Handles,HandleTable,Resources,ResourceTypeTable,Builtins"
+        "canonical|Values,LiftLower,Strings,Lists,Layout,Flatten,Trap,ChargedVector,LiveBytesBudget,ScratchPool"
+        "text|ComponentReader,ComponentWriter,Forms,TopLevel")
+    # Measured under ASan with `ctest -j6` on a loaded, niced machine: text 208 s (its mutation sweep 95 s
+    # alone), canonical 151 s, binary 69 s, the others under 45 s; wine runs the whole binary in 140 s. Ten
+    # minutes leave room for a slower runner, fifteen for an emulator.
+    set(isolineComponentTestTimeout 600)
+    if(CMAKE_CROSSCOMPILING_EMULATOR)
+        set(isolineComponentTestTimeout 900)
+    endif()
+    # Catch2 joins its arguments with spaces into one filter, where a space ANDs and a comma ORs, binding
+    # looser: so each prefix carries its own exclusions, `P.* ~[memory] ~[.],Q.* ~[memory] ~[.]`. The escaped
+    # `\;` keeps a prefix's three arguments one entry of `names` until the join, which add_test splits again.
+    set(isolineComponentRest "~[memory]")
+    foreach(group IN LISTS isolineComponentTestGroups)
+        string(REPLACE "|" ";" fields "${group}")
+        list(GET fields 0 groupName)
+        list(GET fields 1 prefixes)
+        string(REPLACE "," ";" prefixes "${prefixes}")
+        set(names "")
+        foreach(prefix IN LISTS prefixes)
+            list(APPEND names "${prefix}.*\;~[memory]\;~[.]")
+            list(APPEND isolineComponentRest "~${prefix}.*")
+        endforeach()
+        list(JOIN names "," names)
+        add_test(NAME isoline_component_test_${groupName} COMMAND isoline_component_test ${names})
+        set_tests_properties(isoline_component_test_${groupName} PROPERTIES LABELS unit
+                             TIMEOUT ${isolineComponentTestTimeout})
+    endforeach()
+    add_test(NAME isoline_component_test_rest COMMAND isoline_component_test ${isolineComponentRest})
+    set_tests_properties(isoline_component_test_rest PROPERTIES LABELS unit TIMEOUT ${isolineComponentTestTimeout})
     # The [memory] cases (a hostile guest's lying lengths) run apart, under a hard memory cap, so that a
     # broken bound fails small instead of starving a shared machine.
-    add_test(NAME isoline_component_test COMMAND isoline_component_test "~[memory]")
-    set_tests_properties(isoline_component_test PROPERTIES LABELS unit TIMEOUT 600)
     isoline_add_capped_test(NAME isoline_component_test_memory TARGET isoline_component_test LABELS unit
                             ARGS "[memory]")
     # The guide's generated blocks are checked against their tables (CallError.docsMatchTable).

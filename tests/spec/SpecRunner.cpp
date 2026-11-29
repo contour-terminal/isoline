@@ -463,6 +463,9 @@ namespace
         { .kind = component::runtime::InstantiationFailureKind::HostMemoryExhausted,
           .stage = Stage::Harness,
           .text = "host out of memory" },
+        { .kind = component::runtime::InstantiationFailureKind::RequiresConcurrency,
+          .stage = Stage::Harness,
+          .text = "component needs the concurrency runtime" },
     });
 
     static_assert(
@@ -473,7 +476,7 @@ namespace
                     return false;
             return index
                    == static_cast<std::size_t>(
-                          component::runtime::InstantiationFailureKind::HostMemoryExhausted)
+                          component::runtime::InstantiationFailureKind::RequiresConcurrency)
                           + 1;
         }(),
         "InstantiationStages holds one row per InstantiationFailureKind, at the index of its enumerator");

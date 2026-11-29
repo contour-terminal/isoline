@@ -888,7 +888,7 @@ SKIP_REASON_TABLE = ROOT / "tests" / "spec" / "SpecCheck.hpp"
 
 # The component feature row of Features.hpp: its emoji, its wasm-tools name and how far Isoline implements it.
 FEATURE_ROW = re.compile(r'\.gate = "(?P<gate>[^"]+)",\s*\.name = "(?P<name>[^"]+)",\s*'
-                         r'\.p11 = Implementation::(?P<implementation>\w+)')
+                         r'\.implementation = Implementation::(?P<implementation>\w+)')
 
 
 class Gate:

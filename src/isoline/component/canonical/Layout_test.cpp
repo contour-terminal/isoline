@@ -16,6 +16,7 @@
 
 using isoline::component::ComponentLimits;
 using isoline::component::binary::CoreValueKind;
+using isoline::component::canonical::CallStyle;
 using isoline::component::canonical::computeLayouts;
 using isoline::component::canonical::CoreSignature;
 using isoline::component::canonical::FlatShape;
@@ -26,6 +27,7 @@ using isoline::component::canonical::LayoutErrorCode;
 using isoline::component::canonical::layoutMessage;
 using isoline::component::canonical::LayoutTable;
 using isoline::component::canonical::MaxFlagLabels;
+using isoline::component::canonical::MaxFlatAsyncParams;
 using isoline::component::canonical::MaxFlatParams;
 using isoline::component::canonical::MaxValueByteSize;
 using isoline::component::canonical::PointerContent;
@@ -387,6 +389,99 @@ TEST_CASE("Layout.flattenFunctionSpills")
           == CoreSignature { .params = { I32, I32 }, .results = {} });
     CHECK(flattenFunction(layouts, functionOf({}, u32), FlattenContext::Lower)
           == CoreSignature { .params = {}, .results = { I32 } });
+}
+
+TEST_CASE("Flatten.asyncLowerSpillsAfterFour")
+{
+    // definitions.py:1772-1777: an async lower passes MaxFlatAsyncParams flat values, else one pointer;
+    // a result goes out through a pointer passed last, and the call returns the packed subtask state.
+    auto types = Types {};
+    auto const u32 = types.primitive(ValueKind::U32);
+    auto const pair = types.tuple({ u32, u32 });
+    auto const layouts = types.layouts();
+    for (auto const style: { CallStyle::AsyncCallback, CallStyle::AsyncStackful })
+    {
+        auto const four = functionOf(std::vector<TypeId>(MaxFlatAsyncParams, u32), std::nullopt);
+        CHECK(flattenFunction(layouts, four, FlattenContext::Lower, style)
+              == CoreSignature { .params = std::vector(4, I32), .results = { I32 } });
+        auto const five = functionOf(std::vector<TypeId>(MaxFlatAsyncParams + 1, u32), std::nullopt);
+        CHECK(flattenFunction(layouts, five, FlattenContext::Lower, style)
+              == CoreSignature { .params = { I32 }, .results = { I32 } });
+        // A scalar result is no exception: every result of an async lower is written through memory.
+        CHECK(flattenFunction(layouts, functionOf({ u32 }, u32), FlattenContext::Lower, style)
+              == CoreSignature { .params = { I32, I32 }, .results = { I32 } });
+        CHECK(flattenFunction(
+                  layouts, functionOf(std::vector<TypeId>(5, u32), pair), FlattenContext::Lower, style)
+              == CoreSignature { .params = { I32, I32 }, .results = { I32 } });
+        CHECK(flattenFunction(layouts, functionOf({}, std::nullopt), FlattenContext::Lower, style)
+              == CoreSignature { .params = {}, .results = { I32 } });
+    }
+}
+
+TEST_CASE("Flatten.asyncLiftCallbackResultsI32")
+{
+    // definitions.py:1765-1771: an async lift takes its parameters as a synchronous one does, its
+    // result going to task.return; a callback lift returns the packed callback code, a stackful nothing.
+    auto types = Types {};
+    auto const u32 = types.primitive(ValueKind::U32);
+    auto const pair = types.tuple({ u32, u32 });
+    auto const layouts = types.layouts();
+    auto const withResult = functionOf({ u32 }, pair);
+    CHECK(flattenFunction(layouts, withResult, FlattenContext::Lift, CallStyle::AsyncCallback)
+          == CoreSignature { .params = { I32 }, .results = { I32 } });
+    CHECK(flattenFunction(layouts, withResult, FlattenContext::Lift, CallStyle::AsyncStackful)
+          == CoreSignature { .params = { I32 }, .results = {} });
+    auto const sixteen = functionOf(std::vector<TypeId>(MaxFlatParams, u32), u32);
+    CHECK(flattenFunction(layouts, sixteen, FlattenContext::Lift, CallStyle::AsyncCallback).params
+          == std::vector(16, I32));
+    auto const seventeen = functionOf(std::vector<TypeId>(MaxFlatParams + 1, u32), u32);
+    CHECK(flattenFunction(layouts, seventeen, FlattenContext::Lift, CallStyle::AsyncCallback)
+          == CoreSignature { .params = { I32 }, .results = { I32 } });
+    CHECK(flattenFunction(layouts, seventeen, FlattenContext::Lift, CallStyle::AsyncStackful)
+          == CoreSignature { .params = { I32 }, .results = {} });
+}
+
+TEST_CASE("Flatten.syncUnchanged")
+{
+    // Every signature Layout.matchesReferenceFlattening and Layout.flattenFunctionSpills check flattens
+    // the same through the CallStyle overload, and an `async` type called synchronously as a sync one.
+    auto types = Types {};
+    auto const u8 = types.primitive(ValueKind::U8);
+    auto const u32 = types.primitive(ValueKind::U32);
+    auto const f32 = types.primitive(ValueKind::F32);
+    auto const f64 = types.primitive(ValueKind::F64);
+    auto const tupleF32 = types.tuple({ f32 });
+    auto const tupleF32F32 = types.tuple({ f32, f32 });
+    auto const tupleU8U8 = types.tuple({ u8, u8 });
+    auto const pair = types.tuple({ u32, u32 });
+    auto const wide = types.repeated(u32, 17);
+    auto const layouts = types.layouts();
+    auto const seventeen = std::vector<TypeId>(17, u8);
+    auto const functions = std::vector<FunctionTypeInfo> {
+        functionOf({ u8, f32, f64 }, std::nullopt),
+        functionOf({ u8, f32, f64 }, f32),
+        functionOf({ u8, f32, f64 }, u8),
+        functionOf({ u8, f32, f64 }, tupleF32),
+        functionOf({ u8, f32, f64 }, tupleF32F32),
+        functionOf(seventeen, std::nullopt),
+        functionOf(seventeen, tupleU8U8),
+        functionOf(std::vector<TypeId>(16, u32), std::nullopt),
+        functionOf({ wide }, std::nullopt),
+        functionOf({ u32 }, pair),
+        functionOf(std::vector<TypeId>(17, u32), pair),
+        functionOf({}, u32),
+    };
+    for (auto const& function: functions)
+    {
+        for (auto const context: { FlattenContext::Lift, FlattenContext::Lower })
+        {
+            auto const synchronous = flattenFunction(layouts, function, context);
+            CHECK(flattenFunction(layouts, function, context, CallStyle::Synchronous) == synchronous);
+            auto asyncType = function;
+            asyncType.asyncness = isoline::component::binary::Asyncness::Async;
+            CHECK(flattenFunction(layouts, asyncType, context, CallStyle::Synchronous) == synchronous);
+        }
+    }
 }
 
 TEST_CASE("Layout.elementSize64Boundary")

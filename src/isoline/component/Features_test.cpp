@@ -9,6 +9,7 @@
 
 using isoline::component::ComponentFeature;
 using isoline::component::ComponentFeatureCount;
+using isoline::component::componentFeatureRow;
 using isoline::component::ComponentFeatureSet;
 using isoline::component::ComponentFeatureTable;
 using isoline::component::decodeAdmits;
@@ -69,22 +70,36 @@ TEST_CASE("Features.namesAreWasmToolsFlags")
     }
 }
 
-TEST_CASE("Features.p11Support")
+TEST_CASE("Features.p12Rows")
 {
-    // P11 implements what WASI 0.3.2 adopted bar concurrency, decodes async, and refuses the rest.
+    // P12 implements concurrency (🔀 🚝 🚟) and error-context (📝) on top of P11's map and implements;
+    // forward and both threading gates stay refused (D12), and the rest with them.
     for (auto const& row: ComponentFeatureTable)
     {
+        INFO(row.name);
         auto const expected = [&] {
             switch (row.feature)
             {
                 case ComponentFeature::Map:
-                case ComponentFeature::Implements: return Implementation::Implemented;
-                case ComponentFeature::Async: return Implementation::Decoded;
+                case ComponentFeature::Implements:
+                case ComponentFeature::Async:
+                case ComponentFeature::MoreAsyncBuiltins:
+                case ComponentFeature::StackfulAsync:
+                case ComponentFeature::ErrorContext: return Implementation::Implemented;
                 default: return Implementation::Refused;
             }
         }();
-        CHECK(row.p11 == expected);
+        CHECK(row.implementation == expected);
     }
+    for (auto const feature:
+         { ComponentFeature::Forward, ComponentFeature::Threading, ComponentFeature::SharedThreading })
+        CHECK(componentFeatureRow(feature).implementation == Implementation::Refused);
+    // WASI 0.3 is the same set as in P11: error-context stays off in it (D9), and neither 🚝 nor 🚟 is on.
+    CHECK(ComponentFeatureSet::wasi03()
+          == ComponentFeatureSet::defaults()
+                 .with(ComponentFeature::Map)
+                 .with(ComponentFeature::Implements)
+                 .with(ComponentFeature::Async));
     CHECK(ComponentFeatureTable[static_cast<std::size_t>(ComponentFeature::Values)].gate == "🪙");
     CHECK(ComponentFeatureTable[static_cast<std::size_t>(ComponentFeature::Implements)].refusal
           == "the `cm-implements` feature is not active");
@@ -93,9 +108,10 @@ TEST_CASE("Features.p11Support")
 TEST_CASE("Features.admission")
 {
     auto const wasi = ComponentFeatureSet::wasi03();
-    // Decoded: the decoder admits async, the validator does not.
+    // Implemented and enabled: both admit async; implemented but not enabled, neither admits 📝.
     CHECK(decodeAdmits(wasi, ComponentFeature::Async));
-    CHECK_FALSE(validationAdmits(wasi, ComponentFeature::Async));
+    CHECK(validationAdmits(wasi, ComponentFeature::Async));
+    CHECK_FALSE(validationAdmits(wasi, ComponentFeature::ErrorContext));
     // Implemented: both admit it, when the set enables it.
     CHECK(decodeAdmits(wasi, ComponentFeature::Map));
     CHECK(validationAdmits(wasi, ComponentFeature::Map));

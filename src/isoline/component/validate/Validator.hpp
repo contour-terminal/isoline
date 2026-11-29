@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -118,10 +119,20 @@ enum class ValidationErrorCode : uint8_t
     LiftParamsMismatch,
     LiftResultsMismatch,
     CoreFeatureDisabled,
+    AsyncOptionNeedsAsyncType,
+    PostReturnInAsync,
+    CallbackInLower,
+    CallbackSignature,
+    TaskReturnBorrow,
+    OptionNotAllowed,
+    PayloadTypeRequired,
+    PayloadBorrow,
+    StreamOfChar,
+    ContextValueType,
 };
 
 /// The last ValidationErrorCode enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastValidationErrorCode = ValidationErrorCode::CoreFeatureDisabled;
+inline constexpr auto LastValidationErrorCode = ValidationErrorCode::ContextValueType;
 
 /// How a validation error's message is built from its row's text and the error's fields.
 enum class ValidationErrorDetail : uint8_t
@@ -386,6 +397,38 @@ inline constexpr auto ValidationErrorMessages = std::to_array<ValidationErrorRow
     { .code = ValidationErrorCode::CoreFeatureDisabled,
       .text = "core feature not enabled",
       .detail = ValidationErrorDetail::CoreGate },
+    // The concurrency rules (P12): check_asyncness, check_options, check_lower and check_lift
+    // (component.rs:232-445, 2652-2875), the built-ins (1429-2360) and the payload rules (4129-4183).
+    { .code = ValidationErrorCode::AsyncOptionNeedsAsyncType,
+      .text = "the `async` canonical option requires an async function type" },
+    { .code = ValidationErrorCode::PostReturnInAsync,
+      .text = "cannot specify post-return function in async" },
+    { .code = ValidationErrorCode::CallbackInLower,
+      .text = "canonical option `callback` cannot be specified for lowerings" },
+    { .code = ValidationErrorCode::CallbackSignature,
+      .text = "canonical option `callback` uses a core function with an incorrect signature" },
+    { .code = ValidationErrorCode::TaskReturnBorrow,
+      .text = "`task.return` result cannot contain a `borrow` type" },
+    // {0} is the option, {1} the built-in.
+    { .code = ValidationErrorCode::OptionNotAllowed,
+      .text = "cannot specify `{0}` option on `{1}`",
+      .detail = ValidationErrorDetail::Named },
+    // {0} is the built-in, {1} `stream` or `future`.
+    { .code = ValidationErrorCode::PayloadTypeRequired,
+      .text = "`{0}` requires a {1} type",
+      .detail = ValidationErrorDetail::Named },
+    // {0} is `stream` or `future`.
+    { .code = ValidationErrorCode::PayloadBorrow,
+      .text = "`{0}` payload cannot contain a `borrow` type",
+      .detail = ValidationErrorDetail::Named },
+    { .code = ValidationErrorCode::StreamOfChar,
+      .text =
+          "`stream<char>` is not valid at this time, use `stream<u8>` with a defined by encoding instead for "
+          "now" },
+    // {0} is the built-in.
+    { .code = ValidationErrorCode::ContextValueType,
+      .text = "`{0}` only supports `i32` or `i64`",
+      .detail = ValidationErrorDetail::Named },
 });
 
 static_assert(
@@ -503,6 +546,7 @@ enum class GatedForm : uint8_t
     ExternalId,
     AsyncOption,
     Memory64CanonicalMemory,
+    StackfulLift,
 };
 
 /// One row of GatedFormTable: a gated form, its feature, and wasm-tools' refusal of it at that site.
@@ -552,6 +596,9 @@ inline constexpr auto GatedFormTable = std::to_array<GatedFormRow>({
     { .form = GatedForm::Memory64CanonicalMemory, // 4542
       .feature = ComponentFeature::Memory64,
       .text = "64-bit memories require the `cm64` feature to be enabled" },
+    { .form = GatedForm::StackfulLift, // 391
+      .feature = ComponentFeature::StackfulAsync,
+      .text = "requires the component model async stackful feature" },
 });
 
 static_assert(
@@ -563,7 +610,7 @@ static_assert(
                 return false;
             ++index;
         }
-        return index == static_cast<std::size_t>(GatedForm::Memory64CanonicalMemory) + 1;
+        return index == static_cast<std::size_t>(GatedForm::StackfulLift) + 1;
     }(),
     "GatedFormTable must hold one row per GatedForm, at the index of its enumerator");
 
@@ -683,6 +730,7 @@ enum class ResourceNameRule : uint8_t
     StaticResourceUnknown,
     ResourceUnnamed,
     ResourceNameMismatch,
+    ConstructorAsync,
 };
 
 /// One row of ResourceNameRuleMessages: a rule and wasm-tools' text when it is broken.
@@ -712,6 +760,7 @@ inline constexpr auto ResourceNameRuleMessages = std::to_array<ResourceNameRuleR
       .text = "resource used in function does not have a name in this context" },
     { .rule = ResourceNameRule::ResourceNameMismatch,
       .text = "function does not match expected resource name `{0}`" },
+    { .rule = ResourceNameRule::ConstructorAsync, .text = "constructor function cannot be async" },
 });
 
 static_assert(
@@ -723,7 +772,7 @@ static_assert(
                 return false;
             ++index;
         }
-        return index == static_cast<std::size_t>(ResourceNameRule::ResourceNameMismatch) + 1;
+        return index == static_cast<std::size_t>(ResourceNameRule::ConstructorAsync) + 1;
     }(),
     "ResourceNameRuleMessages must hold one row per ResourceNameRule, at the index of its enumerator");
 
@@ -840,6 +889,227 @@ static_assert(
         return true;
     }(),
     "CanonRefusalTable holds one row for each gated canonical built-in, and none for the others");
+
+/// What a concurrency built-in's operand immediate names, checked before its options.
+enum class BuiltinOperand : uint8_t
+{
+    None,    ///< It has none.
+    Stream,  ///< A type index naming a `stream` type (defined_type_at, then its kind).
+    Future,  ///< A type index naming a `future` type.
+    Memory,  ///< A core memory index, a canonical memory (cabi_memory_at).
+    Context, ///< A core value type, `i32` (or 🐘 `i64`), then a context slot.
+};
+
+/// When a concurrency built-in's canonical options must name a `memory` or a `realloc`.
+enum class OptionNeed : uint8_t
+{
+    Never,              ///< Never.
+    WithPayload,        ///< When its stream or future has a payload.
+    WithPointerPayload, ///< When that payload holds a pointer: a string or a list, however deep.
+    Always,             ///< Always.
+};
+
+/// What a concurrency built-in makes of `async`: its `async` immediate or its `async` option.
+enum class AsyncUse : uint8_t
+{
+    None,                 ///< Neither: it has no `async` to give.
+    ImmediateNeedsMore,   ///< 🚝 admits its `async` immediate ("async `x` requires ...").
+    SynchronousNeedsMore, ///< 🚝 admits its options without `async` ("synchronous `x` requires ...").
+    Refused,              ///< Its options may not hold `async` ("cannot specify `async` option on `x`").
+};
+
+/// One core value of a built-in's core signature.
+enum class CoreSlot : uint8_t
+{
+    I32,     ///< An i32.
+    I64,     ///< An i64: a packed pair of stream or future ends.
+    Pointer, ///< An address in the canonical memory, an i32 (🐘 is refused).
+    Context, ///< The context.get/set immediate's core value type.
+};
+
+/// A concurrency built-in's core signature: at most three parameters, at most one result.
+struct BuiltinSignature
+{
+    std::array<CoreSlot, 3> params {}; ///< The parameters, the first paramCount of them.
+    std::size_t paramCount = 0;        ///< How many parameters it has.
+    std::optional<CoreSlot> result {}; ///< The result, if any.
+};
+
+/// One row of AsyncBuiltinTable: how a concurrency built-in is validated, wasmparser 0.263.0's order.
+struct AsyncBuiltinRow
+{
+    binary::CanonBuiltin builtin; ///< The built-in.
+    BuiltinOperand operand;       ///< What its operand immediate names.
+    AsyncUse async;               ///< What its `async` needs.
+    OptionNeed memory;            ///< When its options need a `memory`.
+    OptionNeed realloc;           ///< When its options need a `realloc`.
+    BuiltinSignature signature;   ///< Its core function's type.
+};
+
+/// The signature (params...) -> (result).
+/// @param params The parameters.
+/// @param result The result, if any.
+/// @return The signature.
+[[nodiscard]] consteval BuiltinSignature builtinSignature(std::initializer_list<CoreSlot> params,
+                                                          std::optional<CoreSlot> result = std::nullopt)
+{
+    auto signature = BuiltinSignature { .params = {}, .paramCount = params.size(), .result = result };
+    std::ranges::copy(params, signature.params.begin());
+    return signature;
+}
+
+/// A built-in that takes and gives what its row's signature says and nothing else.
+/// @param builtin The built-in.
+/// @param operand Its operand.
+/// @param signature Its core function's type.
+/// @return Its row.
+[[nodiscard]] consteval AsyncBuiltinRow plainBuiltin(binary::CanonBuiltin builtin,
+                                                     BuiltinOperand operand,
+                                                     BuiltinSignature signature)
+{
+    return AsyncBuiltinRow { .builtin = builtin,
+                             .operand = operand,
+                             .async = AsyncUse::None,
+                             .memory = OptionNeed::Never,
+                             .realloc = OptionNeed::Never,
+                             .signature = signature };
+}
+
+/// Every concurrency built-in Isoline implements but `task.return`, whose result type the validator
+/// lowers as a function's: wasmparser 0.263.0's rules for each (component.rs:1429-2360). Each is checked
+/// in its order: its gate, the 🚝 rule of an `async` immediate, its operand, its options (check_options),
+/// the 🚝 rule of options without `async`, the memory and the realloc it needs, the refusal of `async`,
+/// check_lower; then its core function is the signature's.
+inline constexpr auto AsyncBuiltinTable = std::to_array<AsyncBuiltinRow>({
+    plainBuiltin(binary::CanonBuiltin::BackpressureInc, BuiltinOperand::None, builtinSignature({})),
+    plainBuiltin(binary::CanonBuiltin::BackpressureDec, BuiltinOperand::None, builtinSignature({})),
+    plainBuiltin(binary::CanonBuiltin::TaskCancel, BuiltinOperand::None, builtinSignature({})),
+    plainBuiltin(
+        binary::CanonBuiltin::ContextGet, BuiltinOperand::Context, builtinSignature({}, CoreSlot::Context)),
+    plainBuiltin(
+        binary::CanonBuiltin::ContextSet, BuiltinOperand::Context, builtinSignature({ CoreSlot::Context })),
+    { .builtin = binary::CanonBuiltin::SubtaskCancel,
+      .operand = BuiltinOperand::None,
+      .async = AsyncUse::ImmediateNeedsMore,
+      .memory = OptionNeed::Never,
+      .realloc = OptionNeed::Never,
+      .signature = builtinSignature({ CoreSlot::I32 }, CoreSlot::I32) },
+    plainBuiltin(
+        binary::CanonBuiltin::SubtaskDrop, BuiltinOperand::None, builtinSignature({ CoreSlot::I32 })),
+    plainBuiltin(
+        binary::CanonBuiltin::StreamNew, BuiltinOperand::Stream, builtinSignature({}, CoreSlot::I64)),
+    { .builtin = binary::CanonBuiltin::StreamRead,
+      .operand = BuiltinOperand::Stream,
+      .async = AsyncUse::SynchronousNeedsMore,
+      .memory = OptionNeed::WithPayload,
+      .realloc = OptionNeed::WithPointerPayload,
+      .signature =
+          builtinSignature({ CoreSlot::I32, CoreSlot::Pointer, CoreSlot::Pointer }, CoreSlot::Pointer) },
+    { .builtin = binary::CanonBuiltin::StreamWrite,
+      .operand = BuiltinOperand::Stream,
+      .async = AsyncUse::SynchronousNeedsMore,
+      .memory = OptionNeed::WithPayload,
+      .realloc = OptionNeed::Never,
+      .signature =
+          builtinSignature({ CoreSlot::I32, CoreSlot::Pointer, CoreSlot::Pointer }, CoreSlot::Pointer) },
+    { .builtin = binary::CanonBuiltin::StreamCancelRead,
+      .operand = BuiltinOperand::Stream,
+      .async = AsyncUse::ImmediateNeedsMore,
+      .memory = OptionNeed::Never,
+      .realloc = OptionNeed::Never,
+      .signature = builtinSignature({ CoreSlot::I32 }, CoreSlot::I32) },
+    { .builtin = binary::CanonBuiltin::StreamCancelWrite,
+      .operand = BuiltinOperand::Stream,
+      .async = AsyncUse::ImmediateNeedsMore,
+      .memory = OptionNeed::Never,
+      .realloc = OptionNeed::Never,
+      .signature = builtinSignature({ CoreSlot::I32 }, CoreSlot::I32) },
+    plainBuiltin(binary::CanonBuiltin::StreamDropReadable,
+                 BuiltinOperand::Stream,
+                 builtinSignature({ CoreSlot::I32 })),
+    plainBuiltin(binary::CanonBuiltin::StreamDropWritable,
+                 BuiltinOperand::Stream,
+                 builtinSignature({ CoreSlot::I32 })),
+    plainBuiltin(
+        binary::CanonBuiltin::FutureNew, BuiltinOperand::Future, builtinSignature({}, CoreSlot::I64)),
+    { .builtin = binary::CanonBuiltin::FutureRead,
+      .operand = BuiltinOperand::Future,
+      .async = AsyncUse::SynchronousNeedsMore,
+      .memory = OptionNeed::WithPayload,
+      .realloc = OptionNeed::WithPointerPayload,
+      .signature = builtinSignature({ CoreSlot::I32, CoreSlot::Pointer }, CoreSlot::I32) },
+    { .builtin = binary::CanonBuiltin::FutureWrite,
+      .operand = BuiltinOperand::Future,
+      .async = AsyncUse::SynchronousNeedsMore,
+      .memory = OptionNeed::WithPayload,
+      .realloc = OptionNeed::Never,
+      .signature = builtinSignature({ CoreSlot::I32, CoreSlot::Pointer }, CoreSlot::I32) },
+    { .builtin = binary::CanonBuiltin::FutureCancelRead,
+      .operand = BuiltinOperand::Future,
+      .async = AsyncUse::ImmediateNeedsMore,
+      .memory = OptionNeed::Never,
+      .realloc = OptionNeed::Never,
+      .signature = builtinSignature({ CoreSlot::I32 }, CoreSlot::I32) },
+    { .builtin = binary::CanonBuiltin::FutureCancelWrite,
+      .operand = BuiltinOperand::Future,
+      .async = AsyncUse::ImmediateNeedsMore,
+      .memory = OptionNeed::Never,
+      .realloc = OptionNeed::Never,
+      .signature = builtinSignature({ CoreSlot::I32 }, CoreSlot::I32) },
+    plainBuiltin(binary::CanonBuiltin::FutureDropReadable,
+                 BuiltinOperand::Future,
+                 builtinSignature({ CoreSlot::I32 })),
+    plainBuiltin(binary::CanonBuiltin::FutureDropWritable,
+                 BuiltinOperand::Future,
+                 builtinSignature({ CoreSlot::I32 })),
+    { .builtin = binary::CanonBuiltin::ErrorContextNew,
+      .operand = BuiltinOperand::None,
+      .async = AsyncUse::Refused,
+      .memory = OptionNeed::Always,
+      .realloc = OptionNeed::Never,
+      .signature = builtinSignature({ CoreSlot::Pointer, CoreSlot::Pointer }, CoreSlot::I32) },
+    { .builtin = binary::CanonBuiltin::ErrorContextDebugMessage,
+      .operand = BuiltinOperand::None,
+      .async = AsyncUse::Refused,
+      .memory = OptionNeed::Always,
+      .realloc = OptionNeed::Always,
+      .signature = builtinSignature({ CoreSlot::I32, CoreSlot::Pointer }) },
+    plainBuiltin(
+        binary::CanonBuiltin::ErrorContextDrop, BuiltinOperand::None, builtinSignature({ CoreSlot::I32 })),
+    plainBuiltin(
+        binary::CanonBuiltin::WaitableSetNew, BuiltinOperand::None, builtinSignature({}, CoreSlot::I32)),
+    plainBuiltin(binary::CanonBuiltin::WaitableSetWait,
+                 BuiltinOperand::Memory,
+                 builtinSignature({ CoreSlot::I32, CoreSlot::Pointer }, CoreSlot::I32)),
+    plainBuiltin(binary::CanonBuiltin::WaitableSetPoll,
+                 BuiltinOperand::Memory,
+                 builtinSignature({ CoreSlot::I32, CoreSlot::Pointer }, CoreSlot::I32)),
+    plainBuiltin(
+        binary::CanonBuiltin::WaitableSetDrop, BuiltinOperand::None, builtinSignature({ CoreSlot::I32 })),
+    plainBuiltin(binary::CanonBuiltin::WaitableJoin,
+                 BuiltinOperand::None,
+                 builtinSignature({ CoreSlot::I32, CoreSlot::I32 })),
+    plainBuiltin(
+        binary::CanonBuiltin::ThreadYield, BuiltinOperand::None, builtinSignature({}, CoreSlot::I32)),
+});
+
+static_assert(
+    [] {
+        for (auto const& builtin: binary::CanonBuiltinTable)
+        {
+            auto count = 0;
+            for (auto const& row: AsyncBuiltinTable)
+                count += row.builtin == builtin.builtin ? 1 : 0;
+            auto const implemented =
+                builtin.gate
+                && componentFeatureRow(*builtin.gate).implementation == Implementation::Implemented
+                && builtin.builtin != binary::CanonBuiltin::TaskReturn;
+            if (count != (implemented ? 1 : 0))
+                return false;
+        }
+        return true;
+    }(),
+    "AsyncBuiltinTable holds one row for each gated built-in of an implemented feature but task.return");
 
 /// What a label names, for the texts of the label rules.
 enum class LabelKind : uint8_t

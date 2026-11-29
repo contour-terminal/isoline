@@ -16,6 +16,7 @@
 #include <vector>
 
 #include <isoline/component/binary/Decoder.hpp>
+#include <isoline/component/runtime/Builtins.hpp>
 #include <isoline/meta/Check.hpp>
 
 namespace isoline::component::runtime
@@ -216,6 +217,25 @@ namespace
         ComponentPlan _plan {};
     };
 
+    /// Whether @p step needs the concurrency runtime (ConcurrencyNeed::Required): an `async` option, an
+    /// `async` function type crossed either way, or a built-in the synchronous runtime has no handler for.
+    [[nodiscard]] bool needsConcurrency(validate::ValidatedComponent const& validated, PlanStep const& step)
+    {
+        auto const crossesAsync = [&](types::FunctionTypeId type,
+                                      std::vector<binary::CanonOption> const& options) {
+            return validated.types[type].asyncness == binary::Asyncness::Async
+                   || std::ranges::contains(
+                       options, binary::CanonOptionKind::Async, &binary::CanonOption::kind);
+        };
+        if (auto const* lift = std::get_if<LiftFunction>(&step))
+            return crossesAsync(lift->type, lift->options);
+        if (auto const* lower = std::get_if<LowerFunction>(&step))
+            return crossesAsync(lower->type, lower->options);
+        if (auto const* builtin = std::get_if<DefineBuiltin>(&step))
+            return builtinHandlerRow(builtin->builtin).support == BuiltinSupport::Unimplemented;
+        return false;
+    }
+
 } // namespace
 
 ComponentPlans buildPlans(validate::ValidatedComponent const& validated)
@@ -240,6 +260,9 @@ ComponentPlans buildPlans(validate::ValidatedComponent const& validated)
         }
         auto const index = static_cast<uint32_t>(scope);
         plans.plans.push_back(PlanBuilder { validated, index, ordinals[scope] }.build(component));
+        if (std::ranges::any_of(plans.plans.back().steps,
+                                [&](PlanStep const& step) { return needsConcurrency(validated, step); }))
+            plans.concurrency = ConcurrencyNeed::Required;
     }
     return plans;
 }

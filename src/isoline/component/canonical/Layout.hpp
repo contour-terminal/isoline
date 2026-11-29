@@ -23,8 +23,8 @@ inline constexpr auto MaxFlatParams = 16U;
 /// more are returned through memory.
 inline constexpr auto MaxFlatResults = 1U;
 
-/// The most core parameters an async lowering passes flat (definitions.py's MAX_FLAT_ASYNC_PARAMS).
-/// P12 reads it; P11 flattens synchronous functions only.
+/// The most core parameters an async lowering passes flat (definitions.py's MAX_FLAT_ASYNC_PARAMS);
+/// more spill to one pointer.
 inline constexpr auto MaxFlatAsyncParams = 4U;
 
 /// The most labels a `flags` type has at the pin (definitions.py's alignment_flags asserts
@@ -191,21 +191,59 @@ struct CoreSignature
     bool operator==(CoreSignature const&) const = default;
 };
 
+/// How a function crosses the canonical ABI: definitions.py's `opts.async_`, and for a lift whether it
+/// has a `callback`. A lower flattens alike in both async styles.
+enum class CallStyle : uint8_t
+{
+    Synchronous,   ///< No `async` option: P11's ABI, whatever the function type's asyncness.
+    AsyncCallback, ///< 🔀 `async` with a `callback`: a lift returns the packed callback code.
+    AsyncStackful, ///< 🔀 `async` without one: a 🚟 lift returns nothing; an async lower.
+};
+
 /// Whether a function's parameters fit MaxFlatParams flat core values, or spill to one pointer.
 /// @param layouts The layouts of the arena that holds @p function's types.
 /// @param function A function type.
 /// @return Fits when the parameters' flattenings, concatenated, are at most MaxFlatParams long.
 [[nodiscard]] FlatShape flatParamsShape(LayoutTable const& layouts, types::FunctionTypeInfo const& function);
 
-/// The core signature of a synchronous function (definitions.py's flatten_functype without
-/// `async`): the parameters flat up to MaxFlatParams, else one pointer; the result flat up to
-/// MaxFlatResults, else a pointer, returned by a lift and passed last by a lower.
+/// Whether a function's parameters fit the flat core values a crossing passes them in, or spill to one
+/// pointer: MaxFlatAsyncParams for an async lower, MaxFlatParams for every other crossing.
 /// @param layouts The layouts of the arena that holds @p function's types.
-/// @param function A synchronous function type (checked; P12 flattens async ones).
+/// @param function A function type.
+/// @param context Whether the function is lifted or lowered.
+/// @param style How it is called.
+/// @return Fits when the parameters' flattenings, concatenated, are at most that long.
+[[nodiscard]] FlatShape flatParamsShape(LayoutTable const& layouts,
+                                        types::FunctionTypeInfo const& function,
+                                        FlattenContext context,
+                                        CallStyle style);
+
+/// The core signature of a function called synchronously (definitions.py's flatten_functype without
+/// `async`): the parameters flat up to MaxFlatParams, else one pointer; the result flat up to
+/// MaxFlatResults, else a pointer, returned by a lift and passed last by a lower. The same as
+/// flattenFunction() with CallStyle::Synchronous.
+/// @param layouts The layouts of the arena that holds @p function's types.
+/// @param function A function type, of either asyncness: an `async` type called without the `async`
+///                 option flattens as a synchronous one.
 /// @param context Which way it crosses.
 /// @return Its core signature.
 [[nodiscard]] CoreSignature flattenFunction(LayoutTable const& layouts,
                                             types::FunctionTypeInfo const& function,
                                             FlattenContext context);
+
+/// The core signature of a function (definitions.py:1749 flatten_functype), with 32-bit addresses.
+/// Synchronously as the overload without a style. Async: a lift passes its parameters as a synchronous
+/// one does and returns the packed callback code (AsyncCallback) or nothing (AsyncStackful), its result
+/// going to `task.return`; a lower passes its parameters flat up to MaxFlatAsyncParams, else one
+/// pointer, then a pointer to its result if it has one, and returns the packed subtask state.
+/// @param layouts The layouts of the arena that holds @p function's types.
+/// @param function A function type.
+/// @param context Which way it crosses.
+/// @param style How it is called.
+/// @return Its core signature.
+[[nodiscard]] CoreSignature flattenFunction(LayoutTable const& layouts,
+                                            types::FunctionTypeInfo const& function,
+                                            FlattenContext context,
+                                            CallStyle style);
 
 } // namespace isoline::component::canonical

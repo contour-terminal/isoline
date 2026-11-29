@@ -56,7 +56,9 @@ struct StoreLimits
     uint32_t maxCallDepth = 10'000;
 
     /// The stack values the frames in progress may cost together, host-nested invocations' included,
-    /// before a call traps with CallStackExhausted: about 100 MiB of values.
+    /// before a call traps with CallStackExhausted: about 100 MiB of values. The cap is store-wide: the
+    /// frames of every native stack holding guest frames (each execution chain, a suspended component
+    /// task's fiber among them) charge one counter, so N suspended tasks never hold N times the cap.
     ///
     /// A Wasm frame costs validate::ValidatedModule::frameCost(), params + locals + its most operands +
     /// its deepest label nesting + 1, and a host frame hostFrameCost(), params + results + 1: static

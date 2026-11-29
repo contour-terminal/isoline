@@ -467,8 +467,7 @@ namespace
                     visit(canon.immediates[stored]);
                 ++stored;
             }
-            else if (immediate == binary::Immediate::CoreValueType || immediate == binary::Immediate::Async
-                     || immediate == binary::Immediate::Shared)
+            else if (binary::isStored(immediate))
                 ++stored;
             else if (immediate == binary::Immediate::Options)
             {
@@ -2262,40 +2261,48 @@ namespace
         for (auto const immediate: row.shape)
         {
             auto read = Result<void> {};
-            if (immediate == binary::Immediate::Index)
+            switch (immediate)
             {
-                auto const syntax = syntaxes[next++];
-                auto const value = syntax == IndexSyntax::LiftType ? Result<uint32_t> { liftType.value_or(0) }
-                                                                   : canonIndex(owner, body, syntax);
-                if (!value)
-                    return std::unexpected { value.error() };
-                canon.immediates.push_back(*value);
-            }
-            else if (immediate == binary::Immediate::Options)
-            {
-                auto options = canonOptions(owner, body);
-                if (!options)
-                    return std::unexpected { options.error() };
-                canon.options = std::move(*options);
-            }
-            else if (immediate == binary::Immediate::ResultList)
-                read = canonResult(owner, body, canon);
-            else if (immediate == binary::Immediate::CoreValueType)
-            {
-                auto const kind =
-                    required(body).and_then([this](NodeId node) { return coreValueKind(node); });
-                if (!kind)
-                    return std::unexpected { kind.error() };
-                canon.immediates.push_back(static_cast<uint32_t>(*kind));
-            }
-            else if (immediate == binary::Immediate::Async || immediate == binary::Immediate::Shared)
-            {
-                // `async?` and 🧵② `shared?`: present or not.
-                auto const present =
-                    isKeyword(body.peek(), immediate == binary::Immediate::Async ? "async" : "shared");
-                if (present)
-                    body.take();
-                canon.immediates.push_back(present ? 1 : 0);
+                // Nothing in the text: the sort byte is `func`'s, a reserved byte has no text.
+                case binary::Immediate::None:
+                case binary::Immediate::SortByte:
+                case binary::Immediate::Reserved: break;
+                case binary::Immediate::Index: {
+                    auto const syntax = syntaxes[next++];
+                    auto const value = syntax == IndexSyntax::LiftType
+                                           ? Result<uint32_t> { liftType.value_or(0) }
+                                           : canonIndex(owner, body, syntax);
+                    if (!value)
+                        return std::unexpected { value.error() };
+                    canon.immediates.push_back(*value);
+                    break;
+                }
+                case binary::Immediate::Options: {
+                    auto options = canonOptions(owner, body);
+                    if (!options)
+                        return std::unexpected { options.error() };
+                    canon.options = std::move(*options);
+                    break;
+                }
+                case binary::Immediate::ResultList: read = canonResult(owner, body, canon); break;
+                case binary::Immediate::CoreValueType: {
+                    auto const kind =
+                        required(body).and_then([this](NodeId node) { return coreValueKind(node); });
+                    if (!kind)
+                        return std::unexpected { kind.error() };
+                    canon.immediates.push_back(static_cast<uint32_t>(*kind));
+                    break;
+                }
+                case binary::Immediate::Async:
+                case binary::Immediate::Shared: {
+                    // `async?` and 🧵② `shared?`: present or not.
+                    auto const present =
+                        isKeyword(body.peek(), immediate == binary::Immediate::Async ? "async" : "shared");
+                    if (present)
+                        body.take();
+                    canon.immediates.push_back(present ? 1 : 0);
+                    break;
+                }
             }
             if (!read)
                 return std::unexpected { read.error() };

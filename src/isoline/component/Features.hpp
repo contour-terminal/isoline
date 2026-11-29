@@ -48,102 +48,103 @@ inline constexpr auto ComponentFeatureCount = static_cast<std::size_t>(LastCompo
 enum class Implementation : uint8_t
 {
     Refused,     ///< Refused by validation; a form the AST has no shape for is refused at decode too.
-    Decoded,     ///< Decoded into the AST, and refused by validation (P12 implements 🔀).
+    Decoded,     ///< Decoded into the AST, and refused by validation.
     Implemented, ///< Decoded, validated and run.
 };
 
 /// One row of ComponentFeatureTable: what is known about a single gated feature.
 struct ComponentFeatureRow
 {
-    ComponentFeature feature; ///< The feature this row describes; equal to the row's index.
-    std::string_view gate;    ///< The Explainer's emoji for it.
-    std::string_view name;    ///< Its name, as wasm-tools' `--features` flag spells it.
-    Implementation p11;       ///< How far Isoline implements it, as of P11.
+    ComponentFeature feature;      ///< The feature this row describes; equal to the row's index.
+    std::string_view gate;         ///< The Explainer's emoji for it.
+    std::string_view name;         ///< Its name, as wasm-tools' `--features` flag spells it.
+    Implementation implementation; ///< How far Isoline implements it.
     /// The text a refusal of one of its forms reports, wasm-tools' own where it has one.
     std::string_view refusal;
 };
 
 /// Every gated feature, one row per ComponentFeature enumerator, in enumerator order.
 ///
-/// P11 implements what WASI adopted up to 0.3.2 bar concurrency: map and implements, the latter
-/// gating external-id too, as wasm-tools has no feature of its own for it (wasmparser 0.263.0
-/// src/validator/component.rs:4785-4790). Async is decoded and refused by validation until P12; every
-/// other gate is refused. Every name is a flag of wasmparser 0.263.0's src/features.rs.
+/// Isoline implements what WASI adopted up to 0.3.2: map and implements (P11), the latter gating
+/// external-id too, as wasm-tools has no feature of its own for it (wasmparser 0.263.0
+/// src/validator/component.rs:4785-4790); and concurrency (P12): async, the more async built-ins, the
+/// stackful lift, and error-context. Forward and both threading gates stay refused (threads are phase
+/// 4), and so does every other gate. Every name is a flag of wasmparser 0.263.0's src/features.rs.
 inline constexpr auto ComponentFeatureTable = std::to_array<ComponentFeatureRow>({
     { .feature = ComponentFeature::Async,
       .gate = "🔀",
       .name = "cm-async",
-      .p11 = Implementation::Decoded,
+      .implementation = Implementation::Implemented,
       .refusal = "requires the component model async feature" },
     { .feature = ComponentFeature::Map,
       .gate = "🗺️",
       .name = "cm-map",
-      .p11 = Implementation::Implemented,
+      .implementation = Implementation::Implemented,
       .refusal = "requires the component model map feature" },
     { .feature = ComponentFeature::Implements,
       .gate = "🏷️",
       .name = "cm-implements",
-      .p11 = Implementation::Implemented,
+      .implementation = Implementation::Implemented,
       .refusal = "the `cm-implements` feature is not active" },
     { .feature = ComponentFeature::Values,
       .gate = "🪙",
       .name = "cm-values",
-      .p11 = Implementation::Refused,
+      .implementation = Implementation::Refused,
       .refusal = "support for component model `value`s is not enabled" },
     { .feature = ComponentFeature::NestedNamespaces,
       .gate = "🪺",
       .name = "cm-nested-names",
-      .p11 = Implementation::Refused,
+      .implementation = Implementation::Refused,
       .refusal = "requires the component model nested names feature" },
     { .feature = ComponentFeature::MoreAsyncBuiltins,
       .gate = "🚝",
       .name = "cm-more-async-builtins",
-      .p11 = Implementation::Refused,
+      .implementation = Implementation::Implemented,
       .refusal = "requires the component model more async builtins feature" },
     { .feature = ComponentFeature::StackfulAsync,
       .gate = "🚟",
       .name = "cm-async-stackful",
-      .p11 = Implementation::Refused,
+      .implementation = Implementation::Implemented,
       .refusal = "requires the component model async stackful feature" },
     { .feature = ComponentFeature::Threading,
       .gate = "🧵",
       .name = "cm-threading",
-      .p11 = Implementation::Refused,
+      .implementation = Implementation::Refused,
       .refusal = "requires the component model threading feature" },
     { .feature = ComponentFeature::SharedThreading,
       .gate = "🧵②",
       .name = "shared-everything-threads",
-      .p11 = Implementation::Refused,
+      .implementation = Implementation::Refused,
       .refusal = "requires the component model shared threading feature" },
     { .feature = ComponentFeature::FixedLengthLists,
       .gate = "🔧",
       .name = "cm-fixed-length-lists",
-      .p11 = Implementation::Refused,
+      .implementation = Implementation::Refused,
       .refusal = "requires the component model fixed-length lists feature" },
     { .feature = ComponentFeature::ErrorContext,
       .gate = "📝",
       .name = "cm-error-context",
-      .p11 = Implementation::Refused,
+      .implementation = Implementation::Implemented,
       .refusal = "requires the component model error-context feature" },
     { .feature = ComponentFeature::CanonicalInterfaceNames,
       .gate = "🔗",
       .name = "cm-canon-names",
-      .p11 = Implementation::Refused,
+      .implementation = Implementation::Refused,
       .refusal = "the `cm-canon-names` feature is not active" },
     { .feature = ComponentFeature::Memory64,
       .gate = "🐘",
       .name = "cm64",
-      .p11 = Implementation::Refused,
+      .implementation = Implementation::Refused,
       .refusal = "requires the component model 64-bit feature" },
     { .feature = ComponentFeature::GettersSetters,
       .gate = "📡",
       .name = "cm-accessors",
-      .p11 = Implementation::Refused,
+      .implementation = Implementation::Refused,
       .refusal = "requires the component model accessors feature" },
     { .feature = ComponentFeature::Forward,
       .gate = "➡️",
       .name = "cm-forward",
-      .p11 = Implementation::Refused,
+      .implementation = Implementation::Refused,
       .refusal = "requires the component model forward feature" },
 });
 
@@ -230,7 +231,8 @@ class ComponentFeatureSet
 /// @return true when @p features contains @p feature and its row is not Implementation::Refused.
 [[nodiscard]] constexpr bool decodeAdmits(ComponentFeatureSet features, ComponentFeature feature) noexcept
 {
-    return features.contains(feature) && componentFeatureRow(feature).p11 != Implementation::Refused;
+    return features.contains(feature)
+           && componentFeatureRow(feature).implementation != Implementation::Refused;
 }
 
 /// Whether the validator admits a form gated by @p feature: the set enables it, and Isoline
@@ -240,7 +242,8 @@ class ComponentFeatureSet
 /// @return true when @p features contains @p feature and its row is Implementation::Implemented.
 [[nodiscard]] constexpr bool validationAdmits(ComponentFeatureSet features, ComponentFeature feature) noexcept
 {
-    return features.contains(feature) && componentFeatureRow(feature).p11 == Implementation::Implemented;
+    return features.contains(feature)
+           && componentFeatureRow(feature).implementation == Implementation::Implemented;
 }
 
 } // namespace isoline::component

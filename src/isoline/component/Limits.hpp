@@ -88,6 +88,28 @@ struct ComponentLimits
     /// Per ComponentStore: the owns the host holds (R12), each lifted to the host or made by
     /// hostResource(); their table is charged to maxLiveValueBytes too.
     uint32_t maxHostOwns = 1'000'000;
+    /// Per ComponentStore: the live tasks, and implicit threads, a host-initiated root waiting for a fiber
+    /// included.
+    uint32_t maxTasks = 10'000;
+    /// Per ComponentStore: the live waitables, subtasks and stream and future ends together.
+    uint32_t maxWaitables = 1'000'000;
+    uint32_t maxWaitableSets = 10'000; ///< Per ComponentStore: the live waitable sets.
+    /// Per ComponentStore: the live error contexts, which are not waitables and so counted apart.
+    uint32_t maxErrorContexts = 100'000;
+    uint32_t maxStreams = 100'000;            ///< Per ComponentStore: the live stream and future pairs.
+    uint32_t maxPendingHostCalls = 10'000;    ///< Per ComponentStore: the host Tasks in flight.
+    uint32_t maxBackgroundHostTasks = 10'000; ///< Per ComponentStore: the host tasks it spawn()ed.
+    /// Per ComponentStore: the live fiber stacks; with fiberStackBytes, the one source of the fiber
+    /// configuration, so the store reserves at most maxFibers x fiberStackBytes of them.
+    uint32_t maxFibers = 256;
+    /// The usable bytes of one fiber stack: the engine's native stack grant (1 MiB by default) plus the
+    /// host's reserve on it (64 KiB), so a guest on a fiber gets the grant it gets on a thread.
+    uint64_t fiberStackBytes = (uint64_t { 1 } << 20) + (uint64_t { 64 } << 10);
+    /// Per ComponentStore: the host bytes of its concurrency records, tasks, threads, waitables, stream and
+    /// future ends and execution chains.
+    uint64_t maxConcurrencyStateBytes = uint64_t { 64 } << 20;
+    /// The bytes of one error context's debug message, truncated to it at a UTF-8 boundary.
+    uint32_t maxErrorContextMessageBytes = 4096;
 
     /// Two sets of limits are equal when every limit is.
     bool operator==(ComponentLimits const&) const = default;
@@ -125,10 +147,21 @@ enum class ComponentLimit : uint8_t
     CoreMatchingSteps,
     NestedCalls,
     HostOwns,
+    Tasks,
+    Waitables,
+    WaitableSets,
+    ErrorContexts,
+    Streams,
+    PendingHostCalls,
+    BackgroundHostTasks,
+    Fibers,
+    FiberStackBytes,
+    ConcurrencyStateBytes,
+    ErrorContextMessageBytes,
 };
 
 /// The last ComponentLimit enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastComponentLimit = ComponentLimit::HostOwns;
+inline constexpr auto LastComponentLimit = ComponentLimit::ErrorContextMessageBytes;
 
 /// The number of ComponentLimit enumerators, as LastComponentLimit counts them.
 inline constexpr auto ComponentLimitCount = static_cast<std::size_t>(LastComponentLimit) + 1;
@@ -326,6 +359,77 @@ inline constexpr auto LimitTable = std::to_array<ComponentLimitRow>({
           "or made by hostResource(); one more fails the call ResourceExhausted",
       .message = "host-held owns exceed the limit of {}",
       .value = [](ComponentLimits const& limits) noexcept -> uint64_t { return limits.maxHostOwns; } },
+    // Isoline's own, the concurrency caps (spec §7): every record a guest may make the store hold.
+    { .limit = ComponentLimit::Tasks,
+      .name = "maxTasks",
+      .rule =
+          "live tasks of one ComponentStore and their implicit threads, a host-initiated root waiting for a "
+          "fiber included; one more traps LimitExceeded",
+      .message = "tasks exceed the limit of {}",
+      .value = [](ComponentLimits const& limits) noexcept -> uint64_t { return limits.maxTasks; } },
+    { .limit = ComponentLimit::Waitables,
+      .name = "maxWaitables",
+      .rule = "live waitables of one ComponentStore: subtasks and stream and future ends together",
+      .message = "waitables exceed the limit of {}",
+      .value = [](ComponentLimits const& limits) noexcept -> uint64_t { return limits.maxWaitables; } },
+    { .limit = ComponentLimit::WaitableSets,
+      .name = "maxWaitableSets",
+      .rule = "live waitable sets of one ComponentStore",
+      .message = "waitable sets exceed the limit of {}",
+      .value = [](ComponentLimits const& limits) noexcept -> uint64_t { return limits.maxWaitableSets; } },
+    { .limit = ComponentLimit::ErrorContexts,
+      .name = "maxErrorContexts",
+      .rule = "live error contexts of one ComponentStore, which are not waitables and are counted apart",
+      .message = "error contexts exceed the limit of {}",
+      .value = [](ComponentLimits const& limits) noexcept -> uint64_t { return limits.maxErrorContexts; } },
+    { .limit = ComponentLimit::Streams,
+      .name = "maxStreams",
+      .rule =
+          "live stream and future pairs of one ComponentStore, each pair one however many of its ends live",
+      .message = "streams exceed the limit of {}",
+      .value = [](ComponentLimits const& limits) noexcept -> uint64_t { return limits.maxStreams; } },
+    { .limit = ComponentLimit::PendingHostCalls,
+      .name = "maxPendingHostCalls",
+      .rule = "host Tasks one ComponentStore has in flight, each an async host function a guest called",
+      .message = "pending host calls exceed the limit of {}",
+      .value = [](ComponentLimits const& limits) noexcept -> uint64_t {
+          return limits.maxPendingHostCalls;
+      } },
+    { .limit = ComponentLimit::BackgroundHostTasks,
+      .name = "maxBackgroundHostTasks",
+      .rule = "host tasks one ComponentStore owns, each spawn()ed by a host function",
+      .message = "background host tasks exceed the limit of {}",
+      .value = [](ComponentLimits const& limits) noexcept -> uint64_t {
+          return limits.maxBackgroundHostTasks;
+      } },
+    { .limit = ComponentLimit::Fibers,
+      .name = "maxFibers",
+      .rule =
+          "live fiber stacks of one ComponentStore, pooled ones included; a guest-initiated entry past it "
+          "traps, a host-initiated root waits for one",
+      .message = "fibers exceed the limit of {}",
+      .value = [](ComponentLimits const& limits) noexcept -> uint64_t { return limits.maxFibers; } },
+    { .limit = ComponentLimit::FiberStackBytes,
+      .name = "fiberStackBytes",
+      .rule = "usable bytes of one fiber stack, guard pages aside: the engine's native stack grant plus the "
+              "host's reserve, so a store reserves at most maxFibers x fiberStackBytes of them",
+      .message = "a fiber stack of {} bytes is below what the engine requires",
+      .value = [](ComponentLimits const& limits) noexcept -> uint64_t { return limits.fiberStackBytes; } },
+    { .limit = ComponentLimit::ConcurrencyStateBytes,
+      .name = "maxConcurrencyStateBytes",
+      .rule = "host bytes of one ComponentStore's concurrency records: tasks, threads, waitables, stream and "
+              "future ends and execution chains",
+      .message = "concurrency state bytes exceed the limit of {}",
+      .value = [](ComponentLimits const& limits) noexcept -> uint64_t {
+          return limits.maxConcurrencyStateBytes;
+      } },
+    { .limit = ComponentLimit::ErrorContextMessageBytes,
+      .name = "maxErrorContextMessageBytes",
+      .rule = "bytes of one error context's debug message, truncated to it at a UTF-8 boundary",
+      .message = "error context messages are truncated to {} bytes",
+      .value = [](ComponentLimits const& limits) noexcept -> uint64_t {
+          return limits.maxErrorContextMessageBytes;
+      } },
 });
 
 static_assert(

@@ -364,10 +364,8 @@ class Linker::Walk
     {
         auto const& actual = _linker._arena[provided];
         auto const& expected = componentTypes()[required];
-        // A host function is sync (FunctionTypeSpec has no asyncness), and an async import is refused at
-        // validation until P12 (ComponentFeature::Async), so the two never differ yet.
+        // A host function is sync (FunctionTypeSpec has no asyncness): an `async` import refuses it.
         if (actual.asyncness != expected.asyncness)
-        // uncovered-begin(unnamed-async)
         {
             auto const word = [](binary::Asyncness asyncness) {
                 return std::string { asyncness == binary::Asyncness::Async ? "async" : "sync" };
@@ -375,7 +373,6 @@ class Linker::Walk
             return std::unexpected { relationText(
                 validate::RelationErrorCode::Asyncness, word(actual.asyncness), word(expected.asyncness)) };
         }
-        // uncovered-end(unnamed-async)
         if (actual.params.size() != expected.params.size())
             return std::unexpected { relationText(validate::RelationErrorCode::ParameterCount,
                                                   std::to_string(expected.params.size()),

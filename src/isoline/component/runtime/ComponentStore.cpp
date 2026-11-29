@@ -266,6 +266,8 @@ struct ComponentStore::Instantiation
                     resolved.postReturn =
                         std::get<isoline::api::Function>(slot(frame, binary::Sort::CoreFunc, option.index));
                     break;
+                // Validation admits these (🔀), but instantiation refuses a component holding either
+                // before any step resolves its options (RequiresConcurrency), until P12 runs them.
                 case binary::CanonOptionKind::Async:                           // uncovered(async-option)
                 case binary::CanonOptionKind::Callback: Require(false); break; // uncovered(async-option)
             }
@@ -616,6 +618,8 @@ std::expected<uint32_t, InstantiationFailure> ComponentStore::instantiate(
         return fail(InstantiationFailureKind::LockedDown);
     if (code.engine != _identity)
         return fail(InstantiationFailureKind::EngineMismatch);
+    if (code.plans->concurrency == ConcurrencyNeed::Required)
+        return fail(InstantiationFailureKind::RequiresConcurrency);
     if (auto checked = checkImports(code, imports); !checked)
         return std::unexpected { std::move(checked.error()) };
     if (_resources.instances().size() >= _limits.maxComponentInstances)

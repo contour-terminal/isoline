@@ -82,7 +82,7 @@ namespace
 
     // A value extern type carries a value bound, which needs the value types of P11 Task 2 and is
     // read nowhere: the gate keeps the decoder from ever meeting one.
-    static_assert(componentFeatureRow(ComponentFeature::Values).p11 == Implementation::Refused,
+    static_assert(componentFeatureRow(ComponentFeature::Values).implementation == Implementation::Refused,
                   "the decoder reads no value bound; admitting 🪙 needs one");
 
     /// What a byte at the start of a core `rectype` begins, as wasmparser reads one.

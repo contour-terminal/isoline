@@ -882,8 +882,88 @@ enum class Immediate : uint8_t
     Shared,        ///< 🧵② `sh?`: 0 or 1 (`shared`); stored. Only 🧵② built-ins take it.
 };
 
+/// The last Immediate enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastImmediate = Immediate::Shared;
+
+/// Whether CanonDefinition::immediates holds an immediate's value.
+enum class ImmediateStorage : uint8_t
+{
+    NotStored, ///< Read and checked, or stored in a field of its own (options, the result list).
+    Stored,    ///< The next entry of CanonDefinition::immediates.
+};
+
+/// One row of ImmediateTable: an immediate and whether CanonDefinition::immediates stores it.
+struct ImmediateRow
+{
+    Immediate immediate;     ///< The immediate; equal to the row's index.
+    ImmediateStorage stored; ///< Whether it takes an entry of CanonDefinition::immediates.
+};
+
+/// Every immediate, in enumerator order: the one list of which immediates are stored. The text reader's
+/// index walk (forEachIndex) and validation read it through isStored() and storedImmediate(); the decoder,
+/// the encoder and the text reader and writer each switch over every Immediate instead, so a new one is a
+/// build error there until its case is written.
+inline constexpr auto ImmediateTable = std::to_array<ImmediateRow>({
+    { .immediate = Immediate::None, .stored = ImmediateStorage::NotStored },
+    { .immediate = Immediate::SortByte, .stored = ImmediateStorage::NotStored },
+    { .immediate = Immediate::Index, .stored = ImmediateStorage::Stored },
+    { .immediate = Immediate::Options, .stored = ImmediateStorage::NotStored },
+    { .immediate = Immediate::ResultList, .stored = ImmediateStorage::NotStored },
+    { .immediate = Immediate::CoreValueType, .stored = ImmediateStorage::Stored },
+    { .immediate = Immediate::Async, .stored = ImmediateStorage::Stored },
+    { .immediate = Immediate::Reserved, .stored = ImmediateStorage::NotStored },
+    { .immediate = Immediate::Shared, .stored = ImmediateStorage::Stored },
+});
+
+static_assert(
+    [] {
+        auto index = std::size_t { 0 };
+        for (auto const& row: ImmediateTable)
+        {
+            if (static_cast<std::size_t>(row.immediate) != index)
+                return false;
+            ++index;
+        }
+        return index == static_cast<std::size_t>(LastImmediate) + 1;
+    }(),
+    "ImmediateTable must hold one row per Immediate, at the index of its enumerator");
+
+/// Whether CanonDefinition::immediates stores @p immediate.
+/// @param immediate An immediate.
+/// @return Whether it takes an entry there.
+[[nodiscard]] constexpr bool isStored(Immediate immediate) noexcept
+{
+    return ImmediateTable[static_cast<std::size_t>(immediate)].stored == ImmediateStorage::Stored;
+}
+
 /// The immediates of a built-in, in encoded order, padded with Immediate::None.
 using ImmediateShape = std::array<Immediate, 4>;
+
+/// How many entries of CanonDefinition::immediates a built-in of @p shape stores.
+/// @param shape A built-in's immediates.
+/// @return The stored ones among them.
+[[nodiscard]] constexpr std::size_t storedImmediateCount(ImmediateShape const& shape) noexcept
+{
+    return static_cast<std::size_t>(std::ranges::count_if(shape, isStored));
+}
+
+/// Where CanonDefinition::immediates stores the first @p kind of @p shape.
+/// @param shape A built-in's immediates.
+/// @param kind A stored immediate.
+/// @return Its entry's position, or none when @p shape holds no @p kind.
+[[nodiscard]] constexpr std::optional<std::size_t> storedImmediatePosition(ImmediateShape const& shape,
+                                                                           Immediate kind) noexcept
+{
+    auto position = std::size_t { 0 };
+    for (auto const immediate: shape)
+    {
+        if (immediate == kind)
+            return position;
+        if (isStored(immediate))
+            ++position;
+    }
+    return std::nullopt;
+}
 
 /// One row of CanonBuiltinTable: a built-in's opcode, its immediates, its gate and its name.
 struct CanonBuiltinRow
@@ -1273,6 +1353,21 @@ struct CanonDefinition
     /// Two definitions are equal when their built-ins, immediates, options and results are.
     bool operator==(CanonDefinition const&) const = default;
 };
+
+/// The value CanonDefinition::immediates holds for the first @p kind of its built-in's shape.
+/// @param canon A canonical definition, as decoded.
+/// @param kind A stored immediate.
+/// @return Its value, or none when the built-in's shape holds no @p kind.
+[[nodiscard]] constexpr std::optional<uint32_t> storedImmediate(CanonDefinition const& canon,
+                                                                Immediate kind) noexcept
+{
+    // Every built-in has its row (CanonBuiltinTable's static_assert).
+    auto const row = std::ranges::find(CanonBuiltinTable, canon.builtin, &CanonBuiltinRow::builtin);
+    auto const position = storedImmediatePosition(row->shape, kind);
+    if (!position || *position >= canon.immediates.size())
+        return std::nullopt;
+    return canon.immediates[*position];
+}
 
 /// An import: `import` of Binary.md.
 struct ImportDefinition

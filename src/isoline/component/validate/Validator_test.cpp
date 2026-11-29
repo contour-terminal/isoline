@@ -399,27 +399,14 @@ TEST_CASE("Validator.ownNeedsResource")
     CHECK(accepted(good.pool()));
 }
 
-TEST_CASE("Validator.asyncRefusedUntilP12")
+TEST_CASE("Validator.gatesStillRefused")
 {
-    auto builder = ComponentBuilder {};
-    std::ignore = builder.type(TypeDefinition { .type = functionOf({}, std::nullopt, Asyncness::Async) });
-    // Refused even under wasi03(), which enables 🔀: P11 decodes async and does not implement it.
-    for (auto const features: { ComponentFeatureSet::defaults(), ComponentFeatureSet::wasi03() })
-    {
-        auto const refused = refusal(builder.pool(), features);
-        CHECK(refused.code == ValidationErrorCode::FeatureDisabled);
-        CHECK(refused.disabled == ComponentFeature::Async);
-        CHECK(specMessage(refused) == "async component functions require the component model async feature");
-    }
-    // So are stream and future, whatever their payload.
-    CHECK(
-        refusalText(oneType(StreamType { .element = PrimitiveValueType::U8 }), ComponentFeatureSet::wasi03())
-        == "`stream` requires the component model async feature");
-    CHECK(refusal(oneType(FutureType {}), ComponentFeatureSet::wasi03()).disabled == ComponentFeature::Async);
-    // 🔧 and 📝 are refused whatever the set.
+    // Under every gate Isoline implements, 🔧 is still refused, and 📝 without its own gate (D9: wasi03()
+    // leaves it off).
     auto const everything = ComponentFeatureSet::wasi03()
-                                .with(ComponentFeature::FixedLengthLists)
-                                .with(ComponentFeature::ErrorContext);
+                                .with(ComponentFeature::MoreAsyncBuiltins)
+                                .with(ComponentFeature::StackfulAsync)
+                                .with(ComponentFeature::FixedLengthLists);
     CHECK(refusal(oneType(FixedListType { .element = PrimitiveValueType::U8, .length = 0 }), everything)
               .disabled
           == ComponentFeature::FixedLengthLists);
@@ -427,6 +414,15 @@ TEST_CASE("Validator.asyncRefusedUntilP12")
           == "`error-context` requires the component model error-context feature");
     CHECK(refusal(oneType(PrimitiveValueType::ErrorContext), everything).disabled
           == ComponentFeature::ErrorContext);
+    // Without 🔀, stream, future and async function types are refused as in P11.
+    CHECK(refusalText(oneType(StreamType { .element = PrimitiveValueType::U8 }))
+          == "`stream` requires the component model async feature");
+    CHECK(refusal(oneType(FutureType {})).disabled == ComponentFeature::Async);
+    auto builder = ComponentBuilder {};
+    std::ignore = builder.type(TypeDefinition { .type = functionOf({}, std::nullopt, Asyncness::Async) });
+    CHECK(refusalText(builder.pool())
+          == "async component functions require the component model async feature");
+    CHECK(accepted(builder.pool(), ComponentFeatureSet::wasi03()));
 }
 
 TEST_CASE("Validator.functionTypes")
@@ -1555,4 +1551,431 @@ TEST_CASE("Validator.coreModuleRefusalWithoutASpecMessage")
                                              .error = isoline::api::LoadError { isoline::api::ModuleTooLarge {
                                                  .bytes = 9, .limit = 8 } } } };
     CHECK(specMessage(error) == "invalid core module 3");
+}
+
+namespace
+{
+/// The features of WASI 0.3, as the component suites' `-f cm-async` files run.
+constexpr auto Wasi03 = ComponentFeatureSet::wasi03();
+
+/// Validates the component @p source gives as text under the gated @p features; the text must compile
+/// and decode.
+[[nodiscard]] Validated validatedUnder(std::string_view source, ComponentFeatureSet features)
+{
+    auto const bytes =
+        isoline::text::compileText(source, isoline::text::TextLimits {}, isoline::component::text::Forms);
+    REQUIRE(bytes.has_value());
+    auto pool = decodeComponent(*bytes, features, ComponentLimits {});
+    REQUIRE(pool.has_value());
+    auto coreModules = CoreModuleValidator {};
+    return validateComponent(std::move(*pool), features, ComponentLimits {}, coreModules);
+}
+
+/// Whether the component @p source gives as text validates under @p features.
+[[nodiscard]] bool acceptedUnder(std::string_view source, ComponentFeatureSet features = Wasi03)
+{
+    auto const result = validatedUnder(source, features);
+    if (!result)
+        UNSCOPED_INFO(specMessage(result.error()));
+    return result.has_value();
+}
+
+/// The error validating the component @p source gives as text reports under @p features; it must fail.
+[[nodiscard]] ValidationError refusalUnder(std::string_view source, ComponentFeatureSet features = Wasi03)
+{
+    auto result = validatedUnder(source, features);
+    REQUIRE_FALSE(result.has_value());
+    return result.error();
+}
+
+/// The message validating the component @p source gives as text refuses it with under @p features.
+[[nodiscard]] std::string refusalTextUnder(std::string_view source, ComponentFeatureSet features = Wasi03)
+{
+    return specMessage(refusalUnder(source, features));
+}
+
+/// A component lifting core function "foo" of @p coreType as the component function @p type with the
+/// canonical @p options, beside a core "callback" of @p callbackType.
+[[nodiscard]] std::string liftOf(std::string_view type,
+                                 std::string_view coreType,
+                                 std::string_view options,
+                                 std::string_view callbackType = "(param i32 i32 i32) (result i32)")
+{
+    return std::format(R"((component
+  (core module $m
+    (memory (export "memory") 1)
+    (func (export "callback") {} unreachable)
+    (func (export "foo") {} unreachable))
+  (core instance $i (instantiate $m))
+  (func (export "foo") {} (canon lift (core func $i "foo") {})))
+)",
+                       callbackType,
+                       coreType,
+                       type,
+                       options);
+}
+
+/// A component lowering an import of @p type with the canonical @p options into a module importing it
+/// as @p coreType.
+[[nodiscard]] std::string lowerOf(std::string_view type, std::string_view options, std::string_view coreType)
+{
+    return std::format(R"((component
+  (import "f" (func $f {}))
+  (core module $libc (memory (export "memory") 1))
+  (core instance $libc (instantiate $libc))
+  (core func $g (canon lower (func $f) {}))
+  (core module $m (import "" "g" (func {})))
+  (core instance (instantiate $m (with "" (instance (export "g" (func $g)))))))
+)",
+                       type,
+                       options,
+                       coreType);
+}
+
+/// A component defining @p builtin (a `canon` form's tail) and importing it into a module as @p coreType,
+/// beside a memory, a realloc, a resource `r`, `(stream u8)` `$s`, `(stream string)` `$ss`, `(future)` `$f`
+/// and `(future u32)` `$fu`.
+[[nodiscard]] std::string builtinOf(std::string_view builtin, std::string_view coreType)
+{
+    return std::format(R"((component
+  (type $r (resource (rep i32)))
+  (type $s (stream u8))
+  (type $ss (stream string))
+  (type $f (future))
+  (type $fu (future u32))
+  (core module $libc
+    (memory (export "memory") 1)
+    (func (export "realloc") (param i32 i32 i32 i32) (result i32) unreachable))
+  (core instance $libc (instantiate $libc))
+  (alias core export $libc "memory" (core memory $memory))
+  (alias core export $libc "realloc" (core func $realloc))
+  (core func $b (canon {}))
+  (core module $m (import "" "b" (func {})))
+  (core instance (instantiate $m (with "" (instance (export "b" (func $b)))))))
+)",
+                       builtin,
+                       coreType);
+}
+} // namespace
+
+TEST_CASE("Validator.asyncValidates")
+{
+    // async-lift.wast's valid forms (wasm-tools 1.263.0 tests/cli/component-model/async/lift.wast): a
+    // callback lift of an async type returns the packed code, its result going to task.return.
+    auto const callbackLift = liftOf("async (param \"p1\" u32) (result u32)",
+                                     "(param i32) (result i32)",
+                                     "async (callback (core func $i \"callback\"))");
+    CHECK(acceptedUnder(callbackLift));
+    // A synchronous lift of an async type is a P11 lift: (i32) -> (i32).
+    CHECK(acceptedUnder(liftOf("async (param \"p1\" u32) (result u32)", "(param i32) (result i32)", "")));
+    // The lift's core type follows the async flattening: a stackful-shaped core function does not fit.
+    CHECK(refusalTextUnder(liftOf("async (param \"p1\" u32) (result u32)",
+                                  "(param i32 i32) (result i32)",
+                                  "async (callback (core func $i \"callback\"))"))
+          == "lowered parameter types `[I32]` do not match parameter types `[I32, I32]` of core function 0");
+    // A result that holds a pointer needs the memory, though it does not change the core type.
+    CHECK(refusalTextUnder(
+              liftOf("async (result string)", "(result i32)", "async (callback (core func $i \"callback\"))"))
+          == "canonical option `memory` is required");
+    CHECK(acceptedUnder(
+        liftOf("async (result string)",
+               "(result i32)",
+               "async (callback (core func $i \"callback\")) (memory (core memory $i \"memory\"))")));
+
+    // An async lower spills past four flat parameters and writes its result through memory.
+    CHECK(acceptedUnder(lowerOf("async (param \"a\" u32) (result u32)",
+                                "async (memory (core memory $libc \"memory\"))",
+                                "(param i32 i32) (result i32)")));
+    CHECK(refusalTextUnder(
+              lowerOf("async (param \"a\" u32) (result u32)", "async", "(param i32 i32) (result i32)"))
+          == "canonical option `memory` is required");
+    CHECK(
+        acceptedUnder(lowerOf("async (param \"a\" u32) (param \"b\" u32) (param \"c\" u32) (param \"d\" u32) "
+                              "(param \"e\" u32)",
+                              "async (memory (core memory $libc \"memory\"))",
+                              "(param i32) (result i32)")));
+    CHECK(acceptedUnder(lowerOf("async", "async", "(result i32)")));
+    // Repeating `async` is refused as any other option.
+    CHECK(refusalTextUnder(lowerOf("async", "async async", "(result i32)"))
+          == "canonical option `async` is specified more than once");
+}
+
+TEST_CASE("Validator.asyncBuiltinSignatures")
+{
+    // Every 🔀 built-in's core type, wasmparser 0.263.0's (component.rs:1429-2360): the module importing
+    // it as that type instantiates, and as any other is refused.
+    struct Row
+    {
+        std::string_view builtin;
+        std::string_view coreType;
+    };
+    auto const rows = std::to_array<Row>({
+        { .builtin = "backpressure.inc", .coreType = "" },
+        { .builtin = "backpressure.dec", .coreType = "" },
+        { .builtin = "task.return", .coreType = "" },
+        { .builtin = "task.return (result u32)", .coreType = "(param i32)" },
+        { .builtin = "task.return (result string) (memory $memory)", .coreType = "(param i32 i32)" },
+        { .builtin = "task.cancel", .coreType = "" },
+        { .builtin = "context.get i32 0", .coreType = "(result i32)" },
+        { .builtin = "context.set i32 0", .coreType = "(param i32)" },
+        { .builtin = "subtask.drop", .coreType = "(param i32)" },
+        { .builtin = "subtask.cancel", .coreType = "(param i32) (result i32)" },
+        { .builtin = "stream.new $s", .coreType = "(result i64)" },
+        { .builtin = "stream.read $s async (memory $memory)",
+          .coreType = "(param i32 i32 i32) (result i32)" },
+        { .builtin = "stream.read $ss async (memory $memory) (realloc $realloc)",
+          .coreType = "(param i32 i32 i32) (result i32)" },
+        { .builtin = "stream.write $s async (memory $memory)",
+          .coreType = "(param i32 i32 i32) (result i32)" },
+        { .builtin = "stream.cancel-read $s", .coreType = "(param i32) (result i32)" },
+        { .builtin = "stream.cancel-write $s", .coreType = "(param i32) (result i32)" },
+        { .builtin = "stream.drop-readable $s", .coreType = "(param i32)" },
+        { .builtin = "stream.drop-writable $s", .coreType = "(param i32)" },
+        { .builtin = "future.new $f", .coreType = "(result i64)" },
+        { .builtin = "future.read $f async", .coreType = "(param i32 i32) (result i32)" },
+        { .builtin = "future.read $fu async (memory $memory)", .coreType = "(param i32 i32) (result i32)" },
+        { .builtin = "future.write $fu async (memory $memory)", .coreType = "(param i32 i32) (result i32)" },
+        { .builtin = "future.cancel-read $f", .coreType = "(param i32) (result i32)" },
+        { .builtin = "future.cancel-write $f", .coreType = "(param i32) (result i32)" },
+        { .builtin = "future.drop-readable $f", .coreType = "(param i32)" },
+        { .builtin = "future.drop-writable $f", .coreType = "(param i32)" },
+        { .builtin = "waitable-set.new", .coreType = "(result i32)" },
+        { .builtin = "waitable-set.wait (memory $memory)", .coreType = "(param i32 i32) (result i32)" },
+        { .builtin = "waitable-set.poll (memory $memory)", .coreType = "(param i32 i32) (result i32)" },
+        { .builtin = "waitable-set.drop", .coreType = "(param i32)" },
+        { .builtin = "waitable.join", .coreType = "(param i32 i32)" },
+        { .builtin = "thread.yield", .coreType = "(result i32)" },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.builtin);
+        CHECK(acceptedUnder(builtinOf(row.builtin, row.coreType)));
+        CHECK(refusalTextUnder(builtinOf(row.builtin, "(param f64)"))
+                  .starts_with("type mismatch for export `b` of module instantiation argument ``"));
+    }
+    // A stream built-in names a stream type, a future built-in a future type.
+    CHECK(refusalTextUnder(builtinOf("stream.read $f async", "")) == "`stream.read` requires a stream type");
+    CHECK(refusalTextUnder(builtinOf("future.read $s async", "")) == "`future.read` requires a future type");
+    CHECK(refusalTextUnder(builtinOf("stream.new 0", "")) == "type index 0 is not a defined type");
+    // A copy of a payload needs the memory, and a read of one holding a pointer the realloc.
+    CHECK(refusalTextUnder(builtinOf("stream.write $s async", ""))
+          == "canonical option `memory` is required");
+    CHECK(refusalTextUnder(builtinOf("stream.read $ss async (memory $memory)", ""))
+          == "canonical option `realloc` is required");
+    CHECK(refusalTextUnder(builtinOf("stream.read $s async (memory $memory) (post-return $realloc)", ""))
+          == "cannot specify post-return function in async");
+    CHECK(refusalTextUnder(builtinOf("stream.new 99", "")) == "unknown type 99: type index out of bounds");
+    CHECK(refusalTextUnder(builtinOf("waitable-set.wait (memory 1)", ""))
+          == "unknown memory 1: memory index out of bounds");
+}
+
+TEST_CASE("Validator.asyncOptionNeedsAsyncType")
+{
+    // validate-no-async-abi-for-sync-type.wast (test/async at the pin): `async` only on an async type.
+    CHECK(refusalTextUnder(liftOf("(param \"p1\" u32) (result u32)",
+                                  "(param i32) (result i32)",
+                                  "async (callback (core func $i \"callback\"))"))
+          == "the `async` canonical option requires an async function type");
+    CHECK(refusalUnder(lowerOf("", "async", "(result i32)")).code
+          == ValidationErrorCode::AsyncOptionNeedsAsyncType);
+    // The options come first: an async post-return is refused whatever the type.
+    CHECK(refusalTextUnder(liftOf("(param \"p1\" u32) (result u32)",
+                                  "(param i32) (result i32)",
+                                  "async (post-return (core func $i \"callback\"))"))
+          == "cannot specify post-return function in async");
+}
+
+TEST_CASE("Validator.callbackSignature")
+{
+    auto const type = "async (param \"p1\" u32) (result u32)";
+    auto const options = "async (callback (core func $i \"callback\"))";
+    CHECK(acceptedUnder(liftOf(type, "(param i32) (result i32)", options)));
+    for (auto const* callback: { "(param i32 f32 i32) (result i32)",
+                                 "(param i32 i32 i32)",
+                                 "(param i32 i32 i32) (result i64 i64)",
+                                 "(param i32 i32) (result i32)" })
+    {
+        INFO(callback);
+        CHECK(refusalTextUnder(liftOf(type, "(param i32) (result i32)", options, callback))
+              == "canonical option `callback` uses a core function with an incorrect signature");
+    }
+    CHECK(refusalTextUnder(liftOf(type, "(param i32) (result i32)", "async (callback (core func 9))"))
+          == "unknown core function 9: function index out of bounds");
+    // A callback without `async` is refused by the options, on a lower too; with it, by the lower.
+    CHECK(refusalTextUnder(liftOf(type, "(param i32) (result i32)", "(callback (core func $i \"callback\"))"))
+          == "cannot specify callback without async");
+    auto const lowered = R"((component
+  (import "f" (func $f async))
+  (core module $m (func (export "callback") (param i32 i32 i32) (result i32) unreachable))
+  (core instance $i (instantiate $m))
+  (core func (canon lower (func $f) async (callback (core func $i "callback")))))
+)";
+    CHECK(refusalTextUnder(lowered) == "canonical option `callback` cannot be specified for lowerings");
+}
+
+TEST_CASE("Validator.stackfulNeedsGate")
+{
+    // An async lift without a callback is 🚟's: its core function returns nothing.
+    auto const stackful = liftOf("async (param \"p1\" u32) (result u32)", "(param i32)", "async");
+    auto const refused = refusalUnder(stackful);
+    CHECK(refused.code == ValidationErrorCode::FeatureDisabled);
+    CHECK(refused.disabled == ComponentFeature::StackfulAsync);
+    CHECK(specMessage(refused) == "requires the component model async stackful feature");
+    auto const withStackful = Wasi03.with(ComponentFeature::StackfulAsync);
+    CHECK(acceptedUnder(stackful, withStackful));
+    CHECK(
+        refusalTextUnder(liftOf("async (param \"p1\" u32) (result u32)", "(param i32) (result i32)", "async"),
+                         withStackful)
+        == "lowered result types `[]` do not match result types `[I32]` of core function 0");
+
+    // A stackful lift of a sync type: check_lift admits 🚟 before check_asyncness looks at the type, so
+    // the gate's refusal comes first, and with 🚟 the type's.
+    auto const syncTyped = liftOf("(param \"p1\" u32) (result u32)", "(param i32)", "async");
+    auto const gated = refusalUnder(syncTyped);
+    CHECK(gated.code == ValidationErrorCode::FeatureDisabled);
+    CHECK(gated.disabled == ComponentFeature::StackfulAsync);
+    CHECK(refusalUnder(syncTyped, withStackful).code == ValidationErrorCode::AsyncOptionNeedsAsyncType);
+    CHECK(refusalTextUnder(syncTyped, withStackful)
+          == "the `async` canonical option requires an async function type");
+}
+
+TEST_CASE("Validator.taskReturnNoBorrow")
+{
+    auto const withBorrow = [](std::string_view result) {
+        return std::format(R"((component
+  (type $r (resource (rep i32)))
+  (core func (canon task.return (result {}))))
+)",
+                           result);
+    };
+    CHECK(refusalTextUnder(withBorrow("(borrow $r)"))
+          == "`task.return` result cannot contain a `borrow` type");
+    CHECK(refusalTextUnder(withBorrow("(tuple u32 (borrow $r))"))
+          == "`task.return` result cannot contain a `borrow` type");
+    CHECK(acceptedUnder(withBorrow("(own $r)")));
+    // Its options lower synchronously, with neither realloc nor post-return.
+    CHECK(refusalTextUnder(builtinOf("task.return (result string) (memory $memory) (realloc $realloc)", ""))
+          == "cannot specify `realloc` option on `task.return`");
+    CHECK(refusalTextUnder(builtinOf("task.return (result u32) (post-return $realloc)", ""))
+          == "cannot specify `post-return` option on `task.return`");
+    CHECK(refusalTextUnder(builtinOf("task.return (result u32) async", ""))
+          == "cannot specify `async` option on `task.return`");
+    CHECK(refusalTextUnder(builtinOf("task.return (result string)", ""))
+          == "canonical option `memory` is required");
+    CHECK(refusalTextUnder(builtinOf("task.return (result 99)", ""))
+          == "unknown type 99: type index out of bounds");
+    CHECK(refusalTextUnder(builtinOf("task.return (result u32) async (callback $realloc)", ""))
+          == "canonical option `callback` cannot be specified for lowerings");
+}
+
+TEST_CASE("Validator.streamElementRules")
+{
+    CHECK(refusalTextUnder("(component (type (stream char)))")
+          == "`stream<char>` is not valid at this time, use `stream<u8>` with a defined by encoding instead "
+             "for now");
+    // A defined char is a char too.
+    CHECK(refusalUnder("(component (type $c char) (type (stream $c)))").code
+          == ValidationErrorCode::StreamOfChar);
+    CHECK(acceptedUnder("(component (type (future char)))"));
+    CHECK(refusalTextUnder("(component (type $r (resource (rep i32))) (type (stream (borrow $r))))")
+          == "`stream` payload cannot contain a `borrow` type");
+    CHECK(refusalTextUnder("(component (type $r (resource (rep i32))) (type (future (list (borrow $r)))))")
+          == "`future` payload cannot contain a `borrow` type");
+    CHECK(acceptedUnder("(component (type $r (resource (rep i32))) (type (stream (own $r))))"));
+    CHECK(acceptedUnder("(component (type (future)) (type (stream)))"));
+}
+
+TEST_CASE("Validator.errorContextGated")
+{
+    // 📝 is implemented, and off in WASI 0.3 (D9).
+    auto const withErrorContext = Wasi03.with(ComponentFeature::ErrorContext);
+    auto const type = "(component (type (list error-context)))";
+    CHECK(refusalUnder(type).disabled == ComponentFeature::ErrorContext);
+    CHECK(acceptedUnder(type, withErrorContext));
+    CHECK(refusalTextUnder(builtinOf("error-context.drop", "(param i32)"))
+          == "`error-context.drop` requires the component model error-context feature");
+    CHECK(acceptedUnder(builtinOf("error-context.new (memory $memory)", "(param i32 i32) (result i32)"),
+                        withErrorContext));
+    CHECK(acceptedUnder(
+        builtinOf("error-context.debug-message (memory $memory) (realloc $realloc)", "(param i32 i32)"),
+        withErrorContext));
+    CHECK(acceptedUnder(builtinOf("error-context.drop", "(param i32)"), withErrorContext));
+    CHECK(refusalTextUnder(builtinOf("error-context.new", ""), withErrorContext)
+          == "canonical option `memory` is required");
+    CHECK(refusalTextUnder(builtinOf("error-context.debug-message (memory $memory)", ""), withErrorContext)
+          == "canonical option `realloc` is required");
+    CHECK(refusalTextUnder(builtinOf("error-context.new (memory $memory) async", ""), withErrorContext)
+          == "cannot specify `async` option on `error-context.new`");
+}
+
+TEST_CASE("Validator.moreAsyncBuiltinsPerRow")
+{
+    // 🚝 admits an `async` immediate on the cancels and leaving `async` off the copies.
+    auto const withMore = Wasi03.with(ComponentFeature::MoreAsyncBuiltins);
+    struct Row
+    {
+        std::string_view builtin;
+        std::string_view coreType;
+        std::string_view text;
+    };
+    auto const rows = std::to_array<Row>({
+        { .builtin = "subtask.cancel async",
+          .coreType = "(param i32) (result i32)",
+          .text = "async `subtask.cancel` requires the component model more async builtins feature" },
+        { .builtin = "stream.cancel-read $s async",
+          .coreType = "(param i32) (result i32)",
+          .text = "async `stream.cancel-read` requires the component model more async builtins feature" },
+        { .builtin = "future.cancel-write $f async",
+          .coreType = "(param i32) (result i32)",
+          .text = "async `future.cancel-write` requires the component model more async builtins feature" },
+        { .builtin = "stream.read $s (memory $memory)",
+          .coreType = "(param i32 i32 i32) (result i32)",
+          .text = "synchronous `stream.read` requires the component model more async builtins feature" },
+        { .builtin = "future.write $f",
+          .coreType = "(param i32 i32) (result i32)",
+          .text = "synchronous `future.write` requires the component model more async builtins feature" },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.builtin);
+        auto const refused = refusalUnder(builtinOf(row.builtin, row.coreType));
+        CHECK(refused.disabled == ComponentFeature::MoreAsyncBuiltins);
+        CHECK(specMessage(refused) == row.text);
+        CHECK(acceptedUnder(builtinOf(row.builtin, row.coreType), withMore));
+    }
+    // An async constructor is no constructor (ComponentNameContext::validate, component.rs:4917).
+    auto const constructor = R"((component
+  (import "r" (type $r (sub resource)))
+  (import "[constructor]r" (func async (result (own $r)))))
+)";
+    CHECK(refusalTextUnder(constructor).contains("constructor function cannot be async"));
+}
+
+TEST_CASE("Validator.contextBuiltins")
+{
+    CHECK(acceptedUnder(builtinOf("context.get i32 0", "(result i32)")));
+    auto const refused = refusalUnder(builtinOf("context.get i32 1", "(result i32)"));
+    CHECK(refused.disabled == ComponentFeature::Threading);
+    CHECK(specMessage(refused) == "`context.get` immediate must be zero: 1");
+    CHECK(refusalUnder(builtinOf("context.set i64 0", "(param i64)")).disabled == ComponentFeature::Memory64);
+    CHECK(refusalTextUnder(builtinOf("context.set i64 0", "(param i64)"))
+          == "64-bit `context.set` requires the component model 64-bit feature");
+    CHECK(refusalTextUnder(builtinOf("context.get f32 0", "(result f32)"))
+          == "`context.get` only supports `i32` or `i64`");
+}
+
+TEST_CASE("Validator.forwardAndThreadingRefused")
+{
+    // ➡️ and 🧵 stay refused (D12) with their gates' texts, whatever else is on.
+    auto const everything = Wasi03.with(ComponentFeature::MoreAsyncBuiltins)
+                                .with(ComponentFeature::StackfulAsync)
+                                .with(ComponentFeature::ErrorContext)
+                                .with(ComponentFeature::Forward)
+                                .with(ComponentFeature::Threading);
+    auto const forward = refusalUnder(builtinOf("stream.forward $s", "(param i32 i32)"), everything);
+    CHECK(forward.disabled == ComponentFeature::Forward);
+    CHECK(specMessage(forward) == "`stream.forward` requires the component model forward feature");
+    auto const thread = refusalUnder(builtinOf("thread.index", "(result i32)"), everything);
+    CHECK(thread.disabled == ComponentFeature::Threading);
+    CHECK(specMessage(thread) == "`thread.index` requires the component model threading feature");
 }

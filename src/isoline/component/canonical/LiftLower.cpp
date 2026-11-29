@@ -751,8 +751,9 @@ namespace
                 case ValueShape::List:
                 case ValueShape::Map: return enterList(id, type, address, placement);
                 case ValueShape::Unsupported: {
-                    // Validation refuses streams, futures and error contexts until P12, so no table holds
-                    // one: any index a guest passes names none (definitions.py's handles.get traps).
+                    // Instantiation refuses a component that makes streams, futures or error contexts
+                    // until P12 runs them (RequiresConcurrency), so no table holds one: any index a guest
+                    // passes names none (definitions.py's handles.get traps).
                     auto const index = readBits(placement, address, bytes, CoreValueKind::I32);
                     if (!index)
                         return std::unexpected { index.error() };

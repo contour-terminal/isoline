@@ -599,7 +599,7 @@ TEST_CASE("Encoder.everyCanonRow")
         auto const component = oneOf(8, element);
         CHECK(encodeComponent(poolOf({ definition })) == component);
         // The decoder reads the same definition back where P11 decodes the row.
-        if (row.gate && componentFeatureRow(*row.gate).p11 == Implementation::Refused)
+        if (row.gate && componentFeatureRow(*row.gate).implementation == Implementation::Refused)
             continue;
         auto const pool = decoded(component, everyFeature());
         CHECK(pool.components.front().definitions == std::vector<Definition> { definition });
