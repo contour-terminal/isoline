@@ -995,7 +995,12 @@ TEST_CASE("Contract.executorDescribesItself")
                                               .hostScratchValues = {},
                                               .adapterAreaBytes = {},
                                               .dataRanges = {},
-                                              .faultSites = {} }),
+                                              .faultSites = {},
+                                              .frames = {},
+                                              .unwindRecords = {},
+                                              .callTargets = {},
+                                              .unwindTableOffset = 0,
+                                              .unwindTableBytes = 0 }),
         memory,
         nullptr);
     REQUIRE_FALSE(code.has_value());

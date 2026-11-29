@@ -162,16 +162,37 @@ void X64Target::emitEntryTrampoline(machine::CodeBuffer& buffer, machine::CodeLa
     auto const& host = x86_64::conventionRow(_host);
     auto const saves = hostSavesOf(host, memory);
     auto const floatArea = saves.floatAreaBytes();
-    // rbp first: the trampoline is a frame like any other, for profilers and P7's unwind information.
+    auto const pushed = WordBytes * static_cast<int64_t>(saves.general.size());
+    // rbp first: the trampoline is a frame like any other, for profilers and the unwind information. Each
+    // instruction that builds it is recorded as it is emitted (FrameDescription.hpp). The frame pointer is
+    // established once the fixed allocation is made, as the saved rbp's address (so the rbp chain holds),
+    // `pushed + floatArea` above rsp (a multiple of 16: the float area aligns it); the XMM saves follow,
+    // above rsp, which is where Windows' unwinder reads them from: the frame pointer less that offset.
+    buffer.recordFrame(ReturnAddressSigning::None);
     assembler.emit(Mnemonic::Push64R, { gpr(Gpr::Rbp) });
-    assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::Rbp), gpr(Gpr::Rsp) });
+    buffer.recordUnwind(UnwindOperation::PushNonvolatile, std::to_underlying(Gpr::Rbp), 0);
     for (auto const reg: saves.general)
+    {
         assembler.emit(Mnemonic::Push64R, { gpr(reg) });
+        buffer.recordUnwind(UnwindOperation::PushNonvolatile, std::to_underlying(reg), 0);
+    }
     if (floatArea != 0)
+    {
         assembler.emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(floatArea) });
+        buffer.recordUnwind(
+            x86AllocationOf(static_cast<uint64_t>(floatArea)), 0, static_cast<uint32_t>(floatArea));
+    }
+    assembler.emit(Mnemonic::Lea64RM, { gpr(Gpr::Rbp), at(Gpr::Rsp, pushed + floatArea) });
+    buffer.recordUnwind(UnwindOperation::SetFramePointer,
+                        std::to_underlying(Gpr::Rbp),
+                        static_cast<uint32_t>(pushed + floatArea));
     for (auto const [index, reg]: core::views::enumerate(saves.floats))
-        assembler.emit(Mnemonic::MovapsMR,
-                       { at(Gpr::Rsp, FloatSaveBytes * static_cast<int64_t>(index)), xmm(reg) });
+    {
+        auto const offset = FloatSaveBytes * static_cast<int64_t>(index);
+        assembler.emit(Mnemonic::MovapsMR, { at(Gpr::Rsp, offset), xmm(reg) });
+        buffer.recordUnwind(
+            UnwindOperation::SaveXmm128, std::to_underlying(reg), static_cast<uint32_t>(offset));
+    }
     // The parameters, where the host convention passed them: a register, or the caller's stack above the
     // return address and the saved rbp.
     auto const parameters = std::pmr::vector<Type>(EntryParameterTargets.size(), Type::Pointer, &memory);
@@ -208,8 +229,8 @@ void X64Target::emitEntryTrampoline(machine::CodeBuffer& buffer, machine::CodeLa
     for (auto const [index, reg]: core::views::enumerate(saves.floats))
         assembler.emit(Mnemonic::MovapsRM,
                        { xmm(reg), at(Gpr::Rsp, FloatSaveBytes * static_cast<int64_t>(index)) });
-    if (floatArea != 0)
-        assembler.emit(Mnemonic::Add64RI, { gpr(Gpr::Rsp), immediate(floatArea) });
+    // The canonical epilogue: rsp back to the pushes, from the frame pointer; the pops; ret.
+    assembler.emit(Mnemonic::Lea64RM, { gpr(Gpr::Rsp), at(Gpr::Rbp, -pushed) });
     for (auto const reg: saves.general | std::views::reverse)
         assembler.emit(Mnemonic::Pop64R, { gpr(reg) });
     assembler.emit(Mnemonic::Pop64R, { gpr(Gpr::Rbp) });
@@ -221,8 +242,11 @@ void X64Target::emitEntryTrampoline(machine::CodeBuffer& buffer, machine::CodeLa
         Mnemonic::Mov64RM,
         { gpr(Gpr::Rsp),
           at(Gpr::R15, static_cast<int64_t>(layoutOf(ExecutionStateField::EntryStackPointer).offset)) });
+    // rbp too, which the generated frames left as theirs: the epilogue reaches the pushes through it.
+    assembler.emit(Mnemonic::Lea64RM, { gpr(Gpr::Rbp), at(Gpr::Rsp, pushed + floatArea) });
     assembler.emit(Mnemonic::Mov32RI, { status, immediate(std::to_underlying(EntryStatus::Pending)) });
     assembler.jumpTo(restore);
+    buffer.closeFrame();
     Require(!assembler.failure().has_value());
 }
 
@@ -242,14 +266,19 @@ void X64Target::emitEntryAdapter(binary::FuncType const& type, machine::CodeBuff
     auto const valuesSlot = layout.valuesSlot;
     auto const functionSlot = layout.functionSlot;
     auto const frameBytes = layout.frameBytes;
+    buffer.recordFrame(ReturnAddressSigning::None);
     emit(Mnemonic::Push64R, { gpr(Gpr::Rbp) });
+    buffer.recordUnwind(UnwindOperation::PushNonvolatile, std::to_underlying(Gpr::Rbp), 0);
     emit(Mnemonic::Mov64RR, { gpr(Gpr::Rbp), gpr(Gpr::Rsp) });
+    buffer.recordUnwind(UnwindOperation::SetFramePointer, std::to_underlying(Gpr::Rbp), 0);
     // rax is no input of the adapter's, so it may count the probe loop of a frame past a page.
     // Below the frame: the return address of the call into the function.
     allocateStack(assembler,
                   StackAllocation { .bytes = static_cast<uint64_t>(frameBytes),
                                     .below = X64StackRule.returnAddressBytes },
                   Gpr::Rax);
+    buffer.recordUnwind(
+        x86AllocationOf(static_cast<uint64_t>(frameBytes)), 0, static_cast<uint32_t>(frameBytes));
     emit(Mnemonic::Mov64MR, { at(Gpr::Rsp, valuesSlot), gpr(AdapterValues) });
     emit(Mnemonic::Mov64MR, { at(Gpr::Rsp, functionSlot), gpr(AdapterFunction) });
     // The arguments, each from its cell. rax and r11 are no argument register of the internal convention,
@@ -324,9 +353,11 @@ void X64Target::emitEntryAdapter(binary::FuncType const& type, machine::CodeBuff
         emit(Mnemonic::Mov64MI32, { at(AdapterValues, cell + WordBytes), immediate(0) });
         emit(valueFormOf(result).store, { at(AdapterValues, cell), operandOf(source) });
     }
-    emit(Mnemonic::Mov64RR, { gpr(Gpr::Rsp), gpr(Gpr::Rbp) });
+    // The canonical epilogue: rsp back from the frame pointer, the pop, ret.
+    emit(Mnemonic::Lea64RM, { gpr(Gpr::Rsp), at(Gpr::Rbp, 0) });
     emit(Mnemonic::Pop64R, { gpr(Gpr::Rbp) });
     emit(Mnemonic::Ret, {});
+    buffer.closeFrame();
     Require(!assembler.failure().has_value());
 }
 

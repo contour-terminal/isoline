@@ -465,7 +465,7 @@ if(ISOLINE_TESTING)
     endif()
     # The compiled-code harness (execution/testing/CompileOne.hpp) and the platform's half of the page
     # protection the code memory tests read (execution/testing/PageProtection.hpp), one row per platform.
-    list(APPEND isolineTestSources execution/testing/CompileOne.cpp)
+    list(APPEND isolineTestSources execution/testing/CompileOne.cpp execution/testing/SentinelThunk.cpp)
     if(ISOLINE_TARGET_WINDOWS)
         list(APPEND isolineTestSources execution/testing/PageProtectionWindows.cpp)
         set_source_files_properties(execution/testing/PageProtectionWindows.cpp
@@ -566,6 +566,7 @@ if(ISOLINE_TESTING)
         "ConstantDivision"
         "ConstantExpression"
         "ContextLayout"
+        "ControlFlowGuard"
         "Contract|300"
         "Contracts"
         "CountingArena"
@@ -592,6 +593,7 @@ if(ISOLINE_TESTING)
         "FeatureSupport"
         "Features"
         "FixedText"
+        "FrameDescription"
         "FloatEnvironment"
         "Function"
         "FunctionArena"
@@ -677,6 +679,8 @@ if(ISOLINE_TESTING)
         "Trap"
         "TypeCanon"
         "TypeMatching"
+        "UnwindExecuted"
+        "UnwindRegistration"
         "Types"
         "ValidatedModule"
         "Validator"
@@ -686,7 +690,8 @@ if(ISOLINE_TESTING)
         "Verifier|300"
         "Version"
         "VirtualMemory"
-        "Views")
+        "Views"
+        "WindowsUnwind")
     # The cases of an area that run an entry each, side by side, as the compiler's hostile cases do: a row is
     # the area, the case's name past the area's dot, and the entry's TIMEOUT in seconds. Each runs as
     # isoline_test.<area>.<case>; the area's own entry runs its other cases. The cancellation sweeps, one per

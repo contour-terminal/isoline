@@ -44,10 +44,16 @@ namespace isoline::compiler::testing
     words(code.functionOffsets);
     words(code.adapterOffsets);
     word(code.trampolineOffset);
-    word(code.trapExitOffset);
     words(code.frameCosts);
     words(code.hostScratchValues);
     words(code.adapterAreaBytes);
+    word(code.trapExitOffset);
+    word(code.dataRanges.size());
+    for (auto const& range: code.dataRanges)
+    {
+        word(range.offset);
+        word(range.size);
+    }
     word(code.faultSites.size());
     for (auto const& site: code.faultSites)
     {
@@ -57,13 +63,29 @@ namespace isoline::compiler::testing
         word(std::to_underlying(site.stepCountdown.kind));
         word(site.stepCountdown.registerNumber);
         word(static_cast<uint64_t>(static_cast<int64_t>(site.stepCountdown.frameDisplacement)));
-    word(code.trapExitOffset);
-    word(code.dataRanges.size());
-    for (auto const& range: code.dataRanges)
-    {
-        word(range.offset);
-        word(range.size);
     }
+    word(code.frames.size());
+    for (auto const& frame: code.frames)
+    {
+        word(frame.functionOffset);
+        word(frame.functionBytes);
+        word(frame.prologueBytes);
+        word(frame.firstRecord);
+        word(frame.recordCount);
+        word(std::to_underlying(frame.signing));
+    }
+    word(code.unwindRecords.size());
+    for (auto const& record: code.unwindRecords)
+    {
+        word(record.function);
+        word(record.prologueOffset);
+        word(std::to_underlying(record.operation));
+        word(record.registerNumber);
+        word(record.size);
+    }
+    words(code.callTargets);
+    word(code.unwindTableOffset);
+    word(code.unwindTableBytes);
     return hasher.finish();
 }
 

@@ -22,14 +22,21 @@ bool needsRegistration(compiler::CompiledCode const& code) noexcept
     return code.config.boundsMode == compiler::BoundsMode::GuardPages && !code.faultSites.empty();
 }
 
-SealRequest sealRequestOf(compiler::CompiledCode const& compiled, std::span<std::byte const> code) noexcept
+SealRequest sealRequestOf(compiler::CompiledCode const& compiled, std::span<std::byte const> code)
 {
-    // The trampoline is the one address host code calls indirectly: under Control Flow Guard, the only valid
-    // call target (P7 Task 4 moves it into CompiledCode::callTargets).
-    auto const callTargets = code.empty() ? std::span<uint32_t const> {}
-                                          : std::span<uint32_t const> { &compiled.trampolineOffset, 1 };
-    // The landing pads the code carries, which the platform enforces where it can (branchTargets()).
-    return SealRequest { .code = code, .callTargets = callTargets, .branchTargets = compiled.branchTargets };
+    // The trampoline is the one address host code calls indirectly (CompiledCode::callTargets): under Control
+    // Flow Guard, the only valid call target. A Windows target's unwind table lies in the code, registered
+    // once it is sealed; the landing pads the code carries the platform enforces where it can
+    // (branchTargets()).
+    Require(code.size() == compiled.codeBytes);
+    Require(code.empty()
+            || std::ranges::equal(compiled.callTargets,
+                                  std::span<uint32_t const> { &compiled.trampolineOffset, 1 }));
+    Require(uint64_t { compiled.unwindTableOffset } + compiled.unwindTableBytes <= code.size());
+    return SealRequest { .code = code,
+                         .callTargets = compiled.callTargets,
+                         .unwindTable = code.subspan(compiled.unwindTableOffset, compiled.unwindTableBytes),
+                         .branchTargets = compiled.branchTargets };
 }
 
 std::expected<std::shared_ptr<CompiledModuleCode const>, CodeMemoryError> CompiledModuleCode::create(

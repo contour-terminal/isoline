@@ -665,18 +665,21 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
             CHECK(harness.names() == expected);
         }
     }
-    SECTION("saved registers after the frame is allocated")
+    SECTION("saved registers pushed below the frame pointer, then the rest of the frame allocated")
     {
+        // Pushed, not stored: Windows' unwind information describes no save below a frame pointer
+        // established before it; the slots are the ones the stores took (the top of the frame body).
         auto const rbx = x64::physical(x64::Gpr::Rbx);
         auto harness = EncodeHarness { FrameLayout {
             .totalBytes = 32, .calleeSaved = isoline::compiler::machine::RegisterSet::of({ rbx }) } };
         x64::enterFrame(harness.emitter);
         CHECK(harness.names()
               == Names {
-                  "Push64R", "Mov64RR", "Mov64RM", "Add64RI", "Cmp64RR", "Jcc.b", "Sub64RI", "Mov64MR" });
+                  "Push64R", "Mov64RR", "Mov64RM", "Add64RI", "Cmp64RR", "Jcc.b", "Push64R", "Sub64RI" });
+        // The canonical epilogue: rsp back to the pushes from rbp, the pops, ret.
         auto epilogue = EncodeHarness { harness.frame };
         x64::leaveFrame(epilogue.emitter);
-        CHECK(epilogue.names() == Names { "Mov64RM", "Mov64RR", "Pop64R", "Ret" });
+        CHECK(epilogue.names() == Names { "Lea64RM", "Pop64R", "Pop64R", "Ret" });
     }
     SECTION("a function's entry: the poll, the depth, the stack values, then the native check and the frame")
     {

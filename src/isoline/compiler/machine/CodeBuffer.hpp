@@ -24,6 +24,7 @@
 
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/FaultSite.hpp>
+#include <isoline/compiler/FrameDescription.hpp>
 
 namespace isoline::compiler::machine
 {
@@ -298,6 +299,30 @@ class CodeBuffer
     /// The fault sites recorded, in the order of their offsets.
     [[nodiscard]] std::span<FaultSite const> faultSites() const noexcept { return _faultSites; }
 
+    /// Opens a frame description at the current offset (FrameDescription.hpp), closing the open one, if
+    /// any, there: the range of code that unwinds alike starts here, and recordUnwind() describes its
+    /// prologue.
+    /// @param signing Whether the frame signs its return address.
+    void recordFrame(ReturnAddressSigning signing);
+
+    /// Records one prologue instruction of the open frame, just emitted: its effect ends at the current
+    /// offset (Require: a frame is open, the offset lies within UnwindRecord::prologueOffset's range of the
+    /// frame's start, and at or after the frame's previous record). Recorded at the frame's start, before
+    /// any instruction, a record describes the frame the range is entered with.
+    /// @param operation What the instruction does.
+    /// @param registerNumber The register it saves or establishes (0 for an allocation).
+    /// @param size Its bytes: the allocation, the frame pointer's offset or the save's.
+    void recordUnwind(UnwindOperation operation, uint8_t registerNumber, uint32_t size);
+
+    /// Closes the open frame at the current offset (Require: one is open).
+    void closeFrame();
+
+    /// The frames recorded, in code order; the last one may still be open (its functionBytes 0).
+    [[nodiscard]] std::span<FrameDescription const> frames() const noexcept { return _frames; }
+
+    /// The unwind records of every frame, frame by frame, each frame's in prologue order.
+    [[nodiscard]] std::span<UnwindRecord const> unwindRecords() const noexcept { return _unwindRecords; }
+
     /// The current offset: how many bytes were emitted.
     [[nodiscard]] uint64_t offset() const noexcept { return _bytes.size(); }
 
@@ -326,6 +351,9 @@ class CodeBuffer
     std::pmr::vector<Fixup> _fixups;
     std::pmr::vector<DataRange> _data; ///< What emitData() appended, adjacent runs joined, in offset order.
     std::pmr::vector<FaultSite> _faultSites;
+    std::pmr::vector<FrameDescription> _frames;
+    std::pmr::vector<UnwindRecord> _unwindRecords;
+    std::optional<uint32_t> _openFrame {}; ///< The index of the open frame; none while none is.
 };
 
 } // namespace isoline::compiler::machine

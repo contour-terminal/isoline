@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: Apache-2.0
+// The Windows row of the control-flow guard: whether the process enforces Control Flow Guard
+// (GetProcessMitigationPolicy, probed once), and marking generated code's call targets valid
+// (SetProcessValidCallTargets). A process built without /guard:cf enforces none, and neither does wine, so
+// there sealing marks nothing (ControlFlowGuardSealTable's Off row).
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <memory>
+#include <new>
+#include <span>
+#include <vector>
+
+#include <isoline/platform/ControlFlowGuard.hpp>
+#include <isoline/platform/Platform.hpp>
+#include <isoline/platform/ThisPlatform.hpp>
+
+// windows.h defines min and max as macros, which break std::numeric_limits<…>::max() and std::min
+// wherever they follow it; NOMINMAX leaves them out.
+#define NOMINMAX
+#include <windows.h>
+
+namespace isoline::platform
+{
+
+static_assert(ThisPlatform.controlFlowGuard == ControlFlowGuardKind::Windows,
+              "ControlFlowGuardWindows.cpp is the Windows Control Flow Guard row");
+
+namespace
+{
+    /// SetProcessValidCallTargets' signature (memoryapi.h; Windows 10 and later, in kernelbase.dll).
+    using SetProcessValidCallTargetsFunction =
+        BOOL(WINAPI*)(HANDLE, PVOID, SIZE_T, ULONG, PCFG_CALL_TARGET_INFO);
+
+    /// Windows' Control Flow Guard, as the process enforces it.
+    class WindowsControlFlowGuard final: public IControlFlowGuard
+    {
+      public:
+        WindowsControlFlowGuard() noexcept: _enforcement { probe() } {}
+
+        [[nodiscard]] ControlFlowGuardEnforcement enforcement() const noexcept override
+        {
+            return _enforcement;
+        }
+
+        [[nodiscard]] std::expected<void, int> markCallTargets(
+            Region code, std::span<uint32_t const> offsets) noexcept override
+        {
+            // Resolved where it is called: only an enforcing process ever calls it, and an older system or
+            // wine may lack it.
+            auto* const module = GetModuleHandleW(L"kernelbase.dll");
+            auto const procedure =
+                module != nullptr ? GetProcAddress(module, "SetProcessValidCallTargets") : nullptr;
+            if (procedure == nullptr)
+                return std::unexpected { static_cast<int>(ERROR_PROC_NOT_FOUND) };
+            auto targets = std::vector<CFG_CALL_TARGET_INFO> {};
+            try
+            {
+                targets.reserve(offsets.size());
+            }
+            catch (std::bad_alloc const&)
+            {
+                return std::unexpected { static_cast<int>(ERROR_NOT_ENOUGH_MEMORY) };
+            }
+            for (auto const offset: offsets)
+                targets.push_back(CFG_CALL_TARGET_INFO { .Offset = offset, .Flags = CFG_CALL_TARGET_VALID });
+            auto const setValidCallTargets =
+                reinterpret_cast<SetProcessValidCallTargetsFunction>(reinterpret_cast<void (*)()>(procedure));
+            if (setValidCallTargets(GetCurrentProcess(),
+                                    code.base,
+                                    static_cast<SIZE_T>(code.bytes),
+                                    static_cast<ULONG>(targets.size()),
+                                    targets.data())
+                == FALSE)
+                return std::unexpected { static_cast<int>(GetLastError()) };
+            return {};
+        }
+
+      private:
+        /// Whether the process enforces Control Flow Guard: Off where the policy cannot be read.
+        [[nodiscard]] static ControlFlowGuardEnforcement probe() noexcept
+        {
+            auto policy = PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY {};
+            if (GetProcessMitigationPolicy(
+                    GetCurrentProcess(), ProcessControlFlowGuardPolicy, &policy, sizeof(policy))
+                == FALSE)
+                return ControlFlowGuardEnforcement::Off;
+            return policy.EnableControlFlowGuard != 0 ? ControlFlowGuardEnforcement::On
+                                                      : ControlFlowGuardEnforcement::Off;
+        }
+
+        ControlFlowGuardEnforcement _enforcement; ///< Probed at construction.
+    };
+} // namespace
+
+std::unique_ptr<IControlFlowGuard> makeSystemControlFlowGuard()
+{
+    return std::make_unique<WindowsControlFlowGuard>();
+}
+
+} // namespace isoline::platform

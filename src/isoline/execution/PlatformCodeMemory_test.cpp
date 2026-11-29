@@ -957,3 +957,50 @@ TEST_CASE("Contract.PlatformCodeMemory.unwindTableLiesWithinTheCode", "[.contrac
     std::ignore = memory->seal(SealRequest { .code = TestCode, .unwindTable = Elsewhere });
     FAIL("SURVIVED");
 }
+
+TEST_CASE("ControlFlowGuard.onlyEntriesAreCallTargets")
+{
+    // Compiled code marks exactly one call target, its trampoline (CompiledCode::callTargets): the one
+    // address C++ calls indirectly; no function, adapter or mid-function address. Under enforcement Off
+    // nothing is marked at all. A Windows target's unwind table is registered where the Compiler put it.
+    auto const module = isoline::execution::testing::moduleOf(
+        "(module (func $f (result i32) (i32.const 7)) (func (export \"g\") (result i32) (call $f)))");
+    auto const abi = GENERATE(isoline::compiler::machine::OperatingSystemAbi::SystemV,
+                              isoline::compiler::machine::OperatingSystemAbi::Windows);
+    {
+        CAPTURE(std::to_underlying(abi));
+        auto config =
+            isoline::execution::testing::hostConfig(isoline::runtime::ExecutionMode::Production, {});
+        config.target.abi = abi;
+        SECTION("enforced: the trampoline alone, once")
+        {
+            auto rig = Rig { CodeMemoryKind::ReserveWriteThenExecute };
+            rig.controlFlowGuard.enforced = ControlFlowGuardEnforcement::On;
+            auto memory = rig.memory();
+            auto const code =
+                isoline::execution::testing::compileModule(*module, config, nullptr, memory.get());
+            REQUIRE(code.has_value());
+            auto const& compiled = (*code)->compiled();
+            CHECK(std::ranges::count(rig.log.steps, SealStep::MarkCallTargets) == 1);
+            CHECK(rig.controlFlowGuard.marked == std::vector<uint32_t> { compiled.trampolineOffset });
+            CHECK(compiled.callTargets == rig.controlFlowGuard.marked);
+            CHECK(rig.virtualMemory.protections.back() == Protection::ReadExecuteMarkedCallTargets);
+            CHECK(rig.unwindRegistration.tableOffset == compiled.unwindTableOffset);
+            CHECK(rig.unwindRegistration.tableBytes == compiled.unwindTableBytes);
+            CHECK((compiled.unwindTableBytes != 0)
+                  == (abi == isoline::compiler::machine::OperatingSystemAbi::Windows));
+        }
+        SECTION("not enforced: nothing marked")
+        {
+            auto rig = Rig { CodeMemoryKind::ReserveWriteThenExecute };
+            rig.controlFlowGuard.enforced = ControlFlowGuardEnforcement::Off;
+            auto memory = rig.memory();
+            auto const code =
+                isoline::execution::testing::compileModule(*module, config, nullptr, memory.get());
+            REQUIRE(code.has_value());
+            CHECK(std::ranges::find(rig.log.steps, SealStep::MarkCallTargets) == rig.log.steps.end());
+            CHECK(rig.controlFlowGuard.marked.empty());
+            CHECK(rig.virtualMemory.protections.back() == Protection::ReadExecute);
+        }
+    }
+}

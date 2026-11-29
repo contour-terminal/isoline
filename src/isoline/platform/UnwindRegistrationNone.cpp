@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// The row of every platform that registers no unwind information. Windows takes it too until its own rows
-// (UnwindRegistrationWindows.cpp, P7 Task 4), while its code carries no table.
+// The row of every platform that registers no unwind information: POSIX, whose walkers follow the
+// frame-pointer chain, and Windows arm64 until its encoding (P7 Task 5), while its code carries no table.
 #include <memory>
 
 #include <isoline/platform/UnwindRegistration.hpp>

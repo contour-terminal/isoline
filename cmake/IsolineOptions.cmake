@@ -48,6 +48,19 @@ endif()
 option(ISOLINE_BENCHMARKS
        "Build the benchmark runners of benchmarks/ (isoline-benchmark and the WAMR runners, which download WAMR)" OFF)
 
+# Windows' hardened build (the windows-cfg-cet CI job): every target compiled and linked with Control Flow Guard,
+# so the process enforces it and each indirect call is checked, and linked CET-compatible (/CETCOMPAT), so the
+# system may enforce shadow stacks. The probes that need enforcement (tests/faults: ControlFlowGuard.*) are
+# registered only here, where they must find it (probe first, then require).
+option(ISOLINE_CONTROL_FLOW_GUARD "Compile and link every target with /guard:cf and /CETCOMPAT (MSVC, clang-cl)" OFF)
+if(ISOLINE_CONTROL_FLOW_GUARD)
+    if(NOT MSVC)
+        message(FATAL_ERROR "ISOLINE_CONTROL_FLOW_GUARD needs MSVC or clang-cl: it is Windows' Control Flow Guard.")
+    endif()
+    add_compile_options(/guard:cf)
+    add_link_options(/guard:cf /CETCOMPAT)
+endif()
+
 set(ISOLINE_SANITIZE "" CACHE STRING
     "Sanitizer mode for Isoline's own targets: empty, address (ASan + UBSan) or thread")
 set_property(CACHE ISOLINE_SANITIZE PROPERTY STRINGS "" address thread)

@@ -55,8 +55,54 @@ FaultSiteAdmission faultSiteAdmissionOf(uint64_t offset, std::span<FaultSite con
 }
 
 CodeBuffer::CodeBuffer(std::pmr::memory_resource& memory):
-    _bytes { &memory }, _labels { &memory }, _fixups { &memory }, _data { &memory }, _faultSites { &memory }
+    _bytes { &memory },
+    _labels { &memory },
+    _fixups { &memory },
+    _data { &memory },
+    _faultSites { &memory },
+    _frames { &memory },
+    _unwindRecords { &memory }
 {
+}
+
+void CodeBuffer::recordFrame(ReturnAddressSigning signing)
+{
+    if (_openFrame)
+        closeFrame();
+    Require(offset() <= std::numeric_limits<uint32_t>::max());
+    Require(_frames.size() < std::numeric_limits<uint32_t>::max());
+    _openFrame = static_cast<uint32_t>(_frames.size());
+    _frames.push_back(FrameDescription { .functionOffset = static_cast<uint32_t>(offset()),
+                                         .functionBytes = 0,
+                                         .prologueBytes = 0,
+                                         .firstRecord = static_cast<uint32_t>(_unwindRecords.size()),
+                                         .recordCount = 0,
+                                         .signing = signing });
+}
+
+void CodeBuffer::recordUnwind(UnwindOperation operation, uint8_t registerNumber, uint32_t size)
+{
+    Require(_openFrame.has_value());
+    auto& frame = _frames[*_openFrame];
+    auto const prologueOffset = offset() - frame.functionOffset;
+    Require(prologueOffset <= std::numeric_limits<uint8_t>::max());
+    Require(prologueOffset >= frame.prologueBytes);
+    frame.prologueBytes = static_cast<uint32_t>(prologueOffset);
+    ++frame.recordCount;
+    _unwindRecords.push_back(UnwindRecord { .function = *_openFrame,
+                                            .prologueOffset = static_cast<uint8_t>(prologueOffset),
+                                            .operation = operation,
+                                            .registerNumber = registerNumber,
+                                            .size = size });
+}
+
+void CodeBuffer::closeFrame()
+{
+    Require(_openFrame.has_value());
+    auto& frame = _frames[*_openFrame];
+    Require(offset() - frame.functionOffset <= std::numeric_limits<uint32_t>::max());
+    frame.functionBytes = static_cast<uint32_t>(offset() - frame.functionOffset);
+    _openFrame = std::nullopt;
 }
 
 void CodeBuffer::recordFaultSite(uint32_t memory, runtime::TrapCode trap, FaultSiteLocation countdown)

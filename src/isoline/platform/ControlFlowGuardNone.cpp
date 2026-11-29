@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// The row of every platform whose code memory marks no call target: no control-flow guard. Windows takes it
-// too until its own row (ControlFlowGuardWindows.cpp, P7 Task 4): a process not built with /guard:cf
-// enforces none, and wine never does.
+// The row of every platform whose code memory marks no call target: no control-flow guard (Windows has its
+// own row, ControlFlowGuardWindows.cpp).
 #include <memory>
 
 #include <isoline/platform/ControlFlowGuard.hpp>

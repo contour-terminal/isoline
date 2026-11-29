@@ -8,6 +8,7 @@
 
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/FaultSite.hpp>
+#include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/IndirectTargets.hpp>
 
 namespace isoline::compiler
@@ -36,8 +37,9 @@ struct CodeRange
 /// rel32, jump tables RIP-relative, runtime addresses come through ExecutionState and InstanceContext), so
 /// the same bytes run wherever they are sealed, and P8 serializes the struct as it is. Its layout, in code
 /// order: a pad no entry lies in, every function of the code section, a pad to CallTargetAlignment, the entry
-/// trampoline with its trap exit, then one entry adapter per function. Equal input and configuration give an
-/// equal CompiledCode, byte for byte (Compiler.isDeterministic).
+/// trampoline with its trap exit, then one entry adapter per function; for a Windows target, a pad to 4 and
+/// the unwind table (unwindTableOffset). Equal input and configuration give an equal CompiledCode, byte for
+/// byte (Compiler.isDeterministic).
 struct CompiledCode
 {
     CompileConfig config; ///< How it was compiled: its target, mode, guard and caps.
@@ -66,6 +68,18 @@ struct CompiledCode
     /// codeOffset, unique, offsets into code: where the fault handler turns a fault into the site's trap.
     /// Empty in explicit mode.
     std::vector<FaultSite> faultSites;
+    /// One description per range of code that unwinds alike, in code order: each function (and its
+    /// FunctionEntry poll's slow path, a range of its own), the trampoline, each adapter.
+    std::vector<FrameDescription> frames;
+    /// The prologue records of every frame, frame by frame (FrameDescription::firstRecord).
+    std::vector<UnwindRecord> unwindRecords;
+    /// The offsets into code that host code calls indirectly: the trampoline's only, each a multiple of
+    /// CallTargetAlignment. Under Windows Control Flow Guard, the only valid call targets.
+    std::vector<uint32_t> callTargets;
+    /// Where in code the Windows unwind table lies (encodeWindowsUnwindInfo()): RUNTIME_FUNCTIONs, then
+    /// their unwind blobs, registered when the code is sealed; 0 with unwindTableBytes 0 for none (POSIX).
+    uint32_t unwindTableOffset = 0;
+    uint32_t unwindTableBytes = 0; ///< The unwind table's bytes; 0 for none.
     /// Which landing pads the code carries at its indirect branch targets, which sealing may enforce
     /// (execution::SealRequest::branchTargets): none until P6's arm64 rows emit BTI pads.
     BranchTargetEnforcement branchTargets = BranchTargetEnforcement::None;

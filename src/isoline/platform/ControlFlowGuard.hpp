@@ -41,8 +41,8 @@ class IControlFlowGuard
         Region code, std::span<uint32_t const> offsets) noexcept = 0;
 };
 
-/// A platform without a control-flow guard (ControlFlowGuardKind::None, and every row until Windows' own,
-/// P7 Task 4): enforcement Off, and marking succeeds without effect.
+/// A platform without a control-flow guard (ControlFlowGuardKind::None): enforcement Off, and marking
+/// succeeds without effect.
 class NoControlFlowGuard final: public IControlFlowGuard
 {
   public:
@@ -61,7 +61,7 @@ class NoControlFlowGuard final: public IControlFlowGuard
 };
 
 /// The process's control-flow guard, by this build's platform row (the CMake-selected
-/// ControlFlowGuard{None}.cpp; Windows' row is P7 Task 4's).
+/// ControlFlowGuard{None,Windows}.cpp).
 /// @return It, probed now.
 [[nodiscard]] std::unique_ptr<IControlFlowGuard> makeSystemControlFlowGuard();
 

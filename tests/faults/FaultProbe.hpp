@@ -69,6 +69,11 @@ enum class ProbeExit : uint8_t
     /// The positive control of a scenario writing to sealed code failed: the system refused to seal it, or
     /// the sealed code did not hold or run what was sealed.
     CodeNotSealed = 7,
+    /// Control Flow Guard is not enforced in a build that must enforce it (ISOLINE_CONTROL_FLOW_GUARD).
+    ControlFlowGuardNotEnforced = 8,
+    /// The positive control of the Control Flow Guard scenario failed: compiled code did not run through its
+    /// trampoline, the one valid call target.
+    TrampolineNotCalled = 9,
 };
 
 } // namespace isoline::faults
