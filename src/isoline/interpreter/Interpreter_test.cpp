@@ -87,6 +87,7 @@ using isoline::interpreter::testing::interpreterOfEachDispatch;
 using isoline::interpreter::testing::interpreterUnder;
 using isoline::interpreter::testing::isVectorOperation;
 using isoline::interpreter::testing::memoryInstruction;
+using isoline::interpreter::testing::mulAddOverCallResults;
 using isoline::interpreter::testing::op;
 using isoline::interpreter::testing::operationsOf;
 using isoline::interpreter::testing::prefixed;
@@ -425,6 +426,21 @@ TEST_CASE("Interpreter.multipliesAndAddsAsTheReference")
         CHECK(interpreter32.result(0, args32) == reference32.result(0, args32));
         auto const args64 = std::vector { i64(value), i64(value), i64(value - 1) };
         CHECK(interpreter64.result(0, args64) == reference64.result(0, args64));
+    }
+}
+
+TEST_CASE("Interpreter.multipliesAndAddsAValueRunAsTheReference")
+{
+    // The fused mul and add over a call's results, one Run entry (Lowering.fusesAMulAddOverARunOfValues).
+    auto const engine = interpreterOfEachDispatch();
+    for (auto const& [prefix, results]: std::to_array<std::pair<Bytes, uint32_t>>(
+             { { {}, 3 }, { i32Const(7), 2 }, { code({ i32Const(5), i32Const(7) }), 1 } }))
+    {
+        INFO(results << " results");
+        auto const module = mulAddOverCallResults(prefix, results);
+        auto reference = Harness { module, Reference };
+        auto interpreter = Harness { module, engine };
+        CHECK(interpreter.result(0, {}) == reference.result(0, {}));
     }
 }
 

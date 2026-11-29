@@ -74,6 +74,23 @@ inline constexpr auto DefaultBudget = uint64_t { 256 } * 1024 * 1024;
     return builder;
 }
 
+/// A function of one i32 result running @p prefix, a call of function 1, of @p results i32 results (1, 2,
+/// 3, ...), then i32.mul and i32.add: a fused pair over a Run entry of a call's results, whose factors, and
+/// with three results the addend too, are values of one entry.
+[[nodiscard]] inline ModuleBuilder mulAddOverCallResults(Bytes const& prefix, uint32_t results)
+{
+    auto builder = ModuleBuilder {};
+    builder.type(binary::FuncType { .params = {}, .results = { binary::I32 } });
+    builder.type(binary::FuncType { .params = {}, .results = std::vector(results, binary::I32) });
+    builder.function(
+        0, {}, binary::testing::code({ prefix, binary::testing::call(1), Bytes { 0x6C }, Bytes { 0x6A } }));
+    auto constants = Bytes {};
+    for (auto const value: std::views::iota(1, static_cast<int32_t>(results) + 1))
+        constants = binary::testing::code({ constants, binary::testing::i32Const(value) });
+    builder.function(1, {}, constants);
+    return builder;
+}
+
 /// @p builder's module, decoded and validated with every feature.
 [[nodiscard]] inline std::shared_ptr<validate::ValidatedModule const> validated(ModuleBuilder const& builder)
 {

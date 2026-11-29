@@ -797,6 +797,20 @@ namespace
             return true;
         }
 
+        /// Whether either of the stack's top two values is a constant, decided on values, not entries: a Run
+        /// entry holds several values (a call's results, a block's), none of them a constant, so the second
+        /// value is the top entry's own where it is a Run of two or more, and else the next entry's.
+        /// Precondition: the stack holds at least two values, as a validated binary operation's operands.
+        [[nodiscard]] bool topValuesHoldAConstant() const
+        {
+            auto const& top = _stack.back();
+            if (top.kind == EntryKind::Constant)
+                return true;
+            if (top.kind == EntryKind::Run && top.runCount >= 2)
+                return false;
+            return _stack[_stack.size() - 2].kind == EntryKind::Constant;
+        }
+
         /// Lowers a mul and the add right after it that takes its product as one operation
         /// (MultiplyAddTable): the add's other operand is the entry below the factors, and the sum goes where
         /// the add's would. Neither factor may be a constant: a constant right factor folds into the mul's
@@ -811,8 +825,7 @@ namespace
                 return row.multiply == instruction.opcode && row.add == add.opcode;
             });
             // Validation typed the add: its other operand is on the stack, below the factors.
-            if (fusion == MultiplyAddTable.end() || _stack[_stack.size() - 1].kind == EntryKind::Constant
-                || _stack[_stack.size() - 2].kind == EntryKind::Constant)
+            if (fusion == MultiplyAddTable.end() || topValuesHoldAConstant())
                 return false;
             auto right = pop();
             auto left = pop();

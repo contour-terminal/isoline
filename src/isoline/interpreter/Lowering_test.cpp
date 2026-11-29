@@ -80,6 +80,7 @@ using isoline::interpreter::testing::functionOf;
 using isoline::interpreter::testing::listingOf;
 using isoline::interpreter::testing::lowered;
 using isoline::interpreter::testing::loweredWithinTheBounds;
+using isoline::interpreter::testing::mulAddOverCallResults;
 using isoline::interpreter::testing::op;
 using isoline::interpreter::testing::validated;
 using isoline::runtime::CountingArena;
@@ -227,6 +228,20 @@ TEST_CASE("Lowering.fusesAMulWithTheAddOfItsProduct")
     // A mul whose product another instruction takes is no fusion.
     CHECK(step(0x6C, 0x6B, binary::I32, localGet(2))
           == "i32.mul s4, s1, s2\ni32.sub s3, s0, s4\nreturn s3\n");
+}
+
+TEST_CASE("Lowering.fusesAMulAddOverARunOfValues")
+{
+    // A call's results are one Run entry: three of them are the addend and both factors, so the stack holds
+    // one entry where the fusion takes three values. Decided on entries, the second factor's check read the
+    // entry below the only one, before the stack's buffer.
+    CHECK(listingOf(mulAddOverCallResults({}, 3)).contains("i32.mul.add"));
+    // Two results are the factors, a constant the addend below them: the factors are no constants, and the
+    // entry below them, which is, is no factor.
+    CHECK(listingOf(mulAddOverCallResults(i32Const(7), 2)).contains("i32.mul.add"));
+    // One result is the right factor, a constant the left: a constant factor is no fusion.
+    CHECK_FALSE(
+        listingOf(mulAddOverCallResults(code({ i32Const(5), i32Const(7) }), 1)).contains("i32.mul.add"));
 }
 
 TEST_CASE("Lowering.materializesConstantsWithoutAnImmediateTwin")
