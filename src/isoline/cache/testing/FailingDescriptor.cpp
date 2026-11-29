@@ -224,7 +224,9 @@ Task<FsResult<void>> FailingDescriptor::createDirectoryAt(std::string path, core
 
 Task<FsResult<DescriptorStat>> FailingDescriptor::statAt(core::fs::SymlinkPolicy policy, std::string path)
 {
-    return _inner->statAt(policy, std::move(path));
+    if (auto error = spend(*_faults, FailedOperation::StatAt, pathOf(path)))
+        co_return std::unexpected { std::move(*error) };
+    co_return co_await _inner->statAt(policy, std::move(path));
 }
 
 Task<FsResult<void>> FailingDescriptor::setTimesAt(core::fs::SymlinkPolicy policy,
@@ -232,7 +234,9 @@ Task<FsResult<void>> FailingDescriptor::setTimesAt(core::fs::SymlinkPolicy polic
                                                    core::fs::NewTimestamp accessed,
                                                    core::fs::NewTimestamp modified)
 {
-    return _inner->setTimesAt(policy, std::move(path), accessed, modified);
+    if (auto error = spend(*_faults, FailedOperation::SetTimesAt, pathOf(path)))
+        co_return std::unexpected { std::move(*error) };
+    co_return co_await _inner->setTimesAt(policy, std::move(path), accessed, modified);
 }
 
 Task<FsResult<void>> FailingDescriptor::linkAt(core::fs::SymlinkPolicy policy,
@@ -264,7 +268,11 @@ Task<FsResult<void>> FailingDescriptor::renameAt(std::string oldPath,
                                                  IDescriptor* newDirectory,
                                                  std::string newPath)
 {
-    return _inner->renameAt(std::move(oldPath), undecorated(newDirectory), std::move(newPath));
+    auto* const decorated = dynamic_cast<FailingDescriptor*>(newDirectory);
+    auto const renamedPath = decorated ? decorated->pathOf(newPath) : newPath;
+    if (auto error = spend(*_faults, FailedOperation::RenameAt, renamedPath))
+        co_return std::unexpected { std::move(*error) };
+    co_return co_await _inner->renameAt(std::move(oldPath), undecorated(newDirectory), std::move(newPath));
 }
 
 Task<FsResult<void>> FailingDescriptor::symlinkAt(std::string target, std::string newPath)
@@ -274,7 +282,9 @@ Task<FsResult<void>> FailingDescriptor::symlinkAt(std::string target, std::strin
 
 Task<FsResult<void>> FailingDescriptor::unlinkFileAt(std::string path)
 {
-    return _inner->unlinkFileAt(std::move(path));
+    if (auto error = spend(*_faults, FailedOperation::UnlinkFileAt, pathOf(path)))
+        co_return std::unexpected { std::move(*error) };
+    co_return co_await _inner->unlinkFileAt(std::move(path));
 }
 
 Task<FsResult<core::fs::MetadataHash>> FailingDescriptor::metadataHashAt(core::fs::SymlinkPolicy policy,
