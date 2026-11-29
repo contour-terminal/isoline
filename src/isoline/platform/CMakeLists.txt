@@ -18,6 +18,7 @@ target_sources(isoline_core
         ${isolinePlatformSources}
     PUBLIC FILE_SET HEADERS
         FILES
+            FaultContext.hpp
             HardwareCapabilities.hpp
             InstructionCache.hpp
             JitMemory.hpp

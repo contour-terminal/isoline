@@ -2,7 +2,7 @@
 
 # isoline::execution: what runs compiled code. Sealed executable memory (ICodeMemory), the calling thread's
 # stack bounds and the native-stack arithmetic (IStackBounds), the running CPU's features (ICpuFeatureProbe),
-# and the runtime stubs generated code calls. Each platform's half is one file, chosen here from the compiler's
+# the runtime stubs generated code calls, and the guard-page code registry and fault classification. Each platform's half is one file, chosen here from the compiler's
 # target (as runtime/'s FloatControl rows are), so that no source selects with #ifdef: the code memory by
 # operating system, the stack bounds by operating system, and the CPU probe by architecture and, on x86-64, by
 # the compiler's frontend for CPUID's intrinsic.
@@ -55,8 +55,10 @@ target_sources(isoline_core
         ${isolineCpuFeatureProbe}
         ${isolineStackAddress}
         ${isolineProfilerSink}
+        CodeRegistry.cpp
         CompiledExecutor.cpp
         CompiledModuleCode.cpp
+        FaultClassification.cpp
         Profiler.cpp
         ProfilerFiles.cpp
         RuntimeStubs.cpp
@@ -65,9 +67,11 @@ target_sources(isoline_core
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
             CodeMemory.hpp
+            CodeRegistry.hpp
             CompiledExecutor.hpp
             CompiledModuleCode.hpp
             CpuFeatureProbe.hpp
+            FaultClassification.hpp
             InlineCells.hpp
             Profiler.hpp
             ProfilerFiles.hpp

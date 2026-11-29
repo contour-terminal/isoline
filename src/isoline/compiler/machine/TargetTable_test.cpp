@@ -11,6 +11,7 @@
 
 #include <isoline/HostTarget.hpp>
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/machine/RegisterRoles.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
@@ -43,6 +44,10 @@ TEST_CASE("TargetTable.oneRowPerArchitecture")
     REQUIRE_FALSE(rows.empty());
     CHECK(rows.front().architecture == Architecture::X64);
     CHECK(rows.front().frameRule == isoline::compiler::x86_64::X64FrameRule);
+    // x86-64's pinned registers as the fault handler reads them: r15, r14, rbp.
+    CHECK(rows.front().registerRoles
+          == isoline::compiler::machine::RegisterRoles {
+              .executionState = 15, .instanceContext = 14, .framePointer = 5 });
     for (auto const index: std::views::iota(std::size_t { 1 }, rows.size()))
         CHECK(rows[index - 1].architecture < rows[index].architecture);
     for (auto const& row: rows)
