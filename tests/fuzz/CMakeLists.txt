@@ -28,7 +28,23 @@ target_link_libraries(isoline_fuzz_test PRIVATE isoline_fuzz Catch2::Catch2WithM
 target_compile_definitions(isoline_fuzz_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 isoline_apply_target_policy(isoline_fuzz_test TEST)
 math(EXPR isolineFuzzTestTimeout "900 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
-add_test(NAME isoline_fuzz_test COMMAND isoline_fuzz_test "~[.] ~[memory] ~[differential]")
+# The cases that each take minutes under ASan, run apart so that no test nears its timeout (one row each:
+# the case and its timeout in seconds); isoline_fuzz_test runs the rest.
+set(isolineFuzzTestApartCases
+    "ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows|900"
+    "ModuleGenerator.canonicalizeLeavesNoNaNPayloads|900"
+    "ModuleGenerator.canonicalizesBeforeEverySink|600")
+set(isolineFuzzTestApart)
+foreach(row IN LISTS isolineFuzzTestApartCases)
+    string(REPLACE "|" ";" fields "${row}")
+    list(GET fields 0 case)
+    list(GET fields 1 seconds)
+    math(EXPR timeout "${seconds} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
+    string(APPEND isolineFuzzTestApart " ~\"${case}\"")
+    add_test(NAME isoline_fuzz_test.${case} COMMAND isoline_fuzz_test "~[.] ~[memory] ~[differential] ${case}")
+    set_tests_properties(isoline_fuzz_test.${case} PROPERTIES LABELS unit TIMEOUT ${timeout})
+endforeach()
+add_test(NAME isoline_fuzz_test COMMAND isoline_fuzz_test "~[.] ~[memory] ~[differential]${isolineFuzzTestApart}")
 set_tests_properties(isoline_fuzz_test PROPERTIES LABELS unit TIMEOUT ${isolineFuzzTestTimeout})
 # The hostile seeds lower within the compile budget, under the build's memory cap.
 isoline_add_capped_test(NAME isoline_fuzz_test_memory TARGET isoline_fuzz_test LABELS unit ARGS "[memory]"
