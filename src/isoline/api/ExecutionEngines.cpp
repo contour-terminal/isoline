@@ -14,6 +14,7 @@
 #include <utility>
 
 #include <isoline/HostTarget.hpp>
+#include <isoline/compiler/CodeMap.hpp>
 #include <isoline/compiler/CompiledCode.hpp>
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
@@ -22,6 +23,7 @@
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/execution/Profiler.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
 #include <isoline/interpreter/Lowering.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
@@ -72,14 +74,48 @@ namespace
         return execution::detail::multiplyAdd(limits.maxNestedInvocations, Bytes, 0);
     }
 
-    /// The compiled engine's code of @p module under @p config: the host checked (checkCompiledHost()), the
-    /// module compiled for this host's target within LoadLimits::maxCompileBytes, then sealed through the
-    /// engine's code memory.
+    /// How a load reports profiler output that cannot be written, whatever the reason.
+    [[nodiscard]] LoadError profilerRefusalOf(execution::ProfilerError /*error*/) noexcept
+    {
+        return LoadError { EngineUnavailable { EngineUnavailableReason::ProfilerUnavailable } };
+    }
+
+    /// Where @p config's profiler output goes: nowhere without output, its sink, else the host's; refused
+    /// (ProfilerUnavailable) on a host without profiler files.
+    [[nodiscard]] std::expected<std::shared_ptr<execution::IProfilerSink>, LoadError> profilerSinkOf(
+        EngineConfig const& config)
+    {
+        if (config.profilerOutput == execution::ProfilerOutput::None)
+            return nullptr;
+        if (config.profilerSink != nullptr)
+            return config.profilerSink;
+        return execution::hostProfilerSink().transform_error(&profilerRefusalOf);
+    }
+
+    /// Tells @p sink of @p code, sealed from @p module's compile, as @p config's profiler output asks.
+    [[nodiscard]] std::expected<void, LoadError> recordProfile(validate::ValidatedModule const& module,
+                                                               EngineConfig const& config,
+                                                               execution::IProfilerSink& sink,
+                                                               execution::CompiledModuleCode const& code)
+    {
+        auto const& compiled = code.compiled();
+        auto const map = compiler::codeMapOf(compiled, compiler::functionNamesOf(module.module()));
+        auto const sealed = std::span { static_cast<std::byte const*>(code.at(0)), compiled.code.size() };
+        return execution::recordCode(
+                   config.profilerOutput,
+                   sink,
+                   execution::ProfiledCode {
+                       .map = map, .sealed = sealed, .architecture = compiled.config.target.architecture })
+            .transform_error(&profilerRefusalOf);
+    }
+
     /// The compiled engine's code of @p module for @p target under @p config: compiled within
-    /// LoadLimits::maxCompileBytes, then sealed through the engine's code memory.
+    /// LoadLimits::maxCompileBytes, then sealed through the engine's code memory, then told to the profiler
+    /// sink @p profiler, if any.
     [[nodiscard]] CodeOutcome compileFor(validate::ValidatedModule const& module,
                                          EngineConfig const& config,
-                                         compiler::machine::ITarget const& target)
+                                         compiler::machine::ITarget const& target,
+                                         std::shared_ptr<execution::IProfilerSink> const& profiler)
     {
         auto arena =
             config.loweringMemory != nullptr
@@ -99,11 +135,14 @@ namespace
         auto& memory = config.codeMemory != nullptr ? *config.codeMemory : fallback;
         return execution::CompiledModuleCode::create(
                    std::make_shared<compiler::CompiledCode const>(std::move(*compiled)), memory)
-            .transform([](std::shared_ptr<execution::CompiledModuleCode const> code) {
-                return std::shared_ptr<runtime::ModuleCode const> { std::move(code) };
-            })
             .transform_error([](execution::CodeMemoryError /*error*/) {
                 return LoadError { EngineUnavailable { EngineUnavailableReason::CodeMemoryRefused } };
+            })
+            .and_then([&](std::shared_ptr<execution::CompiledModuleCode const> code) -> CodeOutcome {
+                if (profiler != nullptr)
+                    if (auto const recorded = recordProfile(module, config, *profiler, *code); !recorded)
+                        return std::unexpected { recorded.error() };
+                return std::shared_ptr<runtime::ModuleCode const> { std::move(code) };
             });
     }
 
@@ -123,7 +162,11 @@ namespace
                                                           .features = *config.cpuFeatures })
             .transform_error(&targetRefusalOf)
             .and_then([&](std::unique_ptr<compiler::machine::ITarget const> const& target) {
-                return compileFor(module, config, *target);
+                // The profiler's sink first: a host without one refuses before the compile, not after it.
+                return profilerSinkOf(config).and_then(
+                    [&](std::shared_ptr<execution::IProfilerSink> const& profiler) {
+                        return compileFor(module, config, *target, profiler);
+                    });
             });
     }
 

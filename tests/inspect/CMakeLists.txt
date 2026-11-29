@@ -28,3 +28,20 @@ if(isolineHostRunsCompiledCode AND NOT CMAKE_CROSSCOMPILING)
     set_tests_properties(inspect-refuses-an-unknown-function PROPERTIES LABELS unit WILL_FAIL TRUE)
 endif()
 
+# Whether perf attributes samples in generated code to its symbols, through a perf map and through a jitdump
+# (execution/Profiler.hpp): label perf, which the test presets leave out, and skipped where perf is absent or
+# may not record. It asserts no time, only where the samples landed, so any core serves.
+if(isolineHostRunsCompiledCode AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        foreach(output IN ITEMS perf-map jitdump)
+            add_test(NAME perf-attribution-${output}
+                     COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/check-perf-attribution.py"
+                             --inspect "$<TARGET_FILE:isoline_inspect>"
+                             --module "${CMAKE_CURRENT_SOURCE_DIR}/hot.wat"
+                             --profile ${output} --symbol hot_loop
+                             --scratch "${CMAKE_CURRENT_BINARY_DIR}/perf-${output}")
+            set_tests_properties(perf-attribution-${output} PROPERTIES LABELS perf SKIP_RETURN_CODE 77 TIMEOUT 300)
+        endforeach()
+    endif()
+endif()

@@ -20,6 +20,7 @@
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/execution/Profiler.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/runtime/Limits.hpp>
 
@@ -117,6 +118,16 @@ struct EngineConfig
     /// by Store::create()), so that a store's static limits always fire before the native one, and the
     /// invoking thread must have as much stack left. The interpreters ignore it.
     uint64_t nativeStackBytes = uint64_t { 1 } << 20;
+
+    /// What the compiled engine tells a profiler of each module's code once sealed (execution/Profiler.hpp):
+    /// nothing by default; a perf map or a jitdump, its regions named as the code map names them. The
+    /// interpreters, whose code no profiler sees apart from theirs, ignore it.
+    execution::ProfilerOutput profilerOutput = execution::ProfilerOutput::None;
+
+    /// Where that output goes; when null, the host's files (execution::hostProfilerSink()), which only Linux
+    /// has: elsewhere, and wherever the sink refuses a record, a load asking for output is refused
+    /// (EngineUnavailable{ProfilerUnavailable}). Called from every thread loading on the engine.
+    std::shared_ptr<execution::IProfilerSink> profilerSink = nullptr;
 
     /// What a module this configuration loads depends on: the engine, the mode, the features and, for
     /// the interpreter alone, the dispatch, for the compiled engine alone the CPU features, the Spectre

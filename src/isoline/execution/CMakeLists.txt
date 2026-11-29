@@ -8,6 +8,13 @@
 # the compiler's frontend for CPUID's intrinsic.
 # FreeBSD's thread stack query is another function in another header than Linux's (pthread_np.h).
 check_cxx_symbol_exists(__FreeBSD__ "" ISOLINE_TARGET_FREEBSD)
+# perf's profiler files (Profiler.hpp) are Linux's: every other host's sink refuses profiler output.
+check_cxx_symbol_exists(__linux__ "" ISOLINE_TARGET_LINUX)
+if(ISOLINE_TARGET_LINUX)
+    set(isolineProfilerSink ProfilerSinkLinux.cpp)
+else()
+    set(isolineProfilerSink ProfilerSinkPortable.cpp)
+endif()
 if(ISOLINE_TARGET_WINDOWS)
     set(isolineCodeMemory CodeMemoryWindows.cpp)
     set(isolineStackBounds StackBoundsWindows.cpp)
@@ -40,15 +47,18 @@ if(MSVC)
 else()
     set(isolineStackAddress StackAddressGnu.cpp)
 endif()
-message(STATUS "[isoline] execution rows: ${isolineCodeMemory}, ${isolineStackBounds}, ${isolineCpuFeatureProbe}")
+message(STATUS "[isoline] execution rows: ${isolineCodeMemory}, ${isolineStackBounds}, ${isolineCpuFeatureProbe}, ${isolineProfilerSink}")
 target_sources(isoline_core
     PRIVATE
         ${isolineCodeMemory}
         ${isolineStackBounds}
         ${isolineCpuFeatureProbe}
         ${isolineStackAddress}
+        ${isolineProfilerSink}
         CompiledExecutor.cpp
         CompiledModuleCode.cpp
+        Profiler.cpp
+        ProfilerFiles.cpp
         RuntimeStubs.cpp
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
@@ -58,5 +68,7 @@ target_sources(isoline_core
             CompiledModuleCode.hpp
             CpuFeatureProbe.hpp
             InlineCells.hpp
+            Profiler.hpp
+            ProfilerFiles.hpp
             RuntimeStubs.hpp
             StackBounds.hpp)
