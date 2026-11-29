@@ -51,12 +51,14 @@ class Evidence:
     """A claim of a static badge, and the regular expression (multi-line: `^` and `$` anchor lines) that
     must match the repository files path names (a glob) for it to hold. With a job, only that job's block
     of the workflow is searched, so a claim is vouched for by the lane that builds it, not by a line some
-    other job shares. With absent, the expression must not match: a forbidden line."""
+    other job shares. With absent, the expression must not match: a forbidden line. With strip, the text
+    the strip expression matches is left out of the search."""
     claim: str
     path: str
     pattern: str
     job: str = ""
     absent: bool = False
+    strip: str = ""  # a regular expression (multi-line, `.` matching newlines) whose matches are not searched
 
 
 def lane(claim, job, *patterns):
@@ -71,18 +73,25 @@ def buildStep(preset):
 # The build step of a matrix job, its preset a matrix column.
 MATRIX_BUILD = buildStep(r'"\$\{\{ matrix\.preset \}\}"')
 
-# The first-party CMake files, where a dependency would be declared: the vendored copies and build trees
-# are not searched.
-CMAKE_FILES = ("CMakeLists.txt", "cmake/*.cmake", "src/**/CMakeLists.txt", "src/**/*.cmake", "tests/**/CMakeLists.txt",
-               "tests/**/*.cmake")
+# The first-party CMake files that build the library, where a runtime dependency would be declared, and
+# those of the tests (tests/ is added only with ISOLINE_TESTING). The vendored copies and build trees are
+# not searched.
+CMAKE_FILES = ("CMakeLists.txt", "cmake/*.cmake", "src/**/CMakeLists.txt", "src/**/*.cmake")
+TEST_CMAKE_FILES = ("tests/**/CMakeLists.txt", "tests/**/*.cmake")
 
-# A dependency call of those files that names anything but what is allowed: core-cpp, first-party
-# (contour-terminal/core-cpp, vendored); Catch2, which only the tests (ISOLINE_TESTING) link; the system's
-# Threads; the Python3 interpreter the lints run with; and Isoline itself, as the package tests consume it.
-# A third-party dependency fails the badge.
-DEPENDENCY_CALL = (r"^\s*(?:find_package|CPMAddPackage|CPMFindPackage|FetchContent_Declare|ExternalProject_Add|"
-                   r"pkg_check_modules)\((?!Catch2 |NAME Catch2 |Threads |Python3 |isoline[ )])|"
-                   r"^\s*add_subdirectory\([^)\n]*vendor/(?!core-cpp\")")
+# A top-level `if(ISOLINE_TESTING …)` block, to its column-0 `endif()`: test-only, so the dependency check
+# does not search it.
+TEST_ONLY_BLOCK = r"^if\(ISOLINE_TESTING\b.*?^endif\(\)$"
+
+
+def dependencyCall(*allowed):
+    """A dependency call that names anything but core-cpp (first-party, contour-terminal/core-cpp, vendored),
+    the system's Threads, the Python3 interpreter the lints run with, Isoline's own package (as the package
+    tests consume it), or the further names allowed."""
+    names = "|".join(("Threads ", "Python3 ", "isoline[ )]", *allowed))
+    return (r"^\s*(?:find_package|CPMAddPackage|CPMFindPackage|FetchContent_Declare|FetchContent_MakeAvailable|"
+            rf"ExternalProject_Add|pkg_check_modules)\((?!{names})|"
+            r"^\s*add_subdirectory\([^)\n]*vendor/(?!core-cpp\")")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -113,12 +122,15 @@ BADGES = (
           evidence=(Evidence("Apache-2.0", "LICENSE", r"^ +Apache License\n +Version 2\.0, January 2004$"),)),
     Badge("basics", "cxx", "C++", "static", message="23", link=repoLink("CMakeLists.txt"),
           evidence=(Evidence("C++23", "CMakeLists.txt", r"^set\(CMAKE_CXX_STANDARD 23\)$"),)),
-    # core-cpp is first-party (contour-terminal/core-cpp, vendored); Catch2 builds the tests only, never the library.
-    Badge("basics", "dependencies", "third-party dependencies", "static", message="none (C++23 + CMake)",
+    # core-cpp is first-party (contour-terminal/core-cpp, vendored). Catch2, third-party, is allowed only where
+    # it is test-only: in an ISOLINE_TESTING block, or under tests/. vendor/wasm-c-api is the standard
+    # WebAssembly C API's headers, which Isoline implements, not a dependency it links.
+    Badge("basics", "dependencies", "third-party runtime dependencies", "static", message="none",
           color="brightgreen", link=repoLink("cmake/IsolineDependencies.cmake"),
-          evidence=(*(Evidence("none", path, DEPENDENCY_CALL, absent=True) for path in CMAKE_FILES),
-                    Evidence("none", "cmake/IsolineDependencies.cmake",
-                             r"^if\(ISOLINE_TESTING AND NOT TARGET Catch2::"))),
+          evidence=(*(Evidence("none", path, dependencyCall(), absent=True, strip=TEST_ONLY_BLOCK)
+                      for path in CMAKE_FILES),
+                    *(Evidence("none", path, dependencyCall("Catch2 ", "NAME Catch2 "), absent=True)
+                      for path in TEST_CMAKE_FILES))),
 
     Badge("rigor", "spec-tests", "WebAssembly spec tests", "endpoint", measure="specTests",
           link=repoLink("docs/conformance.md")),
@@ -276,6 +288,8 @@ def evidenceFindings(root):
             text = "\n".join(path.read_text(encoding="utf-8") for path in sorted(root.glob(item.path))
                               if path.is_file())
             where = item.path
+            if item.strip:
+                text = re.sub(item.strip, "", text, flags=re.M | re.S)
             if item.job:
                 text = jobBlock(text, item.job)
                 where += f", job {item.job}"

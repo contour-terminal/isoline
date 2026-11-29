@@ -194,15 +194,30 @@ class BadgesReadmeTest(unittest.TestCase):
                 self.workflow.write_text(original.replace(old, '-DCMAKE_CXX_COMPILER="c++"'), encoding="utf-8")
                 self.assertClaimFails(label, claim)
 
-    def test_thirdPartyDependencyFails(self):
+    def test_thirdPartyRuntimeDependencyFails(self):
+        # Catch2 too, outside the tests: there it would be a runtime dependency.
         for path, line in (("cmake/IsolineDependencies.cmake", "find_package(fmt REQUIRED)\n"),
+                           ("cmake/IsolineDependencies.cmake", "find_package(Catch2 3 REQUIRED)\n"),
                            ("src/isoline/CMakeLists.txt", "    CPMAddPackage(NAME zlib VERSION 1.3)\n"),
-                           ("CMakeLists.txt", 'add_subdirectory("${PROJECT_SOURCE_DIR}/vendor/zstd")\n')):
+                           ("CMakeLists.txt", 'add_subdirectory("${PROJECT_SOURCE_DIR}/vendor/zstd")\n'),
+                           ("tests/CMakeLists.txt", "find_package(GTest REQUIRED)\n")):
+            with self.subTest(path=path, line=line):
+                target = self.directory / path
+                original = target.read_text(encoding="utf-8")
+                target.write_text(original + line, encoding="utf-8")
+                self.assertClaimFails("third-party runtime dependencies", "none")
+                target.write_text(original, encoding="utf-8")
+
+    def test_testOnlyCatch2Passes(self):
+        for path, line in (("cmake/IsolineDependencies.cmake",
+                            "if(ISOLINE_TESTING)\n    find_package(Catch2 3 REQUIRED)\nendif()\n"),
+                           ("tests/CMakeLists.txt", "find_package(Catch2 3 REQUIRED)\n")):
             with self.subTest(path=path):
                 target = self.directory / path
                 original = target.read_text(encoding="utf-8")
                 target.write_text(original + line, encoding="utf-8")
-                self.assertClaimFails("third-party dependencies", "none")
+                result = self.run_()
+                self.assertEqual(result.returncode, 0, result.stderr)
                 target.write_text(original, encoding="utf-8")
 
     def test_missingBlockFails(self):
