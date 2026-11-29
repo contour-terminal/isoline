@@ -2,6 +2,8 @@
 //
 // Key custody over the in-memory model, where a case can make any owner, mode or access the handle
 // reports, and change the tree at the moment between two steps.
+#include <core/Assert.hpp>
+#include <core/Utf8Path.hpp>
 #include <core/async/Task.hpp>
 #include <core/fs/AccessScope.hpp>
 #include <core/fs/Descriptor.hpp>
@@ -16,8 +18,10 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <expected>
 #include <filesystem>
+#include <iostream>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -823,5 +827,109 @@ TEST_CASE("Key.inTheBaseItself")
         REQUIRE_FALSE(key.has_value());
         CHECK(key.error().error == KeyError::Exposed);
         CHECK(key.error().path.empty());
+    }
+}
+
+TEST_CASE("Key.componentsAreSingleNames")
+{
+    struct NameRow
+    {
+        std::string_view name; ///< The component.
+        bool single;           ///< Whether it is one name.
+    };
+    auto const rows = std::to_array<NameRow>({
+        { "isoline", true },
+        { "key", true },
+        { ".config", true },
+        { "...", true },
+        { "", false },
+        { ".", false },
+        { "..", false },
+        { "a/b", false },
+        { "/", false },
+        { "a\\b", false },
+        { std::string_view { "a\0b", 3 }, false },
+    });
+    for (auto const& row: rows)
+    {
+        CAPTURE(row.name);
+        CHECK(isoline::cache::isSingleName(row.name) == row.single);
+    }
+}
+
+namespace
+{
+
+/// Loads a key below @p keyDirectory, which is no single name: the precondition's report ends the process
+/// with success, so that CTest, which runs each hidden case alone, can tell it from a crash and from a load
+/// that went on (src/isoline/cache/CMakeLists.txt).
+void loadExpectingThePrecondition(std::vector<std::string> keyDirectory)
+{
+    core::setFailHandler([](std::string_view text, std::string_view message, std::string_view, int) {
+        std::cout << message << ' ' << text << '\n' << std::flush;
+        std::_Exit(EXIT_SUCCESS);
+    });
+    auto fixture = MemoryFileSystemFixture {};
+    auto root = fixture.root();
+    auto random = CountingRandom { 1 };
+    auto const key = load(fixture, *root, random, std::move(keyDirectory));
+    FAIL("the load went on past its precondition, " << (key ? "with a key" : "refused"));
+}
+
+} // namespace
+
+TEST_CASE("Key.refusesASlashInAComponent", "[.precondition]")
+{
+    loadExpectingThePrecondition({ "isoline/key" });
+}
+
+TEST_CASE("Key.refusesADotComponent", "[.precondition]")
+{
+    loadExpectingThePrecondition({ "." });
+}
+
+TEST_CASE("Key.refusesADotDotComponent", "[.precondition]")
+{
+    loadExpectingThePrecondition({ "isoline", ".." });
+}
+
+TEST_CASE("Key.userDirectoryOpensItsDeepestExistingParent")
+{
+    auto fixture = MemoryFileSystemFixture {};
+    fixture.model().addDirectory("home/user");
+    auto random = CountingRandom { 1 };
+    SECTION("an existing user directory is the base")
+    {
+        fixture.model().addDirectory("home/user/.config");
+        auto location = fixture.run(isoline::cache::openUserDirectory(
+            fixture.model(), std::filesystem::path { "/home/user/.config" }, { "isoline" }));
+        REQUIRE(location.has_value());
+        CHECK(location->keyDirectory == std::vector<std::string> { "isoline" });
+        auto const key = load(fixture, *location->base, random, location->keyDirectory);
+        REQUIRE(key.has_value());
+        CHECK(handleStatOf(fixture, "home/user/.config/isoline/cache.key").has_value());
+    }
+    SECTION("a fresh account: the missing names are created below the deepest that exists")
+    {
+        auto location = fixture.run(isoline::cache::openUserDirectory(
+            fixture.model(), std::filesystem::path { "/home/user/.local/share/" }, { "isoline", "key" }));
+        REQUIRE(location.has_value());
+        CHECK(location->keyDirectory == std::vector<std::string> { ".local", "share", "isoline", "key" });
+        auto const key = load(fixture, *location->base, random, location->keyDirectory);
+        REQUIRE(key.has_value());
+        auto const stat = handleStatOf(fixture, "home/user/.local");
+        REQUIRE(stat.has_value());
+        CHECK(stat->access == AccessScope::OwnerOnly);
+    }
+    SECTION("something other than a directory in the way says so, by its path")
+    {
+        fixture.model().addFile("home/user/.config", "not a directory");
+        auto const location = fixture.run(isoline::cache::openUserDirectory(
+            fixture.model(), std::filesystem::path { "/home/user/.config" }, { "isoline" }));
+        REQUIRE_FALSE(location.has_value());
+        CHECK(location.error().error == KeyError::NotADirectory);
+        CHECK(location.error().path
+              == core::pathToUtf8(std::filesystem::path { "/home/user/.config" }.lexically_normal()));
+        CHECK_THAT(location.error().describe(), Catch::Matchers::ContainsSubstring("is not a directory"));
     }
 }

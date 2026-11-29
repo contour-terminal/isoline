@@ -13,6 +13,7 @@ target_sources(isoline_cache
         FILES
             BuildIdentity.hpp
             Digest.hpp
+            detail/Secret.hpp
             KeyCustody.hpp
             KeyError.hpp
             KeyId.hpp
@@ -49,4 +50,38 @@ if(ISOLINE_TESTING)
     isoline_apply_target_policy(isoline_cache_test TEST)
     add_test(NAME isoline_cache_test COMMAND isoline_cache_test)
     set_tests_properties(isoline_cache_test PROPERTIES LABELS unit TIMEOUT 120)
+
+    # A key directory component that is no single name is a contract violation, which ends the process: each
+    # hidden [.precondition] case runs on its own, its fail handler reports the precondition and exits with
+    # success, and the case passes only when that report is what ended it.
+    foreach(preconditionCase IN ITEMS refusesASlashInAComponent refusesADotComponent refusesADotDotComponent)
+        add_test(NAME isoline_cache_precondition.${preconditionCase}
+                 COMMAND isoline_cache_test "Key.${preconditionCase}")
+        set_tests_properties(isoline_cache_precondition.${preconditionCase} PROPERTIES
+                             LABELS unit TIMEOUT 60 PASS_REGULAR_EXPRESSION "Precondition failed[.] std::ranges::all_of[(]keyDirectory, isSingleName[)]")
+    endforeach()
+
+    # Native Windows only: the hidden [.windows-native] cases need an elevated token, owners and DACLs,
+    # which Wine has not; under Wine they skip, which Catch2 reports with exit code 4.
+    if(WIN32)
+        add_test(NAME isoline_cache_windows_native COMMAND isoline_cache_test "[.windows-native]")
+        set_tests_properties(isoline_cache_windows_native PROPERTIES
+                             LABELS "unit;windows-native" TIMEOUT 120 SKIP_RETURN_CODE 4)
+    endif()
+
+    # The key's wipe, seen as the coroutine frame holding it is freed: the global allocation functions are
+    # replaced (core-cpp's ReplacedGlobalAllocation), so the case is a binary of its own. Not under TSan, whose
+    # runtime defines those functions itself (the link refuses a second definition), as core-cpp skips its own
+    # replacing cases under a sanitizer; ASan's runtime yields to the replacement, so its lane keeps the case.
+    if(NOT ISOLINE_SANITIZE STREQUAL "thread" AND TARGET core::testing AND EXISTS "${PROJECT_SOURCE_DIR}/vendor/core-cpp/src/core/testing/ReplacedGlobalAllocation.cpp"
+       AND ISOLINE_VENDORED_CORE_CPP)
+        add_executable(isoline_cache_wipe_test
+            allocation/KeyWipe_test.cpp
+            "${PROJECT_SOURCE_DIR}/vendor/core-cpp/src/core/testing/ReplacedGlobalAllocation.cpp")
+        target_link_libraries(isoline_cache_wipe_test PRIVATE isoline::cache isoline_cache_testing
+                                                              Catch2::Catch2WithMain)
+        isoline_apply_target_policy(isoline_cache_wipe_test TEST)
+        add_test(NAME isoline_cache_wipe_test COMMAND isoline_cache_wipe_test)
+        set_tests_properties(isoline_cache_wipe_test PROPERTIES LABELS unit TIMEOUT 120)
+    endif()
 endif()

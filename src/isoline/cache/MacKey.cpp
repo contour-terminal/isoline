@@ -9,6 +9,8 @@
 #include <span>
 #include <string_view>
 
+#include <isoline/cache/detail/Secret.hpp>
+
 namespace isoline::cache
 {
 
@@ -48,11 +50,10 @@ std::expected<MacKey, KeyError> MacKey::fromBytes(std::span<std::byte const> byt
 
 MacKey MacKey::generate(core::IRandom& random)
 {
-    auto secret = std::array<std::byte, Bytes> {};
-    random.fill(secret);
-    auto key = MacKey { std::span<std::byte const, Bytes> { secret } };
-    core::secureZero(secret);
-    return key;
+    // Wiped however this ends, a fill that throws included.
+    auto secret = detail::SecretBytes<Bytes> {};
+    random.fill(secret.bytes());
+    return MacKey { std::span<std::byte const, Bytes> { secret.bytes() } };
 }
 
 MacKey::MacKey(MacKey&& other) noexcept: _macKey { other._macKey }, _id { other._id }

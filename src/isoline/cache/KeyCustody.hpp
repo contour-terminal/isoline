@@ -11,6 +11,8 @@
 #include <array>
 #include <chrono>
 #include <expected>
+#include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -63,6 +65,35 @@ struct KeyCustodyConfig
     std::chrono::seconds staleTemporaryAge { 3'600 };
 };
 
+/// @param name A component of a key directory.
+/// @return Whether @p name is a single name: not empty, not `.` or `..`, and holding no `/`, `\\` or NUL.
+[[nodiscard]] bool isSingleName(std::string_view name) noexcept;
+
+/// Where a key directory lies: a directory opened by the operating system's own path resolution, and the
+/// components below it that loadOrCreateKey() walks without following links.
+struct KeyLocation
+{
+    std::unique_ptr<core::fs::IDescriptor> base; ///< The deepest directory of the user's path that exists.
+    std::vector<std::string> keyDirectory; ///< The missing rest of that path, then Isoline's own components.
+};
+
+/// Opens the user's directory @p userDirectory (`~/.config`, `%LOCALAPPDATA%`) for the key directory
+/// @p keyDirectory beneath it, through @p fileSystem's own path resolution: the links on that path are the
+/// user's (a dotfile manager's `~/.config`, an absolute link included) and are followed. Where the
+/// directory is missing (a fresh account), its deepest existing ancestor is opened instead and the missing
+/// names are prepended to @p keyDirectory, so loadOrCreateKey() creates them owner-only. Only what lies
+/// below the opened base is Isoline's, and walked without following links.
+/// @p fileSystem is borrowed: it outlives the returned task.
+/// @param fileSystem The file system to open it on.
+/// @param userDirectory The user's directory, rooted (a relative one is the caller's to refuse).
+/// @param keyDirectory Isoline's own components below it, each a single name (isSingleName()).
+/// @return The location; or, for a directory that exists but cannot be opened, or something other than a
+///         directory in the way, why not, naming that host path.
+[[nodiscard]] core::async::Task<std::expected<KeyLocation, KeyFailure>> openUserDirectory(
+    core::fs::IDescriptorFileSystem& fileSystem,
+    std::filesystem::path userDirectory,
+    std::vector<std::string> keyDirectory);
+
 /// Opens or creates (owner-only, parents included) the key directory @p keyDirectory beneath @p base
 /// and the key file in it (D6).
 ///
@@ -74,7 +105,8 @@ struct KeyCustodyConfig
 /// Temporaries older than @p config's staleTemporaryAge are swept first.
 /// @p base, @p random and @p clock are borrowed: each outlives the returned task.
 /// @param base The directory the key directory lies beneath; it needs Read and MutateDirectory.
-/// @param keyDirectory The key directory's components below @p base, outermost first.
+/// @param keyDirectory The key directory's components below @p base, outermost first, each a single name
+///        (isSingleName(); anything else is a contract violation).
 /// @param random What a new key and its temporary's name are drawn from.
 /// @param clock What a temporary's times are set from, and its age measured against.
 /// @param config What the call is configured with.
