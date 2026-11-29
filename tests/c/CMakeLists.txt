@@ -193,6 +193,11 @@ endforeach()
 if(NOT isolineExportTools)
     message(FATAL_ERROR "tests/c: no row of isolineObjectFormatRows for the object format '${ISOLINE_C_OBJECT_FORMAT}'")
 endif()
+# Last, the binutils CMake found beside a cross compiler, for a host that has no others (the s390x container).
+if(CMAKE_CROSSCOMPILING AND ISOLINE_C_OBJECT_FORMAT STREQUAL "elf")
+    list(APPEND isolineExportTools ${CMAKE_NM})
+    list(APPEND isolineNameTools ${CMAKE_READELF})
+endif()
 find_program(ISOLINE_C_EXPORT_TOOL NAMES ${isolineExportTools} REQUIRED)
 find_program(ISOLINE_C_NAME_TOOL NAMES ${isolineNameTools} REQUIRED)
 

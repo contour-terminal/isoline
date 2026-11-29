@@ -109,7 +109,9 @@ two runs cover both sides of any feature detection.
 ## Linux s390x: GCC 14 and qemu-user, big-endian
 
 The one big-endian target: Wasm memory stays little-endian, so every load, store and slot access of the
-interpreter byte-swaps there, and a read that only works in the host's order fails. It needs the
+interpreter byte-swaps there, as do the component runtime's native-order shortcuts (a list of scalars
+copied whole, a typed binding's core values), since the canonical ABI's lists and records stay
+little-endian too; a read that only works in the host's order fails. It needs the
 Debian/Ubuntu cross compiler `g++-14-s390x-linux-gnu` (its target libraries in `/usr/s390x-linux-gnu`,
 `ISOLINE_S390X_PREFIX`) and `qemu-user`, as CI's `linux-gcc-s390x-qemu` job installs them:
 
@@ -122,7 +124,8 @@ ctest --preset gcc-s390x
 A host without those packages (Fedora has no s390x cross g++) runs the same three steps in an Ubuntu 24.04
 container with `scripts/s390x-podman.sh`; arguments after the options go to `ctest`, e.g.
 `scripts/s390x-podman.sh --jobs 4 -R 'LittleEndian|SlotCodec'`. The test preset runs what CI runs, the
-`unit` and `interpreter` labels without `perf` and `wallclock`. The preset is Release with neither
+`unit`, `interpreter`, `component-spec`, `memory` and `c-api` labels without `perf`, `wallclock` and
+`benchmark`. The preset is Release with neither
 sanitizers nor clang-tidy, and multiplies every area's timeout by 10 (`ISOLINE_TEST_TIMEOUT_FACTOR`): s390x
 emulation is slower than aarch64's.
 

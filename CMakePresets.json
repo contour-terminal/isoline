@@ -508,10 +508,10 @@
             "name": "gcc-s390x",
             "inherits": "isoline-test-base",
             "configurePreset": "gcc-s390x",
-            "description": "What CI's big-endian job runs under qemu: the unit and interpreter labels, but neither perf nor wallclock, which assert wall-clock time an emulator does not keep",
+            "description": "What CI's big-endian job runs under qemu: the unit, interpreter, component spec, memory and C API labels, but neither perf, wallclock nor benchmark, which time what an emulator does not keep",
             "filter": {
-                "include": { "label": "unit|interpreter" },
-                "exclude": { "label": "perf|wallclock" }
+                "include": { "label": "unit|interpreter|component-spec|memory|c-api" },
+                "exclude": { "label": "perf|wallclock|benchmark" }
             },
             "execution": { "noTestsAction": "error" }
         }
