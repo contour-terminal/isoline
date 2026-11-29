@@ -20,9 +20,9 @@ namespace isoline::spectest
 struct SpecEngine
 {
     api::engines::EngineRow const* row =
-        api::engines::rowOf(runtime::ExecutionEngine::Reference); ///< Never null.
-    interpreter::Dispatch dispatch = interpreter::bestDispatch(); ///< The reference ignores it.
-    runtime::ExecutionMode mode = runtime::ExecutionMode::Production;     ///< The execution mode.
+        api::engines::rowOf(runtime::ExecutionEngine::Reference);     ///< Never null.
+    interpreter::Dispatch dispatch = interpreter::bestDispatch();     ///< The reference ignores it.
+    runtime::ExecutionMode mode = runtime::ExecutionMode::Production; ///< The execution mode.
 
     /// Two engines are equal when row, dispatch and mode are.
     bool operator==(SpecEngine const&) const = default;

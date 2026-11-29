@@ -501,7 +501,8 @@ TEST_CASE("Engine.rowsNameEveryEngine")
     namespace engines = isoline::api::engines;
     // One past the last ExecutionEngine: no row names it, and no identity carries a dispatch for it.
     auto const unknown = static_cast<ExecutionEngine>(std::to_underlying(ExecutionEngine::Compiled) + 1);
-    for (auto const engine: { ExecutionEngine::Reference, ExecutionEngine::Interpreter, ExecutionEngine::Compiled })
+    for (auto const engine:
+         { ExecutionEngine::Reference, ExecutionEngine::Interpreter, ExecutionEngine::Compiled })
     {
         REQUIRE(engines::rowOf(engine) != nullptr);
         CHECK(engines::rowOf(engine)->engine == engine);

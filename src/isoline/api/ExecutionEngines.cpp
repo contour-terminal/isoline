@@ -41,7 +41,7 @@ namespace
     struct FailureLimit
     {
         interpreter::LoweringFailure failure; ///< Why lowering refused.
-        CompileLimit limit;                       ///< The limit the API reports.
+        CompileLimit limit;                   ///< The limit the API reports.
     };
 
     constexpr auto FailureLimits = std::to_array<FailureLimit>({

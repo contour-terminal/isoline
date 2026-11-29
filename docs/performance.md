@@ -96,6 +96,10 @@ kernel: counters, not hosted CI. Its `host-to-guest-call` row is the round trip 
 `isoline-benchmark-simd-lanes` counts the reference interpreter's SIMD lane kernels alone
 (`--toggle-collect='*applySimd*'`).
 
+Where a count or a time points at the compiled engine's code, `perf` attributes it to the guest's functions
+through the engine's perf map or jitdump: [inspecting-generated-code.md](inspecting-generated-code.md) says how,
+and how to dump the code itself.
+
 ## The numbers
 
 ### The bar (2026-11-29): met in all 80 cells

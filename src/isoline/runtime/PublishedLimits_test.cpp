@@ -17,11 +17,11 @@
 
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Module.hpp>
+#include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/Compiler.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
 #include <isoline/interpreter/Lowering.hpp>
-#include <isoline/compiler/CompileLimits.hpp>
-#include <isoline/compiler/Compiler.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 
