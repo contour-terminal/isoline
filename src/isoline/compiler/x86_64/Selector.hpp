@@ -144,6 +144,9 @@ enum class Sequence : uint8_t
     CanonicalizeNan,    ///< canonicalizeNan().
 };
 
+/// The last Sequence enumerator.
+inline constexpr auto LastSequence = Sequence::CanonicalizeNan;
+
 /// The order a FloatCompare row compares its operands in.
 enum class OperandOrder : uint8_t
 {

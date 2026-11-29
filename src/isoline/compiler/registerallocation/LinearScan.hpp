@@ -43,6 +43,7 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/LiveInCharge.hpp>
 #include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/Target.hpp>
@@ -93,12 +94,23 @@ struct ScanWork
 };
 
 /// The linear-scan allocator. Stateless once constructed: it holds only the compile's caps, which its
-/// liveness is bounded by, and where it counts its work.
+/// liveness is bounded by, where its liveness charges its live-in entries, and where it counts its work.
 class LinearScanAllocator final: public IRegisterAllocator
 {
   public:
-    /// An allocator under @p limits (maxLiveInEntries).
+    /// An allocator under @p limits (maxLiveInEntries), whose liveness charges its live-in entries nothing
+    /// (NoLiveInCharge): one outside a compile's budget.
     explicit LinearScanAllocator(CompileLimits const& limits) noexcept: _limits { limits } {}
+
+    /// An allocator under @p limits whose liveness charges its live-in entries on @p charge, before it stores
+    /// them: a compile's, against its budget.
+    /// @param limits The compile's caps (maxLiveInEntries).
+    /// @param charge Where the live-in entries are charged; it outlives the allocator, and allocations that
+    ///               charge it do not run concurrently.
+    LinearScanAllocator(CompileLimits const& limits, ILiveInCharge& charge) noexcept:
+        _limits { limits }, _charge { &charge }
+    {
+    }
 
     /// An allocator under @p limits that adds the work of each scan to @p work.
     /// @param limits The compile's caps (maxLiveInEntries).
@@ -118,7 +130,8 @@ class LinearScanAllocator final: public IRegisterAllocator
 
   private:
     CompileLimits _limits;
-    ScanWork* _work = nullptr; ///< Not owned; null when the work is not counted.
+    ILiveInCharge* _charge = nullptr; ///< Not owned; null when the live-in entries are not charged.
+    ScanWork* _work = nullptr;        ///< Not owned; null when the work is not counted.
 };
 
 } // namespace isoline::compiler::registerallocation

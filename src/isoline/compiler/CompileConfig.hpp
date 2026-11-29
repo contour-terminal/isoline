@@ -28,9 +28,9 @@ enum class CancellationState : uint8_t
     Cancelled, ///< Cancelled: the compile stops at its next poll and fails Cancelled.
 };
 
-/// A compile's cancellation flag: set from any thread, polled by the compiler between functions,
-/// every 65'536 IR instructions in translation and passes, and every 4'096 intervals in register
-/// allocation. Wait-free; a compile that sees it set fails CompileErrorCode::Cancelled.
+/// A compile's cancellation flag: set from any thread, polled by the compiler between functions and by every
+/// phase of a function's compile every 65'536 units of its work (CancellationPoll). Wait-free; a compile that
+/// sees it set fails CompileErrorCode::Cancelled.
 class CompileCancellation
 {
   public:
@@ -40,15 +40,33 @@ class CompileCancellation
         _state.store(static_cast<uint8_t>(CancellationState::Cancelled), std::memory_order_release);
     }
 
-    /// Whether the compile was cancelled.
+    /// Whether the compile was cancelled, as anything but a poll asks it (an arena deciding to keep a free).
     /// @return Cancelled once cancel() ran; Running before.
     [[nodiscard]] CancellationState state() const noexcept
     {
         return static_cast<CancellationState>(_state.load(std::memory_order_acquire));
     }
 
+    /// Whether the compile was cancelled, as a poll of the compile asks it: once it answers Cancelled, the
+    /// compile's work has stopped (hasStopped()).
+    /// @return Cancelled once cancel() ran; Running before.
+    [[nodiscard]] CancellationState poll() const noexcept
+    {
+        auto const answer = state();
+        if (answer == CancellationState::Cancelled)
+            _isStopped.store(true, std::memory_order_release);
+        return answer;
+    }
+
+    /// Whether a poll has answered Cancelled: from when on the compile only unwinds, which tells a caller how
+    /// long its work went on past cancel() (Hostile.cancelsALargeFunctionPromptly). Wait-free.
+    [[nodiscard]] bool hasStopped() const noexcept { return _isStopped.load(std::memory_order_acquire); }
+
   private:
     std::atomic<uint8_t> _state { static_cast<uint8_t>(CancellationState::Running) };
+    /// Set by the first poll() that answers Cancelled, from a const poll: what the compile observed, not
+    /// what it is configured with.
+    mutable std::atomic<bool> _isStopped { false };
 };
 
 /// How a module is compiled: for which target, in which execution mode, with which guard and within

@@ -21,6 +21,7 @@
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/FunctionArena.hpp>
+#include <isoline/compiler/LiveInCharge.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
@@ -115,6 +116,30 @@ namespace
         return narrow;
     }
 
+    /// The live-in entries of a function's liveness, charged to the compile's arena on top of the function's
+    /// reservation, CompileLiveInEntryBytes each: what the function allocates for them is then drawn on what
+    /// it reserved.
+    class ArenaLiveInCharge final: public ILiveInCharge
+    {
+      public:
+        /// A charge on @p arena, which must outlive it.
+        explicit ArenaLiveInCharge(runtime::ICountingArena& arena) noexcept: _arena { &arena } {}
+
+        [[nodiscard]] std::expected<void, CompileError> charge(uint64_t entries) override
+        {
+            // maxLiveInEntries keeps the entries to 32 bits: their bytes stay far from uint64_t's range.
+            auto const bytes = entries * CompileLiveInEntryBytes;
+            if (auto const reserved = _arena->reserve(bytes); !reserved)
+                return std::unexpected { CompileError { .code = CompileErrorCode::BudgetExceeded,
+                                                        .requested = bytes,
+                                                        .limit = _arena->budget() } };
+            return {};
+        }
+
+      private:
+        runtime::ICountingArena* _arena;
+    };
+
     /// One compile of one module.
     class ModuleCompile
     {
@@ -175,7 +200,7 @@ namespace
             for (auto const codeIndex: std::views::iota(uint32_t { 0 }, functionCount))
             {
                 _current = codeIndex;
-                if (_cancellation.state() == CancellationState::Cancelled)
+                if (_cancellation.poll() == CancellationState::Cancelled)
                     return std::unexpected { cancelled(codeIndex) };
                 buffer.bind(state.labels[codeIndex]);
                 functions.push_back(buffer.offset());
@@ -257,7 +282,8 @@ namespace
                                                .verification = BuildVerification,
                                                .importedFunctions = importedFunctionsOf(_module.module()),
                                                .codeIndex = codeIndex };
-            auto const allocator = registerallocation::LinearScanAllocator { _config.limits };
+            auto charge = ArenaLiveInCharge { _arena };
+            auto const allocator = registerallocation::LinearScanAllocator { _config.limits, charge };
             // Every temporary of the function, from its own monotonic arena: given back chunk by chunk once
             // the function is done or cancelled, not allocation by allocation. Declared first, so it outlives
             // everything allocated from it.
@@ -302,17 +328,46 @@ namespace
 
 namespace
 {
-    /// Every opcode's weight class, by its index: CompileWeightOpcodes' rows, MemoryAccess for one whose
-    /// immediate is a memory argument, Plain elsewhere.
+    static_assert(
+        [] {
+            auto index = std::size_t { 0 };
+            for (auto const& row: CompileWeightImmediates)
+                if (std::to_underlying(row.immediate) != index++)
+                    return false;
+            return index == std::to_underlying(binary::ImmediateKind::MemArgLane) + std::size_t { 1 };
+        }(),
+        "CompileWeightImmediates must hold one row per ImmediateKind, at the index of its enumerator");
+
+    /// Whether CompileWeightOpcodes has a row for @p opcode.
+    [[nodiscard]] constexpr bool hasWeightRow(binary::Opcode opcode) noexcept
+    {
+        return std::ranges::any_of(CompileWeightOpcodes,
+                                   [&](CompileWeightOpcode const& row) { return row.opcode == opcode; });
+    }
+
+    // No opcode the compiler compiles reserves as Plain by omission: one whose immediate does not decide its
+    // class has a row.
+    static_assert(
+        std::ranges::all_of(binary::OpcodeTable,
+                            [](binary::OpcodeInfo const& info) {
+                                return !compiledFeatures().includes(info.required)
+                                       || CompileWeightImmediates[std::to_underlying(info.immediate)].weight
+                                              != ImmediateWeight::NeedsRow
+                                       || hasWeightRow(info.opcode);
+                            }),
+        "an opcode the compiler compiles whose immediate names a function, a table, a segment, a memory, a "
+        "type or a tag needs a CompileWeightOpcodes row (and a weight probe, Hostile_test.cpp)");
+
+    /// Every opcode's weight class, by its index: CompileWeightOpcodes' rows, its immediate's elsewhere
+    /// (Plain for a row-less opcode the compiler does not compile, which is refused before it reserves).
     constexpr auto WeightClassOfOpcode = [] {
         auto classes = std::array<CompileWeightClass, binary::OpcodeCount> {};
         for (auto const& info: binary::OpcodeTable)
-        {
-            auto const isAccess = info.immediate == binary::ImmediateKind::MemArg
-                                  || info.immediate == binary::ImmediateKind::MemArgLane;
             classes[std::to_underlying(info.opcode)] =
-                isAccess ? CompileWeightClass::MemoryAccess : CompileWeightClass::Plain;
-        }
+                CompileWeightImmediates[std::to_underlying(info.immediate)].weight
+                        == ImmediateWeight::MemoryAccess
+                    ? CompileWeightClass::MemoryAccess
+                    : CompileWeightClass::Plain;
         for (auto const& row: CompileWeightOpcodes)
             classes[std::to_underlying(row.opcode)] = row.weightClass;
         return classes;

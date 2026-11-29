@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <memory>
@@ -36,7 +37,9 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/x86_64/Selector.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
+#include <isoline/compiler/x86_64/testing/TableTarget.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
@@ -72,7 +75,7 @@ constexpr auto LargeBudget = uint64_t { 1 } << 40;
 /// One function's window of a compile: from its reservation to the next function's.
 struct FunctionWindow
 {
-    uint64_t reservation = 0; ///< What it reserved.
+    uint64_t reservation = 0; ///< What it reserved: its bound, and what its liveness charged on top of it.
     uint64_t baseline = 0;    ///< The bytes allocated when it reserved: the module's, the code so far.
     uint64_t peak = 0;        ///< The most bytes allocated at once within the window.
     /// What the window allocated that was still allocated when the next window opened: the artifact's
@@ -90,7 +93,9 @@ enum class AllocationTracking : uint8_t
 };
 
 /// A counting arena that also measures what is allocated, reservations aside: per function (each window
-/// opens at a reservation) and for the whole compile. It can cancel a compile from its own thread once a
+/// opens at the reservation that follows a release, as the compiler gives back what is left of a function's
+/// before it reserves the next one's; a reservation with no release before it, liveness's charge, adds to
+/// its function's) and for the whole compile. It can cancel a compile from its own thread once a
 /// given allocation is made (cancelAt), or tell another thread (started()).
 class MeasuringArena final: public isoline::runtime::ICountingArena
 {
@@ -108,15 +113,25 @@ class MeasuringArena final: public isoline::runtime::ICountingArena
     [[nodiscard]] std::expected<void, isoline::runtime::ArenaBudgetExceeded> reserve(
         uint64_t bytes) noexcept override
     {
+        if (!_windows.empty() && !_isAfterRelease)
+        {
+            _windows.back().reservation += bytes;
+            return _arena.reserve(bytes);
+        }
+        _isAfterRelease = false;
         if (!_windows.empty())
             for (auto const& [pointer, allocation]: _live)
                 if (allocation.window == _windows.size() - 1)
                     _windows.back().kept += allocation.bytes;
         _windows.push_back(
-            FunctionWindow { .reservation = bytes, .baseline = _allocated, .peak = _allocated, .kept = 0 });
+            FunctionWindow { .reservation = bytes, .baseline = allocated(), .peak = allocated(), .kept = 0 });
         return _arena.reserve(bytes);
     }
-    void release(uint64_t bytes) noexcept override { _arena.release(bytes); }
+    void release(uint64_t bytes) noexcept override
+    {
+        _isAfterRelease = true;
+        _arena.release(bytes);
+    }
     [[nodiscard]] std::optional<isoline::runtime::ArenaRefusal> lastRefusal() const noexcept override
     {
         return _arena.lastRefusal();
@@ -128,11 +143,8 @@ class MeasuringArena final: public isoline::runtime::ICountingArena
     /// The most bytes allocated at once over the compile, reservations aside.
     [[nodiscard]] uint64_t allocationPeak() const noexcept { return _allocationPeak; }
 
-    /// When the last allocation was made: once a cancelled compile stops working, it only frees.
-    [[nodiscard]] std::chrono::steady_clock::time_point lastAllocation() const noexcept
-    {
-        return _lastAllocation;
-    }
+    /// The bytes allocated now, reservations aside: what another thread reads at the moment it cancels.
+    [[nodiscard]] uint64_t allocated() const noexcept { return _allocated.load(std::memory_order_relaxed); }
 
     /// The allocations made so far.
     [[nodiscard]] uint64_t allocations() const noexcept
@@ -144,12 +156,11 @@ class MeasuringArena final: public isoline::runtime::ICountingArena
     void* do_allocate(std::size_t bytes, std::size_t alignment) override
     {
         auto* const pointer = _arena.allocate(bytes, alignment);
-        _allocated += bytes;
-        _allocationPeak = std::max(_allocationPeak, _allocated);
+        auto const allocated = _allocated.fetch_add(bytes, std::memory_order_relaxed) + bytes;
+        _allocationPeak = std::max(_allocationPeak, allocated);
         if (!_windows.empty())
-            _windows.back().peak = std::max(_windows.back().peak, _allocated);
+            _windows.back().peak = std::max(_windows.back().peak, allocated);
         _allocations.fetch_add(1, std::memory_order_release);
-        _lastAllocation = std::chrono::steady_clock::now();
         if (_tracking == AllocationTracking::EachAllocation)
             _live.emplace(pointer, Allocation { .bytes = bytes, .window = _windows.size() - 1 });
         return pointer;
@@ -158,7 +169,7 @@ class MeasuringArena final: public isoline::runtime::ICountingArena
     {
         if (_tracking == AllocationTracking::EachAllocation)
             _live.erase(pointer);
-        _allocated -= bytes;
+        _allocated.fetch_sub(bytes, std::memory_order_relaxed);
         _arena.deallocate(pointer, bytes, alignment);
     }
     [[nodiscard]] bool do_is_equal(std::pmr::memory_resource const& other) const noexcept override
@@ -177,9 +188,10 @@ class MeasuringArena final: public isoline::runtime::ICountingArena
     AllocationTracking _tracking;
     std::vector<FunctionWindow> _windows;
     std::unordered_map<void*, Allocation> _live;
-    std::chrono::steady_clock::time_point _lastAllocation {};
-    uint64_t _allocated = 0;
+    std::atomic<uint64_t> _allocated { 0 }; ///< Written by the compile, read by the thread that cancels it.
     uint64_t _allocationPeak = 0;
+    bool _isAfterRelease =
+        true; ///< Whether the next reservation opens a window: no reservation since a release.
     std::atomic<uint64_t> _allocations { 0 };
 };
 
@@ -457,10 +469,109 @@ TEST_CASE("Hostile.hostileShapesStayWithinTheBudget", "[.hostile]")
                          units,
                          arena.allocationPeak(),
                          arena.allocationPeak() / std::max(units, uint64_t { 1 }));
-            CHECK(arena.allocationPeak() <= compileReservationOf(function));
+            CHECK(arena.allocationPeak() <= arena.windows().front().reservation);
             CHECK(arena.peak() >= compileReservationOf(function));
             CHECK(arena.charged() == 0);
         }
+}
+
+namespace
+{
+
+/// @p values i32 locals, each set from the parameter before @p ifs ifs in a row and all of them summed after
+/// them: every one is live into every block of the run, values × blocks live-in entries from a body linear in
+/// the two, which no reservation linear in the body bounds.
+[[nodiscard]] std::shared_ptr<ValidatedModule const> valuesAcrossBlocks(uint32_t values, std::size_t ifs)
+{
+    using isoline::binary::testing::encodeS64;
+    using isoline::binary::testing::localGet;
+    using isoline::binary::testing::localSet;
+    auto body = Bytes {};
+    for (auto const local: std::views::iota(uint32_t { 1 }, values + 1))
+    {
+        append(body, { 0x20, 0x00, 0x41 }); // local.get 0, i32.const local
+        append(body, encodeS64(local));
+        body.push_back(0x6A); // i32.add
+        append(body, localSet(local));
+    }
+    // local.get 0, if, local.get 0, i32.const 1, i32.add, local.set 0, end
+    append(body, repeated({ 0x20, 0x00, 0x04, 0x40, 0x20, 0x00, 0x41, 0x01, 0x6A, 0x21, 0x00, 0x0B }, ifs));
+    append(body, localGet(1));
+    for (auto const local: std::views::iota(uint32_t { 2 }, values + 1))
+    {
+        append(body, localGet(local));
+        body.push_back(0x6A);
+    }
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = { I32 }, .results = { I32 } })
+        .function(0, std::vector(values, I32), std::move(body));
+    return validated(builder);
+}
+
+} // namespace
+
+TEST_CASE("Hostile.liveInEntriesStayWithinTheReservation", "[.hostile]")
+{
+    // Liveness is the one analysis quadratic in its input (values live across blocks × those blocks): 2'048
+    // values live across the 6'150 blocks of 2'048 ifs are 12.6 M live-in entries from a body of 22 K units.
+    // What the function allocates stays within what it reserved, its liveness's charge included
+    // (CompileLiveInEntryBytes per entry, ILiveInCharge), which is charged before the entries are stored;
+    // under the default budget it compiles or is refused BudgetExceeded, never past the budget. A second row
+    // has 1'365 values, 2^23 + 6'142 entries, just past a power of two: where a table of the entries grown by
+    // doubling holds twice what it needs, the most it ever holds past the charge. It prints the bytes per
+    // entry measured past the function's own bound, which docs/compiler.md records.
+    struct Row
+    {
+        uint32_t values;  ///< The values live across the run of ifs.
+        std::size_t ifs;  ///< The ifs: three blocks each, and six more.
+        uint64_t entries; ///< The live-in entries it has at least.
+    };
+    for (auto const& [values, ifs, entries]:
+         { Row { .values = 2'048, .ifs = 2'048, .entries = uint64_t { 2'048 } * 6'150 },
+           Row { .values = 1'365, .ifs = 2'048, .entries = (uint64_t { 1 } << 23U) + 1 } })
+    {
+        INFO(values << " values across " << ifs << " ifs");
+        auto const module = valuesAcrossBlocks(values, ifs);
+        auto const& function = module->module().code.front();
+        for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
+        {
+            INFO((mode == ExecutionMode::Production ? "Production" : "Deterministic"));
+            {
+                auto const defaultBudget = isoline::api::LoadLimits {}.maxCompileBytes;
+                auto arena = MeasuringArena { defaultBudget };
+                auto const compiled = compileOn(*module, hostConfig(mode, {}), arena, CompileCancellation {});
+                INFO("under the defaults: " << describe(compiled, arena, function));
+                if (!compiled)
+                    CHECK(compiled.error().code == CompileErrorCode::BudgetExceeded);
+                CHECK(arena.peak() <= defaultBudget);
+                CHECK(arena.charged() == 0);
+            }
+            auto arena = MeasuringArena { LargeBudget };
+            auto const compiled = compileOn(*module, uncappedConfig(mode), arena, CompileCancellation {});
+            INFO(describe(compiled, arena, function));
+            REQUIRE(compiled.has_value());
+            auto const& window = arena.windows().front();
+            auto const allocated = window.peak - window.baseline;
+            auto const bound = compileReservationOf(function);
+            auto const charged = (window.reservation - bound) / isoline::compiler::CompileLiveInEntryBytes;
+            INFO("reservation " << window.reservation << ", " << charged << " live-in entries charged");
+            CHECK(allocated <= window.reservation);
+            CHECK(arena.allocationPeak() <= window.reservation);
+            CHECK(charged >= entries);
+            std::println("live-in entries, {} values across {} ifs ({}): {} charged, {} bytes allocated past "
+                         "the bound of "
+                         "{}, {} per entry (CompileLiveInEntryBytes {})",
+                         values,
+                         ifs,
+                         mode == ExecutionMode::Production ? "Production" : "Deterministic",
+                         charged,
+                         allocated > bound ? allocated - bound : 0,
+                         bound,
+                         (allocated > bound ? allocated - bound : 0) / std::max(charged, uint64_t { 1 }),
+                         isoline::compiler::CompileLiveInEntryBytes);
+            CHECK(arena.charged() == 0);
+        }
+    }
 }
 
 namespace
@@ -479,8 +590,9 @@ struct WeightProbe
     uint32_t locals = 0;                               ///< The i64 locals it declares beyond the prelude's.
 };
 
-/// The module every probe's function lives in: $probe (params 0–1 i32, 2 i64, 3 f64; local 4 i32), first,
-/// so that its window is the first, then what its pieces reach.
+/// The module every probe's function lives in: $probe (params 0–1 i32, 2 i64, 3 f64; locals 4 i32, 5 f32),
+/// first, so that its window is the first, then what its pieces reach: a 32-bit memory, a 64-bit one ($wide)
+/// and a third ($other), whose accesses each lower differently.
 constexpr auto ProbeModuleBefore = std::string_view { R"wat((module
     (type $none (func))
     (type $two (func (param i32 i32) (result i32)))
@@ -488,14 +600,19 @@ constexpr auto ProbeModuleBefore = std::string_view { R"wat((module
                         (result i64)))
     (import "env" "imported" (table $imported 1 funcref))
     (memory 1)
+    (memory $wide i64 1)
+    (memory $other 1)
     (table $table 4 funcref)
     (global $global (mut i32) (i32.const 0))
     (data $data "abcdefgh")
     (elem $element func $callee)
-    (func $probe (param i32 i32 i64 f64) (result i32) (local i32))wat" };
+    (func $probe (param i32 i32 i64 f64) (result i32) (local i32 f32))wat" };
 
-/// What follows $probe's locals and body.
-constexpr auto ProbeModuleAfter = std::string_view { R"wat( local.get 0)
+/// What follows $probe's locals and body: its result reads the i32, i64, f64 and f32 values the pieces write,
+/// so that no piece's chain of values is dead, which the passes would remove before it is measured.
+constexpr auto ProbeModuleAfter = std::string_view { R"wat(
+        local.get 0 local.get 2 i32.wrap_i64 i32.add local.get 3 i64.reinterpret_f64 i32.wrap_i64 i32.add
+        local.get 5 i32.reinterpret_f32 i32.add)
     (func $callee (type $two) local.get 0)
     (func $nothing (type $none))
     (func $wide (type $twenty) i64.const 0)))wat" };
@@ -530,6 +647,39 @@ std::vector<WeightProbe> const& weightProbes()
           "loads and stores",
           "local.get 0 local.get 0 i32.load offset=4 i32.store offset=8 local.get 0 i64.load32_u local.set 2",
           20'000 },
+        { CompileWeightClass::MemoryAccess,
+          "chained loads",
+          "local.get 0 i32.load offset=4 i32.load offset=4 i32.load offset=4 i32.load offset=4 i32.load "
+          "offset=4 "
+          "i32.load offset=4 i32.load offset=4 i32.load offset=4 i32.load offset=4 i32.load offset=4 "
+          "i32.load offset=4 i32.load offset=4 i32.load offset=4 i32.load offset=4 i32.load offset=4 "
+          "i32.load offset=4 local.set 0",
+          2'000 },
+        { CompileWeightClass::MemoryAccess,
+          "loads and stores of a 64-bit memory",
+          "local.get 2 local.get 2 i64.load $wide offset=8 i64.store $wide offset=16",
+          20'000 },
+        { CompileWeightClass::MemoryAccess,
+          "loads and stores of another memory",
+          "local.get 0 local.get 0 i32.load $other offset=4 i32.store $other offset=8",
+          20'000 },
+        { CompileWeightClass::Plain,
+          "unsigned conversions to floats",
+          "local.get 0 f64.convert_i32_u local.get 2 f64.convert_i64_u f64.add local.get 2 f32.convert_i64_u "
+          "f64.promote_f32 f64.add local.set 3",
+          10'000 },
+        { CompileWeightClass::FloatOperation,
+          "float minima, maxima and signs",
+          "local.get 3 local.get 3 f64.min local.get 3 f64.max f64.abs f64.neg local.get 3 f64.copysign "
+          "local.set "
+          "3",
+          10'000 },
+        { CompileWeightClass::BitCount,
+          "bit counts without POPCNT, LZCNT and BMI1",
+          "local.get 0 i32.popcnt local.get 0 i32.clz i32.add local.get 2 i64.ctz i32.wrap_i64 i32.add "
+          "local.set "
+          "0",
+          10'000 },
         { CompileWeightClass::Plain,
           "branches",
           "block local.get 0 br_if 0 local.get 1 local.set 0 end",
@@ -546,6 +696,11 @@ std::vector<WeightProbe> const& weightProbes()
           "remainders and saturating conversions",
           "local.get 0 local.get 1 i32.rem_u local.get 3 i64.trunc_sat_f64_u i32.wrap_i64 i32.add local.set "
           "0",
+          5'000 },
+        { CompileWeightClass::CheckedArithmetic,
+          "signed remainders and unsigned divisions",
+          "local.get 0 local.get 1 i32.rem_s local.get 2 i64.const 7 i64.div_u i32.wrap_i64 i32.add "
+          "local.set 0",
           5'000 },
         { CompileWeightClass::Plain,
           "selects",
@@ -589,10 +744,53 @@ std::vector<WeightProbe> const& weightProbes()
           "table.get of an import",
           "local.get 0 table.get $imported drop",
           10'000 },
+        { CompileWeightClass::StubCall, "table.set", "local.get 0 ref.null func table.set $table", 10'000 },
+        { CompileWeightClass::StubCall,
+          "table.fill",
+          "local.get 0 ref.null func local.get 1 table.fill $table",
+          10'000 },
+        { CompileWeightClass::StubCall,
+          "table.copy",
+          "local.get 0 local.get 1 local.get 0 table.copy $table $table",
+          10'000 },
+        { CompileWeightClass::StubCall,
+          "table.init",
+          "local.get 0 local.get 1 local.get 0 table.init $table $element",
+          10'000 },
+        { CompileWeightClass::StubCall, "elem.drops", "elem.drop $element", 20'000 },
         { CompileWeightClass::Plain,
+          "memory.size, table.size and ref.func",
+          "memory.size table.size $table i32.add local.set 0 ref.func $callee drop",
+          10'000 },
+        { CompileWeightClass::FloatRounding,
           "f64.floor without SSE4.1",
           "local.get 3 f64.floor local.set 3",
           20'000 },
+        { CompileWeightClass::FloatRounding,
+          "f64 roundings without SSE4.1",
+          "local.get 3 f64.ceil f64.trunc f64.nearest local.set 3",
+          10'000 },
+        { CompileWeightClass::FloatRounding,
+          "f32 roundings without SSE4.1",
+          "local.get 5 f32.floor f32.ceil f32.trunc f32.nearest local.set 5",
+          10'000 },
+        { CompileWeightClass::FloatOperation,
+          "float arithmetic",
+          "local.get 3 local.get 3 f64.add local.get 3 f64.mul local.get 3 f64.div local.get 3 f64.sub "
+          "f64.sqrt "
+          "local.set 3",
+          10'000 },
+        { CompileWeightClass::FloatOperation,
+          "f32 minima, maxima and signs",
+          "local.get 5 local.get 5 f32.min local.get 5 f32.max f32.abs f32.neg local.get 5 f32.copysign "
+          "local.set 5",
+          10'000 },
+        { CompileWeightClass::FloatOperation,
+          "f32 arithmetic and conversions",
+          "local.get 5 local.get 5 f32.add local.get 5 f32.mul local.get 5 f32.div local.get 5 f32.sub "
+          "f32.sqrt "
+          "f64.promote_f32 f32.demote_f64 local.set 5",
+          10'000 },
         { CompileWeightClass::Call,
           "calls of two arguments",
           "local.get 0 local.get 1 call $callee local.set 0",
@@ -610,6 +808,51 @@ std::vector<WeightProbe> const& weightProbes()
     };
     return probes;
 }
+
+/// A lowering sequence (x86_64::Sequence) and the weight probe that measures it: the sequences are where an
+/// instruction's code, and so its compile memory, grows past its opcode's look, so each is measured by a
+/// probe of the class its opcodes reserve as, or its opcodes would reserve as Plain unmeasured.
+struct SequenceProbe
+{
+    isoline::compiler::x86_64::Sequence sequence; ///< The sequence.
+    std::string_view probe;                       ///< The name of the probe whose piece lowers to it.
+};
+
+/// Every lowering sequence's probe, in Sequence order. CanonicalizeNan is lowered for the floats of
+/// Deterministic mode, which every probe also runs in.
+constexpr auto SequenceProbes = std::to_array<SequenceProbe>({
+    { isoline::compiler::x86_64::Sequence::FloatMin, "float minima, maxima and signs" },
+    { isoline::compiler::x86_64::Sequence::FloatMax, "float minima, maxima and signs" },
+    { isoline::compiler::x86_64::Sequence::FloatAbs, "float minima, maxima and signs" },
+    { isoline::compiler::x86_64::Sequence::FloatNeg, "float minima, maxima and signs" },
+    { isoline::compiler::x86_64::Sequence::FloatCopysign, "float minima, maxima and signs" },
+    { isoline::compiler::x86_64::Sequence::TruncateChecked, "trapping conversions and divisions" },
+    { isoline::compiler::x86_64::Sequence::TruncateSaturating, "remainders and saturating conversions" },
+    { isoline::compiler::x86_64::Sequence::ConvertU32, "unsigned conversions to floats" },
+    { isoline::compiler::x86_64::Sequence::ConvertU64, "unsigned conversions to floats" },
+    { isoline::compiler::x86_64::Sequence::PopcntBaseline, "bit counts without POPCNT, LZCNT and BMI1" },
+    { isoline::compiler::x86_64::Sequence::ClzBaseline, "bit counts without POPCNT, LZCNT and BMI1" },
+    { isoline::compiler::x86_64::Sequence::CtzBaseline, "bit counts without POPCNT, LZCNT and BMI1" },
+    { isoline::compiler::x86_64::Sequence::DivSigned, "trapping conversions and divisions" },
+    { isoline::compiler::x86_64::Sequence::RemSigned, "signed remainders and unsigned divisions" },
+    { isoline::compiler::x86_64::Sequence::DivUnsigned, "signed remainders and unsigned divisions" },
+    { isoline::compiler::x86_64::Sequence::RemUnsigned, "remainders and saturating conversions" },
+    { isoline::compiler::x86_64::Sequence::CanonicalizeNan, "float minima, maxima and signs" },
+});
+
+/// Whether SequenceProbes holds one row per Sequence, at its enumerator's index.
+[[nodiscard]] consteval bool sequenceProbesAreComplete() noexcept
+{
+    auto index = std::size_t { 0 };
+    for (auto const& row: SequenceProbes)
+        if (static_cast<std::size_t>(row.sequence) != index++)
+            return false;
+    return index == static_cast<std::size_t>(isoline::compiler::x86_64::LastSequence) + 1;
+}
+
+static_assert(
+    sequenceProbesAreComplete(),
+    "every lowering sequence needs a weight probe: a row in SequenceProbes, a probe in weightProbes()");
 
 /// The module of @p probe.
 [[nodiscard]] std::shared_ptr<ValidatedModule const> moduleOf(WeightProbe const& probe)
@@ -650,6 +893,55 @@ std::vector<WeightProbe> const& weightProbes()
 }
 
 } // namespace
+
+TEST_CASE("Hostile.everyWeightProbeReachesItsSequences")
+{
+    // The probe a lowering sequence names (SequenceProbes) selects it: one copy of the probe's piece,
+    // compiled as the weight probe is (this host's ABI, no CPU feature past the baseline), selects a row that
+    // emits the sequence, in Production or in Deterministic mode (where CanonicalizeNan is). A probe that
+    // lowered otherwise, on a CPU feature or a pattern of its own, would measure some other code.
+    using isoline::compiler::x86_64::EmitterKind;
+    using isoline::compiler::x86_64::SelectionTable;
+    for (auto const& row: SequenceProbes)
+    {
+        INFO(row.probe);
+        auto const probe = std::ranges::find(weightProbes(), row.probe, &WeightProbe::name);
+        REQUIRE(probe != weightProbes().end());
+        auto once = *probe;
+        once.repetitions = 1;
+        auto const module = moduleOf(once);
+        auto hits = uint64_t { 0 };
+        for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
+        {
+            auto const config = hostConfig(mode, {});
+            auto const target = isoline::compiler::x86_64::testing::TableTarget::create(
+                config.target, std::vector(SelectionTable.begin(), SelectionTable.end()));
+            REQUIRE(target.has_value());
+            auto arena = MeasuringArena { LargeBudget };
+            auto const compiled =
+                Compiler { config, **target, arena, CompileCancellation {} }.compile(*module);
+            REQUIRE(compiled.has_value());
+            for (auto const& selection: SelectionTable)
+                if (selection.emitter.kind == EmitterKind::Sequence
+                    && selection.emitter.parameter == std::to_underlying(row.sequence))
+                    hits += (*target)->statistics().hitsOf(selection.row);
+        }
+        CHECK(hits > 0);
+    }
+}
+
+TEST_CASE("Hostile.everyLoweringSequenceHasAWeightProbe")
+{
+    // A lowering sequence nothing measures would reserve as its opcodes' class, Plain by default, whatever it
+    // costs: each names a probe of the weight column (SequenceProbes, complete by its static_assert), and the
+    // probe is there.
+    for (auto const& row: SequenceProbes)
+    {
+        INFO(row.probe);
+        CHECK(std::ranges::any_of(weightProbes(),
+                                  [&](WeightProbe const& probe) { return probe.name == row.probe; }));
+    }
+}
 
 TEST_CASE("Hostile.eachWeightClassStaysWithinItsWeight", "[.hostile]")
 {
@@ -697,10 +989,13 @@ TEST_CASE("Hostile.eachWeightClassStaysWithinItsWeight", "[.hostile]")
 
 TEST_CASE("Hostile.compilesLargeOrdinaryFunctionsUnderTheDefaultBudget", "[.hostile]")
 {
-    // The reservation refuses no ordinary function (Task 18's ruling): under the default
-    // LoadLimits::maxCompileBytes and CompileLimits, a function of 200'000 plain units (arithmetic, branches,
-    // ifs, selects and global accesses) and one of 50'000 units of calls of two arguments (a call every
-    // fourth unit) compile, each reserving no more than the budget and allocating no more than it reserved.
+    // Task 18's acceptance under the default LoadLimits::maxCompileBytes and CompileLimits: a function of
+    // 200'000 plain units (arithmetic, branches, ifs, selects and global accesses) and one of 50'000 units of
+    // calls of two arguments (a call every fourth unit) compile, each reserving no more than the budget and
+    // allocating no more than it reserved. Not every large function does: the budget refuses a function of
+    // more than about 77'000 loads and stores (3'494 bytes each), or 8'400 call_indirects (31'770 bytes
+    // each), BudgetExceeded before its work (docs/compiler.md); a module that needs more raises
+    // maxCompileBytes.
     using isoline::compiler::CompileWeightClass;
     auto const plain =
         std::string { "local.get 0 local.get 1 i32.add local.get 1 i32.mul local.set 0 "
@@ -731,7 +1026,7 @@ TEST_CASE("Hostile.compilesLargeOrdinaryFunctionsUnderTheDefaultBudget", "[.host
         CHECK(compileReservationOf(function) <= budget);
         CHECK(compiled.has_value());
         CHECK(arena.windows().front().peak - arena.windows().front().baseline
-              <= compileReservationOf(function));
+              <= arena.windows().front().reservation);
         std::println("{}: {} units, reservation {} of a {}-byte budget, arena peak {}",
                      name,
                      isoline::binary::bodyUnits(function),
@@ -869,10 +1164,50 @@ namespace
 struct CancelledCompile
 {
     std::expected<CompiledCode, CompileError> outcome; ///< Cancelled, or the code when it was done first.
-    std::chrono::nanoseconds stopped;                  ///< From the cancellation to its last allocation.
-    std::chrono::nanoseconds returned;                 ///< From the cancellation to its return.
-    uint64_t charged;                                  ///< What its arena still charged after it.
+    /// From the cancellation to the first poll that saw it, from when on the compile only unwinds, whether
+    /// its work allocated or not (CompileCancellation::hasStopped()); none when no poll saw it.
+    std::optional<std::chrono::nanoseconds> stopped;
+    std::chrono::nanoseconds returned; ///< From the cancellation to its return.
+    uint64_t charged;                  ///< What its arena still charged after it.
+    uint64_t held;                     ///< The bytes it had allocated at the moment it was cancelled.
 };
+
+/// Compiles @p module on this thread while another one waits for @p due, then cancels it, and watches for the
+/// first poll that sees the cancellation; the two meet only through the arena's atomic counts and the
+/// cancellation's flags.
+/// @param due Returns true once the cancellation is due: polled by the other thread, so it reads atomics
+/// only.
+[[nodiscard]] CancelledCompile cancelWhen(ValidatedModule const& module,
+                                          CompileConfig const& config,
+                                          MeasuringArena& arena,
+                                          std::function<bool()> const& due)
+{
+    auto cancellation = CompileCancellation {};
+    auto isReturned = std::atomic<bool> { false };
+    auto cancelledAt = std::chrono::steady_clock::time_point {};
+    auto stoppedAt = std::optional<std::chrono::steady_clock::time_point> {};
+    auto held = uint64_t { 0 };
+    auto canceller = std::thread { [&] {
+        while (!due())
+            std::this_thread::yield();
+        cancelledAt = std::chrono::steady_clock::now();
+        held = arena.allocated();
+        cancellation.cancel();
+        while (!cancellation.hasStopped() && !isReturned.load(std::memory_order_acquire))
+            std::this_thread::yield();
+        if (cancellation.hasStopped())
+            stoppedAt = std::chrono::steady_clock::now();
+    } };
+    auto outcome = compileOn(module, config, arena, cancellation);
+    auto const returnedAt = std::chrono::steady_clock::now();
+    isReturned.store(true, std::memory_order_release);
+    canceller.join();
+    return CancelledCompile { .outcome = std::move(outcome),
+                              .stopped = stoppedAt.transform([&](auto at) { return at - cancelledAt; }),
+                              .returned = returnedAt - cancelledAt,
+                              .charged = arena.charged(),
+                              .held = held };
+}
 
 /// The allocations a whole compile of @p module makes.
 [[nodiscard]] uint64_t allocationsOf(ValidatedModule const& module, CompileConfig const& config)
@@ -891,21 +1226,7 @@ struct CancelledCompile
                                                        uint64_t at)
 {
     auto arena = MeasuringArena { LargeBudget };
-    auto cancellation = CompileCancellation {};
-    auto cancelledAt = std::chrono::steady_clock::time_point {};
-    auto canceller = std::thread { [&] {
-        while (arena.allocations() < at)
-            std::this_thread::yield();
-        cancelledAt = std::chrono::steady_clock::now();
-        cancellation.cancel();
-    } };
-    auto outcome = compileOn(module, config, arena, cancellation);
-    auto const returnedAt = std::chrono::steady_clock::now();
-    canceller.join();
-    return CancelledCompile { .outcome = std::move(outcome),
-                              .stopped = arena.lastAllocation() - cancelledAt,
-                              .returned = returnedAt - cancelledAt,
-                              .charged = arena.charged() };
+    return cancelWhen(module, config, arena, [&] { return arena.allocations() >= at; });
 }
 
 } // namespace
@@ -947,64 +1268,116 @@ namespace
     return validated(builder);
 }
 
+/// A function of @p loads i32.loads in a row, each from the address the one before it loaded: two IR
+/// instructions a load, and eight besides, so that the most IR instructions translation may produce
+/// (CompileLimits::maxFunctionInstructions) fit a body within the decoder's limit.
+[[nodiscard]] std::shared_ptr<ValidatedModule const> loadChain(std::size_t loads)
+{
+    auto body = Bytes { 0x20, 0x00 };                    // local.get 0
+    append(body, repeated({ 0x28, 0x02, 0x00 }, loads)); // i32.load align=2 offset=0
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = { I32 }, .results = { I32 } })
+        .function(0, {}, std::move(body))
+        .memory(isoline::binary::Limits { .min = 1, .max = std::nullopt });
+    return validated(builder);
+}
+
+/// The loads of the loadChain() at CompileLimits::maxFunctionInstructions under @p limits.
+[[nodiscard]] std::size_t loadsAtTheCap(isoline::compiler::CompileLimits const& limits)
+{
+    return static_cast<std::size_t>((limits.maxFunctionInstructions - 8) / 2);
+}
+
 /// Compiles @p module on this thread while another one cancels it @p after the compile started.
 [[nodiscard]] CancelledCompile cancelAfter(ValidatedModule const& module,
                                            CompileConfig const& config,
                                            std::chrono::nanoseconds after)
 {
     auto arena = MeasuringArena { LargeBudget };
-    auto cancellation = CompileCancellation {};
-    auto const started = std::chrono::steady_clock::now();
-    auto cancelledAt = started + after;
-    auto canceller = std::thread { [&] {
-        std::this_thread::sleep_until(cancelledAt);
-        cancelledAt = std::chrono::steady_clock::now();
-        cancellation.cancel();
-    } };
-    auto outcome = compileOn(module, config, arena, cancellation);
-    auto const returnedAt = std::chrono::steady_clock::now();
-    canceller.join();
-    return CancelledCompile { .outcome = std::move(outcome),
-                              .stopped = arena.lastAllocation() - cancelledAt,
-                              .returned = returnedAt - cancelledAt,
-                              .charged = arena.charged() };
+    auto const dueAt = std::chrono::steady_clock::now() + after;
+    return cancelWhen(module, config, arena, [&] { return std::chrono::steady_clock::now() >= dueAt; });
 }
 
 } // namespace
 
 TEST_CASE("Hostile.cancelsALargeFunctionPromptly", "[.perf]")
 {
-    // A function of 600'000 blocks, cancelled from another thread at each eighth of the time an uncancelled
-    // compile of it takes (the quicker of two), so that the cancellation lands in every phase, the walks that
-    // allocate nothing included: each returns Cancelled within 100 ms of the cancellation, its function's
-    // memory given back chunk by chunk, and nothing left charged. A compile that completes in spite of its
-    // cancellation fails. A wall-clock bound, so release builds only (ctest -L perf), as the interrupt
-    // latency's.
-    auto const module = blockChain(300'000);
+    // A function of 600'000 blocks, one of loads at CompileLimits::maxFunctionInstructions, and one of 8 M
+    // live-in entries (2'048 values across 4'096 blocks: liveness's walks and the gap moves' table), each
+    // cancelled from another thread at each eighth of the time an uncancelled compile of it takes (the
+    // quicker of two), so that the cancellation lands in every phase, the walks that allocate nothing
+    // included: each stops working within 100 ms of the cancellation (its first poll that sees it, whether
+    // the work before it allocated or not), returns Cancelled, its function's memory given back chunk by
+    // chunk, and leaves nothing charged. The 600'000 blocks also return within 100 ms. The function at the
+    // cap holds 4 to 5 GB when it is cancelled, which the system takes back at its own pace (80 ms per GiB
+    // unmapped, measured on Linux 7.2): its return's bound, and the live-ins', add that time per GiB held at
+    // the moment of the cancellation, with half again of headroom (docs/compiler.md); their stop's does not.
+    // A compile that completes in spite of its cancellation fails, and so does a load past the cap that is
+    // not refused. A wall-clock bound, so release builds only (ctest -L perf), as the interrupt latency's.
     auto const config = uncappedConfig();
-    auto whole = std::chrono::nanoseconds::max();
-    for ([[maybe_unused]] auto const run: std::views::iota(0, 2))
     {
         auto arena = MeasuringArena { LargeBudget };
-        auto const started = std::chrono::steady_clock::now();
-        auto const compiled = compileOn(*module, config, arena, CompileCancellation {});
-        whole = std::min(whole, std::chrono::steady_clock::now() - started);
-        INFO((compiled ? std::string {} : isoline::compiler::describe(compiled.error())));
-        REQUIRE(compiled.has_value());
+        auto const past =
+            compileOn(*loadChain(loadsAtTheCap(config.limits) + 1), config, arena, CompileCancellation {});
+        REQUIRE_FALSE(past.has_value());
+        REQUIRE(past.error().code == CompileErrorCode::TooManyInstructions);
     }
-    std::println("an uncancelled compile takes {} ms",
-                 std::chrono::duration_cast<std::chrono::milliseconds>(whole).count());
-    constexpr auto Promptly = std::chrono::milliseconds { 100 };
-    for (auto const eighth: std::views::iota(1, 8))
+    struct Large
     {
-        auto const cancelled = cancelAfter(*module, config, whole * eighth / 8);
-        auto const returned = std::chrono::duration_cast<std::chrono::milliseconds>(cancelled.returned);
-        INFO("cancelled at " << eighth << "/8 of the compile, returned " << returned.count() << " ms after");
-        REQUIRE_FALSE(cancelled.outcome.has_value());
-        CHECK(cancelled.outcome.error().code == CompileErrorCode::Cancelled);
-        CHECK(cancelled.returned <= Promptly);
-        CHECK(cancelled.charged == 0);
-        std::println("cancelled at {}/8: returned {} ms after", eighth, returned.count());
+        std::string_view name;
+        std::shared_ptr<ValidatedModule const> module;
+        double millisecondsPerGiBHeld; ///< What its bound adds per GiB it held when cancelled.
+    };
+    constexpr auto Unmapping = 120.0; // milliseconds per GiB: 80 measured, with half again of headroom
+    for (auto const& [name, module, millisecondsPerGiBHeld]:
+         { Large { "600'000 blocks", blockChain(300'000), 0.0 },
+           Large { "loads at maxFunctionInstructions", loadChain(loadsAtTheCap(config.limits)), Unmapping },
+           Large { "2'048 values across 2'048 ifs", valuesAcrossBlocks(2'048, 2'048), Unmapping } })
+    {
+        INFO(name);
+        auto whole = std::chrono::nanoseconds::max();
+        for ([[maybe_unused]] auto const run: std::views::iota(0, 2))
+        {
+            auto arena = MeasuringArena { LargeBudget };
+            auto const started = std::chrono::steady_clock::now();
+            auto const compiled = compileOn(*module, config, arena, CompileCancellation {});
+            whole = std::min(whole, std::chrono::steady_clock::now() - started);
+            INFO((compiled ? std::string {} : isoline::compiler::describe(compiled.error())));
+            REQUIRE(compiled.has_value());
+        }
+        std::println("{}: an uncancelled compile takes {} ms",
+                     name,
+                     std::chrono::duration_cast<std::chrono::milliseconds>(whole).count());
+        constexpr auto Promptly = std::chrono::milliseconds { 100 };
+        for (auto const eighth: std::views::iota(1, 8))
+        {
+            auto const cancelled = cancelAfter(*module, config, whole * eighth / 8);
+            auto const returned = std::chrono::duration_cast<std::chrono::milliseconds>(cancelled.returned);
+            INFO("cancelled at " << eighth << "/8 of the compile, returned " << returned.count()
+                                 << " ms after");
+            REQUIRE_FALSE(cancelled.outcome.has_value());
+            CHECK(cancelled.outcome.error().code == CompileErrorCode::Cancelled);
+            REQUIRE(cancelled.stopped.has_value());
+            auto const stopped = std::chrono::duration_cast<std::chrono::milliseconds>(*cancelled.stopped);
+            auto const held =
+                static_cast<double>(cancelled.held) / static_cast<double>(uint64_t { 1 } << 30U);
+            auto const bound =
+                Promptly + std::chrono::milliseconds { static_cast<int64_t>(millisecondsPerGiBHeld * held) };
+            INFO("stopped " << stopped.count() << " ms after, held " << held << " GiB, bound "
+                            << bound.count() << " ms");
+            CHECK(*cancelled.stopped <= Promptly);
+            CHECK(cancelled.returned <= bound);
+            CHECK(cancelled.charged == 0);
+            std::println(
+                "{}, cancelled at {}/8 holding {:.2f} GiB: stopped working {} ms after, returned {} ms "
+                "after (bound {} ms)",
+                name,
+                eighth,
+                held,
+                stopped.count(),
+                returned.count(),
+                bound.count());
+        }
     }
 }
 

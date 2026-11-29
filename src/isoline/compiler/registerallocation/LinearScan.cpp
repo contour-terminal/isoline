@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <isoline/compiler/CancellationPoll.hpp>
+#include <isoline/compiler/CountingSort.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
@@ -55,12 +56,6 @@ namespace
 {
     /// No position, no child, no index.
     constexpr auto None = std::numeric_limits<uint32_t>::max();
-
-    /// How often the scan polls the cancellation, in intervals taken.
-    constexpr auto PollInterval = uint32_t { 4'096 };
-
-    /// How often the walks over every instruction poll the cancellation, as translation and the passes do.
-    constexpr auto InstructionPollInterval = uint64_t { 65'536 };
 
     /// The bytes of one spill slot: a 64-bit word of any class.
     constexpr auto SlotBytes = uint32_t { 8 };
@@ -101,20 +96,73 @@ namespace
       public:
         explicit Runs(std::pmr::memory_resource& memory): _begins { &memory }, _entries { &memory } {}
 
-        /// Builds the table from @p keyed, (key, entry) pairs sorted by key, for keys below @p keys.
-        void build(std::span<std::pair<uint32_t, Entry> const> keyed, uint32_t keys)
+        /// Builds the table from @p keyed, (key, entry) pairs sorted by key, for keys below @p keys, each
+        /// pair and key counted on @p poll.
+        /// @return Nothing; or Cancelled.
+        [[nodiscard]] std::expected<void, CompileError> build(
+            std::span<std::pair<uint32_t, Entry> const> keyed, uint32_t keys, CancellationPoll& poll)
         {
             _begins.assign(std::size_t { keys } + 1, 0);
             _entries.clear();
             _entries.reserve(keyed.size());
             for (auto const& [key, entry]: keyed)
             {
+                if (auto polled = poll.step(1); !polled)
+                    return polled;
                 ++_begins[std::size_t { key } + 1];
                 _entries.push_back(entry);
             }
             for (auto const key: std::views::iota(uint32_t { 0 }, keys))
+            {
+                if (auto polled = poll.step(1); !polled)
+                    return polled;
                 _begins[std::size_t { key } + 1] += _begins[key];
+            }
+            return {};
         }
+
+        /// Builds the table from what @p walk gives its sink, (key, entry) pairs of keys below @p keys, each
+        /// key's entries in the order given: the walk runs twice, the first time to count each key's entries,
+        /// the second to place them, so that the table takes one allocation of its exact size, and no sort.
+        /// @param walk Gives each pair to the sink it is passed (a callable of a key and an entry), the same
+        ///             pairs both times; returns nothing, or why it stopped.
+        /// @param poll Counts each key's count summed.
+        /// @return Nothing; or what stopped the walk, or Cancelled.
+        template <typename Walk>
+        [[nodiscard]] std::expected<void, CompileError> buildByCounting(uint32_t keys,
+                                                                        Walk const& walk,
+                                                                        CancellationPoll& poll)
+        {
+            _begins.assign(std::size_t { keys } + 1, 0);
+            _entries.clear();
+            if (auto counted = walk([&](uint32_t key, Entry const&) { ++_begins[std::size_t { key } + 1]; });
+                !counted)
+                return counted;
+            for (auto const key: std::views::iota(uint32_t { 0 }, keys))
+            {
+                if (auto polled = poll.step(1); !polled)
+                    return polled;
+                _begins[std::size_t { key } + 1] += _begins[key];
+            }
+            _entries.resize(_begins[keys]);
+            // Each key's begin moves on past its entries as they are placed, to the next key's begin: so
+            // the begins are the next ones', shifted back by one once every entry is in its place.
+            if (auto placed =
+                    walk([&](uint32_t key, Entry const& entry) { _entries[_begins[key]++] = entry; });
+                !placed)
+                return placed;
+            for (auto const key: std::views::iota(uint32_t { 0 }, keys) | std::views::reverse)
+            {
+                if (auto polled = poll.step(1); !polled)
+                    return polled;
+                _begins[std::size_t { key } + 1] = _begins[key];
+            }
+            _begins[0] = 0;
+            return {};
+        }
+
+        /// How many entries there are, of every key.
+        [[nodiscard]] std::size_t size() const noexcept { return _entries.size(); }
 
         [[nodiscard]] std::span<Entry const> of(uint32_t key) const noexcept
         {
@@ -285,7 +333,7 @@ namespace
             _target { target },
             _live { live },
             _layout { layout },
-            _interruption { interruption },
+            _poll { interruption },
             _memory { memory },
             _facts { memory },
             _uses { &memory },
@@ -295,10 +343,10 @@ namespace
         }
 
         /// The facts; or InternalVerificationFailed for a fixed definition no instruction follows; or
-        /// Cancelled, polled every InstructionPollInterval instructions.
+        /// Cancelled, each instruction, and each entry and key value the orders after the walk look at,
+        /// counted on the poll.
         [[nodiscard]] std::expected<Facts, CompileError> read()
         {
-            auto sinceLastLook = uint64_t { 0 };
             auto const registers = _function.virtualRegisterCount();
             _facts.classes.reserve(registers);
             for (auto const reg: std::views::iota(uint32_t { 0 }, registers))
@@ -310,12 +358,8 @@ namespace
                 _blockStart = _layout.start(slot);
                 for (auto const instruction: _function.instructions(_layout.block(slot)))
                 {
-                    if (++sinceLastLook == InstructionPollInterval)
-                    {
-                        sinceLastLook = 0;
-                        if (_interruption.control() == intermediate::WalkControl::Stop)
-                            return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
-                    }
+                    if (auto polled = _poll.step(1); !polled)
+                        return std::unexpected { polled.error() };
                     if (!readInstruction(instruction))
                         return refused();
                 }
@@ -323,9 +367,11 @@ namespace
                     if (_openSince[index] != None)
                         close(index);
             }
-            finishFixed();
-            finishUses();
-            finishRanges();
+            if (auto finished = finishFixed().and_then([&] { return finishUses(); }).and_then([&] {
+                    return finishRanges();
+                });
+                !finished)
+                return std::unexpected { finished.error() };
             return std::move(_facts);
         }
 
@@ -450,69 +496,117 @@ namespace
         }
 
         /// The fixed ranges per register, merged.
-        void finishFixed()
+        /// @return Nothing; or Cancelled.
+        [[nodiscard]] std::expected<void, CompileError> finishFixed()
         {
-            std::ranges::sort(
-                _fixed, {}, [](auto const& entry) { return std::pair { entry.first, entry.second.start }; });
+            using Keyed = std::pair<uint32_t, LiveRange>;
+            if (auto sorted = countingSort<Keyed>(
+                    _fixed,
+                    { { .count = RegisterIndexCount, .of = [](Keyed const& entry) { return entry.first; } },
+                      { .count = positions(), .of = [](Keyed const& entry) { return entry.second.start; } } },
+                    _poll);
+                !sorted)
+                return sorted;
             auto merged = std::pmr::vector<std::pair<uint32_t, LiveRange>> { &_memory };
             for (auto const& [index, range]: _fixed)
             {
+                if (auto polled = _poll.step(1); !polled)
+                    return polled;
                 if (!merged.empty() && merged.back().first == index
                     && merged.back().second.end >= range.start)
                     merged.back().second.end = std::max(merged.back().second.end, range.end);
                 else
                     merged.emplace_back(index, range);
             }
-            _facts.fixed.build(merged, RegisterIndexCount);
-            // Total orders: the copies of one gap come in operand order, which must not decide the code (and
-            // std::sort orders equal keys differently in each standard library).
-            std::ranges::sort(_facts.copiesIn, {}, [](FixedCopy const& copy) {
-                return std::tuple { copy.gap, registerIndex(copy.fixed), copy.reg };
-            });
-            std::ranges::sort(_facts.copiesOut, {}, [](FixedCopy const& copy) {
-                return std::tuple { copy.reg, copy.gap, registerIndex(copy.fixed) };
+            if (auto built = _facts.fixed.build(merged, RegisterIndexCount, _poll); !built)
+                return built;
+            // Total orders: the copies of one gap come in operand order, which must not decide the code.
+            auto const gap = CountingKey<FixedCopy> { .count = positions(),
+                                                      .of = [](FixedCopy const& copy) { return copy.gap; } };
+            auto const fixed =
+                CountingKey<FixedCopy> { .count = RegisterIndexCount, .of = [](FixedCopy const& copy) {
+                                            return registerIndex(copy.fixed);
+                                        } };
+            auto const reg = CountingKey<FixedCopy> { .count = _function.virtualRegisterCount(),
+                                                      .of = [](FixedCopy const& copy) { return copy.reg; } };
+            return countingSort(_facts.copiesIn, { gap, fixed, reg }, _poll).and_then([&] {
+                return countingSort(_facts.copiesOut, { reg, gap, fixed }, _poll);
             });
         }
 
-        void finishUses()
+        /// How many positions the layout numbers: what a position lies below.
+        [[nodiscard]] uint64_t positions() const noexcept { return uint64_t { _layout.end() } + 1; }
+
+        /// The use sites by register, one per position: a write if any operand there writes. The sites were
+        /// found in layout order, so each register's are in position order already: a (stable) count by
+        /// register orders them, polled, where a sort of millions of sites would take n log n without a poll.
+        /// @return Nothing; or Cancelled.
+        [[nodiscard]] std::expected<void, CompileError> finishUses()
         {
-            // One site per position: a write if any operand there writes.
-            std::ranges::sort(_uses, {}, [](auto const& entry) {
-                return std::pair { entry.first, entry.second.position };
-            });
-            auto merged = std::pmr::vector<std::pair<uint32_t, UseSite>> { &_memory };
-            for (auto const& [reg, site]: _uses)
+            using Keyed = std::pair<uint32_t, UseSite>;
+            auto const registers = _function.virtualRegisterCount();
+            if (auto sorted = countingSort<Keyed>(
+                    _uses,
+                    { { .count = registers, .of = [](Keyed const& entry) { return entry.first; } } },
+                    _poll);
+                !sorted)
+                return sorted;
+            auto sorted = std::move(_uses);
+            // Merged in place: kept trails the site read, so each write lands behind it.
+            auto kept = std::size_t { 0 };
+            for (auto const index: std::views::iota(std::size_t { 0 }, sorted.size()))
             {
-                if (!merged.empty() && merged.back().first == reg
-                    && merged.back().second.position == site.position)
-                    merged.back().second.kind = std::max(merged.back().second.kind, site.kind);
-                else
-                    merged.emplace_back(reg, site);
+                if (auto polled = _poll.step(1); !polled)
+                    return polled;
+                auto const [reg, site] = sorted[index];
+                if (kept != 0 && sorted[kept - 1].first == reg)
+                {
+                    auto& last = sorted[kept - 1].second;
+                    Require(last.position <= site.position); // the layout order the count relies on
+                    if (last.position == site.position)
+                    {
+                        last.kind = std::max(last.kind, site.kind);
+                        continue;
+                    }
+                }
+                sorted[kept++] = std::pair { reg, site };
             }
-            _facts.uses.build(merged, _function.virtualRegisterCount());
+            sorted.resize(kept);
+            return _facts.uses.build(sorted, registers, _poll);
         }
 
         /// The live ranges, a fixed definition's starting after its copy out.
-        void finishRanges()
+        /// @return Nothing; or Cancelled.
+        [[nodiscard]] std::expected<void, CompileError> finishRanges()
         {
-            std::ranges::sort(_trims);
+            using Trim = std::pair<uint32_t, uint32_t>;
+            if (auto sorted = countingSort<Trim>(
+                    _trims,
+                    { { .count = _function.virtualRegisterCount(),
+                        .of = [](Trim const& trim) { return trim.first; } },
+                      { .count = positions(), .of = [](Trim const& trim) { return trim.second; } } },
+                    _poll);
+                !sorted)
+                return sorted;
             auto ranges = std::pmr::vector<std::pair<uint32_t, LiveRange>> { &_memory };
             for (auto const reg: std::views::iota(uint32_t { 0 }, _function.virtualRegisterCount()))
                 for (auto range: _live.intervals[reg].ranges)
                 {
+                    if (auto polled = _poll.step(1); !polled)
+                        return polled;
                     if (std::ranges::binary_search(_trims, std::pair { reg, range.start }))
                         range.start += range.start % 2 == 0 ? 1 : 2;
                     if (range.start < range.end)
                         ranges.emplace_back(reg, range);
                 }
-            _facts.ranges.build(ranges, _function.virtualRegisterCount());
+            return _facts.ranges.build(ranges, _function.virtualRegisterCount(), _poll);
         }
 
         MachineFunction const& _function;
         machine::ITarget const& _target;
         LiveIntervals const& _live;
         Layout const& _layout;
-        intermediate::IInterruption const& _interruption;
+        CancellationPoll _poll;
         std::pmr::memory_resource& _memory;
         Facts _facts;
         std::pmr::vector<std::pair<uint32_t, UseSite>> _uses;    ///< (register, where it needs one)
@@ -576,36 +670,39 @@ namespace
             _children { &memory },
             _queue { &memory },
             _holdings { &memory },
-            _hints(function.virtualRegisterCount(), None, &memory)
+            _hints(function.virtualRegisterCount(), None, &memory),
+            // Every child the scan makes consumes a use, or ends its interval's work: the bound it is held
+            // to.
+            _childBound { (8 * (std::size_t { function.virtualRegisterCount() } + facts.uses.size())) + 16 }
         {
             _holdings.reserve(RegisterIndexCount);
             for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, RegisterIndexCount))
                 _holdings.emplace_back();
-            auto uses = std::size_t { 0 };
-            for (auto const reg: std::views::iota(uint32_t { 0 }, function.virtualRegisterCount()))
-            {
-                uses += facts.uses.of(reg).size();
-                auto const ranges = facts.ranges.of(reg);
-                if (ranges.empty())
-                    continue;
-                auto const child =
-                    newChild(Child { .reg = reg, .from = ranges.front().start, .to = ranges.back().end });
-                enqueue(child);
-            }
-            // Every child the scan makes consumes a use, or ends its interval's work: the bound it is held
-            // to.
-            _childBound = (8 * (std::size_t { function.virtualRegisterCount() } + uses)) + 16;
         }
 
-        /// Runs the scan to its end.
+        /// Runs the scan to its end: queues each register's first child, each counted on a poll (a push onto
+        /// a heap of millions), then places the children in order.
         [[nodiscard]] std::expected<void, CompileError> run()
         {
-            auto taken = uint32_t { 0 };
+            auto poll = CancellationPoll { _interruption };
+            for (auto const reg: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(_hints.size())))
+            {
+                if (auto polled = poll.step(1); !polled)
+                    return polled;
+                auto const ranges = _facts.ranges.of(reg);
+                if (ranges.empty())
+                    continue;
+                enqueue(
+                    newChild(Child { .reg = reg, .from = ranges.front().start, .to = ranges.back().end }));
+            }
             auto reached = uint32_t { 0 };
+            auto counted = _steps; // the work counted on the poll so far
             while (!_queue.empty())
             {
-                if (taken++ % PollInterval == 0 && _interruption.control() == intermediate::WalkControl::Stop)
-                    return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
+                // The work of the child placed before, its ranges visited and holders ranked included.
+                if (auto polled = poll.step(1 + _steps - counted); !polled)
+                    return polled;
+                counted = _steps;
                 ++_steps;
                 std::ranges::pop_heap(_queue, std::greater {});
                 auto const [position, child] = _queue.back();
@@ -1050,27 +1147,48 @@ namespace
     class Placements
     {
       public:
-        Placements(std::span<Child const> children,
-                   Facts const& facts,
-                   uint32_t registers,
-                   uint32_t slotsFrom,
-                   std::pmr::memory_resource& memory):
-            _facts { facts }, _children { memory }, _slots(registers, None, &memory)
+        /// The placements of @p children, @p registers virtual registers' under @p facts, their spill slots
+        /// from @p slotsFrom on.
+        /// @param positions What the layout's positions lie below.
+        /// @param poll The allocation's cancellation: each child, register and lifetime is counted on it, and
+        ///             so is the count that orders the children.
+        /// @return The placements; or Cancelled.
+        [[nodiscard]] static std::expected<Placements, CompileError> of(std::span<Child const> children,
+                                                                        Facts const& facts,
+                                                                        uint32_t registers,
+                                                                        uint32_t slotsFrom,
+                                                                        uint64_t positions,
+                                                                        CancellationPoll& poll,
+                                                                        std::pmr::memory_resource& memory)
         {
-            auto keyed = std::pmr::vector<std::pair<uint32_t, Child>> { &memory };
+            auto placements = Placements { facts, registers, memory };
+            using Keyed = std::pair<uint32_t, Child>;
+            auto keyed = std::pmr::vector<Keyed> { &memory };
             for (auto const& child: children)
+            {
+                if (auto polled = poll.step(1); !polled)
+                    return std::unexpected { polled.error() };
                 if (child.from < child.to && child.placement != Placement::Unplaced)
                     keyed.emplace_back(child.reg, child);
-            std::ranges::stable_sort(
-                keyed, {}, [](auto const& entry) { return std::pair { entry.first, entry.second.from }; });
-            _children.build(keyed, registers);
+            }
+            if (auto sorted = countingSort<Keyed>(
+                    keyed,
+                    { { .count = registers, .of = [](Keyed const& entry) { return entry.first; } },
+                      { .count = positions, .of = [](Keyed const& entry) { return entry.second.from; } } },
+                    poll);
+                !sorted)
+                return std::unexpected { sorted.error() };
+            if (auto built = placements._children.build(keyed, registers, poll); !built)
+                return std::unexpected { built.error() };
 
             // One slot per spilled register, reused once the register's lifetime is over (packSpillSlots()).
             auto spilled = std::pmr::vector<uint32_t> { &memory };
             auto lifetimes = std::pmr::vector<SlotLifetime> { &memory };
             for (auto const reg: std::views::iota(uint32_t { 0 }, registers))
             {
-                auto const parts = _children.of(reg);
+                auto const parts = placements._children.of(reg);
+                if (auto polled = poll.step(1 + parts.size()); !polled)
+                    return std::unexpected { polled.error() };
                 auto const ranges = facts.ranges.of(reg);
                 if (ranges.empty() || std::ranges::none_of(parts, [](Child const& part) {
                         return part.placement == Placement::Slot;
@@ -1079,10 +1197,13 @@ namespace
                 spilled.push_back(reg);
                 lifetimes.push_back(SlotLifetime { .start = ranges.front().start, .end = ranges.back().end });
             }
-            auto const packing = packSpillSlots(lifetimes, memory);
-            _slotCount = packing.slotCount;
+            auto const packing = packSpillSlots(lifetimes, poll, memory);
+            if (!packing)
+                return std::unexpected { packing.error() };
+            placements._slotCount = packing->slotCount;
             for (auto const index: std::views::iota(std::size_t { 0 }, spilled.size()))
-                _slots[spilled[index]] = slotsFrom + (packing.slots[index] * SlotBytes);
+                placements._slots[spilled[index]] = slotsFrom + (packing->slots[index] * SlotBytes);
+            return placements;
         }
 
         [[nodiscard]] uint32_t slotCount() const noexcept { return _slotCount; }
@@ -1111,6 +1232,11 @@ namespace
         }
 
       private:
+        Placements(Facts const& facts, uint32_t registers, std::pmr::memory_resource& memory):
+            _facts { facts }, _children { memory }, _slots(registers, None, &memory)
+        {
+        }
+
         Facts const& _facts;
         Runs<Child> _children;
         std::pmr::vector<uint32_t> _slots; ///< Per virtual register, its slot's offset, or None.
@@ -1134,6 +1260,9 @@ namespace
         Reads,   ///< The copies into fixed registers, and the stores of values leaving a register at a read.
         EdgeOut, ///< The moves of an edge out of a block with one successor, before its terminator.
     };
+
+    /// How many Phases there are.
+    constexpr auto PhaseCount = uint64_t { std::to_underlying(Phase::EdgeOut) } + 1;
 
     /// One move of a gap, before the gap's moves are sequentialized.
     struct GapMove
@@ -1183,11 +1312,19 @@ namespace
             return fixedCopies()
                 .and_then([&] { return edges(); })
                 .and_then([&] { return splits(); })
-                .transform([&] {
-                    std::ranges::stable_sort(
-                        _moves, {}, [](GapMove const& move) { return std::pair { move.gap, move.phase }; });
-                    return std::move(_moves);
-                });
+                .and_then([&] {
+                    return countingSort(
+                        _moves,
+                        { CountingKey<GapMove> { .count = uint64_t { _layout.end() } + 1,
+                                                 .of = [](GapMove const& move) { return move.gap; } },
+                          CountingKey<GapMove> { .count = PhaseCount,
+                                                 .of =
+                                                     [](GapMove const& move) {
+                                                         return uint32_t { std::to_underlying(move.phase) };
+                                                     } } },
+                        _poll);
+                })
+                .transform([&] { return std::move(_moves); });
         }
 
       private:
@@ -1252,29 +1389,41 @@ namespace
             return {};
         }
 
-        /// Per laid-out block, the values live into it, its parameters left out.
-        [[nodiscard]] Runs<uint32_t> liveIns() const
+        /// Per laid-out block, the values live into it, its parameters left out: counted by block, then
+        /// placed, so that the table is one allocation of 4 bytes an entry, each block's in register order
+        /// (P5 Task 18: a vector of pairs grown by doubling, then sorted, took 24 bytes an entry at its peak,
+        /// past what liveness charged for them, and an unpolled sort of millions).
+        [[nodiscard]] std::expected<Runs<uint32_t>, CompileError> liveIns()
         {
             auto const registers = _function.virtualRegisterCount();
             auto parameterOf = std::pmr::vector<uint32_t>(registers, None, &_memory);
             for (auto const slot: std::views::iota(uint32_t { 0 }, _layout.blockCount()))
-                for (auto const parameter: _function.parameters(_layout.block(slot)))
+            {
+                auto const parameters = _function.parameters(_layout.block(slot));
+                if (auto polled = _poll.step(1 + parameters.size()); !polled)
+                    return std::unexpected { polled.error() };
+                for (auto const parameter: parameters)
                     parameterOf[std::to_underlying(parameter)] = slot;
-            auto liveIns = std::pmr::vector<std::pair<uint32_t, uint32_t>> { &_memory };
+            }
             auto const starts = _layout.starts();
-            for (auto const reg: std::views::iota(uint32_t { 0 }, registers))
-                for (auto const& range: _facts.ranges.of(reg))
-                {
-                    auto const first = std::ranges::lower_bound(starts, range.start) - starts.begin();
-                    auto const last = std::ranges::lower_bound(starts, range.end) - starts.begin();
-                    for (auto const slot:
-                         std::views::iota(static_cast<uint32_t>(first), static_cast<uint32_t>(last)))
-                        if (parameterOf[reg] != slot)
-                            liveIns.emplace_back(slot, reg);
-                }
-            std::ranges::sort(liveIns);
+            auto const walk = [&](auto const& sink) -> std::expected<void, CompileError> {
+                for (auto const reg: std::views::iota(uint32_t { 0 }, registers))
+                    for (auto const& range: _facts.ranges.of(reg))
+                    {
+                        auto const first = std::ranges::lower_bound(starts, range.start) - starts.begin();
+                        auto const last = std::ranges::lower_bound(starts, range.end) - starts.begin();
+                        if (auto polled = _poll.step(1 + static_cast<uint64_t>(last - first)); !polled)
+                            return polled;
+                        for (auto const slot:
+                             std::views::iota(static_cast<uint32_t>(first), static_cast<uint32_t>(last)))
+                            if (parameterOf[reg] != slot)
+                                sink(slot, reg);
+                    }
+                return {};
+            };
             auto runs = Runs<uint32_t> { _memory };
-            runs.build(liveIns, _layout.blockCount());
+            if (auto built = runs.buildByCounting(_layout.blockCount(), walk, _poll); !built)
+                return std::unexpected { built.error() };
             return runs;
         }
 
@@ -1299,7 +1448,10 @@ namespace
         /// place at the target's entry, and each argument to its parameter's place.
         [[nodiscard]] std::expected<void, CompileError> edges()
         {
-            auto const live = liveIns();
+            auto const found = liveIns();
+            if (!found)
+                return std::unexpected { found.error() };
+            auto const& live = *found;
             auto predecessors = std::pmr::vector<uint32_t>(_function.blockCount(), 0, &_memory);
             for (auto const slot: std::views::iota(uint32_t { 0 }, _layout.blockCount()))
                 for (auto const& edge: _function.edges(_layout.block(slot)))
@@ -1500,7 +1652,9 @@ std::expected<FrameLayout, CompileError> LinearScanAllocator::allocate(
     auto order = machine::linearize(function, *loops, memory, poll.interruption());
     if (!order)
         return std::unexpected { order.error() };
-    auto const live = machine::computeLiveIntervals(function, *order, *loops, _limits, interruption, memory);
+    auto none = NoLiveInCharge {};
+    auto const live = machine::computeLiveIntervals(
+        function, *order, *loops, _limits, interruption, memory, _charge != nullptr ? *_charge : none);
     if (!live)
         return std::unexpected { live.error() };
     auto const layout = Layout { *order, *live, memory };
@@ -1528,9 +1682,16 @@ std::expected<FrameLayout, CompileError> LinearScanAllocator::allocate(
     outgoing = alignUp(outgoing, SlotBytes);
     if (outgoing > std::numeric_limits<uint32_t>::max())
         return tooLarge(outgoing);
-    auto const placements = Placements {
-        scan.children(), *facts, function.virtualRegisterCount(), static_cast<uint32_t>(outgoing), memory
-    };
+    auto const placed = Placements::of(scan.children(),
+                                       *facts,
+                                       function.virtualRegisterCount(),
+                                       static_cast<uint32_t>(outgoing),
+                                       uint64_t { layout.end() } + 1,
+                                       poll,
+                                       memory);
+    if (!placed)
+        return std::unexpected { placed.error() };
+    auto const& placements = *placed;
     // The spill slots' offsets, and the scratch slot's past them, are 32 bits wide: past that no frame keeps
     // a frame rule anyway.
     auto const scratchOffset = outgoing + (uint64_t { placements.slotCount() } * SlotBytes);
@@ -1543,8 +1704,12 @@ std::expected<FrameLayout, CompileError> LinearScanAllocator::allocate(
         return std::unexpected { moves.error() };
     auto instructionAt = std::pmr::vector<uint32_t>((layout.end() / 2) + 1, None, &memory);
     for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+    {
+        if (auto polled = poll.step(1); !polled)
+            return std::unexpected { polled.error() };
         if (auto const position = live->instructionPositions[index]; position != intermediate::Unnumbered)
             instructionAt[position / 2] = index;
+    }
     auto const sequentialized = sequentialize(*moves, instructionAt, scratch, poll, memory);
     if (!sequentialized)
         return std::unexpected { sequentialized.error() };
@@ -1552,8 +1717,12 @@ std::expected<FrameLayout, CompileError> LinearScanAllocator::allocate(
 
     auto written = facts->written;
     for (auto const& child: scan.children())
+    {
+        if (auto polled = poll.step(1); !polled)
+            return std::unexpected { polled.error() };
         if (child.placement == Placement::Register && child.from < child.to)
             written = written.with(child.physical);
+    }
     auto const spillBytes =
         (uint64_t { placements.slotCount() } + (sequential.usesScratch ? 1 : 0)) * SlotBytes;
     auto const frame = frameOf(target, written, outgoing, spillBytes);
@@ -1566,7 +1735,11 @@ std::expected<FrameLayout, CompileError> LinearScanAllocator::allocate(
         return std::unexpected { checked.error() };
 
     for (auto const& [instruction, run]: sequential.runs)
+    {
+        if (auto polled = poll.step(1); !polled)
+            return std::unexpected { polled.error() };
         function.setMovesBefore(instruction, run);
+    }
     return rewriteOperands(function, target, *live, placements, poll).transform([&] { return frame; });
 }
 

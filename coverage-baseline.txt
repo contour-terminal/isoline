@@ -615,13 +615,14 @@ src/isoline/compiler/CompileError.cpp                     100.00 91.66
 src/isoline/compiler/CompileError.hpp                     100.00 -
 src/isoline/compiler/CompileLimits.hpp                    100.00 -
 src/isoline/compiler/CompiledCode.hpp                     100.00 -
-src/isoline/compiler/Compiler.cpp                         100.00 90.00
+src/isoline/compiler/Compiler.cpp                         100.00 90.38
 src/isoline/compiler/Compiler.hpp                         100.00 -
 src/isoline/compiler/ContextLayout.hpp                    97.43 92.30
 src/isoline/compiler/FeatureSupport.cpp                   98.37 90.90
 src/isoline/compiler/FeatureSupport.hpp                   100.00 100.00
 src/isoline/compiler/FunctionArena.cpp                    100.00 80.48
 src/isoline/compiler/FunctionArena.hpp                    100.00 -
+src/isoline/compiler/LiveInCharge.hpp                     100.00 -
 src/isoline/compiler/intermediate/Dominators.cpp          100.00 89.82
 src/isoline/compiler/intermediate/Dominators.hpp          100.00 -
 src/isoline/compiler/intermediate/Function.cpp            100.00 82.01
@@ -642,7 +643,7 @@ src/isoline/compiler/machine/FrameRule.hpp                100.00 97.05
 src/isoline/compiler/machine/HostBoundary.hpp             100.00 -
 src/isoline/compiler/machine/Linearize.cpp                99.55 92.74
 src/isoline/compiler/machine/Linearize.hpp                100.00 -
-src/isoline/compiler/machine/Liveness.cpp                 100.00 96.59
+src/isoline/compiler/machine/Liveness.cpp                 100.00 96.90
 src/isoline/compiler/machine/Liveness.hpp                 100.00 -
 src/isoline/compiler/machine/MachineFunction.cpp          100.00 77.21
 src/isoline/compiler/machine/MachineFunction.hpp          100.00 100.00
@@ -661,7 +662,7 @@ src/isoline/compiler/optimization/PassTable.hpp           100.00 -
 src/isoline/compiler/optimization/Rewrite.cpp             100.00 90.83
 src/isoline/compiler/optimization/Rewrite.hpp             100.00 -
 src/isoline/compiler/optimization/TrivialParameters.cpp   100.00 100.00
-src/isoline/compiler/registerallocation/LinearScan.cpp    99.37 90.18
+src/isoline/compiler/registerallocation/LinearScan.cpp    99.40 90.52
 src/isoline/compiler/registerallocation/LinearScan.hpp    100.00 -
 src/isoline/compiler/registerallocation/ParallelMoves.cpp 100.00 83.07
 src/isoline/compiler/registerallocation/SpillSlots.cpp    100.00 100.00

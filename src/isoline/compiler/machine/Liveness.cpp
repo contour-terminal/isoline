@@ -98,8 +98,16 @@ namespace
             ranges.back().start = from;
         }
 
-        /// Records that the instruction at @p position reads or writes @p reg.
-        void addUse(uint32_t reg, uint32_t position) { _intervals[reg].usePositions.push_back(position); }
+        /// Records that the instruction at @p position reads or writes @p reg. The walk goes backwards, so
+        /// the positions come in descending order (Require), an instruction's repeats of one register
+        /// together: each is kept once.
+        void addUse(uint32_t reg, uint32_t position)
+        {
+            auto& uses = _intervals[reg].usePositions;
+            Require(uses.empty() || uses.back() >= position);
+            if (uses.empty() || uses.back() != position)
+                uses.push_back(position);
+        }
 
       private:
         std::pmr::vector<LiveInterval>& _intervals;
@@ -114,10 +122,12 @@ namespace
     }
 
     /// The empty intervals of @p function's registers, and the positions of @p order: two per block entry
-    /// and per instruction.
-    [[nodiscard]] LiveIntervals numbered(MachineFunction const& function,
-                                         BlockOrder const& order,
-                                         std::pmr::memory_resource& memory)
+    /// and per instruction, each register, block and instruction counted on @p poll.
+    /// @return The intervals; or Cancelled.
+    [[nodiscard]] std::expected<LiveIntervals, CompileError> numbered(MachineFunction const& function,
+                                                                      BlockOrder const& order,
+                                                                      CancellationPoll& poll,
+                                                                      std::pmr::memory_resource& memory)
     {
         auto result = LiveIntervals {
             .intervals = std::pmr::vector<LiveInterval> { &memory },
@@ -127,13 +137,19 @@ namespace
         };
         result.intervals.reserve(function.virtualRegisterCount());
         for (auto const reg: std::views::iota(uint32_t { 0 }, function.virtualRegisterCount()))
+        {
+            if (auto polled = poll.step(1); !polled)
+                return std::unexpected { polled.error() };
             result.intervals.push_back(
                 LiveInterval { .reg = VirtualRegister { reg },
                                .ranges = std::pmr::vector<LiveRange> { &memory },
                                .usePositions = std::pmr::vector<uint32_t> { &memory } });
+        }
         auto next = uint64_t { 0 };
         for (auto const block: order.blocks())
         {
+            if (auto polled = poll.step(1 + function.instructions(block).size()); !polled)
+                return std::unexpected { polled.error() };
             auto const start = next;
             next += 2;
             for (auto const instruction: function.instructions(block))
@@ -340,49 +356,124 @@ namespace
         std::pmr::vector<uint32_t> _values; ///< Every set, slot by slot.
     };
 
+    /// Per global value, the block defining it and the blocks reading it first, in value order.
+    struct ValueReaders
+    {
+        std::pmr::vector<uint32_t> definingSlot;  ///< Per value, its defining block's slot, or Unnumbered.
+        std::pmr::vector<uint32_t> readerOffsets; ///< Per value, where its readers start; one past the last.
+        std::pmr::vector<uint32_t> readers;       ///< Every value's reading slots, value by value.
+
+        /// The slots reading the value of @p index first.
+        [[nodiscard]] std::span<uint32_t const> of(uint32_t index) const noexcept
+        {
+            return std::span { readers }.subspan(readerOffsets[index],
+                                                 readerOffsets[index + 1] - readerOffsets[index]);
+        }
+    };
+
+    /// The readers of @p facts' global values, counting a block and each of its facts, and a value, on
+    /// @p poll.
+    /// @return The readers; or Cancelled.
+    [[nodiscard]] std::expected<ValueReaders, CompileError> readersOf(uint32_t blockCount,
+                                                                      BlockFacts const& facts,
+                                                                      CancellationPoll& poll,
+                                                                      std::pmr::memory_resource& memory)
+    {
+        auto const globals = facts.globalCount();
+        auto result = ValueReaders {
+            .definingSlot = std::pmr::vector<uint32_t>(globals, Unnumbered, &memory),
+            .readerOffsets = std::pmr::vector<uint32_t>(std::size_t { globals } + 1, 0, &memory),
+            .readers = std::pmr::vector<uint32_t> { &memory },
+        };
+        for (auto const slot: std::views::iota(uint32_t { 0 }, blockCount))
+        {
+            if (auto polled = poll.step(1 + facts.kill(slot).size() + facts.gen(slot).size()); !polled)
+                return std::unexpected { polled.error() };
+            for (auto const index: facts.kill(slot))
+                if (index != Unnumbered)
+                    result.definingSlot[index] = slot;
+            for (auto const index: facts.gen(slot))
+                ++result.readerOffsets[index + 1];
+        }
+        for (auto const index: std::views::iota(uint32_t { 0 }, globals))
+        {
+            if (auto polled = poll.step(1); !polled)
+                return std::unexpected { polled.error() };
+            result.readerOffsets[index + 1] += result.readerOffsets[index];
+        }
+        result.readers.assign(result.readerOffsets.back(), 0);
+        auto next =
+            std::pmr::vector<uint32_t>(result.readerOffsets.begin(), result.readerOffsets.end() - 1, &memory);
+        for (auto const slot: std::views::iota(uint32_t { 0 }, blockCount))
+        {
+            if (auto polled = poll.step(1 + facts.gen(slot).size()); !polled)
+                return std::unexpected { polled.error() };
+            for (auto const index: facts.gen(slot))
+                result.readers[next[index]++] = slot;
+        }
+        return result;
+    }
+
+    /// The live-in sets by block, from their entries by value: @p byValue, value by value from
+    /// @p valueOffsets, and @p counts, per slot one past its index the entries it has. Each block and each
+    /// value's entries are counted on @p poll.
+    /// @return The sets; or Cancelled.
+    [[nodiscard]] std::expected<LiveSets, CompileError> setsByBlock(std::span<uint32_t const> byValue,
+                                                                    std::span<uint32_t const> valueOffsets,
+                                                                    std::pmr::vector<uint32_t> counts,
+                                                                    CancellationPoll& poll,
+                                                                    std::pmr::memory_resource& memory)
+    {
+        auto offsets = std::move(counts);
+        for (auto const slot: std::views::iota(std::size_t { 1 }, offsets.size()))
+        {
+            if (auto polled = poll.step(1); !polled)
+                return std::unexpected { polled.error() };
+            offsets[slot] += offsets[slot - 1];
+        }
+        auto values = std::pmr::vector<uint32_t>(byValue.size(), 0, &memory);
+        auto next = std::pmr::vector<uint32_t>(offsets.begin(), offsets.end() - 1, &memory);
+        for (auto const index: std::views::iota(std::size_t { 0 }, valueOffsets.size() - 1))
+        {
+            auto const slots =
+                byValue.subspan(valueOffsets[index], valueOffsets[index + 1] - valueOffsets[index]);
+            if (auto polled = poll.step(1 + slots.size()); !polled)
+                return std::unexpected { polled.error() };
+            for (auto const slot: slots)
+                values[next[slot]++] = static_cast<uint32_t>(index);
+        }
+        return LiveSets { std::move(offsets), std::move(values) };
+    }
+
     /// The live-in sets of every laid-out block, value by value (Brandner et al., "Computing Liveness Sets
     /// for SSA-Form Programs", 2011): a value is live into each block that reads it before (or without)
     /// defining it, and from there into each predecessor's block up to the one that defines it, which it is
-    /// live out of but not into. The work is the sets' size plus the edges into their blocks, and each entry
-    /// is charged against CompileLimits::maxLiveInEntries as it is found, refused LiveSetTooLarge past it.
+    /// live out of but not into. The work is the sets' size plus the edges into their blocks, all of it
+    /// polled. Each entry is charged against CompileLimits::maxLiveInEntries as it is found, refused
+    /// LiveSetTooLarge past it, and on @p charge a batch ahead of it, before it is stored.
     [[nodiscard]] std::expected<LiveSets, CompileError> liveIns(MachineFunction const& function,
                                                                 BlockOrder const& order,
                                                                 BlockFacts const& facts,
                                                                 CompileLimits const& limits,
                                                                 CancellationPoll& poll,
-                                                                std::pmr::memory_resource& memory)
+                                                                std::pmr::memory_resource& memory,
+                                                                ILiveInCharge& charge)
     {
         auto const blockCount = static_cast<uint32_t>(order.blocks().size());
         auto const globals = facts.globalCount();
         // The entries' offsets are 32-bit: nothing larger is honoured.
         auto const cap = std::min(limits.maxLiveInEntries, uint64_t { std::numeric_limits<uint32_t>::max() });
-        // Per value, the block defining it and the blocks reading it first, in value order.
-        auto definingSlot = std::pmr::vector<uint32_t>(globals, Unnumbered, &memory);
-        auto readerOffsets = std::pmr::vector<uint32_t>(std::size_t { globals } + 1, 0, &memory);
-        for (auto const slot: std::views::iota(uint32_t { 0 }, blockCount))
-        {
-            for (auto const index: facts.kill(slot))
-                if (index != Unnumbered)
-                    definingSlot[index] = slot;
-            for (auto const index: facts.gen(slot))
-                ++readerOffsets[index + 1];
-        }
-        for (auto const index: std::views::iota(uint32_t { 0 }, globals))
-            readerOffsets[index + 1] += readerOffsets[index];
-        auto readers = std::pmr::vector<uint32_t>(readerOffsets.back(), 0, &memory);
-        {
-            auto next = std::pmr::vector<uint32_t>(readerOffsets.begin(), readerOffsets.end() - 1, &memory);
-            for (auto const slot: std::views::iota(uint32_t { 0 }, blockCount))
-                for (auto const index: facts.gen(slot))
-                    readers[next[index]++] = slot;
-        }
+        auto const readers = readersOf(blockCount, facts, poll, memory);
+        if (!readers)
+            return std::unexpected { readers.error() };
         // Per value, the blocks it is live into, found from its readers up; then the same entries by block.
         auto const graph = controlFlowGraphOf(function, memory);
         auto marked = std::pmr::vector<uint32_t>(blockCount, Unnumbered, &memory);
         auto worklist = std::pmr::vector<uint32_t> { &memory };
         auto byValue = std::pmr::vector<uint32_t> { &memory };
         auto valueOffsets = std::pmr::vector<uint32_t>(std::size_t { globals } + 1, 0, &memory);
-        auto offsets = std::pmr::vector<uint32_t>(std::size_t { blockCount } + 1, 0, &memory);
+        auto counts = std::pmr::vector<uint32_t>(std::size_t { blockCount } + 1, 0, &memory);
+        auto charged = uint64_t { 0 }; // the entries charged so far: a batch ahead of those stored
         for (auto const index: std::views::iota(uint32_t { 0 }, globals))
         {
             valueOffsets[index] = static_cast<uint32_t>(byValue.size());
@@ -393,14 +484,19 @@ namespace
                     return std::unexpected { CompileError { .code = CompileErrorCode::LiveSetTooLarge,
                                                             .requested = byValue.size() + 1,
                                                             .limit = cap } };
+                if (byValue.size() == charged)
+                {
+                    if (auto charging = charge.charge(LiveInChargeBatch); !charging)
+                        return charging;
+                    charged += LiveInChargeBatch;
+                }
                 marked[slot] = index;
                 byValue.push_back(slot);
-                ++offsets[slot + 1];
+                ++counts[slot + 1];
                 worklist.push_back(slot);
                 return {};
             };
-            for (auto const slot: std::span { readers }.subspan(
-                     readerOffsets[index], readerOffsets[index + 1] - readerOffsets[index]))
+            for (auto const slot: readers->of(index))
                 if (auto marking = mark(slot); !marking)
                     return std::unexpected { marking.error() };
             while (!worklist.empty())
@@ -412,23 +508,13 @@ namespace
                     return std::unexpected { polled.error() };
                 for (auto const predecessor: predecessors)
                     if (auto const position = order.position(predecessor);
-                        position && *position != definingSlot[index])
+                        position && *position != readers->definingSlot[index])
                         if (auto marking = mark(*position); !marking)
                             return std::unexpected { marking.error() };
             }
         }
         valueOffsets[globals] = static_cast<uint32_t>(byValue.size());
-        for (auto const slot: std::views::iota(uint32_t { 0 }, blockCount))
-            offsets[slot + 1] += offsets[slot];
-        auto values = std::pmr::vector<uint32_t>(byValue.size(), 0, &memory);
-        {
-            auto next = std::pmr::vector<uint32_t>(offsets.begin(), offsets.end() - 1, &memory);
-            for (auto const index: std::views::iota(uint32_t { 0 }, globals))
-                for (auto const slot: std::span { byValue }.subspan(
-                         valueOffsets[index], valueOffsets[index + 1] - valueOffsets[index]))
-                    values[next[slot]++] = index;
-        }
-        return LiveSets { std::move(offsets), std::move(values) };
+        return setsByBlock(byValue, valueOffsets, std::move(counts), poll, memory);
     }
 
     /// The backward walk over a numbered layout: per block its live-out (the successors' live-ins and the
@@ -452,12 +538,14 @@ namespace
         {
         }
 
-        /// Walks @p block backwards, counting each instruction on @p poll.
+        /// Walks @p block backwards, counting each instruction on @p poll, and each value live out of it as
+        /// it starts (values × blocks of them in all, however few the instructions).
         /// @return Nothing; or Cancelled, polled midway through the block.
         [[nodiscard]] std::expected<void, CompileError> walk(BlockId block, CancellationPoll& poll)
         {
             auto const range = _result.blockRanges[std::to_underlying(block)];
-            startAtLiveOut(block, range);
+            if (auto polled = poll.step(startAtLiveOut(block, range)); !polled)
+                return polled;
             for (auto const instruction: _function.instructions(block) | std::views::reverse)
             {
                 if (auto polled = poll.step(1); !polled)
@@ -472,12 +560,18 @@ namespace
       private:
         /// Live out: the successors' live-ins, and the arguments the edges pass, read at the terminator; all
         /// live over the whole block to start with.
-        void startAtLiveOut(BlockId block, LiveRange range)
+        /// @return The work: each live-in and argument of an edge, and each value live out.
+        [[nodiscard]] uint64_t startAtLiveOut(BlockId block, LiveRange range)
         {
+            auto work = uint64_t { 1 };
             _live.clear();
             for (auto const& edge: _function.edges(block))
-                for (auto const index: _sets.of(*_order.position(edge.target)))
+            {
+                auto const liveIn = _sets.of(*_order.position(edge.target));
+                work += liveIn.size() + _function.arguments(edge).size();
+                for (auto const index: liveIn)
                     _live.add(_facts.registerOf(index));
+            }
             auto const instructions = _function.instructions(block);
             auto const terminator =
                 instructions.empty() ? range.start : _result.instructionPositions[instructions.back()];
@@ -489,6 +583,7 @@ namespace
                 }
             for (auto const reg: _live.members())
                 _builder.addRange(reg, range.start, range.end);
+            return work + _live.members().size();
         }
 
         /// Definitions end the value's liveness above the instruction (an early one a position sooner); uses
@@ -533,6 +628,24 @@ namespace
     };
 } // namespace
 
+namespace
+{
+    /// Reverses @p values, each swap counted on @p poll.
+    /// @return Nothing; or Cancelled, the values half reversed.
+    template <typename Value>
+    [[nodiscard]] std::expected<void, CompileError> reverseOn(std::pmr::vector<Value>& values,
+                                                              CancellationPoll& poll)
+    {
+        for (auto const index: std::views::iota(std::size_t { 0 }, values.size() / 2))
+        {
+            if (auto polled = poll.step(1); !polled)
+                return polled;
+            std::swap(values[index], values[values.size() - 1 - index]);
+        }
+        return {};
+    }
+} // namespace
+
 std::expected<LiveIntervals, CompileError> computeLiveIntervals(
     MachineFunction const& function,
     BlockOrder const& order,
@@ -540,6 +653,19 @@ std::expected<LiveIntervals, CompileError> computeLiveIntervals(
     CompileLimits const& limits,
     intermediate::IInterruption const& interruption,
     std::pmr::memory_resource& memory)
+{
+    auto none = NoLiveInCharge {};
+    return computeLiveIntervals(function, order, loops, limits, interruption, memory, none);
+}
+
+std::expected<LiveIntervals, CompileError> computeLiveIntervals(
+    MachineFunction const& function,
+    BlockOrder const& order,
+    intermediate::LoopNesting const& loops,
+    CompileLimits const& limits,
+    intermediate::IInterruption const& interruption,
+    std::pmr::memory_resource& memory,
+    ILiveInCharge& charge)
 {
     // Every position this reads is of a laid-out block: the layout covers every block a laid-out one jumps
     // to, and with it every reachable one.
@@ -553,23 +679,30 @@ std::expected<LiveIntervals, CompileError> computeLiveIntervals(
         return std::unexpected { facts.error() };
     if (facts->isIllFormed())
         return illFormed();
-    auto sets = liveIns(function, order, *facts, limits, poll, memory);
+    auto sets = liveIns(function, order, *facts, limits, poll, memory, charge);
     if (!sets)
         return std::unexpected { sets.error() };
-    auto result = numbered(function, order, memory);
+    auto numberedIntervals = numbered(function, order, poll, memory);
+    if (!numberedIntervals)
+        return std::unexpected { numberedIntervals.error() };
+    auto result = std::move(*numberedIntervals);
     auto walk = BackwardWalk { function, order, *facts, *sets, result, memory };
     // The walk polls per instruction: every block ends with its terminator, so none goes uncounted.
     for (auto const block: order.blocks() | std::views::reverse)
         if (auto walked = walk.walk(block, poll); !walked)
             return std::unexpected { walked.error() };
 
-    // Built backwards: put each interval in ascending order.
+    // Built backwards, each in descending order and without repeats: put each in ascending order, a swap at a
+    // time, so that one register's millions of uses are polled too.
     for (auto& interval: result.intervals)
     {
-        std::ranges::reverse(interval.ranges);
-        std::ranges::sort(interval.usePositions);
-        auto const duplicates = std::ranges::unique(interval.usePositions);
-        interval.usePositions.erase(duplicates.begin(), duplicates.end());
+        if (auto polled = poll.step(1); !polled)
+            return std::unexpected { polled.error() };
+        if (auto reversed = reverseOn(interval.ranges, poll).and_then([&] {
+                return reverseOn(interval.usePositions, poll);
+            });
+            !reversed)
+            return std::unexpected { reversed.error() };
     }
     return result;
 }

@@ -6,15 +6,36 @@
 #include <cstdint>
 #include <memory_resource>
 #include <ranges>
+#include <span>
+#include <utility>
 #include <vector>
 
+#include <isoline/compiler/CancellationPoll.hpp>
+#include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
 #include <isoline/compiler/registerallocation/SpillSlots.hpp>
 
-using isoline::compiler::registerallocation::packSpillSlots;
+using isoline::compiler::CancellationPoll;
+using isoline::compiler::CompileErrorCode;
+using isoline::compiler::intermediate::WalkControl;
+using isoline::compiler::intermediate::testing::FixedInterruption;
+using isoline::compiler::intermediate::testing::StoppingInterruption;
 using isoline::compiler::registerallocation::SlotLifetime;
+using isoline::compiler::registerallocation::SlotPacking;
 
 namespace
 {
+
+/// packSpillSlots() of @p lifetimes, never cancelled (Require: it packs them).
+[[nodiscard]] SlotPacking packSpillSlots(std::span<SlotLifetime const> lifetimes,
+                                         std::pmr::memory_resource& memory)
+{
+    auto const interruption = FixedInterruption { WalkControl::Continue };
+    auto poll = CancellationPoll { interruption };
+    auto packing = isoline::compiler::registerallocation::packSpillSlots(lifetimes, poll, memory);
+    REQUIRE(packing.has_value());
+    return std::move(*packing);
+}
 
 /// The most packSpillSlots() may work on @p count lifetimes: one look at the heap's top and a heap
 /// operation of at most 2 × log2 comparisons each, O(n log n).
@@ -73,4 +94,26 @@ TEST_CASE("SpillSlots.workIsNLogN")
         CHECK(narrow.slotCount == 2);
         CHECK(narrow.steps <= bound(count));
     }
+}
+
+TEST_CASE("SpillSlots.stopsWhenCancelled")
+{
+    // 200'000 lifetimes: the count by start and the packing past an interval of the poll each, so that a
+    // cancellation asked first stops it, and one asked never lets it finish.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto lifetimes = std::vector<SlotLifetime> {};
+    for (auto const index: std::views::iota(0U, 200'000U))
+        lifetimes.push_back(
+            SlotLifetime { .start = 2 * (200'000 - index), .end = (2 * (200'000 - index)) + 3 });
+    for (auto const continues: { 0U, 1U, 2U, 3U, 4U })
+    {
+        INFO("stopped at question " << continues + 1);
+        auto const interruption = StoppingInterruption { continues };
+        auto poll = CancellationPoll { interruption };
+        auto const packing = isoline::compiler::registerallocation::packSpillSlots(lifetimes, poll, memory);
+        REQUIRE_FALSE(packing.has_value());
+        CHECK(packing.error().code == CompileErrorCode::Cancelled);
+        CHECK(interruption.questions() == continues + 1);
+    }
+    CHECK(packSpillSlots(lifetimes, memory).slotCount == 2);
 }

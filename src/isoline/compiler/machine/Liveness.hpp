@@ -14,7 +14,8 @@
 // its live-out. The sets hold only the values live across a block boundary (used in a block they are not
 // defined in, or before their definition), sparsely: their size is the liveness itself, not values × blocks,
 // so a long run of branches costs what lives across it (P5 Task 18). Each entry is charged against
-// CompileLimits::maxLiveInEntries as it is found, and the cancellation is polled throughout.
+// CompileLimits::maxLiveInEntries as it is found, and to the compile's budget before it is stored
+// (ILiveInCharge, in batches of LiveInChargeBatch); the cancellation is polled throughout.
 //
 // Positions are even: a block takes one position for its entry, where its parameters are defined, and one
 // per instruction, two apart. Ranges are half-open, [start, end). An instruction at position p reads its
@@ -36,6 +37,7 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/LiveInCharge.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
@@ -82,10 +84,25 @@ struct LiveIntervals
 ///                     work: a block and each instruction of the facts, a block and each edge into it as the
 ///                     sets are explored, an instruction of the walk.
 /// @param memory What the intervals and the temporaries allocate from.
+/// @param charge Where the live-in entries are charged, a batch (LiveInChargeBatch) ahead of the entries it
+///               covers, before they are stored.
 /// @return The intervals, and the positions of the instructions and blocks; LiveSetTooLarge at the first
-///         live-in entry past the cap (the entries requested so far, the cap as the limit); Cancelled; or
-///         InternalVerificationFailed (pass "liveness") for a value defined in two blocks or a layout whose
-///         loops are not contiguous, a compiler bug refused, never run.
+///         live-in entry past the cap (the entries requested so far, the cap as the limit); the charge's
+///         refusal (BudgetExceeded); Cancelled; or InternalVerificationFailed (pass "liveness") for a value
+///         defined in two blocks or a layout whose loops are not contiguous, a compiler bug refused, never
+///         run.
+[[nodiscard]] std::expected<LiveIntervals, CompileError> computeLiveIntervals(
+    MachineFunction const& function,
+    BlockOrder const& order,
+    intermediate::LoopNesting const& loops,
+    CompileLimits const& limits,
+    intermediate::IInterruption const& interruption,
+    std::pmr::memory_resource& memory,
+    ILiveInCharge& charge);
+
+/// The live intervals of @p function's virtual registers, under the layout @p order, charging their live-in
+/// entries nothing (NoLiveInCharge): liveness outside a compile, a test's or a tool's.
+/// @return As the overload that takes a charge.
 [[nodiscard]] std::expected<LiveIntervals, CompileError> computeLiveIntervals(
     MachineFunction const& function,
     BlockOrder const& order,

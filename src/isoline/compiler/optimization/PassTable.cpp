@@ -51,7 +51,7 @@ PassOutcome runPasses(intermediate::Function& function, PassContext& context, st
 {
     for (auto const& row: passes)
     {
-        if (context.cancellation.state() == CancellationState::Cancelled)
+        if (context.cancellation.poll() == CancellationState::Cancelled)
             return cancelled(context);
         if (auto ran = row.run(function, context); !ran)
             return ran;

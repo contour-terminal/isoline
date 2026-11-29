@@ -178,6 +178,12 @@ std::vector<std::string> compilerConstantLines()
               .value = isoline::compiler::CompileFunctionOverheadBytes,
               .unit = "bytes",
               .rule = "what every function reserves besides, however small its body" },
+            { .name = "CompileLiveInEntryBytes",
+              .value = isoline::compiler::CompileLiveInEntryBytes,
+              .unit = "bytes per live-in entry",
+              .rule =
+                  "what each value live into a block reserves past its function's bound, as liveness finds "
+                  "it" },
             { .name = "artifactBytesPerModuleByte",
               .value = limits.artifactBytesPerModuleByte,
               .unit = "bytes per module byte",

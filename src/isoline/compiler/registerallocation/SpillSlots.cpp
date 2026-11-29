@@ -3,21 +3,34 @@
 
 #include <algorithm>
 #include <ranges>
-#include <tuple>
 #include <utility>
+
+#include <isoline/compiler/CountingSort.hpp>
 
 namespace isoline::compiler::registerallocation
 {
 
-SlotPacking packSpillSlots(std::span<SlotLifetime const> lifetimes, std::pmr::memory_resource& memory)
+std::expected<SlotPacking, CompileError> packSpillSlots(std::span<SlotLifetime const> lifetimes,
+                                                        CancellationPoll& poll,
+                                                        std::pmr::memory_resource& memory)
 {
     auto result = SlotPacking { .slots = std::pmr::vector<uint32_t>(lifetimes.size(), 0, &memory) };
-    auto order = std::pmr::vector<uint32_t> { &memory };
+    // (start, index), in index order: a count by start leaves each start's in index order.
+    using Keyed = std::pair<uint32_t, uint32_t>;
+    auto order = std::pmr::vector<Keyed> { &memory };
     order.reserve(lifetimes.size());
+    auto starts = uint64_t { 0 };
     for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(lifetimes.size())))
-        order.push_back(index);
-    std::ranges::sort(
-        order, {}, [&](uint32_t index) { return std::tuple { lifetimes[index].start, index }; });
+    {
+        if (auto polled = poll.step(1); !polled)
+            return std::unexpected { polled.error() };
+        order.emplace_back(lifetimes[index].start, index);
+        starts = std::max(starts, uint64_t { lifetimes[index].start } + 1);
+    }
+    if (auto sorted = countingSort<Keyed>(
+            order, { { .count = starts, .of = [](Keyed const& entry) { return entry.first; } } }, poll);
+        !sorted)
+        return std::unexpected { sorted.error() };
 
     // (free from, slot): a min-heap, its comparisons counted as the work.
     auto freeAt = std::pmr::vector<std::pair<uint32_t, uint32_t>> { &memory };
@@ -26,8 +39,10 @@ SlotPacking packSpillSlots(std::span<SlotLifetime const> lifetimes, std::pmr::me
         ++result.steps;
         return left > right;
     };
-    for (auto const index: order)
+    for (auto const& [start, index]: order)
     {
+        if (auto polled = poll.step(1); !polled)
+            return std::unexpected { polled.error() };
         auto const& lifetime = lifetimes[index];
         ++result.steps; // the one slot candidate looked at: the heap's top
         auto slot = result.slotCount;

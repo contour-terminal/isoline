@@ -7,9 +7,13 @@
 // allocation" has it. First-fit packing, which scans the slots for a free one, is quadratic.
 
 #include <cstdint>
+#include <expected>
 #include <memory_resource>
 #include <span>
 #include <vector>
+
+#include <isoline/compiler/CancellationPoll.hpp>
+#include <isoline/compiler/CompileError.hpp>
 
 namespace isoline::compiler::registerallocation
 {
@@ -30,11 +34,14 @@ struct SlotPacking
 };
 
 /// Packs @p lifetimes into as few slots as the most of them that overlap, deterministically: lifetimes are
-/// taken by (start, index), and a slot is reused from the first one to free.
+/// taken by (start, index), in the order a count by start gives them, and a slot is reused from the first one
+/// to free.
 /// @param lifetimes The spilled values' lifetimes, in any order.
+/// @param poll The compile's cancellation: the count's work and each lifetime taken are counted on it.
 /// @param memory What the result and the temporaries allocate from.
-/// @return Each lifetime's slot, the slot count, and the work done (O(n log n)).
-[[nodiscard]] SlotPacking packSpillSlots(std::span<SlotLifetime const> lifetimes,
-                                         std::pmr::memory_resource& memory);
+/// @return Each lifetime's slot, the slot count, and the work done (O(n log n)); or Cancelled.
+[[nodiscard]] std::expected<SlotPacking, CompileError> packSpillSlots(std::span<SlotLifetime const> lifetimes,
+                                                                      CancellationPoll& poll,
+                                                                      std::pmr::memory_resource& memory);
 
 } // namespace isoline::compiler::registerallocation

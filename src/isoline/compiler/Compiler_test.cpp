@@ -20,6 +20,7 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/LiveInCharge.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/testing/CodeDigest.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
@@ -315,6 +316,37 @@ TEST_CASE("Compiler.refusesPastTheBudgetAtTheFirstOverrun")
     CHECK(compiled.error().limit == budget);
     CHECK(arena.peak() <= budget);
     CHECK(arena.charged() == 0);
+}
+
+TEST_CASE("Compiler.refusesLivenessPastTheBudget")
+{
+    // A budget its function's bound fits in, and its liveness's first charge (LiveInChargeBatch entries,
+    // CompileLiveInEntryBytes each) does not: refused BudgetExceeded in that function, for the charge's
+    // bytes, and nothing left charged. The budget is found by raising it from the bound a page at a time,
+    // since what the module holds besides is no constant of the compiler's.
+    auto const config = hostConfig(ExecutionMode::Production, {});
+    auto const wat = std::string { "(module (func (param i32) (result i32) (local i32) (local.set 1 (i32.add "
+                                   "(local.get 0) (i32.const 1)))"
+                                   " (block (loop (br_if 1 (local.get 0)) (br 0))) (local.get 1)))" };
+    auto const reservation = isoline::compiler::compileReservationOf(moduleOf(wat)->module().code[0]);
+    auto const charge = isoline::compiler::LiveInChargeBatch * isoline::compiler::CompileLiveInEntryBytes;
+    auto refusedInLiveness = false;
+    for (auto const pages: std::views::iota(uint64_t { 0 }, (charge / 4'096) + 64))
+    {
+        auto const budget = reservation + (pages * 4'096);
+        auto arena = CountingArena { budget, *std::pmr::new_delete_resource() };
+        auto const compiled = compileOf(wat, config, arena, CompileCancellation {});
+        REQUIRE_FALSE(compiled.has_value()); // the charge does not fit until past the pages tried
+        CHECK(compiled.error().code == CompileErrorCode::BudgetExceeded);
+        CHECK(arena.charged() == 0);
+        if (compiled.error().requested != charge)
+            continue;
+        CHECK(compiled.error().function == 0);
+        CHECK(compiled.error().limit == budget);
+        refusedInLiveness = true;
+        break;
+    }
+    CHECK(refusedInLiveness);
 }
 
 TEST_CASE("Compiler.mapsTheHostRunningOutOfMemory")

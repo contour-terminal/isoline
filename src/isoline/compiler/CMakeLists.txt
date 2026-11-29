@@ -56,7 +56,9 @@ target_sources(isoline_core
             Compiler.hpp
             ContextLayout.hpp
             FeatureSupport.hpp
+            CountingSort.hpp
             FunctionArena.hpp
+            LiveInCharge.hpp
             intermediate/Dominators.hpp
             intermediate/Function.hpp
             intermediate/Guards.hpp

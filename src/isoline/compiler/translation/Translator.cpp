@@ -495,7 +495,7 @@ namespace
         {
             if (auto const work = _function.instructionCount() + _unitsRead; work >= _nextCancellationPoll)
             {
-                if (_input.cancellation.state() == CancellationState::Cancelled)
+                if (_input.cancellation.poll() == CancellationState::Cancelled)
                     return refusal(CompileErrorCode::Cancelled, _input.codeIndex);
                 _nextCancellationPoll = work + CancellationInterval;
             }

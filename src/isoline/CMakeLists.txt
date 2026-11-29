@@ -448,7 +448,7 @@ if(ISOLINE_TESTING)
         "Code|interpreter"
         "CodeBuffer"
         "CodeMemory"
-        "CompileCancellation|1200"
+        "CompileCancellation"
         "CompileConfig"
         "CompileError"
         "Compiler|300"
@@ -457,6 +457,7 @@ if(ISOLINE_TESTING)
         "Contract|300"
         "Contracts"
         "CountingArena"
+        "CountingSort"
         "CpuFeatureProbe"
         "CpuFeatures"
         "DecodeError"
@@ -551,6 +552,27 @@ if(ISOLINE_TESTING)
         "Verifier|300"
         "Version"
         "Views")
+    # The cases of an area that run an entry each, side by side, as the compiler's hostile cases do: a row is
+    # the area, the case's name past the area's dot, and the entry's TIMEOUT in seconds. Each runs as
+    # isoline_test.<area>.<case>; the area's own entry runs its other cases. The cancellation sweeps, one per
+    # phase, each compile a shape again for every question it stops at.
+    set(isolineTestAreaCases
+        "CompileCancellation|stopsTheVerifierAtEveryQuestion|300"
+        "CompileCancellation|stopsSelectionAtEveryQuestion|300"
+        "CompileCancellation|stopsAllocationAtEveryQuestion|600"
+        "CompileCancellation|stopsEncodingAtEveryQuestion|300")
+    foreach(row IN LISTS isolineTestAreaCases)
+        if(row MATCHES "^([A-Za-z]+)\\|([A-Za-z]+)\\|([0-9]+)$")
+            set(area "${CMAKE_MATCH_1}")
+            set(case "${CMAKE_MATCH_2}")
+            math(EXPR timeout "${CMAKE_MATCH_3} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
+        else()
+            message(FATAL_ERROR "isolineTestAreaCases: expected '<area>|<case>|<seconds>', got '${row}'")
+        endif()
+        string(APPEND isolineTestAreaApart_${area} " ~\"${area}.${case}\"")
+        add_test(NAME isoline_test.${area}.${case} COMMAND isoline_test "~[.] ~[memory] ${area}.${case}")
+        set_tests_properties(isoline_test.${area}.${case} PROPERTIES LABELS unit TIMEOUT ${timeout})
+    endforeach()
     set(isolineTestAreaNames)
     foreach(row IN LISTS isolineTestAreas)
         if(row MATCHES "^([A-Za-z]+)(\\|([0-9]+))?(\\|(interpreter))?$")
@@ -567,7 +589,7 @@ if(ISOLINE_TESTING)
         list(APPEND isolineTestAreaNames "${area}")
         # The tags first: Catch2 reads a name pattern to the end of the argument. A name pattern selects
         # hidden cases too, which ~[.] leaves to their own tests.
-        add_test(NAME isoline_test.${area} COMMAND isoline_test "~[.] ~[memory] ${area}.*")
+        add_test(NAME isoline_test.${area} COMMAND isoline_test "~[.] ~[memory] ${area}.*${isolineTestAreaApart_${area}}")
         set_tests_properties(isoline_test.${area} PROPERTIES LABELS "${labels}" TIMEOUT ${timeout})
     endforeach()
     # A cross build's emulator runs the binary there too; a list, passed with | between its items.

@@ -24,8 +24,8 @@ class CancellationInterruption final: public intermediate::IInterruption
     /// Stop once the compile is cancelled.
     [[nodiscard]] intermediate::WalkControl control() const noexcept override
     {
-        return _cancellation->state() == CancellationState::Cancelled ? intermediate::WalkControl::Stop
-                                                                      : intermediate::WalkControl::Continue;
+        return _cancellation->poll() == CancellationState::Cancelled ? intermediate::WalkControl::Stop
+                                                                     : intermediate::WalkControl::Continue;
     }
 
   private:

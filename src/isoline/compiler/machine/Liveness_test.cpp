@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <expected>
 #include <initializer_list>
 #include <memory_resource>
 #include <ranges>
@@ -14,6 +15,7 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/LiveInCharge.hpp>
 #include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/compiler/machine/Liveness.hpp>
@@ -539,15 +541,17 @@ TEST_CASE("Liveness.branchHintedJoin")
     CHECK(std::ranges::find(uses, analysed.rangeOf(unlikely).end - 2) != uses.end());
 }
 
-TEST_CASE("Liveness.refusesPastTheLiveSetCap")
+namespace
 {
-    // The reviewer's shape, scaled down: K values read inside N self-looping headers in a row, each live into
-    // every header up to its last read, and c, which every header's terminator reads, into all of them. With
-    // the cap one below that, liveness refuses at the entry past it, naming the cap; at it, it builds.
+
+/// The reviewer's live-set shape, scaled down, built into @p function: K values read inside N self-looping
+/// headers in a row, each live into every header up to its last read, and c, which every header's terminator
+/// reads, into all of them.
+/// @return The live-in entries it needs.
+[[nodiscard]] uint64_t buildHeaderChain(MachineFunction& function)
+{
     constexpr auto Depth = uint32_t { 50 };
     constexpr auto Values = uint32_t { 40 };
-    std::pmr::monotonic_buffer_resource memory;
-    auto function = MachineFunction { memory };
     auto const entry = function.createBlock(Hotness::Normal);
     auto headers = std::vector<BlockId> {};
     for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, Depth))
@@ -570,11 +574,6 @@ TEST_CASE("Liveness.refusesPastTheLiveSetCap")
         terminate(function, headers[index], to(headers[index], next), c);
     }
     terminate(function, done, {});
-
-    FixedInterruption interruption { WalkControl::Continue };
-    auto const loops = LoopsOf { function, memory };
-    auto const order = linearize(function, loops.loops, memory);
-    REQUIRE(order.has_value());
     // Header i reads values i mod K and i + 1 mod K: each value is live into headers 0 through its last
     // reader, and c into every header.
     auto needed = uint64_t { Depth };
@@ -586,6 +585,47 @@ TEST_CASE("Liveness.refusesPastTheLiveSetCap")
                 lastReader = header;
         needed += lastReader + 1;
     }
+    return needed;
+}
+
+/// A charge that counts what it is asked for and refuses past @p entries.
+class CountingCharge final: public isoline::compiler::ILiveInCharge
+{
+  public:
+    explicit CountingCharge(uint64_t entries) noexcept: _limit { entries } {}
+
+    [[nodiscard]] std::expected<void, isoline::compiler::CompileError> charge(uint64_t entries) override
+    {
+        ++_calls;
+        if (_charged + entries > _limit)
+            return std::unexpected { isoline::compiler::CompileError {
+                .code = CompileErrorCode::BudgetExceeded, .requested = entries, .limit = _limit } };
+        _charged += entries;
+        return {};
+    }
+
+    [[nodiscard]] uint64_t charged() const noexcept { return _charged; }
+    [[nodiscard]] uint64_t calls() const noexcept { return _calls; }
+
+  private:
+    uint64_t _limit;
+    uint64_t _charged = 0;
+    uint64_t _calls = 0;
+};
+
+} // namespace
+
+TEST_CASE("Liveness.refusesPastTheLiveSetCap")
+{
+    // With the cap one below what the header chain needs, liveness refuses at the entry past it, naming the
+    // cap; at it, it builds.
+    std::pmr::monotonic_buffer_resource memory;
+    auto function = MachineFunction { memory };
+    auto const needed = buildHeaderChain(function);
+    FixedInterruption interruption { WalkControl::Continue };
+    auto const loops = LoopsOf { function, memory };
+    auto const order = linearize(function, loops.loops, memory);
+    REQUIRE(order.has_value());
     auto limits = CompileLimits {};
     limits.maxLiveInEntries = needed - 1;
     auto const refused = computeLiveIntervals(function, *order, loops.loops, limits, interruption, memory);
@@ -595,6 +635,32 @@ TEST_CASE("Liveness.refusesPastTheLiveSetCap")
     CHECK(refused.error().limit == needed - 1);
     limits.maxLiveInEntries = needed;
     CHECK(computeLiveIntervals(function, *order, loops.loops, limits, interruption, memory).has_value());
+}
+
+TEST_CASE("Liveness.chargesItsEntriesBeforeItStoresThem")
+{
+    // The live-in entries are charged a batch ahead (LiveInChargeBatch), so the header chain's take one
+    // charge; a charge that refuses it refuses the liveness with its own error, before any entry is stored.
+    std::pmr::monotonic_buffer_resource memory;
+    auto function = MachineFunction { memory };
+    auto const needed = buildHeaderChain(function);
+    REQUIRE(needed <= isoline::compiler::LiveInChargeBatch);
+    FixedInterruption interruption { WalkControl::Continue };
+    auto const loops = LoopsOf { function, memory };
+    auto const order = linearize(function, loops.loops, memory);
+    REQUIRE(order.has_value());
+    auto accepting = CountingCharge { isoline::compiler::LiveInChargeBatch };
+    CHECK(
+        computeLiveIntervals(function, *order, loops.loops, CompileLimits {}, interruption, memory, accepting)
+            .has_value());
+    CHECK(accepting.calls() == 1);
+    CHECK(accepting.charged() == isoline::compiler::LiveInChargeBatch);
+    auto refusing = CountingCharge { isoline::compiler::LiveInChargeBatch - 1 };
+    auto const refused =
+        computeLiveIntervals(function, *order, loops.loops, CompileLimits {}, interruption, memory, refusing);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code == CompileErrorCode::BudgetExceeded);
+    CHECK(refusing.calls() == 1);
 }
 
 TEST_CASE("Liveness.pollsTheCancellation")
@@ -648,22 +714,26 @@ TEST_CASE("Liveness.pollsTheCancellation")
 
 TEST_CASE("Liveness.stopsAtEveryQuestion")
 {
-    // A line of 70'000 blocks of a constant and a jump: each of liveness's walks counts a block or an
-    // instruction a unit at a time past an interval, so a Stop answered to each question in turn ends it
-    // Cancelled in every walk, and it finishes once no answer stops it. Three units a block, so that the
-    // facts' 65'536th unit is a block's (one of two would always be an instruction's).
+    // A line of 70'000 blocks of a constant and a jump, and a value of the first block that the last one
+    // reads: each of liveness's walks counts a block, an instruction or a live-in entry a unit at a time past
+    // an interval, so a Stop answered to each question in turn ends it Cancelled in every walk, the sets'
+    // scatter by block of the value's 70'000 entries included, and it finishes once no answer stops it.
+    // Three units a block, so that the facts' 65'536th unit is a block's (one of two would always be an
+    // instruction's).
     std::pmr::monotonic_buffer_resource memory;
     auto function = MachineFunction { memory };
     auto ids = std::vector<BlockId> {};
     for ([[maybe_unused]] auto const index: std::views::iota(0U, 70'000U))
         ids.push_back(function.createBlock(Hotness::Normal));
+    auto const across = general(function);
+    constant(function, ids.front(), across);
     for (auto const index: std::views::iota(std::size_t { 0 }, ids.size()))
     {
         constant(function, ids[index], function.createVirtualRegister(RegisterClass::General));
         if (index + 1 < ids.size())
             terminate(function, ids[index], to(ids[index + 1]));
         else
-            terminate(function, ids[index], {});
+            terminate(function, ids[index], {}, across);
     }
     auto const loops = LoopsOf { function, memory };
     auto const order = linearize(function, loops.loops, memory);

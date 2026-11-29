@@ -57,7 +57,7 @@ PassOutcome CancellationPoll::step(uint64_t units) noexcept
     if (_sinceLastLook < CancellationInterval)
         return {};
     _sinceLastLook = 0;
-    if (_context->cancellation.state() == CancellationState::Cancelled)
+    if (_context->cancellation.poll() == CancellationState::Cancelled)
         return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled,
                                                 .function = _context->codeIndex } };
     return {};

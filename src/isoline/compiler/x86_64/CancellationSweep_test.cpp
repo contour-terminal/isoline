@@ -109,6 +109,7 @@ struct Swept
 {
     SweptEnd end = SweptEnd::First;        ///< Which end.
     uint64_t questions = MaximumQuestions; ///< How many; MaximumQuestions from the first sweeps them all.
+    uint64_t stride = SweepStride;         ///< Every how many questions it stops at, from the first.
 };
 
 /// Runs @p phase once uncancelled, then once per one of its last @p questions answered Stop: each ends
@@ -128,9 +129,10 @@ uint64_t sweepLast(std::function<Outcome(IInterruption const&)> const& phase, ui
     return asked;
 }
 
-/// Runs @p phase once per SweepStride-th question it asks, the first run's first question answered Stop, the
-/// next run's (1 + SweepStride)th, and so on until a run finishes or the runs reach @p swept's questions:
-/// every stopped run ends Cancelled, a finishing run was answered Continue throughout. Once one finishes, its
+/// Runs @p phase once per stride-th question it asks (@p swept's stride, SweepStride by default), the first
+/// run's first question answered Stop, the next run's (1 + stride)th, and so on, and once more at the last of
+/// @p swept's questions, until a run finishes or the runs reach @p swept's questions: every stopped run ends
+/// Cancelled, a finishing run was answered Continue throughout. Once one finishes, its
 /// last question is answered Stop too, if the stride passed it over. Its last questions instead, every one,
 /// when @p swept says so (sweepLast()).
 /// @param phase One run of the phase, asking the interruption it is given.
@@ -141,8 +143,12 @@ uint64_t sweep(std::function<Outcome(IInterruption const&)> const& phase, Swept 
     if (swept.end == SweptEnd::Last)
         return sweepLast(phase, swept.questions);
     auto const questions = swept.questions;
-    for (auto const continues: std::views::iota(uint64_t { 0 }, questions)
-                                   | std::views::filter([](uint64_t at) { return at % SweepStride == 0; }))
+    auto const stride = swept.stride;
+    // The stride's runs, and the last one: a phase that asks fewer questions than the sweep's bound finishes
+    // in it, whether the stride reaches its count or not.
+    for (auto const continues:
+         std::views::iota(uint64_t { 0 }, questions)
+             | std::views::filter([&](uint64_t at) { return at % stride == 0 || at + 1 == questions; }))
     {
         auto const [outcome, asked] = stoppedAt(phase, continues);
         INFO("stopped at question " << continues + 1);
@@ -150,7 +156,7 @@ uint64_t sweep(std::function<Outcome(IInterruption const&)> const& phase, Swept 
         if (outcome != Outcome::Finished)
             continue;
         CHECK(asked <= continues);
-        if (asked != 0 && (asked - 1) % SweepStride != 0)
+        if (asked != 0 && (asked - 1) % stride != 0)
         {
             auto const [last, lastAsked] = stoppedAt(phase, asked - 1);
             INFO("stopped at its last question, " << asked);
@@ -221,6 +227,35 @@ struct Shape
     return oneFunction(16, repeated(swaps, loops));
 }
 
+/// @p values locals, each set from the parameter before @p ifs ifs in a row and all of them summed after
+/// them: each is live into every block of the run, values × blocks live-in entries from a body linear in the
+/// two.
+[[nodiscard]] ModuleBuilder valuesAcrossIfs(uint32_t values, uint32_t ifs)
+{
+    using isoline::binary::testing::localGet;
+    using isoline::binary::testing::localSet;
+    auto body = Bytes {};
+    auto const append = [&](Bytes const& piece) {
+        body.insert(body.end(), piece.begin(), piece.end());
+    };
+    for (auto const local: std::views::iota(uint32_t { 1 }, values + 1))
+    {
+        // local.get 0, i32.const (local % 64), i32.add: a value of its own each
+        append({ 0x20, 0x00, 0x41, static_cast<uint8_t>(local % 64), 0x6A });
+        append(localSet(local));
+    }
+    // local.get 0, if, local.get 0, i32.const 1, i32.add, local.set 0, end
+    append(repeated({ 0x20, 0x00, 0x04, 0x40, 0x20, 0x00, 0x41, 0x01, 0x6A, 0x21, 0x00, 0x0B }, ifs));
+    append(localGet(1));
+    for (auto const local: std::views::iota(uint32_t { 2 }, values + 1))
+    {
+        append(localGet(local));
+        body.push_back(0x6A); // i32.add
+    }
+    append(localSet(0));
+    return oneFunction(values, std::move(body));
+}
+
 /// The shapes: each puts its work, and so its questions, in other walks of the phases. A walk that counts a
 /// unit at a time is stopped in only once it takes an interval (65'536 units) on its own.
 [[nodiscard]] std::vector<Shape> shapes()
@@ -284,6 +319,9 @@ struct Shape
           [] { return loopsOfSwaps(6'000); },
           { Phase::Allocation },
           Swept { .end = SweptEnd::Last, .questions = 8 } },
+        // 512 values live across 256 ifs: 262'144 live-in entries, each of liveness's walks over them and the
+        // gap moves' count of them by block past an interval of its own.
+        { "values across ifs", [] { return valuesAcrossIfs(512, 256); }, { Phase::Allocation } },
         // 3'000 loads and stores: the memory walks.
         { "memory accesses",
           [] {
@@ -433,4 +471,27 @@ TEST_CASE("CompileCancellation.stopsEncodingAtEveryQuestion")
         });
         CHECK(questions > 0);
     }
+}
+
+TEST_CASE("CompileCancellation.sweepsAPhaseOfEveryQuestionCount")
+{
+    // A phase that asks a given number of questions, a Stop ending it: the sweep finishes it whatever the
+    // count below its bound, at a stride of 1 and of 16 (the TSan build's), the counts a stride passes over
+    // at the bound's end included (4'081 to 4'095 at 16, which a sweep of the stride's runs alone reported as
+    // never finishing), and returns the count.
+    for (auto const stride: { uint64_t { 1 }, uint64_t { 16 } })
+        for (auto const count:
+             { uint64_t { 1 }, uint64_t { 17 }, MaximumQuestions - 15, MaximumQuestions - 1 })
+        {
+            INFO(count << " questions at a stride of " << stride);
+            auto const asked = sweep(
+                [&](IInterruption const& interruption) {
+                    for ([[maybe_unused]] auto const question: std::views::iota(uint64_t { 0 }, count))
+                        if (interruption.control() == WalkControl::Stop)
+                            return Outcome::Cancelled;
+                    return Outcome::Finished;
+                },
+                Swept { .stride = stride });
+            CHECK(asked == count);
+        }
 }
