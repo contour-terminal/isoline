@@ -6,13 +6,7 @@
 
 include_guard(GLOBAL)
 
-## @brief Declares the option @p name, as option() does, and records it in the global property
-## ISOLINE_OPTION_NAMES, which the build identity reads (cmake/IsolineBuildIdentity.cmake): a parent
-## project that sets an option as a normal variable leaves no cache entry to find it by (CMP0077).
-function(isoline_option name help default)
-    option(${name} "${help}" ${default})
-    set_property(GLOBAL APPEND PROPERTY ISOLINE_OPTION_NAMES ${name})
-endfunction()
+include("${CMAKE_CURRENT_LIST_DIR}/IsolineOptionNames.cmake")
 
 isoline_option(ISOLINE_TESTING "Build Isoline's tests and register them with CTest" ${PROJECT_IS_TOP_LEVEL})
 isoline_option(ISOLINE_WERROR "Treat compiler warnings in Isoline's own targets as errors" OFF)
@@ -33,6 +27,11 @@ isoline_option(ISOLINE_EXPECT_MODULE_SURFACE
                OFF)
 isoline_option(ISOLINE_FETCH_DEPS
                "Fetch a dependency (Catch2) with CPM when neither the parent project nor find_package() provides it"
+               OFF)
+
+isoline_option(ISOLINE_BUILD_IDENTITY_WITHOUT_CORE_CPP
+               "Leave core-cpp out of the build identity (cmake/IsolineBuildIdentity.cmake): only for a parent project \
+whose core-cpp has no MANIFEST and no core/Config.hpp, whose objects then survive a change of core-cpp (spec §14 rule 4)"
                OFF)
 
 isoline_option(ISOLINE_C_API "Build the C API (wasm.h + isoline.h): the isoline_c shared and static libraries"

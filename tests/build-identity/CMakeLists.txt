@@ -35,10 +35,15 @@ if(CMAKE_GENERATOR MATCHES "Ninja")
     set(isolineNinjaArguments "-DNINJA=${CMAKE_MAKE_PROGRAM}" "-DNINJA_FILE=${isolineNinjaFile}"
                               "-DSTAMP=${isolineBuildIdentitySTAMP}")
 endif()
+# core-cpp's inputs, unless the build leaves core-cpp out (ISOLINE_BUILD_IDENTITY_WITHOUT_CORE_CPP).
+set(isolineRequiredInputs "")
+if(NOT ISOLINE_BUILD_IDENTITY_WITHOUT_CORE_CPP)
+    set(isolineRequiredInputs "core-cpp:MANIFEST;core-cpp:Config.hpp")
+endif()
 add_test(NAME build-identity-configured
          COMMAND "${CMAKE_COMMAND}" "-DINPUTS=${isolineBuildIdentityINPUTS}"
                  "-DMANIFEST=${isolineBuildIdentityMANIFEST}" "-DCONFIG=$<CONFIG>"
-                 "-DBINARY_ROOT=${PROJECT_BINARY_DIR}"
+                 "-DBINARY_ROOT=${PROJECT_BINARY_DIR}" "-DREQUIRED_INPUTS=${isolineRequiredInputs}"
                  "-DGENERATED_DIRECTORIES=${PROJECT_BINARY_DIR}/include\;${PROJECT_BINARY_DIR}/private"
                  ${isolineNinjaArguments} -P "${CMAKE_CURRENT_SOURCE_DIR}/check-configured.cmake")
 set_tests_properties(build-identity-configured PROPERTIES LABELS lint TIMEOUT 60)

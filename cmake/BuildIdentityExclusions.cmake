@@ -46,3 +46,33 @@ function(isoline_build_identity_exclusion_of path outVar)
     endforeach()
     set(${outVar} "" PARENT_SCOPE)
 endfunction()
+
+# The headers an engine file may include that resolve in none of the engine's include directories: the
+# toolchain's own, which the identity covers by the compiler and standard-library settings rather than by
+# file. Rows as above, name|reason|pattern, the pattern over the include's operand between < and >. Any
+# other angle include that resolves nowhere fails the completeness lint, as a quoted or macro one does.
+# Platform rows need match nothing on a given host, so these are never stale.
+set(ISOLINE_BUILD_IDENTITY_SYSTEM_HEADERS
+    "standard-library|the C++ standard library's headers, which the standard-library setting names|^[a-z_]+$"
+    "c-library|the C library's headers, part of the toolchain the compiler settings name|^(assert|errno|fenv|float|limits|math|signal|stddef|stdint|stdio|stdlib|string|time)[.]h$"
+    "intrinsics|the compiler's intrinsics headers, which the compiler settings name|^([a-z0-9]*intrin|arm_[a-z0-9_]+|cpuid)[.]h$"
+    "posix|the POSIX system's headers, outside every tree the identity hashes|^(unistd|fcntl|pthread|dlfcn|ucontext|sys/[a-z_/]+)[.]h$"
+    "linux|the Linux kernel's and C library's own headers, outside every tree the identity hashes|^(elf|link|linux/[a-z_/]+)[.]h$"
+    "windows|the Windows SDK's headers, outside every tree the identity hashes|^(windows|winnt|memoryapi|processthreadsapi|sysinfoapi)[.]h$")
+
+## @brief Sets @p outVar to the name of the first row of ISOLINE_BUILD_IDENTITY_SYSTEM_HEADERS whose pattern
+## matches the angle include @p operand, or to "" if none does.
+function(isoline_build_identity_system_header_of operand outVar)
+    foreach(row IN LISTS ISOLINE_BUILD_IDENTITY_SYSTEM_HEADERS)
+        if(NOT row MATCHES "^([^|]+)[|]([^|]+)[|](.+)$")
+            message(FATAL_ERROR "ISOLINE_BUILD_IDENTITY_SYSTEM_HEADERS: malformed row '${row}' (name|reason|pattern)")
+        endif()
+        set(name "${CMAKE_MATCH_1}")
+        set(pattern "${CMAKE_MATCH_3}")
+        if(operand MATCHES "${pattern}")
+            set(${outVar} "${name}" PARENT_SCOPE)
+            return()
+        endif()
+    endforeach()
+    set(${outVar} "" PARENT_SCOPE)
+endfunction()

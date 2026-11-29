@@ -17,8 +17,10 @@
 # directory (quoted only) and then the engine's include directories (INCLUDE_DIRECTORIES, one per line).
 # A file it reaches under src/isoline/ or the binary tree must be hashed, a generated header (the output
 # of a configured `.in` template, a `binary:` row) as much as a source; one in a vendored dependency's
-# tree is core-cpp's, which its MANIFEST covers. A quoted include, or one of <isoline/...>, that resolves
-# nowhere fails as well: the lint cannot see what it reaches.
+# tree is core-cpp's, which its MANIFEST covers. A quoted include that resolves nowhere fails, and so
+# does an angle one unless a row of ISOLINE_BUILD_IDENTITY_SYSTEM_HEADERS names it a toolchain header: the
+# lint cannot see what it reaches. So does an include whose operand is neither <...> nor "..."
+# (`#include ISOLINE_HEADER(x)`), which only the preprocessor could resolve.
 #
 #   cmake -DINPUTS=<inputs.txt> -DOWNED=<owned.txt> -DINCLUDE_DIRECTORIES=<include-directories.txt>
 #         -DSOURCE_ROOT=<isoline's source tree> -DBINARY_ROOT=<its build tree> -P check-complete.cmake
@@ -147,10 +149,12 @@ foreach(name IN LISTS hashed)
     else()
         set(path "${SOURCE_ROOT}/${name}")
     endif()
-    file(STRINGS "${path}" includeLines REGEX "^[ \t]*#[ \t]*include[ \t]*[<\"]")
+    file(STRINGS "${path}" includeLines REGEX "^[ \t]*#[ \t]*include([ \t]|[<\"])")
     cmake_path(GET path PARENT_PATH includingDirectory)
     foreach(line IN LISTS includeLines)
         if(NOT line MATCHES "^[ \t]*#[ \t]*include[ \t]*([<\"])([^>\"]+)[>\"]")
+            string(STRIP "${line}" line)
+            list(APPEND includeFailures "${name}: unresolvable include '${line}': its operand is neither <...> nor \"...\"")
             continue()
         endif()
         set(delimiter "${CMAKE_MATCH_1}")
@@ -167,8 +171,13 @@ foreach(name IN LISTS hashed)
             endif()
         endforeach()
         if(resolved STREQUAL "")
-            if(delimiter STREQUAL "\"" OR included MATCHES "^isoline/")
-                list(APPEND includeFailures "${name} includes ${included}, which resolves nowhere")
+            set(systemHeader "")
+            if(delimiter STREQUAL "<")
+                isoline_build_identity_system_header_of("${included}" systemHeader)
+            endif()
+            if(systemHeader STREQUAL "")
+                list(APPEND includeFailures
+                     "${name} includes ${included}, which resolves nowhere and no system-header row names")
             endif()
             continue()
         endif()

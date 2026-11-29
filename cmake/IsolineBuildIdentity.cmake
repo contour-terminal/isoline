@@ -50,10 +50,18 @@ set(ISOLINE_BUILD_IDENTITY_OPTION_TYPES BOOL STRING)
 
 ## @brief Sets @p outVar to the C++ standard library the compiler builds with, as
 ## `<library>:<version macros>` (libstdc++, libc++ or msvc-stl), read from a probe compiled with the
-## build's own compiler and flags (cmake/probes/StandardLibrary.cpp). Cached: a tree changes its standard
-## library only with its compiler, which takes a new configure.
+## build's own compiler and flags (cmake/probes/StandardLibrary.cpp). Cached under a key of what chooses
+## the library (the compiler, its version, target and sysroot, the flags of every configuration), so that
+## a change of any of them, -stdlib=libc++ added to CMAKE_CXX_FLAGS say, probes again.
 function(_isoline_build_identity_standard_library outVar)
-    if(DEFINED ISOLINE_BUILD_IDENTITY_STANDARD_LIBRARY)
+    set(key "${CMAKE_CXX_COMPILER}|${CMAKE_CXX_COMPILER_VERSION}|${CMAKE_CXX_COMPILER_TARGET}|${CMAKE_SYSROOT}")
+    string(APPEND key "|${CMAKE_CXX_FLAGS}|${CMAKE_TOOLCHAIN_FILE}")
+    foreach(configuration IN LISTS CMAKE_CONFIGURATION_TYPES CMAKE_BUILD_TYPE)
+        string(TOUPPER "${configuration}" configuration)
+        string(APPEND key "|${CMAKE_CXX_FLAGS_${configuration}}")
+    endforeach()
+    string(SHA256 key "${key}")
+    if(DEFINED ISOLINE_BUILD_IDENTITY_STANDARD_LIBRARY AND ISOLINE_BUILD_IDENTITY_STANDARD_LIBRARY_KEY STREQUAL key)
         set(${outVar} "${ISOLINE_BUILD_IDENTITY_STANDARD_LIBRARY}" PARENT_SCOPE)
         return()
     endif()
@@ -74,6 +82,8 @@ function(_isoline_build_identity_standard_library outVar)
     message(STATUS "[isoline] build identity: standard library ${library}")
     set(ISOLINE_BUILD_IDENTITY_STANDARD_LIBRARY "${library}" CACHE INTERNAL
         "The C++ standard library the build identity names (cmake/IsolineBuildIdentity.cmake)")
+    set(ISOLINE_BUILD_IDENTITY_STANDARD_LIBRARY_KEY "${key}" CACHE INTERNAL
+        "What the standard library probe ran under, hashed: another key probes again")
     set(${outVar} "${library}" PARENT_SCOPE)
 endfunction()
 

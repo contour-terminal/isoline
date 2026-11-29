@@ -1001,9 +1001,5 @@ endif()
 
 # The build identity of the engine, in the cache library: last, once every directory beneath this one has
 # defined its targets and their link libraries, since the identity covers every isoline_* target linked
-# into isoline_core (D3 of the AOT cache plan), and core-cpp through its MANIFEST (spec §14 rule 4).
-set(isolineBuildIdentityInputs "")
-if(ISOLINE_CORE_CPP_MANIFEST)
-    set(isolineBuildIdentityInputs "core-cpp:MANIFEST=${ISOLINE_CORE_CPP_MANIFEST}")
-endif()
-isoline_build_identity(TARGET isoline_cache ROOT isoline_core INPUTS ${isolineBuildIdentityInputs})
+# into isoline_core (D3 of the AOT cache plan), and core-cpp through its MANIFEST and generated core/Config.hpp (spec §14 rule 4).
+isoline_build_identity(TARGET isoline_cache ROOT isoline_core INPUTS ${ISOLINE_CORE_CPP_IDENTITY_INPUTS})
