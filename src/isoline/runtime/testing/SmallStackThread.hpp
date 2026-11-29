@@ -24,9 +24,24 @@ enum class SmallStackError : uint8_t
 /// where the dispatch files' frames are bounded.
 inline constexpr auto SmallStackBytes = std::size_t { ISOLINE_SMALL_STACK_BYTES };
 
+/// @p bytes rounded up to whole pages of @p pageBytes: macOS's pthread_attr_setstacksize refuses a size that
+/// is not a multiple of the page size (EINVAL; 16 KiB pages on arm64), where Linux and FreeBSD round it
+/// themselves.
+/// @param bytes The stack a caller asks for.
+/// @param pageBytes The page size; 0 when the system names none.
+/// @return The least multiple of @p pageBytes at or above @p bytes; @p bytes when there is no page size.
+[[nodiscard]] constexpr std::size_t wholePages(std::size_t bytes, std::size_t pageBytes) noexcept
+{
+    if (pageBytes == 0)
+        return bytes;
+    return (bytes + pageBytes - 1) / pageBytes * pageBytes;
+}
+
 /// Runs @p work on a new thread of @p stackBytes of stack, and returns once it is done: the thread is joined
 /// before this returns. @p work must end by itself (a finite guest, a bounded budget).
-/// @param stackBytes The thread's stack size.
+/// @param stackBytes The thread's stack size, at the least: a platform may round it up to whole pages, as
+/// macOS
+///                   requires.
 /// @param work What it runs.
 /// @return Nothing once @p work ran, or why no thread could run it.
 [[nodiscard]] std::expected<void, SmallStackError> runOnSmallStack(std::size_t stackBytes,
