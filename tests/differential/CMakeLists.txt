@@ -84,8 +84,10 @@ set(isolineDifferentialShards
 # One ctest entry of the unit run: @name runs the cases of @spec, with @environment.
 function(isolineAddDifferentialUnitEntry name spec environment)
     add_test(NAME isoline_differential_test.${name} COMMAND isoline_differential_test "${spec}")
+    # An entry whose every case skips (the compiled one on a host without compiled code) exits 4: skipped.
     set_tests_properties(isoline_differential_test.${name} PROPERTIES
-                         LABELS unit TIMEOUT ${isolineDifferentialTimeout} ENVIRONMENT "${environment}")
+                         LABELS unit TIMEOUT ${isolineDifferentialTimeout} SKIP_RETURN_CODE 4
+                         ENVIRONMENT "${environment}")
 endfunction()
 set(isolineDifferentialShardSpecs)
 foreach(row IN LISTS isolineDifferentialShards)
