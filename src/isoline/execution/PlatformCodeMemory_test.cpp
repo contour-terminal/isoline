@@ -890,8 +890,9 @@ TEST_CASE("PlatformCodeMemory.wellFormedRowsGoWritableCopySynchronizeExecutable"
 
 TEST_CASE("PlatformCodeMemory.noneRowsDoNothing")
 {
-    // The rows of a platform without a control-flow guard or unwind registration (every one until Windows'
-    // own, Task 4): nothing enforced, marking and registering succeed without effect.
+    // The rows of a platform without a control-flow guard or unwind registration: nothing enforced, marking
+    // and registering succeed without effect. The system's are these where its platform row says None;
+    // Windows x64's registration refuses a table that is not one (functionTableEntryCount()).
     auto const guard = isoline::platform::NoControlFlowGuard {};
     CHECK(guard.enforcement() == ControlFlowGuardEnforcement::Off);
     auto noGuard = isoline::platform::NoControlFlowGuard {};
@@ -900,11 +901,18 @@ TEST_CASE("PlatformCodeMemory.noneRowsDoNothing")
     auto const registered = registration.registerTable(Region {}, TestCode);
     REQUIRE(registered.has_value());
     CHECK(*registered == nullptr);
-    CHECK(isoline::platform::makeSystemControlFlowGuard()->enforcement() == ControlFlowGuardEnforcement::Off);
+    if (ThisPlatform.controlFlowGuard == isoline::platform::ControlFlowGuardKind::None)
+        CHECK(isoline::platform::makeSystemControlFlowGuard()->enforcement()
+              == ControlFlowGuardEnforcement::Off);
     auto const system = isoline::platform::makeSystemUnwindRegistration();
     auto const systemRegistered = system->registerTable(Region {}, TestCode);
-    REQUIRE(systemRegistered.has_value());
-    CHECK(*systemRegistered == nullptr);
+    if (ThisPlatform.unwind == isoline::platform::UnwindRegistrationKind::None)
+    {
+        REQUIRE(systemRegistered.has_value());
+        CHECK(*systemRegistered == nullptr);
+    }
+    else
+        CHECK_FALSE(systemRegistered.has_value());
 }
 
 TEST_CASE("PlatformCodeMemory.mapsWholeGranules")
