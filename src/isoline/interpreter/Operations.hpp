@@ -521,7 +521,9 @@ template <OperationId Id, uint32_t Index>
 template <OperationId Id>
 [[nodiscard]] ISOLINE_INTERPRETER_BODY Flow next(State& state) noexcept
 {
-    state.pc += operationRow(Id).words;
+    // A constant of its own: MSVC otherwise reads the row at run time where next() is all a body does (Nop).
+    constexpr auto Words = operationRow(Id).words;
+    state.pc += Words;
     return Flow::Continue;
 }
 

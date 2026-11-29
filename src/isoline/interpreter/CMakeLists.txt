@@ -68,6 +68,13 @@ function(isoline_write_dispatch_availability header row)
         set(ISOLINE_INTERPRETER_THREADED_FUNCTION_DEFINITION
             "#define ISOLINE_INTERPRETER_THREADED_FUNCTION [[gnu::noinline]]")
     endif()
+    # The spelling of a body always inlined (ISOLINE_INTERPRETER_BODY): MSVC's keyword, since it has no GNU
+    # attributes; the GNU attribute under every other compiler, clang-cl's included.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+        set(ISOLINE_INTERPRETER_FORCED_BODY "__forceinline")
+    else()
+        set(ISOLINE_INTERPRETER_FORCED_BODY "[[gnu::always_inline]] inline")
+    endif()
     list(TRANSFORM ISOLINE_THREADED_PROBE_FRONTENDS PREPEND "\"" OUTPUT_VARIABLE frontends)
     list(TRANSFORM frontends APPEND "\"")
     list(JOIN frontends ", " ISOLINE_INTERPRETER_THREADED_PROBE_FRONTENDS)
@@ -281,9 +288,9 @@ set_property(GLOBAL PROPERTY ISOLINE_INTERPRETER_DISPATCH_NAMES ${isolineDispatc
 # coverage keeps each frame within 4 KiB (a deep host re-entry nests these frames on a small thread); a
 # sanitizer, coverage or unoptimized build, whose frames carry redzones and counters, records its frame
 # sizes instead (-fstack-usage writes a .su file beside each object).
+set(isolineOptimized "$<CONFIG:Release,RelWithDebInfo,MinSizeRel>")
 if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU" OR (NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT
                                                           AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
-    set(isolineOptimized "$<CONFIG:Release,RelWithDebInfo,MinSizeRel>")
     if(ISOLINE_SANITIZE OR ISOLINE_COVERAGE)
         set(isolineDispatchFrameOptions -fstack-usage)
     else()
@@ -308,17 +315,18 @@ if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU" OR (NOT CMAKE_CXX_COMPILER
     endif()
     set_property(SOURCE ${isolineScalarDispatchSources} TARGET_DIRECTORY isoline_core
                  APPEND PROPERTY COMPILE_OPTIONS ${isolineNoSlpOption})
-    # The forced-body row: the files whose operation bodies and call steps are always inlined
-    # (ISOLINE_INTERPRETER_BODY, DispatchAvailability.hpp): the dispatch files and the call path's
-    # (Interpreter.cpp), in an optimized build without sanitizers or coverage only. There every body's locals
-    # share the frame's slots, while a sanitizer's redzones, coverage's counters or an unoptimized build give each
-    # its own, and a loop with every body inlined would take a frame of hundreds of KiB (a host re-entry nests
-    # one per level).
-    set(isolineForcedBodySources ${isolineDispatchSources} Interpreter.cpp)
-    if(NOT ISOLINE_SANITIZE AND NOT ISOLINE_COVERAGE)
-        set_property(SOURCE ${isolineForcedBodySources} TARGET_DIRECTORY isoline_core
-                     APPEND PROPERTY COMPILE_DEFINITIONS "$<${isolineOptimized}:ISOLINE_INTERPRETER_FORCED_BODIES>")
-    endif()
+endif()
+# The forced-body row: the files whose operation bodies and call steps are always inlined
+# (ISOLINE_INTERPRETER_BODY, DispatchAvailability.hpp): the dispatch files and the call path's
+# (Interpreter.cpp), in an optimized build without sanitizers or coverage only, under every compiler. There every
+# body's locals share the frame's slots, while a sanitizer's redzones, coverage's counters or an unoptimized build
+# give each its own, and a loop with every body inlined would take a frame of hundreds of KiB (a host re-entry
+# nests one per level). MSVC's inliner, left to itself, stops after the switch's first cases and calls every
+# later body, State through memory around each call.
+set(isolineForcedBodySources ${isolineDispatchSources} Interpreter.cpp)
+if(NOT ISOLINE_SANITIZE AND NOT ISOLINE_COVERAGE)
+    set_property(SOURCE ${isolineForcedBodySources} TARGET_DIRECTORY isoline_core
+                 APPEND PROPERTY COMPILE_DEFINITIONS "$<${isolineOptimized}:ISOLINE_INTERPRETER_FORCED_BODIES>")
 endif()
 
 target_sources(isoline_core

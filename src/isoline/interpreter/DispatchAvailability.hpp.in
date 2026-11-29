@@ -61,10 +61,12 @@ inline constexpr auto TailCallSetting = std::string_view { "@ISOLINE_INTERPRETER
 // and Interpreter.cpp, ISOLINE_INTERPRETER_FORCED_BODIES; interpreter/CMakeLists.txt), so that the registers
 // (State) stay registers. GCC otherwise keeps a body out of line wherever it has callers enough: a body two
 // operations share once identical code is folded (I32Load's and F32Load's), or a helper every branch calls
-// (branchTo()); State then goes through memory around every such call (issue #21). Elsewhere (a test, say) a
-// body is plain inline: the attribute decides where a body's code is placed, never what it does.
+// (branchTo()); State then goes through memory around every such call (issue #21). MSVC, left alone, stops
+// inlining after the switch's first cases. The spelling is the compiler's (interpreter/CMakeLists.txt): the GNU
+// attribute, or MSVC's __forceinline. Elsewhere (a test, say) a body is plain inline: the attribute decides where
+// a body's code is placed, never what it does.
 #ifdef ISOLINE_INTERPRETER_FORCED_BODIES
-    #define ISOLINE_INTERPRETER_BODY [[gnu::always_inline]] inline
+    #define ISOLINE_INTERPRETER_BODY @ISOLINE_INTERPRETER_FORCED_BODY@
 #else
     #define ISOLINE_INTERPRETER_BODY inline
 #endif
