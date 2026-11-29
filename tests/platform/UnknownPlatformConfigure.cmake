@@ -58,10 +58,10 @@ set(sourceCases
     "core" "FreeBSD" "Arm64" "VirtualMemoryPosix.cpp,HardwareCapabilitiesNone.cpp,JitMemoryNone.cpp,InstructionCacheClearCacheArm64.cpp,MembarrierNone.cpp,FaultContextFreeBSDArm64.cpp,FaultInterceptionPosix.cpp,ForkHandlersPosix.cpp,AlternateStackPosix.cpp,AuxiliaryVectorNone.cpp,ControlFlowGuardNone.cpp,UnwindRegistrationNone.cpp"
     "core" "MacOS"   "X64"   "VirtualMemoryPosix.cpp,HardwareCapabilitiesNone.cpp,JitMemoryMacOS.cpp,InstructionCacheCoherent.cpp,MembarrierNone.cpp,FaultContextMacOSX86_64.cpp,FaultInterceptionPosix.cpp,ForkHandlersPosix.cpp,AlternateStackPosix.cpp,AuxiliaryVectorNone.cpp,ControlFlowGuardNone.cpp,UnwindRegistrationNone.cpp"
     "core" "MacOS"   "Arm64" "VirtualMemoryPosix.cpp,HardwareCapabilitiesNone.cpp,JitMemoryMacOS.cpp,InstructionCacheMacOSArm64.cpp,MembarrierNone.cpp,FaultContextMacOSArm64.cpp,FaultInterceptionPosix.cpp,ForkHandlersPosix.cpp,AlternateStackPosix.cpp,AuxiliaryVectorNone.cpp,ControlFlowGuardNone.cpp,UnwindRegistrationNone.cpp"
-    "core" "Windows" "X64"   "VirtualMemoryWindows.cpp,HardwareCapabilitiesNone.cpp,JitMemoryNone.cpp,InstructionCacheCoherent.cpp,MembarrierNone.cpp,FaultContextWindowsX86_64.cpp,FaultInterceptionWindows.cpp,ForkHandlersNone.cpp,AlternateStackNone.cpp,AuxiliaryVectorNone.cpp,ControlFlowGuardNone.cpp,UnwindRegistrationNone.cpp"
-    "core" "Windows" "Arm64" "VirtualMemoryWindows.cpp,HardwareCapabilitiesNone.cpp,JitMemoryNone.cpp,InstructionCacheWindowsArm64.cpp,MembarrierNone.cpp,FaultContextWindowsArm64.cpp,FaultInterceptionWindows.cpp,ForkHandlersNone.cpp,AlternateStackNone.cpp,AuxiliaryVectorNone.cpp,ControlFlowGuardNone.cpp,UnwindRegistrationNone.cpp"
-    "test" "Windows" "X64"   "testing/BackedMemoryWindows.cpp"
-    "test" "Linux"   "Arm64" "testing/BackedMemoryPosix.cpp")
+    "core" "Windows" "X64"   "VirtualMemoryWindows.cpp,HardwareCapabilitiesNone.cpp,JitMemoryNone.cpp,InstructionCacheCoherent.cpp,MembarrierNone.cpp,FaultContextWindowsX86_64.cpp,FaultInterceptionWindows.cpp,ForkHandlersNone.cpp,AlternateStackNone.cpp,AuxiliaryVectorNone.cpp,ControlFlowGuardWindows.cpp,UnwindRegistrationWindows.cpp"
+    "core" "Windows" "Arm64" "VirtualMemoryWindows.cpp,HardwareCapabilitiesNone.cpp,JitMemoryNone.cpp,InstructionCacheWindowsArm64.cpp,MembarrierNone.cpp,FaultContextWindowsArm64.cpp,FaultInterceptionWindows.cpp,ForkHandlersNone.cpp,AlternateStackNone.cpp,AuxiliaryVectorNone.cpp,ControlFlowGuardWindows.cpp,UnwindRegistrationNone.cpp"
+    "test" "Windows" "X64"   "testing/BackedMemoryWindows.cpp,testing/VirtualUnwindWindowsX64.cpp"
+    "test" "Linux"   "Arm64" "testing/BackedMemoryPosix.cpp,testing/VirtualUnwindNone.cpp")
 while(sourceCases)
     list(POP_FRONT sourceCases kind system architecture expected)
     isoline_platform_sources("${kind}" "${system}" "${architecture}" actual)

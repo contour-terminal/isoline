@@ -71,7 +71,7 @@ class SentinelThunk
 
     /// Its stack pointer at its call of the trampoline, as the last call recorded it: what the caller of the
     /// trampoline's rsp is once it returns.
-    [[nodiscard]] uint64_t stackPointerAtCall() const noexcept { return _stackPointerAtCall[0]; }
+    [[nodiscard]] uint64_t stackPointerAtCall() const noexcept { return _slots->stackPointerAtCall[0]; }
 
     /// The address its call of the trampoline returns to.
     [[nodiscard]] uint64_t returnAddress() const noexcept;
@@ -83,10 +83,17 @@ class SentinelThunk
     compiler::machine::ConventionRow _host;
     std::vector<compiler::machine::PhysicalRegister> _preserved;
     std::unique_ptr<ISealedCode> _sealed;
+    /// The words its code reads and writes, at addresses its code holds: 16-aligned for movaps, and a whole
+    /// number of 16-byte rows, so that nothing pads it.
+    struct Slots
+    {
+        alignas(16) std::array<uint64_t, 2 * SentinelSlots> sentinels {}; ///< What it sets.
+        alignas(16) std::array<uint64_t, 2 * SentinelSlots> observed {};  ///< What it found after.
+        alignas(16) std::array<uint64_t, 2> stackPointerAtCall {};        ///< Its rsp at the call, first.
+    };
+
+    std::unique_ptr<Slots> _slots = std::make_unique<Slots>();
     uint64_t _returnOffset = 0; ///< Its call's return address, from its entry.
-    alignas(16) std::array<uint64_t, 2 * SentinelSlots> _sentinels {};
-    alignas(16) std::array<uint64_t, 2 * SentinelSlots> _observed {};
-    std::array<uint64_t, 1> _stackPointerAtCall {};
 };
 
 } // namespace isoline::execution::testing
