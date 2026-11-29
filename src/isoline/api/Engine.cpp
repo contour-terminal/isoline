@@ -117,7 +117,7 @@ namespace
         runtime::ReservedMemoryAllocator _reserved; ///< Reserves in it.
     };
 
-    /// A code memory the system refused to build (execution::makeSystemCodeMemory()): every seal fails with
+    /// A code memory its factory refused to build (EngineConfig::codeMemoryFactory): every seal fails with
     /// why, so that each load reports it as it would a refused seal.
     class RefusedCodeMemory final: public execution::ICodeMemory
     {
@@ -131,19 +131,19 @@ namespace
         }
 
       private:
-        execution::CodeMemoryError _error; ///< Why the system refused it.
+        execution::CodeMemoryError _error; ///< Why the factory refused it.
     };
 
-    /// The code memory of a compiled engine whose configuration names none: the system's, built over
-    /// @p virtualMemory once per engine, before any lock-down; or one that refuses every seal with why it
-    /// could not be built.
-    [[nodiscard]] std::shared_ptr<execution::ICodeMemory> systemCodeMemoryOver(
-        std::shared_ptr<platform::IVirtualMemory> virtualMemory)
+    /// The code memory of a compiled engine whose configuration names none: what @p factory (the system's
+    /// when null) builds over @p virtualMemory, once per engine, before any lock-down; or one that refuses
+    /// every seal with why it could not be built.
+    [[nodiscard]] std::shared_ptr<execution::ICodeMemory> codeMemoryOver(
+        execution::CodeMemoryFactory factory, std::shared_ptr<platform::IVirtualMemory> virtualMemory)
     {
-        auto memory = execution::makeSystemCodeMemory(std::move(virtualMemory));
+        auto const build = factory != nullptr ? factory : &execution::makeSystemCodeMemory;
+        auto memory = build(std::move(virtualMemory));
         if (!memory)
-            return std::make_shared<RefusedCodeMemory>(
-                memory.error()); // uncovered(system-code-memory-refused)
+            return std::make_shared<RefusedCodeMemory>(memory.error());
         return std::move(*memory);
     }
 } // namespace
@@ -160,7 +160,7 @@ Engine::Engine(EngineConfig config) noexcept:
     ISOLINE_PRECONDITION(engines::rowOf(_config.engine) != nullptr);
     ISOLINE_PRECONDITION(engines::rowOf(_config.engine)->admits(_config));
     if (_config.engine == ExecutionEngine::Compiled && _config.codeMemory == nullptr)
-        _config.codeMemory = systemCodeMemoryOver(_virtualMemory);
+        _config.codeMemory = codeMemoryOver(_config.codeMemoryFactory, _virtualMemory);
     // Guard mode (Decisions, "How the embedder picks"): every invalid combination a precondition, never a
     // quiet fallback to explicit checks.
     if (_config.guardPages)

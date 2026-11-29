@@ -267,8 +267,8 @@ std::expected<std::unique_ptr<ISealedCode>, CodeMemoryError> PlatformCodeMemory:
                 }
                 if (!sealed)
                     done = std::unexpected { CodeMemoryError::ProtectRefused };
-                break;
             }
+            break;
             case SealStep::MarkCallTargets:
                 if (state.controlFlow->marking == CallTargetMarking::Marked
                     && !_services.controlFlowGuard.markCallTargets(region(), request.callTargets))
@@ -330,7 +330,8 @@ namespace
     class SystemCodeMemory final: public ICodeMemory, public std::enable_shared_from_this<SystemCodeMemory>
     {
       public:
-        SystemCodeMemory(std::shared_ptr<platform::IVirtualMemory> virtualMemory,
+        SystemCodeMemory(platform::PlatformRow const& row,
+                         std::shared_ptr<platform::IVirtualMemory> virtualMemory,
                          std::unique_ptr<platform::IMembarrier> membarrier,
                          std::unique_ptr<platform::IInstructionCache> instructionCache):
             _virtualMemory { std::move(virtualMemory) },
@@ -340,7 +341,7 @@ namespace
             _controlFlowGuard { platform::makeSystemControlFlowGuard() },
             _unwindRegistration { platform::makeSystemUnwindRegistration() },
             _memory { PlatformCodeMemory::create(
-                          platform::ThisPlatform,
+                          row,
                           CodeMemoryServices { .virtualMemory = *_virtualMemory,
                                                .jitMemory = _jitMemory,
                                                .instructionCache = *_instructionCache,
@@ -349,7 +350,7 @@ namespace
                                                .unwindRegistration = *_unwindRegistration })
                           .value_or(nullptr) }
         {
-            // makeSystemCodeMemory() builds none for a platform without code.
+            // makeSystemCodeMemoryOf() builds none for a row without code.
             Require(_memory != nullptr);
         }
 
@@ -378,17 +379,25 @@ namespace
 std::expected<std::shared_ptr<ICodeMemory>, CodeMemoryError> makeSystemCodeMemory(
     std::shared_ptr<platform::IVirtualMemory> virtualMemory)
 {
+    return makeSystemCodeMemoryOf(platform::ThisPlatform, std::move(virtualMemory));
+}
+
+std::expected<std::shared_ptr<ICodeMemory>, CodeMemoryError> makeSystemCodeMemoryOf(
+    platform::PlatformRow const& row, std::shared_ptr<platform::IVirtualMemory> virtualMemory)
+{
     Require(virtualMemory != nullptr);
-    if (platform::ThisPlatform.codeMemory == platform::CodeMemoryKind::Unavailable)
-        return std::unexpected { CodeMemoryError::Unavailable };
+    if (row.codeMemory == platform::CodeMemoryKind::Unavailable)
+        return std::unexpected { CodeMemoryError::Unavailable }; // uncovered(system-code-memory-unavailable)
     auto membarrier = platform::makeSystemMembarrier();
     return platform::makeSystemInstructionCache(*membarrier)
         .transform_error([](platform::InstructionCacheFailure const&) {
+            // uncovered-begin(system-instruction-cache-refused)
             return CodeMemoryError::InstructionCacheSyncRefused;
         })
+        // uncovered-end(system-instruction-cache-refused)
         .transform([&](std::unique_ptr<platform::IInstructionCache> cache) {
             return std::shared_ptr<ICodeMemory> { std::make_shared<SystemCodeMemory>(
-                std::move(virtualMemory), std::move(membarrier), std::move(cache)) };
+                row, std::move(virtualMemory), std::move(membarrier), std::move(cache)) };
         });
 }
 

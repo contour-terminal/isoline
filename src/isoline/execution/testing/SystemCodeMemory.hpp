@@ -12,19 +12,26 @@
 
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/PlatformCodeMemory.hpp>
+#include <isoline/platform/Platform.hpp>
+#include <isoline/platform/ThisPlatform.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 
 namespace isoline::execution::testing
 {
 
 /// This system's code memory (makeSystemCodeMemory()), built once for the process: what the test harnesses
-/// seal compiled code through where a test names none (Require: the platform generates code). Test support,
-/// linked into no shipped binary.
+/// seal compiled code through where a test names none. On a host whose row maps no code (an architecture
+/// without a backend, such as s390x), which compiles for another architecture and never runs the code, it
+/// seals through plain pages written, then made executable (CodeMemoryKind::ReserveWriteThenExecute). Test
+/// support, linked into no shipped binary.
 /// @return It, shared, for a configuration that holds it (api::EngineConfig::codeMemory).
 [[nodiscard]] inline std::shared_ptr<ICodeMemory> const& sharedSystemCodeMemory()
 {
     static auto const memory = [] {
-        auto made = makeSystemCodeMemory(std::make_shared<platform::SystemVirtualMemory>());
+        auto row = platform::ThisPlatform;
+        if (row.codeMemory == platform::CodeMemoryKind::Unavailable)
+            row.codeMemory = platform::CodeMemoryKind::ReserveWriteThenExecute;
+        auto made = makeSystemCodeMemoryOf(row, std::make_shared<platform::SystemVirtualMemory>());
         Require(made.has_value());
         return std::move(*made);
     }();
