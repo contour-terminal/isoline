@@ -189,10 +189,12 @@ template <typename Outcome>
 }
 
 /// Accesses at the edge of a one-page memory, each after a loop of its own frame, so that the step countdown
-/// at the fault lives in the function (a register or a frame slot) and differs from what the execution state
-/// last held: only a handler that reads it from the fault site's location leaves the reference's steps. A
-/// call before the access would store the countdown back and hide a handler that never reads it. The
-/// functions take the index.
+/// at the fault differs from the one the function was entered with: the handler must give the trap the
+/// countdown of the faulting access, never an earlier one. Today every site's countdown is in the execution
+/// state (FaultSiteLocationKind::ExecutionState: translation stores the live countdown before every access
+/// that may fault), so the handler writes back what the state holds; the register and frame-slot locations
+/// arrive with P5's register-resident countdown (Task 19), and these rows then hold a handler that never
+/// reads the site's location. The functions take the index.
 constexpr auto EdgeAccesses = std::string_view { R"((module
   (memory 1)
   (func (param i32) (result i32) (local $i i32)
@@ -218,9 +220,11 @@ constexpr auto EdgeAccesses = std::string_view { R"((module
 
 TEST_CASE("GuardPages.guardTrapMatchesTheReferenceExactly", "[guardpages]")
 {
-    // Loads and stores one past the end, at end − 1 with size 4, and at offset guard − 4: the fault becomes
-    // the reference's Trap{OutOfBoundsMemoryAccess}, with its steps, every frame's stack given back, and the
-    // instance callable after.
+    // Loads and stores one past the end, straddling it at end − 1 and end − 2 with size 4, and at offset
+    // guard − 4: the fault becomes the reference's Trap{OutOfBoundsMemoryAccess}, with its steps, every
+    // frame's stack given back, and the instance callable after. One past the end faults under Wasmtime
+    // parity only: Capped checks the index (IndexOnly), so only the straddling and folded-offset rows fault
+    // under both.
     if (!hostRunsCompiledCode())
         SKIP("the code is x86-64's");
     struct Access
@@ -233,8 +237,10 @@ TEST_CASE("GuardPages.guardTrapMatchesTheReferenceExactly", "[guardpages]")
     auto const accesses = std::to_array<Access>({
         { "load one past the end", 0, Bytes },
         { "load at end − 1", 0, Bytes - 1 },
+        { "load at end − 2", 0, Bytes - 2 },
         { "store one past the end", 1, Bytes },
         { "store at end − 1", 1, Bytes - 1 },
+        { "store at end − 2", 1, Bytes - 2 },
         { "load at offset guard − 4", 2, 0 },
         { "store at offset guard − 4", 3, 0 },
     });
@@ -320,8 +326,9 @@ TEST_CASE("GuardPages.largestFoldedOffsetStaysPositive", "[guardpages]")
 
 TEST_CASE("GuardPages.nestedFaultTrapRestoresTheOuterInvocation", "[guardpages]")
 {
-    // A → host → B faults: B's trap reaches the host, which absorbs it; A then continues on its own frame and
-    // returns normally, its steps the reference's.
+    // A → host → B faults (a load straddling the end, which faults under both layouts): B's trap reaches the
+    // host, which absorbs it; A then continues on its own frame and returns normally, its steps the
+    // reference's.
     if (!hostRunsCompiledCode())
         SKIP("the code is x86-64's");
     constexpr auto Nesting = std::string_view { R"((module
@@ -332,7 +339,7 @@ TEST_CASE("GuardPages.nestedFaultTrapRestoresTheOuterInvocation", "[guardpages]"
   (func $deep (param i32) (result i32)
     (if (result i32) (local.get 0)
       (then (call $deep (i32.sub (local.get 0) (i32.const 1))))
-      (else (i32.load (i32.const 70000))))))
+      (else (i32.load (i32.const 65534))))))
 )" };
     auto nestedTraps = std::make_shared<std::vector<std::optional<TrapCode>>>();
     auto const nested =
@@ -361,7 +368,8 @@ TEST_CASE("GuardPages.nestedFaultTrapRestoresTheOuterInvocation", "[guardpages]"
 
 TEST_CASE("GuardPages.growthMovesTheFaultLine", "[guardpages]")
 {
-    // A grow by one page between calls: the old fault address now reads 0, and one past the new end faults.
+    // A grow by one page between calls: the old fault address now reads 0, and a load straddling the new end
+    // faults (under both layouts: Capped checks the index, which is in bounds, so the fault is the guard's).
     if (!hostRunsCompiledCode())
         SKIP("the code is x86-64's");
     constexpr auto Growing = std::string_view { R"((module
@@ -374,11 +382,11 @@ TEST_CASE("GuardPages.growthMovesTheFaultLine", "[guardpages]")
     {
         INFO(published.name);
         auto instance = guarded(Growing, published.layout, handler);
-        CHECK(trapOf(instance->call(0, std::vector { i32(65'536) })) == TrapCode::OutOfBoundsMemoryAccess);
+        CHECK(trapOf(instance->call(0, std::vector { i32(65'534) })) == TrapCode::OutOfBoundsMemoryAccess);
         CHECK(instance->call(1, {}) == returned({ i32(1) }));
-        CHECK(instance->call(0, std::vector { i32(65'536) }) == returned({ i32(0) }));
+        CHECK(instance->call(0, std::vector { i32(65'534) }) == returned({ i32(0) }));
+        CHECK(trapOf(instance->call(0, std::vector { i32(131'070) })) == TrapCode::OutOfBoundsMemoryAccess);
         CHECK(trapOf(instance->call(0, std::vector { i32(131'072) })) == TrapCode::OutOfBoundsMemoryAccess);
-        CHECK(trapOf(instance->call(0, std::vector { i32(131'069) })) == TrapCode::OutOfBoundsMemoryAccess);
     }
 }
 
@@ -424,23 +432,35 @@ TEST_CASE("GuardPages.providedMemoryWithAShortGuardIsRefused", "[guardpages]")
     }
 }
 
-TEST_CASE("GuardPages.moduleOutlivesEngineAndHandler", "[guardpages]")
+TEST_CASE("GuardPages.bulkOperationsTrapBeforeWriting", "[guardpages]")
 {
-    // The embedder lets go of its handler; the module's registration still holds it, so a fault of the module
-    // is still a trap, and the handler goes only with the module.
+    // memory.fill, memory.copy and memory.init stay checked explicitly in guard mode (the runtime's bulk
+    // routines, at no fault site): one running past the end traps as the reference's does, with its steps,
+    // before it writes a byte, and the memory's last word keeps what it held.
     if (!hostRunsCompiledCode())
         SKIP("the code is x86-64's");
-    auto handler = installHandler();
-    auto const observed = std::weak_ptr<FaultHandler> { handler };
-    auto instance = guarded(EdgeAccesses, publishedLayouts().front().layout, std::move(handler));
-    handler.reset();
-    REQUIRE_FALSE(observed.expired());
-    CHECK(trapOf(instance->call(0, std::vector { i32(65'536) })) == TrapCode::OutOfBoundsMemoryAccess);
-    CHECK(instance->call(4, {}) == returned({ i32(42) }));
-    instance.reset();
-    CHECK(observed.expired());
-    // Uninstalled with it: the next handler installs.
-    CHECK(installHandler() != nullptr);
+    constexpr auto Bulk = std::string_view { R"((module
+  (memory 1)
+  (data (i32.const 0) "\11\11\11\11")
+  (data (i32.const 65532) "\22\22\22\22")
+  (data $d "\01\02\03\04\05\06\07\08")
+  (func (memory.fill (i32.const 65532) (i32.const 0xAB) (i32.const 8)))
+  (func (memory.copy (i32.const 65532) (i32.const 0) (i32.const 8)))
+  (func (memory.init $d (i32.const 65532) (i32.const 0) (i32.const 8)))
+  (func (result i32) (i32.load (i32.const 65532))))
+)" };
+    auto const handler = installHandler();
+    for (auto const& published: publishedLayouts())
+        for (auto const codeIndex: { uint32_t { 0 }, uint32_t { 1 }, uint32_t { 2 } })
+        {
+            INFO(published.name << ": function " << codeIndex);
+            auto const reference = referenceOf(Bulk, codeIndex, {});
+            REQUIRE(trapOf(reference.outcome) == TrapCode::OutOfBoundsMemoryAccess);
+            auto instance = guarded(Bulk, published.layout, handler);
+            CHECK(instance->call(codeIndex, {}) == reference.outcome);
+            CHECK(instance->store().used(Limit::Steps) == reference.steps);
+            CHECK(instance->call(3, {}) == returned({ i32(0x2222'2222) }));
+        }
 }
 
 TEST_CASE("GuardPages.interruptStillStopsLoops", "[guardpages]")

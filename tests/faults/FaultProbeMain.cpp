@@ -14,6 +14,7 @@
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "FaultProbe.hpp"
@@ -21,6 +22,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/machine/RegisterRoles.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
+#include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/platform/FaultInterception.hpp>
@@ -32,6 +34,7 @@
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/Store.hpp>
+#include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 
 namespace isoline::faults
@@ -67,13 +70,16 @@ namespace
 
     /// A host fault inside a host function that guard-page code called: the fault is at no site of the
     /// module, though the module's code is on the stack beneath it, so it goes to the disposition the process
-    /// started with and the process dies of it.
+    /// started with and the process dies of it. Its positive control first: the module's own load straddling
+    /// the end faults at its site and becomes the guest's trap, so the handler and the registration are live,
+    /// which it says on stderr before the host's fault.
     int hostFaultInHostCall()
     {
         if (auto const installed = installFaultHandler(); !installed)
             return std::to_underlying(installed.error());
         constexpr auto Calling = std::string_view {
-            R"((module (import "host" "f" (func $f)) (memory 1) (func (call $f) (drop (i32.load (i32.const 0))))))"
+            R"((module (import "host" "f" (func $f)) (memory 1) (func (call $f) (drop (i32.load (i32.const 0))))
+  (func (drop (i32.load (i32.const 65534))))))"
         };
         auto const imports = [](runtime::Store& store) {
             auto const address = store.addHostFunction(
@@ -98,6 +104,16 @@ namespace
                                                   .faultHandler = installedFaultHandler() });
         if (!instance)
             return std::to_underlying(ProbeExit::InstallFailed);
+        // Guard-page code with fault sites, else the control's access would trap by an explicit check.
+        if ((*instance)->code().compiled().faultSites.empty())
+            return std::to_underlying(ProbeExit::GuestFaultNotTrapped);
+        auto const control = (*instance)->call(1, {});
+        auto const* const trap = control ? nullptr : std::get_if<runtime::Trap>(&control.error());
+        if (trap == nullptr || trap->code != runtime::TrapCode::OutOfBoundsMemoryAccess)
+            return std::to_underlying(ProbeExit::GuestFaultNotTrapped);
+        // What the test's expected output holds: an untrapped guest fault would end the process with the same
+        // signal as the host's, so only this line tells the two apart.
+        std::cerr << "the guest's fault trapped\n";
         std::ignore = (*instance)->call(0, {});
         return std::to_underlying(ProbeExit::Survived);
     }

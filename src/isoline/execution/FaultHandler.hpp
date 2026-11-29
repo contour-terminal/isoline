@@ -21,6 +21,11 @@
 namespace isoline::execution
 {
 
+namespace testing
+{
+    class FaultHandlerAccess;
+} // namespace testing
+
 /// What a fault handler is built with.
 struct FaultHandlerConfig
 {
@@ -88,18 +93,12 @@ class FaultHandler: public std::enable_shared_from_this<FaultHandler>
     /// @return The registration, which keeps this handler alive; or Full.
     [[nodiscard]] std::expected<CodeRegistration, RegistryError> registerCode(CodeRegion const& region);
 
-    /// The registered code that holds @p pc: what a fault there is classified against.
-    /// @param pc A program counter.
-    /// @return Its region; or std::nullopt when no registered code holds it.
-    [[nodiscard]] std::optional<CodeRegion> regionAt(std::uintptr_t pc) const noexcept
-    {
-        return _registry.find(pc);
-    }
-
     /// The registers it reads the guest's state from: the config's, or the host target's.
     [[nodiscard]] compiler::machine::RegisterRoles roles() const noexcept { return _roles; }
 
   private:
+    friend class testing::FaultHandlerAccess;
+
     /// What every fault reaches first: a trap for a guest's fault at a site, Chain for any other.
     [[nodiscard]] static platform::FaultVerdict entry(platform::IFaultContext& context) noexcept;
 

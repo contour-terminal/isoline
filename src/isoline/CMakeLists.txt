@@ -485,7 +485,8 @@ if(ISOLINE_TESTING)
     # The text format, which the compiled-code suites build their modules from (execution/testing/CompileOne.hpp).
     target_link_libraries(isoline_test PRIVATE isoline::core isoline::text Catch2::Catch2WithMain)
     # The stack of the tests' small threads (SmallStackBytes): the host-stack row's, above.
-    target_compile_definitions(isoline_test PRIVATE ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes})
+    target_compile_definitions(isoline_test PRIVATE ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes}
+                                                   ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
     # A function the tests need called, never inlined (the stack painting's calibration): the attribute each
     # compiler frontend spells it with, MSVC's (and clang-cl's) or GCC's and Clang's.
     if(MSVC)
@@ -728,6 +729,11 @@ if(ISOLINE_TESTING)
         # An area whose every case skips on this host (no backend to seal code for) exits 4: skipped.
         set_tests_properties(isoline_test.${area} PROPERTIES LABELS "${labels}" TIMEOUT ${timeout}
                                                              SKIP_RETURN_CODE 4)
+        # The contract and latency cases run a guard-page engine row too (api/testing/EngineRows.hpp).
+        if(ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT)
+            set_tests_properties(isoline_test.${area} PROPERTIES
+                                 ENVIRONMENT_MODIFICATION "${ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT}")
+        endif()
     endforeach()
     # A cross build's emulator runs the binary there too; a list, passed with | between its items.
     string(REPLACE ";" "|" isolineAreaEmulator "${CMAKE_CROSSCOMPILING_EMULATOR}")
@@ -828,10 +834,12 @@ if(ISOLINE_TESTING)
         HEADER_TARGETS isoline_core isoline_text isoline_cli
         EXCLUDE ${isolineDeclarationContractsExcludes})
     # The test helpers it reads include runtime/testing/SmallStackThread.hpp, whose stack size is the build's
-    # host-stack row, as isoline_test's is.
+    # host-stack row, and api/testing/EngineRows.hpp, which reads whether the guard-page rows run, as
+    # isoline_test's do.
     if(TARGET isoline_declaration_contracts_check)
         target_compile_definitions(isoline_declaration_contracts_check
-                                   PRIVATE ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes})
+                                   PRIVATE ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes}
+                                           ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
     endif()
 endif()
 

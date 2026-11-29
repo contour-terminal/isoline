@@ -13,6 +13,9 @@
 #include <cstdint>
 #include <iterator>
 #include <limits>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -26,6 +29,10 @@
 #include <isoline/api/testing/ContractLimits.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
+#include <isoline/execution/FaultHandler.hpp>
+#include <isoline/platform/FaultInterception.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 
 namespace isoline::api::testing
 {
@@ -51,6 +58,9 @@ struct EngineRow
     /// The widest features its engine may be constructed with: every one for the interpreters, those it
     /// compiles for the compiled engine (compiler::compiledFeatures()).
     FeatureSet widest = FeatureSet::all();
+    /// The published layout whose guard pages the compiled engine leaves its bounds checks to
+    /// (EngineConfig::guardPages); none for explicit checks.
+    std::optional<runtime::LayoutRow> guardPages {};
 };
 
 /// Every engine row, in the order the cases run them: the reference engine, the interpreter under each
@@ -78,7 +88,19 @@ inline constexpr auto EngineRowTable = std::to_array<EngineRow>({
       .engine = ExecutionEngine::Compiled,
       .features = compiler::compiledFeatures(),
       .widest = compiler::compiledFeatures() },
+    // Guard pages of the layout 64-bit Linux, macOS and Windows publish: checks elided, every out-of-bounds
+    // access a fault the process's handler turns into its trap (engineRowsWithGuardPages()).
+    { .name = "compiled-guard",
+      .engine = ExecutionEngine::Compiled,
+      .features = compiler::compiledFeatures(),
+      .widest = compiler::compiledFeatures(),
+      .guardPages = runtime::LayoutRow::WasmtimeParity },
 });
+
+/// Whether this build's tests may run guard pages: every build but ThreadSanitizer's, whose jobs do not run
+/// guard mode (spec §7). The build tells every test target that includes this (cmake/IsolineOptions.cmake's
+/// ISOLINE_TEST_RUNS_GUARD_PAGES, the rule the guardpages label follows too).
+inline constexpr bool BuildRunsGuardPages = ISOLINE_TEST_RUNS_GUARD_PAGES != 0;
 
 /// Whether this build runs @p row: the reference engine always, the interpreter under a dispatch it compiled,
 /// the compiled one on a host with a backend.
@@ -86,15 +108,34 @@ inline constexpr auto EngineRowTable = std::to_array<EngineRow>({
 /// @return Whether the row's engine can be constructed and run code.
 [[nodiscard]] inline bool isAvailable(EngineRow const& row) noexcept
 {
+    if (row.guardPages && !BuildRunsGuardPages)
+        return false;
     auto const* const engine = engines::rowOf(row.engine);
     if (engine->compile == engines::CompileUse::Compiled)
         return compiler::machine::targetRowOf(HostArchitecture) != nullptr;
     return engine->dispatch == engines::DispatchUse::None || interpreter::isAvailable(row.dispatch);
 }
 
-/// Every engine row this build runs (EngineRowTable, isAvailable()), as GENERATE(from_range(…)) takes it.
+/// Every explicitly checking engine row this build runs (EngineRowTable, isAvailable()), as
+/// GENERATE(from_range(…)) takes it.
 /// @return The rows.
 [[nodiscard]] inline std::span<EngineRow const> engineRows()
+{
+    static auto const rows = [] {
+        auto available = std::vector<EngineRow> {};
+        std::ranges::copy_if(EngineRowTable, std::back_inserter(available), [](EngineRow const& row) {
+            return !row.guardPages && isAvailable(row);
+        });
+        return available;
+    }();
+    return rows;
+}
+
+/// engineRows() and the guard-page rows this build runs: what the contract and the latency cases run on.
+/// Their out-of-bounds accesses fault, so a process running them lets Isoline's handler over a sanitizer's
+/// (AddressSanitizer's allow_user_segv_handler, which the test areas set).
+/// @return The rows.
+[[nodiscard]] inline std::span<EngineRow const> engineRowsWithGuardPages()
 {
     static auto const rows = [] {
         auto available = std::vector<EngineRow> {};
@@ -102,6 +143,24 @@ inline constexpr auto EngineRowTable = std::to_array<EngineRow>({
         return available;
     }();
     return rows;
+}
+
+/// The process's fault handler on the system's interception while any guard-page row's engine, module or
+/// instance holds it: installed by the first caller, shared by every later one, and uninstalled with the last
+/// holder, so that a case running two runtimes at once shares one and the next case installs afresh.
+/// @return The handler (Require: installed).
+[[nodiscard]] inline std::shared_ptr<execution::FaultHandler> sharedFaultHandler()
+{
+    static auto mutex = std::mutex {};
+    static auto shared = std::weak_ptr<execution::FaultHandler> {};
+    auto const lock = std::scoped_lock { mutex };
+    if (auto live = shared.lock())
+        return live;
+    auto installed = execution::FaultHandler::install(execution::FaultHandlerConfig {},
+                                                      platform::systemFaultInterception());
+    REQUIRE(installed.has_value());
+    shared = *installed;
+    return std::move(*installed);
 }
 
 /// Skips the case on @p row when its engine cannot be constructed with @p needed (the compiled engine defers
@@ -117,6 +176,19 @@ inline void skipUnlessWithin(EngineRow const& row, FeatureSet needed)
 
 namespace contract
 {
+    /// The guard pages of @p row under a memory cap of @p maxMemoryBytes, with the process's shared handler;
+    /// none for an explicitly checking row.
+    [[nodiscard]] inline std::optional<GuardPageMode> guardPagesOf(EngineRow const& row,
+                                                                   uint64_t maxMemoryBytes)
+    {
+        if (!row.guardPages)
+            return std::nullopt;
+        return GuardPageMode { .layout = runtime::layoutOf(*row.guardPages,
+                                                           maxMemoryBytes,
+                                                           platform::SystemVirtualMemory {}.pageSize()),
+                               .faultHandler = sharedFaultHandler() };
+    }
+
     /// An engine configuration of @p row's engine and features, the running CPU's features (which only the
     /// compiled engine reads), under @p limits; @p maxSteps bounds a
     /// call that should have been interrupted.
@@ -136,6 +208,7 @@ namespace contract
         config.store.maxMemoryBytes = limits.memoryBytes;
         config.store.maxTableElements = limits.tableElements;
         config.store.maxSteps = maxSteps;
+        config.guardPages = guardPagesOf(row, limits.memoryBytes);
         return config;
     }
 
@@ -151,6 +224,7 @@ namespace contract
         config.dispatch = row.dispatch;
         config.cpuFeatures = HostCpuFeatureProbe {}.features();
         config.store = limits;
+        config.guardPages = guardPagesOf(row, limits.maxMemoryBytes);
         return config;
     }
 } // namespace contract

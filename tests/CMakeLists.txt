@@ -257,6 +257,7 @@ if(ISOLINE_CONTRACTS_PATH STREQUAL "native")
     set_target_properties(isoline_canary_check_positions PROPERTIES CXX_CLANG_TIDY "")
 endif()
 add_executable(isoline_require_canary canary/RequireCanary.cpp)
+target_compile_definitions(isoline_require_canary PRIVATE ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
 target_link_libraries(isoline_require_canary PRIVATE isoline_canary_check_positions isoline::core)
 isoline_apply_target_policy(isoline_require_canary TEST)
 target_link_libraries(isoline_require_canary PRIVATE Catch2::Catch2) # testing/EngineRows.hpp's StringMaker
@@ -272,6 +273,8 @@ if(ISOLINE_CONTRACTS_PATH STREQUAL "native")
     target_link_libraries(isoline_require_canary_throwing_handler
                           PRIVATE isoline_canary_throwing_handler isoline_canary_check_positions isoline::core
                                   Catch2::Catch2)
+    target_compile_definitions(isoline_require_canary_throwing_handler
+                               PRIVATE ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
     isoline_apply_target_policy(isoline_require_canary_throwing_handler TEST)
     # The same, its calls compiled with the compiler's caller-side checking of declaration contracts, which a
     # consumer may turn on: a caller-side `pre` must still end the process, not let the handler's exception
@@ -287,6 +290,8 @@ if(ISOLINE_CONTRACTS_PATH STREQUAL "native")
                                   PRIVATE isoline_canary_throwing_handler isoline_canary_check_positions isoline::core
                                           Catch2::Catch2)
             target_compile_options(isoline_require_canary_client_check PRIVATE ${clientCheckFlag})
+            target_compile_definitions(isoline_require_canary_client_check
+                                       PRIVATE ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
             isoline_apply_target_policy(isoline_require_canary_client_check TEST)
         endif()
     endforeach()
@@ -818,6 +823,7 @@ if(NOT ISOLINE_SANITIZE STREQUAL "thread")
     add_executable(isoline_memory_test
                    memory/AllocationCounter.cpp memory/AmplifyingModules.cpp memory/MemoryBounds_test.cpp)
     target_link_libraries(isoline_memory_test PRIVATE isoline::core Catch2::Catch2WithMain)
+    target_compile_definitions(isoline_memory_test PRIVATE ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
     isoline_apply_target_policy(isoline_memory_test TEST)
     # The [host-memory] cases refuse allocations at every budget. MSVC's debug STL allocates a container
     # proxy in container constructors that are noexcept, where a refusal terminates (a debug-CRT dialog
@@ -1077,7 +1083,10 @@ set(isolineContractRows
     "Contract.CompiledExecutor.storeHasTheExecutorsLayout|store\\.guardPageLayout\\(\\) == _config\\.guardPageLayout"
     "Contract.CompiledExecutor.guardCodeReliesOnTheStoresLayout|compiled\\.boundsMode != compiler::BoundsMode::GuardPages \\|\\| std::optional \\{ compiled\\.layout \\} == _config\\.guardPageLayout"
     "Contract.Engine.guardIsAtMostTwoGiB|mode\\.layout\\.guardBytes <= runtime::MaximumGuardBytes"
-    "Contract.Engine.reservationIsWholePages|mode\\.layout\\.reservationBytes % pageSize == 0")
+    "Contract.Engine.reservationIsWholePages|mode\\.layout\\.reservationBytes % pageSize == 0"
+    "Contract.CompiledModuleCode.guardCodeNeedsAHandler|!guarded \\|\\| handler != nullptr"
+    "Contract.CompiledModuleCode.registeredExactlyWhenItNeedsIt|_registration\\.has_value\\(\\) == needsRegistration\\(\\*_code\\)"
+    "Contract.Compiler.trampolineBindsTheTrapExit|trapExitOffset\\.has_value\\(\\)")
 set(isolineContractCases)
 foreach(contract IN LISTS isolineContractRows)
     string(FIND "${contract}" "|" separator)

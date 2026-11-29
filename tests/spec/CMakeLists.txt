@@ -58,15 +58,24 @@ set(specFeatures_compact-imports all)
 # emulator, as it does each unit-test area's.
 math(EXPR isolineSpecTestTimeout "120 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 
+# The guard-page layouts the compiled engine's spec runs leave bounds checks to (SpecRunner --bounds), by the
+# name a test carries: Wasmtime parity (checks elided) and Contour's 32 MiB cap (index checked, offsets
+# folded). Their faults need Isoline's handler over AddressSanitizer's (ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT).
+set(specGuardLayouts parity capped)
+set(specGuardEnvironment "${ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT}")
+
 ## @brief Registers the test of one imported .wast file on one engine: the reference interpreter as
 ## spec.<source>.<path with / as .> (label spec), the interpreter under a dispatch as
 ## spec.interpreter.<dispatch>.<source>.<path> (labels spec and interpreter), the compiled one in an execution mode
-## as spec.compiled.<mode>.<source>.<path> (labels spec and compiled). Each fails unless the file's script skips
-## exactly as many commands as files.txt pins, the same on every engine; the compiled engine skips besides
-## the commands on modules its compiler defers (compiled-skips.txt).
-## @param engine reference, interpreter or compiled.
+## as spec.compiled.<mode>.<source>.<path> (labels spec and compiled), and the compiled one on guard pages of a
+## layout in a mode as spec.compiled-guard.<layout>.<mode>.<source>.<path> (labels spec, compiled and
+## guardpages). Each fails unless the file's script skips exactly as many commands as files.txt pins, the same
+## on every engine; the compiled engine skips besides the commands on modules its compiler defers
+## (compiled-skips.txt), in either bounds mode.
+## @param engine reference, interpreter, compiled or compiled-guard.
 ## @param variant The interpreter's dispatch (switch, threaded or tailcall), the compiled engine's mode
-##                (production or deterministic); empty for the reference.
+##                (production or deterministic), the guard-page run's <layout>.<mode> (specGuardLayouts);
+##                empty for the reference.
 function(isoline_add_spec_test engine variant source path skips)
     string(REPLACE "/" "." testName "${source}.${path}")
     set(engineArguments)
@@ -77,15 +86,25 @@ function(isoline_add_spec_test engine variant source path skips)
         set(testName "spec.${engine}.${variant}.${testName}")
         set(engineArguments --engine ${engine} --dispatch ${variant})
         set(labels spec ${engine})
-    else()
+    elseif(engine STREQUAL "compiled")
         set(testName "spec.${engine}.${variant}.${testName}")
         set(engineArguments --engine ${engine} --mode ${variant})
         set(labels spec ${engine})
+    else()
+        set(testName "spec.${engine}.${variant}.${testName}")
+        string(REPLACE "." ";" layoutAndMode "${variant}")
+        list(GET layoutAndMode 0 layout)
+        list(GET layoutAndMode 1 mode)
+        set(engineArguments --engine compiled --mode ${mode} --bounds guard-${layout})
+        set(labels spec compiled guardpages)
     endif()
     add_test(NAME ${testName}
              COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/${source}/${path}" "${skips}"
                      --features "${specFeatures_${source}}" ${engineArguments})
     set_tests_properties(${testName} PROPERTIES LABELS "${labels}" TIMEOUT ${isolineSpecTestTimeout})
+    if(engine STREQUAL "compiled-guard" AND specGuardEnvironment)
+        set_tests_properties(${testName} PROPERTIES ENVIRONMENT_MODIFICATION "${specGuardEnvironment}")
+    endif()
 endfunction()
 
 get_property(specDispatches GLOBAL PROPERTY ISOLINE_INTERPRETER_DISPATCH_NAMES)
@@ -140,6 +159,9 @@ foreach(entry IN LISTS specFiles)
         endif()
         foreach(mode IN LISTS specCompiledModes)
             isoline_add_spec_test(compiled "${mode}" "${source}" "${path}" "${compiledSkips}")
+            foreach(layout IN LISTS specGuardLayouts)
+                isoline_add_spec_test(compiled-guard "${layout}.${mode}" "${source}" "${path}" "${compiledSkips}")
+            endforeach()
         endforeach()
     endif()
 endforeach()
@@ -150,7 +172,9 @@ endif()
 # The derivations the compiled engine runs of imported files that use a feature it defers
 # (scripts/derive-spec-tests.py, tests/spec/derived/files.txt): on the reference interpreter as
 # spec.derived.<source>.<path>, which shows the derivation meaningful, and on the compiled engine in both modes as
-# spec.compiled.<mode>.derived.<source>.<path>; spec-derived-current fails when a derivation is stale.
+# spec.compiled.<mode>.derived.<source>.<path>, and on guard pages of each layout as
+# spec.compiled-guard.<layout>.<mode>.derived.<source>.<path>; spec-derived-current fails when a derivation is
+# stale.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS derived/files.txt)
 file(STRINGS derived/files.txt specDerivedFiles REGEX "^[^#]" ENCODING UTF-8)
 foreach(entry IN LISTS specDerivedFiles)
@@ -170,6 +194,16 @@ foreach(entry IN LISTS specDerivedFiles)
             add_test(NAME spec.compiled.${mode}.${derivedName}
                      COMMAND isoline_spec_runner ${derivedArguments} --engine compiled --mode ${mode})
             set_tests_properties(spec.compiled.${mode}.${derivedName} PROPERTIES LABELS "spec;compiled")
+            foreach(layout IN LISTS specGuardLayouts)
+                set(guardName spec.compiled-guard.${layout}.${mode}.${derivedName})
+                add_test(NAME ${guardName}
+                         COMMAND isoline_spec_runner ${derivedArguments} --engine compiled --mode ${mode}
+                                 --bounds guard-${layout})
+                set_tests_properties(${guardName} PROPERTIES LABELS "spec;compiled;guardpages")
+                if(specGuardEnvironment)
+                    set_tests_properties(${guardName} PROPERTIES ENVIRONMENT_MODIFICATION "${specGuardEnvironment}")
+                endif()
+            endforeach()
         endforeach()
     endif()
 endforeach()

@@ -60,12 +60,19 @@ std::optional<runtime::ExecutionMode> modeNamed(std::string_view name) noexcept
     return found == ModeNames.end() ? std::nullopt : std::optional { found->mode };
 }
 
+BoundsName const* boundsNamed(std::string_view name) noexcept
+{
+    auto const found = std::ranges::find(BoundsNames, name, &BoundsName::name);
+    return found == BoundsNames.end() ? nullptr : &*found;
+}
+
 std::expected<RunOptions, std::string> parseOptions(std::span<char const* const> arguments)
 {
     auto features = std::optional<FeatureSet> {};
     auto const* row = static_cast<api::engines::EngineRow const*>(nullptr);
     auto dispatch = std::optional<interpreter::Dispatch> {};
     auto mode = std::optional<runtime::ExecutionMode> {};
+    auto const* bounds = static_cast<BoundsName const*>(nullptr);
     if (arguments.size() % 2 != 0)
         return std::unexpected { std::string { "every option takes one value" } };
     for (auto const pair: std::views::iota(std::size_t { 0 }, arguments.size() / 2))
@@ -108,6 +115,14 @@ std::expected<RunOptions, std::string> parseOptions(std::span<char const* const>
             if (!mode)
                 return std::unexpected { std::format("no execution mode is named '{}'", value) };
         }
+        else if (name == "--bounds")
+        {
+            if (bounds != nullptr)
+                return std::unexpected { repeated };
+            bounds = boundsNamed(value);
+            if (bounds == nullptr)
+                return std::unexpected { std::format("no bounds mode is named '{}'", value) };
+        }
         else
             return std::unexpected { std::format("unknown option '{}'", name) };
     }
@@ -117,10 +132,15 @@ std::expected<RunOptions, std::string> parseOptions(std::span<char const* const>
         row = api::engines::rowOf(runtime::ExecutionEngine::Reference);
     if (row->dispatch == api::engines::DispatchUse::None && dispatch)
         return std::unexpected { std::string { "--dispatch names the interpreter's dispatch" } };
+    auto const guardPages = bounds != nullptr ? bounds->guardPages : std::nullopt;
+    if (row->compile != api::engines::CompileUse::Compiled && guardPages)
+        return std::unexpected { std::string {
+            "--bounds names guard pages, which only the compiled engine uses" } };
     return RunOptions { .features = *features,
                         .engine = SpecEngine { .row = row,
                                                .dispatch = dispatch.value_or(interpreter::bestDispatch()),
-                                               .mode = mode.value_or(runtime::ExecutionMode::Production) } };
+                                               .mode = mode.value_or(runtime::ExecutionMode::Production),
+                                               .guardPages = guardPages } };
 }
 
 } // namespace isoline::spectest

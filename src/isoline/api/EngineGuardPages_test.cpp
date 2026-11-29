@@ -14,19 +14,29 @@
 #include <mutex>
 #include <optional>
 #include <ranges>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/HostTarget.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
+#include <isoline/api/Module.hpp>
+#include <isoline/api/Store.hpp>
+#include <isoline/api/testing/Contract.hpp>
+#include <isoline/api/testing/ModuleAccess.hpp>
+#include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/FaultSite.hpp>
 #include <isoline/compiler/machine/RegisterRoles.hpp>
 #include <isoline/execution/AlternateSignalStack.hpp>
+#include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/FaultHandler.hpp>
+#include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/execution/testing/FaultHandlerAccess.hpp>
 #include <isoline/platform/AlternateStack.hpp>
 #include <isoline/platform/FaultInterception.hpp>
 #include <isoline/platform/ThisPlatform.hpp>
@@ -36,16 +46,20 @@
 #include <isoline/platform/testing/FaultingCode.hpp>
 #include <isoline/platform/testing/RecordingVirtualMemory.hpp>
 #include <isoline/platform/testing/SealedFaultingCode.hpp>
+#include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
+#include <isoline/text/TopLevel.hpp>
 
 using isoline::api::Engine;
 using isoline::api::EngineConfig;
 using isoline::api::ExecutionEngine;
 using isoline::api::GuardPageMode;
 using isoline::api::PrepareError;
+using isoline::api::testing::ModuleAccess;
+using isoline::api::testing::contract::callI32;
 using isoline::execution::FaultHandler;
 using isoline::execution::FaultHandlerConfig;
 using isoline::platform::AlternateStackState;
@@ -216,26 +230,240 @@ TEST_CASE("Engine.prepareThreadPerMode")
     }
 }
 
-TEST_CASE("Engine.guardModeLoadsWithItsHandler")
+namespace
 {
-    // A guard-mode engine hands its fault handler to the code it loads (CompiledModuleCode::create()); its
-    // compile stays explicit until the api turns guard pages on (Task 17), so the module loads and registers
-    // nothing.
+
+/// The bytes of @p wat (Require: it compiles).
+[[nodiscard]] std::vector<std::byte> wasmOf(std::string_view wat)
+{
+    auto bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    return std::move(*bytes);
+}
+
+/// A module whose one function loads at its argument: one fault site in guard mode.
+constexpr auto OneAccess = std::string_view {
+    R"((module (memory (export "memory") 1) (func (export "load") (param i32) (result i32) (i32.load (local.get 0)))
+  (func (export "answer") (result i32) (i32.const 42))))"
+};
+
+/// A module that touches no memory: no fault site.
+constexpr auto NoAccess =
+    std::string_view { R"((module (func (export "answer") (result i32) (i32.const 42))))" };
+
+/// @p module's sealed compiled code (Require: the compiled engine's).
+[[nodiscard]] isoline::execution::CompiledModuleCode const& compiledOf(isoline::api::Module const& module)
+{
+    auto const* const code =
+        dynamic_cast<isoline::execution::CompiledModuleCode const*>(ModuleAccess::codeOf(module).get());
+    REQUIRE(code != nullptr);
+    return *code;
+}
+
+/// Whether @p handler holds the code of @p module.
+[[nodiscard]] bool registers(FaultHandler const& handler, isoline::api::Module const& module)
+{
+    auto const begin = reinterpret_cast<std::uintptr_t>(compiledOf(module).at(0));
+    return isoline::execution::testing::FaultHandlerAccess::regionAt(handler, begin).has_value();
+}
+
+/// A compiled engine's configuration in guard mode with @p handler and @p layout, for this CPU.
+[[nodiscard]] EngineConfig runnableGuardConfig(std::shared_ptr<FaultHandler> handler,
+                                               isoline::runtime::MemoryLayout layout = WholePages)
+{
+    auto config = guardConfig(std::move(handler), layout);
+    config.cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features();
+    return config;
+}
+
+/// A layout of a published row (MemoryLayoutTable) for a memory cap of @p maxMemoryBytes on this system.
+[[nodiscard]] isoline::runtime::MemoryLayout publishedLayout(isoline::runtime::LayoutRow row,
+                                                             uint64_t maxMemoryBytes = uint64_t { 1 } << 20)
+{
+    return isoline::runtime::layoutOf(
+        row, maxMemoryBytes, isoline::platform::SystemVirtualMemory {}.pageSize());
+}
+
+} // namespace
+
+TEST_CASE("Engine.guardModeCompilesGuardPageCode")
+{
+    // A guard-mode engine compiles for its layout and registers the code with its handler before the load
+    // returns; the registration goes with the module.
     if (isoline::HostArchitecture != isoline::compiler::machine::Architecture::X64)
         SKIP("the compiled engine runs on x86-64 hosts");
     auto const fake = FakeHandler {};
-    auto config = guardConfig(fake.handler);
-    config.cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features();
-    auto const engine = Engine { config };
-    auto const empty = std::to_array<std::byte>({ std::byte { 0x00 },
-                                                  std::byte { 0x61 },
-                                                  std::byte { 0x73 },
-                                                  std::byte { 0x6D },
-                                                  std::byte { 0x01 },
-                                                  std::byte { 0x00 },
-                                                  std::byte { 0x00 },
-                                                  std::byte { 0x00 } });
-    CHECK(engine.load(empty).has_value());
+    auto const engine = Engine { runnableGuardConfig(fake.handler) };
+    {
+        auto const loaded = engine.load(wasmOf(OneAccess));
+        REQUIRE(loaded.has_value());
+        auto const& compiled = compiledOf(*loaded).compiled();
+        CHECK(compiled.config.boundsMode == isoline::compiler::BoundsMode::GuardPages);
+        CHECK(compiled.config.layout == WholePages);
+        CHECK_FALSE(compiled.faultSites.empty());
+        CHECK(registers(*fake.handler, *loaded));
+        CHECK(loaded->engine() == engine.config().identity());
+    }
+    // An explicit engine's code has no sites and registers nothing.
+    auto explicitConfig = runnableGuardConfig(nullptr);
+    explicitConfig.guardPages = std::nullopt;
+    auto const explicitLoad = Engine { explicitConfig }.load(wasmOf(OneAccess));
+    REQUIRE(explicitLoad.has_value());
+    CHECK(compiledOf(*explicitLoad).compiled().config.boundsMode == isoline::compiler::BoundsMode::Explicit);
+    CHECK(compiledOf(*explicitLoad).compiled().faultSites.empty());
+}
+
+TEST_CASE("Engine.registryFullRefusesTheLoad")
+{
+    // A handler holding one module's code: the second module with sites is refused EngineUnavailable{
+    // CodeRegistryFull}, one without sites still loads (it takes no slot), and once the first goes the slot
+    // is free again.
+    if (isoline::HostArchitecture != isoline::compiler::machine::Architecture::X64)
+        SKIP("the compiled engine runs on x86-64 hosts");
+    auto interception = FakeFaultInterception {};
+    auto handler = FaultHandler::install(FaultHandlerConfig { .maxCodeRegions = 1, .roles = pinnedRoles() },
+                                         interception);
+    REQUIRE(handler.has_value());
+    auto const engine = Engine { runnableGuardConfig(*handler) };
+    auto first = std::optional { engine.load(wasmOf(OneAccess)) };
+    REQUIRE(first->has_value());
+    auto const second = engine.load(wasmOf(OneAccess));
+    REQUIRE_FALSE(second.has_value());
+    CHECK(second.error()
+          == isoline::api::LoadError {
+              isoline::api::EngineUnavailable { isoline::api::EngineUnavailableReason::CodeRegistryFull } });
+    CHECK(engine.load(wasmOf(NoAccess)).has_value());
+    first.reset();
+    CHECK(engine.load(wasmOf(OneAccess)).has_value());
+}
+
+TEST_CASE("Engine.requiredGuardBytesFollowsTheMode")
+{
+    // Explicit checks need no guard, on every engine; guard mode its layout's guard.
+    auto const fake = FakeHandler {};
+    for (auto const engine: { ExecutionEngine::Reference, ExecutionEngine::Interpreter, ExecutionEngine::Compiled })
+    {
+        auto config = EngineConfig { .features = isoline::api::compiledFeatures(), .engine = engine };
+        CHECK(Engine { config }.requiredGuardBytes() == 0);
+    }
+    auto const capped = publishedLayout(isoline::runtime::LayoutRow::Capped);
+    CHECK(Engine { guardConfig(fake.handler, capped) }.requiredGuardBytes() == uint64_t { 32 } << 20);
+    CHECK(Engine { guardConfig(fake.handler, WholePages) }.requiredGuardBytes() == WholePages.guardBytes);
+}
+
+TEST_CASE("Engine.memoryRequirementsPerMemory")
+{
+    // Under Wasmtime parity a memory32 of 64 KiB pages relies on the guard and, its checks elided, on
+    // reservation + guard of reach; memory64 and custom pages stay explicit and need nothing. Capped checks
+    // the index and needs the guard alone; explicit mode nothing at all.
+    using isoline::binary::AddressType;
+    using isoline::binary::MemoryType;
+    using isoline::runtime::MemoryRequirements;
+    auto const fake = FakeHandler {};
+    constexpr auto Guard = uint64_t { 32 } << 20;
+    auto const memory32 = MemoryType { .limits = { .min = 1, .max = 2 } };
+    auto const memory64 = MemoryType { .limits = { .min = 1, .max = 2, .addressType = AddressType::I64 } };
+    auto const bytePages = MemoryType { .limits = { .min = 1, .max = 2 }, .pageSizeLog2 = 0 };
+    auto const parity =
+        Engine { guardConfig(fake.handler, publishedLayout(isoline::runtime::LayoutRow::WasmtimeParity)) };
+    CHECK(parity.memoryRequirements(memory32)
+          == MemoryRequirements { .guardBytes = Guard, .reachBytes = (uint64_t { 4 } << 30) + Guard });
+    CHECK(parity.memoryRequirements(memory64) == MemoryRequirements {});
+    CHECK(parity.memoryRequirements(bytePages) == MemoryRequirements {});
+    auto const capped =
+        Engine { guardConfig(fake.handler, publishedLayout(isoline::runtime::LayoutRow::Capped)) };
+    CHECK(capped.memoryRequirements(memory32) == MemoryRequirements { .guardBytes = Guard, .reachBytes = 0 });
+    auto explicitConfig = guardConfig(nullptr);
+    explicitConfig.guardPages = std::nullopt;
+    CHECK(Engine { explicitConfig }.memoryRequirements(memory32) == MemoryRequirements {});
+}
+
+TEST_CASE("Engine.identityCoversBoundsAndLayout")
+{
+    // A module of guard-page code runs only in a store laid out as it relies on: explicit and guard engines
+    // differ, as do two layouts differing in either field; the handler is no part of it.
+    auto const fake = FakeHandler {};
+    auto const identity = [](EngineConfig const& config) {
+        return config.identity();
+    };
+    auto const guard = identity(guardConfig(fake.handler));
+    auto explicitConfig = guardConfig(fake.handler);
+    explicitConfig.guardPages = std::nullopt;
+    CHECK(identity(explicitConfig) != guard);
+    CHECK_FALSE(identity(explicitConfig).guardPageLayout.has_value());
+    CHECK(guard.guardPageLayout == WholePages);
+    auto wider = WholePages;
+    wider.reservationBytes *= 2;
+    CHECK(identity(guardConfig(fake.handler, wider)) != guard);
+    auto longer = WholePages;
+    longer.guardBytes *= 2;
+    CHECK(identity(guardConfig(fake.handler, longer)) != guard);
+    CHECK(identity(guardConfig(nullptr)) == guard);
+}
+
+TEST_CASE("Engine.defaultAllocatorMeetsTheRequirements")
+{
+    // The engine's default allocator: the heap's for explicit checks; reserved memories of the engine's
+    // layout in guard mode, whose guard and reach meet memoryRequirements() for the memory's type.
+    auto const fake = FakeHandler {};
+    auto const type = isoline::binary::MemoryType { .limits = { .min = 1, .max = 4 } };
+    auto const request = isoline::runtime::MemoryRequest { .type = type,
+                                                           .initialBytes = uint64_t { 1 } << 16,
+                                                           .maximumBytes = uint64_t { 4 } << 16 };
+    auto explicitConfig = guardConfig(nullptr);
+    explicitConfig.guardPages = std::nullopt;
+    auto const heap = Engine { explicitConfig }.defaultMemoryAllocator();
+    REQUIRE(heap != nullptr);
+    CHECK(dynamic_cast<isoline::runtime::HeapMemoryAllocator const*>(heap.get()) != nullptr);
+    auto const engine = Engine { guardConfig(fake.handler) };
+    auto const reserved = engine.defaultMemoryAllocator();
+    REQUIRE(reserved != nullptr);
+    auto const memory = reserved->allocate(request);
+    REQUIRE(memory.has_value());
+    auto const needed = engine.memoryRequirements(type);
+    CHECK(needed.guardBytes == WholePages.guardBytes);
+    CHECK((*memory)->guardBytes() >= needed.guardBytes);
+    CHECK((*memory)->bytes().size() + (*memory)->guardBytes() >= needed.reachBytes);
+}
+
+TEST_CASE("Engine.moduleOutlivesEngineAndHandler", "[guardpages]")
+{
+    // The embedder lets go of its engine and its handler; the module's registration still holds the handler,
+    // so a fault of an instance of it is still a trap, and the handler goes only with the last module.
+    if (!isoline::execution::testing::hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    auto handler = FaultHandler::install(FaultHandlerConfig {}, isoline::platform::systemFaultInterception());
+    REQUIRE(handler.has_value());
+    auto const observed = std::weak_ptr<FaultHandler> { *handler };
+    auto engine =
+        std::optional<Engine> { std::in_place,
+                                runnableGuardConfig(std::move(*handler),
+                                                    publishedLayout(isoline::runtime::LayoutRow::Capped)) };
+    auto const token = engine->prepareThread();
+    REQUIRE(token.has_value());
+    auto const allocator = engine->defaultMemoryAllocator();
+    auto store = isoline::api::Store::create(*engine, *allocator);
+    REQUIRE(store.has_value());
+    auto module = std::optional { engine->load(wasmOf(OneAccess)) };
+    REQUIRE(module->has_value());
+    auto const instance = (*store)->instantiate(**module, isoline::api::Imports {});
+    REQUIRE(instance.has_value());
+    engine.reset();
+    REQUIRE_FALSE(observed.expired());
+    // A load straddling the end: under Capped the index is in bounds, and the access faults in the guard.
+    auto const faulted = callI32(*instance, "load", std::array { 65'534U });
+    REQUIRE_FALSE(faulted.has_value());
+    auto const* const trap = std::get_if<isoline::api::Trap>(&faulted.error().detail);
+    REQUIRE(trap != nullptr);
+    CHECK(trap->code == isoline::api::TrapCode::OutOfBoundsMemoryAccess);
+    CHECK(callI32(*instance, "answer") == std::vector { 42U });
+    module.reset();
+    REQUIRE_FALSE(observed.expired()); // The instance's module instance holds the code.
+    store->reset();
+    CHECK(observed.expired());
+    // Uninstalled with it: the next handler installs.
+    CHECK(FaultHandler::install(FaultHandlerConfig {}, isoline::platform::systemFaultInterception())
+              .has_value());
 }
 
 TEST_CASE("Engine.prepareAndReleaseOnManyThreads", "[threading]")

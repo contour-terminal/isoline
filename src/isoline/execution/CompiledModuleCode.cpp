@@ -17,6 +17,11 @@
 namespace isoline::execution
 {
 
+bool needsRegistration(compiler::CompiledCode const& code) noexcept
+{
+    return code.config.boundsMode == compiler::BoundsMode::GuardPages && !code.faultSites.empty();
+}
+
 std::expected<std::shared_ptr<CompiledModuleCode const>, CodeMemoryError> CompiledModuleCode::create(
     std::shared_ptr<compiler::CompiledCode const> code,
     ICodeMemory& memory,
@@ -45,7 +50,7 @@ std::expected<std::shared_ptr<CompiledModuleCode const>, CodeMemoryError> Compil
             && std::ranges::all_of(code->adapterOffsets, pastThePad)
             && (code->codeBytes == 0 || pastThePad(code->trampolineOffset)));
     auto registration = std::optional<CodeRegistration> {};
-    if (guarded)
+    if (needsRegistration(*code))
     {
         // Before the code is handed to any executor: a fault at its first access already finds it.
         auto const bytes = sealed->code();
@@ -72,7 +77,7 @@ CompiledModuleCode::CompiledModuleCode(std::shared_ptr<compiler::CompiledCode co
     _registration { std::move(registration) }
 {
     Require(_code != nullptr && _sealed != nullptr);
-    Require(_registration.has_value() == (_code->config.boundsMode == compiler::BoundsMode::GuardPages));
+    Require(_registration.has_value() == needsRegistration(*_code));
 }
 
 compiler::EntryTrampoline CompiledModuleCode::trampoline() const noexcept
