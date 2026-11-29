@@ -73,10 +73,11 @@ class PerturbingExecutor final: public runtime::ICodeExecutor
 
     [[nodiscard]] runtime::ExecutionEngine engine() const noexcept override { return _inner.engine(); }
 
-    [[nodiscard]] std::expected<void, runtime::Abrupt> invoke(runtime::Store& store,
-                                                              runtime::FuncAddr function,
-                                                              std::span<runtime::Value const> args,
-                                                              std::span<runtime::Value> results) override
+    [[nodiscard]] std::expected<void, runtime::Abrupt> invoke(
+        runtime::Store& store,
+        runtime::FuncAddr function,
+        std::span<runtime::Value const> const& args,
+        std::span<runtime::Value> const& results) override
     {
         auto outcome = _inner.invoke(store, function, args, results);
         _perturbation(store, _inner, function, results, outcome);

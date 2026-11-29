@@ -1132,8 +1132,8 @@ namespace
 
 std::expected<void, Abrupt> ReferenceInterpreter::invoke(Store& store,
                                                          FuncAddr function,
-                                                         std::span<Value const> args,
-                                                         std::span<Value> results)
+                                                         std::span<Value const> const& args,
+                                                         std::span<Value> const& results)
 {
     // Float results are the spec's only in the default floating-point environment, which the
     // invocation's scope establishes (runtime::FloatEnvironmentScope), as the scope reads it.

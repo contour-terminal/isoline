@@ -367,8 +367,11 @@ std::expected<ExnAddr, Trap> Store::addException(TagAddr tag, std::vector<Value>
 
 void Store::markEscaped(Value const& value) noexcept
 {
-    if (auto const address = exceptionOf(value); address && isLiveException(*address))
-        _exceptions[*address].slot = ExceptionSlot::Escaped;
+    // Not through exceptionOf(): GCC builds its optional in memory field by field and reads it back whole,
+    // a load no store forwards to, a stall of every result of every call.
+    if (auto const* reference = std::get_if<Ref>(&value);
+        reference && reference->kind == RefKind::Exn && isLiveException(reference->address))
+        _exceptions[reference->address].slot = ExceptionSlot::Escaped;
 }
 
 std::size_t Store::liveExceptions() const noexcept

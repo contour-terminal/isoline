@@ -126,8 +126,8 @@ class ICodeExecutor
     ///         handler caught.
     [[nodiscard]] virtual std::expected<void, Abrupt> invoke(Store& store,
                                                              FuncAddr function,
-                                                             std::span<Value const> args,
-                                                             std::span<Value> results) = 0;
+                                                             std::span<Value const> const& args,
+                                                             std::span<Value> const& results) = 0;
 };
 
 /// Instantiates a module, as the WebAssembly 3.0 spec's instantiate does (Execution, Modules).

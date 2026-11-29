@@ -77,10 +77,11 @@ class ReferenceInterpreter final: public runtime::ICodeExecutor
     /// @param results Receives its results.
     /// @return Nothing, or how execution ended abruptly: the trap; Thrown, the exception no handler
     ///         caught; or the HostFailure of a host function it called.
-    [[nodiscard]] std::expected<void, runtime::Abrupt> invoke(runtime::Store& store,
-                                                              runtime::FuncAddr function,
-                                                              std::span<runtime::Value const> args,
-                                                              std::span<runtime::Value> results) override;
+    [[nodiscard]] std::expected<void, runtime::Abrupt> invoke(
+        runtime::Store& store,
+        runtime::FuncAddr function,
+        std::span<runtime::Value const> const& args,
+        std::span<runtime::Value> const& results) override;
 
   private:
     /// The Wasm frames live across every invocation in progress: a host function that invokes

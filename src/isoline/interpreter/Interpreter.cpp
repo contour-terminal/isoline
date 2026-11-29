@@ -60,7 +60,8 @@ namespace
     static_assert(Runners.size() == std::to_underlying(LastDispatch) + 1, "a runner per Dispatch");
 
     /// The code of @p instance, which must be interpreter code lowered for @p dispatch (checked).
-    [[nodiscard]] LoweredModule const& loweredModuleOf(ModuleInstance const& instance, Dispatch dispatch)
+    [[nodiscard]] ISOLINE_INTERPRETER_BODY LoweredModule const& loweredModuleOf(
+        ModuleInstance const& instance, Dispatch dispatch)
     {
         Require(instance.code != nullptr && instance.code->engine() == runtime::ExecutionEngine::Interpreter);
         auto const& lowered = static_cast<LoweredModule const&>(*instance.code);
@@ -125,17 +126,32 @@ namespace
         });
     }
 
-    /// Sets @p slots to zero: in straight-line code where they are few (ShortSlotRun), through memset
+    /// The most slots zeroSlots() sets in straight-line code, as two overlapping runs of half as many: the
+    /// locals of most functions, whose entry a library call would cost more than the zeroing itself.
+    inline constexpr auto ShortZeroRun = 4 * ShortSlotRun;
+
+    /// Sets @p slots to zero: in straight-line code where they are few (ShortZeroRun), through memset
     /// otherwise.
     ISOLINE_INTERPRETER_BODY void zeroSlots(std::span<Slot> slots) noexcept
     {
-        if (slots.size() > ShortSlotRun) [[unlikely]]
+        if (slots.size() <= ShortSlotRun)
         {
-            std::ranges::fill(slots, Slot { 0 });
+            runShortRun(slots.size(), [slots]<std::size_t Count>() noexcept {
+                zeroShortRun(slots.template first<Count>());
+            });
             return;
         }
-        runShortRun(slots.size(),
-                    [slots]<std::size_t Count>() noexcept { zeroShortRun(slots.template first<Count>()); });
+        // The first and the last half-run, which overlap where the slots are fewer than both together.
+        auto const zeroEnds = [slots]<std::size_t Count>() noexcept {
+            zeroShortRun(slots.template first<Count>());
+            zeroShortRun(slots.template last<Count>());
+        };
+        if (slots.size() <= 2 * ShortSlotRun)
+            zeroEnds.template operator()<ShortSlotRun>();
+        else if (slots.size() <= ShortZeroRun)
+            zeroEnds.template operator()<ShortZeroRun / 2>();
+        else [[unlikely]]
+            std::ranges::fill(slots, Slot { 0 });
     }
 
     /// Fills @p slots, pair by pair, with @p pair: a run of reference locals with their null.
@@ -152,10 +168,10 @@ namespace
     {
         for (auto const index: std::views::iota(std::size_t { 0 }, types.size()))
         {
-            // A number is its one slot (runtime::numberOf()), read here without the codec's call.
-            if (auto number = runtime::numberOf(types[index].kind, *slots))
+            // A number is its one slot, written in place (runtime::assignNumber()) without the codec's call.
+            if (runtime::isNumber(types[index].kind))
             {
-                values[index] = *std::move(number);
+                runtime::assignNumber(values[index], types[index].kind, *slots);
                 ++slots;
                 continue;
             }
@@ -173,10 +189,10 @@ namespace
     {
         for (auto const index: std::views::iota(std::size_t { 0 }, types.size()))
         {
-            // A number is its one slot (runtime::numberWord()), written here without the codec's call.
-            if (auto const number = runtime::numberWord(values[index]))
+            // A number is its one slot (runtime::numberBits()), written here without the codec's call.
+            if (runtime::isNumber(types[index].kind))
             {
-                *slots++ = *number;
+                *slots++ = runtime::numberBits(values[index]);
                 continue;
             }
             auto const width = slotWidth(slotClassOf(types[index]));
@@ -326,10 +342,11 @@ namespace
         }
 
         /// Pushes a record, the newest now, and returns its storage, for the caller to construct the record
-        /// in: beside the one below, unless it begins a block (firstOfNextBlock()).
+        /// in: beside the one below, unless it begins a block (firstOfNextBlock()), as every invocation's
+        /// first frame does.
         [[nodiscard]] ISOLINE_INTERPRETER_BODY Frame* push()
         {
-            if (_size % FrameBlockSize == 0) [[unlikely]]
+            if (_size % FrameBlockSize == 0)
                 _newest = firstOfNextBlock();
             else
                 ++_newest;
@@ -360,9 +377,9 @@ namespace
         /// The storage of the first record of the block after the newest record's: an invocation's first
         /// frame's, or one past a full block's; the block is allocated where it is not kept from before
         /// (grow()).
-        [[nodiscard]] Frame* firstOfNextBlock()
+        [[nodiscard]] ISOLINE_INTERPRETER_BODY Frame* firstOfNextBlock()
         {
-            if (_size == _blocks.size() * FrameBlockSize)
+            if (_size == _blocks.size() * FrameBlockSize) [[unlikely]]
                 grow();
             return _blocks[_size / FrameBlockSize].get();
         }
@@ -477,7 +494,7 @@ class Invocation final: public runtime::IExceptionRoots
     Invocation& operator=(Invocation&&) = delete;
 
     /// Gives back the depth and the stack charges of the frames a trap left behind.
-    ~Invocation() override
+    ISOLINE_INTERPRETER_BODY ~Invocation() override
     {
         _depth -= static_cast<uint32_t>(_frames.size());
         for (auto const index: std::views::iota(std::size_t { 0 }, _frames.size()))
@@ -501,12 +518,12 @@ class Invocation final: public runtime::IExceptionRoots
     /// Invokes @p function, of @p type, with @p args and writes its results to @p results: a module
     /// function's code runs from its frame, which enters as every frame does; a host function runs through
     /// runtime::callHostFunction(), after its FunctionEntry poll, the embedder its caller.
-    [[nodiscard]] std::expected<void, Abrupt> run(FuncAddr function,
-                                                  binary::FuncType const& type,
-                                                  std::span<Value const> args,
-                                                  std::span<Value> results)
+    [[nodiscard]] ISOLINE_INTERPRETER_BODY std::expected<void, Abrupt> run(FuncAddr function,
+                                                                           binary::FuncType const& type,
+                                                                           std::span<Value const> const& args,
+                                                                           std::span<Value> const& results)
     {
-        auto const callee = calleeAt(function);
+        auto const callee = entryCalleeAt(function);
         if (auto const polled = _context.gate.poll(PollSite::FunctionEntry, _stepsLeft); !polled)
             return stop(polled.error());
         if (callee.host != nullptr)
@@ -690,8 +707,13 @@ class Invocation final: public runtime::IExceptionRoots
     }
 
   private:
-    /// The callee of a function address: a host function, or a module function and its code.
-    [[nodiscard]] Callee calleeAt(FuncAddr address) const
+    /// The callee of a function address: a host function, or a module function and its code. Out of line
+    /// where a call resolves it (an import, a table element, a reference), whose paths the Spectre check
+    /// traces within its budget; inline at the entry (entryCalleeAt()).
+    [[nodiscard]] Callee calleeAt(FuncAddr address) const { return entryCalleeAt(address); }
+
+    /// calleeAt(), inline: out of line, the callee comes back through memory, on every entry.
+    [[nodiscard]] ISOLINE_INTERPRETER_BODY Callee entryCalleeAt(FuncAddr address) const
     {
         auto const& function = _context.store.function(address);
         if (function.isHost())
@@ -1393,8 +1415,8 @@ uint64_t Interpreter::memoryRefreshes() const noexcept
 
 std::expected<void, Abrupt> Interpreter::invoke(Store& store,
                                                 FuncAddr function,
-                                                std::span<Value const> args,
-                                                std::span<Value> results)
+                                                std::span<Value const> const& args,
+                                                std::span<Value> const& results)
 {
     // Float results are the spec's only in the default floating-point environment, which the
     // invocation's scope establishes (runtime::FloatEnvironmentScope), as the scope reads it.

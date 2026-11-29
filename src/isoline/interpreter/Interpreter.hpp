@@ -113,10 +113,11 @@ class Interpreter final: public runtime::ICodeExecutor
     /// @param args Its arguments.
     /// @param results Receives its results.
     /// @return Nothing, or the trap it ended with.
-    [[nodiscard]] std::expected<void, runtime::Abrupt> invoke(runtime::Store& store,
-                                                              runtime::FuncAddr function,
-                                                              std::span<runtime::Value const> args,
-                                                              std::span<runtime::Value> results) override;
+    [[nodiscard]] std::expected<void, runtime::Abrupt> invoke(
+        runtime::Store& store,
+        runtime::FuncAddr function,
+        std::span<runtime::Value const> const& args,
+        std::span<runtime::Value> const& results) override;
 
   private:
     Dispatch _dispatch;

@@ -68,8 +68,8 @@ class NoCodeExecutor final: public isoline::runtime::ICodeExecutor
 
     [[nodiscard]] std::expected<void, Abrupt> invoke(Store& /*store*/,
                                                      FuncAddr /*function*/,
-                                                     std::span<Value const> /*args*/,
-                                                     std::span<Value> /*results*/) override
+                                                     std::span<Value const> const& /*args*/,
+                                                     std::span<Value> const& /*results*/) override
     {
         FAIL("no function is invoked");
         return {};

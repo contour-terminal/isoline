@@ -536,9 +536,9 @@ std::expected<Function, FunctionRefError> Store::function(Ref const& reference) 
     return Function { handleLink(), reference.address, _runtime.functionType(reference.address) };
 }
 
-std::expected<void, CallError> Store::call(Function const& function,
-                                           std::span<Value const> args,
-                                           std::span<Value> results) noexcept
+std::expected<void, CallError> Store::callThrough(Function const& function,
+                                                  std::span<Value const> const& args,
+                                                  std::span<Value> const& results) noexcept
 {
     if (!function.isOf(*_id))
         return std::unexpected { CallError { .detail = ForeignHandle {}, .refusedGrowth = {} } };
@@ -716,13 +716,13 @@ std::expected<Extern, ExportAccessError> Instance::exportAt(uint32_t index) cons
     return _store->externOf(exports[index].second);
 }
 
-std::expected<void, CallError> Instance::call(Function const& function,
-                                              std::span<Value const> args,
-                                              std::span<Value> results) const noexcept
+std::expected<void, CallError> Instance::callThrough(Function const& function,
+                                                     std::span<Value const> const& args,
+                                                     std::span<Value> const& results) const noexcept
 {
     if (!isAlive())
         return std::unexpected { CallError { .detail = StoreDeleted {}, .refusedGrowth = {} } };
-    return _store->call(function, args, results);
+    return _store->callThrough(function, args, results);
 }
 
 std::expected<std::span<std::byte>, MemoryAccessError> Instance::memoryRange(Memory const& memory,

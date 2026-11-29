@@ -31,42 +31,74 @@ void encodeWords(Value const& value, std::span<uint64_t, 2> words) noexcept;
 /// @return The value.
 [[nodiscard]] Value decodeWords(binary::ValueType const& type, std::span<uint64_t const, 2> words) noexcept;
 
+/// Whether @p kind is a number's, whose value is its one first word (numberBits(), assignNumber()).
+/// @param kind A value kind.
+/// @return Whether it is I32, I64, F32 or F64.
+[[nodiscard]] constexpr bool isNumber(binary::ValueKind kind) noexcept
+{
+    return kind <= binary::ValueKind::F64;
+}
+
 /// A number's first word, as encodeWords() writes it: its bits, zero-extended (its second word is 0). Inline,
-/// as every call between the host and the guest moves its numbers through it.
-/// @param value Any value.
-/// @return The word; none for a vector or a reference, whose encoding takes both words.
-[[nodiscard]] inline std::optional<uint64_t> numberWord(Value const& value) noexcept
+/// as every call between the host and the guest moves its numbers through it; a plain word, never an
+/// optional, which GCC builds in memory field by field and reads back whole, a load no store forwards to.
+/// @param value A number (isNumber()).
+/// @return The word; 0 for a vector or a reference.
+[[nodiscard]] inline uint64_t numberBits(Value const& value) noexcept
 {
     // By alternative, not through std::visit, whose result GCC builds in memory (about 50 instructions a
     // value, where these are a few compares).
     if (auto const* number = std::get_if<I32>(&value))
-        return uint64_t { number->bits };
+        return number->bits;
     if (auto const* number = std::get_if<I64>(&value))
-        return uint64_t { number->bits };
+        return number->bits;
     if (auto const* number = std::get_if<F32>(&value))
-        return uint64_t { number->bits };
-    if (auto const* number = std::get_if<F64>(&value))
-        return uint64_t { number->bits };
-    return std::nullopt;
+        return number->bits;
+    auto const* number = std::get_if<F64>(&value);
+    return number != nullptr ? number->bits : 0;
 }
 
-/// The number of kind @p kind whose first word encodeWords() wrote as @p word (numberWord()). Inline, as
-/// numberWord() is.
+/// Makes @p value the number of kind @p kind whose first word encodeWords() wrote as @p word, in place: a
+/// value built apart and copied in would be written field by field and read back whole (GCC), a load no
+/// store forwards to.
+/// @param value Receives the number.
+/// @param kind Its value kind, a number's (isNumber()).
+/// @param word Its first word.
+inline void assignNumber(Value& value, binary::ValueKind kind, uint64_t word) noexcept
+{
+    switch (kind)
+    {
+        case binary::ValueKind::I32: value.emplace<I32>(I32 { static_cast<uint32_t>(word) }); return;
+        case binary::ValueKind::I64: value.emplace<I64>(I64 { word }); return;
+        case binary::ValueKind::F32: value.emplace<F32>(F32 { static_cast<uint32_t>(word) }); return;
+        case binary::ValueKind::F64:
+        case binary::ValueKind::V128:
+        case binary::ValueKind::Ref: break;
+    }
+    value.emplace<F64>(F64 { word });
+}
+
+/// numberBits() of any value.
+/// @param value Any value.
+/// @return The word; none for a vector or a reference, whose encoding takes both words.
+[[nodiscard]] inline std::optional<uint64_t> numberWord(Value const& value) noexcept
+{
+    if (!isNumber(kindOf(value)))
+        return std::nullopt;
+    return numberBits(value);
+}
+
+/// The number of kind @p kind whose first word encodeWords() wrote as @p word (assignNumber()).
 /// @param kind Its value kind.
 /// @param word Its first word.
 /// @return The number; none for V128 and Ref, which decodeWords() reads from both words.
 [[nodiscard]] inline std::optional<Value> numberOf(binary::ValueKind kind, uint64_t word) noexcept
 {
-    switch (kind)
-    {
-        case binary::ValueKind::I32: return I32 { static_cast<uint32_t>(word) };
-        case binary::ValueKind::I64: return I64 { word };
-        case binary::ValueKind::F32: return F32 { static_cast<uint32_t>(word) };
-        case binary::ValueKind::F64: return F64 { word };
-        case binary::ValueKind::V128:
-        case binary::ValueKind::Ref: break;
-    }
-    return std::nullopt;
+    if (!isNumber(kind))
+        return std::nullopt;
+    auto value = Value {};
+    assignNumber(value, kind, word);
+    return value;
 }
 
 } // namespace isoline::runtime

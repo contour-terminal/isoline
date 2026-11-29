@@ -55,6 +55,13 @@ namespace
         if (function >= store.functionCount())
             return std::unexpected { mismatchFailure(HostFailureKind::ArgumentMismatch, std::nullopt) };
         auto const& type = store.functionType(function);
+        // Numbers of their params' kinds, the common call, need no reference check: answered here, apart
+        // from checkHostValues()'s small std::expected, which GCC builds in memory narrow and reads back
+        // whole, a load no store forwards to, a stall of every call.
+        if (resultCount == type.results.size() && haveKinds(args, type.params)
+            && std::ranges::none_of(args,
+                                    [](Value const& value) { return std::holds_alternative<Ref>(value); }))
+            return {};
         return checkHostValues(store, HostFailureKind::ArgumentMismatch, args, type.params)
             .and_then([&]() -> std::expected<void, Abrupt> {
                 if (resultCount == type.results.size())
@@ -123,8 +130,8 @@ std::optional<std::span<std::byte>> HostContext::callerMemory(uint32_t index) no
 InvocationResult invokeChecked(Store& store,
                                ICodeExecutor& executor,
                                FuncAddr function,
-                               std::span<Value const> args,
-                               std::span<Value> results) noexcept
+                               std::span<Value const> const& args,
+                               std::span<Value> const& results) noexcept
 {
     if (auto const checked = checkCall(store, function, args, results.size()); !checked)
         return InvocationResult { .entry = Entry::Refused, .outcome = checked, .refusedGrowth = {} };
