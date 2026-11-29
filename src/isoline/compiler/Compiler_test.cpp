@@ -463,6 +463,34 @@ TEST_CASE("Compiler.compilesABrTableOfOnlyItsDefault")
     }
 }
 
+TEST_CASE("Compiler.switchEntriesShareTheirTargetsEdge")
+{
+    // A br_table names a target once per entry; the entries to one block with the same arguments are one
+    // edge, with one split block where it is critical: 2'000 entries to a loop and a block that each take an
+    // argument cost their jump table entries and a few jumps, not a split block each (Hostile's 70 tables of
+    // 65'520 such entries made 41 MB of code). A table whose every entry names one target, the block's exit,
+    // whose moves go into the target, compiles too.
+    auto labels = std::string {};
+    for (auto const label: std::views::iota(0, 2'000))
+        labels.append(label % 2 == 0 ? " 0" : " 1");
+    auto const wat =
+        "(module (type $t (func (param i32) (result i32)))"
+        " (func (param i32) (result i32) (local i64)"
+        "  (local.set 1 (i64.extend_i32_u (local.get 0)))"
+        "  local.get 0 block (type $t) loop (type $t) local.get 0 br_table"
+        + labels
+        + " 0 end end drop"
+          "  local.get 0 block (type $t) loop (type $t) local.get 0 br_table 1 1 1 1 end end drop"
+          "  (i32.wrap_i64 (local.get 1))))";
+    for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
+    {
+        auto const compiled = compileOf(wat, hostConfig(mode, {}));
+        INFO((compiled ? std::string {} : isoline::compiler::describe(compiled.error())));
+        REQUIRE(compiled.has_value());
+        CHECK(compiled->code.size() < (2'000 * 4) + 4'000);
+    }
+}
+
 TEST_CASE("Compiler.namesTheFunctionAllocationRefused")
 {
     // Register allocation knows no code index; its refusals (here its live-set cap) name the function the

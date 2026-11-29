@@ -1237,18 +1237,16 @@ namespace
         }
 
         /// Where the moves of an edge out of the block at layout slot @p slot go: before its terminator when
-        /// it has one successor, else in the target's first gap, which then has one predecessor.
+        /// it has one successor and its terminator reads no register, else in the target's first gap, which
+        /// then has one predecessor (a switch whose every entry takes one edge reads its index).
         [[nodiscard]] std::optional<std::pair<uint32_t, Phase>> edgeGap(
             uint32_t slot, machine::MachineEdge const& edge, std::span<uint32_t const> predecessors) const
         {
             auto const block = _layout.block(slot);
-            if (_function.edges(block).size() == 1)
-            {
-                auto const instructions = _function.instructions(block);
-                if (instructions.empty() || namesARegister(_function, instructions.back()))
-                    return std::nullopt;
+            auto const instructions = _function.instructions(block);
+            if (_function.edges(block).size() == 1 && !instructions.empty()
+                && !namesARegister(_function, instructions.back()))
                 return std::pair { _layout.terminator(slot) - 1, Phase::EdgeOut };
-            }
             if (predecessors[std::to_underlying(edge.target)] != 1
                 || _function.instructions(edge.target).empty())
                 return std::nullopt; // a critical edge: the selector splits them
