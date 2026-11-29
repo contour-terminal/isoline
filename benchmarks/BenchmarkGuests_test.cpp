@@ -29,6 +29,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
 
 using isoline::Feature;
 using isoline::FeatureSet;
@@ -120,13 +121,15 @@ std::vector<GuestRow> const& committedGuests()
     return guests;
 }
 
-/// An engine configuration of @p row's engine and dispatch, with every feature the guests may use.
+/// An engine configuration of @p row's engine and dispatch, with every feature the guests may use, and the
+/// host CPU's features for the compiled engine, which the embedder names.
 EngineConfig configOf(isoline::api::testing::EngineRow const& row)
 {
     auto config = EngineConfig {};
     config.engine = row.engine;
     config.dispatch = row.dispatch;
     config.features = row.features;
+    config.cpuFeatures = isoline::execution::HostCpuFeatureProbe {}.features();
     return config;
 }
 
