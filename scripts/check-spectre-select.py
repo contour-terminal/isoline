@@ -25,6 +25,11 @@ of those paths, a tainted register forms the address of a memory access (a load'
 or the destination or source of a memset, memmove or memcpy call). A select on the trap's path, or one whose
 value no access reads, proves nothing and is not counted.
 
+A branch by relocation against a function symbol is a tail call; one against a section symbol or a *.cold part
+(GCC's hot/cold split, between .text and .text.unlikely) stays in the function and is followed into that section of
+the same object with every taint (ObjectCode), as a direct branch past the disassembled function is; a branch or call
+whose code is not found is a finding.
+
 A handler or trace that calls the access out of line (the lane accesses, the switch's cold operations) proves it
 in the callee: the isoline functions it calls directly, in any of the objects, are traced the same way, from
 their own entries, to any depth. x86-64 and AArch64 objects are read (Isa); the loops' tables on x86-64 only.
@@ -118,6 +123,15 @@ class Instruction:
         self.mnemonic = mnemonic
         self.operands = operands
         self.relocations = relocations
+        self.facts = None
+
+    def factsOf(self, isa):
+        """What a trace reads of the instruction under @p isa, decoded once however many paths visit it: its
+        accesses, how it leaves, its destinations, its sources, and whether it seeds or zeroes."""
+        if self.facts is None:
+            self.facts = (isa.accesses(self), isa.control(self), isa.isCall(self), isa.destinations(self),
+                          isa.sources(self), isa.seeds(self), isa.zeroes(self))
+        return self.facts
 
 
 def x86Aliases():
@@ -139,6 +153,9 @@ class X86:
     # Registers by their 64-bit name: each alias of rax..r15.
     ALIASES = x86Aliases()
     ARGUMENTS = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
+    # Where a branch's PC-relative relocation goes, from its addend: the rel32 field is the instruction's last 4
+    # bytes, and the processor adds it to the next instruction's address (S + A - P + 4).
+    BRANCH_ADDEND = 4
     CLOBBERED = {"rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11"}
     STACK = ("rsp", "rbp")
     PREFIXES = {"rep", "repz", "repe", "repnz", "repne", "lock", "cs", "ds", "es", "fs", "gs", "ss", "notrack",
@@ -272,6 +289,8 @@ class AArch64:
 
     name = "aarch64"
     ARGUMENTS = tuple(f"x{number}" for number in range(8))
+    # A branch's relocation (JUMP26, CONDBR19, CALL26) is relative to the branch itself: its addend is the target.
+    BRANCH_ADDEND = 0
     CLOBBERED = {f"x{number}" for number in range(19)}
     STACK = ("sp", "x29")
     SIGN_CONDITIONS = {"lt", "ge", "mi", "pl"}
@@ -418,6 +437,20 @@ def calledSymbol(instruction):
     return None
 
 
+def relocationTarget(relocation):
+    """(symbol, addend) of a relocation's symbol text, as objdump prints it: `.text.unlikely+0x394`, `memset-0x4`."""
+    match = re.match(r"^(.*?)(?:@\w+)?([+-]0x[0-9a-f]+)?$", relocation)
+    return match.group(1), int(match.group(2) or "0", 16)
+
+
+def isEdgeSymbol(symbol):
+    """Whether a branch by relocation against @p symbol stays in its function: a section symbol (the assembler names
+    a local target by its section and offset, as GCC's hot/cold split leaves its jumps between .text and
+    .text.unlikely) or a function's cold part (*.cold). A branch against any other symbol leaves for that function,
+    a tail call."""
+    return symbol.startswith(".text") or re.search(r"\.cold(?:\.\d+)?$", symbol) is not None
+
+
 def calleeOf(instruction):
     """The isoline function @p instruction calls, jumps to or takes the address of, by its relocation; None for
     none. An address taken is a call too: GCC's switch hands runOutOfLine<Id>() to the runStep() it jumps to."""
@@ -425,24 +458,98 @@ def calleeOf(instruction):
     return symbol if symbol and symbol.startswith("_ZN7isoline") else None
 
 
+def isIsolineFunction(name):
+    """Whether @p name is a function of isoline's own (its clones .part.N, .isra.N and .cold among them)."""
+    return name is not None and name.startswith("_ZN7isoline")
+
+
+class Place:
+    """Where a trace is: the code it walks (@p origin names it: an object and a section), its instructions
+    ({address: Instruction}), the instruction's address, and the function whose code that is, where known."""
+
+    def __init__(self, origin, instructions, address, function=None):
+        self.origin = origin
+        self.instructions = instructions
+        self.address = address
+        self.function = function
+
+    def key(self):
+        return (self.origin, self.address)
+
+
+LABEL = re.compile(r"^([0-9a-f]+) <(\S+)>:$", re.MULTILINE)
+
+
+class SectionCode:
+    """The code a trace walks, from a function that disassembles a section by name (with its relocations): one
+    object's sections, as the fixtures give them. A place is found in a section the disassembly names; a symbol of
+    no section of its own (a *.cold part) is not found."""
+
+    def __init__(self, disassembleSection, isa=X86):
+        self.disassembleSection = disassembleSection
+        self.isa = isa
+        self.cache = {}
+        # placeVerdict()'s verdicts of the traces that no recursion cut.
+        self.verdicts = {}
+
+    def section(self, name):
+        """({address: Instruction}, {address: function}) of the section @p name, both empty where there is none."""
+        if name not in self.cache:
+            text = self.disassembleSection(name)
+            self.cache[name] = (parseInstructions(text, self.isa),
+                                {int(address, 16): label for address, label in LABEL.findall(text)})
+        return self.cache[name]
+
+    def function(self, name):
+        """The Place of the entry of the function in section @p name (.text.<symbol>); None where there is none."""
+        instructions, _ = self.section(name)
+        if not instructions:
+            return None
+        symbol = name[len(".text."):] if name.startswith(".text.") else None
+        return Place((None, name), instructions, min(instructions), symbol)
+
+    def locate(self, origin, symbol, offset):
+        """The Place @p offset into @p symbol (None: the section of @p origin), as a branch or call by relocation or
+        a branch past the instructions disassembled names it; None where it is nowhere in the code."""
+        if symbol is None:
+            name = origin[1]
+        elif symbol.startswith("."):
+            name = symbol
+        else:
+            return None
+        instructions, labels = self.section(name)
+        if offset not in instructions:
+            return None
+        function = max((address for address in labels if address <= offset), default=None)
+        return Place((origin[0], name), instructions, offset, labels.get(function))
+
+
+def codeOf(code, isa=X86):
+    """@p code as the code a trace walks: a SectionCode of a function that disassembles a section, or itself."""
+    return code if hasattr(code, "locate") else SectionCode(code, isa)
+
+
 class Verdict:
     """What a trace found: whether a sign select's value forms the address of an access (fed), the accesses through
-    the guest memory's base that no select's value forms (unmasked, as messages), and whether every path was
-    followed within the budget (complete)."""
+    the guest memory's base that no select's value forms (unmasked, as messages), whether every path was followed
+    within the budget (complete), and the branches and calls whose code was not found (unfollowed, as messages)."""
 
-    def __init__(self, fed=False, unmasked=(), complete=True):
+    def __init__(self, fed=False, unmasked=(), complete=True, unfollowed=()):
         self.fed = fed
         self.unmasked = list(unmasked)
         self.complete = complete
+        self.unfollowed = list(unfollowed)
 
     def merge(self, other):
         self.fed = self.fed or other.fed
         self.unmasked += other.unmasked
         self.complete = self.complete and other.complete
+        self.unfollowed += other.unfollowed
 
     def proves(self):
-        """Whether the trace proves the mask: a select feeds an access, and no access through the base escapes it."""
-        return self.fed and not self.unmasked and self.complete
+        """Whether the trace proves the mask: a select feeds an access, no access through the base escapes it, and
+        every branch and call was followed."""
+        return self.fed and not self.unmasked and self.complete and not self.unfollowed
 
 
 def asVerdict(result):
@@ -451,42 +558,79 @@ def asVerdict(result):
 
 
 def traceAccesses(instructions, start, calleeCheck, isa=X86, tainted=frozenset(), base=frozenset(),
-                  budget=TRACE_BUDGET):
+                  budget=TRACE_BUDGET, locate=None, origin=(None, None)):
     """The Verdict of the paths from @p start (along every branch, up to an indirect jump or a return): whether a
     sign select's value forms the address of a memory access, or of a bulk call's every address and its count, or an
-    isoline callee's proof does (@p calleeCheck, given its symbol and the argument registers the path has tainted
-    with the mask and with the base at the call). @p tainted are the registers the mask taints at @p start, @p base
-    those holding the guest memory's base (a callee's arguments). Every path is followed: every access whose address
-    the base forms must be formed by a select's value too, and a bulk call that a select's value reaches must have
-    every address and its count from one; anything else is unmasked."""
-    addresses = sorted(instructions)
-    following = {address: addresses[index + 1] for index, address in enumerate(addresses[:-1])}
-    pending = [(start, frozenset(tainted), frozenset(base))]
+    isoline callee's proof does (@p calleeCheck, given its symbol, or the Place of a function the assembler names by
+    its section, and the argument registers the path has tainted with the mask and with the base at the call).
+    @p tainted are the registers the mask taints at @p start, @p base those holding the guest memory's base (a
+    callee's arguments). Every path is followed: every access whose address the base forms must be formed by a
+    select's value too, and a bulk call that a select's value reaches must have every address and its count from
+    one; anything else is unmasked.
+
+    A branch stays in the function where it targets an instruction of @p instructions, or, by relocation, a section
+    symbol or a *.cold part (isEdgeSymbol()), or another instruction of the section of @p origin: @p locate (a
+    SectionCode's or an ObjectCode's, given the origin, the symbol or None and the offset) finds that code, and the
+    trace follows it with every register's taint. A branch by relocation against a function symbol is a tail call,
+    conditional or not. A branch or call no code is found for is a finding: what it reaches is not proven."""
+    places = {origin: instructions}
+    followers = {}
+    def following(where, address):
+        if where not in followers:
+            ordered = sorted(places[where])
+            followers[where] = {address: ordered[index + 1] for index, address in enumerate(ordered[:-1])}
+        return followers[where].get(address)
+    def find(where, symbol, offset):
+        place = locate(where, symbol, offset) if locate is not None else None
+        if place is not None:
+            places.setdefault(place.origin, place.instructions)
+        return place
+    pending = [(origin, start, frozenset(tainted), frozenset(base))]
     seen = set()
     verdict = Verdict()
     while pending:
         if len(seen) >= budget:
             verdict.complete = False
             break
-        address, tainted, based = pending.pop()
-        if (address, tainted, based) in seen or address not in instructions:
+        where, address, tainted, based = pending.pop()
+        code = places[where]
+        if (where, address, tainted, based) in seen or address not in code:
             continue
-        seen.add((address, tainted, based))
-        instruction = instructions[address]
-        for registers in isa.accesses(instruction):
+        seen.add((where, address, tainted, based))
+        instruction = code[address]
+        accesses, flow, isCall, (destinations, overwrites), reads, seeds, zeroes = instruction.factsOf(isa)
+        for registers in accesses:
             if tainted.intersection(registers):
                 verdict.fed = True
             elif based.intersection(registers):
                 verdict.unmasked.append(f"{address:x}: {instruction.mnemonic} {', '.join(instruction.operands)}")
-        callee = calleeOf(instruction)
-        flow = isa.control(instruction)
+        transfer = flow[0] in ("jump", "branch")
+        relocation = instruction.relocations[0] if instruction.relocations else None
+        symbol, addend = relocationTarget(relocation) if relocation else (None, 0)
         arguments = frozenset(tainted.intersection(isa.ARGUMENTS))
         baseArguments = frozenset(based.intersection(isa.ARGUMENTS))
-        # A jump by relocation leaves the function, a tail call: in an object its displacement awaits the
-        # relocation, and the target it names (the next instruction) is not where it goes.
-        tailCall = flow[0] == "jump" and calledSymbol(instruction) is not None
-        if isa.isCall(instruction) or tailCall or (flow[0] == "jump" and flow[1] not in instructions):
-            symbol = calledSymbol(instruction)
+        def unresolved(what):
+            verdict.unfollowed.append(f"{address:x}: {instruction.mnemonic} to {what}")
+        # Where a branch goes on, in the function: by its relocation (in an object, its displacement awaits it and
+        # names the next instruction, which is not where it goes), or by its target.
+        target = None
+        tailCall = False
+        if transfer and symbol is not None:
+            if isEdgeSymbol(symbol):
+                target = find(where, symbol, addend + isa.BRANCH_ADDEND)
+                if target is None:
+                    unresolved(relocation)
+            else:
+                tailCall = True
+        elif transfer:
+            if flow[1] in code:
+                target = Place(where, code, flow[1])
+            else:
+                target = find(where, None, flow[1])
+                if target is None:
+                    unresolved(f"{flow[1]:x}")
+        callee = calleeOf(instruction)
+        if isCall or tailCall:
             if symbol in BULK_CALLS:
                 positions, count = BULK_CALLS[symbol]
                 required = {isa.ARGUMENTS[position] for position in (*positions, count)}
@@ -498,31 +642,38 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, tainted=frozenset()
                     verdict.unmasked.append(f"{address:x}: {symbol} without every address and its count masked")
             elif callee:
                 verdict.merge(asVerdict(calleeCheck(callee, arguments, baseArguments)))
-            tainted = tainted - isa.CLOBBERED
-            based = based - isa.CLOBBERED
+            elif symbol is not None and isEdgeSymbol(symbol):
+                # A function the assembler names by its section: traced where it is isoline's own.
+                place = find(where, symbol, addend + isa.BRANCH_ADDEND)
+                if place is None:
+                    unresolved(relocation)
+                elif isIsolineFunction(place.function):
+                    verdict.merge(asVerdict(calleeCheck(place, arguments, baseArguments)))
+            if isCall:
+                tainted = tainted - isa.CLOBBERED
+                based = based - isa.CLOBBERED
         elif callee:
             verdict.merge(asVerdict(calleeCheck(callee, frozenset(), frozenset())))
-        destinations, overwrites = isa.destinations(instruction)
         if destinations:
-            reads = isa.sources(instruction)
-            if isa.seeds(instruction):
+            if seeds:
                 fed = True
-            elif isa.zeroes(instruction):
+            elif zeroes:
                 fed = False
             else:
                 fed = bool(tainted.intersection(reads)) or (not overwrites and bool(tainted.intersection(destinations)))
-            fromBase = not isa.zeroes(instruction) and (
+            fromBase = not zeroes and (
                 bool(based.intersection(reads)) or (not overwrites and bool(based.intersection(destinations))))
             tainted = tainted.union(destinations) if fed else tainted.difference(destinations)
             based = based.union(destinations) if fromBase else based.difference(destinations)
-        if flow[0] == "stop" or tailCall:
+        if flow[0] == "stop":
             continue
-        if flow[0] in ("jump", "branch"):
-            pending.append((flow[1], tainted, based))
-            if flow[0] == "jump":
-                continue
-        if address in following:
-            pending.append((following[address], tainted, based))
+        if target is not None:
+            pending.append((target.origin, target.address, tainted, based))
+        if flow[0] == "jump":
+            continue
+        after = following(where, address)
+        if after is not None:
+            pending.append((where, after, tainted, based))
     return verdict
 
 
@@ -538,19 +689,47 @@ def traceFeeds(instructions, start, calleeFeeds, isa=X86, tainted=frozenset(), b
     return traceAccesses(instructions, start, calleeCheck, isa, tainted, base, budget).proves()
 
 
+class Traced:
+    """The traces of one row, by where they start and with what taint, and how often one was reached again: its
+    verdict is in the row's already, from its first trace, so the second answers nothing (a cut)."""
+
+    def __init__(self):
+        self.started = set()
+        self.cuts = 0
+
+
+def placeVerdict(code, place, isa=X86, tainted=frozenset(), base=frozenset(), seen=None):
+    """The Verdict of the function at @p place (traceAccesses() from there, @p tainted and @p base its tainted
+    argument registers), with those of the isoline functions it calls, to any depth, in @p code (codeOf()). A trace
+    that reaches no recursion is the same wherever it is called from: kept on @p code (its `verdicts`), every
+    callee is traced once per taint, over all the rows that call it; one that was cut is traced again for the next
+    row."""
+    seen = Traced() if seen is None else seen
+    key = (place.key(), tainted, base)
+    verdicts = code.verdicts
+    if key in verdicts:
+        return verdicts[key]
+    if key in seen.started:
+        seen.cuts += 1
+        return Verdict()
+    seen.started.add(key)
+    cuts = seen.cuts
+    def calleeCheck(callee, arguments, baseArguments):
+        found = callee if isinstance(callee, Place) else code.function(f".text.{callee}")
+        return placeVerdict(code, found, isa, arguments, baseArguments, seen) if found is not None else Verdict()
+    verdict = traceAccesses(place.instructions, place.address, calleeCheck, isa, tainted, base, locate=code.locate,
+                            origin=place.origin)
+    if seen.cuts == cuts:
+        verdicts[key] = verdict
+    return verdict
+
+
 def sectionVerdict(disassembleSection, section, isa=X86, tainted=frozenset(), base=frozenset(), seen=None):
-    """The Verdict of the function of @p section (traceAccesses() from its entry, @p tainted and @p base its
-    tainted argument registers), with those of the isoline functions it calls, to any depth."""
-    seen = set() if seen is None else seen
-    if (section, tainted, base) in seen:
-        return Verdict()
-    seen.add((section, tainted, base))
-    instructions = parseInstructions(disassembleSection(section), isa)
-    if not instructions:
-        return Verdict()
-    def calleeCheck(symbol, arguments, baseArguments):
-        return sectionVerdict(disassembleSection, f".text.{symbol}", isa, arguments, baseArguments, seen)
-    return traceAccesses(instructions, min(instructions), calleeCheck, isa, tainted, base)
+    """The Verdict of the function of @p section (placeVerdict() from its entry), in the code of
+    @p disassembleSection (a function that disassembles a section, or an ObjectCode)."""
+    code = codeOf(disassembleSection, isa)
+    place = code.function(section)
+    return placeVerdict(code, place, isa, tainted, base, seen) if place is not None else Verdict()
 
 
 def sectionFeeds(disassembleSection, section, isa=X86, tainted=frozenset(), base=frozenset(), seen=None):
@@ -570,27 +749,31 @@ def problemsOf(name, verdict):
     # Each access once, however many paths reach it.
     problems += [f"{name}: an access through the memory's base no sign select masks, at {access}"
                  for access in dict.fromkeys(verdict.unmasked)]
+    problems += [f"{name}: no code found for the branch or call at {edge}: nothing past it is proven"
+                 for edge in dict.fromkeys(verdict.unfollowed)]
     return problems
 
 
 def findings(disassembleSection, operations, isa=X86):
     """The handlers whose mask feeds no access, or that access the guest's memory 0 past it, as messages;
     @p disassembleSection gives a section's disassembly with its relocations, or an empty string where the objects
-    have no such section."""
+    have no such section (or is an ObjectCode)."""
+    code = codeOf(disassembleSection, isa)
     problems = []
     base = frozenset({isa.ARGUMENTS[HANDLER_BASE_ARGUMENT]})
     for value, name in operations:
-        section = handlerSection(value)
-        if not disassembleSection(section).strip():
+        place = code.function(handlerSection(value))
+        if place is None:
             problems.append(f"{name}: no handler in the object")
         else:
-            problems += problemsOf(name, sectionVerdict(disassembleSection, section, isa, base=base))
+            problems += problemsOf(name, placeVerdict(code, place, isa, base=base))
     return problems
 
 
 def functionFindings(disassembleSection, sections, isa=X86):
     """The CHECKED_FUNCTIONS instantiations among @p sections whose mask feeds no access or that access the guest's
     memory past it, as messages, and how many were checked; none found is a finding of its own."""
+    code = codeOf(disassembleSection, isa)
     problems = []
     checked = 0
     for function, baseArgument in CHECKED_FUNCTIONS:
@@ -601,8 +784,7 @@ def functionFindings(disassembleSection, sections, isa=X86):
         base = frozenset({isa.ARGUMENTS[baseArgument]})
         for section in instances:
             checked += 1
-            problems += problemsOf(section[len(".text."):],
-                                   sectionVerdict(disassembleSection, section, isa, base=base))
+            problems += problemsOf(section[len(".text."):], sectionVerdict(code, section, isa, base=base))
     return problems, checked
 
 
@@ -641,15 +823,115 @@ def loopFindings(dispatch, disassembleSection, relocationsOf, operations, count,
     if located is None:
         return [f"{dispatch}: no table of {count} operation entries in the object"]
     section, targets = located
-    instructions = parseInstructions(disassembleSection(section), isa)
-    seen = set()
-    def calleeCheck(symbol, arguments, baseArguments):
-        return sectionVerdict(disassembleSection, f".text.{symbol}", isa, arguments, baseArguments, seen)
+    code = codeOf(disassembleSection, isa)
+    loop = code.function(section)
+    if loop is None:
+        return [f"{dispatch}: no code in {section}, which its table points into"]
     problems = []
     for value, name in operations:
-        seen.clear()
-        problems += problemsOf(f"{dispatch} {name}", traceAccesses(instructions, targets[value], calleeCheck, isa))
+        entry = Place(loop.origin, loop.instructions, targets[value], loop.function)
+        problems += problemsOf(f"{dispatch} {name}", placeVerdict(code, entry, isa))
     return problems
+
+
+# A symbol of objdump -t: value, the 7 flag columns, its section, size and name (GNU's and LLVM's alike).
+SYMBOL = re.compile(r"^([0-9a-f]+) (.{7}) (\S+)\s+([0-9a-f]+)\s+(?:\.hidden\s+)?(\S+)$", re.MULTILINE)
+
+
+class ObjectCode:
+    """The code of a build's objects, as the traces walk it, by @p run (objdump with the given arguments, its
+    standard output): a function is found in @p primary first, then in the first other of @p objects that defines it
+    (a callee in another translation unit, as the switch's cold operations are), and a branch stays in the object it
+    leaves: the .text.unlikely a jump of callFunction() goes to is its own object's. Each section is disassembled
+    once, whole, so that a branch past a function's symbol lands on code too."""
+
+    def __init__(self, run, objects, primary, isa=X86):
+        self.run = run
+        self.objects = [primary] + [path for path in objects if path != primary]
+        self.isa = isa
+        self.sections = {}
+        self.symbols = {}
+        self.code = {}
+        self.places = {}
+        self.functions = {}
+        # placeVerdict()'s verdicts of the traces that no recursion cut.
+        self.verdicts = {}
+
+    def preferring(self, primary):
+        """This code with @p primary searched first, sharing what was disassembled already."""
+        other = ObjectCode(self.run, self.objects, primary, self.isa)
+        other.sections, other.symbols, other.code = self.sections, self.symbols, self.code
+        other.places, other.verdicts = self.places, self.verdicts
+        return other
+
+    def sectionNames(self, path):
+        if path not in self.sections:
+            self.sections[path] = set(re.findall(r"^\s*\d+\s+(\S+)", self.run("-h", path), re.MULTILINE))
+        return self.sections[path]
+
+    def symbolTable(self, path):
+        """[(value, section, size, name)] of the functions @p path defines."""
+        if path not in self.symbols:
+            self.symbols[path] = [(int(value, 16), section, int(size, 16), name)
+                                  for value, flags, section, size, name in SYMBOL.findall(self.run("-t", path))
+                                  if flags.strip().endswith("F") and section.startswith(".text")]
+        return self.symbols[path]
+
+    def instructions(self, path, section):
+        if (path, section) not in self.code:
+            text = self.run("-dr", "--no-show-raw-insn", "-j", section, path)
+            self.code[(path, section)] = parseInstructions(text, self.isa) if "<" in text else {}
+        return self.code[(path, section)]
+
+    def functionAt(self, path, section, address):
+        """The function of @p path whose code in @p section holds @p address; None where none does."""
+        return next((name for value, where, size, name in self.symbolTable(path)
+                     if where == section and value <= address < value + max(size, 1)), None)
+
+    def function(self, name):
+        """The Place of the entry of the function of section @p name (.text.<symbol>), or of the symbol where it has
+        no section of its own (an ordinary function, outside -ffunction-sections); None where no object has it."""
+        if name not in self.functions:
+            self.functions[name] = self.findFunction(name)
+        return self.functions[name]
+
+    def findFunction(self, name):
+        symbol = name[len(".text."):] if name.startswith(".text.") else None
+        for path in self.objects:
+            if name in self.sectionNames(path):
+                instructions = self.instructions(path, name)
+                if instructions:
+                    return Place((path, name), instructions, min(instructions), symbol)
+        for path in self.objects:
+            for value, section, _, defined in self.symbolTable(path):
+                if defined == symbol:
+                    instructions = self.instructions(path, section)
+                    if value in instructions:
+                        return Place((path, section), instructions, value, symbol)
+        return None
+
+    def locate(self, origin, symbol, offset):
+        """The Place @p offset into @p symbol (a section, a local function such as a *.cold part, or None: the section
+        of @p origin) of @p origin's object; None where that is no instruction."""
+        key = (origin, symbol, offset)
+        if key not in self.places:
+            self.places[key] = self.find(origin, symbol, offset)
+        return self.places[key]
+
+    def find(self, origin, symbol, offset):
+        path, section = origin
+        if symbol is not None and symbol.startswith("."):
+            section = symbol
+        elif symbol is not None:
+            defined = next(((value, where) for value, where, _, name in self.symbolTable(path) if name == symbol), None)
+            if defined is None:
+                return None
+            offset += defined[0]
+            section = defined[1]
+        instructions = self.instructions(path, section)
+        if offset not in instructions:
+            return None
+        return Place((path, section), instructions, offset, self.functionAt(path, section, offset))
 
 
 # Each dispatch's object, by the file stem of its source: what --dispatches names is checked in it.
@@ -671,44 +953,14 @@ def main(argv=None):
         return found[0] if len(found) == 1 else None
     def run(*command):
         return subprocess.run([arguments.objdump, *command], capture_output=True, text=True, check=False)
-    sectionsOf = {}
-    def sectionNames(path):
-        if path not in sectionsOf:
-            sectionsOf[path] = set(re.findall(r"^\s*\d+\s+(\S+)", run("-h", path).stdout, re.MULTILINE))
-        return sectionsOf[path]
-    symbolsOf = {}
-    def definedSymbols(path):
-        """The symbols @p path defines in a code section."""
-        if path not in symbolsOf:
-            symbolsOf[path] = set(re.findall(r"^[0-9a-f]+\s+[gwl]\s+[FO ]?\s*F?\s*\.text\S*\s+[0-9a-f]+\s+(?:\.hidden\s+)?(\S+)$",
-                                             run("-t", path).stdout, re.MULTILINE))
-        return symbolsOf[path]
-    def disassembler(path):
-        """A section's disassembly from @p path, or from the first other object that defines it (a callee in
-        another translation unit, as the switch's cold operations are)."""
-        cache = {}
-        def disassemble(section):
-            if section not in cache:
-                cache[section] = ""
-                candidates = [path] + [other for other in objects if other != path]
-                for candidate in candidates:
-                    if section in sectionNames(candidate):
-                        completed = run("-dr", "--no-show-raw-insn", "-j", section, candidate)
-                        if completed.returncode == 0 and "<" in completed.stdout:
-                            cache[section] = completed.stdout
-                            break
-                # A function of no section of its own (an ordinary function, outside -ffunction-sections): its
-                # symbol's code alone, from the object that defines it.
-                symbol = section[len(".text."):] if section.startswith(".text.") else None
-                if not cache[section] and symbol:
-                    for candidate in candidates:
-                        if symbol in definedSymbols(candidate):
-                            completed = run("-dr", "--no-show-raw-insn", f"--disassemble={symbol}", candidate)
-                            if completed.returncode == 0 and f"<{symbol}>:" in completed.stdout:
-                                cache[section] = completed.stdout
-                                break
-            return cache[section]
-        return disassemble
+    def objdump(*command):
+        return run(*command).stdout
+    codes = {}
+    def codeOfObject(path, isa):
+        """The objects' code, @p path searched first, one disassembly of each section per ISA."""
+        if isa not in codes:
+            codes[isa] = ObjectCode(objdump, objects, path, isa)
+        return codes[isa].preferring(path)
     def relocationsOf(path):
         """The relocation listings of @p path's data sections, one per section: split from one objdump -r, which
         GNU's and LLVM's objdump print alike, where -j of a data section lists nothing under LLVM's."""
@@ -740,21 +992,22 @@ def main(argv=None):
             print(f"check-spectre-select: {dispatch}: an object of neither {' nor '.join(ISAS)}, not checked")
             continue
         if dispatch == "tailcall":
-            problems += findings(disassembler(path), operations, isa)
+            problems += findings(codeOfObject(path, isa), operations, isa)
             checked.append(dispatch)
             continue
         if isa is not X86:
             print(f"check-spectre-select: {dispatch}: its table is read on x86-64 objects only, not checked")
             continue
-        problems += loopFindings(dispatch, disassembler(path), relocationsOf(path), operations, count, isa)
+        problems += loopFindings(dispatch, codeOfObject(path, isa), relocationsOf(path), operations, count, isa)
         checked.append(dispatch)
     functionsChecked = 0
     if checked:
         first = paths[checked[0]]
         header = run("-f", first).stdout
         isa = next(isa for marker, isa in ISAS.items() if marker in header)
-        sections = set().union(*(sectionNames(path) for path in objects))
-        functionProblems, functionsChecked = functionFindings(disassembler(first), sections, isa)
+        code = codeOfObject(first, isa)
+        sections = set().union(*(code.sectionNames(path) for path in objects))
+        functionProblems, functionsChecked = functionFindings(code, sections, isa)
         problems += functionProblems
     for problem in problems:
         print(problem)

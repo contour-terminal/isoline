@@ -23,7 +23,8 @@ ISOLINE_INTERPRETER_OPERATION(CallIndirect, "call_indirect", Call, 2, 2, Control
 """
 
 SELECTING = "  56:\tcmovns %r10,%r14\n  5a:\tmov    (%rcx,%r14,1),%r10d\n  5e:\tjmp    *%rax\n"
-BRANCHING = "  3b:\tcmp    %r8,%rbx\n  3e:\tja     90 <x>\n  5a:\tmov    (%rcx,%r10,1),%r10d\n  5e:\tjmp    *%rax\n"
+BRANCHING = ("  3b:\tcmp    %r8,%rbx\n  3e:\tja     90 <x>\n  5a:\tmov    (%rcx,%r10,1),%r10d\n  5e:\tjmp    *%rax\n"
+             "  90:\tud2\n")
 CALLING = ("  3d:\tcall   42 <x>\n\t\t\t3e: R_X86_64_PLT32\t"
            "_ZN7isoline11interpreter15memoryOperationILNS0_11OperationIdE1EEENS0_4FlowERNS0_5StateE-0x4\n"
            "  42:\tjmp    *%rax\n")
@@ -214,6 +215,97 @@ class SpectreSelectTest(unittest.TestCase):
         self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]),
                          ["I32Load: an access through the memory's base no sign select masks, at "
                           "0: mov (%rcx,%rdx,1), %r11d"])
+
+    def test_a_jump_between_the_hot_and_the_cold_part_is_followed(self):
+        # GCC's hot/cold split leaves a jump by relocation against a section symbol: into .text.unlikely, and from
+        # there back into .text. Both are followed with every register's taint, and the unmasked access the handler
+        # reaches only through the two of them is reported.
+        handler = ("  50:\tcmp    %r8,%rdx\n  53:\tjb     59 <x>\n\t\t\t55: R_X86_64_PC32\t.text.unlikely+0x10\n"
+                   + SELECTING)
+        cold = "  14:\tjmp    19 <x.cold+0x5>\n\t\t\t15: R_X86_64_PC32\t.text+0x3b1d\n"
+        hot = "3b21:\tmov    (%rcx,%rdx,1),%r11d\n3b25:\tjmp    *%rax\n"
+        sections = {check.handlerSection(1): handler, ".text.unlikely": cold, ".text": hot}
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]),
+                         ["I32Load: an access through the memory's base no sign select masks, at "
+                          "3b21: mov (%rcx,%rdx,1), %r11d"])
+        # The taint crosses the edges too: a select in the hot part masks the access in the cold one.
+        sections[check.handlerSection(1)] = ("  50:\tcmovns %r10,%rdx\n  54:\tjmp    59 <x>\n"
+                                              "\t\t\t55: R_X86_64_PC32\t.text.unlikely+0x10\n")
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]), [])
+        # A conditional branch by relocation goes there and on to the next instruction: neither is skipped.
+        sections[check.handlerSection(1)] = ("  50:\tcmovns %r10,%rdx\n  54:\tjb     59 <x>\n"
+                                              "\t\t\t56: R_X86_64_PC32\t.text.unlikely+0x10\n"
+                                              "  5a:\tmov    (%rcx,%r8,1),%r11d\n  5e:\tjmp    *%rax\n")
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]),
+                         ["I32Load: an access through the memory's base no sign select masks, at "
+                          "5a: mov (%rcx,%r8,1), %r11d"])
+
+    def test_a_branch_whose_code_is_not_found_is_a_finding(self):
+        # Into a section the objects do not have, past the instructions of its own, or to a cold part no section
+        # names: what it reaches is not proven, so neither is the row.
+        for branch in ("  5e:\tjmp    63 <x>\n\t\t\t5f: R_X86_64_PC32\t.text.unlikely+0x10\n",
+                       "  5e:\tjmp    80 <x+0x80>\n",
+                       "  5e:\tjne    63 <x>\n\t\t\t60: R_X86_64_PC32\t_ZN7isoline1fEv.cold-0x4\n  62:\tret\n"):
+            with self.subTest(branch=branch):
+                sections = {check.handlerSection(1): SELECTING.replace("  5e:\tjmp    *%rax\n", branch)}
+                problems = check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")])
+                self.assertEqual(len(problems), 1)
+                self.assertRegex(problems[0], r"^I32Load: no code found for the branch or call at 5e: j(mp|ne) to "
+                                              r"\S+: nothing past it is proven$")
+
+    def test_a_conditional_jump_to_a_function_is_a_tail_call(self):
+        # GCC tail-calls conditionally (jne callThrough): the callee is traced with the registers the jump hands it,
+        # and the fall-through goes on with them unclobbered.
+        through = ".text._ZN7isoline11interpreter11callThroughEv"
+        handler = ("  50:\tcmovns %r10,%rdx\n  54:\tjne    59 <x>\n\t\t\t55: R_X86_64_PLT32\t"
+                   "_ZN7isoline11interpreter11callThroughEv-0x4\n  59:\tmov    (%rcx,%rdx,1),%r11d\n  5d:\tret\n")
+        sections = {check.handlerSection(1): handler, through: "   0:\tmov    (%rcx,%rdx,1),%r11d\n   4:\tret\n"}
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]), [])
+        sections[through] = "   0:\tmov    (%rcx,%rsi,1),%r11d\n   4:\tret\n"
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]),
+                         ["I32Load: an access through the memory's base no sign select masks, at "
+                          "0: mov (%rcx,%rsi,1), %r11d"])
+
+    def test_a_call_the_assembler_names_by_its_section_is_traced(self):
+        # A call of a local isoline function (a .part clone) is relocated against its section: traced as a callee,
+        # where the section's label names an isoline function; another's (the C++ library's) is not.
+        caller = ("  50:\tmov    %rcx,%rdi\n  53:\tcall   58 <x>\n\t\t\t54: R_X86_64_PLT32\t.text+0x1c\n"
+                  "  58:\tcmovns %r10,%rdx\n  5c:\tmov    (%rcx,%rdx,1),%r11d\n  60:\tret\n")
+        local = ("0000000000000020 <_ZN7isoline7runtime5Store6memoryEj.part.0>:\n"
+                 "  20:\tmov    (%rdi),%eax\n  22:\tret\n")
+        sections = {check.handlerSection(1): caller, ".text": local}
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]),
+                         ["I32Load: an access through the memory's base no sign select masks, at 20: mov (%rdi), %eax"])
+        sections[".text"] = local.replace("_ZN7isoline7runtime5Store6memoryEj.part.0", "_ZNSt6vectorImE9push_backEv")
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]), [])
+
+    def test_object_code_follows_a_branch_into_its_own_objects_cold_part(self):
+        # Two objects, each with a .text.unlikely: the cold part a jump of callFunction() goes to is its own object's,
+        # found by its section symbol or by the *.cold symbol, and the function by its symbol in .text.
+        def disassembly(body):
+            return f"\nobject:     file format elf64-x86-64\n\nDisassembly of section x:\n\n0000000000000000 <f>:\n{body}"
+        outputs = {
+            ("-h", "a.o"): "  0 .text  1\n  1 .text.unlikely 1\n",
+            ("-h", "b.o"): "  0 .text  1\n  1 .text.unlikely 1\n",
+            ("-t", "a.o"): ("0000000000000010 g     F .text\t0000000000000020 _ZN7isoline1fEv\n"
+                            "0000000000000004 l     F .text.unlikely\t0000000000000008 _ZN7isoline1fEv.cold\n"),
+            ("-t", "b.o"): "",
+            ("-dr", "--no-show-raw-insn", "-j", ".text", "a.o"): disassembly(
+                "  10:\tcmovns %r10,%rdx\n  14:\tjmp    19 <f+0x9>\n\t\t\t15: R_X86_64_PC32\t.text.unlikely\n"),
+            ("-dr", "--no-show-raw-insn", "-j", ".text.unlikely", "a.o"): disassembly(
+                "   4:\tmov    (%rcx,%rdx,1),%eax\n   8:\tret\n"),
+            ("-dr", "--no-show-raw-insn", "-j", ".text.unlikely", "b.o"): disassembly(
+                "   4:\tmov    (%rcx,%rsi,1),%eax\n   8:\tret\n"),
+        }
+        code = check.ObjectCode(lambda *command: outputs.get(command, ""), ["b.o", "a.o"], "b.o")
+        place = code.function(".text._ZN7isoline1fEv")
+        self.assertEqual((place.origin, place.address, place.function), (("a.o", ".text"), 0x10, "_ZN7isoline1fEv"))
+        cold = code.locate(place.origin, ".text.unlikely", 4)
+        self.assertEqual((cold.origin, cold.function), (("a.o", ".text.unlikely"), "_ZN7isoline1fEv.cold"))
+        self.assertEqual(code.locate(place.origin, "_ZN7isoline1fEv.cold", 0).address, 4)
+        self.assertIsNone(code.locate(place.origin, ".text.unlikely", 6))
+        verdict = check.placeVerdict(code, place, base=frozenset({"rcx"}))
+        self.assertTrue(verdict.proves())
 
     def test_a_function_whose_address_the_trace_takes_counts(self):
         # GCC's switch hands runOutOfLine<Id>() to the runStep() it jumps to.

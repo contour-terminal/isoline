@@ -458,7 +458,22 @@ spills that compute from them. A select on the trap's path, one on equality or a
 memories, `std::min()`), or one whose value no access reads proves nothing. A callee proves it from the arguments
 the caller tainted: GCC 14 calls `storeLittleEndian()` out of line with the masked address, and GCC's switch hands
 `runOutOfLine<Id>()` to the `runStep()` it jumps to; a callee outside a section of its own (an ordinary function,
-`storeReference()`) is read by its symbol. What a row must show:
+`storeReference()`) is read by its symbol, in its section's whole disassembly. How a path goes on, in an object
+whose branches await their relocations:
+
+- **A branch by relocation against a function symbol is a tail call**, conditional or not (`jmp callThrough`,
+  `jmp memmove`, `jne` to a function): the callee is traced with the registers it is handed, and a conditional one's
+  fall-through goes on unclobbered.
+- **A branch by relocation against a section symbol or a `*.cold` part stays in the function.** GCC's hot/cold split
+  leaves such jumps between `.text` and `.text.unlikely` (`.text.unlikely+0x394`, `.text+0x3b21`, the assembler naming
+  a local target by its section): the script follows each into that section of the same object, with every register's
+  taint and the base's. So are a direct branch past the disassembled function into its own section, and a call
+  relocated against a section where the function there is isoline's own (a `.part` or `.isra` clone). GCC 16's
+  `callFunction.cold`, which the indirect calls reach, is traced so; `threadedDispatch.cold` is the contract check of
+  the loop's entry, which no row's path passes.
+- **A branch or call whose code is not found in the objects is a finding**: nothing past it is proven.
+
+What a row must show:
 
 - **A masked access.** Such a register forms the address of a load or a store, or every address and the count of
   a `memset`, `memmove` or `memcpy` call: a call whose count is unmasked writes or reads past the masked range.
