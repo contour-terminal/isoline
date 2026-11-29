@@ -13,4 +13,9 @@ namespace isoline::cache::testing
 ///         and Windows do; Wine refuses it (Access), which D12 makes a store failure, not a torn entry.
 [[nodiscard]] bool renameReplacesAnOpenFile() noexcept;
 
+/// A bool because the name asks the question.
+/// @return Whether a rename or a removal refused with Access means another program holds the file open:
+///         on Windows (a sharing violation) it does; on POSIX, EACCES is a real denial of permission.
+[[nodiscard]] bool accessRefusalIsContention() noexcept;
+
 } // namespace isoline::cache::testing

@@ -2,6 +2,7 @@
 //
 // A storage on a native POSIX directory: the modes it creates and refuses, a FIFO and a link planted where
 // an entry belongs, and the user's links above the cache directory.
+#include <core/fs/FsError.hpp>
 #include <core/testing/ScopedTempDir.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -177,4 +178,32 @@ TEST_CASE("DirectoryStorage.linksAboveTheBaseAreFollowed")
     REQUIRE_FALSE(linked.has_value());
     CHECK(linked.error().code == StorageErrorCode::NotADirectory);
     CHECK(linked.error().path == "linked");
+}
+
+TEST_CASE("DirectoryStorage.permissionDenialIsNoContention")
+{
+    // EACCES on POSIX is a directory the user may not write, never another program holding the entry: a
+    // replacement and a removal refused for it are Io, and the entry stays.
+    if (::geteuid() == 0)
+        SKIP("root writes every directory whatever its mode");
+    auto const directory = core::testing::ScopedTempDir { "isoline-storage" };
+    auto native = NativeStorage { directory.path() };
+    REQUIRE(native.storage.has_value());
+    REQUIRE(native.fixture.run((*native.storage)->write(keyNumbered(7), contentsOf(4, 7))).has_value());
+    auto const objects = directory.path() / "isoline" / "objects";
+    REQUIRE(::chmod(objects.c_str(), 0500) == 0);
+    auto const written = native.fixture.run((*native.storage)->write(keyNumbered(7), contentsOf(4, 8)));
+    auto const removed = native.fixture.run((*native.storage)->remove(keyNumbered(7)));
+    REQUIRE(::chmod(objects.c_str(), 0700) == 0);
+
+    REQUIRE_FALSE(written.has_value());
+    CHECK(written.error().code == StorageErrorCode::Io);
+    REQUIRE(written.error().cause.has_value());
+    CHECK(written.error().cause->code == core::fs::FsErrorCode::Access);
+    REQUIRE_FALSE(removed.has_value());
+    CHECK(removed.error().code == StorageErrorCode::Io);
+    auto const read = native.fixture.run((*native.storage)->read(keyNumbered(7), Unlimited));
+    REQUIRE(read.has_value());
+    CHECK(*read == std::optional { contentsOf(4, 7) });
+    CHECK(std::filesystem::is_empty(directory.path() / "isoline" / "tmp"));
 }

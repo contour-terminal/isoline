@@ -33,6 +33,13 @@ namespace isoline::cache
 /// place is a miss, never its target's bytes, never a hang). Its operations may be called concurrently (it
 /// serializes its draws from @c random, which need not be thread-safe), and may run concurrently with
 /// another storage's, in this process or another, on the same directory.
+///
+/// Concurrent operations call the descriptors it holds concurrently: openAt(), statAt(), setTimesAt(),
+/// renameAt(), unlinkFileAt() and readDirectory() of objects/ and tmp/, each on a stream or a child of its
+/// own. core-fs's IDescriptor states no guarantee for that; the storage relies on what its implementations
+/// do: the native ones make each call one system call on the held handle and keep no state between calls
+/// but the append lock, which they lock, and the in-memory model locks its state. Serializing them here
+/// would hold a lock across an await. DirectoryStorage.oneStorageServesManyThreads checks it under TSan.
 class DirectoryCacheStorage final: public ICacheStorage
 {
     /// Admits only open() to the constructor.
@@ -121,7 +128,8 @@ class DirectoryCacheStorage final: public ICacheStorage
     /// @param directory One of the cache directory's directories.
     /// @param name The entry in it a rename or a removal was refused for.
     /// @param cause What refused it.
-    /// @return Contended where another program holds the entry open (Busy, Access), else an Io error.
+    /// @return Contended where detail::contendedErrors() names the refusal (another program holds the entry
+    ///         open), else an Io error.
     [[nodiscard]] StorageError refusalOf(StorageDirectory directory,
                                          std::string const& name,
                                          core::fs::FsError cause) const;

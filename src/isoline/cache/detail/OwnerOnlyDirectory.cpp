@@ -59,6 +59,10 @@ Task<std::expected<void, DirectoryFailure>> checkOwnerOnly(IDescriptor* handle, 
     auto const stat = co_await handle->stat();
     if (!stat)
         co_return refuse(DirectoryRefusal::Unstatable, std::move(path), stat.error());
+    // A directory the walk opened is one (OpenFlags::Directory with NoFollow opens nothing else); a base
+    // the caller opened may not be.
+    if (stat->type != core::fs::DescriptorType::Directory)
+        co_return refuse(DirectoryRefusal::NotADirectory, std::move(path));
     if (auto const refusal = accessRefusalOf(stat->access))
         co_return refuse(*refusal, std::move(path));
     co_return std::expected<void, DirectoryFailure> {};
@@ -67,7 +71,6 @@ Task<std::expected<void, DirectoryFailure>> checkOwnerOnly(IDescriptor* handle, 
 Task<std::expected<std::unique_ptr<IDescriptor>, DirectoryFailure>> openOwnerOnlyDirectory(
     IDescriptor* parent, std::string name, std::string path, Judgement judgement)
 {
-    // That it is a directory, the open decides: OpenFlags::Directory with NoFollow opens nothing else.
     auto opened =
         co_await parent->openAt(SymlinkPolicy::NoFollow, name, OpenFlags::Directory, DirectoryRights);
     auto created = false;
