@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-// Executable memory before P7 (P5 Decision "Executable memory before P7"): generated code is copied into
-// pages mapped read-write, which are then sealed read-execute, so that no page is ever writable and
-// executable at once. The interface is the seam: P7's platform code memory (W^X toggles, MAP_JIT, Windows
-// CFG, the instruction-cache maintenance a non-x86-64 core needs) implements the same ICodeMemory. The
-// platform's half of PortableCodeMemory is CMake-selected (CodeMemoryPosix.cpp, CodeMemoryWindows.cpp).
+// Executable memory: generated code is sealed into pages that are never writable and executable at once, by
+// the platform's own sequence (PlatformCodeMemory.hpp: MAP_JIT on macOS, PROT_BTI on Linux arm64, Windows
+// CFG and unwind tables). The interface is the seam both code generators seal through, and a test can stand
+// in for.
 
 #include <cstddef>
 #include <cstdint>
@@ -13,18 +12,65 @@
 #include <memory>
 #include <span>
 
+#include <isoline/compiler/IndirectTargets.hpp>
+
+namespace isoline::platform
+{
+class IVirtualMemory;
+} // namespace isoline::platform
+
 namespace isoline::execution
 {
+
+// Which landing pads code carries, and the alignment of its call targets: what the Compiler emits.
+using compiler::BranchTargetEnforcement;
+using compiler::CallTargetAlignment;
+using compiler::LastBranchTargetEnforcement;
+
+/// Whether sealed code's landing pads are enforced.
+enum class BranchTargetState : uint8_t
+{
+    NotRequested, ///< The code asked for no enforcement (BranchTargetEnforcement::None).
+    Enforced,     ///< Its pages enforce the pads (PROT_BTI): a branch elsewhere faults.
+    /// Asked for, but not enforced: a platform without it, a processor without HWCAP2_BTI, or a kernel that
+    /// refused PROT_BTI (EINVAL). The pads are there; nothing checks them.
+    Unenforced,
+};
+
+/// The last BranchTargetState enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastBranchTargetState = BranchTargetState::Unenforced;
+
+/// What to seal: the code and what the platform must know of it.
+struct SealRequest
+{
+    /// The code; empty code is sealed too, as one granule holding nothing.
+    std::span<std::byte const> code {};
+    /// The offsets into code that host code calls indirectly (the entry trampoline): each a multiple of
+    /// CallTargetAlignment and within code (checked). Under Control Flow Guard, the only valid call targets.
+    std::span<uint32_t const> callTargets {};
+    /// The unwind table inside code (Windows RUNTIME_FUNCTIONs and their unwind blobs), registered once
+    /// sealed; empty for none. Within code (checked).
+    std::span<std::byte const> unwindTable {};
+    /// Which landing pads the code carries.
+    BranchTargetEnforcement branchTargets = BranchTargetEnforcement::None;
+};
 
 /// Why code could not be sealed.
 enum class CodeMemoryError : uint8_t
 {
-    MapRefused,     ///< The system refused the read-write pages (out of address space or memory).
-    ProtectRefused, ///< The system refused to make them read-execute.
+    MapRefused,                  ///< The system refused the pages (out of address space or memory).
+    ProtectRefused,              ///< The system refused to change their protection.
+    InstructionCacheSyncRefused, ///< Making the code visible to instruction fetch was refused.
+    ControlFlowGuardRefused,     ///< Marking its call targets valid was refused.
+    UnwindRegistrationRefused,   ///< Registering its unwind table was refused.
+    Unavailable,                 ///< The platform generates no code (CodeMemoryKind::Unavailable).
     /// The fault handler's registry holds as many modules' guard-page code as it may (CodeRegistry: Full):
     /// the code could not be registered, so it is not handed out.
     RegistryFull,
 };
+
+/// The last CodeMemoryError enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastCodeMemoryError = CodeMemoryError::RegistryFull;
 
 /// Code sealed into executable memory, unmapped when destroyed. Its bytes never change.
 class ISealedCode
@@ -34,6 +80,17 @@ class ISealedCode
 
     /// The code: the bytes seal() was given, at the address they run at.
     [[nodiscard]] virtual std::span<std::byte const> code() const noexcept = 0;
+
+    /// Whether its landing pads are enforced.
+    [[nodiscard]] virtual BranchTargetState branchTargets() const noexcept = 0;
+
+    /// Context-synchronizes the calling thread, so that it may execute the code the sealing thread made
+    /// visible (arm64 isb; nothing where instruction fetch is coherent): what a thread does before it first
+    /// reaches the code other than through the trampoline (CompiledExecutor::prepareInstance()). An
+    /// embedder's own ICodeMemory must implement it on arm64, where instruction fetch is not coherent with
+    /// the sealing thread's stores (an `isb`, as platform::IInstructionCache::synchronizeThisThread() does):
+    /// a thread that skips it may run stale instructions. Where fetch is coherent (x86-64) it may do nothing.
+    virtual void synchronizeThisThread() const noexcept = 0;
 
   protected:
     ISealedCode() = default;
@@ -49,13 +106,14 @@ class ICodeMemory
   public:
     virtual ~ICodeMemory() = default;
 
-    /// Maps @p bytes read-write, copies them, then seals read-execute: never writable and executable at once.
-    /// On success the code is ready for instruction fetch on every core (see Decision "Executable memory";
-    /// amended for P6, 2026-11-26: F5).
-    /// @param bytes The code; empty code is sealed too, as one page holding nothing.
-    /// @return The sealed code; or why the system refused.
+    /// Maps pages, copies @p request's code in and seals them executable, never writable and executable at
+    /// once. On success the code is executable by every thread of the process (amended for P6,
+    /// 2026-11-26: F5), each thread having synchronized itself (ISealedCode::synchronizeThisThread(), or
+    /// the trampoline's isb).
+    /// @param request The code and what the platform must know of it.
+    /// @return The sealed code; or why the system refused, with nothing left mapped.
     [[nodiscard]] virtual std::expected<std::unique_ptr<ISealedCode>, CodeMemoryError> seal(
-        std::span<std::byte const> bytes) = 0;
+        SealRequest const& request) = 0;
 
   protected:
     ICodeMemory() = default;
@@ -65,26 +123,9 @@ class ICodeMemory
     ICodeMemory& operator=(ICodeMemory&&) = default;
 };
 
-/// The portable code memory: anonymous pages mapped read-write, filled, then protected read-execute
-/// (mmap and mprotect, or VirtualAlloc and VirtualProtect with FlushInstructionCache). It does no other
-/// instruction-cache maintenance, so it meets seal()'s contract only where instruction fetch is coherent with
-/// data writes (x86-64); elsewhere it is a test vehicle until P7's code memory replaces it. Stateless: one
-/// serves every engine.
-class PortableCodeMemory final: public ICodeMemory
-{
-  public:
-    [[nodiscard]] std::expected<std::unique_ptr<ISealedCode>, CodeMemoryError> seal(
-        std::span<std::byte const> bytes) override;
-};
-
-/// The bytes @p bytes take as whole pages of @p pageBytes: at least one page.
-/// @param bytes The code's size.
-/// @param pageBytes The page size, a power of two.
-/// @return The mapping's size.
-[[nodiscard]] constexpr std::size_t mappedBytesOf(std::size_t bytes, std::size_t pageBytes) noexcept
-{
-    auto const wanted = bytes == 0 ? std::size_t { 1 } : bytes;
-    return (wanted + pageBytes - 1) & ~(pageBytes - 1);
-}
+/// What builds a code memory over a virtual memory, as execution::makeSystemCodeMemory() builds the system's
+/// (EngineConfig::codeMemoryFactory): the code memory; or why it could not be built.
+using CodeMemoryFactory = std::expected<std::shared_ptr<ICodeMemory>, CodeMemoryError> (*)(
+    std::shared_ptr<platform::IVirtualMemory> virtualMemory);
 
 } // namespace isoline::execution

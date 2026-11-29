@@ -5,6 +5,7 @@
 #include <expected>
 #include <memory>
 #include <optional>
+#include <span>
 
 #include <isoline/compiler/CompiledCode.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
@@ -22,6 +23,14 @@ namespace isoline::execution
 /// @param code Compiled code.
 /// @return Whether CompiledModuleCode::create() registers it.
 [[nodiscard]] bool needsRegistration(compiler::CompiledCode const& code) noexcept;
+
+/// What sealing @p code, the bytes of @p compiled, asks of the platform: its call targets (the entry
+/// trampoline) and the landing pads it carries.
+/// @param compiled The code's metadata.
+/// @param code Its bytes: compiled's own, or the compile's code buffer (compiler::ICodeSealer).
+/// @return The request, which refers into both.
+[[nodiscard]] SealRequest sealRequestOf(compiler::CompiledCode const& compiled,
+                                        std::span<std::byte const> code) noexcept;
 
 /// A module's compiled code sealed for running: what the compiled engine's instances hold as their
 /// runtime::ModuleCode (ModuleInstance::code), made once per module and shared by every instance of it in any
@@ -80,6 +89,15 @@ class CompiledModuleCode final: public runtime::ModuleCode
 
     /// The entry adapter of the function of code index @p codeIndex (Require: one of the module's).
     [[nodiscard]] void const* adapter(uint32_t codeIndex) const;
+
+    /// Whether the platform enforces the landing pads the code carries (CompiledCode::branchTargets), as it
+    /// sealed them: a property of the sealing, not of the bytes, so the same code may be Enforced on one
+    /// kernel and Unenforced on another.
+    /// @return NotRequested for code without pads; else Enforced or Unenforced.
+    [[nodiscard]] BranchTargetState branchTargets() const noexcept;
+
+    /// Context-synchronizes the calling thread, so that it may execute the code (ISealedCode).
+    void synchronizeThisThread() const noexcept;
 
     /// What lies at @p offset of the sealed code (Require: within it).
     [[nodiscard]] void const* at(uint64_t offset) const;

@@ -123,8 +123,8 @@ using interpreter::bestDispatch;
 using interpreter::Dispatch;
 using interpreter::isAvailable;
 
-// --- The compiled engine (EngineConfig::cpuFeatures, ::compile, ::spectre, ::codeMemory, ::cpuProbe,
-// ::stackBounds, ::nativeStackBytes) ---
+// --- The compiled engine (EngineConfig::cpuFeatures, ::compile, ::spectre, ::codeMemory,
+// ::codeMemoryFactory, ::cpuProbe, ::stackBounds, ::nativeStackBytes) ---
 using compiler::compiledFeatures;
 /// What an embedder cancels a load with (Engine::load()): cancel() from any thread stops the compile at its
 /// next poll, and the load is refused CompileRefused with CompileErrorCode::Cancelled.
@@ -135,15 +135,18 @@ using compiler::CompileLimits;
 using compiler::SpectreGuard;
 using compiler::machine::CpuFeature;
 using compiler::machine::CpuFeatures;
+using execution::BranchTargetEnforcement;
+using execution::BranchTargetState;
 using execution::CodeMemoryError;
+using execution::CodeMemoryFactory;
 using execution::HostCpuFeatureProbe;
 using execution::hostFrameRule;
 using execution::ICodeMemory;
 using execution::ICpuFeatureProbe;
 using execution::ISealedCode;
 using execution::IStackBounds;
-using execution::PortableCodeMemory;
 using execution::requiredNativeStack;
+using execution::SealRequest;
 using execution::StackBoundsError;
 using execution::ThreadStackBounds;
 

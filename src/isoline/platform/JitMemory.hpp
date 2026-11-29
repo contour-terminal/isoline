@@ -13,6 +13,11 @@
 #include <isoline/platform/Platform.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 
+namespace isoline::execution
+{
+class PlatformCodeMemory;
+} // namespace isoline::execution
+
 namespace isoline::platform
 {
 
@@ -234,8 +239,9 @@ namespace testing
 ///
 /// Scopes cannot nest: the inner one's end would restore Execute under the outer one, and no per-thread
 /// state exists to count them (Isoline keeps none, thread_local included). So no caller can make one at
-/// will: the constructor takes a Key, which only the platform code memory's seal (one scope around its
-/// copy) and the test helpers (testing::JitWriteScopeKeys) can make.
+/// will: the constructor takes a Key, which only the platform code memory's seal
+/// (execution::PlatformCodeMemory, one scope around its copy) and the test helpers
+/// (testing::JitWriteScopeKeys) can make.
 ///
 /// A scope ends on the thread that opened it (checked): ended on another (a coroutine resumed elsewhere
 /// across a co_await, say), it could restore only that thread's view and would leave its opener writable,
@@ -247,7 +253,8 @@ class JitWriteScope
     class Key
     {
         Key() noexcept = default;
-        // Task 3 adds the platform code memory's seal here, its one other maker.
+        // The platform code memory's seal, around its one copy, and the test helpers.
+        friend class execution::PlatformCodeMemory;
         friend struct testing::JitWriteScopeKeys;
     };
 

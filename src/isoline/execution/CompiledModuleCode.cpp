@@ -22,13 +22,23 @@ bool needsRegistration(compiler::CompiledCode const& code) noexcept
     return code.config.boundsMode == compiler::BoundsMode::GuardPages && !code.faultSites.empty();
 }
 
+SealRequest sealRequestOf(compiler::CompiledCode const& compiled, std::span<std::byte const> code) noexcept
+{
+    // The trampoline is the one address host code calls indirectly: under Control Flow Guard, the only valid
+    // call target (P7 Task 4 moves it into CompiledCode::callTargets).
+    auto const callTargets = code.empty() ? std::span<uint32_t const> {}
+                                          : std::span<uint32_t const> { &compiled.trampolineOffset, 1 };
+    // The landing pads the code carries, which the platform enforces where it can (branchTargets()).
+    return SealRequest { .code = code, .callTargets = callTargets, .branchTargets = compiled.branchTargets };
+}
+
 std::expected<std::shared_ptr<CompiledModuleCode const>, CodeMemoryError> CompiledModuleCode::create(
     std::shared_ptr<compiler::CompiledCode const> code,
     ICodeMemory& memory,
     std::shared_ptr<FaultHandler> const& handler)
 {
     Require(code != nullptr && code->code.size() == code->codeBytes);
-    auto sealed = memory.seal(code->code);
+    auto sealed = memory.seal(sealRequestOf(*code, code->code));
     if (!sealed)
         return std::unexpected { sealed.error() };
     return create(std::move(code), std::move(*sealed), handler);
@@ -96,6 +106,16 @@ void const* CompiledModuleCode::adapter(uint32_t codeIndex) const
 {
     Require(codeIndex < _code->adapterOffsets.size());
     return at(_code->adapterOffsets[codeIndex]);
+}
+
+BranchTargetState CompiledModuleCode::branchTargets() const noexcept
+{
+    return _sealed->branchTargets();
+}
+
+void CompiledModuleCode::synchronizeThisThread() const noexcept
+{
+    _sealed->synchronizeThisThread();
 }
 
 void const* CompiledModuleCode::at(uint64_t offset) const

@@ -19,6 +19,7 @@
 #include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/FaultHandlerAccess.hpp>
+#include <isoline/execution/testing/SystemCodeMemory.hpp>
 #include <isoline/platform/ThisPlatform.hpp>
 #include <isoline/platform/testing/FakeFaultInterception.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
@@ -82,13 +83,20 @@ class RecordingSealedCode final: public ISealedCode
 
     [[nodiscard]] std::span<std::byte const> code() const noexcept override { return _inner->code(); }
 
+    [[nodiscard]] isoline::execution::BranchTargetState branchTargets() const noexcept override
+    {
+        return _inner->branchTargets();
+    }
+
+    void synchronizeThisThread() const noexcept override { _inner->synchronizeThisThread(); }
+
   private:
     std::unique_ptr<ISealedCode> _inner;
     std::shared_ptr<FaultHandler const> _handler;
     std::vector<std::string>* _log;
 };
 
-/// The portable code memory, its sealed code recording its unmap.
+/// The system's code memory, its sealed code recording its unmap.
 class RecordingCodeMemory final: public ICodeMemory
 {
   public:
@@ -98,16 +106,16 @@ class RecordingCodeMemory final: public ICodeMemory
     }
 
     [[nodiscard]] std::expected<std::unique_ptr<ISealedCode>, CodeMemoryError> seal(
-        std::span<std::byte const> bytes) override
+        isoline::execution::SealRequest const& request) override
     {
-        return _inner.seal(bytes).transform([this](std::unique_ptr<ISealedCode> sealed) {
-            return std::unique_ptr<ISealedCode> { std::make_unique<RecordingSealedCode>(
-                std::move(sealed), _handler, *_log) };
-        });
+        return isoline::execution::testing::systemCodeMemory().seal(request).transform(
+            [this](std::unique_ptr<ISealedCode> sealed) {
+                return std::unique_ptr<ISealedCode> { std::make_unique<RecordingSealedCode>(
+                    std::move(sealed), _handler, *_log) };
+            });
     }
 
   private:
-    isoline::execution::PortableCodeMemory _inner {};
     std::shared_ptr<FaultHandler const> _handler;
     std::vector<std::string>* _log;
 };
@@ -217,14 +225,44 @@ TEST_CASE("CompiledModuleCode.guardCodeWithoutSitesTakesNoSlot")
               .has_value());
 }
 
+TEST_CASE("CompiledModuleCode.sealsTheLandingPadsItCarries")
+{
+    // The pads the compiled code carries are what the seal is asked to enforce, and what the module reports
+    // is the sealed code's state: a property of the sealing, which the platform decides.
+    if (isoline::platform::ThisPlatform.codeMemory == isoline::platform::CodeMemoryKind::Unavailable)
+        SKIP("no code can be sealed on this platform");
+    using isoline::execution::BranchTargetEnforcement;
+    using isoline::execution::BranchTargetState;
+    auto const sealed = isoline::execution::testing::compileModule(
+        *isoline::execution::testing::moduleOf(OneAccess),
+        isoline::execution::testing::hostConfig(isoline::runtime::ExecutionMode::Deterministic, {}),
+        nullptr);
+    REQUIRE(sealed.has_value());
+    CHECK((*sealed)->compiled().branchTargets == BranchTargetEnforcement::None);
+    CHECK((*sealed)->branchTargets() == BranchTargetState::NotRequested);
+    for (auto const& [carried, reported]:
+         { std::pair { BranchTargetEnforcement::None, BranchTargetState::NotRequested },
+           std::pair { BranchTargetEnforcement::ArmBti, BranchTargetState::Enforced },
+           std::pair { BranchTargetEnforcement::ArmBti, BranchTargetState::Unenforced } })
+    {
+        auto padded = (*sealed)->compiled();
+        padded.branchTargets = carried;
+        auto memory = isoline::execution::testing::BranchTargetReportingCodeMemory { reported };
+        auto const module = CompiledModuleCode::create(
+            std::make_shared<isoline::compiler::CompiledCode const>(std::move(padded)), memory, nullptr);
+        REQUIRE(module.has_value());
+        CHECK(memory.requested == std::optional { carried });
+        CHECK((*module)->branchTargets() == reported);
+    }
+}
+
 TEST_CASE("Contract.CompiledModuleCode.guardCodeNeedsAHandler", "[.contract]")
 {
     // Guard-page code sealed without the handler its faults go to: they would chain, never trap.
     auto const fake = FakeHandler {};
     auto const code = guardCode(fake.handler);
-    auto memory = isoline::execution::PortableCodeMemory {};
     isoline::runtime::testing::endAtContractViolation();
-    std::ignore = CompiledModuleCode::create(code, memory, nullptr);
+    std::ignore = CompiledModuleCode::create(code, isoline::execution::testing::systemCodeMemory(), nullptr);
     FAIL("SURVIVED");
 }
 
@@ -233,8 +271,8 @@ TEST_CASE("Contract.CompiledModuleCode.registeredExactlyWhenItNeedsIt", "[.contr
     // Guard-page code with fault sites handed out unregistered: its first fault would chain.
     auto const fake = FakeHandler {};
     auto const code = guardCode(fake.handler);
-    auto memory = isoline::execution::PortableCodeMemory {};
-    auto sealed = memory.seal(code->code);
+    auto sealed = isoline::execution::testing::systemCodeMemory().seal(
+        isoline::execution::SealRequest { .code = code->code });
     REQUIRE(sealed.has_value());
     isoline::runtime::testing::endAtContractViolation();
     std::ignore = CompiledModuleCode { code, std::move(*sealed), std::nullopt };

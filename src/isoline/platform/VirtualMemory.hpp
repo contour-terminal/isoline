@@ -28,10 +28,13 @@ enum class Protection : uint8_t
     ReadWrite,                ///< Readable and writable (committed, zeroed when first committed).
     ReadExecute,              ///< Readable and executable.
     ReadExecuteBranchTargets, ///< Readable and executable, with branch-target landing pads enforced.
+    /// Readable and executable, with no address in it a valid indirect-call target of Windows Control Flow
+    /// Guard until one is marked (IControlFlowGuard::markCallTargets()): PAGE_TARGETS_NO_UPDATE.
+    ReadExecuteMarkedCallTargets,
 };
 
 /// The last Protection enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastProtection = Protection::ReadExecuteBranchTargets;
+inline constexpr auto LastProtection = Protection::ReadExecuteMarkedCallTargets;
 
 /// Whether a protection allows one kind of access.
 enum class PageAccess : uint8_t
@@ -44,14 +47,24 @@ enum class PageAccess : uint8_t
 inline constexpr auto LastPageAccess = PageAccess::Allowed;
 
 /// Whether a protection enforces branch-target landing pads.
-enum class BranchTargetEnforcement : uint8_t
+enum class LandingPadEnforcement : uint8_t
 {
     Off, ///< Any instruction may be a branch target.
     On,  ///< Indirect branches must land on a landing pad (arm64 BTI).
 };
 
-/// The last BranchTargetEnforcement enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastBranchTargetEnforcement = BranchTargetEnforcement::On;
+/// The last LandingPadEnforcement enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastLandingPadEnforcement = LandingPadEnforcement::On;
+
+/// Which addresses of executable pages a control-flow check of indirect calls (Windows CFG) accepts.
+enum class IndirectCallTargets : uint8_t
+{
+    Every,      ///< Every one: no check, or the protection change marks them all valid (CFG's default).
+    MarkedOnly, ///< Only those marked afterwards (IControlFlowGuard::markCallTargets()).
+};
+
+/// The last IndirectCallTargets enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastIndirectCallTargets = IndirectCallTargets::MarkedOnly;
 
 /// What making pages of a reservation take a protection does to their backing memory.
 enum class Commitment : uint8_t
@@ -72,8 +85,10 @@ struct ProtectionRow
     PageAccess write = PageAccess::Denied;    ///< Whether stores succeed.
     PageAccess execute = PageAccess::Denied;  ///< Whether instruction fetch succeeds.
     /// Whether landing pads are enforced.
-    BranchTargetEnforcement branchTargets = BranchTargetEnforcement::Off;
+    LandingPadEnforcement landingPads = LandingPadEnforcement::Off;
     Commitment commitment = Commitment::Retain; ///< What it does to the pages' backing memory.
+    /// Which of its addresses are valid indirect-call targets.
+    IndirectCallTargets callTargets = IndirectCallTargets::Every;
 };
 
 /// Every Protection, at its enumerator's index.
@@ -88,7 +103,11 @@ inline constexpr auto ProtectionTable = std::to_array<ProtectionRow>({
     { .protection = Protection::ReadExecuteBranchTargets,
       .read = PageAccess::Allowed,
       .execute = PageAccess::Allowed,
-      .branchTargets = BranchTargetEnforcement::On },
+      .landingPads = LandingPadEnforcement::On },
+    { .protection = Protection::ReadExecuteMarkedCallTargets,
+      .read = PageAccess::Allowed,
+      .execute = PageAccess::Allowed,
+      .callTargets = IndirectCallTargets::MarkedOnly },
 });
 
 static_assert(meta::firstMisplacedRow<LastProtection>(ProtectionTable, &ProtectionRow::protection)
@@ -185,10 +204,11 @@ enum class VirtualMemoryError : uint8_t
     ProtectRefused,           ///< The system refused to change the protection (or to commit).
     ReleaseRefused,           ///< The system refused to release the reservation.
     BranchTargetsUnsupported, ///< ReadExecuteBranchTargets on a platform or kernel without it.
+    CallTargetsUnsupported,   ///< ReadExecuteMarkedCallTargets on a platform without Control Flow Guard.
 };
 
 /// The last VirtualMemoryError enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastVirtualMemoryError = VirtualMemoryError::BranchTargetsUnsupported;
+inline constexpr auto LastVirtualMemoryError = VirtualMemoryError::CallTargetsUnsupported;
 
 /// A failed virtual-memory call: why, and the system's own code for it.
 struct VirtualMemoryFailure
@@ -235,7 +255,8 @@ class IVirtualMemory
     /// @param protection The protection.
     /// @return Nothing; or ProtectRefused with the system's code (0 when the size does not fit the
     ///         system's size type), or BranchTargetsUnsupported when @p protection is
-    ///         ReadExecuteBranchTargets and the platform or its kernel lacks it.
+    ///         ReadExecuteBranchTargets and the platform or its kernel lacks it, or CallTargetsUnsupported
+    ///         when it is ReadExecuteMarkedCallTargets and the platform has no Control Flow Guard.
     [[nodiscard]] virtual std::expected<void, VirtualMemoryFailure> protect(
         Region region, Protection protection) noexcept = 0;
 
@@ -286,8 +307,9 @@ namespace detail
 /// The operating system's virtual memory: mmap/mprotect/madvise/munmap on POSIX, VirtualAlloc/
 /// VirtualProtect/VirtualFree on Windows (the CMake-selected VirtualMemory{Posix,Windows}.cpp).
 /// ReadExecuteBranchTargets is PROT_BTI where this build's platform row has it (Linux arm64) and
-/// BranchTargetsUnsupported, without a system call, everywhere else. Protection::None decommits by
-/// the row's DecommitKind.
+/// BranchTargetsUnsupported, without a system call, everywhere else; ReadExecuteMarkedCallTargets is
+/// PAGE_EXECUTE_READ | PAGE_TARGETS_NO_UPDATE on Windows and CallTargetsUnsupported, without a system call,
+/// everywhere else. Protection::None decommits by the row's DecommitKind.
 class SystemVirtualMemory final: public IVirtualMemory
 {
   public:

@@ -21,6 +21,7 @@ target_sources(isoline_core
             AlternateStack.hpp
             AuxiliaryVector.hpp
             ChainAction.hpp
+            ControlFlowGuard.hpp
             FaultCodes.hpp
             FaultContext.hpp
             FaultInterception.hpp
@@ -32,5 +33,6 @@ target_sources(isoline_core
             NativeFaultContext.hpp
             Platform.hpp
             PlatformTable.hpp
+            UnwindRegistration.hpp
             VirtualMemory.hpp
             "${PROJECT_BINARY_DIR}/include/isoline/platform/ThisPlatform.hpp")

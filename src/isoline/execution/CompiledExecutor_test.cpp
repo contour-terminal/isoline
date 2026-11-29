@@ -25,10 +25,19 @@
 #include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/FaultHandler.hpp>
+#include <isoline/execution/PlatformCodeMemory.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/platform/ControlFlowGuard.hpp>
 #include <isoline/platform/FaultInterception.hpp>
+#include <isoline/platform/HardwareCapabilities.hpp>
+#include <isoline/platform/InstructionCache.hpp>
+#include <isoline/platform/JitMemory.hpp>
+#include <isoline/platform/Membarrier.hpp>
+#include <isoline/platform/ThisPlatform.hpp>
+#include <isoline/platform/UnwindRegistration.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/platform/testing/RecordingInstructionCache.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -967,7 +976,7 @@ TEST_CASE("Contract.executorDescribesItself")
       public:
         [[nodiscard]] std::expected<std::unique_ptr<isoline::execution::ISealedCode>,
                                     isoline::execution::CodeMemoryError>
-        seal(std::span<std::byte const> /*bytes*/) override
+        seal(isoline::execution::SealRequest const& /*request*/) override
         {
             return std::unexpected { isoline::execution::CodeMemoryError::ProtectRefused };
         }
@@ -991,4 +1000,38 @@ TEST_CASE("Contract.executorDescribesItself")
         nullptr);
     REQUIRE_FALSE(code.has_value());
     CHECK(code.error() == isoline::execution::CodeMemoryError::ProtectRefused);
+}
+
+TEST_CASE("Contract.prepareInstanceSynchronizesTheThread")
+{
+    // A host function that instantiates mid-call reaches the new code through a shared table without
+    // re-entering the trampoline: the thread that prepares the instance synchronizes itself, once per
+    // instance, after the code memory synchronized the code once for every thread.
+    using isoline::platform::testing::InstructionCacheCall;
+    if (isoline::platform::ThisPlatform.codeMemory == isoline::platform::CodeMemoryKind::Unavailable)
+        SKIP("this platform generates no code");
+    auto virtualMemory = isoline::platform::SystemVirtualMemory {};
+    auto jitMemory = isoline::platform::SystemJitMemory {};
+    auto const membarrier = isoline::platform::makeSystemMembarrier();
+    auto cache = isoline::platform::makeSystemInstructionCache(*membarrier);
+    REQUIRE(cache.has_value());
+    auto recording = isoline::platform::testing::RecordingInstructionCache { **cache, std::nullopt };
+    auto const hardware = isoline::platform::NoHardwareCapabilities {};
+    auto controlFlowGuard = isoline::platform::NoControlFlowGuard {};
+    auto unwindRegistration = isoline::platform::NoUnwindRegistration {};
+    auto memory = isoline::execution::PlatformCodeMemory::create(
+        isoline::platform::ThisPlatform,
+        isoline::execution::CodeMemoryServices { .virtualMemory = virtualMemory,
+                                                 .jitMemory = jitMemory,
+                                                 .instructionCache = recording,
+                                                 .hardware = hardware,
+                                                 .controlFlowGuard = controlFlowGuard,
+                                                 .unwindRegistration = unwindRegistration });
+    REQUIRE(memory.has_value());
+    auto const instance = CompiledInstance::create(moduleOf("(module (func (export \"f\")))"),
+                                                   hostConfig(Production, {}),
+                                                   InstanceOptions { .codeMemory = memory->get() });
+    REQUIRE(instance.has_value());
+    CHECK(std::vector(recording.calls().begin(), recording.calls().end())
+          == std::vector { InstructionCacheCall::Synchronize, InstructionCacheCall::SynchronizeThisThread });
 }

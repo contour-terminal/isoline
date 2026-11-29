@@ -170,6 +170,9 @@ void CompiledExecutor::prepareInstance(runtime::Store& store, uint32_t moduleIns
                            moduleInstance,
                            code->function(codeIndex),
                            &prepared->context);
+    // A host function that instantiates mid-call reaches the new code through a shared table without
+    // re-entering the trampoline (and its isb): this thread synchronizes here instead.
+    code->synchronizeThisThread();
     prepared->code = std::move(code);
     if (binding.instances.size() <= moduleInstance)
         binding.instances.resize(std::size_t { moduleInstance } + 1);

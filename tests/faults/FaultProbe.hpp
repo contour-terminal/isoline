@@ -66,6 +66,9 @@ enum class ProbeExit : uint8_t
     /// guest's fault at one did not become the site's trap, so the handler could not have told the host's
     /// fault from a guest's.
     GuestFaultNotTrapped = 6,
+    /// The positive control of a scenario writing to sealed code failed: the system refused to seal it, or
+    /// the sealed code did not hold or run what was sealed.
+    CodeNotSealed = 7,
 };
 
 } // namespace isoline::faults

@@ -20,6 +20,7 @@
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
+#include <isoline/execution/testing/SystemCodeMemory.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/HostFunction.hpp>
@@ -94,7 +95,8 @@ bool hostRunsCompiledCode() noexcept
 std::expected<std::shared_ptr<CompiledModuleCode const>, compiler::CompileError> compileModule(
     validate::ValidatedModule const& module,
     compiler::CompileConfig const& config,
-    std::shared_ptr<FaultHandler> const& handler)
+    std::shared_ptr<FaultHandler> const& handler,
+    ICodeMemory* memory)
 {
     auto target = compiler::x86_64::X64Target::create(config.target);
     if (!target)
@@ -105,9 +107,10 @@ std::expected<std::shared_ptr<CompiledModuleCode const>, compiler::CompileError>
     auto compiled = compiler.compile(module);
     if (!compiled)
         return std::unexpected { compiled.error() };
-    auto memory = PortableCodeMemory {};
-    auto sealed = CompiledModuleCode::create(
-        std::make_shared<compiler::CompiledCode const>(std::move(*compiled)), memory, handler);
+    auto sealed =
+        CompiledModuleCode::create(std::make_shared<compiler::CompiledCode const>(std::move(*compiled)),
+                                   memory != nullptr ? *memory : systemCodeMemory(),
+                                   handler);
     Require(sealed.has_value());
     return std::move(*sealed);
 }
@@ -117,7 +120,7 @@ std::expected<std::unique_ptr<CompiledInstance>, compiler::CompileError> Compile
     compiler::CompileConfig const& config,
     InstanceOptions options)
 {
-    auto code = compileModule(*module, config, options.faultHandler);
+    auto code = compileModule(*module, config, options.faultHandler, options.codeMemory);
     if (!code)
         return std::unexpected { code.error() };
     return std::unique_ptr<CompiledInstance> { new CompiledInstance {

@@ -395,7 +395,7 @@ class RecordingSealer final: public isoline::compiler::ICodeSealer
   public:
     explicit RecordingSealer(isoline::runtime::ICountingArena const& arena) noexcept: _arena { arena } {}
 
-    void seal(std::span<std::byte const> code) override
+    void seal(std::span<std::byte const> code, isoline::compiler::CompiledCode const& /*compiled*/) override
     {
         sealed.emplace_back(code.begin(), code.end());
         chargedThen = _arena.charged();

@@ -20,6 +20,7 @@
 
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 namespace isoline::api
@@ -231,6 +232,12 @@ EngineIdentity const& Module::engine() const& noexcept
 std::shared_ptr<runtime::ModuleCode const> const& Module::code() const noexcept
 {
     return _contents->code;
+}
+
+execution::BranchTargetState Module::branchTargets() const noexcept
+{
+    auto const* const compiled = dynamic_cast<execution::CompiledModuleCode const*>(_contents->code.get());
+    return compiled != nullptr ? compiled->branchTargets() : execution::BranchTargetState::NotRequested;
 }
 
 std::shared_ptr<validate::ValidatedModule const> const& Module::validated() const noexcept
