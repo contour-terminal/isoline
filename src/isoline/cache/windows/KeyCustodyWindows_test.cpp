@@ -4,6 +4,7 @@
 // modes, so these cases prove something only on Windows itself: they are skipped under Wine. They are
 // hidden ([.windows-native]): CTest's isoline_cache_windows_native runs them, under the windows-native
 // label, on an elevated native runner.
+#include <core/Utf8Path.hpp>
 #include <core/fs/AccessScope.hpp>
 #include <core/fs/Descriptor.hpp>
 #include <core/testing/ScopedTempDir.hpp>
@@ -82,4 +83,18 @@ TEST_CASE("Key.elevatedCreationStaysUsable", "[.windows-native]")
     auto const stat = reloadFixture.run((*opened)->stat());
     REQUIRE(stat.has_value());
     CHECK(stat->access == core::fs::AccessScope::OwnerOnly);
+}
+
+TEST_CASE("Key.nameWindowsCannotCreateIsRefused")
+{
+    // A missing directory of the user's path whose name Windows refuses (`|` is forbidden there) is a
+    // clean refusal naming that path, never a precondition the process ends on.
+    auto const directory = core::testing::ScopedTempDir { "isoline-key" };
+    auto fixture = NativeFileSystemFixture {};
+    auto const userDirectory = directory.path() / "a|b";
+    auto const location =
+        fixture.run(isoline::cache::openUserDirectory(fixture.fileSystem(), userDirectory, { "isoline" }));
+    REQUIRE_FALSE(location.has_value());
+    CHECK(location.error().error == isoline::cache::KeyError::NotAName);
+    CHECK(location.error().path == core::pathToUtf8(userDirectory));
 }

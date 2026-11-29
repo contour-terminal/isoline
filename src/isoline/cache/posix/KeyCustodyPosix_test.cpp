@@ -222,3 +222,15 @@ TEST_CASE("Key.unwritableParentSaysSo")
     CHECK(key.error().cause->code == core::fs::FsErrorCode::Access);
     CHECK_THAT(key.error().describe(), Catch::Matchers::ContainsSubstring(".config: cannot be created"));
 }
+
+TEST_CASE("Key.backslashIsAPosixNamesOwn")
+{
+    // XDG_CONFIG_HOME=/home/u/a\b: on POSIX a backslash is a character of the name, which is missing here
+    // and so created, never a precondition the process ends on.
+    auto const directory = core::testing::ScopedTempDir { "isoline-key" };
+    auto const userDirectory = directory.path() / "a\\b";
+    auto const key = loadBelowUserDirectory(userDirectory, { "isoline" });
+    REQUIRE(key.has_value());
+    CHECK(std::filesystem::is_regular_file(userDirectory / "isoline" / "cache.key"));
+    CHECK(modeOf(userDirectory) == 0700);
+}

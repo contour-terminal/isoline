@@ -15,17 +15,23 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <new>
+#include <ranges>
 #include <span>
+#include <string>
 #include <utility>
 
 #include <isoline/cache/KeyCustody.hpp>
 #include <isoline/cache/MacKey.hpp>
 #include <isoline/cache/testing/CacheTestSupport.hpp>
+#include <isoline/cache/testing/FailingDescriptor.hpp>
 
 using isoline::cache::KeyCustodyConfig;
 using isoline::cache::loadOrCreateKey;
 using isoline::cache::MacKey;
+using isoline::cache::testing::DescriptorFaults;
+using isoline::cache::testing::FailingDescriptor;
 using isoline::cache::testing::MemoryFileSystemFixture;
 
 namespace
@@ -35,11 +41,17 @@ namespace
 /// holding them was freed.
 struct SecretWatch
 {
-    std::byte const* secret = nullptr; ///< Where the secret was drawn into; null before it is.
-    bool released = false;             ///< Whether the block holding it was freed.
-    bool wipedWhenReleased = false;    ///< Whether its bytes were all zero then.
-    bool failNextAllocation = false;   ///< Whether the next allocation throws std::bad_alloc.
-    bool failAfterTheSecret = false;   ///< Whether drawing the secret sets failNextAllocation.
+    std::byte const* secret = nullptr;   ///< Where the secret was drawn into; null before it is.
+    bool released = false;               ///< Whether the block holding it was freed.
+    bool wipedWhenReleased = false;      ///< Whether its bytes were all zero then.
+    bool failNextAllocation = false;     ///< Whether the next allocation throws std::bad_alloc.
+    bool failAfterTheSecret = false;     ///< Whether drawing the secret sets failNextAllocation.
+    std::byte const* chunk = nullptr;    ///< Where a read put the key file's bytes; null before one does.
+    bool chunkReleased = false;          ///< Whether the block holding them was freed.
+    bool chunkWipedWhenReleased = false; ///< Whether they were all zero then.
+    std::span<std::byte const> pattern;  ///< A key's bytes to look for in every block freed while scanning.
+    bool scanning = false;               ///< Whether freed blocks are looked through for the pattern.
+    std::size_t unwipedReleases = 0;     ///< How many blocks freed while scanning held the pattern.
 };
 
 /// The one watch: the allocation functions are global, so what they consult is too.
@@ -95,6 +107,15 @@ void core::testing::replacedRelease(void* storage) noexcept
             return byte == std::byte { 0 };
         });
     }
+    if (watch.chunk != nullptr && !watch.chunkReleased && watch.chunk == data)
+    {
+        watch.chunkReleased = true;
+        watch.chunkWipedWhenReleased = std::all_of(
+            watch.chunk, watch.chunk + MacKey::Bytes, [](std::byte byte) { return byte == std::byte { 0 }; });
+    }
+    if (watch.scanning && !watch.pattern.empty()
+        && !std::ranges::search(std::span<std::byte const> { data, size }, watch.pattern).empty())
+        ++watch.unwipedReleases;
     std::free(block);
 }
 
@@ -140,4 +161,43 @@ TEST_CASE("KeyWipe.theSecretIsWipedHoweverTheLoadEnds")
     }
     CHECK(watch.released);
     CHECK(watch.wipedWhenReleased);
+}
+
+TEST_CASE("KeyWipe.anExistingKeyIsWipedOnceRead")
+{
+    // The key file's bytes reach this process twice: in the block a read returns (a SecretBuffer's), and
+    // copied into the reading frame's SecretBytes. Neither is freed unwiped. The file system's own copies
+    // (the model's node, the core-cpp layers) are outside what is scanned: only blocks freed while the
+    // load runs, which none of those are, are looked through.
+    watch = SecretWatch {};
+    auto fixture = MemoryFileSystemFixture {};
+    auto content = std::string {};
+    for (auto const index: std::views::iota(0U, static_cast<unsigned>(MacKey::Bytes)))
+        content.push_back(static_cast<char>(0xc1U + index));
+    fixture.model().addDirectory("isoline");
+    fixture.makeOwnerOnly("isoline", 0700);
+    fixture.model().addFile("isoline/cache.key", content);
+    fixture.makeOwnerOnly("isoline/cache.key", 0600);
+    auto const pattern = std::as_bytes(std::span { content.data(), content.size() });
+    auto faults = std::make_shared<DescriptorFaults>();
+    faults->readObserver = [](std::string const& path, std::span<std::byte const> bytes) {
+        if (path == "isoline/cache.key" && bytes.size() == MacKey::Bytes)
+            watch.chunk = bytes.data();
+    };
+    auto root = FailingDescriptor { fixture.root(), faults };
+    auto random = isoline::cache::testing::CountingRandom { 1 };
+
+    watch.pattern = pattern;
+    watch.scanning = true;
+    {
+        auto const key =
+            fixture.run(loadOrCreateKey(root, { "isoline" }, random, fixture.clock(), KeyCustodyConfig {}));
+        CHECK(key.has_value());
+    }
+    watch.scanning = false;
+    CHECK(random.fills() == 0);
+    REQUIRE(watch.chunk != nullptr);
+    CHECK(watch.chunkReleased);
+    CHECK(watch.chunkWipedWhenReleased);
+    CHECK(watch.unwipedReleases == 0);
 }

@@ -4,6 +4,7 @@
 #include <core/Assert.hpp>
 #include <core/Utf8Path.hpp>
 #include <core/fs/AccessScope.hpp>
+#include <core/fs/PathPolicy.hpp>
 
 #include <algorithm>
 #include <array>
@@ -417,15 +418,18 @@ namespace
     /// The components that are no single name, whatever they hold.
     constexpr auto RefusedComponents = std::to_array<std::string_view>({ "", ".", ".." });
 
-    /// The characters no single name holds: separators on some system, and the end of a C string.
-    constexpr auto RefusedComponentCharacters = std::string_view { "/\\\0", 3 };
+    /// The character no name holds on any system: the end of a C string. The separators, and what else a
+    /// name may not hold, are the path policy's rows (`/` everywhere, `\\` on Windows).
+    constexpr auto EndOfString = '\0';
 
     [[nodiscard]] Task<std::expected<KeyLocation, KeyFailure>> openUserDirectoryIn(
         core::fs::IDescriptorFileSystem* fileSystem,
         std::filesystem::path userDirectory,
         std::vector<std::string> keyDirectory)
     {
-        auto path = userDirectory.lexically_normal();
+        // Not folded: the system resolves `..` and links in the part that exists. A trailing separator
+        // names no component of its own.
+        auto path = std::move(userDirectory);
         if (!path.has_filename() && path.has_relative_path())
             path = path.parent_path();
         // The names of the user's directory that do not exist yet, innermost first.
@@ -439,30 +443,45 @@ namespace
                 components.insert(components.end(),
                                   std::make_move_iterator(keyDirectory.begin()),
                                   std::make_move_iterator(keyDirectory.end()));
-                co_return KeyLocation { .base = std::move(*opened), .keyDirectory = std::move(components) };
+                co_return KeyLocation { .base = std::move(*opened),
+                                        .baseDirectory = std::move(path),
+                                        .keyDirectory = std::move(components) };
             }
+            // A name of the user's path that does not open (a backslash is a POSIX name's own character)
+            // and is none this system can create a directory by is refused by its path, whatever the open
+            // answered: it is never passed on as a component.
+            auto name = core::pathToUtf8(path.filename());
+            if (path.has_relative_path() && !isSingleName(name, core::fs::nativePathPolicy()))
+                co_return refuse(KeyError::NotAName, core::pathToUtf8(path), opened.error());
             if (opened.error().code != FsErrorCode::NoEntry || !path.has_relative_path())
                 co_return refuse(openRefusalOf(DirectoryRule, opened.error().code),
                                  core::pathToUtf8(path),
                                  opened.error());
-            missing.push_back(core::pathToUtf8(path.filename()));
+            missing.push_back(std::move(name));
             path = path.parent_path();
         }
     }
+
+    /// @return Whether @p name is a single name under the operating system's path policy.
+    [[nodiscard]] bool isNativeName(std::string const& name) noexcept
+    {
+        return isSingleName(name, core::fs::nativePathPolicy());
+    }
 } // namespace
 
-bool isSingleName(std::string_view name) noexcept
+bool isSingleName(std::string_view name, core::fs::PathPolicy const& policy) noexcept
 {
     return std::ranges::find(RefusedComponents, name) == RefusedComponents.end()
-           && name.find_first_of(RefusedComponentCharacters) == std::string_view::npos;
+           && !name.contains(EndOfString) && name.find_first_of(policy.separators) == std::string_view::npos
+           && name.find_first_of(policy.forbiddenCharacters) == std::string_view::npos;
 }
 
 Task<std::expected<KeyLocation, KeyFailure>> openUserDirectory(core::fs::IDescriptorFileSystem& fileSystem,
                                                                std::filesystem::path userDirectory,
                                                                std::vector<std::string> keyDirectory)
 {
-    Require(userDirectory.has_root_directory());
-    Require(std::ranges::all_of(keyDirectory, isSingleName));
+    Require(userDirectory.is_absolute());
+    Require(std::ranges::all_of(keyDirectory, isNativeName));
     return openUserDirectoryIn(&fileSystem, std::move(userDirectory), std::move(keyDirectory));
 }
 
@@ -472,7 +491,7 @@ Task<std::expected<MacKey, KeyFailure>> loadOrCreateKey(core::fs::IDescriptor& b
                                                         core::platform::IWallClock const& clock,
                                                         KeyCustodyConfig config)
 {
-    Require(std::ranges::all_of(keyDirectory, isSingleName));
+    Require(std::ranges::all_of(keyDirectory, isNativeName));
     return loadOrCreateKeyIn(&base, std::move(keyDirectory), &random, &clock, config);
 }
 

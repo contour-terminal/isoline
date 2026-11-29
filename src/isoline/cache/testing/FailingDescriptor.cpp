@@ -103,7 +103,10 @@ Task<FsResult<core::fs::ReadChunk>> FailingDescriptor::read(std::size_t maxBytes
         co_await _faults->hook(FaultMoment::BeforeRead, _path);
     if (auto error = spend(*_faults, FailedOperation::Read, _path))
         co_return std::unexpected { std::move(*error) };
-    co_return co_await _inner->read(maxBytes, offset);
+    auto chunk = co_await _inner->read(maxBytes, offset);
+    if (chunk && _faults->readObserver)
+        _faults->readObserver(_path, chunk->bytes);
+    co_return chunk;
 }
 
 Task<FsResult<std::size_t>> FailingDescriptor::write(std::vector<std::byte> bytes, std::uint64_t offset)
