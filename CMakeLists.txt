@@ -18,6 +18,13 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+# Isoline has no module units. From C++20 on, CMake scans every try_compile() probe for modules
+# (check_cxx_compiler_flag(), FindThreads), and where the compiler ships no clang-scan-deps
+# (FreeBSD's base clang) every probe fails, the configure stopping at core-cpp's Threads. core-cpp
+# turns scanning off only when it is the top-level project, so Isoline does it for itself.
+if(NOT DEFINED CMAKE_CXX_SCAN_FOR_MODULES)
+    set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+endif()
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 

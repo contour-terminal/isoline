@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <core/Utils.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <memory>
+#include <optional>
+#include <ranges>
+#include <set>
+#include <tuple>
+#include <utility>
+
+#include <isoline/platform/FaultContext.hpp>
+#include <isoline/platform/FaultInterception.hpp>
+#include <isoline/platform/NativeFaultContext.hpp>
+#include <isoline/platform/Platform.hpp>
+#include <isoline/platform/ThisPlatform.hpp>
+#include <isoline/platform/testing/FakeFaultContext.hpp>
+#include <isoline/platform/testing/FakeFaultInterception.hpp>
+#include <isoline/platform/testing/GuardHit.hpp>
+#include <isoline/platform/testing/SealedFaultingCode.hpp>
+
+using isoline::platform::Architecture;
+using isoline::platform::FaultKind;
+using isoline::platform::FaultOrigin;
+using isoline::platform::FaultVerdict;
+using isoline::platform::IFaultContext;
+using isoline::platform::InterceptionError;
+using isoline::platform::InterceptionState;
+using isoline::platform::systemFaultInterception;
+using isoline::platform::ThisPlatform;
+
+namespace
+{
+
+/// What a test's entry saw of a fault, in static storage: an entry is a plain function pointer.
+struct Observation
+{
+    std::size_t faults = 0;                 ///< How many faults reached the entry.
+    FaultKind kind = FaultKind::Other;      ///< The last one's kind.
+    FaultOrigin origin = FaultOrigin::Sent; ///< Its origin.
+    std::uintptr_t programCounter = 0;      ///< Its program counter.
+    std::uintptr_t faultAddress = 0;        ///< Its address.
+    std::uintptr_t addressRegister = 0;     ///< The address register's value.
+    uint8_t addressRegisterNumber = 0;      ///< Which register that is.
+    std::uintptr_t resumeAt = 0;            ///< Where the entry redirects.
+};
+
+Observation observed {};
+
+/// Records the fault and resumes at observed.resumeAt.
+FaultVerdict observe(IFaultContext& context) noexcept
+{
+    ++observed.faults;
+    observed.kind = context.kind();
+    observed.origin = context.origin();
+    observed.programCounter = context.programCounter();
+    observed.faultAddress = context.faultAddress();
+    observed.addressRegister = context.generalRegister(observed.addressRegisterNumber);
+    context.redirect(observed.resumeAt);
+    return FaultVerdict::Resume;
+}
+
+/// The registers a native context of @p architecture holds: x86-64's 16, arm64's x0 … x30 and sp.
+[[nodiscard]] std::size_t generalRegistersOf(Architecture architecture) noexcept
+{
+    switch (architecture)
+    {
+        case Architecture::X64: return 16;
+        case Architecture::Arm64: return 32;
+        case Architecture::Other: break;
+    }
+    return 0;
+}
+
+} // namespace
+
+TEST_CASE("FaultContext.registerSlotTablesAreComplete")
+{
+    // This platform's table names every register of its file, by number, each in a slot of its own (other
+    // platforms' tables: their CI jobs).
+    auto const rows = isoline::platform::registerSlotRows();
+    REQUIRE(rows.size() == generalRegistersOf(ThisPlatform.architecture));
+    auto offsets = std::set<std::size_t> {};
+    for (auto const [index, row]: core::views::enumerate(rows))
+    {
+        CHECK(std::cmp_equal(row.number, index));
+        CHECK(row.offset % sizeof(uint64_t) == 0);
+        CHECK(offsets.insert(row.offset).second);
+    }
+}
+
+TEST_CASE("FaultContext.realFaultReadsAndRedirects", "[guardpages]")
+{
+    // A load from an inaccessible page, in hand-encoded code: the entry sees a kernel fault of the system's
+    // guard-hit kind at the load, of the page, with the page in the address register, and redirects to a ret,
+    // so the call returns. Uninstalled after, every disposition is back.
+    if (ThisPlatform.codeMemory == isoline::platform::CodeMemoryKind::Unavailable)
+        SKIP("no code can be generated on this platform");
+    auto const code = isoline::platform::testing::SealedFaultingCode {};
+    auto const page = std::bit_cast<std::uintptr_t>(code.page());
+    observed =
+        Observation { .addressRegisterNumber = code.addressRegister(), .resumeAt = code.returnAddress() };
+    auto& interception = systemFaultInterception();
+    REQUIRE(interception.install(&observe).has_value());
+    std::ignore = code.load(code.page());
+    CHECK(interception.uninstall() == InterceptionState::Removed);
+
+    CHECK(observed.faults == 1);
+    // An access violation, or the bus error of the systems that raise SIGBUS for it (GuardHitTable).
+    CHECK(isoline::platform::testing::listsKind(
+        isoline::platform::testing::guardHitOf(ThisPlatform.system, ThisPlatform.architecture),
+        observed.kind));
+    CHECK(observed.kind != FaultKind::Other);
+    CHECK(observed.origin == FaultOrigin::Kernel);
+    CHECK(observed.programCounter == code.faultingInstruction());
+    CHECK(observed.faultAddress == page);
+    CHECK(observed.addressRegister == page);
+}
+
+TEST_CASE("FaultInterception.secondInstallRefuses", "[guardpages]")
+{
+    // One entry per process: a second install is refused and leaves the first in place; after uninstall,
+    // an install succeeds again.
+    auto& interception = systemFaultInterception();
+    REQUIRE(interception.install(&observe).has_value());
+    auto const second = interception.install(&observe);
+    REQUIRE_FALSE(second.has_value());
+    CHECK(second.error() == InterceptionError::AlreadyIntercepting);
+    CHECK(interception.uninstall() == InterceptionState::Removed);
+    REQUIRE(interception.install(&observe).has_value());
+    CHECK(interception.uninstall() == InterceptionState::Removed);
+    // Without an install, nothing to restore.
+    CHECK(interception.uninstall() == InterceptionState::Removed);
+}
+
+TEST_CASE("FaultInterception.fakeRecordsAndDelivers")
+{
+    // The fault handler's tests install through the fake: it records installs, refuses a second, delivers a
+    // fault to the entry, and refuses as configured.
+    auto fake = std::make_unique<isoline::platform::testing::FakeFaultInterception>();
+    REQUIRE(fake->install(&observe).has_value());
+    CHECK(fake->entry() == &observe);
+    auto const second = fake->install(&observe);
+    REQUIRE_FALSE(second.has_value());
+    CHECK(second.error() == InterceptionError::AlreadyIntercepting);
+    auto context = isoline::platform::testing::FakeFaultContext {};
+    observed = Observation { .resumeAt = 0x1234 };
+    CHECK(fake->fault(context) == FaultVerdict::Resume);
+    CHECK(context.redirectedTo == std::optional<std::uintptr_t> { 0x1234 });
+    CHECK(fake->uninstall() == InterceptionState::Removed);
+    CHECK(fake->fault(context) == FaultVerdict::Chain);
+    CHECK(fake->installs() == 2);
+    CHECK(fake->uninstalls() == 1);
+    std::unique_ptr<isoline::platform::IFaultInterception> const refusing =
+        std::make_unique<isoline::platform::testing::FakeFaultInterception>(InterceptionError::InstallRefused,
+                                                                            InterceptionState::PassThrough);
+    auto const refused = refusing->install(&observe);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error() == InterceptionError::InstallRefused);
+    CHECK(refusing->uninstall() == InterceptionState::PassThrough);
+}
