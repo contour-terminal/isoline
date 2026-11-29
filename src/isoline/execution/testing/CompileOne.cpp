@@ -4,11 +4,13 @@
 #include <core/Assert.hpp>
 #include <core/Utils.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <memory>
 #include <memory_resource>
+#include <ranges>
 #include <span>
 #include <utility>
 #include <vector>
@@ -16,11 +18,14 @@
 #include <isoline/Features.hpp>
 #include <isoline/HostTarget.hpp>
 #include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/intermediate/Operation.hpp>
+#include <isoline/compiler/machine/Target.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
+#include <isoline/runtime/Trap.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
@@ -29,6 +34,96 @@ namespace isoline::execution::testing
 
 namespace
 {
+    /// The trap codes of translation's numeric checks (NumericRules' NumericCheck): what
+    /// withoutNumericChecks() strips the trapIfs of.
+    constexpr auto NumericCheckTraps = std::to_array<runtime::TrapCode>({
+        runtime::TrapCode::IntegerDivideByZero,
+        runtime::TrapCode::IntegerOverflow,
+        runtime::TrapCode::InvalidConversionToInteger,
+    });
+
+    /// A target that rewrites each function's IR before the target it wraps selects it; every other part of
+    /// code generation is the wrapped target's.
+    class RewritingTarget final: public compiler::machine::ITarget
+    {
+      public:
+        RewritingTarget(std::unique_ptr<compiler::machine::ITarget const> inner, IrRewrite rewrite):
+            _inner { std::move(inner) }, _rewrite { std::move(rewrite) }
+        {
+        }
+
+        RewritingTarget(RewritingTarget const&) = delete;
+        RewritingTarget(RewritingTarget&&) = delete;
+        RewritingTarget& operator=(RewritingTarget const&) = delete;
+        RewritingTarget& operator=(RewritingTarget&&) = delete;
+        ~RewritingTarget() override = default;
+
+        [[nodiscard]] compiler::machine::TargetDescription const& description() const noexcept override
+        {
+            return _inner->description();
+        }
+        [[nodiscard]] compiler::machine::FrameRule frameRule() const noexcept override
+        {
+            return _inner->frameRule();
+        }
+        [[nodiscard]] compiler::machine::StackRule stackRule() const noexcept override
+        {
+            return _inner->stackRule();
+        }
+        [[nodiscard]] uint64_t codeLimit() const noexcept override { return _inner->codeLimit(); }
+        [[nodiscard]] compiler::machine::ConventionRow const& conventionRow(
+            compiler::machine::Convention convention) const override
+        {
+            return _inner->conventionRow(convention);
+        }
+        [[nodiscard]] std::span<compiler::machine::PhysicalRegister const> allocatable(
+            compiler::machine::RegisterClass registerClass) const noexcept override
+        {
+            return _inner->allocatable(registerClass);
+        }
+        [[nodiscard]] std::span<compiler::machine::OperandConstraint const> constraints(
+            uint16_t machineOpcode) const override
+        {
+            return _inner->constraints(machineOpcode);
+        }
+        [[nodiscard]] std::expected<compiler::machine::MachineFunction, compiler::CompileError> select(
+            compiler::intermediate::Function const& function,
+            compiler::machine::SelectionContext const& context) const override
+        {
+            // The Compiler hands its own function over, which it holds mutable (selectFunction()); select()
+            // sees it const by the interface alone.
+            _rewrite(const_cast<compiler::intermediate::Function&>(function));
+            return _inner->select(function, context);
+        }
+        [[nodiscard]] std::expected<void, compiler::CompileError> encode(
+            compiler::machine::MachineFunction const& function,
+            compiler::machine::FrameLayout const& frame,
+            compiler::machine::ModuleLabels const& labels,
+            compiler::machine::CodeBuffer& buffer,
+            compiler::intermediate::IInterruption const& interruption) const override
+        {
+            return _inner->encode(function, frame, labels, buffer, interruption);
+        }
+        void emitEntryAdapter(binary::FuncType const& type,
+                              compiler::machine::CodeBuffer& buffer) const override
+        {
+            _inner->emitEntryAdapter(type, buffer);
+        }
+        [[nodiscard]] uint64_t entryAdapterAreaBytes(binary::FuncType const& type) const override
+        {
+            return _inner->entryAdapterAreaBytes(type);
+        }
+        void emitEntryTrampoline(compiler::machine::CodeBuffer& buffer,
+                                 compiler::machine::CodeLabel trapExit) const override
+        {
+            _inner->emitEntryTrampoline(buffer, trapExit);
+        }
+
+      private:
+        std::unique_ptr<compiler::machine::ITarget const> _inner;
+        IrRewrite _rewrite;
+    };
+
     /// The rounding mode a store set up by @p options switches through: its own, else the C library's.
     [[nodiscard]] runtime::IRoundingMode* roundingModeOf(InstanceOptions const& options) noexcept
     {
@@ -73,15 +168,31 @@ bool hostRuns(compiler::machine::Architecture architecture) noexcept
     return HostArchitecture == architecture;
 }
 
-std::expected<std::shared_ptr<CompiledModuleCode const>, compiler::CompileError> compileModule(
-    validate::ValidatedModule const& module, compiler::CompileConfig const& config)
+void withoutNumericChecks(compiler::intermediate::Function& function)
 {
-    auto target = compiler::machine::createTarget(config.target);
-    if (!target)
-        return std::unexpected { target.error() };
+    for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+    {
+        auto const& instruction = function.instruction(index);
+        if (instruction.operation != compiler::intermediate::Operation::TrapIf)
+            continue;
+        auto const code = static_cast<runtime::TrapCode>(function.immediates(instruction.immediates)[0]);
+        if (std::ranges::contains(NumericCheckTraps, code))
+            function.remove(index);
+    }
+}
+
+std::expected<std::shared_ptr<CompiledModuleCode const>, compiler::CompileError> compileModule(
+    validate::ValidatedModule const& module, compiler::CompileConfig const& config, IrRewrite rewrite)
+{
+    auto created = compiler::machine::createTarget(config.target);
+    if (!created)
+        return std::unexpected { created.error() };
+    auto target = std::move(*created);
+    if (rewrite)
+        target = std::make_unique<RewritingTarget const>(std::move(target), std::move(rewrite));
     auto arena = runtime::CountingArena { uint64_t { 4 } << 30, *std::pmr::new_delete_resource() };
     auto const cancellation = compiler::CompileCancellation {};
-    auto const compiler = compiler::Compiler { config, **target, arena, cancellation };
+    auto const compiler = compiler::Compiler { config, *target, arena, cancellation };
     auto compiled = compiler.compile(module);
     if (!compiled)
         return std::unexpected { compiled.error() };
@@ -95,9 +206,10 @@ std::expected<std::shared_ptr<CompiledModuleCode const>, compiler::CompileError>
 std::expected<std::unique_ptr<CompiledInstance>, compiler::CompileError> CompiledInstance::create(
     std::shared_ptr<validate::ValidatedModule const> module,
     compiler::CompileConfig const& config,
-    InstanceOptions options)
+    InstanceOptions options,
+    IrRewrite rewrite)
 {
-    auto code = compileModule(*module, config);
+    auto code = compileModule(*module, config, std::move(rewrite));
     if (!code)
         return std::unexpected { code.error() };
     return std::unique_ptr<CompiledInstance> { new CompiledInstance {

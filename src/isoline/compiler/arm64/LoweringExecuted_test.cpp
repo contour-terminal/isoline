@@ -39,10 +39,15 @@
 #include <isoline/compiler/arm64/Expansion.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/intermediate/Function.hpp>
+#include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/execution/CodeMemory.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/numerics/Float.hpp>
+#include <isoline/numerics/Integer.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/Value.hpp>
@@ -50,16 +55,22 @@
 #include <isoline/text/TopLevel.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
+using isoline::compiler::intermediate::Function;
 using isoline::compiler::machine::Architecture;
+using isoline::compiler::machine::CpuFeature;
+using isoline::compiler::machine::CpuFeatures;
 using isoline::execution::testing::CompiledInstance;
 using isoline::execution::testing::compileModule;
 using isoline::execution::testing::configFor;
 using isoline::execution::testing::HarnessLimits;
 using isoline::execution::testing::hostRuns;
 using isoline::execution::testing::InstanceOptions;
+using isoline::execution::testing::IrRewrite;
 using isoline::execution::testing::moduleOf;
 using isoline::execution::testing::runReference;
+using isoline::execution::testing::withoutNumericChecks;
 using isoline::runtime::Abrupt;
+using isoline::runtime::F32;
 using isoline::runtime::F64;
 using isoline::runtime::I32;
 using isoline::runtime::I64;
@@ -72,26 +83,34 @@ namespace
 
 constexpr auto Deterministic = isoline::runtime::ExecutionMode::Deterministic;
 
-/// @p module compiled for arm64 and instantiated with @p options. On a host that runs no arm64 code the
-/// module is still compiled, so that the x86-64 coverage run lowers what only arm64 executes, and the case
-/// then skips.
-/// @param artifactBytesPerModuleByte The compile's artifact cap per module byte (CompileLimits').
+/// How compiled() compiles, beyond Deterministic code for arm64.
+struct CompileChoices
+{
+    /// The compile's artifact cap per module byte (CompileLimits').
+    uint32_t artifactBytesPerModuleByte = isoline::compiler::CompileLimits {}.artifactBytesPerModuleByte;
+    CpuFeatures features {}; ///< The CPU features the code may use (the running CPU must have them).
+    IrRewrite rewrite {};    ///< Applied to each function before selection; none for none.
+};
+
+/// @p module compiled for arm64 as @p choices say and instantiated with @p options. On a host that runs no
+/// arm64 code the module is still compiled, so that the x86-64 coverage run lowers what only arm64 executes,
+/// and the case then skips.
 [[nodiscard]] std::unique_ptr<CompiledInstance> compiled(
     std::shared_ptr<isoline::validate::ValidatedModule const> const& module,
     InstanceOptions options = {},
-    uint32_t artifactBytesPerModuleByte = isoline::compiler::CompileLimits {}.artifactBytesPerModuleByte)
+    CompileChoices choices = {})
 {
-    auto config = configFor(Architecture::Arm64, Deterministic, {});
-    config.limits.artifactBytesPerModuleByte = artifactBytesPerModuleByte;
+    auto config = configFor(Architecture::Arm64, Deterministic, choices.features);
+    config.limits.artifactBytesPerModuleByte = choices.artifactBytesPerModuleByte;
     if (!hostRuns(Architecture::Arm64))
     {
-        auto const code = compileModule(*module, config);
+        auto const code = compileModule(*module, config, std::move(choices.rewrite));
         if (!code)
             UNSCOPED_INFO("refused: " << describe(code.error()));
         REQUIRE(code.has_value());
         SKIP("the code is arm64's");
     }
-    auto instance = CompiledInstance::create(module, config, std::move(options));
+    auto instance = CompiledInstance::create(module, config, std::move(options), std::move(choices.rewrite));
     if (!instance)
         UNSCOPED_INFO("refused: " << describe(instance.error()));
     REQUIRE(instance.has_value());
@@ -113,6 +132,17 @@ constexpr auto Deterministic = isoline::runtime::ExecutionMode::Deterministic;
     if (trap == nullptr)
         return std::nullopt;
     return trap->code;
+}
+
+/// The feature sets the executed rows run under on this CPU: the baseline, and Cssc where the CPU has it, so
+/// that both a gated row (Selection.def's Requires: ctz and popcnt) and its fallback run.
+[[nodiscard]] std::vector<CpuFeatures> featureSetsOfThisCpu()
+{
+    auto sets = std::vector<CpuFeatures> { CpuFeatures {} };
+    if (hostRuns(Architecture::Arm64)
+        && isoline::execution::HostCpuFeatureProbe {}.features().contains(CpuFeature::Cssc))
+        sets.push_back(CpuFeatures {}.with(CpuFeature::Cssc));
+    return sets;
 }
 
 /// The integer edges every binary row is run over, as their bit patterns.
@@ -157,51 +187,54 @@ constexpr auto Operations = std::to_array<Operation>({
 
 TEST_CASE("Arm64Executed.integerRowsMatchTheReference")
 {
-    for (auto const type: { std::string_view { "i32" }, std::string_view { "i64" } })
-    {
-        INFO(type);
-        auto const name = std::string { type };
-        auto wat = std::string { "(module" };
-        for (auto const& operation: Operations)
+    // At the baseline and with Cssc where the CPU has it: ctz and popcnt select a gated row under Cssc.
+    for (auto const features: featureSetsOfThisCpu())
+        for (auto const type: { std::string_view { "i32" }, std::string_view { "i64" } })
         {
-            auto const twoOperands = operation.operands == 2;
-            wat += std::format(" (func (param {0}{1}) (result {2}) ({0}.{3} (local.get 0){4}))",
-                               name,
-                               twoOperands ? " " + name : std::string {},
-                               operation.isComparison ? std::string_view { "i32" } : type,
-                               operation.name,
-                               twoOperands ? " (local.get 1)" : "");
-        }
-        wat += ")";
-        auto const module = moduleOf(wat);
-        auto instance = compiled(wat);
-        auto const valueOf = [&](uint64_t bits) -> Value {
+            CAPTURE(features.contains(CpuFeature::Cssc));
+            INFO(type);
+            auto const name = std::string { type };
+            auto wat = std::string { "(module" };
+            for (auto const& operation: Operations)
+            {
+                auto const twoOperands = operation.operands == 2;
+                wat += std::format(" (func (param {0}{1}) (result {2}) ({0}.{3} (local.get 0){4}))",
+                                   name,
+                                   twoOperands ? " " + name : std::string {},
+                                   operation.isComparison ? std::string_view { "i32" } : type,
+                                   operation.name,
+                                   twoOperands ? " (local.get 1)" : "");
+            }
+            wat += ")";
+            auto const module = moduleOf(wat);
+            auto instance = compiled(module, {}, CompileChoices { .features = features });
+            auto const valueOf = [&](uint64_t bits) -> Value {
+                if (type == "i32")
+                    return I32 { static_cast<uint32_t>(bits) };
+                return I64 { bits };
+            };
+            auto values = std::vector<uint64_t> {};
             if (type == "i32")
-                return I32 { static_cast<uint32_t>(bits) };
-            return I64 { bits };
-        };
-        auto values = std::vector<uint64_t> {};
-        if (type == "i32")
-            values.assign(I32Edges.begin(), I32Edges.end());
-        else
-            values.assign(I64Edges.begin(), I64Edges.end());
-        for (auto const [index, operation]: core::views::enumerate(Operations))
-        {
-            auto const codeIndex = static_cast<uint32_t>(index);
-            for (auto const left: values)
-                for (auto const right: values)
-                {
-                    auto arguments = std::vector { valueOf(left) };
-                    if (operation.operands == 2)
-                        arguments.push_back(valueOf(right));
-                    else if (right != values.front())
-                        continue;
-                    INFO(operation.name << ' ' << left << ' ' << right);
-                    CHECK(instance->call(codeIndex, arguments)
-                          == runReference(module, codeIndex, arguments).outcome);
-                }
+                values.assign(I32Edges.begin(), I32Edges.end());
+            else
+                values.assign(I64Edges.begin(), I64Edges.end());
+            for (auto const [index, operation]: core::views::enumerate(Operations))
+            {
+                auto const codeIndex = static_cast<uint32_t>(index);
+                for (auto const left: values)
+                    for (auto const right: values)
+                    {
+                        auto arguments = std::vector { valueOf(left) };
+                        if (operation.operands == 2)
+                            arguments.push_back(valueOf(right));
+                        else if (right != values.front())
+                            continue;
+                        INFO(operation.name << ' ' << left << ' ' << right);
+                        CHECK(instance->call(codeIndex, arguments)
+                              == runReference(module, codeIndex, arguments).outcome);
+                    }
+            }
         }
-    }
     SECTION("br_table at count - 1, count and 2^32 - 1, and wrap, select and the extensions")
     {
         constexpr auto Wat = std::string_view { R"((module
@@ -430,7 +463,8 @@ TEST_CASE("Arm64Executed.hostStackPastTheImmediateReach")
                                                              .address = *address } };
     };
     // A wide signature's marshalling, a few instructions per byte of its encoding, outgrows the default cap.
-    auto instance = compiled(*module, std::move(options), 64);
+    auto instance =
+        compiled(*module, std::move(options), CompileChoices { .artifactBytesPerModuleByte = 64 });
     auto inputs = std::vector<Value> {};
     auto echoed = std::vector<Value> {};
     for (auto const index: std::views::iota(uint64_t { 0 }, uint64_t { Count }))
@@ -704,4 +738,399 @@ TEST_CASE("Arm64Frame.spillsBeyondTheImmediateRange")
     auto const arguments = std::vector<Value> { I64 { 3 } };
     CHECK(instance->call(0, arguments)
           == runReference(module, 0, arguments, InstanceOptions { .limits = limits }).outcome);
+}
+
+namespace
+{
+
+/// The f32 edges of every float lowering: both zeros, ones and infinities; a quiet, a signalling and a
+/// negative NaN with a payload; ties of nearest; each truncation's bounds and the floats beside them (2^31,
+/// 2^32, 2^63, 2^64 and the largest floats below them, −2^31 and −2^63 and the floats below them, −1 and
+/// the float above it); the smallest denormal and the largest float.
+constexpr auto F32LoweringEdges = std::to_array<uint32_t>({
+    0x0000'0000, 0x8000'0000, 0x3F80'0000, 0xBF80'0000, 0x7F80'0000, 0xFF80'0000, 0x7FC0'0000,
+    0x7FA0'0000, 0xFFC0'0001, 0x3F00'0000, 0x3FC0'0000, 0x4020'0000, 0xBF00'0000, 0xC020'0000,
+    0x3EFF'FFFF, 0x4AFF'FFFF, 0x4EFF'FFFF, 0x4F00'0000, 0x4F7F'FFFF, 0x4F80'0000, 0x5EFF'FFFF,
+    0x5F00'0000, 0x5F7F'FFFF, 0x5F80'0000, 0xCF00'0000, 0xCF00'0001, 0xDF00'0000, 0xDF00'0001,
+    0xBF7F'FFFF, 0x3F66'6666, 0xBF66'6666, 0x0000'0001, 0x7F7F'FFFF,
+});
+
+/// The f64 edges, as F32LoweringEdges's: 2^31 − 0.5 and −2^31 − 1 (exact as doubles), −2^31 − 0.5, and the
+/// largest double below 2^31 too.
+constexpr auto F64LoweringEdges = std::to_array<uint64_t>({
+    0x0000'0000'0000'0000, 0x8000'0000'0000'0000, 0x3FF0'0000'0000'0000, 0xBFF0'0000'0000'0000,
+    0x7FF0'0000'0000'0000, 0xFFF0'0000'0000'0000, 0x7FF8'0000'0000'0000, 0x7FF4'0000'0000'0000,
+    0xFFF8'0000'0000'0001, 0x3FE0'0000'0000'0000, 0x3FF8'0000'0000'0000, 0x4004'0000'0000'0000,
+    0xBFE0'0000'0000'0000, 0xC004'0000'0000'0000, 0x432F'FFFF'FFFF'FFFF, 0x41DF'FFFF'FFE0'0000,
+    0x41DF'FFFF'FFFF'FFFF, 0x41E0'0000'0000'0000, 0x41EF'FFFF'FFFF'FFFF, 0x41F0'0000'0000'0000,
+    0xC1E0'0000'0000'0000, 0xC1E0'0000'0010'0000, 0xC1E0'0000'0020'0000, 0x43DF'FFFF'FFFF'FFFF,
+    0x43E0'0000'0000'0000, 0x43EF'FFFF'FFFF'FFFF, 0x43F0'0000'0000'0000, 0xC3E0'0000'0000'0000,
+    0xC3E0'0000'0000'0001, 0xBFEF'FFFF'FFFF'FFFF, 0x3FEC'CCCC'CCCC'CCCD, 0x0000'0000'0000'0001,
+    0x7FEF'FFFF'FFFF'FFFF,
+});
+
+/// How many of the float edges a binary operation runs over before BinaryF32Edges' (or BinaryF64Edges')
+/// more: min's and max's {±0, ±1, ±inf, qNaN, sNaN}, the first eight of each table.
+constexpr auto BinaryEdgeCount = std::size_t { 8 };
+
+/// The f32 edges a binary operation runs over past the first BinaryEdgeCount, by their bits: a negative NaN,
+/// 1.5 (a tie) and the smallest denormal.
+constexpr auto BinaryF32Edges = std::to_array<uint32_t>({ 0xFFC0'0001, 0x3FC0'0000, 0x0000'0001 });
+
+/// @copydoc BinaryF32Edges
+constexpr auto BinaryF64Edges =
+    std::to_array<uint64_t>({ 0xFFF8'0000'0000'0001, 0x3FF8'0000'0000'0000, 0x0000'0000'0000'0001 });
+
+/// Whether every edge of @p binary is an edge of @p edges past its first BinaryEdgeCount.
+template <typename Bits, std::size_t Binary, std::size_t Edges>
+[[nodiscard]] constexpr bool isAmongTheLaterEdges(std::array<Bits, Binary> const& binary,
+                                                  std::array<Bits, Edges> const& edges) noexcept
+{
+    return std::ranges::all_of(binary, [&](Bits bits) {
+        return std::ranges::contains(edges | std::views::drop(BinaryEdgeCount), bits);
+    });
+}
+
+static_assert(isAmongTheLaterEdges(BinaryF32Edges, F32LoweringEdges));
+static_assert(isAmongTheLaterEdges(BinaryF64Edges, F64LoweringEdges));
+
+/// The integers a conversion from an integer and a division run over: the integer edges, 2^24 + 1 (the
+/// first integer an f32 rounds), and for i64 2^53 + 1, 2^63 + 1 and 2^64 − 1 past it.
+constexpr auto I32ConversionEdges = std::to_array<uint32_t>({ 0,
+                                                              1,
+                                                              2,
+                                                              7,
+                                                              0x7FFF'FFFF,
+                                                              0x8000'0000,
+                                                              0x8000'0001,
+                                                              0xFFFF'FFFE,
+                                                              0xFFFF'FFFF,
+                                                              0x0100'0001,
+                                                              0xFF00'0001,
+                                                              0x1234'5678 });
+
+/// @copydoc I32ConversionEdges
+constexpr auto I64ConversionEdges = std::to_array<uint64_t>({ 0,
+                                                              1,
+                                                              2,
+                                                              7,
+                                                              0xFFFF'FFFF,
+                                                              0x0100'0001,
+                                                              0x0020'0000'0000'0001,
+                                                              0x7FFF'FFFF'FFFF'FFFF,
+                                                              0x8000'0000'0000'0000,
+                                                              0x8000'0000'0000'0001,
+                                                              0xFFFF'FFFF'FFFF'FFFE,
+                                                              0xFFFF'FFFF'FFFF'FFFF,
+                                                              0x0123'4567'89AB'CDEF });
+
+/// The type of a lowering's operand or result.
+enum class EdgeType : uint8_t
+{
+    I32, ///< i32.
+    I64, ///< i64.
+    F32, ///< f32.
+    F64, ///< f64.
+};
+
+/// One operation Task 10 lowers, by its text: its operand type and count, and its result type.
+struct Lowering
+{
+    std::string_view text; ///< Its instruction.
+    EdgeType operand;      ///< Its operands' type.
+    uint8_t operands;      ///< 1 or 2.
+    EdgeType result;       ///< Its result's type.
+};
+
+/// Every Task 10 lowering, and the float comparisons (Task 8's), whose NaN case is the one to check.
+constexpr auto Lowerings = std::to_array<Lowering>({
+    { "f32.abs", EdgeType::F32, 1, EdgeType::F32 },
+    { "f32.neg", EdgeType::F32, 1, EdgeType::F32 },
+    { "f32.ceil", EdgeType::F32, 1, EdgeType::F32 },
+    { "f32.floor", EdgeType::F32, 1, EdgeType::F32 },
+    { "f32.trunc", EdgeType::F32, 1, EdgeType::F32 },
+    { "f32.nearest", EdgeType::F32, 1, EdgeType::F32 },
+    { "f32.sqrt", EdgeType::F32, 1, EdgeType::F32 },
+    { "f32.add", EdgeType::F32, 2, EdgeType::F32 },
+    { "f32.sub", EdgeType::F32, 2, EdgeType::F32 },
+    { "f32.mul", EdgeType::F32, 2, EdgeType::F32 },
+    { "f32.div", EdgeType::F32, 2, EdgeType::F32 },
+    { "f32.min", EdgeType::F32, 2, EdgeType::F32 },
+    { "f32.max", EdgeType::F32, 2, EdgeType::F32 },
+    { "f32.copysign", EdgeType::F32, 2, EdgeType::F32 },
+    { "f32.eq", EdgeType::F32, 2, EdgeType::I32 },
+    { "f32.ne", EdgeType::F32, 2, EdgeType::I32 },
+    { "f32.lt", EdgeType::F32, 2, EdgeType::I32 },
+    { "f32.gt", EdgeType::F32, 2, EdgeType::I32 },
+    { "f32.le", EdgeType::F32, 2, EdgeType::I32 },
+    { "f32.ge", EdgeType::F32, 2, EdgeType::I32 },
+    { "f64.abs", EdgeType::F64, 1, EdgeType::F64 },
+    { "f64.neg", EdgeType::F64, 1, EdgeType::F64 },
+    { "f64.ceil", EdgeType::F64, 1, EdgeType::F64 },
+    { "f64.floor", EdgeType::F64, 1, EdgeType::F64 },
+    { "f64.trunc", EdgeType::F64, 1, EdgeType::F64 },
+    { "f64.nearest", EdgeType::F64, 1, EdgeType::F64 },
+    { "f64.sqrt", EdgeType::F64, 1, EdgeType::F64 },
+    { "f64.add", EdgeType::F64, 2, EdgeType::F64 },
+    { "f64.sub", EdgeType::F64, 2, EdgeType::F64 },
+    { "f64.mul", EdgeType::F64, 2, EdgeType::F64 },
+    { "f64.div", EdgeType::F64, 2, EdgeType::F64 },
+    { "f64.min", EdgeType::F64, 2, EdgeType::F64 },
+    { "f64.max", EdgeType::F64, 2, EdgeType::F64 },
+    { "f64.copysign", EdgeType::F64, 2, EdgeType::F64 },
+    { "f64.eq", EdgeType::F64, 2, EdgeType::I32 },
+    { "f64.ne", EdgeType::F64, 2, EdgeType::I32 },
+    { "f64.lt", EdgeType::F64, 2, EdgeType::I32 },
+    { "f64.gt", EdgeType::F64, 2, EdgeType::I32 },
+    { "f64.le", EdgeType::F64, 2, EdgeType::I32 },
+    { "f64.ge", EdgeType::F64, 2, EdgeType::I32 },
+    { "i32.trunc_f32_s", EdgeType::F32, 1, EdgeType::I32 },
+    { "i32.trunc_f32_u", EdgeType::F32, 1, EdgeType::I32 },
+    { "i32.trunc_f64_s", EdgeType::F64, 1, EdgeType::I32 },
+    { "i32.trunc_f64_u", EdgeType::F64, 1, EdgeType::I32 },
+    { "i64.trunc_f32_s", EdgeType::F32, 1, EdgeType::I64 },
+    { "i64.trunc_f32_u", EdgeType::F32, 1, EdgeType::I64 },
+    { "i64.trunc_f64_s", EdgeType::F64, 1, EdgeType::I64 },
+    { "i64.trunc_f64_u", EdgeType::F64, 1, EdgeType::I64 },
+    { "i32.trunc_sat_f32_s", EdgeType::F32, 1, EdgeType::I32 },
+    { "i32.trunc_sat_f32_u", EdgeType::F32, 1, EdgeType::I32 },
+    { "i32.trunc_sat_f64_s", EdgeType::F64, 1, EdgeType::I32 },
+    { "i32.trunc_sat_f64_u", EdgeType::F64, 1, EdgeType::I32 },
+    { "i64.trunc_sat_f32_s", EdgeType::F32, 1, EdgeType::I64 },
+    { "i64.trunc_sat_f32_u", EdgeType::F32, 1, EdgeType::I64 },
+    { "i64.trunc_sat_f64_s", EdgeType::F64, 1, EdgeType::I64 },
+    { "i64.trunc_sat_f64_u", EdgeType::F64, 1, EdgeType::I64 },
+    { "f32.convert_i32_s", EdgeType::I32, 1, EdgeType::F32 },
+    { "f32.convert_i32_u", EdgeType::I32, 1, EdgeType::F32 },
+    { "f32.convert_i64_s", EdgeType::I64, 1, EdgeType::F32 },
+    { "f32.convert_i64_u", EdgeType::I64, 1, EdgeType::F32 },
+    { "f64.convert_i32_s", EdgeType::I32, 1, EdgeType::F64 },
+    { "f64.convert_i32_u", EdgeType::I32, 1, EdgeType::F64 },
+    { "f64.convert_i64_s", EdgeType::I64, 1, EdgeType::F64 },
+    { "f64.convert_i64_u", EdgeType::I64, 1, EdgeType::F64 },
+    { "f32.demote_f64", EdgeType::F64, 1, EdgeType::F32 },
+    { "f64.promote_f32", EdgeType::F32, 1, EdgeType::F64 },
+    { "i32.reinterpret_f32", EdgeType::F32, 1, EdgeType::I32 },
+    { "i64.reinterpret_f64", EdgeType::F64, 1, EdgeType::I64 },
+    { "f32.reinterpret_i32", EdgeType::I32, 1, EdgeType::F32 },
+    { "f64.reinterpret_i64", EdgeType::I64, 1, EdgeType::F64 },
+    { "i32.div_s", EdgeType::I32, 2, EdgeType::I32 },
+    { "i32.div_u", EdgeType::I32, 2, EdgeType::I32 },
+    { "i32.rem_s", EdgeType::I32, 2, EdgeType::I32 },
+    { "i32.rem_u", EdgeType::I32, 2, EdgeType::I32 },
+    { "i64.div_s", EdgeType::I64, 2, EdgeType::I64 },
+    { "i64.div_u", EdgeType::I64, 2, EdgeType::I64 },
+    { "i64.rem_s", EdgeType::I64, 2, EdgeType::I64 },
+    { "i64.rem_u", EdgeType::I64, 2, EdgeType::I64 },
+});
+
+/// The text name of @p type.
+[[nodiscard]] std::string_view textOf(EdgeType type) noexcept
+{
+    static constexpr auto Names = std::to_array<std::string_view>({ "i32", "i64", "f32", "f64" });
+    return Names[std::to_underlying(type)];
+}
+
+/// The values of @p type an operand of an operation of @p operands operands runs over: every edge, or for a
+/// binary float operation the first BinaryEdgeCount and three more.
+[[nodiscard]] std::vector<Value> edgesOf(EdgeType type, uint8_t operands)
+{
+    auto values = std::vector<Value> {};
+    // A binary float operation's pairs: min's eight, then its Binary*Edges.
+    auto const take =
+        [&]<typename Bits>(std::span<Bits const> edges, std::span<Bits const> binary, auto box) {
+            for (auto const [index, bits]: core::views::enumerate(edges))
+            {
+                if (operands == 2 && static_cast<std::size_t>(index) >= BinaryEdgeCount
+                    && !std::ranges::contains(binary, bits))
+                    continue;
+                values.emplace_back(box(bits));
+            }
+        };
+    switch (type)
+    {
+        // An integer division runs over every edge.
+        case EdgeType::I32:
+            take(std::span<uint32_t const> { I32ConversionEdges },
+                 std::span<uint32_t const> { I32ConversionEdges },
+                 [](uint32_t bits) { return Value { I32 { bits } }; });
+            break;
+        case EdgeType::I64:
+            take(std::span<uint64_t const> { I64ConversionEdges },
+                 std::span<uint64_t const> { I64ConversionEdges },
+                 [](uint64_t bits) { return Value { I64 { bits } }; });
+            break;
+        case EdgeType::F32:
+            take(std::span<uint32_t const> { F32LoweringEdges },
+                 std::span<uint32_t const> { BinaryF32Edges },
+                 [](uint32_t bits) { return Value { F32 { .bits = bits } }; });
+            break;
+        case EdgeType::F64:
+            take(std::span<uint64_t const> { F64LoweringEdges },
+                 std::span<uint64_t const> { BinaryF64Edges },
+                 [](uint64_t bits) { return Value { F64 { .bits = bits } }; });
+            break;
+    }
+    return values;
+}
+
+/// Every lowering of Lowerings, one function each in its order.
+[[nodiscard]] std::string loweringsModule()
+{
+    auto wat = std::string { "(module" };
+    for (auto const& lowering: Lowerings)
+    {
+        auto const operand = textOf(lowering.operand);
+        wat += std::format(" (func (param {0}{1}) (result {2}) ({3} (local.get 0){4}))",
+                           operand,
+                           lowering.operands == 2 ? std::format(" {}", operand) : std::string {},
+                           textOf(lowering.result),
+                           lowering.text,
+                           lowering.operands == 2 ? " (local.get 1)" : "");
+    }
+    return wat + ")";
+}
+
+/// Whose checks decide a numeric instruction's traps in a run.
+enum class TrapChecks : uint8_t
+{
+    Translation,   ///< Translation's trapIfs before it, as every compile has them.
+    LoweringAlone, ///< The backend lowering's own: translation's stripped (withoutNumericChecks()).
+};
+
+/// One way the lowerings are checked: whose checks decide, and the rewrite that leaves them deciding.
+struct TrapCheckRow
+{
+    TrapChecks checks;          ///< Whose checks decide.
+    std::string_view name;      ///< Its name, for the report.
+    void (*rewrite)(Function&); ///< The rewrite before selection; none for none.
+};
+
+/// Both ways: a lowering's own checks are dead code behind translation's in the first, so only the second
+/// shows that they trap.
+constexpr auto TrapCheckTable = std::to_array<TrapCheckRow>({
+    { .checks = TrapChecks::Translation, .name = "translation's", .rewrite = nullptr },
+    { .checks = TrapChecks::LoweringAlone, .name = "the lowering's alone", .rewrite = &withoutNumericChecks },
+});
+
+/// The trapIfs of @p function.
+[[nodiscard]] std::size_t trapIfsOf(Function const& function)
+{
+    auto count = std::size_t { 0 };
+    for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+        if (function.instruction(index).operation == isoline::compiler::intermediate::Operation::TrapIf)
+            ++count;
+    return count;
+}
+
+/// The one value of a call that returned one, or its trap.
+[[nodiscard]] std::expected<Value, TrapCode> valueOrTrap(
+    std::expected<std::vector<Value>, Abrupt> const& called)
+{
+    if (!called)
+    {
+        auto const* trap = std::get_if<Trap>(&called.error());
+        REQUIRE(trap != nullptr);
+        return std::unexpected { trap->code };
+    }
+    REQUIRE(called->size() == 1);
+    return called->front();
+}
+
+} // namespace
+
+TEST_CASE("Arm64Lowering.loweringsMatchTheReference")
+{
+    // Every float, conversion and division lowering, executed: its result's bits, or its trap, equal the
+    // reference interpreter's (numerics::'s kernels) in Deterministic mode, over every edge, at the baseline
+    // and with Cssc where the CPU has it; with translation's checks, and with the lowering's alone.
+    auto const wat = loweringsModule();
+    auto const module = moduleOf(wat);
+    for (auto const features: featureSetsOfThisCpu())
+        for (auto const& checks: TrapCheckTable)
+        {
+            CAPTURE(features.contains(CpuFeature::Cssc));
+            CAPTURE(checks.name);
+            // What the rewrite stripped: none of translation's checks may be left behind the lowering's.
+            auto stripped = std::size_t { 0 };
+            auto rewrite = IrRewrite {};
+            if (checks.rewrite != nullptr)
+                rewrite = [&stripped, strip = checks.rewrite](Function& function) {
+                    auto const before = trapIfsOf(function);
+                    strip(function);
+                    stripped += before - trapIfsOf(function);
+                    CHECK(trapIfsOf(function) == 0);
+                };
+            auto instance = compiled(module, {}, CompileChoices { .features = features, .rewrite = rewrite });
+            if (checks.checks == TrapChecks::LoweringAlone)
+                CHECK(stripped > 0);
+            for (auto const [index, lowering]: core::views::enumerate(Lowerings))
+            {
+                auto const codeIndex = static_cast<uint32_t>(index);
+                auto const values = edgesOf(lowering.operand, lowering.operands);
+                for (auto const [leftIndex, left]: core::views::enumerate(values))
+                    for (auto const [rightIndex, right]: core::views::enumerate(values))
+                    {
+                        auto arguments = std::vector { left };
+                        if (lowering.operands == 2)
+                            arguments.push_back(right);
+                        else if (rightIndex != 0)
+                            continue;
+                        // The edges by their positions in edgesOf()'s list.
+                        INFO(lowering.text << " edge " << leftIndex << ", " << rightIndex);
+                        CHECK(instance->call(codeIndex, arguments)
+                              == runReference(module, codeIndex, arguments).outcome);
+                    }
+            }
+            // The edges the plan names, against numerics:: directly.
+            auto const indexOf = [](std::string_view text) {
+                auto const found = std::ranges::find(Lowerings, text, &Lowering::text);
+                REQUIRE(found != Lowerings.end());
+                return static_cast<uint32_t>(std::ranges::distance(Lowerings.begin(), found));
+            };
+            auto const run = [&](std::string_view text, std::vector<Value> const& arguments) {
+                return valueOrTrap(instance->call(indexOf(text), arguments));
+            };
+            namespace numerics = isoline::numerics;
+            // nearest's ties go to the even neighbour.
+            for (auto const value: { 0.5F, 1.5F, 2.5F, -0.5F, -2.5F })
+            {
+                auto const argument = F32 { .bits = std::bit_cast<uint32_t>(value) };
+                CHECK(run("f32.nearest", { argument }) == Value { numerics::nearest(argument) });
+            }
+            // i32.trunc_f32_s at 2^31 − 0.5 (an f32 of 2^31), at −2^31 − 1 (an f32 of −2^31) and NaN; the f64
+            // forms of the first two, where both are exact.
+            CHECK(run("i32.trunc_f32_s", { F32 { .bits = 0x4F00'0000 } })
+                  == std::unexpected { TrapCode::IntegerOverflow });
+            CHECK(run("i32.trunc_f32_s", { F32 { .bits = 0xCF00'0000 } }) == Value { I32 { 0x8000'0000 } });
+            CHECK(run("i32.trunc_f32_s", { F32 { .bits = 0x7FC0'0000 } })
+                  == std::unexpected { TrapCode::InvalidConversionToInteger });
+            CHECK(run("i32.trunc_f64_s", { F64 { .bits = 0x41DF'FFFF'FFE0'0000 } })
+                  == Value { I32 { 0x7FFF'FFFF } });
+            CHECK(run("i32.trunc_f64_s", { F64 { .bits = 0xC1E0'0000'0020'0000 } })
+                  == std::unexpected { TrapCode::IntegerOverflow });
+            // trunc_sat at ±inf and NaN.
+            for (auto const bits:
+                 { uint32_t { 0x7F80'0000 }, uint32_t { 0xFF80'0000 }, uint32_t { 0x7FC0'0000 } })
+            {
+                auto const argument = F32 { .bits = bits };
+                CHECK(run("i32.trunc_sat_f32_s", { argument })
+                      == Value { numerics::truncSaturating<I32, int32_t>(argument) });
+                CHECK(run("i64.trunc_sat_f32_u", { argument })
+                      == Value { numerics::truncSaturating<I64, uint64_t>(argument) });
+            }
+            // f32.convert_i64_u past 2^63, at 2^64 − 1 and at 2^24 + 1: one rounding.
+            for (auto const value:
+                 { (uint64_t { 1 } << 63U) + 1, ~uint64_t { 0 }, (uint64_t { 1 } << 24U) + 1 })
+                CHECK(run("f32.convert_i64_u", { I64 { value } })
+                      == Value { numerics::convert<F32, uint64_t>(I64 { value }) });
+            // The minimum rem −1 is 0; the minimum div −1 traps, as does any division by zero.
+            CHECK(run("i32.rem_s", { I32 { 0x8000'0000 }, I32 { 0xFFFF'FFFF } }) == Value { I32 { 0 } });
+            CHECK(run("i64.rem_s", { I64 { 0x8000'0000'0000'0000 }, I64 { 0xFFFF'FFFF'FFFF'FFFF } })
+                  == Value { I64 { 0 } });
+            CHECK(run("i32.div_s", { I32 { 0x8000'0000 }, I32 { 0xFFFF'FFFF } })
+                  == std::unexpected { TrapCode::IntegerOverflow });
+            CHECK(run("i64.div_u", { I64 { 5 }, I64 { 0 } })
+                  == std::unexpected { TrapCode::IntegerDivideByZero });
+        }
 }

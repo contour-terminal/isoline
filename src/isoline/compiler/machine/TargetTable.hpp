@@ -27,7 +27,7 @@ using TargetOutcome = std::expected<std::unique_ptr<ITarget const>, CompileError
 /// compiles, and its own suites execute its code, but an engine on its host reports no backend.
 enum class EngineOffer : uint8_t
 {
-    Withheld, ///< Not offered yet: arm64 until P6 Task 13, while Tasks 10 and 11 add the last operations.
+    Withheld, ///< Not offered yet: arm64 until P6 Task 13, while Task 11 adds the last operations.
     Offered,  ///< The compiled engine uses it on its host.
 };
 

@@ -63,6 +63,9 @@ enum class Pseudo : uint8_t
     TrapIfSubject,
     /// A stub's status (a General Use, all 32 bits) other than StubSucceeded leaves through the trap exit.
     TrapIfPending,
+    /// To a trap site of its code (an Immediate) when a General Use, at its OperandWidth (an Immediate), is
+    /// zero: one cbz, which needs no flags (a division's zero divisor).
+    TrapIfZero,
     /// Terminator: to a trap site of its code (an Immediate).
     Trap,
     /// Terminator: on an I32 Use, through a jump table of count + 1 entries to one of its labels: the count
@@ -393,6 +396,8 @@ namespace pseudoRows
     inline constexpr auto TrapIfSubject =
         std::to_array({ detail::NotRead, detail::NotRead, detail::general(OperandRole::Use) });
     inline constexpr auto TrapIfPending = std::to_array({ detail::general(OperandRole::Use) });
+    inline constexpr auto TrapIfZero =
+        std::to_array({ detail::general(OperandRole::Use), detail::NotRead, detail::NotRead });
     inline constexpr auto Trap = std::to_array({ detail::NotRead });
     /// The index, then the count, the guard and the labels, none of which is read.
     inline constexpr auto Switch = std::to_array({ detail::general(OperandRole::Use), detail::NotRead });
@@ -440,6 +445,7 @@ inline constexpr auto PseudoTable = std::to_array<PseudoRow>({
     { .pseudo = Pseudo::TrapIf, .name = "TrapIf", .constraints = pseudoRows::TrapIf },
     { .pseudo = Pseudo::TrapIfSubject, .name = "TrapIfSubject", .constraints = pseudoRows::TrapIfSubject },
     { .pseudo = Pseudo::TrapIfPending, .name = "TrapIfPending", .constraints = pseudoRows::TrapIfPending },
+    { .pseudo = Pseudo::TrapIfZero, .name = "TrapIfZero", .constraints = pseudoRows::TrapIfZero },
     { .pseudo = Pseudo::Trap, .name = "Trap", .constraints = pseudoRows::Trap },
     { .pseudo = Pseudo::Switch, .name = "Switch", .constraints = pseudoRows::Switch },
     { .pseudo = Pseudo::Return, .name = "Return", .constraints = pseudoRows::Return },

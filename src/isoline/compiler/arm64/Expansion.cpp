@@ -183,6 +183,7 @@ namespace
             case Pseudo::TrapIf:
             case Pseudo::TrapIfSubject:
             case Pseudo::TrapIfPending:
+            case Pseudo::TrapIfZero:
             case Pseudo::Trap:
             case Pseudo::Switch:
             case Pseudo::Return:

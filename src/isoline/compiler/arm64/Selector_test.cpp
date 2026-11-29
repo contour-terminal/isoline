@@ -409,6 +409,7 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::Nothing: return {};
         case EmitterKind::Constant: return { { "MoveConstant" } };
         case EmitterKind::FloatConstant:
+            return { { "FmovSImmediate", "FmovDImmediate", "FmovSW", "FmovDX" } };
         case EmitterKind::CompareImmediate:
         case EmitterKind::ArithmeticImmediate: return { { form, alternate } };
         case EmitterKind::CompareZero:
@@ -420,6 +421,15 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::PopulationCount:
             return { { form }, { "CntEightBytes" }, { "AddvEightBytes" }, { "FmovWS" } };
         case EmitterKind::Multiply: return { { form } };
+        case EmitterKind::Divide: return { { "TrapIfZero" }, { form } };
+        case EmitterKind::Remainder: return { { "TrapIfZero" }, { form }, { alternate } };
+        case EmitterKind::TruncateChecked: return { { "FcmpS", "FcmpD" }, { "TrapIf" }, { form } };
+        case EmitterKind::CopySign:
+            return { { "FmovWS", "FmovXD" },
+                     { "AndImmediateW", "AndImmediateX" },
+                     { "OrrW", "OrrX" },
+                     { "FmovSW", "FmovDX" } };
+        case EmitterKind::CanonicalizeNan: return { { "FcmpS", "FcmpD" }, { "FcselS", "FcselD" } };
         case EmitterKind::Select:
         case EmitterKind::CompareSelect: return { { "CselW", "CselX", "FcselS", "FcselD" } };
         case EmitterKind::Branch: return { { form }, { alternate } };
@@ -455,6 +465,9 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
     {
         case EmitterKind::Nothing: return emitters::nothing();
         case EmitterKind::Constant:
+        case EmitterKind::FloatConstant:
+        case EmitterKind::CopySign:
+        case EmitterKind::CanonicalizeNan:
         case EmitterKind::CompareSelect:
         case EmitterKind::BitTestBranch:
         case EmitterKind::ZeroTestBranch:
@@ -475,8 +488,8 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::Switch:
         case EmitterKind::Return:
         case EmitterKind::Trap: return emitters::special(emitter.kind);
-        case EmitterKind::FloatConstant:
         case EmitterKind::UnaryPair:
+        case EmitterKind::Remainder:
         case EmitterKind::ArithmeticImmediate:
         case EmitterKind::RotateLeft:
         case EmitterKind::Select:
@@ -490,12 +503,15 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
             return emitters::shiftImmediate(
                 emitter.form, static_cast<isoline::compiler::arm64::ShiftDirection>(emitter.parameter));
         case EmitterKind::Extend: return emitters::extend(emitter.form, emitter.parameter);
+        case EmitterKind::Divide:
+            return emitters::divide(
+                emitter.form, static_cast<isoline::compiler::arm64::DivisionOverflow>(emitter.parameter));
         default: return emitters::of(emitter.kind, emitter.form);
     }
 }
 
 /// @p function's first instruction of @p from turned into @p to with @p immediates and no result: an effect
-/// no translation emits yet (a trap-if is division's, Task 10, and a table's, Task 11).
+/// on its own, with no check of translation's around it (a trap-if-subject is call_indirect's, Task 11).
 void retyped(isoline::compiler::intermediate::Function& function,
              Operation from,
              Operation to,
@@ -565,6 +581,16 @@ std::vector<Example> frameExamples()
                    code({ { 0x02, 0x40, 0x02, 0x40 }, localGet(0), { 0x0E, 0x01, 0x00, 0x01, 0x0B, 0x0B } })),
           none });
     result.push_back({ "unreachable", moduleOf(I32, I32, code({ { 0x00 } })), none });
+    // Deterministic mode's canonicalization of a NaN-producing operation's result, at each width.
+    for (auto const type: { F32, F64 })
+        result.push_back({ "a canonicalized add",
+                           moduleOf(type,
+                                    type,
+                                    code({ localGet(0),
+                                           localGet(1),
+                                           { static_cast<uint8_t>(type == F32 ? 0x92 : 0xA0) },
+                                           drop() })),
+                           deterministic() });
     // A poll and a charge away from the entry (its poll's site another), which the body runs.
     auto awayFromEntry = deterministic();
     awayFromEntry.rewrite = [](isoline::compiler::intermediate::Function& function) {
@@ -579,7 +605,7 @@ std::vector<Example> frameExamples()
             }
     };
     result.push_back({ "poll and charge in the body", moduleOf(I32, I32, code({})), awayFromEntry });
-    // The trap-ifs, from IR no operation with rows translates to yet.
+    // The trap-ifs alone: a division's and a truncation's are the numeric examples'.
     auto trapIf = none;
     trapIf.rewrite = [](isoline::compiler::intermediate::Function& function) {
         retyped(function, Operation::I32Eqz, Operation::TrapIf, { 3 });
@@ -680,7 +706,7 @@ TEST_CASE("Arm64Selector.tableIsComplete")
     for (auto const& pending: PendingOperationTable)
     {
         INFO(isoline::compiler::intermediate::nameOf(pending.operation));
-        CHECK((pending.owner == 9 || pending.owner == 10 || pending.owner == 11));
+        CHECK(pending.owner == 11);
     }
     // Every operation either has rows, its baseline last, or stands pending: never both, never neither.
     for (auto const operation:
@@ -1138,8 +1164,8 @@ TEST_CASE("Arm64Selector.pendingOperationsAreRefused")
 {
     SECTION("an operation a later task selects")
     {
-        auto const selected =
-            trySelect(moduleOf(I32, I32, code({ localGet(0), localGet(1), { 0x6D }, drop() })));
+        // ref.null func, ref.is_null: Task 11's.
+        auto const selected = trySelect(moduleOf(I32, I32, code({ { 0xD0, 0x70, 0xD1 }, drop() })));
         REQUIRE_FALSE(selected.has_value());
         CHECK(selected.error().code == CompileErrorCode::UnsupportedTarget);
     }
