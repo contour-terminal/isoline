@@ -948,6 +948,14 @@ TEST_CASE("Lowering.everyLoopTransferPolls")
         CHECK(listingOf(functionOf({ binary::FuncRef }, {}, {}, blockOf(0x02, 0x40, body)))
               == "br_on_null s0 → @3\nreturn s2\n");
     }
+    SECTION("br_on_null of a forwarded local, again and again")
+    {
+        // Each br_on_null pops the forwarded local, ending its chain, and pushes it again, which starts the
+        // chain anew: the chains started are reserved for those starts too (a Require past the reservation).
+        auto const body = code({ localGet(0), { 0xD5, 0x00 }, { 0xD5, 0x00 }, { 0xD5, 0x00 }, drop() });
+        CHECK(listingOf(functionOf({ binary::FuncRef }, {}, {}, blockOf(0x02, 0x40, body)))
+              == "br_on_null s0 → @9\nbr_on_null s0 → @9\nbr_on_null s0 → @9\nreturn s2\n");
+    }
     SECTION("br_on_non_null")
     {
         // The loop takes the reference as its param, which the branch carries back to it.

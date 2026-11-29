@@ -346,13 +346,15 @@ namespace
         LoweringVector<uint32_t> heads; ///< Each local's newest forwarder.
     };
 
-    /// The instructions of @p function that may start a forwarding chain: its local.gets and local.tees, each
-    /// of which pushes one forwarded local at most.
+    /// The instructions of @p function that may start a forwarding chain: its local.gets and local.tees, and
+    /// its br_on_nulls, which pop their reference, a forwarded local's chain ending with it, and push it
+    /// again, so that the chain starts anew. Each pushes one forwarded local at most.
     [[nodiscard]] std::size_t forwardingInstructions(binary::Function const& function) noexcept
     {
         return static_cast<std::size_t>(
             std::ranges::count_if(function.body, [](binary::Instruction const& instruction) {
-                return instruction.opcode == Opcode::LocalGet || instruction.opcode == Opcode::LocalTee;
+                return instruction.opcode == Opcode::LocalGet || instruction.opcode == Opcode::LocalTee
+                       || instruction.opcode == Opcode::BrOnNull;
             }));
     }
 
@@ -1722,7 +1724,11 @@ namespace
             {
                 auto& newest = _chains.heads[entry.local];
                 if (newest == NoEntry)
+                {
+                    // Reserved at the bound (forwardingInstructions()), which loweringPeakBound() counts.
+                    Require(_started.size() < _started.capacity());
                     _started.push_back(entry.local);
+                }
                 entry.olderForwarder = newest;
                 newest = position;
             }
