@@ -3,7 +3,8 @@
 Isoline's optimizing compiler turns a validated module into position-independent machine code for one
 target (x86-64 in P5). This page holds what the compiler publishes about its resource caps and what its
 compile costs were measured at; the full description of its pipeline, tables and contracts follows with
-the rest of P5's documentation.
+the rest of P5's documentation. How to read the code it generates, and to profile it with `perf`, is
+[inspecting-generated-code.md](inspecting-generated-code.md).
 
 ## Compile memory and the artifact cap
 
