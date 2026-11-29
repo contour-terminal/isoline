@@ -62,6 +62,8 @@ ISOLINE_KEYED_TABLE(interpreter::WideArithmeticTable, "one row per wide-arithmet
 ISOLINE_KEYED_TABLE(interpreter::FusionTable, "one row per fused (comparison, branch) pair; a comparison repeats")
 ISOLINE_KEYED_TABLE(interpreter::ConditionalBranchTable, "one row per conditional branch instruction, a subset of Opcode")
 ISOLINE_KEYED_TABLE(interpreter::CallTable, "one row per call operation, keyed by OperationId, a subset")
+ISOLINE_KEYED_TABLE(interpreter::MemoryZeroTwins, "one row per bulk operation with a memory-0 twin, a subset of OperationId")
+ISOLINE_KEYED_TABLE(interpreter::MultiplyAddTable, "one row per fused (mul, add) pair, a subset of Opcode pairs")
 
 // isoline::runtime
 ISOLINE_ENUM_TABLE(runtime::NestedInvocationTable, runtime::LastExecutionEngine, runtime::NestedInvocationRow::engine)
