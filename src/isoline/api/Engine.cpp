@@ -138,10 +138,10 @@ namespace
     /// when null) builds over @p virtualMemory, once per engine, before any lock-down; or one that refuses
     /// every seal with why it could not be built.
     [[nodiscard]] std::shared_ptr<execution::ICodeMemory> codeMemoryOver(
-        execution::CodeMemoryFactory factory, std::shared_ptr<platform::IVirtualMemory> virtualMemory)
+        execution::CodeMemoryFactory const& factory, std::shared_ptr<platform::IVirtualMemory> virtualMemory)
     {
-        auto const build = factory != nullptr ? factory : &execution::makeSystemCodeMemory;
-        auto memory = build(std::move(virtualMemory));
+        auto memory = factory ? factory(std::move(virtualMemory))
+                              : execution::makeSystemCodeMemory(std::move(virtualMemory));
         if (!memory)
             return std::make_shared<RefusedCodeMemory>(memory.error());
         return std::move(*memory);

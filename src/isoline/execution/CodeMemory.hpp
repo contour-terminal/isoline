@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <memory>
 #include <span>
 
@@ -124,8 +125,9 @@ class ICodeMemory
 };
 
 /// What builds a code memory over a virtual memory, as execution::makeSystemCodeMemory() builds the system's
-/// (EngineConfig::codeMemoryFactory): the code memory; or why it could not be built.
-using CodeMemoryFactory = std::expected<std::shared_ptr<ICodeMemory>, CodeMemoryError> (*)(
-    std::shared_ptr<platform::IVirtualMemory> virtualMemory);
+/// (EngineConfig::codeMemoryFactory): the code memory; or why it could not be built. A callable, so that a
+/// factory may carry its own state (what a test records of its builds).
+using CodeMemoryFactory = std::function<std::expected<std::shared_ptr<ICodeMemory>, CodeMemoryError>(
+    std::shared_ptr<platform::IVirtualMemory> virtualMemory)>;
 
 } // namespace isoline::execution

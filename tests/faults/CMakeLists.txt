@@ -37,7 +37,8 @@ add_test(NAME fault.expectFaultSelftest
 set_tests_properties(fault.expectFaultSelftest PROPERTIES LABELS lint TIMEOUT 120)
 
 # One row per test: its name, the systems it runs on (POSIX, LINUX, WINDOWS; POSIX_COMPILED and
-# WINDOWS_COMPILED where compiled code runs on the host; ASAN in an AddressSanitizer build), the scenario, the
+# WINDOWS_COMPILED where compiled code runs on the host; POSIX_CODE_MEMORY and WINDOWS_CODE_MEMORY where the
+# platform row has code memory, its architecture not Other; ASAN in an AddressSanitizer build), the scenario, the
 # expected ending, the ending macOS has instead where it differs (- for none), and text its output must hold
 # (- for none; no spaces: underscores stand for them).
 set(faultProbeTests
@@ -50,8 +51,8 @@ set(faultProbeTests
     "hostFaultDuringAGuestCallStillChains|WINDOWS_COMPILED|host-fault-in-host-call|windows:0xC0000005|-|the_guest's_fault_trapped"
     # Sealed code is never writable to the thread that sealed it, on any platform row: the write faults,
     # SIGSEGV or (macOS, behind MAP_JIT's toggle) SIGBUS, after the positive control ran the code.
-    "writeToSealedCodeFaults|POSIX|write-sealed-code|signal:SEGV,signal:BUS|-|the_sealed_code_ran"
-    "writeToSealedCodeFaults|WINDOWS|write-sealed-code|windows:0xC0000005|-|the_sealed_code_ran"
+    "writeToSealedCodeFaults|POSIX_CODE_MEMORY|write-sealed-code|signal:SEGV,signal:BUS|-|the_sealed_code_ran"
+    "writeToSealedCodeFaults|WINDOWS_CODE_MEMORY|write-sealed-code|windows:0xC0000005|-|the_sealed_code_ran"
     "chainsToAPreviousSigInfoHandler|POSIX|chain-to-siginfo|exit:42|-|-"
     "chainAppliesThePreviousMask|POSIX|chain-to-siginfo-with-mask|exit:44|-|-"
     "chainsToAPlainHandler|POSIX|chain-to-plain|exit:43|-|-"
@@ -77,12 +78,19 @@ endif()
 if(ISOLINE_SANITIZE STREQUAL "address")
     list(APPEND faultProbeSystems ASAN)
 endif()
+get_property(faultProbePlatformRow GLOBAL PROPERTY ISOLINE_PLATFORM_ROW)
+# An Other architecture has no code memory (its rows are Unavailable), so nothing can be sealed to write to.
+if(NOT faultProbePlatformRow MATCHES "\\|Other$")
+    list(TRANSFORM faultProbeSystems APPEND _CODE_MEMORY OUTPUT_VARIABLE faultProbeCodeMemorySystems)
+    list(FILTER faultProbeCodeMemorySystems INCLUDE REGEX "^(POSIX|WINDOWS)_CODE_MEMORY$")
+endif()
 get_property(faultProbeHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
 if(faultProbeHostRunsCompiledCode)
     list(TRANSFORM faultProbeSystems APPEND _COMPILED OUTPUT_VARIABLE faultProbeCompiledSystems)
     list(FILTER faultProbeCompiledSystems INCLUDE REGEX "^(POSIX|WINDOWS)_COMPILED$")
     list(APPEND faultProbeSystems ${faultProbeCompiledSystems})
 endif()
+list(APPEND faultProbeSystems ${faultProbeCodeMemorySystems})
 # AddressSanitizer keeps out of the way (no SIGSEGV or SIGBUS handler of its own), so that the previous
 # disposition is the scenario's; wine starts no debugger for an unhandled exception.
 set(faultProbeEnvironment
@@ -127,7 +135,6 @@ endforeach()
 # where BTI is there a seal that leaves the pads unenforced fails, never skips. On Linux arm64 only. Cross-
 # compiled, qemu runs it on its `max` CPU, which has BTI: there no skip is allowed at all, so a skip fails the
 # test. Natively, a processor without BTI skips, visibly (SkipStatus 4).
-get_property(faultProbePlatformRow GLOBAL PROPERTY ISOLINE_PLATFORM_ROW)
 if(faultProbePlatformRow STREQUAL "Linux|Arm64")
     set(branchTargetSkip --skip-status 4)
     if(CMAKE_CROSSCOMPILING_EMULATOR)
