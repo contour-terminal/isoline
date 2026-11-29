@@ -58,7 +58,7 @@ if(ISOLINE_TESTING)
         add_test(NAME isoline_cache_precondition.${preconditionCase}
                  COMMAND isoline_cache_test "Key.${preconditionCase}")
         set_tests_properties(isoline_cache_precondition.${preconditionCase} PROPERTIES
-                             LABELS unit TIMEOUT 60 PASS_REGULAR_EXPRESSION "Precondition failed[.] std::ranges::all_of[(]keyDirectory, isSingleName[)]")
+                             LABELS unit TIMEOUT 60 PASS_REGULAR_EXPRESSION "Precondition failed[.] std::ranges::all_of[(]keyDirectory, isNativeName[)]")
     endforeach()
 
     # Native Windows only: the hidden [.windows-native] cases need an elevated token, owners and DACLs,

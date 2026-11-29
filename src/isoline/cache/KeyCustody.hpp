@@ -6,6 +6,7 @@
 #include <core/fs/AccessScope.hpp>
 #include <core/fs/Descriptor.hpp>
 #include <core/fs/FsError.hpp>
+#include <core/fs/PathPolicy.hpp>
 #include <core/platform/Clock.hpp>
 
 #include <array>
@@ -66,14 +67,17 @@ struct KeyCustodyConfig
 };
 
 /// @param name A component of a key directory.
-/// @return Whether @p name is a single name: not empty, not `.` or `..`, and holding no `/`, `\\` or NUL.
-[[nodiscard]] bool isSingleName(std::string_view name) noexcept;
+/// @param policy The name rules of the file system it is created on (core::fs::nativePathPolicy()).
+/// @return Whether @p name is a single name: not empty, not `.` or `..`, and holding no NUL, none of
+///         @p policy's separators (`/`; `\\` too on Windows) and none of its forbidden characters.
+[[nodiscard]] bool isSingleName(std::string_view name, core::fs::PathPolicy const& policy) noexcept;
 
 /// Where a key directory lies: a directory opened by the operating system's own path resolution, and the
 /// components below it that loadOrCreateKey() walks without following links.
 struct KeyLocation
 {
     std::unique_ptr<core::fs::IDescriptor> base; ///< The deepest directory of the user's path that exists.
+    std::filesystem::path baseDirectory;         ///< Its host path, as it was opened: what a message shows.
     std::vector<std::string> keyDirectory; ///< The missing rest of that path, then Isoline's own components.
 };
 
@@ -82,13 +86,18 @@ struct KeyLocation
 /// user's (a dotfile manager's `~/.config`, an absolute link included) and are followed. Where the
 /// directory is missing (a fresh account), its deepest existing ancestor is opened instead and the missing
 /// names are prepended to @p keyDirectory, so loadOrCreateKey() creates them owner-only. Only what lies
-/// below the opened base is Isoline's, and walked without following links.
+/// below the opened base is Isoline's, and walked without following links. The path is not folded: a `..`
+/// or a link in the part that exists is resolved by the system, as it would be for the user; a missing
+/// name that is no single name under the native path policy (a `\\` on Windows, a `..` beyond what
+/// exists) is refused as KeyError::NotAName.
 /// @p fileSystem is borrowed: it outlives the returned task.
 /// @param fileSystem The file system to open it on.
-/// @param userDirectory The user's directory, rooted (a relative one is the caller's to refuse).
-/// @param keyDirectory Isoline's own components below it, each a single name (isSingleName()).
-/// @return The location; or, for a directory that exists but cannot be opened, or something other than a
-///         directory in the way, why not, naming that host path.
+/// @param userDirectory The user's directory, absolute (a relative one is the caller's to refuse, and a
+///        contract violation here).
+/// @param keyDirectory Isoline's own components below it, each a single name under the native path policy
+///        under the native path policy (isSingleName(); anything else is a contract violation).
+/// @return The location; or why not, naming the host path concerned: a directory that exists but cannot be
+///         opened, something other than a directory in the way, or a missing name it cannot create.
 [[nodiscard]] core::async::Task<std::expected<KeyLocation, KeyFailure>> openUserDirectory(
     core::fs::IDescriptorFileSystem& fileSystem,
     std::filesystem::path userDirectory,
@@ -106,7 +115,7 @@ struct KeyLocation
 /// @p base, @p random and @p clock are borrowed: each outlives the returned task.
 /// @param base The directory the key directory lies beneath; it needs Read and MutateDirectory.
 /// @param keyDirectory The key directory's components below @p base, outermost first, each a single name
-///        (isSingleName(); anything else is a contract violation).
+///        under the native path policy (isSingleName(); anything else is a contract violation).
 /// @param random What a new key and its temporary's name are drawn from.
 /// @param clock What a temporary's times are set from, and its age measured against.
 /// @param config What the call is configured with.

@@ -8,6 +8,7 @@
 #include <core/fs/AccessScope.hpp>
 #include <core/fs/Descriptor.hpp>
 #include <core/fs/FsError.hpp>
+#include <core/fs/PathPolicy.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -493,6 +494,18 @@ TEST_CASE("Key.unwritableParentFails")
     CHECK(key.error().cause->code == FsErrorCode::NotPermitted);
 }
 
+TEST_CASE("Key.unwritableBaseOfTheKeyItself")
+{
+    // No key directory below a base opened without MutateDirectory: what it cannot create is the key file.
+    auto fixture = MemoryFileSystemFixture {};
+    auto root = fixture.root(DescriptorFlags::Read);
+    auto random = CountingRandom { 1 };
+    auto const key = load(fixture, *root, random, {});
+    REQUIRE_FALSE(key.has_value());
+    CHECK(key.error().error == KeyError::Unwritable);
+    CHECK(key.error().path == "cache.key");
+}
+
 TEST_CASE("Key.failedWriteLeavesNoKey")
 {
     auto fixture = MemoryFileSystemFixture {};
@@ -835,25 +848,29 @@ TEST_CASE("Key.componentsAreSingleNames")
     struct NameRow
     {
         std::string_view name; ///< The component.
-        bool single;           ///< Whether it is one name.
+        bool onPosix;          ///< Whether it is one name under POSIX's rules.
+        bool onWindows;        ///< Whether it is one name under Windows' rules.
     };
     auto const rows = std::to_array<NameRow>({
-        { "isoline", true },
-        { "key", true },
-        { ".config", true },
-        { "...", true },
-        { "", false },
-        { ".", false },
-        { "..", false },
-        { "a/b", false },
-        { "/", false },
-        { "a\\b", false },
-        { std::string_view { "a\0b", 3 }, false },
+        { "isoline", true, true },
+        { "key", true, true },
+        { ".config", true, true },
+        { "...", true, true },
+        { "", false, false },
+        { ".", false, false },
+        { "..", false, false },
+        { "a/b", false, false },
+        { "/", false, false },
+        { std::string_view { "a\0b", 3 }, false, false },
+        // A backslash is an ordinary character of a POSIX name, and a separator on Windows.
+        { "a\\b", true, false },
+        { "a:b", true, false },
     });
     for (auto const& row: rows)
     {
         CAPTURE(row.name);
-        CHECK(isoline::cache::isSingleName(row.name) == row.single);
+        CHECK(isoline::cache::isSingleName(row.name, core::fs::posixPathPolicy()) == row.onPosix);
+        CHECK(isoline::cache::isSingleName(row.name, core::fs::windowsPathPolicy()) == row.onWindows);
     }
 }
 
@@ -893,43 +910,78 @@ TEST_CASE("Key.refusesADotDotComponent", "[.precondition]")
     loadExpectingThePrecondition({ "isoline", ".." });
 }
 
+namespace
+{
+
+/// The root of the in-memory model as a host path: `/` on POSIX, where it is absolute; on Windows, where
+/// only a path with a drive is, the model's directory `C:`.
+[[nodiscard]] std::string modelRoot()
+{
+    return std::filesystem::path { "/" }.is_absolute() ? std::string {} : std::string { "C:" };
+}
+
+} // namespace
+
 TEST_CASE("Key.userDirectoryOpensItsDeepestExistingParent")
 {
     auto fixture = MemoryFileSystemFixture {};
-    fixture.model().addDirectory("home/user");
+    auto const root = modelRoot();
+    auto const prefix = root.empty() ? std::string {} : root + "/";
+    fixture.model().addDirectory(prefix + "home/user");
     auto random = CountingRandom { 1 };
     SECTION("an existing user directory is the base")
     {
-        fixture.model().addDirectory("home/user/.config");
+        fixture.model().addDirectory(prefix + "home/user/.config");
         auto location = fixture.run(isoline::cache::openUserDirectory(
-            fixture.model(), std::filesystem::path { "/home/user/.config" }, { "isoline" }));
+            fixture.model(), std::filesystem::path { root + "/home/user/.config" }, { "isoline" }));
         REQUIRE(location.has_value());
         CHECK(location->keyDirectory == std::vector<std::string> { "isoline" });
+        CHECK(location->baseDirectory.generic_string() == root + "/home/user/.config");
         auto const key = load(fixture, *location->base, random, location->keyDirectory);
         REQUIRE(key.has_value());
-        CHECK(handleStatOf(fixture, "home/user/.config/isoline/cache.key").has_value());
+        CHECK(handleStatOf(fixture, prefix + "home/user/.config/isoline/cache.key").has_value());
     }
     SECTION("a fresh account: the missing names are created below the deepest that exists")
     {
-        auto location = fixture.run(isoline::cache::openUserDirectory(
-            fixture.model(), std::filesystem::path { "/home/user/.local/share/" }, { "isoline", "key" }));
+        auto location = fixture.run(
+            isoline::cache::openUserDirectory(fixture.model(),
+                                              std::filesystem::path { root + "/home/user/.local/share/" },
+                                              { "isoline", "key" }));
         REQUIRE(location.has_value());
         CHECK(location->keyDirectory == std::vector<std::string> { ".local", "share", "isoline", "key" });
+        CHECK(location->baseDirectory.generic_string() == root + "/home/user");
         auto const key = load(fixture, *location->base, random, location->keyDirectory);
         REQUIRE(key.has_value());
-        auto const stat = handleStatOf(fixture, "home/user/.local");
+        auto const stat = handleStatOf(fixture, prefix + "home/user/.local");
         REQUIRE(stat.has_value());
         CHECK(stat->access == AccessScope::OwnerOnly);
     }
+    SECTION("the root itself, a separator alone, is the base")
+    {
+        auto location = fixture.run(isoline::cache::openUserDirectory(
+            fixture.model(), std::filesystem::path { root + "/" }, { "isoline" }));
+        REQUIRE(location.has_value());
+        CHECK(location->keyDirectory == std::vector<std::string> { "isoline" });
+        CHECK(location->baseDirectory.generic_string() == root + "/");
+    }
+    SECTION("a missing `..` is no name to create, and says so")
+    {
+        auto const location = fixture.run(isoline::cache::openUserDirectory(
+            fixture.model(), std::filesystem::path { root + "/home/user/gone/.." }, { "isoline" }));
+        REQUIRE_FALSE(location.has_value());
+        CHECK(location.error().error == KeyError::NotAName);
+        CHECK(std::filesystem::path { location.error().path }.generic_string()
+              == root + "/home/user/gone/..");
+    }
     SECTION("something other than a directory in the way says so, by its path")
     {
-        fixture.model().addFile("home/user/.config", "not a directory");
+        fixture.model().addFile(prefix + "home/user/.config", "not a directory");
         auto const location = fixture.run(isoline::cache::openUserDirectory(
-            fixture.model(), std::filesystem::path { "/home/user/.config" }, { "isoline" }));
+            fixture.model(), std::filesystem::path { root + "/home/user/.config" }, { "isoline" }));
         REQUIRE_FALSE(location.has_value());
         CHECK(location.error().error == KeyError::NotADirectory);
-        CHECK(location.error().path
-              == core::pathToUtf8(std::filesystem::path { "/home/user/.config" }.lexically_normal()));
+        CHECK(std::filesystem::path { location.error().path }.generic_string()
+              == root + "/home/user/.config");
         CHECK_THAT(location.error().describe(), Catch::Matchers::ContainsSubstring("is not a directory"));
     }
 }

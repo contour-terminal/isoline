@@ -16,6 +16,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -83,6 +84,9 @@ struct DescriptorFaults
     /// Called at each FaultMoment with the path concerned, before the operation goes on: a test changes
     /// the tree there. Empty means nothing is called.
     std::function<core::async::Task<void>(FaultMoment, std::string const&)> hook;
+    /// Sees the bytes each successful read returns, with the path read, where they lie in memory: a test
+    /// watches what becomes of them. Empty means nothing is called.
+    std::function<void(std::string const&, std::span<std::byte const>)> readObserver;
     std::size_t writes = 0; ///< How many writes the tree has seen.
 };
 

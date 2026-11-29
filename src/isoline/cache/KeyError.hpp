@@ -24,10 +24,11 @@ enum class KeyError : std::uint8_t
     Unreadable,      ///< It could not be opened or read.
     Unwritable,      ///< It could not be created.
     NotADirectory,   ///< A component of the key directory is something other than a directory.
+    NotAName,        ///< A directory of the user's path has a name this system cannot create.
 };
 
 /// The last KeyError enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastKeyError = KeyError::NotADirectory;
+inline constexpr auto LastKeyError = KeyError::NotAName;
 
 /// One key error and the words that describe it.
 struct KeyErrorRow
@@ -46,6 +47,7 @@ inline constexpr auto KeyErrorTable = std::to_array<KeyErrorRow>({
     { .error = KeyError::Unreadable, .reason = "cannot be read" },
     { .error = KeyError::Unwritable, .reason = "cannot be created" },
     { .error = KeyError::NotADirectory, .reason = "is not a directory" },
+    { .error = KeyError::NotAName, .reason = "is not a name this system can create a directory by" },
 });
 
 static_assert(KeyErrorTable.size() == static_cast<std::size_t>(std::to_underlying(LastKeyError)) + 1
