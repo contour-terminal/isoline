@@ -17,7 +17,7 @@ std::span<Word const> tailCallHeaderWords() noexcept
 }
 
 // uncovered-begin(tail-call-unavailable)
-Exit runTailCall(State /*state*/) noexcept
+Exit runTailCall(State const& /*state*/) noexcept
 {
     // The interpreter runs only an available dispatch (Interpreter's constructor).
     core::unreachable();

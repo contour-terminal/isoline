@@ -22,7 +22,7 @@ void const* threadedPublishedBase() noexcept
 }
 
 // uncovered-begin(threaded-unavailable)
-Exit runThreaded(State /*state*/) noexcept
+Exit runThreaded(State const& /*state*/) noexcept
 {
     // The interpreter runs only an available dispatch (Interpreter's constructor).
     core::unreachable();

@@ -29,6 +29,7 @@
 #include <isoline/interpreter/DispatchAvailability.hpp>
 #include <isoline/interpreter/SlotCodec.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -50,8 +51,10 @@ namespace
     using runtime::TrapCode;
     using runtime::Value;
 
-    /// What runs code of each dispatch, indexed by the dispatch.
-    using Runner = Exit (*)(State) noexcept;
+    /// What runs code of each dispatch, indexed by the dispatch. The State by reference: by value it is
+    /// passed in memory (six words), which the caller fills field by field and then copies sixteen bytes at a
+    /// time, three loads no store forwards to, a stall of every entry that callgrind does not count.
+    using Runner = Exit (*)(State const&) noexcept;
     inline constexpr auto Runners = std::to_array<Runner>({ &runSwitch, &runThreaded, &runTailCall });
 
     static_assert(Runners.size() == std::to_underlying(LastDispatch) + 1, "a runner per Dispatch");
@@ -1394,8 +1397,9 @@ std::expected<void, Abrupt> Interpreter::invoke(Store& store,
                                                 std::span<Value> results)
 {
     // Float results are the spec's only in the default floating-point environment, which the
-    // invocation's scope establishes (runtime::FloatEnvironmentScope).
-    assert(std::fegetround() == FE_TONEAREST);
+    // invocation's scope establishes (runtime::FloatEnvironmentScope), as the scope reads it.
+    assert(runtime::hostRoundingMode(runtime::libraryRoundingMode(), runtime::readFloatControl())
+           == FE_TONEAREST);
     // The invocation's scope, its nesting limit and its step budget, is the entry's to open.
     Require(store.invocationDepth() > 0);
     auto const& type = store.functionType(function);

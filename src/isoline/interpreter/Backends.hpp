@@ -17,7 +17,7 @@ namespace isoline::interpreter
 /// OperationId (SwitchDispatch.cpp).
 /// @param entry The registers: pc at the function's first operation.
 /// @return How it stopped.
-[[nodiscard]] Exit runSwitch(State entry) noexcept;
+[[nodiscard]] Exit runSwitch(State const& entry) noexcept;
 
 /// Runs operation @p Id at State::pc, one whose family the switch and threaded dispatches place out of line
 /// (SwitchPlacement::OutOfLine): a function of its own per operation, defined in a translation unit of its
@@ -37,7 +37,7 @@ template <OperationId Id>
 /// Precondition: Threaded is available.
 /// @param state The registers: pc at the function's first operation.
 /// @return How it stopped.
-[[nodiscard]] Exit runThreaded(State state) noexcept;
+[[nodiscard]] Exit runThreaded(State const& state) noexcept;
 
 /// The header words of Threaded code, as the threaded dispatch publishes them: by OperationId.
 using ThreadedHeaderWords = std::array<Word, OperationCount>;
@@ -65,7 +65,7 @@ struct ThreadedPublication
 /// @param publish Where to publish the header words and the base label, or null to run.
 /// @param publishedBase The base label the header words were published with; ignored when publishing.
 /// @return How it stopped; Exit::Returned when it published.
-[[nodiscard]] Exit threadedDispatch(State entry,
+[[nodiscard]] Exit threadedDispatch(State const& entry,
                                     ThreadedPublication* publish,
                                     void const* publishedBase) noexcept;
 
@@ -85,7 +85,7 @@ struct ThreadedPublication
 /// Precondition: TailCall is available.
 /// @param state The registers: pc at the function's first operation.
 /// @return How it stopped.
-[[nodiscard]] Exit runTailCall(State state) noexcept;
+[[nodiscard]] Exit runTailCall(State const& state) noexcept;
 
 /// The header words of TailCall code, by OperationId: each operation's handler's address, every one of
 /// them distinct; empty where TailCall is not available.

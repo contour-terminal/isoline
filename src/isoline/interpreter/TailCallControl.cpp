@@ -78,7 +78,7 @@ std::span<Word const> tailCallHeaderWords() noexcept
     return words;
 }
 
-Exit runTailCall(State state) noexcept
+Exit runTailCall(State const& state) noexcept
 {
     return std::bit_cast<Handler>(*state.pc)(
         state.pc, state.fp, state.context, state.memory0, state.memory0Size, state.stepsLeft);
