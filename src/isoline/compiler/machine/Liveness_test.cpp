@@ -586,23 +586,36 @@ TEST_CASE("Liveness.refusesPastTheLiveSetCap")
 
 TEST_CASE("Liveness.pollsTheCancellation")
 {
-    // Cancelled before it starts, liveness stops at its first poll, every 4'096 blocks counted across the
-    // fixpoint and the walk: in the fixpoint for 5'000 blocks in a line, in the walk for 3'000 (the fixpoint
-    // takes each once). A function of fewer blocks finishes.
-    for (auto const length: { 5'000U, 3'000U, 1'000U })
+    // Cancelled before it starts, liveness stops at its first poll, every 65'536 units of work counted across
+    // the fixpoint (a block's instructions and its live set's words, and one) and the walk (one per
+    // instruction): a line of 30'000 blocks of one instruction each stops, and so does one block of
+    // 70'000 instructions, which a poll per block count would never reach; a line of 2'000 blocks, or one
+    // block of 10'000 instructions, finishes.
+    struct Shape
     {
-        INFO(length << " blocks");
+        uint32_t blocks;
+        uint32_t instructions; ///< Of the last block, besides its terminator.
+        bool isCancelled;
+    };
+    for (auto const& [blocks, instructions, isCancelled]: { Shape { 30'000, 0, true },
+                                                            Shape { 2'000, 0, false },
+                                                            Shape { 1, 70'000, true },
+                                                            Shape { 1, 10'000, false } })
+    {
+        INFO(blocks << " blocks, " << instructions << " instructions");
         std::pmr::monotonic_buffer_resource memory;
         auto function = MachineFunction { memory };
-        auto blocks = std::vector<BlockId> {};
-        for ([[maybe_unused]] auto const index: std::views::iota(0U, length))
-            blocks.push_back(function.createBlock(Hotness::Normal));
-        for (auto const index: std::views::iota(0U, length))
+        auto ids = std::vector<BlockId> {};
+        for ([[maybe_unused]] auto const index: std::views::iota(0U, blocks))
+            ids.push_back(function.createBlock(Hotness::Normal));
+        for ([[maybe_unused]] auto const index: std::views::iota(0U, instructions))
+            constant(function, ids.back(), function.createVirtualRegister(RegisterClass::General));
+        for (auto const index: std::views::iota(0U, blocks))
         {
-            if (index + 1 < length)
-                terminate(function, blocks[index], to(blocks[index + 1]));
+            if (index + 1 < blocks)
+                terminate(function, ids[index], to(ids[index + 1]));
             else
-                terminate(function, blocks[index], {});
+                terminate(function, ids[index], {});
         }
         auto const loops = LoopsOf { function, memory };
         auto const order = linearize(function, loops.loops, memory);
@@ -611,7 +624,7 @@ TEST_CASE("Liveness.pollsTheCancellation")
         cancellation.cancel();
         auto const live =
             computeLiveIntervals(function, *order, loops.loops, CompileLimits {}, cancellation, memory);
-        if (length < 4'096 / 2)
+        if (!isCancelled)
             CHECK(live.has_value());
         else
         {

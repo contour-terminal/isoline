@@ -34,6 +34,9 @@
 namespace
 {
 
+/// A compile that is not cancelled, for the encoder's polls.
+isoline::compiler::CompileCancellation const running {};
+
 using isoline::binary::FuncType;
 using isoline::binary::testing::code;
 using isoline::binary::testing::i32Const;
@@ -929,8 +932,14 @@ TEST_CASE("Lowering.encodeRefusesWhatTheEncoderRefuses")
         std::array { x64::physicalOperand(x64::Gpr::Rax), x64::immediate(int64_t { 1 } << 40U) };
     std::ignore = harness.function.append(harness.block, x64::opcodeOf(Mnemonic::Cmp64RI), operands);
     std::ignore = harness.function.append(harness.block, x64::opcodeOf(x64::Pseudo::Return), {});
-    auto const encoded = x64::encodeFunction(
-        harness.function, harness.frame, systemV(), harness.labels, harness.buffer, nullptr, harness.memory);
+    auto const encoded = x64::encodeFunction(harness.function,
+                                             harness.frame,
+                                             systemV(),
+                                             harness.labels,
+                                             harness.buffer,
+                                             running,
+                                             nullptr,
+                                             harness.memory);
     REQUIRE_FALSE(encoded.has_value());
     CHECK(encoded.error().code == isoline::compiler::CompileErrorCode::InternalVerificationFailed);
     CHECK(encoded.error().pass == "encoder");
@@ -963,6 +972,7 @@ TEST_CASE("Lowering.allocatorMovesTakeTheirForms")
                                              systemV(),
                                              harness.labels,
                                              harness.buffer,
+                                             running,
                                              &harness.trace,
                                              harness.memory);
     REQUIRE(encoded.has_value());

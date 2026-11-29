@@ -13,12 +13,14 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/Verifier.hpp>
+#include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
 
 using isoline::compiler::intermediate::BlockId;
 using isoline::compiler::intermediate::BranchTo;
@@ -37,6 +39,9 @@ using isoline::compiler::intermediate::VerifierErrorCode;
 using isoline::compiler::intermediate::VerifierErrorCodeCount;
 using isoline::compiler::intermediate::VerifierErrorTable;
 using isoline::compiler::intermediate::verify;
+using isoline::compiler::intermediate::WalkControl;
+using isoline::compiler::intermediate::testing::FixedInterruption;
+using isoline::compiler::intermediate::testing::StoppingInterruption;
 using isoline::runtime::PollSite;
 using isoline::runtime::TrapCode;
 
@@ -166,6 +171,69 @@ TEST_CASE("Verifier.acceptsAWellFormedFunction")
     builder.switchTo(exit);
     builder.ret(std::array { counter });
     CHECK(verify(fixture.function).has_value());
+}
+
+TEST_CASE("Verifier.stopsWhenInterrupted")
+{
+    // verify(function, minimums, interruption) asks every 65'536 units of work (an instruction, its operands
+    // and its immediates) across its walks: a function of 70'000 constants (two units each) is stopped at the
+    // first question, and verified when the answer is Continue, asked at least once per 65'536 units of its
+    // row walk; one of 1'000 is never asked. A stopped verification found no fault up to where it stopped;
+    // one with a fault in its first block still reports it.
+    for (auto const count: { 70'000U, 1'000U })
+        for (auto const answer: { WalkControl::Stop, WalkControl::Continue })
+        {
+            auto fixture = Fixture {};
+            auto last = fixture.i32(0);
+            for ([[maybe_unused]] auto const index: std::views::iota(1U, count))
+                last = fixture.i32(index);
+            fixture.builder.ret(std::array { last });
+            auto const interruption = FixedInterruption { answer };
+            auto const verified = verify(fixture.function, {}, interruption);
+            INFO(count << " instructions");
+            REQUIRE(verified.has_value());
+            if (count < 65'536U / 2)
+            {
+                CHECK(*verified == WalkControl::Continue);
+                CHECK(interruption.questions() == 0);
+            }
+            else if (answer == WalkControl::Stop)
+            {
+                CHECK(*verified == WalkControl::Stop);
+                CHECK(interruption.questions() == 1);
+            }
+            else
+            {
+                CHECK(*verified == WalkControl::Continue);
+                CHECK(interruption.questions() >= (2 * count) / 65'536U);
+            }
+        }
+    auto fixture = Fixture {};
+    std::ignore = fixture.i32(0); // no terminator
+    auto const interruption = FixedInterruption { WalkControl::Stop };
+    auto const faulty = verify(fixture.function, {}, interruption);
+    REQUIRE_FALSE(faulty.has_value());
+    CHECK(faulty.error().code == isoline::compiler::intermediate::VerifierErrorCode::MissingTerminator);
+}
+
+TEST_CASE("Verifier.stopsInEachOfItsWalks")
+{
+    // Let go on n times, verify() stops at its (n + 1)-th question: in the structure walk, the rows walk, or
+    // between the later phases (dominance, the countdown, the guards' storage).
+    auto fixture = Fixture {};
+    auto last = fixture.i32(0);
+    for ([[maybe_unused]] auto const index: std::views::iota(1U, 70'000U))
+        last = fixture.i32(index);
+    fixture.builder.ret(std::array { last });
+    for (auto const continues: std::views::iota(uint64_t { 0 }, uint64_t { 5 }))
+    {
+        auto const interruption = StoppingInterruption { continues };
+        auto const verified = verify(fixture.function, {}, interruption);
+        INFO(continues << " questions answered Continue");
+        REQUIRE(verified.has_value());
+        CHECK(*verified == WalkControl::Stop);
+        CHECK(interruption.questions() == continues + 1);
+    }
 }
 
 TEST_CASE("Verifier.rejectsEachErrorCode")

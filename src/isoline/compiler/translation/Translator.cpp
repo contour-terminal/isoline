@@ -102,7 +102,8 @@ namespace
     using intermediate::Unnumbered;
     using intermediate::ValueId;
 
-    /// How many IR instructions translation emits between two polls of its cancellation: it polls at the
+    /// How many units of work translation does between two polls of its cancellation: each IR instruction it
+    /// emits, and each WebAssembly instruction it reads, its br_table labels each one more. It polls at the
     /// first WebAssembly instruction boundary at or past each multiple, the first before any.
     constexpr auto CancellationInterval = uint64_t { 65'536 };
 
@@ -426,8 +427,10 @@ namespace
         uint32_t _nextOrdinal = 0;
         uint32_t _tableStamp = 0;
         uint32_t _stamp = 0;
-        uint64_t _branchArguments = 0;      ///< Charged against CompileLimits::maxBranchArguments.
-        uint64_t _nextCancellationPoll = 0; ///< The IR instruction count of the next poll.
+        uint64_t _branchArguments = 0; ///< Charged against CompileLimits::maxBranchArguments.
+        uint64_t _unitsRead = 0;       ///< The WebAssembly instructions and br_table labels read so far.
+        uint64_t _nextCancellationPoll =
+            0; ///< The units of work (IR instructions and units read) of the next poll.
     };
 
     Translation::Translation(TranslationInput const& input,
@@ -490,14 +493,17 @@ namespace
         auto index = uint32_t { 0 };
         while (index < _body.size())
         {
-            if (_function.instructionCount() >= _nextCancellationPoll)
+            if (auto const work = _function.instructionCount() + _unitsRead; work >= _nextCancellationPoll)
             {
                 if (_input.cancellation.state() == CancellationState::Cancelled)
                     return refusal(CompileErrorCode::Cancelled, _input.codeIndex);
-                _nextCancellationPoll = _function.instructionCount() + CancellationInterval;
+                _nextCancellationPoll = work + CancellationInterval;
             }
             if (_reach == Reach::Unreachable)
                 index = skipDeadCode(index);
+            auto const& instruction = _body[index];
+            _unitsRead +=
+                1 + (instruction.opcode == binary::Opcode::BrTable ? uint64_t { instruction.b } : 0);
             if (auto translated = translateInstruction(index); !translated)
                 return std::unexpected { translated.error() };
             if (_function.instructionCount() > limits.maxFunctionInstructions)

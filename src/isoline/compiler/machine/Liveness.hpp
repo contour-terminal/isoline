@@ -76,7 +76,9 @@ struct LiveIntervals
 /// @param order Its layout, with contiguous loops (verifyContiguousLoops(), checked).
 /// @param loops The loop nesting of @p function's control-flow graph.
 /// @param limits The compile's caps: maxLiveSetBits.
-/// @param cancellation Polled every 4'096 blocks of the fixpoint and of the walk.
+/// @param cancellation Polled every 65'536 units of work of the fixpoint (a block's instructions and set
+/// words) and of
+///                     the walk (an instruction).
 /// @param memory What the intervals and the temporaries allocate from.
 /// @return The intervals, and the positions of the instructions and blocks; LiveSetTooLarge (values live
 ///         across blocks × blocks requested, the cap as the limit) before any set is built; Cancelled; or

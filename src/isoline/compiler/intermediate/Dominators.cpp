@@ -10,6 +10,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <tuple>
 #include <utility>
 
 namespace isoline::compiler::intermediate
@@ -94,14 +95,38 @@ ControlFlowGraph controlFlowGraphOf(Function const& function, std::pmr::memory_r
 }
 
 DominatorTree::DominatorTree(ControlFlowGraph const& graph, std::pmr::memory_resource& memory):
-    _immediateDominator(graph.blockCount(), Unnumbered, &memory),
-    _treeEntry(graph.blockCount(), Unnumbered, &memory),
-    _treeExit(graph.blockCount(), Unnumbered, &memory),
+    DominatorTree { graph.blockCount(), memory }
+{
+    auto poll = InterruptionPoll { nullptr };
+    std::ignore = compute(graph, memory, poll);
+}
+
+DominatorTree::DominatorTree(uint32_t blockCount, std::pmr::memory_resource& memory):
+    _immediateDominator(blockCount, Unnumbered, &memory),
+    _treeEntry(blockCount, Unnumbered, &memory),
+    _treeExit(blockCount, Unnumbered, &memory),
     _reversePostorder { &memory }
+{
+}
+
+std::optional<DominatorTree> DominatorTree::of(ControlFlowGraph const& graph,
+                                               std::pmr::memory_resource& memory,
+                                               IInterruption const& interruption)
+{
+    auto tree = DominatorTree { graph.blockCount(), memory };
+    auto poll = InterruptionPoll { &interruption };
+    if (tree.compute(graph, memory, poll) == WalkControl::Stop)
+        return std::nullopt;
+    return tree;
+}
+
+WalkControl DominatorTree::compute(ControlFlowGraph const& graph,
+                                   std::pmr::memory_resource& memory,
+                                   InterruptionPoll& poll)
 {
     auto const blockCount = graph.blockCount();
     if (blockCount == 0)
-        return;
+        return WalkControl::Continue;
 
     // Depth-first numbering from the entry with an explicit stack: per block its preorder number, per
     // number its block and its parent's number; the postorder on the way out.
@@ -115,6 +140,8 @@ DominatorTree::DominatorTree(ControlFlowGraph const& graph, std::pmr::memory_res
     stack.push_back(Frame { .block = 0, .next = 0 });
     while (!stack.empty())
     {
+        if (poll.take(1) == WalkControl::Stop)
+            return WalkControl::Stop;
         auto& top = stack.back();
         auto const successors = graph.successors(BlockId { top.block });
         if (top.next == successors.size())
@@ -169,6 +196,8 @@ DominatorTree::DominatorTree(ControlFlowGraph const& graph, std::pmr::memory_res
     };
     for (auto const node: std::views::iota(uint32_t { 1 }, count) | std::views::reverse)
     {
+        if (poll.take(1 + graph.predecessors(BlockId { vertex[node] }).size()) == WalkControl::Stop)
+            return WalkControl::Stop;
         for (auto const predecessor: graph.predecessors(BlockId { vertex[node] }))
         {
             auto const from = number[std::to_underlying(predecessor)];
@@ -211,6 +240,8 @@ DominatorTree::DominatorTree(ControlFlowGraph const& graph, std::pmr::memory_res
     stack.push_back(Frame { .block = 0, .next = childBegin[0] });
     while (!stack.empty())
     {
+        if (poll.take(1) == WalkControl::Stop)
+            return WalkControl::Stop;
         auto& top = stack.back();
         if (top.next == childBegin[top.block + 1])
         {
@@ -222,6 +253,7 @@ DominatorTree::DominatorTree(ControlFlowGraph const& graph, std::pmr::memory_res
         _treeEntry[child] = preorder++;
         stack.push_back(Frame { .block = child, .next = childBegin[child] });
     }
+    return WalkControl::Continue;
 }
 
 bool DominatorTree::isReachable(BlockId block) const noexcept
@@ -253,9 +285,35 @@ bool DominatorTree::dominates(BlockId dominator, BlockId dominated) const noexce
 LoopNesting::LoopNesting(ControlFlowGraph const& graph,
                          DominatorTree const& dominators,
                          std::pmr::memory_resource& memory):
-    _innermostLoop(graph.blockCount(), Unnumbered, &memory),
-    _parentLoop(graph.blockCount(), Unnumbered, &memory),
-    _loopEnd(graph.blockCount(), Unnumbered, &memory)
+    LoopNesting { graph.blockCount(), memory }
+{
+    auto poll = InterruptionPoll { nullptr };
+    std::ignore = compute(graph, dominators, memory, poll);
+}
+
+LoopNesting::LoopNesting(uint32_t blockCount, std::pmr::memory_resource& memory):
+    _innermostLoop(blockCount, Unnumbered, &memory),
+    _parentLoop(blockCount, Unnumbered, &memory),
+    _loopEnd(blockCount, Unnumbered, &memory)
+{
+}
+
+std::optional<LoopNesting> LoopNesting::of(ControlFlowGraph const& graph,
+                                           DominatorTree const& dominators,
+                                           std::pmr::memory_resource& memory,
+                                           IInterruption const& interruption)
+{
+    auto nesting = LoopNesting { graph.blockCount(), memory };
+    auto poll = InterruptionPoll { &interruption };
+    if (nesting.compute(graph, dominators, memory, poll) == WalkControl::Stop)
+        return std::nullopt;
+    return nesting;
+}
+
+WalkControl LoopNesting::compute(ControlFlowGraph const& graph,
+                                 DominatorTree const& dominators,
+                                 std::pmr::memory_resource& memory,
+                                 InterruptionPoll& poll)
 {
     // Headers innermost first: a loop's header dominates every header nested in it, so it comes earlier
     // in reverse postorder, and walking that order backwards meets the nested ones first. Each loop's
@@ -285,6 +343,8 @@ LoopNesting::LoopNesting(ControlFlowGraph const& graph,
     for (auto const block: dominators.reversePostorder() | std::views::reverse)
     {
         auto const header = std::to_underlying(block);
+        if (poll.take(1 + graph.predecessors(block).size()) == WalkControl::Stop)
+            return WalkControl::Stop;
         worklist.clear();
         for (auto const predecessor: graph.predecessors(block))
             if (dominators.isReachable(predecessor) && dominators.dominates(block, predecessor))
@@ -298,6 +358,8 @@ LoopNesting::LoopNesting(ControlFlowGraph const& graph,
         {
             auto const member = worklist.back();
             worklist.pop_back();
+            if (poll.take(1) == WalkControl::Stop)
+                return WalkControl::Stop;
             auto from = member;
             if (_innermostLoop[member] == Unnumbered)
                 _innermostLoop[member] = header;
@@ -323,6 +385,7 @@ LoopNesting::LoopNesting(ControlFlowGraph const& graph,
     for (auto const header: headers)
         if (auto const parent = _parentLoop[header]; parent != Unnumbered)
             _loopEnd[parent] = std::max(_loopEnd[parent], _loopEnd[header]);
+    return WalkControl::Continue;
 }
 
 bool LoopNesting::isHeader(BlockId block) const noexcept

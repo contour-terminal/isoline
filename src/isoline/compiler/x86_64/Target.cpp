@@ -131,10 +131,11 @@ std::expected<machine::MachineFunction, CompileError> X64Target::select(
 std::expected<void, CompileError> X64Target::encode(machine::MachineFunction const& function,
                                                     machine::FrameLayout const& frame,
                                                     machine::ModuleLabels const& labels,
-                                                    machine::CodeBuffer& buffer) const
+                                                    machine::CodeBuffer& buffer,
+                                                    CompileCancellation const& cancellation) const
 {
     auto memory = std::pmr::unsynchronized_pool_resource { &function.memory() };
-    return encodeFunction(function, frame, conventions(), labels, buffer, nullptr, memory);
+    return encodeFunction(function, frame, conventions(), labels, buffer, cancellation, nullptr, memory);
 }
 
 namespace
@@ -180,13 +181,20 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
                                                  CallConventions const& conventions,
                                                  machine::ModuleLabels const& labels,
                                                  machine::CodeBuffer& buffer,
+                                                 CompileCancellation const& cancellation,
                                                  std::pmr::vector<TraceEntry>* trace,
                                                  std::pmr::memory_resource& memory)
 {
+    auto poll = CancellationPoll { cancellation };
+    auto const cancelled = std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
     auto const graph = machine::controlFlowGraphOf(function, memory);
-    auto const dominators = intermediate::DominatorTree { graph, memory };
-    auto const loops = intermediate::LoopNesting { graph, dominators, memory };
-    auto order = machine::linearize(function, loops, memory);
+    auto const dominators = intermediate::DominatorTree::of(graph, memory, poll.interruption());
+    if (!dominators)
+        return cancelled;
+    auto const loops = intermediate::LoopNesting::of(graph, *dominators, memory, poll.interruption());
+    if (!loops)
+        return cancelled;
+    auto order = machine::linearize(function, *loops, memory, poll.interruption());
     if (!order)
         return std::unexpected { order.error() }; // uncovered(layout-breaks-a-loop)
     auto blockLabels = std::pmr::vector<machine::CodeLabel> { &memory };
@@ -205,6 +213,10 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
         assembler.bind(blockLabels[std::to_underlying(block)]);
         for (auto const index: function.instructions(block))
         {
+            if (auto polled =
+                    poll.step(1 + function.movesBefore(index).size() + function.operands(index).size());
+                !polled)
+                return polled;
             for (auto const& move: function.movesBefore(index))
                 emitMove(assembler, move);
             auto const opcode = function.instruction(index).opcode;
@@ -222,7 +234,8 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
             assembler.emit(*mnemonic, operands.first(formRow(encodingRow(*mnemonic).form).count));
         }
     }
-    emitter.finish();
+    if (auto finished = emitter.finish(poll); !finished)
+        return finished;
     if (assembler.failure())
         return std::unexpected { CompileError { .code = CompileErrorCode::InternalVerificationFailed,
                                                 .pass = "encoder" } };

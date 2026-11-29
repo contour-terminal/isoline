@@ -129,7 +129,8 @@ TEST_CASE("Target.allocatesAndEncodesEveryOpcodeOnItsRegisterFile")
                 auto buffer = CodeBuffer { memory };
                 auto const functions = std::vector<CodeLabel> { buffer.createLabel(), buffer.createLabel() };
                 auto const labels = ModuleLabels { .functions = functions, .trapExit = buffer.createLabel() };
-                auto const encoded = after->target->encode(*after->function, *frame, labels, buffer);
+                auto const encoded = after->target->encode(
+                    *after->function, *frame, labels, buffer, isoline::compiler::CompileCancellation {});
                 REQUIRE(encoded.has_value());
                 for (auto const label: functions)
                     buffer.bind(label);

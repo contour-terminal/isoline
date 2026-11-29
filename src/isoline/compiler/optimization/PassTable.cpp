@@ -7,10 +7,12 @@
 #include <span>
 #include <string_view>
 
+#include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
+#include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/intermediate/Verifier.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
@@ -19,18 +21,29 @@ namespace isoline::compiler::optimization
 
 namespace
 {
-    /// Verifies @p function, naming @p pass in the error when it is ill-formed.
+    /// Cancelled, in @p context's function.
+    [[nodiscard]] std::unexpected<CompileError> cancelled(PassContext const& context) noexcept
+    {
+        return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled,
+                                                .function = context.codeIndex } };
+    }
+
+    /// Verifies @p function, naming @p pass in the error when it is ill-formed, and stopping when the compile
+    /// is cancelled.
     [[nodiscard]] PassOutcome verified(intermediate::Function const& function,
                                        PassContext const& context,
                                        std::string_view pass)
     {
-        return intermediate::verify(function, context.memoryMinimumBytes)
-            .transform_error([&](intermediate::VerifierError const& error) {
-                return CompileError { .code = CompileErrorCode::InternalVerificationFailed,
-                                      .function = context.codeIndex,
-                                      .pass = pass,
-                                      .rule = error.code };
-            });
+        auto const interruption = CancellationInterruption { context.cancellation };
+        auto const checked = intermediate::verify(function, context.memoryMinimumBytes, interruption);
+        if (!checked)
+            return std::unexpected { CompileError { .code = CompileErrorCode::InternalVerificationFailed,
+                                                    .function = context.codeIndex,
+                                                    .pass = pass,
+                                                    .rule = checked.error().code } };
+        if (*checked == intermediate::WalkControl::Stop)
+            return cancelled(context);
+        return {};
     }
 } // namespace
 
@@ -39,8 +52,7 @@ PassOutcome runPasses(intermediate::Function& function, PassContext& context, st
     for (auto const& row: passes)
     {
         if (context.cancellation.state() == CancellationState::Cancelled)
-            return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled,
-                                                    .function = context.codeIndex } };
+            return cancelled(context);
         if (auto ran = row.run(function, context); !ran)
             return ran;
         if (context.verification == Verification::AfterEachPass)
@@ -50,7 +62,9 @@ PassOutcome runPasses(intermediate::Function& function, PassContext& context, st
     if (context.verification == Verification::AtEnd)
         if (auto checked = verified(function, context, "end"); !checked)
             return checked;
-    function.compact();
+    if (function.compact(CancellationInterruption { context.cancellation })
+        == intermediate::WalkControl::Stop)
+        return cancelled(context);
     return {};
 }
 

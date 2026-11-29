@@ -459,6 +459,7 @@ if(ISOLINE_TESTING)
         "FixedText"
         "FloatEnvironment"
         "Function"
+        "FunctionArena"
         "Guards"
         "HeapMemoryAllocator"
         "HostBoundary"

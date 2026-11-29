@@ -1952,10 +1952,13 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
     }
 }
 
-void FunctionEmitter::finish()
+std::expected<void, CompileError> FunctionEmitter::finish(CancellationPoll& poll)
 {
     auto& assembler = *_assembler;
     for (auto const& path: _deferred)
+    {
+        if (auto polled = poll.step(1); !polled)
+            return polled;
         switch (path.kind)
         {
             case OutOfLinePath::Kind::TrapSubject:
@@ -1970,6 +1973,8 @@ void FunctionEmitter::finish()
                 // displacement from the table.
                 auto const operands = _function->operands(path.instruction);
                 auto const targets = operands.subspan(6);
+                if (auto polled = poll.step(targets.size()); !polled)
+                    return polled;
                 assembler.bind(path.label);
                 auto const entry = [&](MachineOperand const& target) {
                     auto const block = std::get<machine::LabelOperand>(target).block;
@@ -1985,6 +1990,7 @@ void FunctionEmitter::finish()
             }
             break;
         }
+    }
     for (auto const& [code, label]: _trapSites)
     {
         assembler.bind(label);
@@ -1992,6 +1998,7 @@ void FunctionEmitter::finish()
     }
     assembler.bind(_pendingExit);
     assembler.jumpTo(_labels->trapExit);
+    return {};
 }
 
 } // namespace isoline::compiler::x86_64

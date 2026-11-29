@@ -1476,9 +1476,10 @@ class ForwardingTarget: public isoline::compiler::machine::ITarget
         MachineFunction const& function,
         FrameLayout const& frame,
         isoline::compiler::machine::ModuleLabels const& labels,
-        isoline::compiler::machine::CodeBuffer& buffer) const override
+        isoline::compiler::machine::CodeBuffer& buffer,
+        isoline::compiler::CompileCancellation const& cancellation) const override
     {
-        return _fake.encode(function, frame, labels, buffer);
+        return _fake.encode(function, frame, labels, buffer, cancellation);
     }
     void emitEntryAdapter(isoline::binary::FuncType const& type,
                           isoline::compiler::machine::CodeBuffer& buffer) const override

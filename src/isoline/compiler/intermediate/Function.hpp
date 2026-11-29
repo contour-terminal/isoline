@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/runtime/Trap.hpp>
 
@@ -226,7 +227,16 @@ class Function
     /// pool repacked. No instruction left may use a value whose definition was removed (Require).
     void compact();
 
+    /// compact(), asking @p interruption every InterruptionPoll::Interval instructions whether to go on.
+    /// @param interruption Asked whether to go on.
+    /// @return Continue once compacted; Stop when @p interruption stopped it first, which leaves the function
+    ///         unusable: only a function the compile discards (a cancelled one) may be stopped.
+    [[nodiscard]] WalkControl compact(IInterruption const& interruption);
+
   private:
+    /// compact()'s walk, asking @p interruption whether to go on, when there is one.
+    [[nodiscard]] WalkControl compact(IInterruption const* interruption);
+
     friend class Builder;
 
     std::pmr::memory_resource* _memory;

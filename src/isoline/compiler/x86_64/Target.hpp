@@ -51,10 +51,12 @@ class X64Target final: public machine::ITarget
     [[nodiscard]] std::expected<machine::MachineFunction, CompileError> select(
         intermediate::Function const& function, machine::SelectionContext const& context) const override;
 
-    [[nodiscard]] std::expected<void, CompileError> encode(machine::MachineFunction const& function,
-                                                           machine::FrameLayout const& frame,
-                                                           machine::ModuleLabels const& labels,
-                                                           machine::CodeBuffer& buffer) const override;
+    [[nodiscard]] std::expected<void, CompileError> encode(
+        machine::MachineFunction const& function,
+        machine::FrameLayout const& frame,
+        machine::ModuleLabels const& labels,
+        machine::CodeBuffer& buffer,
+        CompileCancellation const& cancellation) const override;
 
     /// The entry adapter of @p type (Trampoline.cpp): called with the function's code in r11 and the
     /// RawValue cells in r10, it keeps the cells' address in its frame, passes the arguments under the

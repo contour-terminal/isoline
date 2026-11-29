@@ -117,35 +117,58 @@ namespace
     };
 } // namespace
 
+namespace
+{
+    /// reversePostorderOf(), counting each step of the walk on @p poll.
+    /// @return The order; or none once @p poll said stop.
+    [[nodiscard]] std::optional<std::pmr::vector<uint32_t>> reversePostorderOf(
+        intermediate::ControlFlowGraph const& graph,
+        std::pmr::memory_resource& memory,
+        intermediate::InterruptionPoll& poll);
+} // namespace
+
 std::pmr::vector<uint32_t> reversePostorderOf(intermediate::ControlFlowGraph const& graph,
                                               std::pmr::memory_resource& memory)
 {
-    auto visited = std::pmr::vector<uint8_t>(graph.blockCount(), 0, &memory);
-    auto order = std::pmr::vector<uint32_t> { &memory };
-    auto stack = std::pmr::vector<Frame> { &memory };
-    visited[0] = 1;
-    stack.push_back(Frame { .block = 0, .next = 0 });
-    while (!stack.empty())
-    {
-        auto const top = stack.size() - 1;
-        auto const successors = graph.successors(BlockId { stack[top].block });
-        if (stack[top].next < successors.size())
-        {
-            auto const successor = std::to_underlying(successors[stack[top].next]);
-            ++stack[top].next;
-            if (visited[successor] == 0)
-            {
-                visited[successor] = 1;
-                stack.push_back(Frame { .block = successor, .next = 0 });
-            }
-            continue;
-        }
-        order.push_back(stack[top].block);
-        stack.pop_back();
-    }
-    std::ranges::reverse(order);
-    return order;
+    auto poll = intermediate::InterruptionPoll { nullptr };
+    return *reversePostorderOf(graph, memory, poll);
 }
+
+namespace
+{
+    std::optional<std::pmr::vector<uint32_t>> reversePostorderOf(intermediate::ControlFlowGraph const& graph,
+                                                                 std::pmr::memory_resource& memory,
+                                                                 intermediate::InterruptionPoll& poll)
+    {
+        auto visited = std::pmr::vector<uint8_t>(graph.blockCount(), 0, &memory);
+        auto order = std::pmr::vector<uint32_t> { &memory };
+        auto stack = std::pmr::vector<Frame> { &memory };
+        visited[0] = 1;
+        stack.push_back(Frame { .block = 0, .next = 0 });
+        while (!stack.empty())
+        {
+            if (poll.take(1) == intermediate::WalkControl::Stop)
+                return std::nullopt;
+            auto const top = stack.size() - 1;
+            auto const successors = graph.successors(BlockId { stack[top].block });
+            if (stack[top].next < successors.size())
+            {
+                auto const successor = std::to_underlying(successors[stack[top].next]);
+                ++stack[top].next;
+                if (visited[successor] == 0)
+                {
+                    visited[successor] = 1;
+                    stack.push_back(Frame { .block = successor, .next = 0 });
+                }
+                continue;
+            }
+            order.push_back(stack[top].block);
+            stack.pop_back();
+        }
+        std::ranges::reverse(order);
+        return order;
+    }
+} // namespace
 
 BlockOrder::BlockOrder(std::pmr::vector<BlockId> blocks,
                        uint32_t blockCount,
@@ -171,75 +194,114 @@ std::optional<uint32_t> BlockOrder::position(BlockId block) const noexcept
     return _positions[index];
 }
 
+namespace
+{
+    /// linearize(), counting its walks' steps on @p poll.
+    [[nodiscard]] std::expected<BlockOrder, CompileError> laidOut(MachineFunction const& function,
+                                                                  intermediate::LoopNesting const& loops,
+                                                                  std::pmr::memory_resource& memory,
+                                                                  intermediate::InterruptionPoll& poll);
+} // namespace
+
 std::expected<BlockOrder, CompileError> linearize(MachineFunction const& function,
                                                   intermediate::LoopNesting const& loops,
                                                   std::pmr::memory_resource& memory)
 {
-    auto const blockCount = function.blockCount();
-    Require(blockCount > 0);
-    auto const graph = controlFlowGraphOf(function, memory);
-    auto const reachable = reversePostorderOf(graph, memory);
+    auto poll = intermediate::InterruptionPoll { nullptr };
+    return laidOut(function, loops, memory, poll);
+}
 
-    // Each container (a loop, by its header, or the function, by blockCount) lists its items in reverse
-    // postorder: its blocks and the loops nested directly in it, normal ones then cold ones. The entry is
-    // never moved, cold or not.
-    auto const root = blockCount;
-    auto normal = std::pmr::vector<ItemList>(std::size_t { blockCount } + 1, ItemList {}, &memory);
-    auto cold = std::pmr::vector<ItemList>(std::size_t { blockCount } + 1, ItemList {}, &memory);
-    auto next = std::pmr::vector<uint32_t>(blockCount, Unnumbered, &memory);
-    for (auto const block: reachable)
-    {
-        auto const isCold = block != 0 && function.block(BlockId { block }).hotness == Hotness::Cold;
-        auto& list = (isCold ? cold : normal)[containerOf(BlockId { block }, loops, root)];
-        if (list.tail == Unnumbered)
-            list.head = block;
-        else
-            next[list.tail] = block;
-        list.tail = block;
-    }
+std::expected<BlockOrder, CompileError> linearize(MachineFunction const& function,
+                                                  intermediate::LoopNesting const& loops,
+                                                  std::pmr::memory_resource& memory,
+                                                  intermediate::IInterruption const& interruption)
+{
+    auto poll = intermediate::InterruptionPoll { &interruption };
+    return laidOut(function, loops, memory, poll);
+}
 
-    // Lay the containers out depth first: an item is laid out where it comes, and a loop's items right after
-    // its header. The stack holds, per open container, the next item to lay out and whether the cold list
-    // has begun.
-    struct Open
+namespace
+{
+    std::expected<BlockOrder, CompileError> laidOut(MachineFunction const& function,
+                                                    intermediate::LoopNesting const& loops,
+                                                    std::pmr::memory_resource& memory,
+                                                    intermediate::InterruptionPoll& poll)
     {
-        uint32_t container;
-        uint32_t item;
-        Hotness list; ///< Which of the container's lists the cursor walks.
-    };
-    auto blocks = std::pmr::vector<BlockId> { &memory };
-    blocks.reserve(reachable.size());
-    auto stack = std::pmr::vector<Open> { &memory };
-    stack.push_back(Open { .container = root, .item = normal[root].head, .list = Hotness::Normal });
-    while (!stack.empty())
-    {
-        auto const top = stack.size() - 1;
-        if (stack[top].item == Unnumbered)
+        auto const stopped = std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
+        auto const blockCount = function.blockCount();
+        Require(blockCount > 0);
+        auto const graph = controlFlowGraphOf(function, memory);
+        auto const walked = reversePostorderOf(graph, memory, poll);
+        if (!walked)
+            return stopped;
+        auto const& reachable = *walked;
+
+        // Each container (a loop, by its header, or the function, by blockCount) lists its items in reverse
+        // postorder: its blocks and the loops nested directly in it, normal ones then cold ones. The entry is
+        // never moved, cold or not.
+        auto const root = blockCount;
+        auto normal = std::pmr::vector<ItemList>(std::size_t { blockCount } + 1, ItemList {}, &memory);
+        auto cold = std::pmr::vector<ItemList>(std::size_t { blockCount } + 1, ItemList {}, &memory);
+        auto next = std::pmr::vector<uint32_t>(blockCount, Unnumbered, &memory);
+        for (auto const block: reachable)
         {
-            if (stack[top].list == Hotness::Normal)
+            if (poll.take(1) == intermediate::WalkControl::Stop)
+                return stopped;
+            auto const isCold = block != 0 && function.block(BlockId { block }).hotness == Hotness::Cold;
+            auto& list = (isCold ? cold : normal)[containerOf(BlockId { block }, loops, root)];
+            if (list.tail == Unnumbered)
+                list.head = block;
+            else
+                next[list.tail] = block;
+            list.tail = block;
+        }
+
+        // Lay the containers out depth first: an item is laid out where it comes, and a loop's items right
+        // after its header. The stack holds, per open container, the next item to lay out and whether the
+        // cold list has begun.
+        struct Open
+        {
+            uint32_t container;
+            uint32_t item;
+            Hotness list; ///< Which of the container's lists the cursor walks.
+        };
+        auto blocks = std::pmr::vector<BlockId> { &memory };
+        blocks.reserve(reachable.size());
+        auto stack = std::pmr::vector<Open> { &memory };
+        stack.push_back(Open { .container = root, .item = normal[root].head, .list = Hotness::Normal });
+        while (!stack.empty())
+        {
+            if (poll.take(1) == intermediate::WalkControl::Stop)
+                return stopped;
+            auto const top = stack.size() - 1;
+            if (stack[top].item == Unnumbered)
             {
-                stack[top].list = Hotness::Cold;
-                stack[top].item = cold[stack[top].container].head;
+                if (stack[top].list == Hotness::Normal)
+                {
+                    stack[top].list = Hotness::Cold;
+                    stack[top].item = cold[stack[top].container].head;
+                    continue;
+                }
+                stack.pop_back();
                 continue;
             }
-            stack.pop_back();
-            continue;
+            auto const item = stack[top].item;
+            stack[top].item = next[item];
+            blocks.push_back(BlockId { item });
+            if (loops.isHeader(BlockId { item }))
+                stack.push_back(
+                    Open { .container = item, .item = normal[item].head, .list = Hotness::Normal });
         }
-        auto const item = stack[top].item;
-        stack[top].item = next[item];
-        blocks.push_back(BlockId { item });
-        if (loops.isHeader(BlockId { item }))
-            stack.push_back(Open { .container = item, .item = normal[item].head, .list = Hotness::Normal });
-    }
 
-    auto order = BlockOrder { std::move(blocks), blockCount, memory };
-    if (auto const verified = verifyContiguousLoops(order, loops).and_then([&] {
-            return verifyLayoutCoversItsSuccessors(function, order);
-        });
-        !verified)
-        return std::unexpected { verified.error() }; // uncovered(linearize-breaks-a-loop)
-    return order;
-}
+        auto order = BlockOrder { std::move(blocks), blockCount, memory };
+        if (auto const verified = verifyContiguousLoops(order, loops).and_then([&] {
+                return verifyLayoutCoversItsSuccessors(function, order);
+            });
+            !verified)
+            return std::unexpected { verified.error() }; // uncovered(linearize-breaks-a-loop)
+        return order;
+    }
+} // namespace
 
 std::expected<void, CompileError> verifyContiguousLoops(BlockOrder const& order,
                                                         intermediate::LoopNesting const& loops)

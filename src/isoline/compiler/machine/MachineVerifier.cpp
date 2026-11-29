@@ -41,41 +41,58 @@ namespace
         return true; // immediates, labels, stubs and constants: the row at their position is not read
     }
 
+    /// What a check of the verifier comes to: kept, broken, or stopped by the poll.
+    using Checked = std::expected<void, CompileError>;
+
+    /// The check's outcome when the rule is @p kept, else broken.
+    [[nodiscard]] Checked keptOr(bool kept) noexcept
+    {
+        if (kept)
+            return {};
+        return broken();
+    }
+
     /// Whether every instruction's operands keep their constraint rows.
-    [[nodiscard]] bool operandsKeepTheirRows(MachineFunction const& function, ITarget const& target)
+    [[nodiscard]] Checked operandsKeepTheirRows(MachineFunction const& function,
+                                                ITarget const& target,
+                                                CancellationPoll& poll)
     {
         for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
         {
             auto const operands = function.operands(index);
+            if (auto polled = poll.step(1 + operands.size()); !polled)
+                return polled;
             auto const rows = target.constraints(function.instruction(index).opcode);
             Require(!rows.empty() || operands.empty()); // a target's table gives every opcode its rows
             for (auto const position: std::views::iota(std::size_t { 0 }, operands.size()))
                 if (!keeps(operands[position], rows[std::min(position, rows.size() - 1)]))
-                    return false;
+                    return broken();
         }
-        return true;
+        return {};
     }
 
     /// Whether every edge passes one argument of the right class per parameter of its target.
-    [[nodiscard]] bool edgesMatchTheirTargets(MachineFunction const& function)
+    [[nodiscard]] Checked edgesMatchTheirTargets(MachineFunction const& function, CancellationPoll& poll)
     {
         for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
             for (auto const& edge: function.edges(BlockId { block }))
             {
                 auto const arguments = function.arguments(edge);
+                if (auto polled = poll.step(1 + arguments.size()); !polled)
+                    return polled;
                 auto const parameters = function.parameters(edge.target);
                 if (arguments.size() != parameters.size())
-                    return false;
+                    return broken();
                 for (auto const position: std::views::iota(std::size_t { 0 }, arguments.size()))
                     if (function.registerClass(arguments[position])
                         != function.registerClass(parameters[position]))
-                        return false;
+                        return broken();
             }
-        return true;
+        return {};
     }
 
     /// Whether no virtual register is defined in two blocks.
-    [[nodiscard]] bool definedInOneBlock(MachineFunction const& function)
+    [[nodiscard]] Checked definedInOneBlock(MachineFunction const& function, CancellationPoll& poll)
     {
         auto definingBlock = std::pmr::vector<uint32_t>(
             function.virtualRegisterCount(), intermediate::Unnumbered, &function.memory());
@@ -90,6 +107,9 @@ namespace
             for (auto const parameter: function.parameters(BlockId { block }))
                 define(std::to_underlying(parameter), block);
             for (auto const instruction: function.instructions(BlockId { block }))
+            {
+                if (auto polled = poll.step(1 + function.operands(instruction).size()); !polled)
+                    return polled;
                 for (auto const& operand: function.operands(instruction))
                 {
                     auto const* reg = std::get_if<RegisterOperand>(&operand);
@@ -97,8 +117,9 @@ namespace
                         && reg->name.kind == RegisterKind::Virtual)
                         define(reg->name.number, block);
                 }
+            }
         }
-        return isUnique;
+        return keptOr(isUnique);
     }
     /// Whether @p target's allocator may assign @p reg.
     [[nodiscard]] bool isAllocatable(ITarget const& target, PhysicalRegister reg) noexcept
@@ -113,7 +134,9 @@ namespace
     /// its last read within the block, so a value carried in one across an edge is nothing they protect.
     /// A register the allocator never assigns (a pinned context register, the stack pointer) holds the same
     /// value throughout the function, which every convention preserves, so it may be read anywhere.
-    [[nodiscard]] bool physicalRegistersAreBlockLocal(MachineFunction const& function, ITarget const& target)
+    [[nodiscard]] Checked physicalRegistersAreBlockLocal(MachineFunction const& function,
+                                                         ITarget const& target,
+                                                         CancellationPoll& poll)
     {
         for (auto const block:
              std::views::iota(uint32_t { 1 }, std::max(function.blockCount(), uint32_t { 1 })))
@@ -128,6 +151,8 @@ namespace
             for (auto const instruction: function.instructions(BlockId { block }))
             {
                 auto const operands = function.operands(instruction);
+                if (auto polled = poll.step(1 + operands.size()); !polled)
+                    return polled;
                 for (auto const& operand: operands)
                     if (auto const* reg = std::get_if<RegisterOperand>(&operand);
                         reg != nullptr && (reg->role == OperandRole::Use || reg->role == OperandRole::UseDef))
@@ -144,27 +169,39 @@ namespace
                         defined = defined.with(reg->name.physicalRegister());
             }
             if (!isLocal)
-                return false;
+                return broken();
         }
-        return true;
+        return {};
     }
+
+    /// A compile never cancelled: what the checks poll when their caller has no cancellation.
+    CompileCancellation const neverCancelled {};
 } // namespace
 
 std::expected<void, CompileError> verifyAllocatedMachineFunction(MachineFunction const& function,
                                                                  ITarget const& target)
 {
-    if (!operandsKeepTheirRows(function, target) || !edgesMatchTheirTargets(function))
-        return broken();
-    return {};
+    auto poll = CancellationPoll { neverCancelled };
+    return operandsKeepTheirRows(function, target, poll).and_then([&] {
+        return edgesMatchTheirTargets(function, poll);
+    });
 }
 
 std::expected<void, CompileError> verifyMachineFunction(MachineFunction const& function,
                                                         ITarget const& target)
 {
-    if (!operandsKeepTheirRows(function, target) || !edgesMatchTheirTargets(function)
-        || !definedInOneBlock(function) || !physicalRegistersAreBlockLocal(function, target))
-        return broken();
-    return {};
+    auto poll = CancellationPoll { neverCancelled };
+    return verifyMachineFunction(function, target, poll);
+}
+
+std::expected<void, CompileError> verifyMachineFunction(MachineFunction const& function,
+                                                        ITarget const& target,
+                                                        CancellationPoll& poll)
+{
+    return operandsKeepTheirRows(function, target, poll)
+        .and_then([&] { return edgesMatchTheirTargets(function, poll); })
+        .and_then([&] { return definedInOneBlock(function, poll); })
+        .and_then([&] { return physicalRegistersAreBlockLocal(function, target, poll); });
 }
 
 } // namespace isoline::compiler::machine

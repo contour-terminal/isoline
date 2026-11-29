@@ -147,10 +147,13 @@ namespace
         return result;
     }
 
-    /// How often the fixpoint and the walk poll the cancellation, in blocks.
-    constexpr auto PollInterval = uint32_t { 4'096 };
+    /// How often the fixpoint and the walk poll the cancellation, in units of work: a block's instructions
+    /// and its live set's words in the fixpoint, an instruction in the walk.
+    constexpr auto PollInterval = uint64_t { 65'536 };
 
-    /// The cancellation's poll, counted across the fixpoint and the walk: every PollInterval blocks taken.
+    /// The cancellation's poll, counted across the fixpoint and the walk: every PollInterval units of work,
+    /// so that a function of one block of millions of instructions polls as often as one of many small
+    /// blocks.
     class LivenessPoll
     {
       public:
@@ -159,18 +162,23 @@ namespace
         {
         }
 
-        /// Counts one block taken.
+        /// Counts @p units of work done.
+        /// @param units The work.
         /// @return Nothing; or Cancelled, once an interval is complete and the compile was cancelled.
-        [[nodiscard]] std::expected<void, CompileError> step() noexcept
+        [[nodiscard]] std::expected<void, CompileError> step(uint64_t units) noexcept
         {
-            if (++_taken % PollInterval != 0 || _cancellation.state() != CancellationState::Cancelled)
+            _taken += units;
+            if (_taken < PollInterval)
+                return {};
+            _taken = 0;
+            if (_cancellation.state() != CancellationState::Cancelled)
                 return {};
             return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
         }
 
       private:
         CompileCancellation const& _cancellation;
-        uint32_t _taken = 0;
+        uint64_t _taken = 0;
     };
 
     /// The refusal of a function liveness cannot take: a compiler bug.
@@ -360,12 +368,12 @@ namespace
         auto next = std::pmr::vector<uint64_t>(sets.words(), 0, &memory);
         while (!worklist.empty())
         {
-            if (auto polled = poll.step(); !polled)
-                return std::unexpected { polled.error() };
             auto const slot = worklist.back();
             worklist.pop_back();
             queued[slot] = 0;
             auto const block = order.blocks()[slot];
+            if (auto polled = poll.step(function.instructions(block).size() + sets.words() + 1); !polled)
+                return std::unexpected { polled.error() };
             std::ranges::fill(next, 0);
             for (auto const successor: graph.successors(block))
             {
@@ -413,14 +421,21 @@ namespace
         {
         }
 
-        void walk(BlockId block)
+        /// Walks @p block backwards, counting each instruction on @p poll.
+        /// @return Nothing; or Cancelled, polled midway through the block.
+        [[nodiscard]] std::expected<void, CompileError> walk(BlockId block, LivenessPoll& poll)
         {
             auto const range = _result.blockRanges[std::to_underlying(block)];
             startAtLiveOut(block, range);
             for (auto const instruction: _function.instructions(block) | std::views::reverse)
+            {
+                if (auto polled = poll.step(1); !polled)
+                    return polled;
                 walkInstruction(instruction, range);
+            }
             for (auto const parameter: _function.parameters(block))
                 define(std::to_underlying(parameter), range.start, range.start);
+            return {};
         }
 
       private:
@@ -516,12 +531,10 @@ std::expected<LiveIntervals, CompileError> computeLiveIntervals(MachineFunction 
         return std::unexpected { sets.error() };
     auto result = numbered(function, order, memory);
     auto walk = BackwardWalk { function, order, facts, *sets, result, memory };
+    // The walk polls per instruction: every block ends with its terminator, so none goes uncounted.
     for (auto const block: order.blocks() | std::views::reverse)
-    {
-        if (auto polled = poll.step(); !polled)
-            return std::unexpected { polled.error() };
-        walk.walk(block);
-    }
+        if (auto walked = walk.walk(block, poll); !walked)
+            return std::unexpected { walked.error() };
 
     // Built backwards: put each interval in ascending order.
     for (auto& interval: result.intervals)

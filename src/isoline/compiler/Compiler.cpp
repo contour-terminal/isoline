@@ -19,6 +19,7 @@
 #include <isoline/binary/BodyUnits.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
+#include <isoline/compiler/FunctionArena.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
@@ -255,12 +256,16 @@ namespace
                                                .importedFunctions = importedFunctionsOf(_module.module()),
                                                .codeIndex = codeIndex };
             auto const allocator = registerallocation::LinearScanAllocator { _config.limits };
-            auto selected = selectFunction(input, _arena);
+            // Every temporary of the function, from its own monotonic arena: given back chunk by chunk once
+            // the function is done or cancelled, not allocation by allocation. Declared first, so it outlives
+            // everything allocated from it.
+            auto memory = FunctionArena { _arena, _cancellation };
+            auto selected = selectFunction(input, memory);
             return selected.and_then([&](machine::MachineFunction& function) {
                 return allocator
-                    .allocate(function, _target, _module.frameCost(codeIndex), _cancellation, _arena)
+                    .allocate(function, _target, _module.frameCost(codeIndex), _cancellation, memory)
                     .and_then([&](machine::FrameLayout const& frame) {
-                        return _target.encode(function, frame, labels, state.buffer);
+                        return _target.encode(function, frame, labels, state.buffer, _cancellation);
                     })
                     .transform_error([&](CompileError error) {
                         // Allocation and encoding know no code index: the function they refused is this one.

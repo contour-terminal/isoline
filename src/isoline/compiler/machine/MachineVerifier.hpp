@@ -13,6 +13,7 @@
 
 #include <expected>
 
+#include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/Target.hpp>
@@ -26,6 +27,13 @@ namespace isoline::compiler::machine
 /// @return Nothing; or InternalVerificationFailed (pass "machine-verifier").
 [[nodiscard]] std::expected<void, CompileError> verifyMachineFunction(MachineFunction const& function,
                                                                       ITarget const& target);
+
+/// verifyMachineFunction(function, target), counting each instruction and its operands, and each edge and its
+/// arguments, on @p poll.
+/// @return Nothing; InternalVerificationFailed (pass "machine-verifier"); or Cancelled.
+[[nodiscard]] std::expected<void, CompileError> verifyMachineFunction(MachineFunction const& function,
+                                                                      ITarget const& target,
+                                                                      CancellationPoll& poll);
 
 /// Checks an allocated @p function against @p target's rows: its operands' roles, classes and fixed
 /// registers, and its edges. The rules about virtual and physical registers' blocks are not checked:
