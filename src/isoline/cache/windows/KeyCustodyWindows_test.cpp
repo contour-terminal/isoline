@@ -10,11 +10,12 @@
 
 #include <expected>
 
-#include <windows.h>
-
 #include <isoline/cache/KeyCustody.hpp>
 #include <isoline/cache/MacKey.hpp>
 #include <isoline/cache/testing/CacheTestSupport.hpp>
+
+// Last: its min and max macros would break the templates of every header after it.
+#include <windows.h>
 
 using core::fs::DescriptorFlags;
 using core::fs::OpenFlags;
