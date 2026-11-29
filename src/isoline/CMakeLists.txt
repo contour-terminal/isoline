@@ -434,15 +434,15 @@ endif()
 
 if(ISOLINE_TESTING)
     # Every *_test.cpp under src/isoline/ is one translation unit of the single unit-test binary,
-    # except in the directories whose tests link a target of their own and build their own binary
-    # (meta/reflection's only where reflection is native, below).
+    # except in the directories whose tests link a target of their own and build their own binary, their
+    # subdirectories included (meta/reflection's only where reflection is native, below).
     # Those under a posix/ directory test what only POSIX systems have (signal dispositions), and those under a
     # linux/ directory what only Linux has (glibc's stack query), each added on those alone, so that no test
     # source checks for the platform.
     set(isolineSeparateTestDirectories text cli cache meta/reflection)
     file(GLOB_RECURSE isolineTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
     foreach(directory IN LISTS isolineSeparateTestDirectories)
-        list(FILTER isolineTestSources EXCLUDE REGEX "/${directory}/[^/]*_test\\.cpp$")
+        list(FILTER isolineTestSources EXCLUDE REGEX "/${directory}/([^/]+/)*[^/]*_test\\.cpp$")
     endforeach()
     list(FILTER isolineTestSources EXCLUDE REGEX "/(posix|linux)/[^/]*_test\\.cpp$")
     # The C API's C++ tests link the C library, so they are a binary of their own (src/isoline/c/).

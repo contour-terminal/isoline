@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Key custody on Windows, where who may reach a file is its owner and DACL. Wine maps both to POSIX
+// modes, so these cases prove something only on Windows itself: they are skipped under Wine.
+#include <core/fs/AccessScope.hpp>
+#include <core/fs/Descriptor.hpp>
+#include <core/testing/ScopedTempDir.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <expected>
+
+#include <windows.h>
+
+#include <isoline/cache/KeyCustody.hpp>
+#include <isoline/cache/MacKey.hpp>
+#include <isoline/cache/testing/CacheTestSupport.hpp>
+
+using core::fs::DescriptorFlags;
+using core::fs::OpenFlags;
+using core::fs::SymlinkPolicy;
+using isoline::cache::KeyCustodyConfig;
+using isoline::cache::loadOrCreateKey;
+using isoline::cache::testing::CountingRandom;
+using isoline::cache::testing::NativeFileSystemFixture;
+
+namespace
+{
+
+/// @return Whether this process runs under Wine, whose ntdll exports wine_get_version.
+[[nodiscard]] bool runsUnderWine()
+{
+    auto* const ntdll = ::GetModuleHandleW(L"ntdll.dll");
+    return ntdll != nullptr && ::GetProcAddress(ntdll, "wine_get_version") != nullptr;
+}
+
+} // namespace
+
+TEST_CASE("Key.elevatedCreationStaysUsable", "[windows-native]")
+{
+    // On an elevated runner a file's default owner is BUILTIN\Administrators, which a later run without
+    // elevation could not vouch for. An owner-only key is owned by the token's user, so a second load
+    // (through a fresh descriptor) reads it back as owner-only and gets the same key.
+    if (runsUnderWine())
+        SKIP("Wine has no owners or DACLs of its own");
+    auto const directory = core::testing::ScopedTempDir { "isoline-key" };
+    auto random = CountingRandom { 1 };
+    auto fixture = NativeFileSystemFixture {};
+    auto base = fixture.open(directory.path());
+    auto const created = fixture.run(
+        loadOrCreateKey(*base, { "isoline", "key" }, random, fixture.clock(), KeyCustodyConfig {}));
+    REQUIRE(created.has_value());
+
+    auto reloadFixture = NativeFileSystemFixture {};
+    auto reloadBase = reloadFixture.open(directory.path());
+    auto const loaded = reloadFixture.run(loadOrCreateKey(
+        *reloadBase, { "isoline", "key" }, random, reloadFixture.clock(), KeyCustodyConfig {}));
+    REQUIRE(loaded.has_value());
+    CHECK(loaded->id() == created->id());
+    auto opened = reloadFixture.run(reloadBase->openAt(
+        SymlinkPolicy::NoFollow, "isoline/key/cache.key", OpenFlags::None, DescriptorFlags::Read));
+    REQUIRE(opened.has_value());
+    auto const stat = reloadFixture.run((*opened)->stat());
+    REQUIRE(stat.has_value());
+    CHECK(stat->access == core::fs::AccessScope::OwnerOnly);
+}

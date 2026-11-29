@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-#include <core/Random.hpp>
 #include <core/Sha256.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -17,37 +16,16 @@
 
 #include <isoline/cache/KeyError.hpp>
 #include <isoline/cache/MacKey.hpp>
+#include <isoline/cache/testing/CacheTestSupport.hpp>
 
 using isoline::cache::KeyError;
 using isoline::cache::KeyErrorTable;
 using isoline::cache::KeyId;
 using isoline::cache::MacKey;
+using isoline::cache::testing::CountingRandom;
 
 namespace
 {
-
-/// An IRandom that hands out a counter's bytes, starting at a seed, and counts what it was asked for.
-class CountingRandom final: public core::IRandom
-{
-  public:
-    explicit CountingRandom(std::uint8_t seed) noexcept: _next { seed } {}
-
-    void fill(std::span<std::byte> out) override
-    {
-        ++_fills;
-        _bytes += out.size();
-        for (auto& byte: out)
-            byte = static_cast<std::byte>(_next++);
-    }
-
-    [[nodiscard]] std::size_t fills() const noexcept { return _fills; }
-    [[nodiscard]] std::size_t bytes() const noexcept { return _bytes; }
-
-  private:
-    std::uint8_t _next;
-    std::size_t _fills = 0;
-    std::size_t _bytes = 0;
-};
 
 [[nodiscard]] std::vector<std::byte> bytesOf(std::size_t count, std::uint8_t value)
 {
