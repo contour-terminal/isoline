@@ -5,8 +5,10 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -16,9 +18,11 @@
 #include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/execution/testing/FaultHandlerAccess.hpp>
 #include <isoline/platform/ThisPlatform.hpp>
 #include <isoline/platform/testing/FakeFaultInterception.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
 
 using isoline::execution::CodeMemoryError;
 using isoline::execution::CompiledModuleCode;
@@ -26,6 +30,7 @@ using isoline::execution::FaultHandler;
 using isoline::execution::FaultHandlerConfig;
 using isoline::execution::ICodeMemory;
 using isoline::execution::ISealedCode;
+using isoline::execution::testing::FaultHandlerAccess;
 
 namespace
 {
@@ -71,7 +76,8 @@ class RecordingSealedCode final: public ISealedCode
     ~RecordingSealedCode() override
     {
         auto const begin = reinterpret_cast<std::uintptr_t>(_inner->code().data());
-        _log->emplace_back(_handler->regionAt(begin).has_value() ? "unmap while registered" : "unmap");
+        _log->emplace_back(
+            FaultHandlerAccess::regionAt(*_handler, begin).has_value() ? "unmap while registered" : "unmap");
     }
 
     [[nodiscard]] std::span<std::byte const> code() const noexcept override { return _inner->code(); }
@@ -136,7 +142,7 @@ TEST_CASE("CompiledModuleCode.teardownOrder")
         auto const module = CompiledModuleCode::create(code, memory, fake.handler);
         REQUIRE(module.has_value());
         auto const begin = reinterpret_cast<std::uintptr_t>((*module)->at(0));
-        auto const region = fake.handler->regionAt(begin);
+        auto const region = FaultHandlerAccess::regionAt(*fake.handler, begin);
         REQUIRE(region.has_value());
         CHECK(region->begin == begin);
         CHECK(region->end == begin + code->code.size());
@@ -179,5 +185,58 @@ TEST_CASE("CompiledModuleCode.explicitCodeRegistersNothing")
         fake.handler);
     REQUIRE(sealed.has_value());
     CHECK((*sealed)->compiled().faultSites.empty());
-    CHECK_FALSE(fake.handler->regionAt(reinterpret_cast<std::uintptr_t>((*sealed)->at(0))).has_value());
+    CHECK_FALSE(
+        FaultHandlerAccess::regionAt(*fake.handler, reinterpret_cast<std::uintptr_t>((*sealed)->at(0)))
+            .has_value());
+}
+
+TEST_CASE("CompiledModuleCode.guardCodeWithoutSitesTakesNoSlot")
+{
+    // Guard-page code that accesses no memory has no fault to turn into a trap: it takes no slot, so a full
+    // registry still seals it, and a module with sites still registers after it.
+    if (isoline::platform::ThisPlatform.codeMemory == isoline::platform::CodeMemoryKind::Unavailable)
+        SKIP("no code can be sealed on this platform");
+    auto const fake = FakeHandler {};
+    auto const config =
+        isoline::execution::testing::guardConfig(isoline::runtime::ExecutionMode::Deterministic, Layout);
+    auto const noAccess = isoline::execution::testing::compileModule(
+        *isoline::execution::testing::moduleOf("(module (memory 1) (func (result i32) (i32.const 7)))"),
+        config,
+        fake.handler);
+    REQUIRE(noAccess.has_value());
+    CHECK((*noAccess)->compiled().faultSites.empty());
+    CHECK_FALSE(isoline::execution::needsRegistration((*noAccess)->compiled()));
+    CHECK_FALSE(
+        FaultHandlerAccess::regionAt(*fake.handler, reinterpret_cast<std::uintptr_t>((*noAccess)->at(0)))
+            .has_value());
+    auto const withSites = isoline::execution::testing::compileModule(
+        *isoline::execution::testing::moduleOf(OneAccess), config, fake.handler);
+    REQUIRE(withSites.has_value());
+    CHECK(isoline::execution::needsRegistration((*withSites)->compiled()));
+    CHECK(FaultHandlerAccess::regionAt(*fake.handler, reinterpret_cast<std::uintptr_t>((*withSites)->at(0)))
+              .has_value());
+}
+
+TEST_CASE("Contract.CompiledModuleCode.guardCodeNeedsAHandler", "[.contract]")
+{
+    // Guard-page code sealed without the handler its faults go to: they would chain, never trap.
+    auto const fake = FakeHandler {};
+    auto const code = guardCode(fake.handler);
+    auto memory = isoline::execution::PortableCodeMemory {};
+    isoline::runtime::testing::endAtContractViolation();
+    std::ignore = CompiledModuleCode::create(code, memory, nullptr);
+    FAIL("SURVIVED");
+}
+
+TEST_CASE("Contract.CompiledModuleCode.registeredExactlyWhenItNeedsIt", "[.contract]")
+{
+    // Guard-page code with fault sites handed out unregistered: its first fault would chain.
+    auto const fake = FakeHandler {};
+    auto const code = guardCode(fake.handler);
+    auto memory = isoline::execution::PortableCodeMemory {};
+    auto sealed = memory.seal(code->code);
+    REQUIRE(sealed.has_value());
+    isoline::runtime::testing::endAtContractViolation();
+    std::ignore = CompiledModuleCode { code, std::move(*sealed), std::nullopt };
+    FAIL("SURVIVED");
 }

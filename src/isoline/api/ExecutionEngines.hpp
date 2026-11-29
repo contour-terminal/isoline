@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <string_view>
 
 #include <isoline/api/Engine.hpp>
@@ -13,6 +14,7 @@
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
@@ -88,6 +90,12 @@ struct EngineRow
 /// @param name A name, as EngineRow::name spells it.
 /// @return Its row, or null when no engine has that name.
 [[nodiscard]] EngineRow const* rowNamed(std::string_view name) noexcept;
+
+/// The layout guard-page code of @p config relies on, which its stores lay their memories out with and its
+/// compiled executors serve: EngineConfig::guardPages' layout; std::nullopt for explicit bounds checks.
+/// @param config An engine's configuration.
+/// @return The layout, or std::nullopt.
+[[nodiscard]] std::optional<runtime::MemoryLayout> guardPageLayoutOf(EngineConfig const& config) noexcept;
 
 /// How the compiled engine reports a compile error at the API: a spent budget as CompileLimitExceeded, the
 /// host's memory as HostMemoryExhausted, every other refusal as CompileRefused.

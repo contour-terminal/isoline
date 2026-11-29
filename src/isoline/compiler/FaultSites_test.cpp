@@ -434,8 +434,8 @@ TEST_CASE("FaultSites.denseAccessesFitInBothModes")
 
 TEST_CASE("FaultSites.digestCoversEverySite")
 {
-    // The determinism digest hashes each site's every field: moving one site, or changing anything it
-    // records, changes the digest.
+    // The determinism digest hashes each site's every field and the trap exit they resume at: moving one
+    // site, or changing anything it records, or the trap exit, changes the digest.
     auto const code = compiled(Accesses, ParityLayout);
     REQUIRE(code.has_value());
     REQUIRE_FALSE(code->faultSites.empty());
@@ -454,6 +454,10 @@ TEST_CASE("FaultSites.digestCoversEverySite")
     auto fewer = *code;
     fewer.faultSites.pop_back();
     CHECK(isoline::compiler::testing::digestOf(fewer) != digest);
+    // And where every site resumes: the trap exit.
+    auto moved = *code;
+    ++moved.trapExitOffset;
+    CHECK(isoline::compiler::testing::digestOf(moved) != digest);
 }
 
 namespace

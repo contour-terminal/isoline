@@ -236,11 +236,9 @@ Store::Store(Engine const& engine,
     _id { std::make_shared<StoreId>() },
     _runtime { options.limits.value_or(engine.config().store),
                runtime::StoreServices { .allocator = allocator,
-                                        // Explicit bounds checks: no engine has a guard-page layout yet
-                                        // (GuardPageMode, P7 Task 15). It will be the engine's, never sized
-                                        // from an override (P8: a layout derived from maxMemoryBytes must
-                                        // check the effective limits).
-                                        .guardPageLayout = std::nullopt,
+                                        // The engine's, never sized from an override: every memory is
+                                        // laid out as the engine's code relies on, whatever the store's caps.
+                                        .guardPageLayout = engines::guardPageLayoutOf(engine.config()),
                                         .pollObserver = options.observer,
                                         .dispatchRows =
                                             engines::rowOf(engine.config().engine)->dispatchRows } },
@@ -248,9 +246,6 @@ Store::Store(Engine const& engine,
     _executor { std::move(executor) },
     _alive { std::make_shared<std::monostate>() }
 {
-    // Until GuardPageMode (P7 Task 15) gives the engine a layout to pass above, an engine requiring a guard
-    // would get a store that checks none: refused here rather than left to the code that relies on it.
-    Require(engine.requiredGuardBytes() == 0);
 }
 
 Store::~Store()

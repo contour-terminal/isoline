@@ -42,6 +42,8 @@
 #include <isoline/api/testing/EngineRows.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/runtime/testing/ProvidedMemory.hpp>
 
 namespace isoline::api::testing::contract
 {
@@ -268,13 +270,33 @@ class HostLog
 
 // }}}
 
+/// The embedder's own allocator, as Contour provides its mapping: one memory of at most @p objectBytes, every
+/// grow within it granted and every grow past it refused (Embedder). For explicit checks a heap buffer with
+/// no guard (runtime::testing::ProvidedMemoryAllocator); in guard mode a reservation of @p config's layout,
+/// whose guard is held (runtime::testing::ReservedProvidedMemoryAllocator).
+/// @param config The engine's configuration.
+/// @param objectBytes The most bytes the memory may hold.
+/// @return The allocator.
+[[nodiscard]] inline std::unique_ptr<IMemoryAllocator> providedMemoryAllocator(EngineConfig const& config,
+                                                                               uint64_t objectBytes)
+{
+    auto const grant = [](uint64_t /*newBytes*/) {
+        return runtime::testing::GrowDecision::Grant;
+    };
+    if (!config.guardPages)
+        return std::make_unique<runtime::testing::ProvidedMemoryAllocator>(objectBytes, 0, grant);
+    return std::make_unique<runtime::testing::ReservedProvidedMemoryAllocator>(
+        std::make_shared<platform::SystemVirtualMemory>(), config.guardPages->layout, objectBytes, grant);
+}
+
 /// An engine and a store of the contract's limits, and its host functions: what Contour calls a runtime.
 class Runtime
 {
   public:
     /// A runtime of @p config whose memories @p allocator allocates.
     /// @param config The engine's configuration, with the store's caps.
-    /// @param allocator Allocates the store's memories; a heap allocator when null.
+    /// @param allocator Allocates the store's memories; the engine's default when null
+    ///        (Engine::defaultMemoryAllocator(): the heap's, or reserved memories in guard mode).
     /// @param answer How the host functions answer.
     /// @param observer Observes the store's polls; none when null. Must outlive the runtime.
     explicit Runtime(EngineConfig const& config,
@@ -282,7 +304,7 @@ class Runtime
                      HostAnswer answer = HostAnswer::Return,
                      IPollObserver* observer = nullptr):
         _engine { config },
-        _allocator { allocator ? std::move(allocator) : std::make_unique<HeapMemoryAllocator>() },
+        _allocator { allocator ? std::move(allocator) : _engine.defaultMemoryAllocator() },
         _log { std::make_shared<HostLog>() },
         _imports { hostImports(_log, answer) },
         _store { _engine, *_allocator, StoreOptions { .limits = std::nullopt, .observer = observer } }

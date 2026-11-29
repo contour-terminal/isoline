@@ -62,6 +62,10 @@ enum class ProbeExit : uint8_t
     InstallFailed = 3,   ///< The handler or a disposition could not be installed.
     NotIntercepting = 4, ///< The handler installed, but a fault signal's disposition is not Isoline's.
     NotPrepared = 5,     ///< Engine::prepareThread() refused, or left the thread without its stack.
+    /// The positive control of a scenario running guard-page code failed: its code has no fault site, or a
+    /// guest's fault at one did not become the site's trap, so the handler could not have told the host's
+    /// fault from a guest's.
+    GuestFaultNotTrapped = 6,
 };
 
 } // namespace isoline::faults

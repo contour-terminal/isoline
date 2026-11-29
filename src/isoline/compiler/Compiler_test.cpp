@@ -38,6 +38,7 @@
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/runtime/testing/FloatEnvironment.hpp>
 
 using isoline::compiler::CompileCancellation;
@@ -823,4 +824,36 @@ TEST_CASE("CompileCancellation.growAheadStopsInWhicheverPoolAsks")
             CHECK(pools[index].size() == capacities[index]);
         }
     }
+}
+
+namespace
+{
+
+/// x86-64's target whose trampoline leaves the trap exit unbound: the one bound every target must give.
+class TrapExitUnboundTarget final: public isoline::compiler::machine::testing::ForwardingTarget
+{
+  public:
+    using ForwardingTarget::ForwardingTarget;
+
+    void emitEntryTrampoline(isoline::compiler::machine::CodeBuffer& /*buffer*/,
+                             isoline::compiler::machine::CodeLabel /*trapExit*/) const override
+    {
+    }
+};
+
+} // namespace
+
+TEST_CASE("Contract.Compiler.trampolineBindsTheTrapExit", "[.contract]")
+{
+    // A target whose trampoline binds no trap exit: a fault at a site would resume at offset 0 of the code.
+    // The module has no function, so nothing jumps to the label and the code resolves.
+    auto const config = hostConfig(ExecutionMode::Deterministic, {});
+    auto const x64 = isoline::compiler::x86_64::X64Target::create(config.target);
+    REQUIRE(x64.has_value());
+    auto const target = TrapExitUnboundTarget { *x64 };
+    auto arena = CountingArena { LargeBudget, *std::pmr::new_delete_resource() };
+    auto const cancellation = CompileCancellation {};
+    isoline::runtime::testing::endAtContractViolation();
+    std::ignore = Compiler { config, target, arena, cancellation }.compile(*moduleOf("(module)"));
+    FAIL("SURVIVED");
 }

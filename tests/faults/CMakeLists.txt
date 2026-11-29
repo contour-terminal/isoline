@@ -30,7 +30,7 @@ add_test(NAME fault.expectFaultSelftest
 set_tests_properties(fault.expectFaultSelftest PROPERTIES LABELS lint TIMEOUT 120)
 
 # One row per test: its name, the systems it runs on (POSIX, LINUX, WINDOWS; POSIX_COMPILED and
-# WINDOWS_COMPILED where compiled code runs on the host), the scenario, the
+# WINDOWS_COMPILED where compiled code runs on the host; ASAN in an AddressSanitizer build), the scenario, the
 # expected ending, the ending macOS has instead where it differs (- for none), and text its output must hold
 # (- for none; no spaces: underscores stand for them).
 set(faultProbeTests
@@ -39,8 +39,8 @@ set(faultProbeTests
     "hostFaultAfterUninstallDies|POSIX|host-fault-after-uninstall|signal:SEGV|-|-"
     "hostFaultAfterUninstallDies|WINDOWS|host-fault-after-uninstall|windows:0xC0000005|-|-"
     # Where compiled code runs: a host function's fault under guard-page code on the stack chains.
-    "hostFaultDuringAGuestCallStillChains|POSIX_COMPILED|host-fault-in-host-call|signal:SEGV|-|-"
-    "hostFaultDuringAGuestCallStillChains|WINDOWS_COMPILED|host-fault-in-host-call|windows:0xC0000005|-|-"
+    "hostFaultDuringAGuestCallStillChains|POSIX_COMPILED|host-fault-in-host-call|signal:SEGV|-|the_guest's_fault_trapped"
+    "hostFaultDuringAGuestCallStillChains|WINDOWS_COMPILED|host-fault-in-host-call|windows:0xC0000005|-|the_guest's_fault_trapped"
     "chainsToAPreviousSigInfoHandler|POSIX|chain-to-siginfo|exit:42|-|-"
     "chainAppliesThePreviousMask|POSIX|chain-to-siginfo-with-mask|exit:44|-|-"
     "chainsToAPlainHandler|POSIX|chain-to-plain|exit:43|-|-"
@@ -52,13 +52,19 @@ set(faultProbeTests
     "linuxBusErrorIsNeverIntercepted|LINUX|truncated-mapping-bus|signal:BUS|-|-"
     # The previous handler's own status, which only a clean chain on Isoline's alternate stack reaches;
     # whichever signal the overflow raises (macOS: SIGSEGV or SIGBUS), both go to that handler.
-    "hostStackOverflowOnAPreparedThread|POSIX|host-stack-overflow-prepared|exit:47|-|-")
+    "hostStackOverflowOnAPreparedThread|POSIX|host-stack-overflow-prepared|exit:47|-|-"
+    # Under AddressSanitizer with its own SIGSEGV handler installed first: Isoline's goes over it, and a host
+    # fault still reaches ASan's, which reports it and exits with its status.
+    "hostFaultStillReachesTheSanitizer|ASAN|host-fault|exit:1|-|AddressSanitizer:_SEGV")
 if(WIN32)
     set(faultProbeSystems WINDOWS)
 elseif(ISOLINE_TARGET_LINUX)
     set(faultProbeSystems POSIX LINUX)
 else()
     set(faultProbeSystems POSIX)
+endif()
+if(ISOLINE_SANITIZE STREQUAL "address")
+    list(APPEND faultProbeSystems ASAN)
 endif()
 get_property(faultProbeHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
 if(faultProbeHostRunsCompiledCode)
@@ -71,6 +77,8 @@ endif()
 set(faultProbeEnvironment
     "ASAN_OPTIONS=handle_segv=0:handle_sigbus=0:allow_user_segv_handler=1"
     "WINEDLLOVERRIDES=winedbg.exe=d")
+# The ASAN rows keep AddressSanitizer's own handler, under Isoline's.
+set(faultProbeEnvironment_ASAN "ASAN_OPTIONS=handle_segv=1:allow_user_segv_handler=1")
 foreach(row IN LISTS faultProbeTests)
     string(REPLACE "|" ";" fields "${row}")
     list(GET fields 0 testName)
@@ -94,6 +102,10 @@ foreach(row IN LISTS faultProbeTests)
              COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/expect_fault.py"
                      --expect ${expectation} ${outputArguments} --timeout 20
                      -- ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:isoline_fault_probe> ${scenario})
+    set(environment "${faultProbeEnvironment}")
+    if(DEFINED faultProbeEnvironment_${systems})
+        set(environment "${faultProbeEnvironment_${systems}}")
+    endif()
     set_tests_properties(fault.${testName} PROPERTIES LABELS "faults;guardpages" TIMEOUT 60
-                         ENVIRONMENT "${faultProbeEnvironment}")
+                         ENVIRONMENT "${environment}")
 endforeach()

@@ -11,8 +11,11 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/ReservedMemoryAllocator.hpp>
 
 namespace isoline::runtime::testing
 {
@@ -169,6 +172,90 @@ class ProvidedMemoryAllocator final: public IMemoryAllocator
 
     uint64_t _objectBytes;
     DeclaredGuard _guard;
+    std::function<GrowDecision(uint64_t newBytes)> _decide;
+    Provision _provision = Provision::Available; ///< Whether the one memory was handed out.
+};
+
+/// An embedder's allocator as Contour provides its mapping in guard mode: one memory, the embedder deciding
+/// every grow and refusing past objectBytes (Embedder), as ProvidedMemoryAllocator does, but reserved with a
+/// guard-page layout (ReservedMemoryAllocator), so that its guard is held, not declared: an out-of-bounds
+/// access of guard-page code faults in it. A second request is refused with Embedder.
+class ReservedProvidedMemoryAllocator final: public IMemoryAllocator
+{
+  public:
+    /// @param virtualMemory Where the memory is reserved; shared, so it outlives the memory.
+    /// @param layout The engine's layout, which the memory is reserved with.
+    /// @param objectBytes The most bytes the memory may hold.
+    /// @param decide Decides each grow, given the new size in bytes; asked before objectBytes is checked.
+    ReservedProvidedMemoryAllocator(std::shared_ptr<platform::IVirtualMemory> virtualMemory,
+                                    MemoryLayout layout,
+                                    uint64_t objectBytes,
+                                    std::function<GrowDecision(uint64_t newBytes)> decide):
+        _virtualMemory { std::move(virtualMemory) },
+        _reserved { *_virtualMemory, layout },
+        _objectBytes { objectBytes },
+        _decide { std::move(decide) }
+    {
+    }
+
+    /// Reserves the one memory, unless it was handed out already or @p request's initial size exceeds
+    /// objectBytes.
+    /// @param request What the memory is.
+    /// @return The memory; Embedder; or the reservation's refusal.
+    [[nodiscard]] std::expected<std::unique_ptr<ILinearMemory>, Refusal> allocate(
+        MemoryRequest const& request) noexcept override
+    {
+        if (_provision == Provision::Taken || request.initialBytes > _objectBytes)
+            return std::unexpected { Refusal::Embedder };
+        return _reserved.allocate(request).transform([this](std::unique_ptr<ILinearMemory> memory) {
+            _provision = Provision::Taken;
+            return std::unique_ptr<ILinearMemory> { std::make_unique<Decided>(*this, std::move(memory)) };
+        });
+    }
+
+  private:
+    /// Whether the allocator's one memory is still to be handed out.
+    enum class Provision : uint8_t
+    {
+        Available, ///< Not handed out yet.
+        Taken,     ///< Handed out; every later request is refused.
+    };
+
+    /// The reserved memory, its grows decided by the embedder first.
+    class Decided final: public ILinearMemory
+    {
+      public:
+        Decided(ReservedProvidedMemoryAllocator const& allocator,
+                std::unique_ptr<ILinearMemory> inner) noexcept:
+            _allocator { &allocator }, _inner { std::move(inner) }
+        {
+        }
+
+        [[nodiscard]] std::span<std::byte> bytes() noexcept override { return _inner->bytes(); }
+        [[nodiscard]] std::span<std::byte const> bytes() const noexcept override
+        {
+            return std::as_const(*_inner).bytes();
+        }
+        [[nodiscard]] uint64_t guardBytes() const noexcept override { return _inner->guardBytes(); }
+        [[nodiscard]] uint64_t tailBytes() const noexcept override { return _inner->tailBytes(); }
+
+        /// The embedder's decision first, then objectBytes, both Embedder; then the reservation's grow.
+        [[nodiscard]] std::expected<void, Refusal> grow(GrowRequest const& request) noexcept override
+        {
+            if (_allocator->_decide(request.newBytes) == GrowDecision::Refuse
+                || request.newBytes > _allocator->_objectBytes)
+                return std::unexpected { Refusal::Embedder };
+            return _inner->grow(request);
+        }
+
+      private:
+        ReservedProvidedMemoryAllocator const* _allocator;
+        std::unique_ptr<ILinearMemory> _inner; ///< The reserved memory.
+    };
+
+    std::shared_ptr<platform::IVirtualMemory> _virtualMemory; ///< Outlives the memory, as the allocator does.
+    ReservedMemoryAllocator _reserved;                        ///< Reserves the memory with the layout.
+    uint64_t _objectBytes;
     std::function<GrowDecision(uint64_t newBytes)> _decide;
     Provision _provision = Provision::Available; ///< Whether the one memory was handed out.
 };

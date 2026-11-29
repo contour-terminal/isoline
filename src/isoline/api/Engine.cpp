@@ -22,8 +22,10 @@
 #include <isoline/meta/Check.hpp>
 #include <isoline/platform/AlternateStack.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
+#include <isoline/runtime/ReservedMemoryAllocator.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 namespace isoline::api
@@ -40,7 +42,8 @@ EngineIdentity EngineConfig::identity() const noexcept
                             .dispatch = lowered ? std::optional { dispatch } : std::nullopt,
                             .cpuFeatures = compiled ? cpuFeatures : std::nullopt,
                             .spectre = compiled ? std::optional { spectre } : std::nullopt,
-                            .compileLimits = compiled ? std::optional { compile } : std::nullopt };
+                            .compileLimits = compiled ? std::optional { compile } : std::nullopt,
+                            .guardPageLayout = compiled ? engines::guardPageLayoutOf(*this) : std::nullopt };
 }
 
 ExecutionEngineChoice bestExecutionEngine() noexcept
@@ -89,6 +92,28 @@ namespace
         PrepareErrorTable.size()
             == std::size_t { std::to_underlying(execution::AlternateSignalStackError::InstallRefused) } + 1,
         "PrepareErrorTable holds one row per AlternateSignalStackError");
+    /// Guard-page memories reserved in an engine's address space, which it keeps for as long as the
+    /// allocator lives: runtime::ReservedMemoryAllocator, owning what that one references.
+    class ReservedMemories final: public IMemoryAllocator
+    {
+      public:
+        ReservedMemories(std::shared_ptr<platform::IVirtualMemory> virtualMemory,
+                         runtime::MemoryLayout layout):
+            _virtualMemory { std::move(virtualMemory) }, _reserved { *_virtualMemory, layout }
+        {
+        }
+
+        [[nodiscard]] std::expected<std::unique_ptr<runtime::ILinearMemory>, runtime::Refusal> allocate(
+            runtime::MemoryRequest const& request) noexcept override
+        {
+            return _reserved.allocate(request);
+        }
+
+      private:
+        std::shared_ptr<platform::IVirtualMemory>
+            _virtualMemory;                         ///< Outlives every memory, as the allocator does.
+        runtime::ReservedMemoryAllocator _reserved; ///< Reserves in it.
+    };
 } // namespace
 
 Engine::Engine(EngineConfig config) noexcept:
@@ -187,7 +212,19 @@ std::expected<ThreadPreparation, PrepareError> Engine::prepareThread() const noe
 
 uint64_t Engine::requiredGuardBytes() const noexcept
 {
-    return 0;
+    return _config.guardPages ? _config.guardPages->layout.guardBytes : 0;
+}
+
+runtime::MemoryRequirements Engine::memoryRequirements(binary::MemoryType const& type) const noexcept
+{
+    return runtime::memoryRequirementsFor(engines::guardPageLayoutOf(_config), type);
+}
+
+std::unique_ptr<IMemoryAllocator> Engine::defaultMemoryAllocator() const
+{
+    if (!_config.guardPages)
+        return std::make_unique<HeapMemoryAllocator>();
+    return std::make_unique<ReservedMemories>(_virtualMemory, _config.guardPages->layout);
 }
 
 } // namespace isoline::api

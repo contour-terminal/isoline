@@ -14,6 +14,7 @@
 #include <utility>
 
 #include <isoline/HostTarget.hpp>
+#include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CodeMap.hpp>
 #include <isoline/compiler/CompiledCode.hpp>
 #include <isoline/compiler/Compiler.hpp>
@@ -134,9 +135,37 @@ namespace
             _sealed {};
     };
 
+    /// Why the compiled engine cannot run a module whose code could not be sealed or registered, by
+    /// CodeMemoryError, in its order.
+    constexpr auto UnavailableOfCodeMemoryError = std::to_array<EngineUnavailableReason>({
+        EngineUnavailableReason::CodeMemoryRefused, // MapRefused
+        EngineUnavailableReason::CodeMemoryRefused, // ProtectRefused
+        EngineUnavailableReason::CodeRegistryFull,  // RegistryFull
+    });
+
+    static_assert(UnavailableOfCodeMemoryError.size()
+                      == std::to_underlying(execution::CodeMemoryError::RegistryFull) + std::size_t { 1 },
+                  "one EngineUnavailableReason per CodeMemoryError, in its order");
+
+    /// How the compiled engine bounds-checks under @p config: explicitly, or by guard pages of its layout.
+    [[nodiscard]] compiler::CompileConfig compileConfigOf(EngineConfig const& config,
+                                                          compiler::machine::ITarget const& target)
+    {
+        if (!config.guardPages)
+            return compiler::CompileConfig {
+                target.description(), config.mode, config.spectre, config.compile
+            };
+        return compiler::CompileConfig { target.description(),
+                                         config.mode,
+                                         config.spectre,
+                                         config.compile,
+                                         compiler::BoundsMode::GuardPages,
+                                         config.guardPages->layout };
+    }
+
     /// The compiled engine's code of @p module for @p target under @p config: compiled within
-    /// LoadLimits::maxCompileBytes, then sealed through the engine's code memory, then told to the profiler
-    /// sink @p profiler, if any.
+    /// LoadLimits::maxCompileBytes for its bounds mode, then sealed through the engine's code memory and, in
+    /// guard mode, registered with its fault handler, then told to the profiler sink @p profiler, if any.
     [[nodiscard]] CodeOutcome compileFor(validate::ValidatedModule const& module,
                                          EngineConfig const& config,
                                          compiler::machine::ITarget const& target,
@@ -147,12 +176,8 @@ namespace
             config.loweringMemory != nullptr
                 ? runtime::CountingArena { config.load.maxCompileBytes, config.loweringMemory }
                 : runtime::CountingArena { config.load.maxCompileBytes, *std::pmr::new_delete_resource() };
-        auto const compiler = compiler::Compiler {
-            compiler::CompileConfig { target.description(), config.mode, config.spectre, config.compile },
-            target,
-            arena,
-            cancellation
-        };
+        auto const compiler =
+            compiler::Compiler { compileConfigOf(config, target), target, arena, cancellation };
         auto fallback = execution::PortableCodeMemory {};
         auto sealer = CodeMemorySealer { config.codeMemory != nullptr ? *config.codeMemory : fallback };
         auto compiled = compiler.compile(module, sealer);
@@ -166,8 +191,9 @@ namespace
                     std::move(sealed),
                     config.guardPages ? config.guardPages->faultHandler : nullptr);
             })
-            .transform_error([](execution::CodeMemoryError /*error*/) {
-                return LoadError { EngineUnavailable { EngineUnavailableReason::CodeMemoryRefused } };
+            .transform_error([](execution::CodeMemoryError error) {
+                return LoadError { EngineUnavailable {
+                    UnavailableOfCodeMemoryError[std::to_underlying(error)] } };
             })
             .and_then([&](std::shared_ptr<execution::CompiledModuleCode const> code) -> CodeOutcome {
                 if (profiler != nullptr)
@@ -284,7 +310,8 @@ namespace
           .executor = [](ExecutorRequest const& request) -> ExecutorOutcome {
               return execution::CompiledExecutor::create(
                          execution::CompiledExecutorConfig { request.config.mode,
-                                                             request.config.nativeStackBytes },
+                                                             request.config.nativeStackBytes,
+                                                             guardPageLayoutOf(request.config) },
                          request.limits,
                          request.stackBounds)
                   .transform([](std::unique_ptr<execution::CompiledExecutor> executor) {
@@ -319,6 +346,13 @@ EngineRow const* rowNamed(std::string_view name) noexcept
 {
     auto const found = std::ranges::find(Rows, name, &EngineRow::name);
     return found == Rows.end() ? nullptr : &*found;
+}
+
+std::optional<runtime::MemoryLayout> guardPageLayoutOf(EngineConfig const& config) noexcept
+{
+    if (!config.guardPages)
+        return std::nullopt;
+    return config.guardPages->layout;
 }
 
 LoadError targetRefusalOf(compiler::CompileError const& /*error*/) noexcept

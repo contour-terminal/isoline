@@ -17,6 +17,12 @@
 namespace isoline::execution
 {
 
+/// Whether @p code is registered with the fault handler: guard-page code with at least one fault site, where
+/// a fault may become a trap.
+/// @param code Compiled code.
+/// @return Whether CompiledModuleCode::create() registers it.
+[[nodiscard]] bool needsRegistration(compiler::CompiledCode const& code) noexcept;
+
 /// A module's compiled code sealed for running: what the compiled engine's instances hold as their
 /// runtime::ModuleCode (ModuleInstance::code), made once per module and shared by every instance of it in any
 /// store, since the code is position independent.
@@ -24,15 +30,16 @@ namespace isoline::execution
 /// It keeps the CompiledCode it was sealed from, for the metadata the executor reads (offsets, adapter
 /// areas), and the sealed bytes, unmapped when the last instance lets go of it. The engine seals straight
 /// from the compile's code buffer, so its CompiledCode holds no copy of the code past sealing. Guard-page code
-/// (BoundsMode::GuardPages) is registered with the process's fault handler as well, before create() returns
-/// it, so before any executor can run it, and unregistered only when the last instance lets go of it, so
-/// once no thread runs it: a fault at one of its sites becomes the site's trap from its first instruction
+/// (BoundsMode::GuardPages) with fault sites is registered with the process's fault handler as well (code
+/// without any has no fault to turn into a trap, so takes no slot: needsRegistration()), before create()
+/// returns it, so before any executor can run it, and unregistered only when the last instance lets go of it,
+/// so once no thread runs it: a fault at one of its sites becomes the site's trap from its first instruction
 /// on. Its members go in reverse order: the registration first, then the sealed bytes (with whatever the
 /// system registered for them), then the metadata the registration read its sites from.
 class CompiledModuleCode final: public runtime::ModuleCode
 {
   public:
-    /// Seals @p code through @p memory, then registers guard-page code with @p handler.
+    /// Seals @p code through @p memory, then registers guard-page code with fault sites with @p handler.
     /// Preconditions (checked): @p code is not null; guard-page code comes with a handler.
     /// @param code The compiled code.
     /// @param memory What seals it.
@@ -77,7 +84,7 @@ class CompiledModuleCode final: public runtime::ModuleCode
     /// What lies at @p offset of the sealed code (Require: within it).
     [[nodiscard]] void const* at(uint64_t offset) const;
 
-    /// For create() (Require: neither null; a registration exactly for guard-page code).
+    /// For create() (Require: neither null; a registration exactly when needsRegistration()).
     CompiledModuleCode(std::shared_ptr<compiler::CompiledCode const> code,
                        std::unique_ptr<ISealedCode> sealed,
                        std::optional<CodeRegistration> registration);

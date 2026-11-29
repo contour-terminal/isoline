@@ -52,6 +52,22 @@ set(ISOLINE_SANITIZE "" CACHE STRING
     "Sanitizer mode for Isoline's own targets: empty, address (ASan + UBSan) or thread")
 set_property(CACHE ISOLINE_SANITIZE PROPERTY STRINGS "" address thread)
 
+# Whether this build's tests run guard-page mode, whose faults need Isoline's handler (spec §7): every build
+# but ThreadSanitizer's. The one rule behind both halves of it: the tests that fault on purpose carry the
+# guardpages label, which clang-tsan's test preset excludes (CMakePresets.json), and the engine rows of the
+# contract cases read it as ISOLINE_TEST_RUNS_GUARD_PAGES (api/testing/EngineRows.hpp). Under AddressSanitizer
+# such a test appends ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT to the environment's ASAN_OPTIONS, which lets
+# Isoline's handler install over ASan's; every other fault still chains to ASan's.
+if(ISOLINE_SANITIZE STREQUAL "thread")
+    set(ISOLINE_TEST_RUNS_GUARD_PAGES 0)
+else()
+    set(ISOLINE_TEST_RUNS_GUARD_PAGES 1)
+endif()
+set(ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT "")
+if(ISOLINE_SANITIZE STREQUAL "address")
+    set(ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT "ASAN_OPTIONS=string_append::allow_user_segv_handler=1")
+endif()
+
 # The C++26 language features' options, ISOLINE_<FEATURE> (AUTO, ON or OFF, default AUTO), are defined by
 # cmake/IsolineLanguageFeatures.cmake from its feature rows, so that a feature is one row there; see
 # docs/language-features.md.

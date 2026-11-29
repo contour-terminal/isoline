@@ -117,8 +117,10 @@ if(ISOLINE_TESTING)
                              LABELS unit)
     isoline_add_capped_test(NAME isoline_component_test_memory TARGET isoline_component_test LABELS unit
                             ARGS "[memory]")
-    # The guide's generated blocks are checked against their tables (CallError.docsMatchTable).
-    target_compile_definitions(isoline_component_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+    # The guide's generated blocks are checked against their tables (CallError.docsMatchTable), and
+    # api/testing/EngineRows.hpp's guard-page row follows the build's rule (cmake/IsolineOptions.cmake).
+    target_compile_definitions(isoline_component_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+                                                              ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
     # Moving a store while its call runs is a contract violation: the hidden case reports it and exits.
     isoline_add_contract_test(NAME isoline_component_contract_store_moved_while_busy SPELLING contract
                               CHECK "[^\n]*isBusyState[^\n]*"

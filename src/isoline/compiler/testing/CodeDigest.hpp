@@ -44,6 +44,7 @@ namespace isoline::compiler::testing
     words(code.functionOffsets);
     words(code.adapterOffsets);
     word(code.trampolineOffset);
+    word(code.trapExitOffset);
     words(code.frameCosts);
     words(code.hostScratchValues);
     words(code.adapterAreaBytes);

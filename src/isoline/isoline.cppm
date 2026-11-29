@@ -229,6 +229,7 @@ using isoline::api::engines::DispatchUse;
 using isoline::api::engines::EngineRow;
 using isoline::api::engines::ExecutorOutcome;
 using isoline::api::engines::ExecutorRequest;
+using isoline::api::engines::guardPageLayoutOf;
 using isoline::api::engines::loadErrorOf;
 using isoline::api::engines::rowNamed;
 using isoline::api::engines::rowOf;

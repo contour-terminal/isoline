@@ -16,6 +16,7 @@
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
+#include <isoline/binary/Types.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
@@ -165,7 +166,7 @@ struct EngineConfig
 
     /// What a module this configuration loads depends on: the engine, the mode, the features and, for
     /// the interpreter alone, the dispatch, for the compiled engine alone the CPU features, the Spectre
-    /// guard and the compile limits; not the limits of loading or of stores.
+    /// guard, the compile limits and the guard-page layout; not the limits of loading or of stores.
     /// @return The identity of an engine of this configuration.
     [[nodiscard]] EngineIdentity identity() const noexcept;
 };
@@ -302,7 +303,8 @@ class Engine
     ///         first decode or validation error, else CompileLimitExceeded where lowering or compiling
     ///         it would exceed the compile budget; for the compiled engine, EngineUnavailable where it
     ///         cannot run code here (no backend for the host, no CPU features given, a feature the CPU
-    ///         lacks, executable memory refused) and CompileRefused where the compiler refuses the module.
+    ///         lacks, executable memory refused, in guard mode the fault handler's registry full) and
+    ///         CompileRefused where the compiler refuses the module.
     ///         isImplementationLimit() tells a refusal a raised limit would lift, and requiredFeature()
     ///         one a feature would.
     [[nodiscard]] std::expected<Module, LoadError> load(std::span<std::byte const> bytes) const noexcept;
@@ -337,9 +339,28 @@ class Engine
     /// The bytes of inaccessible guard every linear memory must have past its end for this engine's
     /// code, which runtime::IMemoryAllocator must provide.
     ///
-    /// Every engine checks every access explicitly, the compiled one included, so none needs any.
+    /// Explicit bounds checks need none; guard mode needs its layout's guard (GuardPageMode::layout), what
+    /// an embedder providing its own memories forwards. memoryRequirements() tells what one memory needs.
     /// @return The guard size in bytes; 0 for explicit bounds checks.
     [[nodiscard]] uint64_t requiredGuardBytes() const noexcept;
+
+    /// What a memory of @p type needs from its allocator under this engine's bounds mode: the guard past its
+    /// end and how far from its base every address must stay inaccessible unless in bounds
+    /// (runtime::memoryRequirementsFor() of the engine's layout).
+    /// @param type The memory's type.
+    /// @return {0, 0} in explicit mode and for a memory64 or custom-page memory; the layout's guard, and for
+    /// a
+    ///         memory whose checks the layout elides its reservation and guard as the reach, in guard mode.
+    [[nodiscard]] runtime::MemoryRequirements memoryRequirements(
+        binary::MemoryType const& type) const noexcept;
+
+    /// An allocator whose memories meet every memoryRequirements() of this engine: the heap's in explicit
+    /// mode; in guard mode, memories reserved with the engine's layout in its address space
+    /// (runtime::ReservedMemoryAllocator), which never move. A store references its allocator, so the
+    /// embedder keeps it for as long as the stores it allocates for.
+    /// @return The allocator.
+    /// @throws std::bad_alloc When the host has no memory for it.
+    [[nodiscard]] std::unique_ptr<IMemoryAllocator> defaultMemoryAllocator() const;
 
   private:
     EngineConfig _config;
