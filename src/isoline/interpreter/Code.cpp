@@ -118,6 +118,7 @@ LoweredModule::LoweredModule(std::shared_ptr<std::pmr::memory_resource> arena,
                              runtime::ExecutionMode mode,
                              uint64_t loweredBytes,
                              LoweringStats stats):
+    runtime::ModuleCode { runtime::ExecutionEngine::Interpreter },
     _arena { std::move(arena) },
     _functions { std::move(functions) },
     _dispatch { dispatch },
@@ -126,11 +127,6 @@ LoweredModule::LoweredModule(std::shared_ptr<std::pmr::memory_resource> arena,
     _stats { stats }
 {
     Require(allocateFrom(_arena.get(), _functions));
-}
-
-runtime::ExecutionEngine LoweredModule::engine() const noexcept
-{
-    return runtime::ExecutionEngine::Interpreter;
 }
 
 runtime::ExecutionMode LoweredModule::mode() const noexcept

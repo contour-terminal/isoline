@@ -127,8 +127,8 @@ class StubExecutor final: public isoline::runtime::ICodeExecutor
 
     [[nodiscard]] std::expected<void, Abrupt> invoke(Store& /*store*/,
                                                      FuncAddr function,
-                                                     std::span<Value const> /*args*/,
-                                                     std::span<Value> /*results*/) override
+                                                     std::span<Value const> const& /*args*/,
+                                                     std::span<Value> const& /*results*/) override
     {
         invoked.push_back(function);
         return {};
@@ -143,12 +143,7 @@ class StubCode final: public isoline::runtime::ModuleCode
 {
   public:
     /// @param engine The engine it is code of.
-    explicit StubCode(ExecutionEngine engine): _engine { engine } {}
-
-    [[nodiscard]] ExecutionEngine engine() const noexcept override { return _engine; }
-
-  private:
-    ExecutionEngine _engine;
+    explicit StubCode(ExecutionEngine engine): isoline::runtime::ModuleCode { engine } {}
 };
 
 /// Decodes and validates @p builder's module; fails the test unless it is valid.
@@ -751,8 +746,8 @@ class ThrowingExecutor final: public isoline::runtime::ICodeExecutor
 
     [[nodiscard]] std::expected<void, Abrupt> invoke(Store& /*store*/,
                                                      FuncAddr /*function*/,
-                                                     std::span<Value const> /*args*/,
-                                                     std::span<Value> /*results*/) override
+                                                     std::span<Value const> const& /*args*/,
+                                                     std::span<Value> const& /*results*/) override
     {
         return std::unexpected { Abrupt { Thrown { .exception = 3 } } };
     }

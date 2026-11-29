@@ -565,10 +565,6 @@ class LoweredModule final: public runtime::ModuleCode
                   uint64_t loweredBytes,
                   LoweringStats stats);
 
-    /// The engine whose code this is.
-    /// @return ExecutionEngine::Interpreter.
-    [[nodiscard]] runtime::ExecutionEngine engine() const noexcept override;
-
     /// The defined functions' code. Inline: every call by code index reads it.
     /// @return The functions, by code index.
     [[nodiscard]] std::span<LoweredFunction const> functions() const noexcept { return _functions; }
