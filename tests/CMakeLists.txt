@@ -404,8 +404,9 @@ if(Python3_Interpreter_FOUND)
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-conformance_test.py")
     set_tests_properties(check-conformance-selftest PROPERTIES LABELS lint)
     # The Spectre select survives optimization (docs/interpreter.md, "Spectre"): every memory-0 load and
-    # store of an optimized ELF build selects its offset under every dispatch it builds: the tail-call
-    # handlers, the threaded dispatch's labels and the switch loop's cases (scripts/check-spectre-select.py),
+    # store and every bulk operation of an optimized ELF build feeds its access from a sign select under every
+    # dispatch it builds: the tail-call handlers, the threaded dispatch's labels and the switch loop's cases
+    # (scripts/check-spectre-select.py, which traces the select's value to the access's address),
     # and the checker's own fixtures. Unoptimized, sanitized or coverage builds keep the mask's arithmetic as
     # written, so only an optimized one can lose it. Switch is built always, so every optimized ELF build runs it.
     add_test(NAME check-spectre-select-selftest

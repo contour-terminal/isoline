@@ -225,7 +225,8 @@ spread replace the three (`maskedOffset()`, `Memory.i32AccessMaskIsTheGeneralOne
 an optimization barrier (GCC and Clang), that subtraction is the check too: the access traps where the bytes left
 are negative, and the mask spreads their sign after an empty assembly statement has taken them in a register
 (`bytesLeftAfter()`, `maskOfBytesLeft()`, `barrierValue()`), so the compiler cannot fold it into the branch it
-follows; `scripts/check-spectre-select.py` checks that it survives in every dispatch. What remains is the
+follows; `scripts/check-spectre-select.py` checks that it survives, and that it feeds the access, in every
+dispatch. What remains is the
 masked access itself, which reads the access's width of bytes at the memory's base: for a memory smaller than
 the access, code ahead of the check reads past its end: `runtime::MaxAccessWidth` bytes past a memory of none,
 whatever its pages. They are the memory's own: a memory of `size` bytes keeps `MaxAccessWidth − min(size,
@@ -272,16 +273,35 @@ own and against the reference byte for byte. `Tables.opsMatchReference` does the
 mid-fill on an unobserved store.
 
 **Spectre and the bulk loops: the ranges are masked.** After the explicit checks, `fillItems()`, `copyItems()`
-and `copySegment()` mask their offsets and counts with `runtime::rangeMask()`, once per operation, so that code
-running ahead of a mispredicted check sees empty ranges at the start of the memory or table. Without it a guest
-could train the check in bounds, then copy one byte from an out-of-bounds source: the speculative copy moves a
-host byte into guest memory, store-to-load forwarding hands it to the guest's next load, and a load dependent on
-that leaks it. The mask is the sign of the items left after the range, of those left after its first item, and
-of the offset and the count themselves; sizes stay below 2^63, so for an offset and a count below 2^63 the
-differences cannot wrap past the sign. Every bounds check derives its mask from it: `accessMask()` is the mask of
-an access's bytes, `elementMask()` of one element (`Segment.rangeMaskAtTheEdges`, every pair of 8-bit offsets and
-counts against a model, and the 64-bit edges). The bodies are the ones the reference interpreter and P5's compiled
-stubs run too, so the mask protects every engine.
+and `copySegment()` mask their offsets and counts once per operation with the mask `runtime::checkedRanges()`
+gives with the check, so that code running ahead of a mispredicted check sees empty ranges at the start of the
+memory or table. Without it a guest could train the check in bounds, then copy one byte from an out-of-bounds
+source: the speculative copy moves a host byte into guest memory, store-to-load forwarding hands it to the
+guest's next load, and a load dependent on that leaks it. A wide range (memory64, another memory, a table, a
+segment) takes `runtime::fits()` and `runtime::rangeMask()`: the sign of the items left after the range, of those
+left after its first item, and of the offset and the count themselves; sizes stay below 2^63, so for an offset
+and a count below 2^63 the differences cannot wrap past the sign. Every bounds check derives its mask from it:
+`accessMask()` is the mask of an access's bytes, `elementMask()` of one element (`Segment.rangeMaskAtTheEdges`,
+every pair of 8-bit offsets and counts against a model, and the 64-bit edges). The memory-0 twins
+(`memory.fill.memory0`, `memory.copy.memory0`) take narrow ranges, offsets and counts below 2^32, whose items left
+decide alone (`RangeWidth::Narrow`): where the compiler has an optimization barrier, those items left are the
+check, and the mask spreads their sign after `barrierValue()`, as an i32 access does, so the compiler cannot fold
+it into the branch it follows (`Segment.narrowRangesCheckAndPollAsTheWideOnes`). The bodies are the ones the
+reference interpreter and P5's compiled stubs run too, so the mask protects every engine.
+`scripts/check-spectre-select.py` checks every bulk row beside the loads and stores, under every dispatch.
+
+**The check proves the mask feeds the access.** The script does not stop at finding a select: from each row's
+code, along every path to the next dispatch, it follows the registers a sign select writes (x86-64's `cmovs`,
+`cmovns` and their signed kin, AArch64's `csel` on `lt`, `ge`, `mi` or `pl`, or the sign spread itself, `sar $0x3f`
+or `asr #63`, folded into a `bic` as Clang does on AArch64) through the arithmetic, the 32-bit moves and the stack
+spills that compute from them, and a row passes only where such a register forms the address of a load or a
+store, or the destination or source of a `memset`, `memmove` or `memcpy` call. A select on the trap's path, one
+on equality or a carry (the choice between two memories, `std::min()`), or one whose value no access reads proves
+nothing. A callee proves it from the arguments the caller tainted: GCC 14 calls `storeLittleEndian()` out of line
+with the masked address, and GCC's switch hands `runOutOfLine<Id>()` to the `runStep()` it jumps to. Red runs: an
+empty barrier statement leaves 175 findings over Clang's three dispatches (every i32 access and both twins), and
+the twins' mask dropped alone leaves the six twin rows, which a check of the select's presence passed, by the
+`std::min()` select of the granule size.
 
 **Table indices are masked like addresses.** `table.get`, `table.set` and `call_indirect` read their element at
 the index `elementChecked()` returns: the explicit `index >= size` check, then the index anded with
