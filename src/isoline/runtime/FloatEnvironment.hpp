@@ -166,9 +166,27 @@ class FloatEnvironmentScope
     FloatEnvironmentScope& operator=(FloatEnvironmentScope&&) = delete;
 
   private:
+    /// Saves the host's environment, its register's value @p control under the target's row @p layout, both
+    /// read once here, and establishes the defaults.
+    /// @param rounding How the rounding mode is read and set; must outlive the scope.
+    /// @param layout The target's row (hostFloatControlLayout()).
+    /// @param control The register's value now (readFloatControl()).
+    FloatEnvironmentScope(IRoundingMode& rounding,
+                          FloatControlLayout const& layout,
+                          FloatControlWord control) noexcept;
+
+    /// What the scope gives back at its end: decided at entry, so that a host already in the defaults, the
+    /// common one, costs no read of the register at exit.
+    enum class Restore : uint8_t
+    {
+        Nothing,     ///< The host's environment was the defaults: nothing was switched.
+        Environment, ///< The scope switched the rounding mode or the register: both go back.
+    };
+
     IRoundingMode* _rounding;      ///< How the rounding mode is read and set.
     FloatControlWord _hostControl; ///< The host's control register.
     int _hostRounding;             ///< The host's rounding mode (std::fegetround()).
+    Restore _restore;              ///< What goes back at the end.
 };
 
 } // namespace isoline::runtime
