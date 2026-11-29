@@ -4,16 +4,17 @@
 // Live intervals of a machine function's virtual registers, for linear-scan allocation (Wimmer and Franz,
 // "Linear Scan Register Allocation on SSA Form", 2010).
 //
-// Liveness is two steps. First, the live-in set of every block as a dataflow fixpoint over the control-flow
-// graph, not the layout: live-in(b) = uses(b) ∪ (live-out(b) − defs(b)), live-out(b) the union of its
-// successors' live-ins, iterated with a worklist seeded in postorder until nothing changes. The layout cannot
-// stand in for it: linearize() moves cold blocks after blocks they jump to, so a forward edge may point
-// backwards in the layout, and a single backward pass in layout order (which handles back edges by extending
-// a loop header's live-ins to the loop's end) would miss what lives through such a block. Then the ranges,
-// one backward walk per block in reverse layout order from its live-out. The sets hold only the values live
-// across a block boundary (used in a block they are not defined in, or before their definition), one bit per
-// block each; their size, values × blocks, is charged against CompileLimits::maxLiveSetBits before any is
-// built, and the cancellation is polled as the fixpoint and the walk proceed.
+// Liveness is two steps. First, the live-in set of every block over the control-flow graph, not the layout,
+// value by value (Brandner et al., "Computing Liveness Sets for SSA-Form Programs", 2011): a value is live
+// into every block that reads it before or without defining it, and into each predecessor's on the way up to
+// the block that defines it. The layout cannot stand in for the graph: linearize() moves cold blocks after
+// blocks they jump to, so a forward edge may point backwards in the layout, and a single backward pass in
+// layout order (which handles back edges by extending a loop header's live-ins to the loop's end) would miss
+// what lives through such a block. Then the ranges, one backward walk per block in reverse layout order from
+// its live-out. The sets hold only the values live across a block boundary (used in a block they are not
+// defined in, or before their definition), sparsely: their size is the liveness itself, not values × blocks,
+// so a long run of branches costs what lives across it (P5 Task 18). Each entry is charged against
+// CompileLimits::maxLiveInEntries as it is found, and the cancellation is polled throughout.
 //
 // Positions are even: a block takes one position for its entry, where its parameters are defined, and one
 // per instruction, two apart. Ranges are half-open, [start, end). An instruction at position p reads its
@@ -75,13 +76,12 @@ struct LiveIntervals
 ///                 as a block parameter (MachineFunction).
 /// @param order Its layout, with contiguous loops (verifyContiguousLoops(), checked).
 /// @param loops The loop nesting of @p function's control-flow graph.
-/// @param limits The compile's caps: maxLiveSetBits.
-/// @param cancellation Polled every 65'536 units of work of the fixpoint (a block's instructions and set
-/// words) and of
-///                     the walk (an instruction).
+/// @param limits The compile's caps: maxLiveInEntries.
+/// @param cancellation Polled every 65'536 units of work: a block and each instruction of the facts, a block
+///                     and each edge into it as the sets are explored, an instruction of the walk.
 /// @param memory What the intervals and the temporaries allocate from.
-/// @return The intervals, and the positions of the instructions and blocks; LiveSetTooLarge (values live
-///         across blocks × blocks requested, the cap as the limit) before any set is built; Cancelled; or
+/// @return The intervals, and the positions of the instructions and blocks; LiveSetTooLarge at the first
+///         live-in entry past the cap (the entries requested so far, the cap as the limit); Cancelled; or
 ///         InternalVerificationFailed (pass "liveness") for a value defined in two blocks or a layout whose
 ///         loops are not contiguous, a compiler bug refused, never run.
 [[nodiscard]] std::expected<LiveIntervals, CompileError> computeLiveIntervals(

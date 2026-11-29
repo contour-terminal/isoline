@@ -31,7 +31,7 @@ TEST_CASE("CompileConfig.defaults")
     CHECK(limits.maxTotalBlockParameters == 4'000'000);
     CHECK(limits.maxPoolEntries == 4'294'967'295);
     CHECK(limits.maxBranchArguments == 16'000'000);
-    CHECK(limits.maxLiveSetBits == uint64_t { 1 } << 31U);
+    CHECK(limits.maxLiveInEntries == uint64_t { 1 } << 24U);
     CHECK(limits.artifactBytesPerModuleByte == 4);
     CHECK(limits.artifactBytesFloor == uint64_t { 64 } * 1024);
     CHECK(limits.artifactBytesPerFunction == 1024);
@@ -65,7 +65,7 @@ TEST_CASE("CompileConfig.equalityCoversEveryField")
     perTarget.limits.artifactBytesPerSwitchTarget = 1;
     CHECK(perTarget != base);
     auto liveSet = base;
-    liveSet.limits.maxLiveSetBits = 1;
+    liveSet.limits.maxLiveInEntries = 1;
     CHECK(liveSet != base);
 }
 

@@ -496,7 +496,7 @@ TEST_CASE("Compiler.namesTheFunctionAllocationRefused")
     // Register allocation knows no code index; its refusals (here its live-set cap) name the function the
     // compiler was compiling, as every other stage's do.
     auto config = hostConfig(ExecutionMode::Production, {});
-    config.limits.maxLiveSetBits = 1;
+    config.limits.maxLiveInEntries = 1;
     auto const compiled = compileOf(R"((module
   (func)
   (func (param i32) (result i32) (local i32)

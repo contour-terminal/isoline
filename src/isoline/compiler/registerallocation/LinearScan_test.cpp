@@ -1671,10 +1671,10 @@ TEST_CASE("LinearScan.refusesPastItsCaps")
 {
     auto memory = std::pmr::monotonic_buffer_resource {};
 
-    SECTION("liveness past maxLiveSetBits")
+    SECTION("liveness past maxLiveInEntries")
     {
         auto limits = CompileLimits {};
-        limits.maxLiveSetBits = 1;
+        limits.maxLiveInEntries = 1;
         auto const result = allocateOn(loopWith(2, false), FakeTarget {}, memory, limits);
         REQUIRE_FALSE(result.has_value());
         CHECK(result.error().code == CompileErrorCode::LiveSetTooLarge);

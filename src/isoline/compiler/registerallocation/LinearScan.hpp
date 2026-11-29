@@ -95,11 +95,11 @@ struct ScanWork
 class LinearScanAllocator final: public IRegisterAllocator
 {
   public:
-    /// An allocator under @p limits (maxLiveSetBits).
+    /// An allocator under @p limits (maxLiveInEntries).
     explicit LinearScanAllocator(CompileLimits const& limits) noexcept: _limits { limits } {}
 
     /// An allocator under @p limits that adds the work of each scan to @p work.
-    /// @param limits The compile's caps (maxLiveSetBits).
+    /// @param limits The compile's caps (maxLiveInEntries).
     /// @param work Where the work is counted; it outlives the allocator, and allocations into it do not run
     ///             concurrently.
     LinearScanAllocator(CompileLimits const& limits, ScanWork& work) noexcept:
