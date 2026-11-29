@@ -20,15 +20,22 @@ namespace isoline::execution::testing
 /// This system's code memory (makeSystemCodeMemory()), built once for the process: what the test harnesses
 /// seal compiled code through where a test names none (Require: the platform generates code). Test support,
 /// linked into no shipped binary.
-/// @return It.
-[[nodiscard]] inline ICodeMemory& systemCodeMemory()
+/// @return It, shared, for a configuration that holds it (api::EngineConfig::codeMemory).
+[[nodiscard]] inline std::shared_ptr<ICodeMemory> const& sharedSystemCodeMemory()
 {
     static auto const memory = [] {
         auto made = makeSystemCodeMemory(std::make_shared<platform::SystemVirtualMemory>());
         Require(made.has_value());
         return std::move(*made);
     }();
-    return *memory;
+    return memory;
+}
+
+/// sharedSystemCodeMemory(), for a test that seals through it.
+/// @return It.
+[[nodiscard]] inline ICodeMemory& systemCodeMemory()
+{
+    return *sharedSystemCodeMemory();
 }
 
 /// The system's code memory, as a platform reports landing pads it may or may not enforce: each seal records
