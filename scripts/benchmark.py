@@ -11,7 +11,14 @@ time per iteration, which every table and ratio uses. Each runner has its own N,
 t(N) - t(0) takes about a second, or pinned from a committed file (--pinned-n). t(0) (load, lowering,
 instantiation and process start) is published as the cold-start row. Every series is run twice (A/A); a
 spread of 2 % or more between the two medians says the machine was not quiet, and the run is to be repeated
-(exit status 3).
+(exit status 3). A run keeps its raw samples on disk as it measures (SampleLog, beside --json), and a run in
+which a guest failed or a verdict raised still writes its benchmark.json, and exits with status 4: nothing
+measured is lost. A time per iteration that is not positive (t(N) - t(0) lost in the noise of a process start)
+is an invalid cell, missed, kept out of the geomean, and to be measured again.
+
+`combine` takes lanes, runs of disjoint rows measured at once on cores of their own (one shipped row and its
+baseline on one core), and computes the bar over them, the round trip (`calls`, interleaved, with its own A/A)
+included.
 
 The bar (the owner's ruling, Task 19b): every blocking row, the dispatch a build ships (tail calls under Clang
 and GCC 15+, the threaded dispatch under GCC 14; RUNNERS), is strictly below 1.00 over wamr-contour on each of
@@ -26,9 +33,12 @@ the compilers' versions; `build` configures the trees with it.
 
 Usage: python3 -I scripts/benchmark.py build [--jobs N] [--pace-scheduler HOST:PORT]
        python3 -I scripts/benchmark.py run [--runners a,b,...] [--guests a,b,...] [--runs 10] [--core 2]
-                                           [--iterations N | --pinned-n FILE] [--write-pinned-n FILE]
-                                           [--no-aa] [--tree BUILD=DIR ...] [--json out/benchmark.json]
-       python3 -I scripts/benchmark.py calls [--runners a,b,...] [--invocations 100000] [--tree BUILD=DIR ...]
+                                           [--target-seconds 1.0] [--iterations N | --pinned-n FILE]
+                                           [--write-pinned-n FILE] [--no-aa] [--tree BUILD=DIR ...]
+                                           [--json out/benchmark.json]
+       python3 -I scripts/benchmark.py calls [--runners a,b,...] [--invocations 100000] [--rounds 10] [--core 2]
+                                             [--no-aa] [--tree BUILD=DIR ...] [--json out/benchmark.json]
+       python3 -I scripts/benchmark.py combine LANE.json... [--json out/benchmark-combined.json]
        python3 -I scripts/benchmark.py instructions (--update | --compare) [--tree BUILD=DIR ...]
        python3 -I scripts/benchmark.py merge BASE.json RERUN.json... [--json out/benchmark.json]
        python3 -I scripts/benchmark.py report [--json out/benchmark.json] [--doc docs/performance.md]
@@ -132,9 +142,10 @@ class Build:
     A cross build names its toolchain file (whose compilers it then takes; cCompiler and cxxCompiler are what
     reports their versions, in the tree, with --version for a GNU one), its flag family, cacheVariables it is
     configured with, and how its binaries run here: the launcher in the tree that runs a binary, the binaries'
-    suffix, a session command run once before the tree's binaries are timed or counted, and the counter of
-    INSTRUCTION_COUNTERS. "{tree}" in launcher, session and the compilers stands for the tree's directory;
-    versions are extra (name, command) rows of the provenance's compiler versions."""
+    suffix, a session command run once before the tree's binaries are timed or counted, the environment
+    variables its binaries run without (unsetEnvironment), and the counter of INSTRUCTION_COUNTERS. "{tree}" in
+    launcher, session and the compilers stands for the tree's directory; versions are extra (name, command) rows
+    of the provenance's compiler versions."""
     name: str
     cCompiler: str
     cxxCompiler: str
@@ -149,6 +160,7 @@ class Build:
     launcher: str = ""
     suffix: str = ""
     session: tuple = ()
+    unsetEnvironment: tuple = ()
     counter: str = "callgrind"
     versions: tuple = ()
 
@@ -170,7 +182,14 @@ GCC14_CMAKE = str(ROOT / "out" / "p04-t19b-cmake" / "cmake-3.31.6-linux-x86_64" 
 # emulator) runs a binary in the tree's own prefix; one wineserver kept alive for the session (after any
 # running one has gone) serves every process, which then neither starts nor counts its own.
 MSVC_TOOLCHAIN = str(ROOT / "cmake" / "toolchains" / "windows-msvc-wine-cross.cmake")
-MSVC_SESSION = ("env", "WINEPREFIX={tree}/wineprefix", "sh", "-c", "wineserver -w; wineserver -p60")
+# The session also boots the prefix (wineboot), so that its services (services.exe, rpcss, plugplay, ...) start
+# here, on whatever core the scheduler gives them: left to the first timed process, they inherit its pinned
+# core and share it with every process timed after it, 5 s a start instead of 12 ms.
+MSVC_SESSION = ("env", "WINEPREFIX={tree}/wineprefix", "sh", "-c",
+                "wineserver -w; wineserver -p60; {tree}/wine-run.sh wineboot")
+# What a binary under wine runs without: a display, which makes wine load its graphics driver at every start
+# (5 s a process under a desktop session, not 15 ms), so that t(0) is noise larger than a guest's kernel.
+MSVC_UNSET_ENVIRONMENT = ("DISPLAY", "WAYLAND_DISPLAY")
 
 BUILDS = (
     Build("clang", "clang", "clang++", ROOT / "out" / "benchmark-clang"),
@@ -180,7 +199,8 @@ BUILDS = (
     Build("msvc", "{tree}/msvc-wine-bin/cl", "{tree}/msvc-wine-bin/cl", ROOT / "out" / "benchmark-msvc",
           targets=("isoline-benchmark", "wamr-contour"), toolchain=MSVC_TOOLCHAIN, family="msvc",
           cacheVariables=("CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",), launcher="{tree}/wine-run.sh",
-          suffix=".exe", session=MSVC_SESSION, counter="perf", versions=(("wine", ("wine", "--version")),)),
+          suffix=".exe", session=MSVC_SESSION, unsetEnvironment=MSVC_UNSET_ENVIRONMENT, counter="perf",
+          versions=(("wine", ("wine", "--version")),)),
 )
 
 
@@ -199,7 +219,11 @@ def startSessions(trees, runners):
     for name in sorted({runner.build for runner in runners if runner.build}):
         build = buildNamed(name)
         if build.session:
-            subprocess.run([inTree(part, trees[name]) for part in build.session], check=True)
+            # Without the environment its binaries run without too: a wineserver started under a display hands
+            # its graphics to every process it serves, display or not.
+            unset = [part for variable in build.unsetEnvironment for part in ("-u", variable)]
+            command = [inTree(part, trees[name]) for part in build.session]
+            subprocess.run(["env", *unset, *command] if unset else command, check=True, stdin=subprocess.DEVNULL)
 
 
 def inBuild(build, command):
@@ -287,6 +311,8 @@ PINNED_ITERATIONS = BENCHMARKS / "pinned-iterations.json"
 CALIBRATION_SECONDS = 0.1
 # The exit status of a run whose A/A spread says the machine was not quiet.
 EXIT_REPEAT = 3
+# The exit status of a run that wrote its benchmark.json, but with guests that failed or verdicts that raised.
+EXIT_INCOMPLETE = 4
 # The guest the host→guest call round trip runs, at 0 iterations: run(0) does its setup alone.
 CALLS_GUEST = "micro-loop.wasm"
 # The iterations every guest runs under callgrind, and the spread of its instruction count allowed.
@@ -478,15 +504,24 @@ def runnerNamed(name):
 
 def ratiosOver(kernels, runner, baseline, group="shootout"):
     """{guest: runner's time per iteration / baseline's} over the guests of group both ran; kernels is
-    {guest: {"group": …, "runners": {runner: {"per_iteration": seconds}}}}."""
+    {guest: {"group": …, "runners": {runner: {"per_iteration": seconds}}}}. A guest where either time is not
+    positive (validCell()) maps to None: it has no ratio, only a cell to measure again."""
     ratios = {}
     for guest, entry in kernels.items():
         if entry["group"] != group:
             continue
         times = entry["runners"]
         if runner in times and baseline in times:
-            ratios[guest] = times[runner]["per_iteration"] / times[baseline]["per_iteration"]
+            ratios[guest] = (times[runner]["per_iteration"] / times[baseline]["per_iteration"]
+                             if validCell(entry, runner, baseline) else None)
     return ratios
+
+
+def validCell(entry, runner, baseline):
+    """Whether both runners' times per iteration in one guest's @p entry are positive: a paired difference
+    t(N) - t(0) whose median is zero or less measured the noise of a process start, not the kernel."""
+    times = entry["runners"]
+    return times[runner]["per_iteration"] > 0 and times[baseline]["per_iteration"] > 0
 
 
 def cellSpread(entry, runner, baseline):
@@ -520,10 +555,18 @@ def barVerdict(kernels, runners, minimum=BAR_MINIMUM_SHOOTOUT_GUESTS):
         cells = {}
         for guest, ratio in sorted(ratios.items()):
             spread = cellSpread(kernels[guest], runner.name, runner.against)
-            cells[guest] = {"ratio": ratio, "spread": spread, "met": ratio + spread < BAR}
-        worst = max(cells, key=lambda guest: cells[guest]["ratio"] + cells[guest]["spread"])
+            if ratio is None:
+                # A time per iteration of zero or less is a measurement error, not a speed: the cell is to be
+                # measured again, counts as missed, and stays out of the geomean and the worst cell.
+                cells[guest] = {"ratio": None, "spread": spread, "met": False, "invalid": True}
+            else:
+                cells[guest] = {"ratio": ratio, "spread": spread, "met": ratio + spread < BAR}
+        valid = {guest: cell for guest, cell in cells.items() if not cell.get("invalid")}
+        worst = max(valid, key=lambda guest: valid[guest]["ratio"] + valid[guest]["spread"], default=None)
         result["rows"][runner.name] = {"role": role, "against": runner.against, "guests": len(cells),
-                                       "geomean": geomean(ratios.values()), "worst": worst, "cells": cells,
+                                       "geomean": geomean(cell["ratio"] for cell in valid.values()) if valid else None,
+                                       "worst": worst, "cells": cells,
+                                       "invalid": sorted(guest for guest, cell in cells.items() if cell.get("invalid")),
                                        "met": all(cell["met"] for cell in cells.values())}
     blocking = [row["met"] for row in result["rows"].values() if row["role"] == "blocking"]
     if blocking and not result["refused"]:
@@ -539,7 +582,7 @@ class ProcessExecutor:
     """Runs a runner's command and returns its standard output; the real one, over subprocess."""
 
     def run(self, command):
-        completed = subprocess.run(command, capture_output=True, text=True, check=False)
+        completed = subprocess.run(command, capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
         if completed.returncode != 0:
             raise Refused(f"{shlex.join(command)} failed ({completed.returncode}): {completed.stderr.strip()}")
         return completed.stdout
@@ -590,11 +633,12 @@ class Timer:
                 return max(timeProbe - time0, 1e-9) / probe
             probe *= 2
 
-    def pairs(self, runners, guest, iterations, runs):
+    def pairs(self, runners, guest, iterations, runs, onPair=None):
         """runs rounds of (t(N), t(0)) pairs, each round timing every runner in turn (interleaved, so that a
         change of the machine's state between rounds falls on every runner alike); within a round the even
         rounds time N first, the odd ones 0 first. iterations is {runner: N}. Also each runner's checksum of
-        its N, which must be the same every time: {runner: (pairs, checksum)}."""
+        its N, which must be the same every time: {runner: (pairs, checksum)}. onPair, where given, is called
+        with {runner: [pairs so far]} after every runner's pair, so that a caller can keep them on disk."""
         pairs = {runner.name: [] for runner in runners}
         checksums = {runner.name: set() for runner in runners}
         for index in range(runs):
@@ -608,6 +652,8 @@ class Timer:
                     timeN, output = self.time(runner, guest, count)
                 checksums[runner.name].add(checksumOf(runner, output))
                 pairs[runner.name].append((timeN, time0))
+                if onPair is not None:
+                    onPair(pairs)
         result = {}
         for runner in runners:
             if len(checksums[runner.name]) != 1:
@@ -617,18 +663,19 @@ class Timer:
         return result
 
 
-def measureGuest(timer, runners, guest, runs, iterations=None, aa=True):
-    """One guest on every runner that runs it: each runner's N (calibrated to TARGET_SECONDS unless iterations
-    gives it: a number for every runner, or {runner: N}), the interleaved pairs, the median, the time per
-    iteration, the cold start and the A/A spread; and a check that every runner's checksum at
-    CHECKSUM_ITERATIONS agrees."""
+def measureGuest(timer, runners, guest, runs, iterations=None, aa=True, target=TARGET_SECONDS, onPair=None):
+    """One guest on every runner that runs it: each runner's N (calibrated to target, TARGET_SECONDS by default,
+    unless iterations gives it: a number for every runner, or {runner: N}), the interleaved pairs, the median,
+    the time per iteration, the cold start and the A/A spread; and a check that every runner's checksum at
+    CHECKSUM_ITERATIONS agrees. onPair(series, pairs) is called after every pair (Timer.pairs()), series
+    "first" or "repeat" (the A/A run)."""
     runners = [r for r in runners if r.simd or not guest.simd]
     checksums = {r.name: checksumOf(r, timer.time(r, guest, CHECKSUM_ITERATIONS)[1]) for r in runners}
     if len(set(checksums.values())) > 1:
         raise Refused(f"the runners disagree on {guest.name}'s checksum at {CHECKSUM_ITERATIONS} iterations: "
                       f"{checksums}")
     if iterations is None:
-        counts = {r.name: iterationsFor(timer.calibrate(r, guest)) for r in runners}
+        counts = {r.name: iterationsFor(timer.calibrate(r, guest), target) for r in runners}
     elif isinstance(iterations, dict):
         missing = [r.name for r in runners if r.name not in iterations]
         if missing:
@@ -638,8 +685,10 @@ def measureGuest(timer, runners, guest, runs, iterations=None, aa=True):
         counts = {r.name: iterations for r in runners}
     entry = {"group": guest.group, "simd": guest.simd, "checksum": checksums[runners[0].name] if runners else None,
              "runners": {}}
-    series = timer.pairs(runners, guest, counts, runs)
-    repeat = timer.pairs(runners, guest, counts, runs) if aa else None
+    def onSeries(name):
+        return (lambda pairs: onPair(name, pairs)) if onPair is not None else None
+    series = timer.pairs(runners, guest, counts, runs, onSeries("first"))
+    repeat = timer.pairs(runners, guest, counts, runs, onSeries("repeat")) if aa else None
     for runner in runners:
         pairs, checksum = series[runner.name]
         median = pairedDifferenceMedian(pairs)
@@ -676,7 +725,11 @@ def commandFactory(trees, wasmtime):
                        str(iterations)]
         if invocations != 1:
             command += ["--invocations", str(invocations)]
-        return [inTree(build.launcher, tree), *command] if build.launcher else command
+        if build.launcher:
+            command = [inTree(build.launcher, tree), *command]
+        if build.unsetEnvironment:
+            command = ["env", *(part for name in build.unsetEnvironment for part in ("-u", name)), *command]
+        return command
 
     return commandOf
 
@@ -772,12 +825,20 @@ def reportMarkdown(result, instructions=None):
         lines.append(f"**Bar** (every blocking row below {gate['bar']:.2f} on each shootout guest, its ratio plus its "
                      f"A/A spread): {verdict}.")
         for name, row in gate["rows"].items():
-            worst = row["cells"][row["worst"]]
             missed = sum(1 for cell in row["cells"].values() if not cell["met"])
             state = ("met" if row["met"] else f"missed in {missed} of {row['guests']}") if row["role"] == "blocking" \
                 else "published"
+            invalid = row.get("invalid", [])
+            if invalid:
+                state += f"; invalid, to be measured again: {', '.join(invalid)}"
+            if row["worst"] is None:
+                lines.append(f"**{row['role'].capitalize()} row** {name} over {row['against']}: no valid cell, "
+                             f"{state}.")
+                continue
+            worst = row["cells"][row["worst"]]
             lines.append(f"**{row['role'].capitalize()} row** {name} over {row['against']}: geomean "
-                         f"{row['geomean']:.4f} over {row['guests']} shootout guests, worst {row['worst']} at "
+                         f"{row['geomean']:.4f} over {row['guests'] - len(invalid)} shootout guests, worst "
+                         f"{row['worst']} at "
                          f"{worst['ratio']:.4f} (+{worst['spread'] * 100:.1f} % A/A), {state}.")
     for refusal in gate.get("refused", []):
         lines.append(f"**No bar verdict**: {refusal}.")
@@ -796,8 +857,8 @@ def reportMarkdown(result, instructions=None):
                     continue
                 cell = f"{formatPerIteration(row['per_iteration'])} (N {row['iterations']})"
                 if baseline in entry["runners"] and runner != baseline:
-                    ratio = row["per_iteration"] / entry["runners"][baseline]["per_iteration"]
-                    cell += f", {ratio:.2f}×"
+                    cell += (f", {row['per_iteration'] / entry['runners'][baseline]['per_iteration']:.2f}×"
+                             if validCell(entry, runner, baseline) else ", invalid")
                 cells.append(cell)
             lines.append(f"| {guest} | " + " | ".join(cells) + " |")
         lines.append("")
@@ -972,6 +1033,85 @@ def selected(arguments, guests):
     return runners, guests
 
 
+def samplesPathOf(jsonPath):
+    """Where a run keeps its raw samples while it runs: beside its benchmark.json."""
+    path = pathlib.Path(jsonPath)
+    return path.with_name(path.stem + ".samples.json")
+
+
+class SampleLog:
+    """The raw samples of a run, kept on disk while it runs (atomically rewritten after every runner's pair and
+    every guest): the guests measured so far, the pairs of the one being measured, and the guests that failed.
+    Its file has a benchmark.json's runners and kernels, so that `merge` takes it as a base or a re-run."""
+
+    def __init__(self, path, runners, stamps):
+        self.path = pathlib.Path(path)
+        self.runners = [r.name for r in runners]
+        self.stamps = stamps
+        self.kernels = {}
+        self.failed = {}
+        self.current = None
+
+    def pair(self, guest, series, pairs):
+        """The pairs so far of @p guest's @p series ("first" or "repeat"): {runner: [(t(N), t(0))]}."""
+        self.current = {"guest": guest, "series": series, "pairs": pairs}
+        self.write()
+
+    def guest(self, name, entry):
+        """@p name measured: its entry, as measureGuest() returns it."""
+        self.kernels[name] = entry
+        self.current = None
+        self.write()
+
+    def failure(self, name, reason):
+        """@p name could not be measured, and why: the run goes on with the next guest."""
+        self.failed[name] = reason
+        self.current = None
+        self.write()
+
+    def write(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        partial = self.path.with_name(self.path.name + ".tmp")
+        partial.write_text(json.dumps({"schema": 1, "runners": self.runners, "kernels": self.kernels,
+                                       "failed": self.failed, "in_progress": self.current,
+                                       "source": self.stamps}, indent=2) + "\n")
+        partial.replace(self.path)
+
+
+def measureGuests(timer, runners, guests, runs, iterationsOf, aa, target, log):
+    """Every guest of @p guests (measureGuest()), its N from @p iterationsOf(guest), each runner's pair and each
+    guest on @p log (a SampleLog) as soon as it is measured. A guest that fails (a refusal, a runner that
+    crashed or could not start) is recorded on the log and skipped: no failure loses what was measured."""
+    for guest in guests:
+        print(f"{guest.name} …", file=sys.stderr)
+        try:
+            entry = measureGuest(timer, runners, guest, runs, iterationsOf(guest), aa, target,
+                                 lambda series, pairs, name=guest.name: log.pair(name, series, pairs))
+        except (Refused, OSError, subprocess.SubprocessError, ValueError, KeyError) as failure:
+            print(f"{guest.name} failed: {failure}", file=sys.stderr)
+            log.failure(guest.name, f"{type(failure).__name__}: {failure}")
+            continue
+        log.guest(guest.name, entry)
+    return log.kernels
+
+
+def verdictsOf(kernels, runners, aa):
+    """The A/A verdicts (where @p aa) and the bar of a run's @p kernels, and the errors computing them raised:
+    (aa, bar, errors). Computed after the measurement, so that an error here is recorded, not raised."""
+    errors = []
+    verdicts = {}
+    try:
+        verdicts = aaVerdict(spreadsOf(kernels, runners)) if aa else {}
+    except Exception as error:  # After measuring, an error of a verdict is reported, not raised.
+        errors.append(f"aa: {type(error).__name__}: {error}")
+    bar = None
+    try:
+        bar = barVerdict(kernels, runners)
+    except Exception as error:  # As above.
+        errors.append(f"bar: {type(error).__name__}: {error}")
+    return verdicts, bar, errors
+
+
 def commandRun(arguments):
     guests = checkGuests()
     runners, guests = selected(arguments, guests)
@@ -981,49 +1121,167 @@ def commandRun(arguments):
     timer = Timer(commandFactory(treesOf(arguments), wasmtime), ProcessExecutor(), time.monotonic,
                   [part.format(core=arguments.core) for part in PIN_COMMAND])
     pinned = json.loads(pathlib.Path(arguments.pinned_n).read_text()) if arguments.pinned_n else None
-    kernels = {}
-    for guest in guests:
-        print(f"{guest.name} …", file=sys.stderr)
-        if pinned is not None and guest.name not in pinned:
-            raise Refused(f"{arguments.pinned_n} pins no N for {guest.name}")
-        iterations = pinned[guest.name] if pinned is not None else arguments.iterations
-        kernels[guest.name] = measureGuest(timer, runners, guest, arguments.runs, iterations, not arguments.no_aa)
-    aa = aaVerdict(spreadsOf(kernels, runners)) if not arguments.no_aa else {}
+    if pinned is not None:
+        unpinned = [guest.name for guest in guests if guest.name not in pinned]
+        if unpinned:
+            raise Refused(f"{arguments.pinned_n} pins no N for {', '.join(unpinned)}")
+    log = SampleLog(samplesPathOf(arguments.json), runners, stamps)
+    kernels = measureGuests(timer, runners, guests, arguments.runs,
+                            lambda guest: pinned[guest.name] if pinned is not None else arguments.iterations,
+                            not arguments.no_aa, arguments.target_seconds, log)
+    aa, bar, errors = verdictsOf(kernels, runners, not arguments.no_aa)
     result = {"schema": 1, "date": time.strftime("%Y-%m-%d"), "runs": arguments.runs,
-              "runners": [r.name for r in runners], "kernels": kernels, "aa": aa,
-              "bar": barVerdict(kernels, runners), "provenance": {**provenance(guests), "source": stamps}}
+              "runners": [r.name for r in runners], "kernels": kernels, "aa": aa, "bar": bar,
+              "failed": log.failed, "errors": errors, "provenance": {"source": stamps}}
+    try:
+        result["provenance"] = {**provenance(guests), "source": stamps}
+    except Exception as error:  # The provenance is not worth the measurement.
+        errors.append(f"provenance: {type(error).__name__}: {error}")
     pathlib.Path(arguments.json).parent.mkdir(parents=True, exist_ok=True)
     pathlib.Path(arguments.json).write_text(json.dumps(result, indent=2) + "\n")
     print(f"wrote {arguments.json}", file=sys.stderr)
     if arguments.write_pinned_n:
         pathlib.Path(arguments.write_pinned_n).write_text(json.dumps(pinnedIterations(kernels), indent=2) + "\n")
         print(f"wrote {arguments.write_pinned_n}", file=sys.stderr)
+    for problem in [*(f"{guest}: {reason}" for guest, reason in log.failed.items()), *errors]:
+        print(f"benchmark.py: {problem}", file=sys.stderr)
+    if log.failed or errors:
+        return EXIT_INCOMPLETE
     if any(verdict == AA_VERDICT_REPEAT for _, verdict in aa.values()):
         print(f"the A/A spread is {AA_SPREAD_LIMIT * 100:.0f} % or more: {AA_VERDICT_REPEAT}", file=sys.stderr)
         return EXIT_REPEAT
     return 0
 
 
-def commandCalls(arguments):
-    """The host→guest call round trip: run(0) of CALLS_GUEST, --invocations times in one process, by the
-    runner's own clock; per call, in seconds. Wasmtime's command line calls once, so it has no row."""
-    guests = {guest.file: guest for guest in checkGuests()}
-    runners, _ = selected(arguments, [])
-    commandOf = commandFactory(treesOf(arguments), None)
-    startSessions(treesOf(arguments), runners)
-    executor = ProcessExecutor()
+def measureCalls(timer, runners, guest, invocations, rounds, aa=True):
+    """The host→guest call round trip of every runner: run(0) of @p guest, @p invocations times in one process,
+    by the runner's own clock, per call in seconds; @p rounds rounds, each running every runner once in turn
+    (interleaved, as Timer.pairs() is, so that a change of the machine's state falls on every runner alike), and
+    as many again for the A/A spread where @p aa. {runner: {"samples", "per_call" (the median), "aa_spread"}}."""
+    series = {runner.name: ([], []) for runner in runners}
+    for index in range(rounds * (2 if aa else 1)):
+        for runner in runners:
+            _, output = timer.time(runner, guest, 0, invocations)
+            series[runner.name][index // rounds].append(innerTimes(runner, output)["invoke"] / invocations)
     calls = {}
     for runner in runners:
-        if runner.kind == "wasmtime":
+        first, repeat = series[runner.name]
+        calls[runner.name] = {"samples": first + repeat, "per_call": statistics.median(first + repeat)}
+        if repeat:
+            calls[runner.name]["aa_spread"] = aaSpread(statistics.median(first), statistics.median(repeat))
+    return calls
+
+
+def roundTripVerdict(calls, runners):
+    """The round trip's cells of the dispatch rows over their baselines (the bar holds a blocking row to it as to
+    every shootout guest): {runner: {"against", "role", "ratio", "spread", "met"}} for each row whose baseline
+    ran; a ratio of a time that is not positive is None, its cell invalid and missed."""
+    cells = {}
+    for runner in runners:
+        role = next((role for role in ("blocking", "published") if role in runner.roles), None)
+        if role is None or runner.name not in calls or runner.against not in calls:
             continue
-        output = executor.run(commandOf(runner, guests[CALLS_GUEST], 0, arguments.invocations))
-        calls[runner.name] = innerTimes(runner, output)["invoke"] / arguments.invocations
-        print(f"{runner.name}: {calls[runner.name] * 1e9:.0f} ns per call")
-    if arguments.json and pathlib.Path(arguments.json).is_file():
-        result = json.loads(pathlib.Path(arguments.json).read_text())
-        result["calls"] = calls
-        pathlib.Path(arguments.json).write_text(json.dumps(result, indent=2) + "\n")
+        mine = calls[runner.name]
+        theirs = calls[runner.against]
+        spread = max(mine.get("aa_spread", 0.0), theirs.get("aa_spread", 0.0))
+        valid = mine["per_call"] > 0 and theirs["per_call"] > 0
+        ratio = mine["per_call"] / theirs["per_call"] if valid else None
+        cells[runner.name] = {"against": runner.against, "role": role, "ratio": ratio, "spread": spread,
+                              "met": valid and ratio + spread < BAR}
+    return cells
+
+
+def commandCalls(arguments):
+    """The host→guest call round trip (measureCalls()) of CALLS_GUEST, pinned to --core where given, and its
+    cells (roundTripVerdict()); added to --json where it exists, else written there. Wasmtime's command line
+    calls once, so it has no row."""
+    guests = {guest.file: guest for guest in checkGuests()}
+    runners, _ = selected(arguments, [])
+    runners = [runner for runner in runners if runner.kind != "wasmtime"]
+    startSessions(treesOf(arguments), runners)
+    pin = [part.format(core=arguments.core) for part in PIN_COMMAND] if arguments.core is not None else []
+    timer = Timer(commandFactory(treesOf(arguments), None), ProcessExecutor(), time.monotonic, pin)
+    calls = measureCalls(timer, runners, guests[CALLS_GUEST], arguments.invocations, arguments.rounds,
+                         not arguments.no_aa)
+    for name, row in calls.items():
+        spread = f", A/A {row['aa_spread'] * 100:.2f} %" if "aa_spread" in row else ""
+        print(f"{name}: {row['per_call'] * 1e9:.1f} ns per call{spread}")
+    path = pathlib.Path(arguments.json)
+    result = json.loads(path.read_text()) if path.is_file() else {"schema": 1, "runners": [r.name for r in runners]}
+    result["calls"] = {name: row["per_call"] for name, row in calls.items()}
+    result["call_samples"] = calls
+    if isinstance(result.get("bar"), dict):
+        result["bar"]["round_trip"] = roundTripVerdict(calls, runners)
+    else:
+        result["round_trip"] = roundTripVerdict(calls, runners)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(result, indent=2) + "\n")
     return 0
+
+
+def combineLanes(lanes):
+    """The bar over runs of disjoint rows measured at once, each on cores of its own (a lane: one shipped row and
+    its baseline, measured on one core): @p lanes is {name: benchmark.json}. Each row's cells come from its own
+    lane, its round trip too. Met where every blocking row is met in every shootout guest and in the round trip,
+    no lane failed a guest, and no row was refused; problems says what kept it from a verdict or a pass."""
+    rows = {}
+    problems = []
+    for name, lane in lanes.items():
+        bar = lane.get("bar") or {}
+        problems += [f"{name}: {refusal}" for refusal in bar.get("refused", [])]
+        problems += [f"{name}: {guest} failed: {reason}" for guest, reason in (lane.get("failed") or {}).items()]
+        problems += [f"{name}: {error}" for error in lane.get("errors", [])]
+        roundTrip = bar.get("round_trip") or lane.get("round_trip") or {}
+        for runner, row in (bar.get("rows") or {}).items():
+            if runner in rows:
+                problems.append(f"{runner} ran in lanes {rows[runner]['lane']} and {name}")
+                continue
+            rows[runner] = {**row, "lane": name, "round_trip": roundTrip.get(runner)}
+            if roundTrip.get(runner) is None:
+                problems.append(f"{name}: {runner} has no round trip")
+    blocking = [row for row in rows.values() if row["role"] == "blocking"]
+    met = bool(blocking) and not problems and all(
+        row["met"] and row["round_trip"] is not None and row["round_trip"]["met"] for row in blocking)
+    return {"bar": BAR, "rows": rows, "met": met, "problems": problems}
+
+
+def formatCell(cell):
+    """A cell of the combined table: ratio, A/A spread and verdict."""
+    if cell is None:
+        return "–"
+    if cell["ratio"] is None:
+        return "invalid"
+    verdict = "pass" if cell["met"] else "FAIL"
+    return f"{cell['ratio']:.3f} ±{cell['spread'] * 100:.1f} % {verdict}"
+
+
+def combinedMarkdown(combined):
+    """The combined bar as a table: a column per row, a line per shootout guest and the round trip."""
+    names = sorted(combined["rows"])
+    guests = sorted({guest for row in combined["rows"].values() for guest in row["cells"]})
+    lines = ["| guest | " + " | ".join(names) + " |", "|---|" + "---:|" * len(names)]
+    for guest in guests:
+        lines.append(f"| {guest} | " + " | ".join(formatCell(combined["rows"][name]["cells"].get(guest))
+                                                for name in names) + " |")
+    lines.append("| round trip | " + " | ".join(formatCell(combined["rows"][name]["round_trip"])
+                                                for name in names) + " |")
+    lines.append("| geomean | " + " | ".join(
+        f"{combined['rows'][name]['geomean']:.3f}" if combined["rows"][name]["geomean"] is not None else "–"
+        for name in names) + " |")
+    lines += ["", f"Bar: {'met' if combined['met'] else 'missed'}."]
+    lines += [f"- {problem}" for problem in combined["problems"]]
+    return "\n".join(lines) + "\n"
+
+
+def commandCombine(arguments):
+    """Combines lane runs (combineLanes()) into one JSON and prints its table."""
+    lanes = {path: json.loads(pathlib.Path(path).read_text()) for path in arguments.lanes}
+    combined = combineLanes(lanes)
+    pathlib.Path(arguments.json).parent.mkdir(parents=True, exist_ok=True)
+    pathlib.Path(arguments.json).write_text(json.dumps({"schema": 1, "lanes": lanes, "combined": combined},
+                                                       indent=2) + "\n")
+    print(combinedMarkdown(combined), end="")
+    return 0 if combined["met"] else 1
 
 
 # The instruction ratio every blocking cell is tuned below before a timed run: instructions undershoot time.
@@ -1182,6 +1440,8 @@ def main(argv=None):
     run = commands.add_parser("run", help="time the runners")
     common(run)
     run.add_argument("--runs", type=int, default=10)
+    run.add_argument("--target-seconds", type=float, default=TARGET_SECONDS,
+                     help="the kernel time the calibrated N reaches (default: %(default)s s)")
     run.add_argument("--core", type=int, default=2)
     pinning = run.add_mutually_exclusive_group()
     pinning.add_argument("--iterations", type=int, default=None, help="N for every guest and runner (a smoke run)")
@@ -1194,7 +1454,12 @@ def main(argv=None):
     calls = commands.add_parser("calls", help="the host→guest call round trip per runner")
     common(calls)
     calls.add_argument("--invocations", type=int, default=100_000)
-    calls.add_argument("--json", default=str(DEFAULT_JSON), help="adds the rows to this benchmark.json if it exists")
+    calls.add_argument("--rounds", type=int, default=10,
+                       help="the interleaved rounds per series, two series with the A/A run (default: %(default)s)")
+    calls.add_argument("--no-aa", action="store_true", help="one series, no A/A spread")
+    calls.add_argument("--core", type=int, default=None,
+                       help="the core each call's process is pinned to, as run pins it (default: none)")
+    calls.add_argument("--json", default=str(DEFAULT_JSON), help="adds the rows to this benchmark.json, or writes it")
 
     instructions = commands.add_parser("instructions", help="callgrind instruction counts of isoline-benchmark")
     common(instructions)
@@ -1210,13 +1475,18 @@ def main(argv=None):
     merge.add_argument("reruns", nargs="+", help="benchmark.json files of guests measured again, in order")
     merge.add_argument("--json", default=str(DEFAULT_JSON), help="where the merged benchmark.json goes")
 
+    combine = commands.add_parser("combine", help="the bar over lane runs measured at once on cores of their own")
+    combine.add_argument("lanes", nargs="+", help="each lane's benchmark.json, its round trip added by calls")
+    combine.add_argument("--json", default=str(ROOT / "out" / "benchmark-combined.json"))
+
     report = commands.add_parser("report", help="write docs/performance.md from a benchmark.json")
     report.add_argument("--json", default=str(DEFAULT_JSON))
     report.add_argument("--doc", default=str(DEFAULT_DOC))
 
     arguments = parser.parse_args(argv)
     handlers = {"build": commandBuild, "run": commandRun, "calls": commandCalls,
-                "instructions": commandInstructions, "merge": commandMerge, "report": commandReport}
+                "instructions": commandInstructions, "merge": commandMerge, "report": commandReport,
+                "combine": commandCombine}
     try:
         return handlers[arguments.command](arguments)
     except Refused as refusal:

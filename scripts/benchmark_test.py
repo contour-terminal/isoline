@@ -458,11 +458,13 @@ class BenchmarkTest(unittest.TestCase):
         commandOf = benchmark.commandFactory({"msvc": pathlib.Path("/m")}, None)
         g = guest("shootout-fib2.wasm")
         path = str(benchmark.GUESTS / "shootout-fib2.wasm")
+        # Without a display, which wine would otherwise load its graphics driver for at every start.
+        unset = ["env", "-u", "DISPLAY", "-u", "WAYLAND_DISPLAY"]
         self.assertEqual(commandOf(benchmark.runnerNamed("isoline-interpreter-switch-msvc"), g, 5, 1),
-                         [str(pathlib.Path("/m")) + "/wine-run.sh",
+                         [*unset, str(pathlib.Path("/m")) + "/wine-run.sh",
                           str(pathlib.Path("/m") / "benchmarks/isoline-benchmark.exe"), path, "5", "--engine",
                           "interpreter", "--dispatch", "switch"])
-        self.assertEqual(commandOf(benchmark.runnerNamed("wamr-contour-msvc"), g, 0, 3)[1:],
+        self.assertEqual(commandOf(benchmark.runnerNamed("wamr-contour-msvc"), g, 0, 3)[len(unset) + 1:],
                          [str(pathlib.Path("/m") / "benchmarks/wamr/wamr-contour/isoline-benchmark-wamr.exe"), path,
                           "0", "--invocations", "3"])
         # Its session keeps one wineserver for the tree's prefix, once any running one has gone.
@@ -528,6 +530,134 @@ class BenchmarkTest(unittest.TestCase):
                          [str(pathlib.Path("/w/wasmtime")), "run", "-C", "cache=n", "--invoke", "run", path, "5"])
         with self.assertRaises(benchmark.Refused):
             commandOf(benchmark.runnerNamed("wasmtime"), g, 0, 10)
+
+    def test_an_invalid_cell_stays_out_of_the_geomean(self):
+        # A time per iteration that is not positive (t(N) - t(0) under load) is no ratio: its cell is invalid and
+        # missed, the geomean and the worst cell are over the others, and neither the bar nor the report raises.
+        runners = [benchmark.runnerNamed("isoline-interpreter-tailcall"), benchmark.runnerNamed("wamr-contour")]
+        kernels = kernelsOf([0.8, 0.9, 0.7])
+        kernels["k1"]["runners"]["isoline-interpreter-tailcall"]["per_iteration"] = -0.38e-3
+        kernels["k2"]["runners"]["wamr-contour"]["per_iteration"] = 0.0
+        self.assertEqual(benchmark.ratiosOver(kernels, "isoline-interpreter-tailcall", "wamr-contour"),
+                         {"k0": 0.8, "k1": None, "k2": None})
+        verdict = benchmark.barVerdict(kernels, runners, minimum=3)
+        row = verdict["rows"]["isoline-interpreter-tailcall"]
+        self.assertEqual(row["invalid"], ["k1", "k2"])
+        self.assertTrue(row["cells"]["k1"]["invalid"])
+        self.assertIsNone(row["cells"]["k1"]["ratio"])
+        self.assertAlmostEqual(row["geomean"], 0.8)
+        self.assertEqual(row["worst"], "k0")
+        self.assertFalse(row["met"])
+        self.assertFalse(verdict["met"])
+        # Every cell invalid: no geomean, no worst cell, no exception.
+        for entry in kernels.values():
+            entry["runners"]["wamr-contour"]["per_iteration"] = -1.0
+        row = benchmark.barVerdict(kernels, runners, minimum=3)["rows"]["isoline-interpreter-tailcall"]
+        self.assertIsNone(row["geomean"])
+        self.assertIsNone(row["worst"])
+        result = {"date": "", "runs": 1, "runners": [r.name for r in runners], "kernels": kernels,
+                  "bar": benchmark.barVerdict(kernels, runners, minimum=3),
+                  "provenance": {"machine": {"machine": "x"}, "flags": []}}
+        for entry in kernels.values():
+            for row in entry["runners"].values():
+                row.update(iterations=1, cold_start=0.0)
+        self.assertIn("invalid", benchmark.reportMarkdown(result))
+
+    def test_a_run_keeps_its_samples_and_survives_a_failure(self):
+        # The samples are on disk after every runner's pair and every guest; a guest that fails is recorded and
+        # skipped, and the verdicts over what was measured never raise.
+        clock = FakeClock()
+        executor = FakeExecutor(clock, {"isoline-interpreter-tailcall": 0.002, "wamr-contour": 0.004})
+        run = executor.run
+
+        def failing(command):
+            if command[1] == "broken.wasm" and executor.calls.get(command[0], 0) >= 6:
+                raise OSError("the runner crashed")
+            return run(command)
+        executor.run = failing
+        timer = benchmark.Timer(fakeCommandOf, executor, clock)
+        runners = [benchmark.runnerNamed("isoline-interpreter-tailcall"), benchmark.runnerNamed("wamr-contour")]
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "run.samples.json"
+            log = benchmark.SampleLog(path, runners, {"commit": "c", "dirty": False})
+            writes = []
+            write = log.write
+            log.write = lambda: (write(), writes.append(json.loads(path.read_text())))
+            kernels = benchmark.measureGuests(timer, runners, [guest("shootout-fib2.wasm"), guest("broken.wasm")],
+                                              2, lambda g: 10, True, 1.0, log)
+            self.assertEqual(list(kernels), ["shootout-fib2"])
+            # Two series of two rounds of two runners: eight pairs, then the guest, for the first guest.
+            self.assertEqual([w["in_progress"]["series"] for w in writes[:8]], ["first"] * 4 + ["repeat"] * 4)
+            self.assertEqual(len(writes[3]["in_progress"]["pairs"]["wamr-contour"]), 2)
+            self.assertIsNone(writes[8]["in_progress"])
+            self.assertIn("shootout-fib2", writes[8]["kernels"])
+            saved = json.loads(path.read_text())
+            self.assertEqual(saved["runners"], ["isoline-interpreter-tailcall", "wamr-contour"])
+            self.assertIn("broken", saved["failed"])
+            self.assertIn("the runner crashed", saved["failed"]["broken"])
+            self.assertIn("shootout-fib2", saved["kernels"])
+        # The verdicts record an error instead of raising it.
+        broken = {"g": {"group": "shootout", "runners": {"wamr-contour": {}, "isoline-interpreter-tailcall": {}}}}
+        aa, bar, errors = benchmark.verdictsOf(broken, runners, True)
+        self.assertEqual(aa, {"isoline-interpreter-tailcall": (0.0, benchmark.AA_VERDICT_OK),
+                              "wamr-contour": (0.0, benchmark.AA_VERDICT_OK)})
+        self.assertIsNone(bar)
+        self.assertTrue(errors[0].startswith("bar: KeyError"))
+
+    def test_the_round_trip_interleaves_and_has_its_own_spread(self):
+        # Every round runs each runner once in turn; the per-call time is the median of the runner's own clock,
+        # and the A/A spread that of the two series' medians.
+        clock = FakeClock()
+        calls = []
+        invokeNs = {"isoline-interpreter-tailcall": [90, 91, 92, 100], "wamr-contour": [100, 100, 100, 104]}
+
+        class Executor:
+            def run(self, command):
+                calls.append(command[0])
+                ns = invokeNs[command[0]][sum(1 for c in calls if c == command[0]) - 1]
+                return json.dumps({"checksum": 1, "load_ns": 1, "invoke_ns": ns * 1000})
+
+        runners = [benchmark.runnerNamed("isoline-interpreter-tailcall"), benchmark.runnerNamed("wamr-contour")]
+        timer = benchmark.Timer(fakeCommandOf, Executor(), clock)
+        measured = benchmark.measureCalls(timer, runners, guest("micro-loop.wasm"), 1000, 2)
+        self.assertEqual(calls, ["isoline-interpreter-tailcall", "wamr-contour"] * 4)
+        self.assertAlmostEqual(measured["isoline-interpreter-tailcall"]["per_call"], 91.5e-9)
+        self.assertAlmostEqual(measured["wamr-contour"]["aa_spread"], aaOf(100, 102))
+        cells = benchmark.roundTripVerdict(measured, runners)
+        cell = cells["isoline-interpreter-tailcall"]
+        self.assertEqual(cell["against"], "wamr-contour")
+        self.assertAlmostEqual(cell["ratio"], 91.5 / 100.0)
+        self.assertAlmostEqual(cell["spread"], aaOf(90.5, 96))
+        self.assertTrue(cell["met"])
+
+    def test_lanes_combine_into_one_bar(self):
+        # Each lane's row keeps its own cells and round trip; the bar is met where every blocking row is, round
+        # trip included; a lane's failed guest or a missing round trip is a problem, not a pass.
+        def lane(runner, ratios, roundTrip, baseline="wamr-contour"):
+            runners = [benchmark.runnerNamed(runner), benchmark.runnerNamed(baseline)]
+            bar = benchmark.barVerdict(kernelsOf(ratios, baseline=baseline, runner=runner), runners, minimum=2)
+            bar["round_trip"] = {runner: {"against": baseline, "role": "blocking", "ratio": roundTrip,
+                                          "spread": 0.01, "met": roundTrip + 0.01 < 1.0}}
+            return {"bar": bar, "failed": {}, "errors": []}
+        lanes = {"clang": lane("isoline-interpreter-tailcall", [0.8, 0.9], 0.9),
+                 "msvc": lane("isoline-interpreter-switch-msvc", [0.5, 0.6], 0.3, baseline="wamr-contour-msvc")}
+        combined = benchmark.combineLanes(lanes)
+        self.assertTrue(combined["met"])
+        self.assertEqual(combined["rows"]["isoline-interpreter-switch-msvc"]["lane"], "msvc")
+        table = benchmark.combinedMarkdown(combined)
+        self.assertIn("| round trip | 0.300 ±1.0 % pass | 0.900 ±1.0 % pass |", table)
+        lanes["clang"] = lane("isoline-interpreter-tailcall", [0.8, 0.9], 0.995)
+        self.assertFalse(benchmark.combineLanes(lanes)["met"])
+        lanes["clang"] = lane("isoline-interpreter-tailcall", [0.8, 0.9], 0.9)
+        lanes["clang"]["failed"] = {"k1": "OSError: crashed"}
+        combined = benchmark.combineLanes(lanes)
+        self.assertFalse(combined["met"])
+        self.assertEqual(combined["problems"], ["clang: k1 failed: OSError: crashed"])
+
+
+def aaOf(first, second):
+    """The A/A spread of two medians."""
+    return abs(first - second) / ((first + second) / 2)
 
 
 if __name__ == "__main__":
