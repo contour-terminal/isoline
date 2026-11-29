@@ -24,6 +24,7 @@
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/execution/CodeRegistry.hpp>
 #include <isoline/execution/FaultHandler.hpp>
+#include <isoline/execution/testing/FaultHandlerAccess.hpp>
 #include <isoline/execution/testing/SlowFaultContext.hpp>
 #include <isoline/platform/FaultContext.hpp>
 #include <isoline/platform/FaultInterception.hpp>
@@ -46,6 +47,7 @@ using isoline::execution::CodeRegion;
 using isoline::execution::FaultHandler;
 using isoline::execution::FaultHandlerConfig;
 using isoline::execution::FaultHandlerError;
+using isoline::execution::testing::FaultHandlerAccess;
 using isoline::platform::FaultVerdict;
 using isoline::platform::InterceptionError;
 using isoline::platform::ThisPlatform;
@@ -158,11 +160,14 @@ TEST_CASE("FaultHandler.unregisteredFaultChains")
     auto guest = FakeGuest {};
     CHECK(interception.fault(guest.context) == FaultVerdict::Chain);
     CHECK_FALSE(guest.context.redirectedTo.has_value());
+    // Only a converted fault counts (FaultHandlerAccess::convertedFaults()).
+    CHECK(FaultHandlerAccess::convertedFaults(**handler) == 0);
 
     auto registration = (*handler)->registerCode(guest.region());
     REQUIRE(registration.has_value());
     guest.state.stepsLeft = 99;
     CHECK(interception.fault(guest.context) == FaultVerdict::Resume);
+    CHECK(FaultHandlerAccess::convertedFaults(**handler) == 1);
     CHECK(guest.context.redirectedTo == CodeBegin + TrapExitOffset);
     CHECK(guest.state.pending.kind == isoline::compiler::PendingKind::Trap);
     CHECK(guest.state.pending.code == isoline::runtime::TrapCode::OutOfBoundsMemoryAccess);
@@ -173,6 +178,7 @@ TEST_CASE("FaultHandler.unregisteredFaultChains")
     guest.context.instructionPointer = CodeBegin + CodeBytes;
     CHECK(interception.fault(guest.context) == FaultVerdict::Chain);
     CHECK_FALSE(guest.context.redirectedTo.has_value());
+    CHECK(FaultHandlerAccess::convertedFaults(**handler) == 1);
 }
 
 TEST_CASE("FaultHandler.entryWithoutAHandlerChains")

@@ -20,6 +20,9 @@
 
 #include "FuzzTargets.hpp"
 #include "Seeds.hpp"
+#include <Corpus.hpp>
+#include <DifferentialRunner.hpp>
+#include <Observation.hpp>
 #include <isoline/Features.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
@@ -405,4 +408,72 @@ TEST_CASE("DisassemblerFuzzer.readsEveryOffset")
         INFO("byte " << value);
         CHECK(fuzz::runDisassembly(run).has_value());
     }
+}
+
+TEST_CASE("DifferentialFuzzer.engineSetsNameTheirParticipants")
+{
+    // The explicit set runs every engine on the generator's default modules; the guard-page set the compiled
+    // engine on guard pages beside them, on modules biased to the edges. Each is found by its name.
+    auto const& explicitSet = differential::EngineSets[std::to_underlying(fuzz::EngineSet::Explicit)];
+    CHECK(explicitSet.participants == &differential::everyEngine);
+    CHECK(fuzz::EngineSetGenerations[std::to_underlying(fuzz::EngineSet::Explicit)].accessEdges
+          == fuzz::AccessEdges::Rare);
+    auto const& guardSet = differential::EngineSets[std::to_underlying(fuzz::EngineSet::WithGuardPages)];
+    CHECK(guardSet.participants == &differential::everyEngineWithGuardPages);
+    CHECK(fuzz::EngineSetGenerations[std::to_underlying(fuzz::EngineSet::WithGuardPages)].accessEdges
+          == fuzz::AccessEdges::Biased);
+    for (auto const& row: differential::EngineSets)
+        CHECK(fuzz::engineSetNamed(row.name) == row.set);
+    CHECK_FALSE(fuzz::engineSetNamed("guard").has_value());
+}
+
+TEST_CASE("FuzzRegressions.passOnGuardPages", "[guardpages]")
+{
+    // The committed differential inputs through the guard-page engine set, in every active lane: what
+    // isoline_differential_guard_fuzzer's replay runs, here under every build that runs guard pages.
+    if (!differential::hasCompiledEngine())
+        SKIP("this host runs no compiled code");
+    auto const root = std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "fuzz" / "regressions";
+    auto inputs = 0;
+    for (auto const& entry: std::filesystem::directory_iterator { root / "differential" })
+    {
+        INFO(entry.path().string());
+        auto const outcome = fuzz::runDifferential(
+            fileBytes(entry.path()), fuzz::LaneSelection::Active, fuzz::EngineSet::WithGuardPages);
+        if (!outcome)
+            UNSCOPED_INFO(outcome.error().participant << " in " << outcome.error().field << "\n  expected "
+                                                      << outcome.error().expected << "\n  actual   "
+                                                      << outcome.error().actual);
+        CHECK(outcome.has_value());
+        ++inputs;
+    }
+    CHECK(inputs > 0);
+}
+
+TEST_CASE("DifferentialFuzzer.replayRunsWithTheFuzzersLimits")
+{
+    // isoline-differential-replay runs a module within the limits the fuzzer ran it with: a finding that
+    // exhausts its step budget (a module that throws, or one with a long body: fuzzLimitsFor()) reproduces,
+    // and shrink-predicate.py keeps it. Pinned on generated modules whose limits are not FuzzLimits'.
+    auto const& row = fuzz::DifferentialLanes.front();
+    auto bounded = 0;
+    for (auto const index: std::views::iota(uint32_t { 0 }, uint32_t { 200 }))
+    {
+        auto entropy = std::vector<std::byte> {};
+        for (auto const offset: std::views::iota(uint32_t { 0 }, uint32_t { 512 }))
+            entropy.push_back(static_cast<std::byte>(((index * 131U) + (offset * 7U)) & 0xFFU));
+        auto const input = fuzz::DifferentialInput { .seed = index, .moduleEntropy = entropy };
+        auto const module = fuzz::differentialModule(input, row);
+        auto const seed = differential::seedBytes(index);
+        auto const fuzzer = fuzz::differentialRunnerFor(module, row, fuzz::EngineSet::Explicit, seed);
+        auto const replay = differential::replayRunner(
+            module, row.lane, fuzz::EngineSet::Explicit, differential::interruptionFor(seed));
+        INFO("entropy " << index);
+        CHECK(replay.limits().maxSteps == fuzzer.limits().maxSteps);
+        CHECK(replay.limits().maxCallDepth == fuzzer.limits().maxCallDepth);
+        CHECK(replay.limits().maxMemoryBytes == fuzzer.limits().maxMemoryBytes);
+        if (fuzzer.limits().maxSteps != differential::FuzzLimits.maxSteps)
+            ++bounded;
+    }
+    CHECK(bounded > 0);
 }

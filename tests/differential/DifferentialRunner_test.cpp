@@ -17,6 +17,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -30,23 +31,28 @@
 #include "testing/EnvironmentNumber.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/HostTarget.hpp>
+#include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/x86_64/Selector.hpp>
 #include <isoline/compiler/x86_64/testing/TableTarget.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
+#include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/RuntimeStubs.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/numerics/CanonicalNan.hpp>
+#include <isoline/platform/FaultInterception.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -446,6 +452,9 @@ enum class Engines : uint8_t
     Every,        ///< everyEngine(): the interpreters and, where the host runs it, the compiled engine.
     Interpreters, ///< The reference and the fast interpreter's dispatches.
     Compiled,     ///< The reference and the compiled engine in the lane's mode.
+    /// The reference, the compiled engine in the lane's mode checking explicitly, and on guard pages on each
+    /// published layout: guard-page code against both.
+    CompiledGuard,
 };
 
 /// The participants of @p engines in @p lane.
@@ -463,6 +472,13 @@ enum class Engines : uint8_t
             participants.push_back(
                 compiledParticipant(modeOf(lane), execution::HostCpuFeatureProbe {}.features()));
             break;
+        case Engines::CompiledGuard: {
+            auto const features = execution::HostCpuFeatureProbe {}.features();
+            participants.push_back(compiledParticipant(modeOf(lane), features));
+            for (auto const& layout: runtime::MemoryLayoutTable)
+                participants.push_back(compiledGuardParticipant(modeOf(lane), features, layout.row));
+            break;
+        }
     }
     return participants;
 }
@@ -505,6 +521,47 @@ std::array<Verdict, 2> requireAgreement(std::span<std::byte const> module,
         verdicts[std::to_underlying(lane)] = verdictOf(outcome);
     }
     return verdicts;
+}
+
+/// Runs every compared spec binary of this entry's part (specBinariesOfThisPart()) on @p engines (Compiled or
+/// CompiledGuard) in both lanes, each with its own seed, and checks what compiledAgreesOnTheSpecSelftests
+/// pins: lane 1 exact, and most binaries compiled.
+/// @param engines The compiled participants.
+void requireCompiledAgreementOnTheSpecSelftests(Engines engines)
+{
+    auto compared = std::size_t { 0 };
+    auto verdicts = std::array<std::array<std::size_t, std::to_underlying(Verdict::Finding) + 1>, 2> {};
+    auto const count = [&](Lane lane, Verdict verdict) {
+        return verdicts[std::to_underlying(lane)][std::to_underlying(verdict)];
+    };
+    for (auto const& binary: specBinariesOfThisPart().binaries)
+    {
+        if (binary.comparison == SpecComparison::NotCompared)
+            continue;
+        ++compared;
+        auto const seed = seedBytes(binary.seed);
+        auto const laneVerdicts = requireAgreement(binary.bytes,
+                                                   seed,
+                                                   interruptionFor(seed),
+                                                   binary.path.string(),
+                                                   FuzzLimits,
+                                                   engines,
+                                                   SpecSelftestLanes);
+        for (auto const lane: EveryLane)
+            ++verdicts[std::to_underlying(lane)][std::to_underlying(laneVerdicts[std::to_underlying(lane)])];
+    }
+    for (auto const lane: EveryLane)
+        UNSCOPED_INFO(nameOf(lane) << ": " << count(lane, Verdict::Agree) << " agree, "
+                                   << count(lane, Verdict::NanPayload) << " NaN payloads, "
+                                   << count(lane, Verdict::Inconclusive) << " inconclusive");
+    // Lane 1 is exact: no NaN payload is tolerated there. Most binaries the compiler compiles; the rest use a
+    // deferred feature (SIMD, exceptions, tail calls, typed references, wide arithmetic).
+    CHECK(count(Lane::Deterministic, Verdict::NanPayload) == 0);
+    for (auto const lane: EveryLane)
+    {
+        auto const ran = count(lane, Verdict::Agree) + count(lane, Verdict::NanPayload);
+        CHECK(ran * 2 > compared);
+    }
 }
 
 } // namespace
@@ -575,37 +632,18 @@ TEST_CASE("Differential.compiledAgreesOnTheSpecSelftests")
     // The same binaries and seeds on the reference and the compiled engine, in both lanes: lane 2 compiles
     // Production, which leaves an operation's NaN as the CPU made it, so a NaN-valued result or global may
     // differ (NanPayload) and nothing else may.
-    auto compared = std::size_t { 0 };
-    auto verdicts = std::array<std::array<std::size_t, 4>, 2> {};
-    for (auto const& binary: specBinariesOfThisPart().binaries)
-    {
-        if (binary.comparison == SpecComparison::NotCompared)
-            continue;
-        ++compared;
-        auto const seed = seedBytes(binary.seed);
-        auto const laneVerdicts = requireAgreement(binary.bytes,
-                                                   seed,
-                                                   interruptionFor(seed),
-                                                   binary.path.string(),
-                                                   FuzzLimits,
-                                                   Engines::Compiled,
-                                                   SpecSelftestLanes);
-        for (auto const lane: EveryLane)
-            ++verdicts[std::to_underlying(lane)][std::to_underlying(laneVerdicts[std::to_underlying(lane)])];
-    }
-    UNSCOPED_INFO("lane 1: " << verdicts[0][0] << " agree, " << verdicts[0][2]
-                             << " inconclusive; lane 2: " << verdicts[1][0] << " agree, " << verdicts[1][1]
-                             << " NaN payloads, " << verdicts[1][2] << " inconclusive");
-    // Lane 1 is exact: no NaN payload is tolerated there. Most binaries the compiler compiles; the rest use a
-    // deferred feature (SIMD, exceptions, tail calls, typed references, wide arithmetic).
-    CHECK(verdicts[0][std::to_underlying(Verdict::NanPayload)] == 0);
-    for (auto const lane: EveryLane)
-    {
-        auto const& counts = verdicts[std::to_underlying(lane)];
-        auto const ran =
-            counts[std::to_underlying(Verdict::Agree)] + counts[std::to_underlying(Verdict::NanPayload)];
-        CHECK(ran * 2 > compared);
-    }
+    requireCompiledAgreementOnTheSpecSelftests(Engines::Compiled);
+}
+
+TEST_CASE("Differential.guardAgreesOnTheSpecSelftests", "[guardpages]")
+{
+    if (!hasCompiledEngine())
+        SKIP("this host runs no compiled code");
+    // As compiledAgreesOnTheSpecSelftests, with the compiled engine on guard pages on both published layouts
+    // beside the explicit one (spec §7): every out-of-bounds access of the suite traps through a fault, or
+    // through the explicit check the layout leaves, as the reference's explicit check does, with its steps
+    // and memory, in both lanes.
+    requireCompiledAgreementOnTheSpecSelftests(Engines::CompiledGuard);
 }
 
 TEST_CASE("Differential.specLane2HoldsWhateverTheSeed")
@@ -1103,6 +1141,34 @@ struct NanPlacement
     return runner.run(module, seedBytes(1), nans);
 }
 
+TEST_CASE("Differential.exactPeersAgreeBitForBit")
+{
+    // A participant with an exact peer is compared with it exactly in every lane: a NaN payload the lane
+    // tolerates against the reference is a Finding between the two, as between explicit and guard-page code
+    // of one code generator on one CPU.
+    auto const placements = nanPlacements();
+    auto const result = std::ranges::find(placements, std::string_view { "result" }, &NanPlacement::name);
+    REQUIRE(result != placements.end());
+    auto const peer = perturbed("peer",
+                                [](runtime::Store& /*store*/,
+                                   runtime::ICodeExecutor& /*inner*/,
+                                   runtime::FuncAddr /*function*/,
+                                   std::span<runtime::Value> /*results*/,
+                                   std::expected<void, runtime::Abrupt>& /*outcome*/) {});
+    auto other = perturbed("other-nan", result->perturbation);
+    auto const module = compiled(NanModule);
+    auto const unpeered =
+        DifferentialRunner { { referenceParticipant(), peer, other }, Lane::Production, FuzzLimits, {} };
+    CHECK(verdictOf(unpeered.run(module, seedBytes(1))) == Verdict::NanPayload);
+    other.exactPeer = "peer";
+    auto const peered =
+        DifferentialRunner { { referenceParticipant(), peer, other }, Lane::Production, FuzzLimits, {} };
+    auto const outcome = peered.run(module, seedBytes(1));
+    REQUIRE_FALSE(outcome.has_value());
+    CHECK(outcome.error().participant.starts_with("other-nan"));
+    CHECK(outcome.error().field == "outcome");
+}
+
 /// A compiled participant of @p mode whose target selects by x86-64's table with its f32.lt row inverted:
 /// what a selection bug looks like in the lane it is compiled for.
 [[nodiscard]] Participant invertedLessThan(runtime::ExecutionMode mode, std::string_view name)
@@ -1458,6 +1524,162 @@ TEST_CASE("Differential.regressionCorpusAgrees")
             // A regression module the compiled engine refuses, or one not compared, no longer tests it.
             INFO(path.string());
             CHECK(verdictOf(outcome) != Verdict::Inconclusive);
+        }
+    }
+}
+
+TEST_CASE("Differential.regressionCorpusAgreesInGuardMode", "[guardpages]")
+{
+    // The regressions on every engine and on the compiled engine on guard pages on each published layout, in
+    // both lanes, each by its recorded policy: a divergence found with explicit checks stays fixed with guard
+    // pages too.
+    if (!hasCompiledEngine())
+        SKIP("this host runs no compiled code");
+    auto const modules = regressionModules(sourceDirectory() / "tests" / "differential" / "regressions");
+    if (!modules)
+        UNSCOPED_INFO(modules.error());
+    REQUIRE(modules.has_value());
+    REQUIRE_FALSE(modules->empty());
+    for (auto const& [path, seed, nans]: *modules)
+    {
+        auto const module = readModule(path);
+        REQUIRE(module.has_value());
+        auto const bytes = seedBytes(seed);
+        for (auto const lane: EveryLane)
+        {
+            auto const participants = everyEngineWithGuardPages(lane);
+            CHECK(participants.size() == everyEngine(lane).size() + runtime::MemoryLayoutTable.size());
+            auto const runner = DifferentialRunner { participants, lane, FuzzLimits, interruptionFor(bytes) };
+            requireNoFinding(runner.run(*module, bytes, nans), path.string());
+        }
+    }
+}
+
+TEST_CASE("Differential.guardParticipantsRelyOnTheirLayout", "[guardpages]")
+{
+    // Each guard-page participant is named by its mode and layout, compiles guard-page code relying on the
+    // harness's layout of its row, with which its stores reserve their memories; the explicit participants
+    // compile explicit checks and keep their memories on the heap.
+    if (!hasCompiledEngine())
+        SKIP("this host runs no compiled code");
+    auto const validated = loadForComparison(compiled(R"((module
+  (memory 1)
+  (func (export "load") (param i32) (result i32) (i32.load (local.get 0)))))"));
+    REQUIRE(validated.has_value());
+    auto const boundsOf = [&](Participant const& participant, Lane lane) {
+        auto const lowered = participant.lowerModule(*validated, modeOf(lane));
+        REQUIRE(lowered.has_value());
+        auto const* code = dynamic_cast<execution::CompiledModuleCode const*>(lowered->get());
+        REQUIRE(code != nullptr);
+        return std::tuple { code->compiled().config.boundsMode,
+                            code->compiled().config.layout,
+                            code->compiled().faultSites.size() };
+    };
+    for (auto const lane: EveryLane)
+    {
+        auto const participants = everyEngineWithGuardPages(lane);
+        auto const explicitCount = everyEngine(lane).size();
+        REQUIRE(participants.size() == explicitCount + runtime::MemoryLayoutTable.size());
+        for (auto const& participant: std::span { participants }.first(explicitCount))
+            CHECK_FALSE(participant.guardPageLayout.has_value());
+        for (auto const [index, layout]: core::views::enumerate(runtime::MemoryLayoutTable))
+        {
+            auto const& participant = participants[explicitCount + index];
+            INFO(participant.name);
+            CHECK(participant.name
+                  == std::format("compiled.{}.guard.{}",
+                                 modeOf(lane) == runtime::ExecutionMode::Deterministic ? "deterministic"
+                                                                                       : "production",
+                                 layout.name));
+            CHECK(participant.guardPageLayout == harnessLayoutOf(layout.row));
+            CHECK(participant.dispatchRows == runtime::DispatchRows::Kept);
+            auto const [bounds, codeLayout, faultSites] = boundsOf(participant, lane);
+            CHECK(bounds == compiler::BoundsMode::GuardPages);
+            CHECK(codeLayout == harnessLayoutOf(layout.row));
+            CHECK(faultSites > 0);
+        }
+        auto const explicitParticipants = std::span { participants }.first(explicitCount);
+        auto const explicitCompiled =
+            std::ranges::find_if(explicitParticipants, [](Participant const& participant) {
+                return participant.name.starts_with("compiled.");
+            });
+        REQUIRE(explicitCompiled != explicitParticipants.end());
+        auto const [bounds, codeLayout, faultSites] = boundsOf(*explicitCompiled, lane);
+        CHECK(bounds == compiler::BoundsMode::Explicit);
+        CHECK(codeLayout == runtime::MemoryLayout {});
+        CHECK(faultSites == 0);
+    }
+    // The capped layout reserves FuzzLimits' memory cap; Wasmtime parity its fixed 4 GiB.
+    CHECK(harnessLayoutOf(runtime::LayoutRow::Capped).reservationBytes == FuzzLimits.maxMemoryBytes);
+    CHECK(harnessLayoutOf(runtime::LayoutRow::WasmtimeParity).reservationBytes == uint64_t { 4 } << 30);
+    // The handler is the process's one: installed while held, shared by every caller, so that no other
+    // installs beside it.
+    auto const handler = harnessFaultHandler();
+    CHECK(harnessFaultHandler() == handler);
+    auto const second = execution::FaultHandler::install(execution::FaultHandlerConfig {},
+                                                         platform::systemFaultInterception());
+    REQUIRE_FALSE(second.has_value());
+    CHECK(second.error() == execution::FaultHandlerError::AlreadyInstalled);
+}
+
+/// A memory grown near FuzzLimits' cap, the Capped layout's reservation, and then to it, each access at an
+/// edge computed from memory.size: the last word, a store straddling the end, the first byte past it, an
+/// index wrapped from an i64 whose upper word is not zero, and an access past the reservation itself.
+constexpr auto GrownEdgesModule = std::string_view { R"(
+(module
+  (memory 1 1024)
+  (func $end (result i32) (i32.shl (memory.size) (i32.const 16)))
+  (func (export "growNearTheCap") (result i32) (memory.grow (i32.sub (i32.const 1023) (memory.size))))
+  (func (export "lastWord") (result i32) (i32.load (i32.sub (call $end) (i32.const 4))))
+  (func (export "straddlingStore") (i32.store (i32.sub (call $end) (i32.const 2)) (i32.const -1)))
+  (func (export "pastTheEnd") (result i32) (i32.load8_u (call $end)))
+  (func (export "wrappedLastWord") (result i32)
+    (i32.load (i32.wrap_i64 (i64.or (i64.sub (i64.extend_i32_u (call $end)) (i64.const 4))
+                                    (i64.const 0x700000000)))))
+  (func (export "growToTheCap") (result i32) (memory.grow (i32.sub (i32.const 1024) (memory.size))))
+  (func (export "lastByteAtTheCap") (result i32) (i32.load8_u (i32.sub (call $end) (i32.const 1))))
+  (func (export "pastTheCap") (result i32) (i32.load offset=4 (i32.sub (call $end) (i32.const 4))))
+  (func (export "growPastTheCap") (result i32) (memory.grow (i32.const 1)))
+))" };
+
+TEST_CASE("Differential.guardEdgesOfAGrownMemoryAgree", "[guardpages]")
+{
+    // The ends of a memory grown near the Capped reservation and to it, on guard pages on each published
+    // layout, against the reference and explicit checks, in both lanes: each access the explicit code checks
+    // and guard-page code leaves to its fault traps alike, and each layout's code faults.
+    if (!hasCompiledEngine())
+        SKIP("this host runs no compiled code");
+    REQUIRE(harnessLayoutOf(runtime::LayoutRow::Capped).reservationBytes == uint64_t { 1'024 } << 16);
+    auto const module = compiled(GrownEdgesModule);
+    auto const features = execution::HostCpuFeatureProbe {}.features();
+    for (auto const lane: EveryLane)
+    {
+        INFO(nameOf(lane));
+        auto participants =
+            std::vector { referenceParticipant(), compiledParticipant(modeOf(lane), features) };
+        auto faults = std::vector<std::shared_ptr<std::atomic<uint64_t>>> {};
+        for (auto const& layout: runtime::MemoryLayoutTable)
+        {
+            faults.push_back(std::make_shared<std::atomic<uint64_t>>(0));
+            participants.push_back(countingConvertedFaults(
+                compiledGuardParticipant(modeOf(lane), features, layout.row), faults.back()));
+        }
+        auto const runner = DifferentialRunner { participants, lane, FuzzLimits, {} };
+        auto const observations = runner.observe(module, seedBytes(1));
+        REQUIRE(observations.has_value());
+        requireNoFinding(runner.compare(module, seedBytes(1), *observations), "grown edges");
+        auto const& reference = observations->front().observation;
+        REQUIRE(reference.has_value());
+        auto const trapped = std::ranges::count_if(reference->calls, [](Observation const& call) {
+            auto const* abrupt = std::get_if<runtime::Abrupt>(&call.outcome);
+            return abrupt != nullptr && std::holds_alternative<runtime::Trap>(*abrupt);
+        });
+        // pastTheEnd, straddlingStore and pastTheCap in each round, both rounds.
+        CHECK(trapped == 6);
+        for (auto const [index, layout]: core::views::enumerate(runtime::MemoryLayoutTable))
+        {
+            INFO(layout.name);
+            CHECK(faults[index]->load() > 0);
         }
     }
 }

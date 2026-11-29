@@ -24,6 +24,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/numerics/CanonicalNan.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 
 namespace isoline::fuzz
 {
@@ -218,6 +219,41 @@ namespace
           .pageSizeLog2 = binary::DefaultPageSizeLog2 },
         { .addressType = binary::AddressType::I32, .minPages = 4'096, .maxPages = 65'536, .pageSizeLog2 = 0 },
     });
+
+    /// An edge seed of an address (AccessEdges::Biased): where an access of size bytes lies in a memory of
+    /// `bytes` bytes.
+    enum class AddressEdge : uint8_t
+    {
+        LastAccess,  ///< bytes − size: the last access within the memory.
+        Straddling,  ///< bytes − size + 1: an access straddling the end, of which no byte may be written.
+        End,         ///< bytes: the first access wholly past the end.
+        AddressTop,  ///< The largest address: 2^32 − 1, or 2^64 − 1 for a 64-bit memory.
+        WrappedWord, ///< An in-bounds index wrapped to i32 from an i64 whose upper word is not zero.
+    };
+    constexpr auto AddressEdges = std::to_array<AddressEdge>({ AddressEdge::LastAccess,
+                                                               AddressEdge::Straddling,
+                                                               AddressEdge::End,
+                                                               AddressEdge::AddressTop,
+                                                               AddressEdge::WrappedWord });
+
+    /// An edge seed of a static offset (AccessEdges::Biased), relative to a published layout's guard.
+    enum class OffsetEdge : uint8_t
+    {
+        GuardLessSize, ///< guard − size: the largest offset guard-page code folds into its fault.
+        Guard,         ///< guard: the smallest it checks explicitly.
+    };
+    constexpr auto OffsetEdges = std::to_array<OffsetEdge>({ OffsetEdge::GuardLessSize, OffsetEdge::Guard });
+
+    /// What an access's operands are made for: its memory, and how many bytes it accesses at its address (1
+    /// for a bulk operation's).
+    struct AccessTarget
+    {
+        uint32_t memory = 0;      ///< The memory index.
+        uint32_t accessBytes = 1; ///< The bytes it accesses.
+        /// Its static offset, when drawn before its address (AccessEdges::Biased): what an edge address
+        /// subtracts. None for a bulk operation's, and for every access of AccessEdges::Rare.
+        std::optional<uint64_t> offset {};
+    };
 
     /// The tags, by tag index: their function types.
     constexpr auto Tags = std::to_array<uint32_t>({ EmptyType, TagPayloadType });
@@ -846,12 +882,14 @@ namespace
         void prepare(std::span<ValueType const> types, SinkOperands sinks = {});
         void prepare(std::span<ValueType const> types,
                      std::span<Operand const> roles,
-                     uint32_t memory = 0,
+                     AccessTarget target = {},
                      SinkOperands sinks = {});
         [[nodiscard]] bool isReusable(std::span<ValueType const> types, SinkOperands sinks) const;
         void canonicalizeSinks(std::span<ValueType const> types, SinkOperands sinks);
         void produce(ValueType type);
-        void produce(ValueType type, Operand role, uint32_t memory);
+        void produce(ValueType type, Operand role, AccessTarget target);
+        void produceEdgeAddress(ValueType type, AccessTarget target);
+        [[nodiscard]] uint64_t offsetFor(AccessTarget target);
         void push(ValueType type, Bits bits = Bits::Exact);
         void canonicalizeTop();
         [[nodiscard]] uint64_t madeCost(std::span<ValueType const> types) const noexcept;
@@ -1276,13 +1314,13 @@ namespace
 
     void FunctionWriter::prepare(std::span<ValueType const> types,
                                  std::span<Operand const> roles,
-                                 uint32_t memory,
+                                 AccessTarget target,
                                  SinkOperands sinks)
     {
         Require(types.size() == roles.size());
         if (!isReusable(types, sinks))
             for (auto const index: std::views::iota(std::size_t { 0 }, types.size()))
-                produce(types[index], roles[index], memory);
+                produce(types[index], roles[index], target);
         canonicalizeSinks(types, sinks);
     }
 
@@ -1467,7 +1505,7 @@ namespace
         return cost;
     }
 
-    void FunctionWriter::produce(ValueType type, Operand role, uint32_t memory)
+    void FunctionWriter::produce(ValueType type, Operand role, AccessTarget target)
     {
         auto const isInteger = type == binary::I32 || type == binary::I64;
         if (role == Operand::Value || !isInteger || _entropy.isOneIn(8))
@@ -1475,7 +1513,12 @@ namespace
             produce(type);
             return;
         }
-        auto const bytes = Memories[memory].minBytes();
+        if (role == Operand::Address && _limits.accessEdges == AccessEdges::Biased && _entropy.isOneIn(2))
+        {
+            produceEdgeAddress(type, target);
+            return;
+        }
+        auto const bytes = Memories[target.memory].minBytes();
         auto value = uint64_t { 0 };
         switch (role)
         {
@@ -1491,6 +1534,82 @@ namespace
                           std::back_inserter(constant));
         instruction({ constant });
         push(type);
+    }
+
+    void FunctionWriter::produceEdgeAddress(ValueType type, AccessTarget target)
+    {
+        // Each edge is computed from memory.size at run time, so that no constant folding or bounds-check
+        // elimination proves it (an index is proved only by a constant), and the end-relative ones follow a
+        // grown memory's end. The access's static offset is subtracted, so that the address plus it is the
+        // edge.
+        using enum binary::Opcode;
+        auto const isWide = type == binary::I64;
+        auto const constant = [&](ValueType constantType, uint64_t value) {
+            auto bytes = Bytes { constantType == binary::I32 ? uint8_t { 0x41 } : uint8_t { 0x42 } };
+            auto const signedValue = constantType == binary::I32
+                                         ? int64_t { static_cast<int32_t>(static_cast<uint32_t>(value)) }
+                                         : static_cast<int64_t>(value);
+            std::ranges::copy(binary::testing::encodeS64(signedValue), std::back_inserter(bytes));
+            instruction({ bytes });
+        };
+        // The memory's end in bytes, of the address type, or of i64 for an i32 wrapped from it.
+        auto const end = [&](ValueType endType) {
+            instruction({ opcodeBytes(MemorySize), u32(target.memory) });
+            if (endType == binary::I64 && !isWide)
+                instruction({ opcodeBytes(I64ExtendI32U) });
+            constant(endType, Memories[target.memory].pageSizeLog2);
+            instruction({ opcodeBytes(endType == binary::I64 ? I64Shl : I32Shl) });
+        };
+        auto const endLess = [&](ValueType endType, uint64_t bytes) {
+            end(endType);
+            constant(endType, bytes);
+            instruction({ opcodeBytes(endType == binary::I64 ? I64Sub : I32Sub) });
+        };
+        // An offset past the memory's initial end (a guard's) is not subtracted: the end less it would wrap,
+        // and the access lies past the end through its offset alone.
+        auto const requested = target.offset.value_or(0);
+        auto const offset =
+            requested + target.accessBytes <= Memories[target.memory].minBytes() ? requested : uint64_t { 0 };
+        switch (_entropy.pick(std::span { AddressEdges }))
+        {
+            case AddressEdge::LastAccess: endLess(type, target.accessBytes + offset); break;
+            case AddressEdge::Straddling: endLess(type, target.accessBytes + offset - 1); break;
+            case AddressEdge::End: endLess(type, offset); break;
+            case AddressEdge::AddressTop:
+                // memory.size | -1: all ones, of a value no fold sees.
+                instruction({ opcodeBytes(MemorySize), u32(target.memory) });
+                constant(type, ~uint64_t { 0 });
+                instruction({ opcodeBytes(isWide ? I64Or : I32Or) });
+                break;
+            case AddressEdge::WrappedWord: {
+                // An index within the memory, in an i64 whose upper word is not zero: wrapped to i32 for a
+                // 32-bit memory, the whole word (far out of bounds) for a 64-bit one.
+                constexpr auto WordBits = 32U;
+                auto const upper = uint64_t { 1 } + _entropy.below(std::numeric_limits<uint32_t>::max());
+                endLess(binary::I64, target.accessBytes + offset + _entropy.below(32));
+                constant(binary::I64, upper << WordBits);
+                instruction({ opcodeBytes(I64Or) });
+                if (!isWide)
+                    instruction({ opcodeBytes(I32WrapI64) });
+                break;
+            }
+        }
+        push(type);
+    }
+
+    uint64_t FunctionWriter::offsetFor(AccessTarget target)
+    {
+        auto const bytes = Memories[target.memory].minBytes();
+        if (_limits.accessEdges == AccessEdges::Biased && _entropy.isOneIn(4))
+        {
+            auto const guard = _entropy.pick(std::span { runtime::MemoryLayoutTable }).guardBytes;
+            switch (_entropy.pick(std::span { OffsetEdges }))
+            {
+                case OffsetEdge::GuardLessSize: return guard - target.accessBytes;
+                case OffsetEdge::Guard: return guard;
+            }
+        }
+        return _entropy.isOneIn(16) ? bytes - _entropy.below(32) : uint64_t { _entropy.below(64) };
     }
 
     BlockSignature FunctionWriter::blockSignature(BlockParams params)
@@ -1605,9 +1724,10 @@ namespace
             std::ranges::copy(binary::testing::encodeU64(_entropy.below(64)), std::back_inserter(bytes));
             return bytes;
         };
-        produce(binary::I32, Operand::Address, 0);
+        auto const target = AccessTarget { .memory = 0, .accessBytes = uint32_t { 1 } << row.alignmentLog2 };
+        produce(binary::I32, Operand::Address, target);
         produce(row.type);
-        produce(binary::I32, Operand::Address, 0);
+        produce(binary::I32, Operand::Address, target);
         popAll(1);
         instruction({ opcodeBytes(row.load), memarg() });
         push(row.type);
@@ -1633,18 +1753,20 @@ namespace
             params.push_back(valueTypeOf(access.value));
             roles.push_back(Operand::Value);
         }
-        // A store observes its value's bits.
-        prepare(params, roles, memory, isLoad ? SinkOperands {} : lastOf(params.size()));
+        // A store observes its value's bits. Edge addresses subtract the offset, drawn first for them; the
+        // default draws it after, as it always did (ModuleGenerator.rareEdgesGenerateAsBefore).
+        auto target = AccessTarget { .memory = memory, .accessBytes = access.width };
+        if (_limits.accessEdges == AccessEdges::Biased)
+            target.offset = offsetFor(target);
+        prepare(params, roles, target, isLoad ? SinkOperands {} : lastOf(params.size()));
         popAll(params.size());
         // The alignment's bit 6 says a memory index follows it (multi-memory).
         constexpr auto MemoryIndexFlag = uint32_t { 0x40 };
-        auto const bytes = Memories[memory].minBytes();
         auto const alignment = _entropy.below(access.naturalAlignment() + 1);
         auto memarg = u32(memory == 0 ? alignment : alignment | MemoryIndexFlag);
         if (memory != 0)
             std::ranges::copy(u32(memory), std::back_inserter(memarg));
-        auto const offset =
-            _entropy.isOneIn(16) ? bytes - _entropy.below(32) : uint64_t { _entropy.below(64) };
+        auto const offset = target.offset ? *target.offset : offsetFor(target);
         std::ranges::copy(binary::testing::encodeU64(offset), std::back_inserter(memarg));
         if (row.immediate == binary::ImmediateKind::MemArgLane)
             memarg.push_back(static_cast<uint8_t>(_entropy.below(lanesOf(row))));
@@ -1931,7 +2053,8 @@ namespace
         auto const type = _layout.types[*typeIndex];
         auto roles = std::vector<Operand>(type.params.size(), Operand::Value);
         roles.push_back(Operand::Index);
-        prepare(concatenated(type.params, { binary::I32 }), roles, 0, allOf(type.params.size()));
+        prepare(
+            concatenated(type.params, { binary::I32 }), roles, AccessTarget {}, allOf(type.params.size()));
         popAll(type.params.size() + 1);
         instruction({ opcodeBytes(row.opcode), u32(*typeIndex), u32(FunctionTable) });
         if (isTail)
@@ -2096,13 +2219,14 @@ namespace
                 push(address);
                 break;
             case MemoryGrow:
-                prepare(std::array { address }, std::array { Operand::Count }, memory);
+                prepare(
+                    std::array { address }, std::array { Operand::Count }, AccessTarget { .memory = memory });
                 instruction({ opcode, u32(memory) });
                 break;
             case MemoryInit:
                 prepare(std::array { address, I32, I32 },
                         std::array { Operand::Address, Operand::Count, Operand::Count },
-                        memory);
+                        AccessTarget { .memory = memory });
                 popAll(3);
                 instruction({ opcode, u32(_entropy.below(DataSegments)), u32(memory) });
                 break;
@@ -2110,14 +2234,14 @@ namespace
             case MemoryCopy:
                 prepare(std::array { address, address, address },
                         std::array { Operand::Address, Operand::Address, Operand::Count },
-                        memory);
+                        AccessTarget { .memory = memory });
                 popAll(3);
                 instruction({ opcode, u32(memory), u32(memory) });
                 break;
             case MemoryFill:
                 prepare(std::array { address, I32, address },
                         std::array { Operand::Address, Operand::Value, Operand::Count },
-                        memory);
+                        AccessTarget { .memory = memory });
                 popAll(3);
                 instruction({ opcode, u32(memory) });
                 break;

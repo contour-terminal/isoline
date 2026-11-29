@@ -19,6 +19,7 @@
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
@@ -80,6 +81,15 @@ struct Participant
     /// The stack of the thread its every run takes place on (runtime::testing::runOnSmallStack()), so that
     /// its native stack limit lies where its executor needs it; none for the calling thread.
     std::optional<std::size_t> threadStackBytes {};
+    /// The layout its code relies on for guard pages (spec §7): its stores reserve their memories with it
+    /// (runtime::ReservedMemoryAllocator, StoreServices::guardPageLayout); none for a participant that checks
+    /// every access explicitly, whose memories are on the heap.
+    std::optional<runtime::MemoryLayout> guardPageLayout {};
+    /// The participant it is also compared with exactly (NanRule::Exact) in every lane, which every runner it
+    /// takes part in must hold too (checked): one running the same code generator on the same CPU, whose NaNs
+    /// are its own bit for bit (the compiled engine checking explicitly, for one on guard pages); none
+    /// otherwise.
+    std::optional<std::string_view> exactPeer {};
 };
 
 /// The limits every participant's store gets, pinned so that a run is the same on every host and every
