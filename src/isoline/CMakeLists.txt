@@ -94,6 +94,48 @@ endif()
 message(STATUS "[isoline] host-stack row: ${ISOLINE_NESTING_FLAVOUR}")
 configure_file(runtime/NestedInvocationBytes.hpp.in
                "${PROJECT_BINARY_DIR}/include/isoline/runtime/NestedInvocationBytes.hpp" @ONLY)
+# The optimization barrier (runtime/OptimizationBarrier.hpp): an empty GNU assembly statement on a GNU-compatible
+# front end, none elsewhere, decided here so that no installed header tests a compiler's macros.
+if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT)
+    set(isolineBarrierFrontend "${CMAKE_CXX_COMPILER_FRONTEND_VARIANT}")
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set(isolineBarrierFrontend GNU)
+else()
+    set(isolineBarrierFrontend "${CMAKE_CXX_COMPILER_ID}")
+endif()
+if(isolineBarrierFrontend STREQUAL "GNU")
+    set(isolineHasOptimizationBarrier true)
+    set(isolineOptimizationBarrierStatement "__asm__(\"\" : \"+r\"(value));")
+else()
+    set(isolineHasOptimizationBarrier false)
+    set(isolineOptimizationBarrierStatement "// No barrier: the value goes on as it is.")
+endif()
+# The attributes the compiler knows, asked of it here, so that no header or source tests a compiler's macros: each
+# row is the attribute, the cache variable its probe sets, and the definition it gives where the compiler knows it
+# and where it does not. The definitions land in the generated headers: the bulk helpers' forced inlining
+# (ISOLINE_RUNTIME_BULK, runtime/Segment.hpp) in OptimizationBarrier.hpp, an indeterminate automatic
+# (ISOLINE_INTERPRETER_INDETERMINATE, interpreter/Interpreter.cpp) in DispatchAvailability.hpp.
+set(isolineAttributeRows
+    "gnu::always_inline|ISOLINE_HAS_ALWAYS_INLINE|isolineRuntimeBulkDefinition|ISOLINE_RUNTIME_BULK [[gnu::always_inline]] inline|ISOLINE_RUNTIME_BULK inline"
+    "indeterminate|ISOLINE_HAS_INDETERMINATE|ISOLINE_INTERPRETER_INDETERMINATE_DEFINITION|ISOLINE_INTERPRETER_INDETERMINATE [[indeterminate]]|ISOLINE_INTERPRETER_INDETERMINATE")
+include(CheckCXXSourceCompiles)
+foreach(attributeRow IN LISTS isolineAttributeRows)
+    string(REPLACE "|" ";" fields "${attributeRow}")
+    list(GET fields 0 attribute)
+    list(GET fields 1 probe)
+    list(GET fields 2 variable)
+    list(GET fields 3 known)
+    list(GET fields 4 unknown)
+    check_cxx_source_compiles("#if !__has_cpp_attribute(${attribute})\n#error unknown\n#endif\nint main() { return 0; }"
+                              ${probe})
+    if(${probe})
+        set(${variable} "#define ${known}")
+    else()
+        set(${variable} "#define ${unknown}")
+    endif()
+endforeach()
+configure_file(runtime/OptimizationBarrier.hpp.in
+               "${PROJECT_BINARY_DIR}/include/isoline/runtime/OptimizationBarrier.hpp" @ONLY)
 target_sources(isoline_core
     PRIVATE
         Contracts.cpp
@@ -192,7 +234,8 @@ target_sources(isoline_core
             Version.hpp
             "${PROJECT_BINARY_DIR}/include/isoline/Contracts.hpp"
             "${PROJECT_BINARY_DIR}/include/isoline/VersionConfig.hpp"
-            "${PROJECT_BINARY_DIR}/include/isoline/runtime/NestedInvocationBytes.hpp")
+            "${PROJECT_BINARY_DIR}/include/isoline/runtime/NestedInvocationBytes.hpp"
+            "${PROJECT_BINARY_DIR}/include/isoline/runtime/OptimizationBarrier.hpp")
 target_compile_features(isoline_core PUBLIC cxx_std_23)
 # Header-based like every target but the module consumers: never scanned for module dependencies, whatever
 # CMP0155 says (module isoline is a target of its own, isoline_core_module).
@@ -220,10 +263,13 @@ isoline_add_module(
     # isoline/Contracts.hpp's: the declarations of the set spell their contracts through them. And
     # isoline/interpreter/DispatchAvailability.hpp's: the spelling of the tail calls the probe row passed with,
     # of the operation bodies' forced inlining where the front end has it, and of the threaded dispatch's
-    # function. And isoline/interpreter/Threaded.hpp's: the threaded dispatch's jump and label mark.
+    # function. And isoline/interpreter/Threaded.hpp's: the threaded dispatch's jump, pc pin and label mark. And
+    # isoline/runtime/Segment.hpp's: the forced inlining of the bulk helpers where the attribute exists.
     DEFINED_MACROS ISOLINE_DECLARATION_CONTRACTS ISOLINE_PRE ISOLINE_POST ISOLINE_INTERPRETER_MUSTTAIL
                    ISOLINE_INTERPRETER_BODY ISOLINE_INTERPRETER_THREADED_FUNCTION
-                   ISOLINE_INTERPRETER_THREADED_JUMP ISOLINE_INTERPRETER_THREADED_MARK)
+                   ISOLINE_INTERPRETER_THREADED_JUMP ISOLINE_INTERPRETER_THREADED_PIN
+                   ISOLINE_INTERPRETER_THREADED_MARK ISOLINE_RUNTIME_BULK
+                   ISOLINE_INTERPRETER_INDETERMINATE)
 
 # The C API, a library of its own over isoline_core, with its own C++ tests (src/isoline/c/).
 if(ISOLINE_C_API)

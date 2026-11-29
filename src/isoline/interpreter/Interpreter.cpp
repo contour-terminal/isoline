@@ -34,14 +34,6 @@
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/ValueWords.hpp>
 
-// An automatic variable that C++26 leaves indeterminate until it is initialized ([[indeterminate]]), where
-// the compiler knows the attribute; elsewhere the variable is as it always was.
-#if __has_cpp_attribute(indeterminate)
-    #define ISOLINE_INTERPRETER_INDETERMINATE [[indeterminate]]
-#else
-    #define ISOLINE_INTERPRETER_INDETERMINATE
-#endif
-
 namespace isoline::interpreter
 {
 
@@ -324,17 +316,8 @@ namespace
         /// The newest record. Precondition: the stack is not empty.
         [[nodiscard]] Frame& back() noexcept { return *_newest; }
 
-        /// The newest record. Precondition: the stack is not empty.
-        [[nodiscard]] Frame const& back() const noexcept { return *_newest; }
-
         /// The record @p index from the oldest.
         [[nodiscard]] Frame& at(std::size_t index) noexcept
-        {
-            return _blocks[index / FrameBlockSize][index % FrameBlockSize];
-        }
-
-        /// The record @p index from the oldest.
-        [[nodiscard]] Frame const& at(std::size_t index) const noexcept
         {
             return _blocks[index / FrameBlockSize][index % FrameBlockSize];
         }
@@ -1278,9 +1261,9 @@ class Invocation final: public runtime::IExceptionRoots
     uint64_t _stepsLeft;
     /// The storage @p storage holds. Precondition (checked): it holds one.
     [[nodiscard]] static InvocationStorage& storageIn(
-        std::unique_ptr<InvocationStorage, InvocationStorageDeleter> const& storage)
+        std::unique_ptr<InvocationStorage, InvocationStorageDeleter> const& storage) noexcept
     {
-        Require(storage != nullptr);
+        ISOLINE_INVARIANT(storage != nullptr);
         return *storage;
     }
 

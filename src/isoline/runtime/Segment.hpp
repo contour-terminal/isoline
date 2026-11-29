@@ -14,18 +14,8 @@
 #include <type_traits>
 
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/OptimizationBarrier.hpp>
 #include <isoline/runtime/Trap.hpp>
-
-// What the bulk helpers an executor runs a bulk operation through are declared with (fillItems(), copyItems()
-// and the forEachGranule() they run): inlined always where the compiler has the attribute. Left to itself,
-// neither Clang nor GCC inlines them into the operation, whose granule work then reaches its operands
-// through the stack, every one of them stored there first (shootout-memmove: 140 instructions a copy,
-// beside the copy itself).
-#if __has_cpp_attribute(gnu::always_inline)
-    #define ISOLINE_RUNTIME_BULK [[gnu::always_inline]] inline
-#else
-    #define ISOLINE_RUNTIME_BULK inline
-#endif
 
 namespace isoline::runtime
 {
@@ -73,28 +63,6 @@ enum class RangeWidth : uint8_t
     Narrow, ///< Each offset and count below 2^32, as memory 0's of i32 addresses are (the interpreter's
             ///< twins).
 };
-
-/// Whether the compiler has an optimization barrier (barrierValue()): an empty GNU assembly statement.
-#if defined(__GNUC__) || defined(__clang__)
-inline constexpr auto HasOptimizationBarrier = true;
-#else
-inline constexpr auto HasOptimizationBarrier = false;
-#endif
-
-/// @p value, which the compiler can no longer relate to anything it knows of it: where
-/// HasOptimizationBarrier, it passes through an empty assembly statement that takes it in a register and
-/// gives it back. A mask computed from the bound a branch already tested is then still computed, from the
-/// data, on the path the branch takes, where the compiler would otherwise know it and fold it away.
-/// @param value The value.
-/// @return The same value.
-[[nodiscard]] inline int64_t barrierValue(int64_t value) noexcept
-{
-    // A preprocessor test, not if constexpr: other compilers do not parse the statement at all.
-#if defined(__GNUC__) || defined(__clang__)
-    __asm__("" : "+r"(value));
-#endif
-    return value;
-}
 
 /// One range of a bulk operation: @p count items from @p offset in something of @p size items.
 struct ItemRange

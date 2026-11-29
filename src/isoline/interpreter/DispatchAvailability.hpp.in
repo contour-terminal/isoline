@@ -69,6 +69,11 @@ inline constexpr auto TailCallSetting = std::string_view { "@ISOLINE_INTERPRETER
     #define ISOLINE_INTERPRETER_BODY inline
 #endif
 
+// An automatic variable that C++26 leaves indeterminate until it is initialized ([[indeterminate]], P2795):
+// Interpreter.cpp's invocation, which GCC 16 would otherwise zero-fill at every entry. Where the compiler knows
+// the attribute (src/isoline/CMakeLists.txt asks it); elsewhere the variable is as it always was.
+@ISOLINE_INTERPRETER_INDETERMINATE_DEFINITION@
+
 // What the threaded dispatch's function is declared with (ThreadedDispatch.cpp): never inlined, nor cloned where the
 // compiler has the attribute (GCC; Clang tracks no arguments of a function of external linkage, so it clones none),
 // so that its labels lie where the header words it published say.
