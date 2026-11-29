@@ -76,6 +76,15 @@ inline constexpr auto TailCallSetting = std::string_view { "@ISOLINE_INTERPRETER
 // the attribute (src/isoline/CMakeLists.txt asks it); elsewhere the variable is as it always was.
 @ISOLINE_INTERPRETER_INDETERMINATE_DEFINITION@
 
+// The call path's steps that stay out of line (Interpreter.cpp), where the compiler knows the attributes: a
+// rarer step its caller only calls (ISOLINE_INTERPRETER_APART: an import or indirect callee's resolution, a host
+// callee), and a cold one, placed apart and its calls taken as unlikely (ISOLINE_INTERPRETER_COLD: a new slot
+// chunk, a new block of frame records). Inlined, their code took registers, and stack, that every call and entry
+// saved and restored: GCC inlines a function of internal linkage with one caller whatever its size. Elsewhere a
+// plain function, which the compiler may inline: the attributes decide where code is placed, never what it does.
+@ISOLINE_INTERPRETER_APART_DEFINITION@
+@ISOLINE_INTERPRETER_COLD_DEFINITION@
+
 // What the threaded dispatch's function is declared with (ThreadedDispatch.cpp): never inlined, nor cloned where the
 // compiler has the attribute (GCC; Clang tracks no arguments of a function of external linkage, so it clones none),
 // so that its labels lie where the header words it published say.

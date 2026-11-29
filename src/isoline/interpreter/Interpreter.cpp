@@ -75,14 +75,13 @@ namespace
     inline constexpr auto ShortSlotRun = std::size_t { 4 };
 
     /// Moves exactly @p Count slots from @p source to @p destination, which may overlap: every slot read
-    /// before any is written, in straight-line code.
+    /// before any is written, in straight-line code, as both compilers expand a memmove of a constant size.
+    /// Not through an array of the values: GCC keeps such an array in the frame, and so gives the function
+    /// that inlines it a stack protector, paid on every call and return.
     template <std::size_t Count>
     ISOLINE_INTERPRETER_BODY void moveShortRun(Slot* destination, Slot const* source) noexcept
     {
-        auto const moved = [source]<std::size_t... Index>(std::index_sequence<Index...>) {
-            return std::array<Slot, Count> { source[Index]... };
-        }(std::make_index_sequence<Count> {});
-        std::ranges::copy(moved, destination);
+        std::memmove(destination, source, Count * sizeof(Slot));
     }
 
     /// Sets exactly @p Count slots, @p slots, to zero, in straight-line code.
@@ -90,6 +89,24 @@ namespace
     ISOLINE_INTERPRETER_BODY void zeroShortRun(std::span<Slot, Count> slots) noexcept
     {
         std::ranges::fill(slots, Slot { 0 });
+    }
+
+    /// runShortRun() for the counts from @p Count on: a comparison each, its straight-line code inline. A
+    /// function, not a lambda over an index sequence: a lambda is not forced inline
+    /// (ISOLINE_INTERPRETER_BODY), and GCC kept one out of line, taking the address of its captures, which
+    /// gave every caller a stack protector and a frame of spilled registers.
+    template <std::size_t Count, typename Run>
+    ISOLINE_INTERPRETER_BODY void runShortRunFrom(std::size_t count, Run const& run) noexcept
+    {
+        if constexpr (Count <= ShortSlotRun)
+        {
+            if (count == Count)
+            {
+                run.template operator()<Count>();
+                return;
+            }
+            runShortRunFrom<Count + 1>(count, run);
+        }
     }
 
     /// Runs @p run<N>() for N == @p count, which is at most ShortSlotRun: one comparison chain the compiler
@@ -101,15 +118,7 @@ namespace
         // None and one, the counts most calls have, are tested first, ahead of the jump to the others.
         if (count == 0)
             return;
-        if (count == 1)
-        {
-            run.template operator()<1>();
-            return;
-        }
-        [&]<std::size_t... Count>(std::index_sequence<Count...>) {
-            static_cast<void>(
-                ((count == Count + 2 ? (run.template operator()<Count + 2>(), true) : false) || ...));
-        }(std::make_index_sequence<ShortSlotRun - 1> {});
+        runShortRunFrom<1>(count, run);
     }
 
     /// Moves @p count slots from @p source to @p destination, which may overlap: in straight-line code where
@@ -155,7 +164,7 @@ namespace
     }
 
     /// Fills @p slots, pair by pair, with @p pair: a run of reference locals with their null.
-    void fillPairs(std::span<Slot> slots, std::array<Slot, 2> const& pair) noexcept
+    void fillPairs(std::span<Slot> slots, std::array<Slot, 2> pair) noexcept
     {
         for (auto const index: std::views::iota(std::size_t { 0 }, slots.size() / 2))
             std::ranges::copy(pair, slots.subspan(2 * index, 2).begin());
@@ -287,6 +296,13 @@ namespace
     /// What memory.grow returns where the grow was refused: -1, of the memory's address type once narrowed.
     inline constexpr auto RefusedGrowth = std::numeric_limits<uint64_t>::max();
 
+    /// Where a frame's results go when it returns (Invocation::enterFrame()).
+    enum class FrameResults : uint8_t
+    {
+        ToCaller,   ///< To its caller's arguments: a call's frame, and a tail call's below another frame.
+        InOwnSlots, ///< To its own first slot: the invocation's own function's, and its tail callees'.
+    };
+
     /// The function a call resolved to: a host function, or a module function with its code.
     struct Callee
     {
@@ -385,7 +401,10 @@ namespace
         }
 
         /// Starts a block, for a push into a full newest one.
-        void grow() { _blocks.push_back(Block { std::allocator<Frame> {}.allocate(FrameBlockSize) }); }
+        ISOLINE_INTERPRETER_COLD void grow()
+        {
+            _blocks.push_back(Block { std::allocator<Frame> {}.allocate(FrameBlockSize) });
+        }
 
         /// Gives a block's storage back.
         struct BlockDeleter
@@ -453,37 +472,17 @@ class Invocation final: public runtime::IExceptionRoots
 {
   public:
     /// @param store The store to execute on.
-    /// @param executor What a host function it calls re-enters the guest through: the interpreter.
-    /// @param depth The frames active over every invocation in progress; kept up to date.
-    /// @param memoryRefreshes The times memory 0 was read again because a memory grew; counted on.
-    /// @param dispatch The dispatch the code was lowered for.
-    /// @param slotMemory What the slot chunks come from.
-    /// @param spare The interpreter's spare storage, which the invocation takes, where there is one, and
-    /// gives
-    ///        back when it ends.
-    ISOLINE_INTERPRETER_BODY Invocation(Store& store,
-                                        runtime::ICodeExecutor& executor,
-                                        uint32_t& depth,
-                                        uint64_t& memoryRefreshes,
-                                        Dispatch dispatch,
-                                        std::pmr::memory_resource& slotMemory,
-                                        std::unique_ptr<InvocationStorage, InvocationStorageDeleter>& spare):
-        _context { store, *this },
-        _executor { executor },
-        _depth { depth },
-        _memoryRefreshes { memoryRefreshes },
-        _dispatch { dispatch },
-        _slotMemory { &slotMemory },
-        _stepsLeft { _context.gate.reload() },
-        _spare { spare },
-        _origin { spare != nullptr ? StorageOrigin::Spare : StorageOrigin::Nested },
-        _storage { std::move(spare) },
+    /// @param interpreter The interpreter: what a host function it calls re-enters the guest through, the
+    ///        depth over every invocation in progress and the memory refreshes it keeps up to date, the
+    ///        dispatch the code was lowered for, the slot memory, and the spare storage the invocation
+    ///        takes, where there is one, and gives back when it ends.
+    ISOLINE_INTERPRETER_BODY Invocation(Store& store, Interpreter& interpreter):
+        _interpreter { &interpreter },
+        _taken { std::move(interpreter._spare) },
         _nested {},
-        _chunks { storageOf(_storage, _nested).chunks },
-        _frames { storageOf(_storage, _nested).frames },
-        _hostArguments { storageOf(_storage, _nested).hostArguments },
-        _hostResults { storageOf(_storage, _nested).hostResults },
-        _rootValues { storageOf(_storage, _nested).rootValues },
+        _storage { _taken != nullptr ? _taken.get() : &_nested.emplace() },
+        _context { store, *this },
+        _stepsLeft { _context.gate.reload() },
         _rootsRegistration { store, *this }
     {
     }
@@ -496,23 +495,24 @@ class Invocation final: public runtime::IExceptionRoots
     /// Gives back the depth and the stack charges of the frames a trap left behind.
     ISOLINE_INTERPRETER_BODY ~Invocation() override
     {
-        _depth -= static_cast<uint32_t>(_frames.size());
-        for (auto const index: std::views::iota(std::size_t { 0 }, _frames.size()))
-            _context.store.releaseFrame(_frames.at(index).function->frameCost);
-        if (_origin == StorageOrigin::Nested)
+        _interpreter->_depth -= static_cast<uint32_t>(_storage->frames.size());
+        for (auto const index: std::views::iota(std::size_t { 0 }, _storage->frames.size()))
+            _context.store.releaseFrame(_storage->frames.at(index).function->frameCost);
+        if (_taken == nullptr)
             return;
         // The first chunk stays for the next invocation where it is of the first chunk's size: a host's every
         // call into the guest would otherwise allocate and free it (2 KiB at most is kept).
-        auto const keep =
-            std::size_t { !_chunks.empty() && _chunks.front().count() == FirstChunkSlots ? 1U : 0U };
-        while (_chunks.size() > keep)
-            _chunks.pop_back();
-        _frames.clear();
+        auto const keep = std::size_t {
+            !_storage->chunks.empty() && _storage->chunks.front().count() == FirstChunkSlots ? 1U : 0U
+        };
+        while (_storage->chunks.size() > keep)
+            _storage->chunks.pop_back();
+        _storage->frames.clear();
         // The sweep's buffer stays where it is no larger than the first chunk's slots: a guest that once
         // swept a million values would otherwise keep their buffer for as long as the interpreter lives.
-        if (_rootValues && _rootValues->capacity() > FirstChunkSlots)
-            _rootValues.reset();
-        _spare = std::move(_storage);
+        if (_storage->rootValues && _storage->rootValues->capacity() > FirstChunkSlots)
+            _storage->rootValues.reset();
+        _interpreter->_spare = std::move(_taken);
     }
 
     /// Invokes @p function, of @p type, with @p args and writes its results to @p results: a module
@@ -531,9 +531,10 @@ class Invocation final: public runtime::IExceptionRoots
             // Committed first: the host call charges, polls and may invoke the guest through the store.
             _context.gate.commit(_stepsLeft);
             return runtime::callHostFunction(
-                _context.store, _executor, *callee.host, std::nullopt, args, results);
+                _context.store, *_interpreter, *callee.host, std::nullopt, args, results);
         }
-        auto const entered = enterFrame(callee, nullptr, NoChunk, 0, nullptr, nullptr);
+        auto const entered =
+            enterFrame(callee, nullptr, NoChunk, 0, nullptr, FrameResults::InOwnSlots, nullptr);
         if (!entered)
             return stop(entered.error());
         storeValues(type.params, args, *entered);
@@ -544,7 +545,7 @@ class Invocation final: public runtime::IExceptionRoots
                              .memory0Size = 0,
                              .stepsLeft = _stepsLeft };
         loadMemory0(state);
-        if (Runners[std::to_underlying(_dispatch)](state) == Exit::Trapped)
+        if (Runners[std::to_underlying(_interpreter->_dispatch)](state) == Exit::Trapped)
             return std::unexpected { *_context.abrupt };
         loadValues(type.results, _context.results, results);
         return {};
@@ -562,22 +563,22 @@ class Invocation final: public runtime::IExceptionRoots
     {
         // A sweep runs only under no host function, so only within a throw of the innermost frame: the
         // invocation's registration outlives its frames, but no sweep reaches it without one.
-        Require(!_frames.empty());
+        Require(!_storage->frames.empty());
         Require(_throwOffset.has_value());
         auto count = std::size_t { 0 };
         forEachFrameSite([&](Frame const& frame, SiteRecord const& site) {
             count += localCountOf(frame) + operandCountOf(*frame.function, site);
         });
-        if (!_rootValues)
-            _rootValues.emplace(_slotMemory);
-        _rootValues->clear();
-        _rootValues->reserve(count);
+        if (!_storage->rootValues)
+            _storage->rootValues.emplace(_interpreter->_slotMemory);
+        _storage->rootValues->clear();
+        _storage->rootValues->reserve(count);
         auto opaque = uint64_t { 0 };
         forEachFrameSite([&](Frame const& frame, SiteRecord const& site) {
             appendLocals(frame, opaque);
             appendOperands(frame, site, opaque);
         });
-        roots.ranges.emplace_back(*_rootValues);
+        roots.ranges.emplace_back(*_storage->rootValues);
         roots.opaqueItems += opaque;
     }
 
@@ -600,7 +601,7 @@ class Invocation final: public runtime::IExceptionRoots
         state.stepsLeft = _context.gate.reload();
         if (!exception)
             return leaveTrapped(_context, state.stepsLeft, exception.error());
-        return unwind(state, *exception, siteAt(*_frames.back().function, offset));
+        return unwind(state, *exception, siteAt(*_storage->frames.back().function, offset));
     }
 
     /// Runs throw_ref from the current frame (throwReference()).
@@ -612,32 +613,62 @@ class Invocation final: public runtime::IExceptionRoots
         // Validation typed it an exnref, and every exnref from a host is checked.
         ISOLINE_INVARIANT(reference.kind == runtime::RefKind::Exn);
         auto const offset = static_cast<std::size_t>(state.pc - _context.code);
-        return unwind(state, reference.address, siteAt(*_frames.back().function, offset));
+        return unwind(state, reference.address, siteAt(*_storage->frames.back().function, offset));
     }
 
-    /// Calls what @p site names from the current frame (callFunction()).
-    [[nodiscard]] Flow call(State& state, CallSite const& site) noexcept
+    /// Calls what @p site names from the current frame (callFunction()). A call of a function of the frame's
+    /// own module by code index, the common case, builds its callee from the frame's record in registers;
+    /// every other is resolved apart (callThrough()), so that the common path carries none of the
+    /// resolution's state, nor the stack it takes.
+    [[nodiscard]] ISOLINE_INTERPRETER_BODY Flow call(State& state, CallSite const& site) noexcept
     {
-        // An indirect callee is resolved, and its traps raised, before anything else: before the frame a
-        // tail call replaces ends, and before the FunctionEntry poll.
+        if (site.callee != CalleeKind::Internal) [[unlikely]]
+            return callThrough(state, site);
+        auto const& frame = _storage->frames.back();
+        return callResolved(state,
+                            site,
+                            Callee { .instance = frame.instance,
+                                     .instanceAddress = frame.instanceAddress,
+                                     .module = frame.module,
+                                     .function = &frame.module->functions()[site.index] });
+    }
+
+    /// call() of a callee the store names (an import, a table element, a reference): resolved, and its traps
+    /// raised, before anything else: before the frame a tail call replaces ends, and before the FunctionEntry
+    /// poll.
+    [[nodiscard]] ISOLINE_INTERPRETER_APART Flow callThrough(State& state, CallSite const& site) noexcept
+    {
         auto const callee = resolve(state, site);
         if (!callee)
             return leaveTrapped(_context, state.stepsLeft, callee.error());
+        return callResolved(state, site, *callee);
+    }
+
+    /// call() of the callee @p site resolved to.
+    [[nodiscard]] ISOLINE_INTERPRETER_BODY Flow callResolved(State& state,
+                                                             CallSite const& site,
+                                                             Callee const& callee) noexcept
+    {
         auto* const arguments = state.fp + site.argumentSlot;
         if (site.mode == CallMode::Tail)
-            return tailCall(state, *callee, arguments);
+            return tailCall(state, callee, arguments);
         if (auto const polled = _context.gate.poll(PollSite::FunctionEntry, state.stepsLeft); !polled)
             return leaveTrapped(_context, state.stepsLeft, polled.error());
-        if (callee->host != nullptr)
-            return callHostFrom(state, *callee->host, site, arguments);
+        if (callee.host != nullptr)
+            return callHostFrom(state, *callee.host, site, arguments);
         // What the call needs of the caller's record, read before entering the callee's frame pushes one.
-        auto const callerChunk = _frames.back().chunk;
-        auto const* const callerInstance = _frames.back().instance;
-        auto const entered =
-            enterFrame(*callee, arguments, callerChunk, callerChunk + 1, state.pc + site.words, arguments);
+        auto const callerChunk = _storage->frames.back().chunk;
+        auto const* const callerInstance = _storage->frames.back().instance;
+        auto const entered = enterFrame(callee,
+                                        arguments,
+                                        callerChunk,
+                                        callerChunk + 1,
+                                        state.pc + site.words,
+                                        FrameResults::ToCaller,
+                                        arguments);
         if (!entered)
             return leaveTrapped(_context, state.stepsLeft, entered.error());
-        state.pc = callee->function->code.data();
+        state.pc = callee.function->code.data();
         state.fp = *entered;
         switchMemory0(state, callerInstance);
         return Flow::Continue;
@@ -646,12 +677,12 @@ class Invocation final: public runtime::IExceptionRoots
     /// Calls the host function @p host from the current frame, @p site's call, its arguments (and results) at
     /// @p arguments: apart from call(), so that a call of a Wasm callee does not reserve the host call's
     /// state on the host stack.
-    [[nodiscard]] Flow callHostFrom(State& state,
-                                    FunctionInstance const& host,
-                                    CallSite const& site,
-                                    Slot* arguments) noexcept
+    [[nodiscard]] ISOLINE_INTERPRETER_APART Flow callHostFrom(State& state,
+                                                              FunctionInstance const& host,
+                                                              CallSite const& site,
+                                                              Slot* arguments) noexcept
     {
-        auto const& caller = _frames.back();
+        auto const& caller = _storage->frames.back();
         if (auto const called = callHost(state.stepsLeft, host, caller.instanceAddress, arguments, arguments);
             !called)
         {
@@ -672,10 +703,10 @@ class Invocation final: public runtime::IExceptionRoots
     [[nodiscard]] Flow returnFrom(State& state, uint32_t resultSlot) noexcept
     {
         auto const* const results = state.fp + resultSlot;
-        if (_frames.size() == 1)
+        if (_storage->frames.size() == 1)
             return leaveReturning(_context, state.stepsLeft, results);
         // Read before leaveFrame() pops the record.
-        auto const& ending = _frames.back();
+        auto const& ending = _storage->frames.back();
         moveSlots(ending.results, results, ending.function->resultSlots);
         auto const* const returnPc = ending.returnPc;
         auto const* const from = ending.instance;
@@ -703,7 +734,7 @@ class Invocation final: public runtime::IExceptionRoots
     /// The current frame's instance, as the store holds it: what a drop changes.
     [[nodiscard]] ModuleInstance& currentInstance() noexcept
     {
-        return _context.store.moduleInstance(_frames.back().instanceAddress);
+        return _context.store.moduleInstance(_storage->frames.back().instanceAddress);
     }
 
   private:
@@ -719,30 +750,24 @@ class Invocation final: public runtime::IExceptionRoots
         if (function.isHost())
             return Callee { .host = &function };
         auto const& instance = _context.store.moduleInstance(function.moduleInstance);
-        auto const& module = loweredModuleOf(instance, _dispatch);
+        auto const& module = loweredModuleOf(instance, _interpreter->_dispatch);
         return Callee { .instance = &instance,
                         .instanceAddress = function.moduleInstance,
                         .module = &module,
                         .function = &module.functions()[function.codeIndex] };
     }
 
-    /// The callee @p site names in the current frame: a function of its own module by code index, any
-    /// other through the store. A table element and a reference are checked as the reference interpreter
-    /// checks them, in its order.
+    /// The callee @p site names in the current frame through the store: an import, a table element or a
+    /// reference; a table element and a reference are checked as the reference interpreter checks them, in
+    /// its order. Precondition: @p site's callee is not CalleeKind::Internal, which call() builds itself.
     /// @return The callee, or the trap: UndefinedElement and UninitializedElement naming the element,
     ///         IndirectCallTypeMismatch, or NullFunctionReference.
     [[nodiscard]] ISOLINE_INTERPRETER_BODY std::expected<Callee, Trap> resolve(State const& state,
                                                                                CallSite const& site) const
     {
-        auto const& frame = _frames.back();
-        auto const& instance = *frame.instance;
+        auto const& instance = *_storage->frames.back().instance;
         switch (site.callee)
         {
-            case CalleeKind::Internal:
-                return Callee { .instance = frame.instance,
-                                .instanceAddress = frame.instanceAddress,
-                                .module = frame.module,
-                                .function = &frame.module->functions()[site.index] };
             case CalleeKind::Import: return calleeAt(instance.functions[site.index]);
             case CalleeKind::Table: {
                 auto const& table = _context.store.table(instance.tables[site.table]);
@@ -762,6 +787,8 @@ class Invocation final: public runtime::IExceptionRoots
                     return std::unexpected { Trap { TrapCode::IndirectCallTypeMismatch } };
                 return calleeAt(element.address);
             }
+            // call() builds an internal callee itself, and resolves only the others here.
+            case CalleeKind::Internal:
             case CalleeKind::Reference: break;
         }
         // A reference's slots are its tag word, then its address (storeValue()).
@@ -786,31 +813,33 @@ class Invocation final: public runtime::IExceptionRoots
     /// @param argumentsChunk The chunk of @p arguments; NoChunk for the invocation's own function.
     /// @param target The chunk the frame takes where it does not fit after its arguments (place()).
     /// @param returnPc Where the caller goes on; null for the invocation's own function.
-    /// @param results Where its results go when it returns; null for the invocation's own function.
+    /// @param resultsAt Where its results go when it returns: to @p results, or to its own first slot.
+    /// @param results Its caller's slots its results go to (FrameResults::ToCaller); null otherwise.
     /// @return The frame's first slot; or Trap{CallStackExhausted}, past the depth or the stack budget.
     [[nodiscard]] ISOLINE_INTERPRETER_BODY std::expected<Slot*, Trap> enterFrame(Callee const& callee,
                                                                                  Slot* arguments,
                                                                                  std::size_t argumentsChunk,
                                                                                  std::size_t target,
                                                                                  Word const* returnPc,
+                                                                                 FrameResults resultsAt,
                                                                                  Slot* results) noexcept
     {
-        if (_depth >= _context.store.limits().maxCallDepth)
+        if (_interpreter->_depth >= _context.store.limits().maxCallDepth)
             return std::unexpected { Trap { TrapCode::CallStackExhausted } };
         auto const& function = *callee.function;
         if (auto const charged = _context.store.chargeFrame(function.frameCost); !charged)
             return std::unexpected { charged.error() };
         auto const [fp, chunk] = place(function, arguments, argumentsChunk, target);
-        std::construct_at(_frames.push(),
+        std::construct_at(_storage->frames.push(),
                           Frame { .function = &function,
                                   .module = callee.module,
                                   .instance = callee.instance,
                                   .instanceAddress = callee.instanceAddress,
                                   .fp = fp,
-                                  .results = results != nullptr ? results : fp,
+                                  .results = resultsAt == FrameResults::ToCaller ? results : fp,
                                   .returnPc = returnPc,
                                   .chunk = chunk });
-        ++_depth;
+        ++_interpreter->_depth;
         initializeLocals(*callee.instance, function, fp);
         _context.instance = callee.instance;
         _context.code = function.code.data();
@@ -843,32 +872,46 @@ class Invocation final: public runtime::IExceptionRoots
     {
         if (argumentsChunk != NoChunk)
         {
-            auto const& chunk = _chunks[argumentsChunk];
+            auto const& chunk = _storage->chunks[argumentsChunk];
             auto const offset = static_cast<uint64_t>(arguments - chunk.slots());
             if (chunk.count() - offset >= function.frameSlots)
                 return { arguments, argumentsChunk };
         }
         auto const needed = std::max(chunkSlotsAt(target), uint64_t { function.frameSlots });
-        if (target < _chunks.size() && _chunks[target].count() >= needed)
+        if (target < _storage->chunks.size() && _storage->chunks[target].count() >= needed)
         {
             // Only a call reuses a chunk: its arguments are in the chunk before, and a tail callee alone in a
             // chunk large enough fits after its arguments, at the chunk's start, already.
-            auto* const fp = _chunks[target].slots();
+            auto* const fp = _storage->chunks[target].slots();
             copyArguments(arguments, function.paramSlots, fp);
             return { fp, target };
         }
+        return placeInNewChunk(function, arguments, argumentsChunk, target, needed);
+    }
+
+    /// place() where no chunk holds the frame: chunk @p target is replaced by one of @p needed slots, every
+    /// chunk after it freed. Out of line, as the frames of most calls fit where they are: inline, its
+    /// allocation's and its list's code took registers every call and entry saved.
+    /// @return The frame's first slot, and its chunk.
+    [[nodiscard]] ISOLINE_INTERPRETER_COLD std::pair<Slot*, std::size_t> placeInNewChunk(
+        LoweredFunction const& function,
+        Slot* arguments,
+        std::size_t argumentsChunk,
+        std::size_t target,
+        uint64_t needed) noexcept
+    {
         // No chunk after the arguments' holds an active frame, so they go before the new one is allocated:
         // only a tail callee's arguments may be in the chunk it replaces, which is freed once they are
         // copied.
         auto const keep = argumentsChunk == target ? target + 1 : target;
-        while (_chunks.size() > keep)
-            _chunks.pop_back();
-        auto replacement = SlotChunk { _slotMemory, needed };
+        while (_storage->chunks.size() > keep)
+            _storage->chunks.pop_back();
+        auto replacement = SlotChunk { _interpreter->_slotMemory, needed };
         copyArguments(arguments, function.paramSlots, replacement.slots());
-        while (_chunks.size() > target)
-            _chunks.pop_back();
-        _chunks.push_back(std::move(replacement));
-        return { _chunks.back().slots(), target };
+        while (_storage->chunks.size() > target)
+            _storage->chunks.pop_back();
+        _storage->chunks.push_back(std::move(replacement));
+        return { _storage->chunks.back().slots(), target };
     }
 
     /// The slots a new chunk @p index holds at least: FirstChunkSlots for an invocation's first, twice the
@@ -878,7 +921,7 @@ class Invocation final: public runtime::IExceptionRoots
     {
         if (index == 0)
             return FirstChunkSlots;
-        return std::min(MaximumGrownChunkSlots, 2 * _chunks[index - 1].count());
+        return std::min(MaximumGrownChunkSlots, 2 * _storage->chunks[index - 1].count());
     }
 
     /// Sets @p function's declared locals to their defaults: a Zero run's slots to zero, a Null run's
@@ -901,9 +944,9 @@ class Invocation final: public runtime::IExceptionRoots
     /// Ends the current frame: gives back its depth and its stack charge.
     ISOLINE_INTERPRETER_BODY void leaveFrame() noexcept
     {
-        _context.store.releaseFrame(_frames.back().function->frameCost);
-        _frames.pop();
-        --_depth;
+        _context.store.releaseFrame(_storage->frames.back().function->frameCost);
+        _storage->frames.pop();
+        --_interpreter->_depth;
     }
 
     /// Goes on in the frame now current at @p returnPc, after the call that left it, whose registers held
@@ -912,7 +955,7 @@ class Invocation final: public runtime::IExceptionRoots
                                                              Word const* returnPc,
                                                              ModuleInstance const* from) noexcept
     {
-        auto const& caller = _frames.back();
+        auto const& caller = _storage->frames.back();
         state.pc = returnPc;
         state.fp = caller.fp;
         _context.instance = caller.instance;
@@ -945,7 +988,7 @@ class Invocation final: public runtime::IExceptionRoots
     {
         if (_context.store.memoryGeneration() == _context.memoryGeneration)
             return;
-        ++_memoryRefreshes;
+        ++_interpreter->_memoryRefreshes;
         loadMemory0(state);
     }
 
@@ -973,9 +1016,9 @@ class Invocation final: public runtime::IExceptionRoots
     /// Tail-calls @p callee, whose arguments are at @p arguments: the current frame ends first, its charge
     /// given back, and the callee enters in its place. A Wasm callee's frame replaces it, at its first slot,
     /// so neither the depth nor the slots grow; a host callee runs, and its results are the frame's.
-    [[nodiscard]] Flow tailCall(State& state, Callee const& callee, Slot* arguments) noexcept
+    [[nodiscard]] Flow tailCall(State& state, Callee callee, Slot* arguments) noexcept
     {
-        auto const ending = _frames.back();
+        auto const ending = _storage->frames.back();
         if (callee.host == nullptr)
             moveSlots(ending.fp, arguments, callee.function->paramSlots);
         leaveFrame();
@@ -991,15 +1034,15 @@ class Invocation final: public runtime::IExceptionRoots
                 // The tail-calling frame is gone: an exception the host threw goes on in its caller, from the
                 // call it went on after, or ends the invocation where there is none.
                 auto const* thrown = std::get_if<runtime::Thrown>(&called.error());
-                if (thrown == nullptr || _frames.empty())
+                if (thrown == nullptr || _storage->frames.empty())
                     return leaveAbruptly(_context, state.stepsLeft, called.error());
-                auto const& caller = *_frames.back().function;
+                auto const& caller = *_storage->frames.back().function;
                 return unwind(
                     state,
                     thrown->exception,
                     siteBefore(caller, static_cast<std::size_t>(ending.returnPc - caller.code.data())));
             }
-            if (_frames.empty())
+            if (_storage->frames.empty())
                 return leaveReturning(_context, state.stepsLeft, ending.results);
             // The host may have grown a memory, directly or through a guest it invoked.
             refreshMemory0(state);
@@ -1007,13 +1050,14 @@ class Invocation final: public runtime::IExceptionRoots
         }
         // Where no other frame is left in the ending frame's chunk, the callee takes that chunk, replacing it
         // where it is too small: a chain of ever larger tail-called frames holds one chunk, not one each.
-        auto const alone = _frames.empty() || _frames.back().chunk != ending.chunk;
+        auto const alone = _storage->frames.empty() || _storage->frames.back().chunk != ending.chunk;
         auto const target = alone ? ending.chunk : ending.chunk + 1;
         // The invocation's own frame keeps its results in its own slots, which the replaced chunk may hold:
-        // its callee's go to the callee's own first slot (null), wherever that lands. Any other frame's go to
-        // its caller's arguments, in a chunk below, which no tail call replaces.
-        auto* const results = _frames.empty() ? nullptr : ending.results;
-        auto const entered = enterFrame(callee, ending.fp, ending.chunk, target, ending.returnPc, results);
+        // its callee's go to the callee's own first slot, wherever that lands. Any other frame's go to its
+        // caller's arguments, in a chunk below, which no tail call replaces.
+        auto const resultsAt = _storage->frames.empty() ? FrameResults::InOwnSlots : FrameResults::ToCaller;
+        auto const entered =
+            enterFrame(callee, ending.fp, ending.chunk, target, ending.returnPc, resultsAt, ending.results);
         if (!entered)
             return leaveTrapped(_context, state.stepsLeft, entered.error());
         state.pc = callee.function->code.data();
@@ -1034,16 +1078,16 @@ class Invocation final: public runtime::IExceptionRoots
                                                        Slot* results) noexcept
     {
         auto const& type = _context.store.type(function.typeId);
-        _hostArguments.resize(type.params.size());
-        _hostResults.resize(type.results.size());
-        loadValues(type.params, arguments, _hostArguments);
+        _storage->hostArguments.resize(type.params.size());
+        _storage->hostResults.resize(type.results.size());
+        loadValues(type.params, arguments, _storage->hostArguments);
         _context.gate.commit(stepsLeft);
         auto const done = runtime::callHostFunction(
-            _context.store, _executor, function, caller, _hostArguments, _hostResults);
+            _context.store, *_interpreter, function, caller, _storage->hostArguments, _storage->hostResults);
         stepsLeft = _context.gate.reload();
         if (!done)
             return done;
-        storeValues(type.results, _hostResults, results);
+        storeValues(type.results, _storage->hostResults, results);
         return {};
     }
 
@@ -1077,7 +1121,7 @@ class Invocation final: public runtime::IExceptionRoots
         auto const* current = &site;
         while (true)
         {
-            auto const& frame = _frames.back();
+            auto const& frame = _storage->frames.back();
             auto const& function = *frame.function;
             auto depth = current->labelDepth;
             auto handler = current->innermostHandler;
@@ -1102,12 +1146,12 @@ class Invocation final: public runtime::IExceptionRoots
             // The rest of its labels, then the frame, which ends.
             if (auto const passing = pass(uint64_t { depth } + 1); !passing)
                 return leaveTrapped(_context, state.stepsLeft, passing.error());
-            auto const ending = _frames.back();
+            auto const ending = _storage->frames.back();
             leaveFrame();
-            if (_frames.empty())
+            if (_storage->frames.empty())
                 return leaveAbruptly(
                     _context, state.stepsLeft, Abrupt { runtime::Thrown { .exception = exception } });
-            auto const& caller = *_frames.back().function;
+            auto const& caller = *_storage->frames.back().function;
             current = &siteBefore(caller, static_cast<std::size_t>(ending.returnPc - caller.code.data()));
         }
     }
@@ -1120,7 +1164,7 @@ class Invocation final: public runtime::IExceptionRoots
                                  ExnAddr exception,
                                  ModuleInstance const* from) noexcept
     {
-        auto const& frame = _frames.back();
+        auto const& frame = _storage->frames.back();
         auto* slots = frame.fp + clause.resultSlot;
         if (binary::catchesByTag(clause.kind))
         {
@@ -1155,17 +1199,17 @@ class Invocation final: public runtime::IExceptionRoots
     template <typename Visit>
     void forEachFrameSite(Visit const& visit) const
     {
-        for (auto const index: std::views::iota(std::size_t { 0 }, _frames.size()))
+        for (auto const index: std::views::iota(std::size_t { 0 }, _storage->frames.size()))
         {
-            auto const& frame = _frames.at(index);
+            auto const& frame = _storage->frames.at(index);
             auto const& function = *frame.function;
-            if (index + 1 == _frames.size())
+            if (index + 1 == _storage->frames.size())
                 visit(frame, siteAt(function, *_throwOffset));
             else
                 visit(frame,
-                      siteBefore(
-                          function,
-                          static_cast<std::size_t>(_frames.at(index + 1).returnPc - function.code.data())));
+                      siteBefore(function,
+                                 static_cast<std::size_t>(_storage->frames.at(index + 1).returnPc
+                                                          - function.code.data())));
         }
     }
 
@@ -1212,7 +1256,7 @@ class Invocation final: public runtime::IExceptionRoots
             }
             for ([[maybe_unused]] auto const local: std::views::iota(uint32_t { 0 }, run.count))
             {
-                _rootValues->push_back(loadValue(run.type, std::span { slots, width }));
+                _storage->rootValues->push_back(loadValue(run.type, std::span { slots, width }));
                 slots += width;
             }
         }
@@ -1223,7 +1267,7 @@ class Invocation final: public runtime::IExceptionRoots
     void appendRoot(binary::ValueType type, std::span<Slot const> slots, uint64_t& opaque) const
     {
         if (type.kind == binary::ValueKind::Ref)
-            _rootValues->push_back(loadValue(type, slots));
+            _storage->rootValues->push_back(loadValue(type, slots));
         else
             ++opaque;
     }
@@ -1285,44 +1329,18 @@ class Invocation final: public runtime::IExceptionRoots
         return std::unexpected { Abrupt { trap } };
     }
 
-    Context _context;
-    runtime::ICodeExecutor& _executor;
-    uint32_t& _depth;
-    uint64_t& _memoryRefreshes;
-    Dispatch _dispatch;
-    std::pmr::memory_resource* _slotMemory;
-    uint64_t _stepsLeft;
-    /// What an invocation runs in: the spare @p spare holds, where it took one, or @p nested, made here.
-    [[nodiscard]] static InvocationStorage& storageOf(
-        std::unique_ptr<InvocationStorage, InvocationStorageDeleter> const& spare,
-        std::optional<InvocationStorage>& nested) noexcept
-    {
-        if (spare != nullptr)
-            return *spare;
-        if (!nested)
-            nested.emplace();
-        return *nested;
-    }
-
-    /// Where an invocation's storage came from, and so where it goes when the invocation ends.
-    enum class StorageOrigin : uint8_t
-    {
-        Spare,  ///< The interpreter's spare: given back to it.
-        Nested, ///< Its own, the spare being in use by an invocation it is nested in: freed.
-    };
-
-    /// The interpreter's spare storage, which _storage gives back to when the invocation ends.
-    std::unique_ptr<InvocationStorage, InvocationStorageDeleter>& _spare;
-    StorageOrigin _origin;
-    /// The spare the invocation took and runs in; null for a nested one (_origin).
-    std::unique_ptr<InvocationStorage, InvocationStorageDeleter> _storage;
-    /// What a nested invocation runs in instead, its own: the spare is in use by one it is nested in.
+    /// The interpreter it runs on: one pointer to everything an invocation shares with the invocations
+    /// before, after and around it, so that an entry stores one word for all of it, not a reference for each.
+    Interpreter* _interpreter;
+    /// The interpreter's spare storage, which the invocation took and runs in, and gives back when it ends;
+    /// null for a nested one, the spare being in use by an invocation it is nested in.
+    std::unique_ptr<InvocationStorage, InvocationStorageDeleter> _taken;
+    /// What a nested invocation runs in instead, its own, made where it took no spare.
     std::optional<InvocationStorage> _nested;
-    std::vector<SlotChunk>& _chunks;                     ///< The storage's (storageOf()).
-    FrameStack& _frames;                                 ///< The storage's.
-    std::vector<Value>& _hostArguments;                  ///< The storage's.
-    std::vector<Value>& _hostResults;                    ///< The storage's.
-    std::optional<std::pmr::vector<Value>>& _rootValues; ///< The storage's.
+    /// What the invocation runs in: the spare it took, or its own.
+    InvocationStorage* _storage;
+    Context _context;
+    uint64_t _stepsLeft;
     /// While a throw allocates its exception: the code offset of the throw, the newest frame's site.
     std::optional<std::size_t> _throwOffset;
     runtime::ExceptionRootsRegistration _rootsRegistration; ///< Last, so that it ends first.
@@ -1432,9 +1450,7 @@ std::expected<void, Abrupt> Interpreter::invoke(Store& store,
     // Indeterminate, not erroneous, until its constructor ran: C++26 makes an automatic object's bytes
     // erroneous before it is initialized, which GCC 16 implements by zero-filling every one first, a 288-byte
     // memset per entry here; the constructor initializes every member the invocation reads.
-    Invocation invocation ISOLINE_INTERPRETER_INDETERMINATE {
-        store, *this, _depth, _memoryRefreshes, _dispatch, *_slotMemory, _spare
-    };
+    Invocation invocation ISOLINE_INTERPRETER_INDETERMINATE { store, *this };
     return invocation.run(function, type, args, results);
 }
 

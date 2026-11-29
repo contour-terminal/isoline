@@ -114,10 +114,13 @@ endif()
 # row is the attribute, the cache variable its probe sets, and the definition it gives where the compiler knows it
 # and where it does not. The definitions land in the generated headers: the bulk helpers' forced inlining
 # (ISOLINE_RUNTIME_BULK, runtime/Segment.hpp) in OptimizationBarrier.hpp, an indeterminate automatic
-# (ISOLINE_INTERPRETER_INDETERMINATE, interpreter/Interpreter.cpp) in DispatchAvailability.hpp.
+# (ISOLINE_INTERPRETER_INDETERMINATE, interpreter/Interpreter.cpp) and the call path's steps kept out of line
+# (ISOLINE_INTERPRETER_APART, ISOLINE_INTERPRETER_COLD) in DispatchAvailability.hpp.
 set(isolineAttributeRows
     "gnu::always_inline|ISOLINE_HAS_ALWAYS_INLINE|isolineRuntimeBulkDefinition|ISOLINE_RUNTIME_BULK [[gnu::always_inline]] inline|ISOLINE_RUNTIME_BULK inline"
-    "indeterminate|ISOLINE_HAS_INDETERMINATE|ISOLINE_INTERPRETER_INDETERMINATE_DEFINITION|ISOLINE_INTERPRETER_INDETERMINATE [[indeterminate]]|ISOLINE_INTERPRETER_INDETERMINATE")
+    "indeterminate|ISOLINE_HAS_INDETERMINATE|ISOLINE_INTERPRETER_INDETERMINATE_DEFINITION|ISOLINE_INTERPRETER_INDETERMINATE [[indeterminate]]|ISOLINE_INTERPRETER_INDETERMINATE"
+    "gnu::noinline|ISOLINE_HAS_NOINLINE|ISOLINE_INTERPRETER_APART_DEFINITION|ISOLINE_INTERPRETER_APART [[gnu::noinline]]|ISOLINE_INTERPRETER_APART"
+    "gnu::cold|ISOLINE_HAS_COLD|ISOLINE_INTERPRETER_COLD_DEFINITION|ISOLINE_INTERPRETER_COLD [[gnu::cold, gnu::noinline]]|ISOLINE_INTERPRETER_COLD")
 include(CheckCXXSourceCompiles)
 foreach(attributeRow IN LISTS isolineAttributeRows)
     string(REPLACE "|" ";" fields "${attributeRow}")
@@ -263,13 +266,14 @@ isoline_add_module(
     # isoline/Contracts.hpp's: the declarations of the set spell their contracts through them. And
     # isoline/interpreter/DispatchAvailability.hpp's: the spelling of the tail calls the probe row passed with,
     # of the operation bodies' forced inlining where the front end has it, and of the threaded dispatch's
-    # function. And isoline/interpreter/Threaded.hpp's: the threaded dispatch's jump, pc pin and label mark. And
+    # function, of the indeterminate invocation, and of the call path's steps kept out of line. And
+    # isoline/interpreter/Threaded.hpp's: the threaded dispatch's jump, pc pin and label mark. And
     # isoline/runtime/Segment.hpp's: the forced inlining of the bulk helpers where the attribute exists.
     DEFINED_MACROS ISOLINE_DECLARATION_CONTRACTS ISOLINE_PRE ISOLINE_POST ISOLINE_INTERPRETER_MUSTTAIL
                    ISOLINE_INTERPRETER_BODY ISOLINE_INTERPRETER_THREADED_FUNCTION
                    ISOLINE_INTERPRETER_THREADED_JUMP ISOLINE_INTERPRETER_THREADED_PIN
                    ISOLINE_INTERPRETER_THREADED_MARK ISOLINE_RUNTIME_BULK
-                   ISOLINE_INTERPRETER_INDETERMINATE)
+                   ISOLINE_INTERPRETER_INDETERMINATE ISOLINE_INTERPRETER_APART ISOLINE_INTERPRETER_COLD)
 
 # The C API, a library of its own over isoline_core, with its own C++ tests (src/isoline/c/).
 if(ISOLINE_C_API)

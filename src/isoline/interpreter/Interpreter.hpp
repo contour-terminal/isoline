@@ -120,6 +120,9 @@ class Interpreter final: public runtime::ICodeExecutor
         std::span<runtime::Value> const& results) override;
 
   private:
+    /// An invocation reaches what it shares with the others through one pointer to the interpreter.
+    friend class Invocation;
+
     Dispatch _dispatch;
     std::pmr::memory_resource* _slotMemory;
 
