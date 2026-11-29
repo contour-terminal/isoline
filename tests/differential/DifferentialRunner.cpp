@@ -582,6 +582,10 @@ runtime::StoreLimits fuzzLimitsFor(std::span<std::byte const> module)
             return std::ranges::any_of(function.body, throws);
         }))
         limits.maxSteps = std::min(limits.maxSteps, ThrowingModuleSteps);
+    auto longest = std::size_t { 1 };
+    for (auto const& function: (*loaded)->module().code)
+        longest = std::max(longest, function.body.size());
+    limits.maxSteps = std::min(limits.maxSteps, FuzzInstructionBudget / longest);
     return limits;
 }
 

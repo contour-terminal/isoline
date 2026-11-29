@@ -611,6 +611,27 @@ TEST_CASE("Differential.boundsAThrowingModulesSteps")
     STATIC_CHECK(ThrowingModuleSteps < FuzzLimits.maxSteps);
 }
 
+TEST_CASE("Differential.boundsALongBodysSteps")
+{
+    // A step is a poll, and a body runs straight through at most once between two: a module whose longest
+    // body has n instructions runs FuzzInstructionBudget / n steps (the fuzz smoke's timeout,
+    // tests/fuzz/regressions/differential/timeout-long-body-tail-call.bin: 100 straight-line instructions and
+    // a tail call to itself). A short body keeps FuzzLimits'.
+    auto body = std::string {};
+    for ([[maybe_unused]] auto const index: std::views::iota(0, 199))
+        body += " (local.set 0 (i32.add (local.get 0) (i32.const 1)))";
+    auto const module = compiled("(module (func (export \"f\") (param i32) (result i32)" + body
+                                 + " (return_call 0 (local.get 0))))");
+    auto const loaded = loadForComparison(module);
+    REQUIRE(loaded.has_value());
+    auto const length = (*loaded)->module().code.front().body.size();
+    REQUIRE(FuzzInstructionBudget / length < FuzzLimits.maxSteps);
+    CHECK(fuzzLimitsFor(module).maxSteps == FuzzInstructionBudget / length);
+    CHECK(fuzzLimitsFor(compiled(R"((module (func (export "f") (result i32) (i32.const 1))))")).maxSteps
+          == FuzzLimits.maxSteps);
+    STATIC_CHECK(FuzzInstructionBudget / 20 >= FuzzLimits.maxSteps);
+}
+
 TEST_CASE("Differential.boundsTheHostsReentries")
 {
     // Each entry of f calls the re-entering import three times, so that re-entry fans out to 3^8 host calls
