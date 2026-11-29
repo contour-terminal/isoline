@@ -43,7 +43,9 @@ target_sources(isoline_core
         translation/LoopAssignments.cpp
         translation/MemoryTranslation.cpp
         translation/Translator.cpp
+        x86_64/Disassembler.cpp
         x86_64/Encoder.cpp
+        x86_64/InstructionText.cpp
         x86_64/Lowering.cpp
         x86_64/Selector.cpp
         x86_64/Target.cpp
@@ -71,6 +73,7 @@ target_sources(isoline_core
             intermediate/Verifier.hpp
             machine/CallingConvention.hpp
             machine/CodeBuffer.hpp
+            machine/Disassembly.hpp
             machine/FrameRule.hpp
             machine/HostBoundary.hpp
             machine/Linearize.hpp
@@ -91,9 +94,11 @@ target_sources(isoline_core
             translation/MemoryTranslation.hpp
             translation/NumericRules.hpp
             translation/Translator.hpp
+            x86_64/Disassembler.hpp
             x86_64/Encoder.hpp
             x86_64/Encodings.def
             x86_64/Instructions.hpp
+            x86_64/InstructionText.hpp
             x86_64/Lowering.hpp
             x86_64/Registers.hpp
             x86_64/Selection.def

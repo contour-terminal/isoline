@@ -346,6 +346,7 @@ if(ISOLINE_TESTING)
         "CpuFeatures"
         "DecodeError"
         "Decoder"
+        "Disassembler"
         "Dispatch"
         "Dominators|300"
         "Encoder|300"

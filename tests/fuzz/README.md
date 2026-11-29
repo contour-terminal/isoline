@@ -1,8 +1,9 @@
 # Fuzz targets
 
-Four libFuzzer targets, and the module generator the differential and compile ones are driven by. What each
+Five libFuzzer targets, and the module generator the differential and compile ones are driven by. What each
 target does with one input lives in `FuzzTargets.hpp`, a library the unit tests share, so the entry points
-(`DifferentialFuzzer.cpp`, `CompileFuzzer.cpp`, `LoadFuzzer.cpp`, `TextFuzzer.cpp`) are one call each.
+(`DifferentialFuzzer.cpp`, `CompileFuzzer.cpp`, `LoadFuzzer.cpp`, `TextFuzzer.cpp`, `DisassemblerFuzzer.cpp`)
+are one call each.
 
 | Target | Input | Finds |
 |---|---|---|
@@ -10,6 +11,7 @@ target does with one input lives in `FuzzTargets.hpp`, a library the unit tests 
 | `isoline_compile_fuzzer` | a flag byte (bit 0 raw bytes, else a generated module; bit 1 Deterministic; bit 2 every CPU feature; bit 3 canonicalized NaNs), then the module or the generator's entropy | crashes and assertions in the compiler; a generated module it refuses; a raw one refused for a compiler bug (`RawCompileFindings`); a compile past the RSS limit or the timeout |
 | `isoline_load_fuzzer` | a binary module | crashes in the decoder, validator and lowering; a lowering past its published bounds (code words, work, the arena's peak); a lowering that is not linear, as a timeout or past the RSS limit |
 | `isoline_text_fuzzer` | a module in the text format | crashes in the text reader; what it compiles goes on to the load target |
+| `isoline_disassembler_fuzzer` | x86-64 machine code | a read past the bytes (truncated or hostile code) in the disassembler and the assembly dump; an instruction longer than its bytes or 15, or without a text |
 
 ## The generator
 
