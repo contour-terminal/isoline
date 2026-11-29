@@ -145,25 +145,8 @@ Instructions per call (callgrind, N calls less none, over N).
 
 Wall time per call (median of t(N) − t(0) over N, N calibrated per path).
 
-The merge bar on reference: typed / hand-written at most 1.00; every phase within it.
+The merge bar on reference, in instructions: typed / hand-written at most 1.00; every phase within it. Cycles are judged apart (The merge bar, below).
 <!-- component-benchmark:end -->
-
-Cycles per call (`perf stat -e cycles:u`, Zen 5, pinned to a core whose SMT sibling was idle, typed and
-hand-written interleaved, each series twice), as the median over six layouts of one build (-ffunction-sections,
-lld: plain, functions and loops aligned to 64, and four `--shuffle-sections` seeds), since one layout alone moves
-update's ratio by up to 4 %:
-
-| engine | phase | typed / hand-written, median | across the six layouts | worst A/A |
-|---|---|---:|---:|---:|
-| reference | update | 1.022 | 0.996 to 1.044 | 1.2 % |
-| reference | render | 1.017 | 0.997 to 1.048 | 6.7 % (not quiet) |
-
-The instructions are within the bar, the cycles not yet: the typed path is front-end bound (dispatch slots
-starved of ops 1.1 to 1.2 times the codec's, op-cache misses 1.1 to 1.3 times), and about half of the extra
-stalls land in the guest's own interpreter. Task 23b's third and fourth rounds took the locked instructions off
-a lift (`chargeLocal()`), moved the Values route and every error constructor out of line (`ISOLINE_COLD`),
-grouped the hot steps (`ISOLINE_HOT`), renewed the memory view from the plan's `api::MemoryBytes` and slimmed
-`GuestMemory::reallocate`: the layout medians went from 1.028 to 1.022 (update) and 1.029 to 1.017 (render).
 
 The ratios are of the codec and the call machinery alone, and so an upper bound on what P9 pays: Contour's
 `Instance::guarded()` arms and disarms the watchdog's deadline around every call, which P9 keeps on either path,
@@ -210,10 +193,8 @@ its own. `Typed.directShapesAreTheCanonicalLayouts` holds every row to `canonica
   direct route are the embedder's C++ objects, never lifted values, so they hold none of the store's
   live-bytes budget.
 
-**Where the typed path stands.** At or below 1.00 on every phase in instructions: load 0.997, update
-0.997, render 0.998. Wall time, measured while the machine was not quiet (the block's A/A), reads 1.03 to
-1.05, and waits on a quiet run. Round 2 of Task 23b's fixes took the last 1.5 to 2.6 % by removing work the
-canonical ABI does not require of this route, never a check it does:
+**What the direct route leaves out.** Task 23b's second round took the last 1.5 to 2.6 % of instructions by
+removing work the canonical ABI does not require of this route, never a check it does:
 
 - **The task, as data.** A plan carries `needsTask` (`runtime::needsTaskOf()`), decided from the function's
   type: a call keeps a `Task` only where something may observe it, a handle (a borrow lent to it, a handle
@@ -238,6 +219,42 @@ beside the main module), a cost of instantiation that no measured call pays. Rer
 `python3 -I benchmarks/component/measure.py run` on a `clang-release` tree, then `report --doc` to rewrite the
 block above.
 
+### The merge bar
+
+**Status: pending — not yet met in cycles.** The owner's bar (2026-11-28) is typed / hand-written at most
+1.00 on load, update and render before P11 merges, in real performance: callgrind instructions, and cycles
+or wall time that agree. Every number of the bar is here and in the generated block above; this section is
+the one to rewrite once the owner rules on the remainder.
+
+| measure | load | update | render | within 1.00 |
+|---|---:|---:|---:|---|
+| instructions (callgrind) | 0.993 | 0.992 | 0.996 | yes, in every layout measured |
+| cycles, median over six layouts (`perf stat -e cycles:u`) | not resolved | 1.022 | 1.017 | **no** |
+| cycles, the six layouts | not resolved | 0.996 to 1.044 | 0.997 to 1.048 | no |
+| wall time (`measure.py`, round 3, one layout, pinned core 5) | 1.023 | 1.036 | 1.000 | **no** (load, update) |
+
+Instructions are the generated block's (load, the plain layout) and the layout sweep's (update and render,
+the same in each of the six layouts). Wall time is measure.py's at Task 23b round 3 (b64b8e45, a quiet window,
+eight interleaved rounds; A/A 5.9 % on load, 6.5 % on update, 1.4 % on render), one layout only and before
+round 4's levers: it agrees with cycles that update misses the bar, and its A/A is too wide to rule on load. Cycles are the median over six layouts of one build
+(-ffunction-sections, lld: plain, functions and loops aligned to 64, and four `--shuffle-sections` seeds),
+since one layout alone moves update's ratio by up to 4 %: on Zen 5, pinned to a core whose SMT sibling was
+idle, typed and hand-written interleaved in the same binary, five rounds, each series twice. The worst A/A
+was 1.2 % on update and 6.7 % on render, whose spread the machine's load inflated; load's phase is one
+call, whose cycles a pinned core did not resolve (A/A 29 % when last tried).
+
+Why the cycles stay above: the typed path is front-end bound (dispatch slots starved of ops 1.1 to 1.2 times
+the codec's, op-cache misses 1.1 to 1.3 times), and about half of the extra stalls land in the guest's own
+interpreter, code both paths share, so layout rather than work. Task 23b's third and fourth rounds took the
+locked instructions off a lift (`chargeLocal()`), moved the Values route and every error constructor out of
+line (`ISOLINE_COLD`), grouped the hot steps (`ISOLINE_HOT`), renewed the memory view from the plan's
+`api::MemoryBytes` and slimmed `GuestMemory::reallocate`: the layout medians went from 1.028 to 1.022
+(update) and 1.029 to 1.017 (render). No remaining lever found is larger than the layout's own spread.
+
+Proposed to the owner, not decided: judge the bar on the engine Contour will run components on, the fast
+interpreter, once P4 merges and P11 rebases onto it, since half of the remaining front-end cost sits in the
+reference interpreter's shared code; the bar stays at most 1.00 in layout-median cycles there.
+
 ## From bytes to a call
 
 1. `Component::load` decodes the bytes under the decode caps, validates the result (each embedded core
@@ -248,6 +265,29 @@ block above.
    creates one core instance, lowered function, resource type or nested component instance, in order.
 4. `ComponentInstance::call` checks the arguments, then lowers them into the callee through its options,
    runs it, lifts its results and runs its `post-return`, all in one invocation scope, so one step budget.
+
+## Fuzzing
+
+Three libFuzzer targets hold the component layers to oracles rather than to expected outputs, each a function
+of its input alone (`tests/fuzz/ComponentFuzzTargets.hpp`), so one source serves a campaign and the unit run:
+
+- **component_decode**: bytes, decoded under the WASI 0.3 features. Encoding a decoded component must give
+  bytes that decode to the same encoding, the canonical form being a fixed point (Encoder); a component that
+  validates with the fake core validator must plan into one plan per component (Loading).
+- **component_lift**: one of eight fixed signatures over 16 fuzzed core values, a fuzzed memory and string
+  encoding. A lift that succeeds must charge the live-bytes budget exactly what its values hold, lower into a
+  fresh memory and lift back equal, and give every byte back once destroyed: the budget (D9) and the
+  lift/lower pair checked against each other on inputs no suite holds.
+- **component_text**: text compiled with the component forms; a component it reads must decode under every
+  feature and encode back to the same bytes. Binary forms are exempt, as compileComponent passes them through.
+
+Every target sets its own caps and allocates nothing past them, so a run that crosses libFuzzer's
+`-rss_limit_mb` or `-timeout` has found a bound broken, as a crash or a sanitizer report is a finding. Only
+the `clang-fuzz` presets (`ISOLINE_FUZZING`) link libFuzzer; every other build links a replay main, so
+clang-tidy checks the targets and each replays its seeds and committed findings
+(`tests/fuzz/regressions/<target>/`) as a `unit` test. The seeds are the imported suites' binaries for decode,
+the suites' component forms extracted one per file at build time for text, and generated inputs for lift;
+the campaign and its results are in docs/conformance.md (Hostile components).
 
 ## Seams for P12
 

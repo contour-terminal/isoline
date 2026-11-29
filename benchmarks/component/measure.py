@@ -262,7 +262,10 @@ def reportMarkdown(result):
                  if ratio(measured[phase], "typed") > TYPED_LIMIT]
         verdict = ("every phase within it" if not above
                    else "above it: " + ", ".join(above) + " (the causes are named below the block)")
-        lines.append(f"The merge bar on {engine}: typed / hand-written at most {TYPED_LIMIT:.2f}; {verdict}.")
+        # Instructions alone: cycles are measured apart, across layouts, and judged in the doc's "The merge
+        # bar" section, so this line never reads as the whole bar met.
+        lines.append(f"The merge bar on {engine}, in instructions: typed / hand-written at most "
+                     f"{TYPED_LIMIT:.2f}; {verdict}. Cycles are judged apart (The merge bar, below).")
     return "\n".join(lines) + "\n"
 
 
