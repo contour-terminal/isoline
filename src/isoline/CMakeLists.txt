@@ -581,6 +581,7 @@ if(ISOLINE_TESTING)
         "FaultClassification"
         "FaultCodes"
         "FaultContext"
+        "FaultHandler"
         "FaultInterception"
         "FaultSites"
         "FeatureSupport"

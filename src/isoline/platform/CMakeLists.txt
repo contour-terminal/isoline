@@ -22,6 +22,7 @@ target_sources(isoline_core
             FaultCodes.hpp
             FaultContext.hpp
             FaultInterception.hpp
+            ForkHandlers.hpp
             HardwareCapabilities.hpp
             InstructionCache.hpp
             JitMemory.hpp
