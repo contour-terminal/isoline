@@ -10,7 +10,6 @@
 #include <span>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 #include <isoline/interpreter/Backends.hpp>
 #include <isoline/interpreter/PlacedOperation.hpp>
@@ -105,9 +104,12 @@ namespace
             static_cast<void>(threadedDispatch(State {}, &made, nullptr));
             // Every operation has a label of its own, and its header word is no OperationId, so that a header
             // word names its operation under every dispatch (operationOfHeader()).
-            // Sorted on the heap: a second array of every word would take the frame past 4 KiB
-            // (-Wframe-larger-than), where the publication itself goes straight into the static.
-            auto sorted = std::vector<Word>(made.words.begin(), made.words.end());
+            // Sorted in static storage: a second array of every word would take the frame past 4 KiB
+            // (-Wframe-larger-than), and the heap may refuse, which this noexcept first lowering under an
+            // embedder's allocation limit cannot report (MemoryBounds.loadReportsHostMemoryExhaustion
+            // terminated under GCC 14, whose builds lower for Threaded).
+            static auto sorted = std::array<Word, OperationCount> {};
+            std::ranges::copy(made.words, sorted.begin());
             std::ranges::sort(sorted);
             Require(std::ranges::adjacent_find(sorted) == sorted.end());
             Require(std::ranges::all_of(made.words, [](Word word) { return word >= OperationCount; }));
