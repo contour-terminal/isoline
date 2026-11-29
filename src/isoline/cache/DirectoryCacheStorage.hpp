@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -29,7 +30,8 @@ namespace isoline::cache
 /// never through a path from above them: a rename of the cache directory, or a link planted on the path to
 /// it, changes nothing it touches. Nothing inside is followed: each entry and temporary is opened with
 /// SymlinkPolicy::NoFollow and decided on that open handle (a link, a FIFO, a directory in an entry's
-/// place is a miss, never its target's bytes, never a hang). Its operations may run concurrently with
+/// place is a miss, never its target's bytes, never a hang). Its operations may be called concurrently (it
+/// serializes its draws from @c random, which need not be thread-safe), and may run concurrently with
 /// another storage's, in this process or another, on the same directory.
 class DirectoryCacheStorage final: public ICacheStorage
 {
@@ -116,6 +118,14 @@ class DirectoryCacheStorage final: public ICacheStorage
                                        std::string const& name,
                                        core::fs::FsError cause) const;
 
+    /// @param directory One of the cache directory's directories.
+    /// @param name The entry in it a rename or a removal was refused for.
+    /// @param cause What refused it.
+    /// @return Contended where another program holds the entry open (Busy, Access), else an Io error.
+    [[nodiscard]] StorageError refusalOf(StorageDirectory directory,
+                                         std::string const& name,
+                                         core::fs::FsError cause) const;
+
     /// Writes @p bytes to the new temporary @p name and renames it onto the entry @p entryName.
     [[nodiscard]] core::async::Task<std::expected<void, StorageError>> publish(
         std::unique_ptr<core::fs::IDescriptor> temporary,
@@ -127,7 +137,8 @@ class DirectoryCacheStorage final: public ICacheStorage
         _root;                                ///< The cache directory, which every operation descends from.
     Directories _directories;                 ///< Its directories, in StorageLayout order.
     std::string _rootPath;                    ///< Its path below the base, for diagnostics.
-    core::IRandom& _random;                   ///< Where temporaries' names come from.
+    core::IRandom& _random;                   ///< Where temporaries' names come from; under _randomMutex.
+    std::mutex _randomMutex;                  ///< Serializes _random, which need not be thread-safe.
     core::platform::IWallClock const& _clock; ///< Where times of last use come from.
 };
 

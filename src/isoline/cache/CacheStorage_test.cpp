@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <vector>
@@ -50,6 +51,12 @@ TEST_CASE("Storage.writeThenRead")
     REQUIRE(read.has_value());
     REQUIRE(read->has_value());
     CHECK(**read == contents);
+
+    // No cap at all: the one byte past the cap a read asks for must not wrap to nothing.
+    auto const uncapped =
+        fixture.run(fixture.storage().read(keyNumbered(1), std::numeric_limits<std::uint64_t>::max()));
+    REQUIRE(uncapped.has_value());
+    CHECK(*uncapped == std::optional { contents });
 
     auto const absent = fixture.run(fixture.storage().read(keyNumbered(2), Unlimited));
     REQUIRE(absent.has_value());

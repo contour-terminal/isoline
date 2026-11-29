@@ -113,7 +113,12 @@ Task<FsResult<std::size_t>> FailingDescriptor::write(std::vector<std::byte> byte
 {
     ++_faults->writes;
     if (!_faults->writeFailure || _faults->writeFailure->failingWrite != _faults->writes)
-        co_return co_await _inner->write(std::move(bytes), offset);
+    {
+        auto written = co_await _inner->write(std::move(bytes), offset);
+        if (written && _faults->hook)
+            co_await _faults->hook(FaultMoment::AfterWrite, _path);
+        co_return written;
+    }
     bytes.resize(bytes.size() / 2);
     auto const written = co_await _inner->write(std::move(bytes), offset);
     if (!written || _faults->writeFailure->kind == WriteFailure::Kind::Short)

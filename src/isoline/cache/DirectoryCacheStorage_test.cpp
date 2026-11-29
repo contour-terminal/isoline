@@ -188,9 +188,17 @@ void openExpectingThePrecondition(std::vector<std::string> path)
 ///         torn entry, and so tolerated there by the native racing cases.
 [[nodiscard]] bool isRefusedReplacement(StorageError const& error)
 {
-    return !isoline::cache::testing::renameReplacesAnOpenFile() && error.code == StorageErrorCode::Io
-           && error.cause && error.cause->code == FsErrorCode::Access
-           && error.path.starts_with("isoline/objects/");
+    return !isoline::cache::testing::renameReplacesAnOpenFile() && error.code == StorageErrorCode::Contended;
+}
+
+/// Reads the entry @p key of @p storage, and appends what it read to @p seen.
+[[nodiscard]] core::async::Task<void> readInto(isoline::cache::ICacheStorage* storage,
+                                               CacheKey key,
+                                               std::vector<std::optional<std::vector<std::byte>>>* seen)
+{
+    auto read = co_await storage->read(key, Unlimited);
+    REQUIRE(read.has_value());
+    seen->push_back(std::move(*read));
 }
 
 /// Appends @p bytes to the file @p path beneath @p root.
@@ -846,7 +854,76 @@ TEST_CASE("DirectoryStorage.describeNamesWhatAndWhy")
           == "user/isoline: cannot be opened or created (access, openat)");
 }
 
-TEST_CASE("DirectoryStorage.readerNeverSeesAPartialEntry", "[threading]")
+TEST_CASE("DirectoryStorage.readerNeverSeesAPartialEntry")
+{
+    // A reader reads the entry after each chunk the writer wrote: before the rename it sees the old entry
+    // whole, after it the new one whole, never the chunks written so far.
+    auto fixture = MemoryFileSystemFixture {};
+    auto faults = std::make_shared<DescriptorFaults>();
+    auto root = FailingDescriptor { fixture.root(), faults };
+    auto random = CountingRandom { 1 };
+    auto const opened = openOn(fixture, root, random, fixture.clock());
+    REQUIRE(opened.has_value());
+    auto* const storage = opened->get();
+    auto const old = contentsOf(1U << 20U, 0x0A);
+    auto const replacement = contentsOf(3U << 20U, 0x0B);
+    REQUIRE(fixture.run(storage->write(keyNumbered(6), old)).has_value());
+
+    auto seen = std::vector<std::optional<std::vector<std::byte>>> {};
+    faults->hook = [&](isoline::cache::testing::FaultMoment moment, std::string const& path) {
+        if (moment != isoline::cache::testing::FaultMoment::AfterWrite)
+            return isoline::cache::testing::completedTask();
+        CAPTURE(path);
+        return readInto(storage, keyNumbered(6), &seen);
+    };
+    REQUIRE(fixture.run(storage->write(keyNumbered(6), replacement)).has_value());
+    faults->hook = {};
+    REQUIRE(seen.size() == 3);
+    for (auto const& read: seen)
+        CHECK(read == std::optional { old });
+    auto const after = fixture.run(storage->read(keyNumbered(6), Unlimited));
+    REQUIRE(after.has_value());
+    CHECK(*after == std::optional { replacement });
+}
+
+TEST_CASE("DirectoryStorage.contendedEntryStays")
+{
+    // Another program holds the entry open without sharing its deletion: neither the replacement nor the
+    // removal happens, both say so as Contended, and the present entry stays as it was.
+    auto const code = GENERATE(FsErrorCode::Busy, FsErrorCode::Access);
+    CAPTURE(code);
+    auto fixture = MemoryFileSystemFixture {};
+    auto faults = std::make_shared<DescriptorFaults>();
+    auto root = FailingDescriptor { fixture.root(), faults };
+    auto random = CountingRandom { 1 };
+    auto const opened = openOn(fixture, root, random, fixture.clock());
+    REQUIRE(opened.has_value());
+    auto const key = keyNumbered(9);
+    REQUIRE(fixture.run((*opened)->write(key, contentsOf(8, 1))).has_value());
+    faults->failures = {
+        OperationFailure { .operation = FailedOperation::RenameAt, .path = entryPathOf(key), .code = code },
+        OperationFailure {
+            .operation = FailedOperation::UnlinkFileAt, .path = entryPathOf(key), .code = code },
+    };
+
+    auto const written = fixture.run((*opened)->write(key, contentsOf(8, 2)));
+    REQUIRE_FALSE(written.has_value());
+    CHECK(written.error().code == StorageErrorCode::Contended);
+    CHECK(written.error().path == entryPathOf(key));
+    CHECK_THAT(written.error().describe(),
+               Catch::Matchers::ContainsSubstring("is held open by another program"));
+    CHECK(fixture.run(listNames(&root, std::string { TemporariesDirectory })).empty());
+
+    auto const removed = fixture.run((*opened)->remove(key));
+    REQUIRE_FALSE(removed.has_value());
+    CHECK(removed.error().code == StorageErrorCode::Contended);
+
+    auto const read = fixture.run((*opened)->read(key, Unlimited));
+    REQUIRE(read.has_value());
+    CHECK(*read == std::optional { contentsOf(8, 1) });
+}
+
+TEST_CASE("DirectoryStorage.readerNeverSeesAPartialEntryNatively", "[threading]")
 {
     // Two storages of one native directory, each on a thread of its own: one rewrites a 4 MiB entry, the
     // other reads it meanwhile. Every read is one whole generation, never a mix or a prefix.
