@@ -44,15 +44,14 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/execution/CodeMemory.hpp>
+#include <isoline/execution/PlatformCodeMemory.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
 #include <isoline/interpreter/Lowering.hpp>
 #include <isoline/interpreter/testing/Engines.hpp>
 #include <isoline/interpreter/testing/HostileModules.hpp>
-#include <isoline/execution/CodeMemory.hpp>
-#include <isoline/execution/PlatformCodeMemory.hpp>
-#include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/platform/ControlFlowGuard.hpp>
 #include <isoline/platform/HardwareCapabilities.hpp>
 #include <isoline/platform/InstructionCache.hpp>
@@ -61,6 +60,7 @@
 #include <isoline/platform/ThisPlatform.hpp>
 #include <isoline/platform/UnwindRegistration.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
@@ -1038,7 +1038,7 @@ class CountingVirtualMemory final: public isoline::platform::IVirtualMemory
         uint64_t bytes) noexcept override
     {
         ++outstanding;
-        return isoline::platform::Region { .base = _pages.data(), .bytes = bytes };
+        return isoline::platform::Region { .base = _pages->bytes.data(), .bytes = bytes };
     }
 
     [[nodiscard]] std::expected<void, isoline::platform::VirtualMemoryFailure> protect(
@@ -1057,7 +1057,13 @@ class CountingVirtualMemory final: public isoline::platform::IVirtualMemory
     int outstanding = 0; ///< Reservations not released yet.
 
   private:
-    alignas(Granule) std::array<std::byte, Granule> _pages {};
+    /// One granule, aligned to it: on the heap, so that its alignment pads no object (MSVC's C4324).
+    struct Pages
+    {
+        alignas(Granule) std::array<std::byte, Granule> bytes {}; ///< The granule.
+    };
+
+    std::unique_ptr<Pages> _pages = std::make_unique<Pages>();
 };
 
 /// An instruction cache with nothing to synchronize.
