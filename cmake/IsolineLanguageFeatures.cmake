@@ -728,6 +728,30 @@ set(ISOLINE_CONTRACT_GENERATORS "Ninja" "Ninja Multi-Config" "Unix Makefiles" "M
 ## which the configure scan reads (isoline_refuse_contract_overrides(), scheduled by the first), its
 ## compile commands are exported, and it depends on the build-time check of them
 ## (_isoline_add_contract_flags_check()).
+## @brief Sets @p standardVar to the standard a target compiles at under the native features of
+## ISOLINE_TARGET_LANGUAGE_FEATURES (the highest of their rows', 23 where none is native), and @p optionsVar
+## to their flags, the contract semantic's included: what a try_compile of a library source needs to compile
+## as the library does (the dispatch probes).
+function(isoline_language_feature_compile standardVar optionsVar)
+    set(standard 23)
+    set(options "")
+    foreach(feature IN LISTS ISOLINE_TARGET_LANGUAGE_FEATURES)
+        string(TOUPPER "${feature}" upper)
+        if(NOT ISOLINE_${upper}_PATH STREQUAL "native")
+            continue()
+        endif()
+        if(ISOLINE_${upper}_STANDARD GREATER standard)
+            set(standard "${ISOLINE_${upper}_STANDARD}")
+        endif()
+        list(APPEND options ${ISOLINE_${upper}_FLAGS})
+    endforeach()
+    if(ISOLINE_CONTRACTS_PATH STREQUAL "native")
+        list(APPEND options ${ISOLINE_CONTRACT_SEMANTIC_FLAG})
+    endif()
+    set(${standardVar} "${standard}" PARENT_SCOPE)
+    set(${optionsVar} "${options}" PARENT_SCOPE)
+endfunction()
+
 function(_isoline_apply_target_language_features target)
     set(standard "")
     foreach(feature IN LISTS ISOLINE_TARGET_LANGUAGE_FEATURES)
