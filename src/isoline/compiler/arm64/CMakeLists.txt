@@ -15,6 +15,7 @@ target_sources(isoline_core
         Immediates.cpp
         Lowering.cpp
         LoweringFrame.cpp
+        LoweringMemory.cpp
         Registers.cpp
         Selector.cpp
         Target.cpp
@@ -33,7 +34,6 @@ target_sources(isoline_core
             Instructions.hpp
             LogicalImmediates.def
             Lowering.hpp
-            PendingSelection.def
             Registers.hpp
             Selection.def
             Selector.hpp

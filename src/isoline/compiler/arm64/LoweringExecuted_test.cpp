@@ -34,6 +34,7 @@
 #include <isoline/Features.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/arm64/Expansion.hpp>
@@ -90,6 +91,7 @@ struct CompileChoices
     uint32_t artifactBytesPerModuleByte = isoline::compiler::CompileLimits {}.artifactBytesPerModuleByte;
     CpuFeatures features {}; ///< The CPU features the code may use (the running CPU must have them).
     IrRewrite rewrite {};    ///< Applied to each function before selection; none for none.
+    isoline::compiler::SpectreGuard spectre = isoline::compiler::SpectreGuard::Enabled; ///< The clamp.
 };
 
 /// @p module compiled for arm64 as @p choices say and instantiated with @p options. On a host that runs no
@@ -102,6 +104,7 @@ struct CompileChoices
 {
     auto config = configFor(Architecture::Arm64, Deterministic, choices.features);
     config.limits.artifactBytesPerModuleByte = choices.artifactBytesPerModuleByte;
+    config.spectre = choices.spectre;
     if (!hostRuns(Architecture::Arm64))
     {
         auto const code = compileModule(*module, config, nullptr, nullptr, std::move(choices.rewrite));
@@ -1133,4 +1136,356 @@ TEST_CASE("Arm64Lowering.loweringsMatchTheReference")
             CHECK(run("i64.div_u", { I64 { 5 }, I64 { 0 } })
                   == std::unexpected { TrapCode::IntegerDivideByZero });
         }
+}
+
+namespace
+{
+
+/// Both Spectre modes: every executed memory case runs clamped and unclamped.
+constexpr auto SpectreModes =
+    std::to_array({ isoline::compiler::SpectreGuard::Enabled, isoline::compiler::SpectreGuard::Disabled });
+
+/// @p outcome as text, for a failure's message: its results' bits, or its trap's code and subject.
+std::string textOf(std::expected<std::vector<Value>, Abrupt> const& outcome)
+{
+    if (!outcome)
+    {
+        auto const* trap = std::get_if<Trap>(&outcome.error());
+        if (trap == nullptr)
+            return "abrupt";
+        return std::format("trap {} subject {}",
+                           std::to_underlying(trap->code),
+                           trap->subject ? std::to_string(*trap->subject) : std::string { "none" });
+    }
+    auto text = std::string {};
+    for (auto const& value: *outcome)
+        std::visit(
+            [&](auto const& alternative) {
+                if constexpr (requires { alternative.bits; })
+                    text += std::format("{:#x} ", static_cast<uint64_t>(alternative.bits));
+                else
+                    text += "value ";
+            },
+            value);
+    return text;
+}
+
+/// @p module's function @p codeIndex called with @p arguments on @p instance and on the reference
+/// interpreter: the same results, or the same trap with the same subject.
+void matchesTheReference(CompiledInstance& instance,
+                         std::shared_ptr<isoline::validate::ValidatedModule const> const& module,
+                         uint32_t codeIndex,
+                         std::vector<Value> const& arguments)
+{
+    auto const called = instance.call(codeIndex, arguments);
+    auto const expected = runReference(module, codeIndex, arguments).outcome;
+    INFO("compiled " << textOf(called) << " reference " << textOf(expected));
+    CHECK(called == expected);
+}
+
+/// The wrap of every function replaced by an i64.or of its operand with itself, its I32 result kept: the
+/// index's register then holds bits 32–63 too, as the guards' contract allows any I32 register to
+/// (intermediate/Guards.hpp), so that only a memory32 address computed through uxtw reads the low word.
+void wrapKeepsTheHighWord(Function& function)
+{
+    auto builder = isoline::compiler::intermediate::Builder { function };
+    for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+    {
+        auto& instruction = function.instruction(index);
+        if (instruction.operation != isoline::compiler::intermediate::Operation::I32WrapI64)
+            continue;
+        auto const operand = function.operands(instruction.operands)[0];
+        instruction.operation = isoline::compiler::intermediate::Operation::I64Or;
+        instruction.type = isoline::compiler::intermediate::Type::I64;
+        builder.replaceOperands(index, std::array { operand, operand });
+    }
+}
+
+} // namespace
+
+TEST_CASE("Arm64Memory.wrappedIndexUsesTheLowWord")
+{
+    // Review Focus 2: i64 0x1'0000'0010, wrapped, then i32.load reads address 16, at offset 0 (the register
+    // offset unclamped) and 4. Then the wrap's high word kept in the index's register: still address 16.
+    constexpr auto Wat = std::string_view { R"((module (memory 1)
+  (data (i32.const 16) "\2a\00\00\00\00\00\00\00\00")
+  (func (param i64) (result i32) (i32.load (i32.wrap_i64 (local.get 0))))
+  (func (param i64) (result i32) (i32.load offset=4 (i32.wrap_i64 (i64.sub (local.get 0) (i64.const 4)))))
+  (func (param i64) (result i32) (i32.load8_u (i32.wrap_i64 (local.get 0)))))
+)" };
+    auto const module = moduleOf(Wat);
+    auto const arguments = std::vector<Value> { I64 { 0x1'0000'0010 } };
+    for (auto const spectre: SpectreModes)
+        for (auto const& rewrite: { IrRewrite {}, IrRewrite { wrapKeepsTheHighWord } })
+        {
+            CAPTURE(static_cast<int>(spectre), static_cast<bool>(rewrite));
+            auto instance = compiled(module, {}, CompileChoices { .rewrite = rewrite, .spectre = spectre });
+            for (auto const codeIndex: { 0U, 1U, 2U })
+            {
+                INFO(codeIndex);
+                CHECK(instance->call(codeIndex, arguments)
+                      == std::expected<std::vector<Value>, Abrupt> { std::vector<Value> { I32 { 42 } } });
+                matchesTheReference(*instance, module, codeIndex, arguments);
+            }
+        }
+}
+
+TEST_CASE("Arm64Memory.straddlingAccessTraps")
+{
+    // Every width and both address types: an access whose end, index + offset + size, is the memory's size
+    // runs; one byte further it traps OutOfBoundsMemoryAccess, the bytes it would straddle unwritten. The
+    // loads come first: the instance keeps what a store wrote, where each reference run starts afresh.
+    struct Access
+    {
+        std::string_view text; ///< Its instruction.
+        uint32_t size;         ///< Its bytes.
+        std::string_view type; ///< What it loads or stores; none for a store's result.
+        bool isStore;          ///< Whether it stores.
+    };
+    constexpr auto Accesses = std::to_array<Access>({
+        { "i32.load8_u", 1, "i32", false },
+        { "i32.load16_s", 2, "i32", false },
+        { "i32.load", 4, "i32", false },
+        { "i64.load32_s", 4, "i64", false },
+        { "i64.load", 8, "i64", false },
+        { "f32.load", 4, "f32", false },
+        { "f64.load", 8, "f64", false },
+        { "i32.store8", 1, "i32", true },
+        { "i32.store16", 2, "i32", true },
+        { "i64.store32", 4, "i64", true },
+        { "i64.store", 8, "i64", true },
+        { "f64.store", 8, "f64", true },
+    });
+    constexpr auto Page = uint64_t { 65'536 };
+    for (auto const addressType: { std::string_view { "i32" }, std::string_view { "i64" } })
+    {
+        auto wat = std::format("(module (memory {} 1)", addressType);
+        for (auto const& access: Accesses)
+            for (auto const offset: { 0U, 4U })
+            {
+                // A store then reads the last byte back, so that a partial write would show.
+                if (access.isStore)
+                    wat += std::format(
+                        " (func (param {0}) (result i32) ({1} offset={2} (local.get 0) ({3}.const -1))"
+                        " (i32.load8_u ({0}.const {4})))",
+                        addressType,
+                        access.text,
+                        offset,
+                        access.type,
+                        Page - 1);
+                else
+                    wat += std::format(" (func (param {}) (result {}) ({} offset={} (local.get 0)))",
+                                       addressType,
+                                       access.type,
+                                       access.text,
+                                       offset);
+            }
+        wat += ")";
+        auto const module = moduleOf(wat);
+        for (auto const spectre: SpectreModes)
+        {
+            CAPTURE(addressType, static_cast<int>(spectre));
+            auto instance = compiled(module, {}, CompileChoices { .spectre = spectre });
+            auto codeIndex = 0U;
+            for (auto const& access: Accesses)
+                for (auto const offset: { 0U, 4U })
+                {
+                    INFO(access.text << " offset " << offset);
+                    for (auto const past: { uint64_t { 0 }, uint64_t { 1 }, uint64_t { 2 } })
+                    {
+                        auto const index = Page - access.size - offset + past;
+                        auto const argument = addressType == "i32"
+                                                  ? Value { I32 { static_cast<uint32_t>(index) } }
+                                                  : Value { I64 { index } };
+                        auto const arguments = std::vector<Value> { argument };
+                        auto const called = instance->call(codeIndex, arguments);
+                        auto const expected = runReference(module, codeIndex, arguments).outcome;
+                        INFO("past " << past << " compiled " << textOf(called) << " reference "
+                                     << textOf(expected));
+                        CHECK((trapOf(called) == TrapCode::OutOfBoundsMemoryAccess) == (past != 0));
+                        CHECK(called == expected);
+                    }
+                    ++codeIndex;
+                }
+        }
+    }
+}
+
+TEST_CASE("Arm64Memory.largeStaticOffsetReadsTheRightByte")
+{
+    // offset 0x1'0000 with index 3 reads byte 0x1'0003, both clamped and not: never byte 3, and never past.
+    constexpr auto Wat = std::string_view { R"((module (memory 2)
+  (data (i32.const 3) "\11") (data (i32.const 65539) "\5a")
+  (func (param i32) (result i32) (i32.load8_u offset=65536 (local.get 0)))
+  (func (param i64) (result i32) (i32.load8_u offset=65536 (i32.wrap_i64 (local.get 0))))
+  (func (param i32) (result i32) (i32.load8_u offset=131071 (local.get 0))))
+)" };
+    auto const module = moduleOf(Wat);
+    for (auto const spectre: SpectreModes)
+    {
+        CAPTURE(static_cast<int>(spectre));
+        auto instance = compiled(module, {}, CompileChoices { .spectre = spectre });
+        auto const three = std::vector<Value> { I32 { 3 } };
+        CHECK(instance->call(0, three)
+              == std::expected<std::vector<Value>, Abrupt> { std::vector<Value> { I32 { 0x5A } } });
+        matchesTheReference(*instance, module, 0, three);
+        matchesTheReference(*instance, module, 1, std::vector<Value> { I64 { 0xFFFF'FFFF'0000'0003 } });
+        // The last byte, and one past it.
+        for (auto const index: { 0U, 1U, 0xFFFF'FFFFU })
+            matchesTheReference(*instance, module, 2, std::vector<Value> { I32 { index } });
+    }
+}
+
+TEST_CASE("Arm64Memory.tablesReferencesAndGlobalsMatchTheReference")
+{
+    // call_indirect's checks in their order (an element past the table, a null one, a type that differs), the
+    // table's element read and written field by field, ref.func, ref.is_null, the globals of every type, and
+    // a second memory's base and bound: each against the reference interpreter, both Spectre modes.
+    constexpr auto Wat = std::string_view { R"((module
+  (type $unary (func (param i32) (result i32)))
+  (type $nothing (func))
+  (table $t 4 funcref)
+  (memory 1) (memory $second 2)
+  (global $g (mut i32) (i32.const 7)) (global $w (mut i64) (i64.const 0)) (global $f (mut f32) (f32.const 0))
+  (global $d (mut f64) (f64.const 1.5)) (global $r (mut funcref) (ref.null func))
+  (func $double (type $unary) (i32.mul (local.get 0) (i32.const 2)))
+  (func $none (type $nothing))
+  (elem (table $t) (i32.const 0) func $double $none)
+  (func (param $element i32) (param $value i32) (result i32)
+    (call_indirect $t (type $unary) (local.get $value) (local.get $element)))
+  (func (param i32 i32) (result i32) (local i32)
+    (table.set $t (local.get 1) (table.get $t (local.get 0)))
+    (local.set 2 (ref.is_null (table.get $t (local.get 1))))
+    (table.set $t (local.get 1) (ref.null func)) (local.get 2))
+  (func (result i32) (table.size $t))
+  (func (param i32) (result i32) (table.set $t (i32.const 3) (ref.func $double))
+    (call_indirect $t (type $unary) (local.get 0) (i32.const 3)))
+  (func (param i32) (result i32) (global.set $r (table.get $t (local.get 0))) (ref.is_null (global.get $r)))
+  (func (param i32) (result i32) (global.set $g (local.get 0)) (global.get $g))
+  (func (param i64) (result i64) (global.set $w (local.get 0)) (global.get $w))
+  (func (param f32) (result f32) (global.set $f (local.get 0)) (global.get $f))
+  (func (param f64) (result f64) (global.set $d (local.get 0)) (global.get $d))
+  (func (param i32) (result i32) (i32.store $second (local.get 0) (i32.const 99)) (i32.load $second (local.get 0)))
+  (func (result i32) (memory.size $second))
+  (func (result i32) (ref.is_null (ref.func $none)))
+  (func (param i32) (result funcref) (table.get $t (local.get 0)))
+  (func (result funcref) (ref.func $none))
+  (func (param i32) (result funcref) (global.set $r (table.get $t (local.get 0))) (global.get $r))
+  (func (param i32) (result funcref) (local funcref)
+    (table.set $t (i32.const 2) (table.get $t (local.get 0))) (local.set 1 (table.get $t (i32.const 2)))
+    (table.set $t (i32.const 2) (ref.null func)) (local.get 1)))
+)" };
+    auto const module = moduleOf(Wat);
+    // Code indices: $double and $none are 0 and 1.
+    for (auto const spectre: SpectreModes)
+    {
+        CAPTURE(static_cast<int>(spectre));
+        auto instance = compiled(module, {}, CompileChoices { .spectre = spectre });
+        for (auto const element: { 0U, 1U, 2U, 3U, 4U, 0xFFFF'FFFFU })
+        {
+            INFO("element " << element);
+            matchesTheReference(*instance, module, 2, std::vector<Value> { I32 { element }, I32 { 21 } });
+            matchesTheReference(*instance, module, 3, std::vector<Value> { I32 { element }, I32 { 2 } });
+            matchesTheReference(*instance, module, 6, std::vector<Value> { I32 { element } });
+        }
+        CHECK(trapOf(instance->call(2, std::vector<Value> { I32 { 1 }, I32 { 21 } }))
+              == TrapCode::IndirectCallTypeMismatch);
+        CHECK(trapOf(instance->call(2, std::vector<Value> { I32 { 2 }, I32 { 21 } }))
+              == TrapCode::UninitializedElement);
+        CHECK(trapOf(instance->call(2, std::vector<Value> { I32 { 4 }, I32 { 21 } }))
+              == TrapCode::UndefinedElement);
+        matchesTheReference(*instance, module, 4, {});
+        matchesTheReference(*instance, module, 5, std::vector<Value> { I32 { 5 } });
+        for (auto const value: { 0U, 1U, 0x8000'0000U, 0xFFFF'FFFFU })
+            matchesTheReference(*instance, module, 7, std::vector<Value> { I32 { value } });
+        for (auto const value: { uint64_t { 0 }, uint64_t { 0x8000'0000'0000'0001 }, ~uint64_t { 0 } })
+            matchesTheReference(*instance, module, 8, std::vector<Value> { I64 { value } });
+        matchesTheReference(*instance, module, 9, std::vector<Value> { F32 { 0xC0490FDBU } });
+        matchesTheReference(*instance, module, 10, std::vector<Value> { F64 { 0x7FF8'0000'0000'0001U } });
+        for (auto const index: { 0U, 131'068U, 131'069U, 0xFFFF'FFFFU })
+            matchesTheReference(*instance, module, 11, std::vector<Value> { I32 { index } });
+        matchesTheReference(*instance, module, 12, {});
+        matchesTheReference(*instance, module, 13, {});
+        // References as results: every field of a table's element, read, written and moved through a global.
+        matchesTheReference(*instance, module, 15, {});
+        for (auto const element: { 0U, 1U, 2U, 4U })
+            for (auto const codeIndex: { 14U, 16U, 17U })
+            {
+                INFO("element " << element << " function " << codeIndex);
+                matchesTheReference(*instance, module, codeIndex, std::vector<Value> { I32 { element } });
+            }
+    }
+}
+
+TEST_CASE("Arm64Memory.guardsOfThePassesMatchTheReference")
+{
+    // The passes' guards executed: accesses a dominating check covers (guardAddress), constant ones within
+    // the minimum (inBoundsAddress), at the edges of the memory, both Spectre modes.
+    constexpr auto Wat = std::string_view { R"((module (memory 1)
+  (data (i32.const 0) "\01\02\03\04\05\06\07\08\09\0a\0b\0c\0d\0e\0f\10")
+  (data (i32.const 65520) "\f0\f1\f2\f3\f4\f5\f6\f7\f8\f9\fa\fb\fc\fd\fe\ff")
+  (func (param i32) (result i64)
+    (i64.add (i64.add (i64.load offset=0 (local.get 0)) (i64.load offset=4 (local.get 0)))
+             (i64.extend_i32_u (i32.load8_u offset=7 (local.get 0)))))
+  (func (result i32) (i32.add (i32.load (i32.const 4)) (i32.load16_u (i32.const 65534)))))
+)" };
+    auto const module = moduleOf(Wat);
+    for (auto const spectre: SpectreModes)
+    {
+        CAPTURE(static_cast<int>(spectre));
+        auto instance = compiled(module, {}, CompileChoices { .spectre = spectre });
+        for (auto const index: { 0U, 1U, 65'524U, 65'525U, 65'528U, 0xFFFF'FFFFU })
+        {
+            INFO(index);
+            matchesTheReference(*instance, module, 0, std::vector<Value> { I32 { index } });
+        }
+        matchesTheReference(*instance, module, 1, {});
+    }
+}
+
+TEST_CASE("Arm64Memory.callIndirectReachesAHostImport")
+{
+    // A table's element that is a host import: call_indirect takes the host-call path, which reads the
+    // function address from the reference's word (bits 32–63), not the compiled code of its dispatch row.
+    constexpr auto Wat = std::string_view { R"((module
+  (import "host" "twice" (func $twice (param i32) (result i32)))
+  (type $unary (func (param i32) (result i32)))
+  (table $t 2 funcref)
+  (elem (table $t) (i32.const 1) func $twice)
+  (func (param $element i32) (param $value i32) (result i32)
+    (call_indirect $t (type $unary) (local.get $value) (local.get $element))))
+)" };
+    auto options = InstanceOptions {};
+    options.imports = [](isoline::runtime::Store& store) {
+        auto const address =
+            store.addHostFunction(isoline::binary::FuncType { .params = { isoline::binary::I32 },
+                                                              .results = { isoline::binary::I32 } },
+                                  isoline::runtime::makeHostFunction(
+                                      [](isoline::runtime::HostContext& /*context*/,
+                                         std::span<Value const> arguments,
+                                         std::span<Value> results) noexcept -> std::expected<void, Abrupt> {
+                                          results[0] = I32 { 2 * std::get<I32>(arguments[0]).bits };
+                                          return {};
+                                      }));
+        REQUIRE(address.has_value());
+        return std::vector { isoline::runtime::ExternValue { .kind = isoline::binary::ExternKind::Func,
+                                                             .address = *address } };
+    };
+    auto const module = moduleOf(Wat);
+    for (auto const spectre: SpectreModes)
+    {
+        CAPTURE(static_cast<int>(spectre));
+        auto instance = compiled(module, options, CompileChoices { .spectre = spectre });
+        for (auto const element: { 0U, 1U, 2U })
+        {
+            INFO("element " << element);
+            auto const arguments = std::vector<Value> { I32 { element }, I32 { 21 } };
+            auto const called = instance->call(0, arguments);
+            auto const expected = runReference(module, 0, arguments, options).outcome;
+            INFO("compiled " << textOf(called) << " reference " << textOf(expected));
+            CHECK(called == expected);
+        }
+        CHECK(instance->call(0, std::vector<Value> { I32 { 1 }, I32 { 21 } })
+              == std::expected<std::vector<Value>, Abrupt> { std::vector<Value> { I32 { 42 } } });
+    }
 }

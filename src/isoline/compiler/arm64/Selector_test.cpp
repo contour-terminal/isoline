@@ -21,8 +21,10 @@
 
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/testing/Code.hpp>
+#include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
+#include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/arm64/Selector.hpp>
 #include <isoline/compiler/arm64/testing/Selection.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
@@ -49,8 +51,6 @@ using isoline::compiler::arm64::inverse;
 using isoline::compiler::arm64::isSelectionTableComplete;
 using isoline::compiler::arm64::Mnemonic;
 using isoline::compiler::arm64::opcodeOf;
-using isoline::compiler::arm64::PendingOperation;
-using isoline::compiler::arm64::PendingOperationTable;
 using isoline::compiler::arm64::Pseudo;
 using isoline::compiler::arm64::rowsByOperation;
 using isoline::compiler::arm64::RowsByOperation;
@@ -196,6 +196,7 @@ struct Example
     std::string name;         ///< What it is.
     ModuleBuilder module;     ///< Its module; function 0 is selected.
     SelectionOptions options; ///< How.
+    std::string_view wat {};  ///< Its module as text instead, when there is one.
 };
 
 /// Every numeric operation with rows: of a local; of two locals, a local and several constants, and as a
@@ -450,6 +451,48 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::CallStub: return { { "CallStub" }, { "TrapIfPending" } };
         case EmitterKind::TrapIf: return { { "TrapIf" } };
         case EmitterKind::TrapIfSubject: return { { "TrapIfSubject" } };
+        case EmitterKind::CheckMemory:
+            return { { "MoveConstant" }, { "AddExtendedX", "AddsX" }, { "SubsX" }, { "TrapIf" } };
+        case EmitterKind::GuardAddress:
+        case EmitterKind::InBoundsAddress: return { { "AddImmediateX", "AddX" } };
+        case EmitterKind::Load:
+        case EmitterKind::Store: {
+            // One of the forms of its table, addressed as its parameter says.
+            auto const isRegisterOffset =
+                static_cast<isoline::compiler::arm64::AccessAddress>(emitter.parameter)
+                == isoline::compiler::arm64::AccessAddress::RegisterOffset;
+            auto forms = std::vector<std::string_view> {};
+            auto const add = [&](Mnemonic unscaled, Mnemonic registerOffset) {
+                forms.push_back(encodingRow(isRegisterOffset ? registerOffset : unscaled).name);
+            };
+            if (emitter.kind == EmitterKind::Load)
+                for (auto const& entry: isoline::compiler::arm64::LoadFormTable)
+                    add(entry.unscaled, entry.registerOffset);
+            else
+                for (auto const& entry: isoline::compiler::arm64::StoreFormTable)
+                    add(entry.unscaled, entry.registerOffset);
+            return { forms };
+        }
+        case EmitterKind::MemoryBase:
+        case EmitterKind::MemoryBound:
+        case EmitterKind::TableSize:
+        case EmitterKind::LoadGlobal:
+        case EmitterKind::StoreGlobal: return { { "LdrX" } };
+        case EmitterKind::CheckTable:
+            return { { "SubsX" }, { "TrapIf", "TrapIfSubject" }, { "AddShiftedX" } };
+        case EmitterKind::LoadTableElement:
+            return { { "LdurB" }, { "OrrShiftedW" }, { "LdurW" }, { "OrrShiftedX" } };
+        case EmitterKind::StoreTableElement: return { { "SturB" }, { "UbfmX" }, { "SturW" } };
+        case EmitterKind::CheckDispatch:
+            return {
+                { "UbfmX" }, { "SubsX" }, { "TrapIf", "TrapIfSubject" }, { "LdrXRegister" }, { "MaddX" }
+            };
+        case EmitterKind::LoadDispatchType:
+        case EmitterKind::TypeId: return { { "LdrW", "LdrWRegister" } };
+        case EmitterKind::RefNull: return { { "MoveConstant" } };
+        case EmitterKind::RefFunc: return { { "MoveConstant" }, { "OrrShiftedX" } };
+        case EmitterKind::RefIsNull: return { { "AndsImmediateX" }, { "CsincW" } };
+        case EmitterKind::CallIndirect: return { { "CallDispatched" }, { "RestoreInstanceContext" } };
         case EmitterKind::Switch: return { { "Switch" } };
         case EmitterKind::Return: return { { "Return" } };
         case EmitterKind::Trap: return { { "Trap" } };
@@ -485,9 +528,31 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::CallStub:
         case EmitterKind::TrapIf:
         case EmitterKind::TrapIfSubject:
+        case EmitterKind::CheckMemory:
+        case EmitterKind::GuardAddress:
+        case EmitterKind::InBoundsAddress:
+        case EmitterKind::MemoryBase:
+        case EmitterKind::MemoryBound:
+        case EmitterKind::CheckTable:
+        case EmitterKind::LoadTableElement:
+        case EmitterKind::StoreTableElement:
+        case EmitterKind::TableSize:
+        case EmitterKind::CheckDispatch:
+        case EmitterKind::LoadDispatchType:
+        case EmitterKind::TypeId:
+        case EmitterKind::RefNull:
+        case EmitterKind::RefFunc:
+        case EmitterKind::RefIsNull:
+        case EmitterKind::LoadGlobal:
+        case EmitterKind::StoreGlobal:
+        case EmitterKind::CallIndirect:
         case EmitterKind::Switch:
         case EmitterKind::Return:
         case EmitterKind::Trap: return emitters::special(emitter.kind);
+        case EmitterKind::Load:
+        case EmitterKind::Store:
+            return emitters::access(emitter.kind,
+                                    static_cast<isoline::compiler::arm64::AccessAddress>(emitter.parameter));
         case EmitterKind::UnaryPair:
         case EmitterKind::Remainder:
         case EmitterKind::ArithmeticImmediate:
@@ -621,6 +686,73 @@ std::vector<Example> frameExamples()
     return result;
 }
 
+/// One example per row of the memories', the tables', the references' and the globals' (P6 Task 11), as
+/// text: every load and store form, both addressings, both address types, the passes' guards.
+std::vector<Example> memoryExamples()
+{
+    auto const unclamped = SelectionOptions { .spectre = isoline::compiler::SpectreGuard::Disabled };
+    auto const optimized =
+        SelectionOptions { .optimization = isoline::compiler::arm64::testing::Optimization::Passes };
+    auto result = std::vector<Example> {};
+    // Every load and store form at offset 8, [pointer, #−size]; at offset 0 unclamped, [base, index].
+    constexpr auto EveryAccess = std::string_view { R"((module (memory 1)
+  (func (param i32)
+    (drop (i32.load8_u offset=8 (local.get 0))) (drop (i32.load8_s offset=8 (local.get 0)))
+    (drop (i32.load16_u offset=8 (local.get 0))) (drop (i32.load16_s offset=8 (local.get 0)))
+    (drop (i32.load offset=8 (local.get 0)))
+    (drop (i64.load8_u offset=8 (local.get 0))) (drop (i64.load8_s offset=8 (local.get 0)))
+    (drop (i64.load16_u offset=8 (local.get 0))) (drop (i64.load16_s offset=8 (local.get 0)))
+    (drop (i64.load32_u offset=8 (local.get 0))) (drop (i64.load32_s offset=8 (local.get 0)))
+    (drop (i64.load offset=8 (local.get 0)))
+    (drop (f32.load offset=8 (local.get 0))) (drop (f64.load offset=8 (local.get 0)))
+    (i32.store8 offset=8 (local.get 0) (i32.const 1)) (i32.store16 offset=8 (local.get 0) (i32.const 1))
+    (i32.store offset=8 (local.get 0) (i32.const 1))
+    (i64.store8 offset=8 (local.get 0) (i64.const 1)) (i64.store16 offset=8 (local.get 0) (i64.const 1))
+    (i64.store32 offset=8 (local.get 0) (i64.const 1)) (i64.store offset=8 (local.get 0) (i64.const 1))
+    (f32.store offset=8 (local.get 0) (f32.const 1)) (f64.store offset=8 (local.get 0) (f64.const 1))))
+)" };
+    constexpr auto AtOffsetZero = std::string_view { R"((module (memory 1)
+  (func (param i32) (drop (i32.load (local.get 0))) (i64.store (local.get 0) (i64.const 1))))
+)" };
+    result.push_back({ "every access", {}, {}, EveryAccess });
+    result.push_back({ "accesses at offset 0, unclamped", {}, unclamped, AtOffsetZero });
+    result.push_back(
+        { "a memory64 access",
+          {},
+          {},
+          R"((module (memory i64 1) (func (param i64) (drop (i32.load offset=4 (local.get 0))))))" });
+    // A second access the first's check covers takes its address through guardAddress; a constant one within
+    // the minimum is inBoundsAddress.
+    result.push_back({ "the passes' guards",
+                       {},
+                       optimized,
+                       R"((module (memory 1) (func (param i32)
+  (drop (i32.load offset=4 (local.get 0))) (drop (i32.load8_u offset=6 (local.get 0)))
+  (drop (i32.load (i32.const 16))))))" });
+    result.push_back({ "another memory's base and bound",
+                       {},
+                       {},
+                       R"((module (memory 1) (memory $second 1)
+  (func (param i32) (drop (i32.load $second (local.get 0))))))" });
+    result.push_back(
+        { "tables, references and globals",
+          {},
+          {},
+          R"((module (table 2 funcref) (global $g (mut i32) (i32.const 0)) (global $r (mut funcref) (ref.null func))
+  (elem declare func 0)
+  (func (param i32)
+    (table.set (local.get 0) (table.get (local.get 0)))
+    (drop (table.size)) (drop (ref.is_null (ref.func 0))) (drop (ref.null func))
+    (global.set $g (global.get $g)) (global.set $r (global.get $r))))
+)" });
+    result.push_back({ "call_indirect",
+                       {},
+                       {},
+                       R"((module (type $t (func)) (table 1 funcref)
+  (func (param i32) (call_indirect (type $t) (local.get 0)))))" });
+    return result;
+}
+
 /// NZCV after a comparison of two floats in @p order (fcmp's): less, equal, greater, or unordered.
 struct Flags
 {
@@ -703,30 +835,19 @@ TEST_CASE("Arm64Selector.tableIsComplete")
 {
     STATIC_CHECK(isSelectionTableComplete());
     CHECK(SelectionRowCount == SelectionTable.size());
-    for (auto const& pending: PendingOperationTable)
-    {
-        INFO(isoline::compiler::intermediate::nameOf(pending.operation));
-        CHECK(pending.owner == 11);
-    }
-    // Every operation either has rows, its baseline last, or stands pending: never both, never neither.
+    // Every operation has rows, its baseline last (Task 11 emptied the table of pending operations).
     for (auto const operation:
          std::views::iota(std::size_t { 0 }, isoline::compiler::intermediate::OperationCount))
     {
         auto const& range = RowsByOperation[operation];
-        auto const isPending = std::ranges::any_of(PendingOperationTable, [&](PendingOperation const& entry) {
-            return static_cast<std::size_t>(entry.operation) == operation;
-        });
         INFO(isoline::compiler::intermediate::nameOf(static_cast<Operation>(operation)));
-        CHECK(isPending == (range.begin == range.end));
-        if (range.begin != range.end)
-        {
-            CHECK(SelectionTable[range.end - 1].requirement == MachineCpuFeatures {});
-            CHECK(SelectionTable[range.end - 1].pattern == isoline::compiler::arm64::Pattern::Any);
-        }
+        REQUIRE(range.begin != range.end);
+        CHECK(SelectionTable[range.end - 1].requirement == MachineCpuFeatures {});
+        CHECK(SelectionTable[range.end - 1].pattern == isoline::compiler::arm64::Pattern::Any);
     }
     auto const table = std::vector<SelectionRow>(SelectionTable.begin(), SelectionTable.end());
     // The same check at run time, over a copy: complete as it is.
-    CHECK(isSelectionTableComplete(table, rowsByOperation(table), PendingOperationTable));
+    CHECK(isSelectionTableComplete(table, rowsByOperation(table)));
     // Every row's emitter is exactly what its spelling in Selection.def gives: no field set by hand.
     for (auto const& row: table)
     {
@@ -738,35 +859,24 @@ TEST_CASE("Arm64Selector.tableIsComplete")
     {
         auto broken = table;
         std::swap(broken[1], broken[5]);
-        CHECK_FALSE(isSelectionTableComplete(broken, rowsByOperation(broken), PendingOperationTable));
+        CHECK_FALSE(isSelectionTableComplete(broken, rowsByOperation(broken)));
     }
     SECTION("an operation's baseline row gated")
     {
         auto broken = table;
         auto const& range = RowsByOperation[static_cast<std::size_t>(Operation::I32Ctz)];
         broken[range.end - 1].requirement = AllFeatures;
-        CHECK_FALSE(isSelectionTableComplete(broken, rowsByOperation(broken), PendingOperationTable));
+        CHECK_FALSE(isSelectionTableComplete(broken, rowsByOperation(broken)));
     }
-    SECTION("an operation both pending and with rows")
+    SECTION("an operation without rows")
     {
-        auto pending =
-            std::vector<PendingOperation>(PendingOperationTable.begin(), PendingOperationTable.end());
-        pending.insert(pending.begin(), PendingOperation { .operation = Operation::I32Const, .owner = 9 });
-        CHECK_FALSE(isSelectionTableComplete(table, rowsByOperation(table), pending));
-    }
-    SECTION("an operation neither pending nor with rows")
-    {
-        auto pending =
-            std::vector<PendingOperation>(PendingOperationTable.begin(), PendingOperationTable.end());
-        pending.erase(pending.begin());
-        CHECK_FALSE(isSelectionTableComplete(table, rowsByOperation(table), pending));
-    }
-    SECTION("the pending table out of order")
-    {
-        auto pending =
-            std::vector<PendingOperation>(PendingOperationTable.begin(), PendingOperationTable.end());
-        std::swap(pending[0], pending[1]);
-        CHECK_FALSE(isSelectionTableComplete(table, rowsByOperation(table), pending));
+        // ref.is_null's one row taken out: every other row moves up one.
+        auto const& range = RowsByOperation[static_cast<std::size_t>(Operation::RefIsNull)];
+        auto broken = table;
+        broken.erase(broken.begin() + range.begin);
+        for (auto const index: std::views::iota(std::size_t { 0 }, broken.size()))
+            broken[index].row = static_cast<isoline::compiler::arm64::SelectionRowId>(index);
+        CHECK_FALSE(isSelectionTableComplete(broken, rowsByOperation(broken)));
     }
 }
 
@@ -778,10 +888,14 @@ TEST_CASE("Arm64Selector.everyRowIsExercised")
     auto all = numericExamples();
     std::ranges::move(foldingExamples(), std::back_inserter(all));
     std::ranges::move(frameExamples(), std::back_inserter(all));
+    std::ranges::move(memoryExamples(), std::back_inserter(all));
     for (auto const& example: all)
     {
         INFO(example.name);
-        auto selected = selectOf(example.module, example.options);
+        auto selected =
+            example.wat.empty()
+                ? selectOf(example.module, example.options)
+                : selectOf(isoline::compiler::arm64::testing::bytesOf(example.wat), example.options);
         auto const names = namesOf(*selected->function);
         INFO(joined(names));
         for (auto const index: std::views::iota(std::size_t { 0 }, SelectionRowCount))
@@ -1160,15 +1274,8 @@ TEST_CASE("Arm64Selector.csscRowsFallBack")
     }
 }
 
-TEST_CASE("Arm64Selector.pendingOperationsAreRefused")
+TEST_CASE("Arm64Selector.argumentsPastEightArriveOnTheStack")
 {
-    SECTION("an operation a later task selects")
-    {
-        // ref.null func, ref.is_null: Task 11's.
-        auto const selected = trySelect(moduleOf(I32, I32, code({ { 0xD0, 0x70, 0xD1 }, drop() })));
-        REQUIRE_FALSE(selected.has_value());
-        CHECK(selected.error().code == CompileErrorCode::UnsupportedTarget);
-    }
     SECTION("an argument on the stack is loaded from the caller's frame")
     {
         auto const module = isoline::compiler::translation::testing::oneFunction(

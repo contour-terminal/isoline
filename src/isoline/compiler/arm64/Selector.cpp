@@ -392,8 +392,9 @@ namespace
     /// Whether an instruction is emitted by its own row or by a later instruction's.
     enum class Coverage : uint8_t
     {
-        Emitted, ///< Selected by its own row.
-        Folded,  ///< Folded into a later instruction's row: emitted by it.
+        Emitted,       ///< Selected by its own row.
+        Folded,        ///< Folded into a later instruction's row: emitted by it.
+        AddressFolded, ///< A checkMemory emitted by its own row, its address formed by its one access.
     };
 
     /// The most instructions, and the most constants read as immediates, one row folds.
@@ -406,7 +407,8 @@ namespace
         std::array<std::optional<uint32_t>, MaximumFolded> folded {};    ///< Emitted by this row.
         std::array<std::optional<ValueId>, MaximumFolded> immediates {}; ///< Read as immediates.
         std::optional<uint32_t>
-            compareRow {}; ///< folded[0]'s row, when it is a comparison whose flags it sets.
+            compareRow {};                  ///< folded[0]'s row, when it is a comparison whose flags it sets.
+        std::optional<uint32_t> address {}; ///< The checkMemory whose address the row forms itself.
     };
 
     /// A single-bit test a BitTestIntoBranch row branches on.
@@ -476,11 +478,6 @@ namespace
                 _resultTypes.push_back(typeOf(result));
         }
 
-        [[nodiscard]] static std::unexpected<CompileError> unsupported()
-        {
-            return std::unexpected { CompileError { .code = CompileErrorCode::UnsupportedTarget } };
-        }
-
         /// Every phase's poll, one count across them: every CancellationInterval units of work, the
         /// instruction at @p index and its operands and immediates the work it counts.
         [[nodiscard]] std::expected<void, CompileError> poll(uint32_t index)
@@ -496,7 +493,7 @@ namespace
         }
 
         /// Every value's definition and use count, every instruction's block and position, and every block's
-        /// incoming edges; UnsupportedTarget for an operation PendingOperationTable still holds.
+        /// incoming edges.
         [[nodiscard]] std::expected<void, CompileError> countUses()
         {
             // The entry block is also entered from the machine function's own entry, which passes the
@@ -511,9 +508,6 @@ namespace
                     if (auto polled = poll(index); !polled)
                         return polled;
                     auto const& instruction = _function.instruction(index);
-                    auto const& range = _ranges[static_cast<std::size_t>(instruction.operation)];
-                    if (range.begin == range.end)
-                        return unsupported();
                     _position[index] = static_cast<uint32_t>(position);
                     _blockOf[index] = block;
                     for (auto const value: _function.operands(instruction.operands))
@@ -725,6 +719,17 @@ namespace
                     if (isAtFunctionEntry(index))
                         return Match {};
                     return std::nullopt;
+                case Pattern::RegisterOffsetAccess: {
+                    // The pointer an unclamped check of offset 0 forms is base + index + size, which the
+                    // access takes back by −size; [base, index] is the same address in one instruction.
+                    auto const check = definitionOf(operands[0]);
+                    if (_context.config.spectre != SpectreGuard::Disabled || !check
+                        || _function.instruction(*check).operation != Operation::CheckMemory
+                        || immediatesOf(*check)[1] != 0 || _uses[std::to_underlying(operands[0])] != 1
+                        || _blockOf[*check] != _blockOf[index])
+                        return std::nullopt;
+                    return Match { .address = check };
+                }
             }
             return std::nullopt; // uncovered(pattern-without-case)
         }
@@ -819,6 +824,8 @@ namespace
                     for (auto const constant: match.immediates)
                         if (constant)
                             ++_foldedUses[std::to_underlying(*constant)];
+                    if (match.address)
+                        _coverage[*match.address] = Coverage::AddressFolded;
                     if (match.compareRow)
                         _rows[*match.folded[0]] = *match.compareRow;
                 }
@@ -1118,6 +1125,26 @@ namespace
                 case EmitterKind::CallStub:
                 case EmitterKind::TrapIf:
                 case EmitterKind::TrapIfSubject:
+                case EmitterKind::CheckMemory:
+                case EmitterKind::GuardAddress:
+                case EmitterKind::InBoundsAddress:
+                case EmitterKind::Load:
+                case EmitterKind::Store:
+                case EmitterKind::MemoryBase:
+                case EmitterKind::MemoryBound:
+                case EmitterKind::CheckTable:
+                case EmitterKind::LoadTableElement:
+                case EmitterKind::StoreTableElement:
+                case EmitterKind::TableSize:
+                case EmitterKind::CheckDispatch:
+                case EmitterKind::LoadDispatchType:
+                case EmitterKind::TypeId:
+                case EmitterKind::RefNull:
+                case EmitterKind::RefFunc:
+                case EmitterKind::RefIsNull:
+                case EmitterKind::LoadGlobal:
+                case EmitterKind::StoreGlobal:
+                case EmitterKind::CallIndirect:
                 case EmitterKind::Switch:
                 case EmitterKind::Return:
                 case EmitterKind::Trap:
@@ -1425,39 +1452,125 @@ namespace
             return values;
         }
 
-        /// The dispatch row of function address @p address: chunk address >> log2(DispatchChunkRows) of the
-        /// execution state's dispatch view, row address % DispatchChunkRows in it.
-        [[nodiscard]] VirtualRegister dispatchRowOf(VirtualRegister address)
+        /// The store's dispatch view, through the execution state.
+        [[nodiscard]] VirtualRegister dispatchView()
         {
-            static_assert(std::has_single_bit(runtime::DispatchChunkRows));
-            constexpr auto ChunkShift = std::countr_zero(runtime::DispatchChunkRows);
             auto const view = _writer.create(RegisterClass::General);
             _writer.emit(Mnemonic::LdrX, { _writer.def(view), stateAt(ExecutionStateField::Dispatch) });
-            auto const chunks = _writer.create(RegisterClass::General);
-            _writer.emit(
-                Mnemonic::LdrX,
-                { _writer.def(chunks),
-                  _writer.at(view, static_cast<int64_t>(layoutOf(DispatchViewField::Chunks).offset)) });
-            // lsr #k is ubfm #k, #63.
-            auto const chunk = _writer.create(RegisterClass::General);
-            _writer.emit(Mnemonic::UbfmX,
-                         { _writer.def(chunk), _writer.use(address), immediate(ChunkShift), immediate(63) });
-            auto const rows = _writer.create(RegisterClass::General);
-            _writer.emit(Mnemonic::LdrXRegister, { _writer.def(rows), _writer.indexed(chunks, chunk, 8) });
-            // The row within the chunk, times the row's size, plus the chunk's rows.
-            auto const within = _writer.create(RegisterClass::General);
-            _writer.emit(
-                Mnemonic::UbfmX,
-                { _writer.def(within), _writer.use(address), immediate(0), immediate(ChunkShift - 1) });
-            auto const size = _writer.create(RegisterClass::General);
-            _writer.emit(Pseudo::MoveConstant,
-                         { _writer.def(size),
-                           immediate(static_cast<int64_t>(sizeof(runtime::FunctionDispatch))),
-                           immediate(std::to_underlying(OperandWidth::X64)) });
+            return view;
+        }
+
+        // --- Memories, tables, references and globals (P6 Task 11)
+        // ---------------------------------------------------------------------------------------------
+
+        /// The instance context's @p field, a pointer: [x27, #offset].
+        [[nodiscard]] VirtualRegister contextPointer(InstanceContextField field)
+        {
             auto const pointer = _writer.create(RegisterClass::General);
-            _writer.emit(Mnemonic::MaddX,
-                         { _writer.def(pointer), _writer.use(within), _writer.use(size), _writer.use(rows) });
+            _writer.emit(Mnemonic::LdrX, { _writer.def(pointer), contextAt(field) });
             return pointer;
+        }
+
+        /// Entry @p entry of the array of pointers the instance context's @p field points at: a memory's or a
+        /// table's view, a global's cell.
+        [[nodiscard]] VirtualRegister pointerAt(InstanceContextField field, uint64_t entry)
+        {
+            return loadField(_writer, contextPointer(field), entry * sizeof(void*), sizeof(void*));
+        }
+
+        /// The bias of memory pointer @p pointer: the size of the checkMemory at the root of its guardAddress
+        /// chain, 0 for an inBoundsAddress (Lowering.hpp: an access reaches its address by −bias).
+        [[nodiscard]] uint64_t pointerBiasOf(ValueId pointer) const
+        {
+            auto value = pointer;
+            while (true)
+            {
+                auto const definition = definitionOf(value);
+                // GuardedUseTable: an access's pointer comes from its guard, through guardAddress only.
+                Require(definition.has_value());
+                switch (_function.instruction(*definition).operation)
+                {
+                    case Operation::CheckMemory: return immediatesOf(*definition)[2];
+                    case Operation::InBoundsAddress: return 0;
+                    case Operation::GuardAddress: value = operandsOf(*definition)[0]; break;
+                    default: Require(false); return 0; // uncovered(unguarded-pointer)
+                }
+            }
+        }
+
+        /// The address of the access at @p index as its row's @p address says: [pointer, #−bias], or the
+        /// [base, index] of the checkMemory that left it its address (uxtw for a 32-bit memory's index).
+        [[nodiscard]] MachineOperand accessAddressOf(uint32_t index, AccessAddress address)
+        {
+            auto const pointer = operandsOf(index)[0];
+            if (address == AccessAddress::Unscaled)
+                return _writer.at(registerOf(pointer), -static_cast<int64_t>(pointerBiasOf(pointer)));
+            auto const check = definitionOf(pointer);
+            Require(check.has_value() && _coverage[*check] == Coverage::AddressFolded);
+            auto const checked = operandsOf(*check);
+            return machine::MemoryOperand { .base = _machine.name(registerOf(checked[1])),
+                                            .index = _machine.name(registerOf(checked[0])),
+                                            .extension = _function.typeOf(checked[0]) == Type::I32
+                                                             ? machine::IndexExtension::ZeroExtend32
+                                                             : machine::IndexExtension::None };
+        }
+
+        /// The load or store at @p index, of its LoadFormTable or StoreFormTable form, at its row's address.
+        void emitAccess(Emission const& emitter, uint32_t index)
+        {
+            auto const immediates = immediatesOf(index);
+            auto const address = static_cast<AccessAddress>(emitter.parameter);
+            auto const size = static_cast<uint8_t>(immediates[1]);
+            if (emitter.kind == EmitterKind::Load)
+            {
+                auto const& form = loadFormOf(static_cast<Type>(immediates[3]),
+                                              size,
+                                              static_cast<intermediate::Extension>(immediates[2]));
+                auto const mnemonic =
+                    address == AccessAddress::Unscaled ? form.unscaled : form.registerOffset;
+                auto const result = resultOf(index);
+                _writer.emit(mnemonic, { _writer.def(result), accessAddressOf(index, address) });
+                return;
+            }
+            auto const value = operandsOf(index)[1];
+            auto const& form = storeFormOf(_function.typeOf(value), size);
+            auto const mnemonic = address == AccessAddress::Unscaled ? form.unscaled : form.registerOffset;
+            _writer.emit(mnemonic, { use(value), accessAddressOf(index, address) });
+        }
+
+        /// The cell of global @p global and the value it moves: loaded into a new register of the
+        /// loadGlobal's type, or stored from storeGlobal's operand. A value at its own width in word 0, a Ref
+        /// in both words (refWordFromCellOf(), refWordToCellOf()).
+        void emitGlobal(EmitterKind kind, uint32_t index)
+        {
+            auto const immediates = immediatesOf(index);
+            auto const cell = pointerAt(InstanceContextField::Globals, immediates[0]);
+            auto const isLoad = kind == EmitterKind::LoadGlobal;
+            auto const type =
+                isLoad ? static_cast<Type>(immediates[1]) : _function.typeOf(operandsOf(index)[0]);
+            auto const value = isLoad ? resultOf(index) : registerOf(operandsOf(index)[0]);
+            if (type != Type::Ref)
+            {
+                auto const& forms = valueFormOf(type);
+                if (isLoad)
+                    _writer.emit(forms.load, { _writer.def(value), _writer.at(cell) });
+                else
+                    _writer.emit(forms.store, { _writer.use(value), _writer.at(cell) });
+                return;
+            }
+            auto const low = _writer.create(RegisterClass::General);
+            auto const high = _writer.create(RegisterClass::General);
+            auto const reg = [&](RefRegister which, machine::OperandRole role) -> MachineOperand {
+                auto const name = std::array { value, low, high }[std::to_underlying(which)];
+                return machine::RegisterOperand { .name = _machine.name(name), .role = role };
+            };
+            auto const emit = [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) {
+                _writer.emit(mnemonic, operands);
+            };
+            if (isLoad)
+                refWordFromCellOf(emit, reg, _writer.at(cell), _writer.at(cell, sizeof(uint64_t)));
+            else
+                refWordToCellOf(emit, reg, _writer.at(cell), _writer.at(cell, sizeof(uint64_t)));
         }
 
         /// The results of a Return at @p index to the internal result registers and the caller's area, then
@@ -1794,7 +1907,7 @@ namespace
                     { _writer.def(address),
                       _writer.at(functions,
                                  static_cast<int64_t>(immediatesOf(index)[0] * sizeof(runtime::FuncAddr))) });
-                auto const rowPointer = dispatchRowOf(address);
+                auto const rowPointer = arm64::dispatchRowOf(_writer, dispatchView(), address);
                 auto const arguments = callArguments(index, 0);
                 auto const results = resultTypesOf(index);
                 defineAll(index, callThroughRow(rowPointer, address, arguments, results));
@@ -1831,6 +1944,168 @@ namespace
                 return;
             case EmitterKind::TrapIf: emitTrapIf(index, Pseudo::TrapIf); return;
             case EmitterKind::TrapIfSubject: emitTrapIf(index, Pseudo::TrapIfSubject); return;
+            case EmitterKind::CheckMemory: {
+                auto const immediates = immediatesOf(index);
+                auto const check = MemoryCheck { .index = registerOf(operands[0]),
+                                                 .base = registerOf(operands[1]),
+                                                 .bound = registerOf(operands[2]),
+                                                 .offset = immediates[1],
+                                                 .size = immediates[2],
+                                                 .spectre = _context.config.spectre,
+                                                 .address = _coverage[index] == Coverage::AddressFolded
+                                                                ? AddressUse::FoldedIntoUser
+                                                                : AddressUse::Formed };
+                auto const pointer = _function.typeOf(operands[0]) == Type::I32
+                                         ? checkMemory32(_writer, check)
+                                         : checkMemory64(_writer, check);
+                if (pointer)
+                    define(index, *pointer);
+            }
+                return;
+            case EmitterKind::GuardAddress:
+                define(
+                    index,
+                    guardAddress(
+                        _writer, registerOf(operands[0]), immediatesOf(index)[0], _context.config.spectre));
+                return;
+            case EmitterKind::InBoundsAddress:
+                define(index, inBoundsAddress(_writer, registerOf(operands[0]), immediatesOf(index)[1]));
+                return;
+            case EmitterKind::Load:
+            case EmitterKind::Store: emitAccess(emitter, index); return;
+            case EmitterKind::MemoryBase:
+            case EmitterKind::MemoryBound: {
+                auto const field =
+                    emitter.kind == EmitterKind::MemoryBase ? MemoryViewField::Base : MemoryViewField::Bytes;
+                define(index,
+                       loadField(_writer,
+                                 pointerAt(InstanceContextField::Memories, immediatesOf(index)[0]),
+                                 layoutOf(field).offset,
+                                 layoutOf(field).size));
+            }
+                return;
+            case EmitterKind::CheckTable: {
+                auto const immediates = immediatesOf(index);
+                auto const view = pointerAt(InstanceContextField::Tables, immediates[0]);
+                auto const fieldOf = [&](TableViewField field) {
+                    return loadField(_writer, view, layoutOf(field).offset, layoutOf(field).size);
+                };
+                define(index,
+                       checkTable(_writer,
+                                  TableCheck { .index = registerOf(operands[0]),
+                                               .indexType = _function.typeOf(operands[0]),
+                                               .data = fieldOf(TableViewField::Data),
+                                               .size = fieldOf(TableViewField::Size),
+                                               .code = static_cast<runtime::TrapCode>(immediates[1]),
+                                               .spectre = _context.config.spectre }));
+            }
+                return;
+            case EmitterKind::LoadTableElement:
+            case EmitterKind::StoreTableElement: {
+                auto const immediates = immediatesOf(index);
+                auto const offsets = RefOffsets { .kind = static_cast<int64_t>(immediates[1]),
+                                                  .heapKind = static_cast<int64_t>(immediates[2]),
+                                                  .heapTypeIndex = static_cast<int64_t>(immediates[3]),
+                                                  .address = static_cast<int64_t>(immediates[4]) };
+                if (emitter.kind == EmitterKind::LoadTableElement)
+                    define(index, loadRef(_writer, registerOf(operands[0]), offsets));
+                else
+                    storeRef(_writer, registerOf(operands[0]), registerOf(operands[1]), offsets);
+            }
+                return;
+            case EmitterKind::TableSize:
+                define(index,
+                       loadField(_writer,
+                                 pointerAt(InstanceContextField::Tables, immediatesOf(index)[0]),
+                                 layoutOf(TableViewField::Size).offset,
+                                 layoutOf(TableViewField::Size).size));
+                return;
+            case EmitterKind::CheckDispatch:
+                define(index,
+                       checkDispatch(
+                           _writer,
+                           DispatchCheck { .reference = registerOf(operands[0]),
+                                           .index = registerOf(operands[1]),
+                                           .indexType = _function.typeOf(operands[1]),
+                                           .view = dispatchView(),
+                                           .code = static_cast<runtime::TrapCode>(immediatesOf(index)[0]),
+                                           .spectre = _context.config.spectre }));
+                return;
+            case EmitterKind::LoadDispatchType:
+                define(index,
+                       loadField(_writer,
+                                 registerOf(operands[0]),
+                                 layoutOf(FunctionDispatchField::TypeId).offset,
+                                 layoutOf(FunctionDispatchField::TypeId).size));
+                return;
+            case EmitterKind::TypeId:
+                define(index,
+                       loadField(_writer,
+                                 contextPointer(InstanceContextField::TypeIds),
+                                 immediatesOf(index)[0] * sizeof(runtime::TypeId),
+                                 sizeof(runtime::TypeId)));
+                return;
+            case EmitterKind::RefNull:
+                _writer.emit(Pseudo::MoveConstant,
+                             { _writer.def(resultOf(index)),
+                               immediate(static_cast<int64_t>(
+                                   uint64_t { std::to_underlying(runtime::RefKind::Null) }
+                                   | (immediatesOf(index)[0] << intermediate::RefWordHeapKindShift))),
+                               immediate(std::to_underlying(OperandWidth::X64)) });
+                return;
+            case EmitterKind::RefFunc: {
+                auto const address = loadField(_writer,
+                                               contextPointer(InstanceContextField::Functions),
+                                               immediatesOf(index)[0] * sizeof(runtime::FuncAddr),
+                                               sizeof(runtime::FuncAddr));
+                auto const kinds = _writer.create(RegisterClass::General);
+                _writer.emit(Pseudo::MoveConstant,
+                             { _writer.def(kinds),
+                               immediate(static_cast<int64_t>(
+                                   uint64_t { std::to_underlying(runtime::RefKind::Func) }
+                                   | (uint64_t { std::to_underlying(binary::AbstractHeapType::Func) }
+                                      << intermediate::RefWordHeapKindShift))),
+                               immediate(std::to_underlying(OperandWidth::X64)) });
+                _writer.emit(Mnemonic::OrrShiftedX,
+                             { _writer.def(resultOf(index)),
+                               _writer.use(kinds),
+                               _writer.use(address),
+                               immediate(0),
+                               immediate(intermediate::RefWordAddressShift) });
+            }
+                return;
+            case EmitterKind::RefIsNull: {
+                static_assert(std::to_underlying(runtime::RefKind::Null) == 0, "a null Ref's kind byte is 0");
+                // tst of the kind byte (ands into the zero register), then cset eq: csinc of the zero
+                // register on ne.
+                _writer.emit(Mnemonic::AndsImmediateX,
+                             { zeroRegister(machine::OperandRole::Def), use(operands[0]), immediate(0xFF) });
+                _writer.emit(Mnemonic::CsincW,
+                             { _writer.def(resultOf(index)),
+                               zeroRegister(machine::OperandRole::Use),
+                               zeroRegister(machine::OperandRole::Use),
+                               conditionOperand(ConditionCode::NotEqual) });
+            }
+                return;
+            case EmitterKind::LoadGlobal:
+            case EmitterKind::StoreGlobal: emitGlobal(emitter.kind, index); return;
+            case EmitterKind::CallIndirect: {
+                // Its first operand is checkDispatch's row (GuardedUseTable), and the function address is the
+                // reference's that checkDispatch checked.
+                auto const check = definitionOf(operands[0]);
+                Require(check.has_value()
+                        && _function.instruction(*check).operation == Operation::CheckDispatch);
+                auto const address = _writer.create(RegisterClass::General);
+                _writer.emit(Mnemonic::UbfmX,
+                             { _writer.def(address),
+                               use(operandsOf(*check)[0]),
+                               immediate(intermediate::RefWordAddressShift),
+                               immediate(63) });
+                auto const arguments = callArguments(index, 1);
+                auto const results = resultTypesOf(index);
+                defineAll(index, callThroughRow(registerOf(operands[0]), address, arguments, results));
+            }
+                return;
             case EmitterKind::Jump: {
                 auto const labels = edgesOf(index);
                 _writer.emit(emitter.form, { labelOf(labels[0]) });

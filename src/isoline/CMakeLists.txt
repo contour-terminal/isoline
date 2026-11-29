@@ -560,6 +560,7 @@ if(ISOLINE_TESTING)
         "Arm64Hardening"
         "Arm64Instructions"
         "Arm64Lowering"
+        "Arm64Memory|300"
         "Arm64Registers"
         "Arm64Selector"
         "Arm64Target|300"

@@ -2,8 +2,7 @@
 //
 // arm64's instruction selection table: one row per way of selecting an operation, grouped by root operation in
 // Operations.def's order and tried in table order (Selector.hpp generates the enumerator and the row from
-// each). Adding a pattern or a feature-gated form is adding a row here; an operation without rows yet stands in
-// PendingSelection.def until its task moves it here.
+// each). Adding a pattern or a feature-gated form is adding a row here; every operation has rows.
 //
 //   ISOLINE_ARM64_SELECTION(Name, RootOperation, Pattern, Requires, Cost, Emitter)
 //
@@ -12,7 +11,7 @@
 // - Pattern: what it asks of the operands (Pattern): Any, RhsArithmeticImmediate, RhsLogicalImmediate,
 //   RhsShiftImmediate, RhsShiftedRegister, MultiplyAccumulate, BitTestIntoBranch, ZeroTestIntoBranch,
 //   CompareIntoBranch, FloatCompareIntoBranch, CompareIntoSelect, FunctionEntry (the entry's poll or charge,
-//   which the prologue runs before the frame).
+//   which the prologue runs before the frame), RegisterOffsetAccess (an unclamped access at offset 0).
 // - Requires: the CPU features the row needs (Cssc), or Baseline. Every operation's last row is its baseline:
 //   Baseline and Any, which every gated or folding row falls back to.
 // - Cost: about how many instructions it emits, for the statistics.
@@ -223,6 +222,27 @@ ISOLINE_ARM64_SELECTION(I64TruncSatF64U,    I64TruncSatF64U,   Any,             
 ISOLINE_ARM64_SELECTION(SelectCompare,      Select,            CompareIntoSelect,      Baseline, 2,  special(CompareSelect))
 ISOLINE_ARM64_SELECTION(Select,             Select,            Any,                    Baseline, 2,  pair(Select, SubsImmediateW, SubsImmediateW))
 ISOLINE_ARM64_SELECTION(CanonicalizeNan,    CanonicalizeNan,   Any,                    Baseline, 4,  special(CanonicalizeNan))
+ISOLINE_ARM64_SELECTION(CheckMemory,        CheckMemory,       Any,                    Baseline, 7,  special(CheckMemory))
+ISOLINE_ARM64_SELECTION(GuardAddress,       GuardAddress,      Any,                    Baseline, 4,  special(GuardAddress))
+ISOLINE_ARM64_SELECTION(InBoundsAddress,    InBoundsAddress,   Any,                    Baseline, 1,  special(InBoundsAddress))
+ISOLINE_ARM64_SELECTION(LoadRegisterOffset, Load,              RegisterOffsetAccess,   Baseline, 1,  access(Load, AccessAddress::RegisterOffset))
+ISOLINE_ARM64_SELECTION(Load,               Load,              Any,                    Baseline, 1,  access(Load, AccessAddress::Unscaled))
+ISOLINE_ARM64_SELECTION(StoreRegisterOffset, Store,            RegisterOffsetAccess,   Baseline, 1,  access(Store, AccessAddress::RegisterOffset))
+ISOLINE_ARM64_SELECTION(Store,              Store,             Any,                    Baseline, 1,  access(Store, AccessAddress::Unscaled))
+ISOLINE_ARM64_SELECTION(MemoryBase,         MemoryBase,        Any,                    Baseline, 3,  special(MemoryBase))
+ISOLINE_ARM64_SELECTION(MemoryBound,        MemoryBound,       Any,                    Baseline, 3,  special(MemoryBound))
+ISOLINE_ARM64_SELECTION(CheckTable,         CheckTable,        Any,                    Baseline, 8,  special(CheckTable))
+ISOLINE_ARM64_SELECTION(LoadTableElement,   LoadTableElement,  Any,                    Baseline, 5,  special(LoadTableElement))
+ISOLINE_ARM64_SELECTION(StoreTableElement,  StoreTableElement, Any,                    Baseline, 6,  special(StoreTableElement))
+ISOLINE_ARM64_SELECTION(TableSize,          TableSize,         Any,                    Baseline, 3,  special(TableSize))
+ISOLINE_ARM64_SELECTION(CheckDispatch,      CheckDispatch,     Any,                    Baseline, 16, special(CheckDispatch))
+ISOLINE_ARM64_SELECTION(LoadDispatchType,   LoadDispatchType,  Any,                    Baseline, 1,  special(LoadDispatchType))
+ISOLINE_ARM64_SELECTION(TypeId,             TypeId,            Any,                    Baseline, 2,  special(TypeId))
+ISOLINE_ARM64_SELECTION(RefNull,            RefNull,           Any,                    Baseline, 1,  special(RefNull))
+ISOLINE_ARM64_SELECTION(RefFunc,            RefFunc,           Any,                    Baseline, 4,  special(RefFunc))
+ISOLINE_ARM64_SELECTION(RefIsNull,          RefIsNull,         Any,                    Baseline, 2,  special(RefIsNull))
+ISOLINE_ARM64_SELECTION(LoadGlobal,         LoadGlobal,        Any,                    Baseline, 3,  special(LoadGlobal))
+ISOLINE_ARM64_SELECTION(StoreGlobal,        StoreGlobal,       Any,                    Baseline, 3,  special(StoreGlobal))
 ISOLINE_ARM64_SELECTION(LoadContext,        LoadContext,       Any,                    Baseline, 2,  special(LoadContext))
 ISOLINE_ARM64_SELECTION(StoreContext,       StoreContext,      Any,                    Baseline, 1,  special(StoreContext))
 ISOLINE_ARM64_SELECTION(Poll,               Poll,              Any,                    Baseline, 5,  special(Poll))
@@ -232,6 +252,7 @@ ISOLINE_ARM64_SELECTION(EnterFrameAtEntry,  EnterFrame,        FunctionEntry,   
 ISOLINE_ARM64_SELECTION(EnterFrame,         EnterFrame,        Any,                    Baseline, 8,  special(EnterFrame))
 ISOLINE_ARM64_SELECTION(LeaveFrame,         LeaveFrame,        Any,                    Baseline, 6,  special(LeaveFrame))
 ISOLINE_ARM64_SELECTION(Call,               Call,              Any,                    Baseline, 1,  special(Call))
+ISOLINE_ARM64_SELECTION(CallIndirect,       CallIndirect,      Any,                    Baseline, 12, special(CallIndirect))
 ISOLINE_ARM64_SELECTION(CallImport,         CallImport,        Any,                    Baseline, 10, special(CallImport))
 ISOLINE_ARM64_SELECTION(CallStub,           CallStub,          Any,                    Baseline, 4,  special(CallStub))
 ISOLINE_ARM64_SELECTION(TrapIf,             TrapIf,            Any,                    Baseline, 2,  special(TrapIf))

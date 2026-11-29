@@ -381,3 +381,60 @@ kept once the compile is cancelled, and a cancelled register allocation abandons
 ranges to the arena instead of destroying them node by node (at the cap, that walk was 76 % of the unwinding,
 120–220 ms; without it the compiler's share is 25–30 ms). A return within 100 ms at that size would take giving the memory back after the compile returns, which
 the compile does not do: what it charged is all given back before it returns.
+
+## arm64: bounds checks and the Spectre guard
+
+On arm64 the Spectre clamp covers the final effective address, as on x86-64: the register a `csel` zeroes
+is the one the access reads through, and nothing the guest chose is added to it afterwards
+(`compiler/arm64/LoweringMemory.cpp`, P6 Task 11).
+
+- **memory32:** the end constant `offset + size` is synthesized, then
+  `add xEnd, xEnd, wIndex, uxtw; cmp xEnd, xBound; b.hi trap; add xAddr, xBase, xEnd`, and under
+  `SpectreGuard::Enabled` `csel xAddr, xAddr, xzr, ls; csdb`. The access is `ldur`/`stur [xAddr, #−size]`.
+  A clamped pointer reaches `−size`, which no EL0 mapping holds. Every memory32 address reads the index
+  through `uxtw`, never as the raw X register.
+- **memory64:** `adds xSum, xIndex, xEnd` folds its carry into all ones with
+  `csinv xEnd, xSum, xzr, lo`. One compare, one `b.hi` and one clamp then cover the overflow too. A separate
+  `b.cs` would let a wrapped end pass the `ls` clamp whenever that branch is mispredicted.
+- **guardAddress** adds its offset to the dominating check's pointer, then clamps again with
+  `cmp xPointer, #0; csel …, ne; csdb`, so a clamped 0 stays 0. **inBoundsAddress** is `base + offset`:
+  no guest index reaches it.
+- **Without the guard** the sequence is the same without `csel` and `csdb`. A check of offset 0 whose one
+  access is in its block leaves the address to that access: `[xBase, wIndex, uxtw]`.
+- **Tables** clamp the element pointer, `data + index << 4`, with `csel …, lo; csdb`. **Dispatch rows**
+  clamp the function address before the chunk walk and the row after it. **br_table** clamps its index to
+  the default entry (Task 9).
+
+A memory pointer's register therefore holds the end of the access its root check covered, and each access
+reads at minus that size. `Arm64Memory.guardsHoldOnEveryEdgeRow` runs every guard on every row of
+`intermediate/testing/GuardEdges.hpp`, past its trap as a mispredicted branch would, and checks the pointer
+each clamp leaves.
+
+### Cranelift at the pinned Wasmtime (50.0.3, 9bbe3e2)
+
+Cranelift was checked at the Wasmtime version `scripts/tools.lock` pins.
+
+- **Full address before the guard:** yes.
+  - `crates/cranelift/src/bounds_checks.rs:583–627`: `explicit_check_oob_condition_and_compute_addr` computes
+    the address with `compute_addr` before `select_spectre_guard` (line 623).
+  - `compute_addr` (lines 648–681) adds the static offset first, and its comment at lines 672–675 gives the
+    reason: otherwise speculation reads "the whole first 4GiB of memory".
+- **`csel` + `csdb`:** only with an option that Wasmtime leaves off.
+  - `cranelift/codegen/src/isa/aarch64/lower.isle:2339–2350`: `select_spectre_guard` lowers to `csel`, and
+    `maybe_csdb_after_select` adds `csdb` only when the ISA flag `use_csdb` is set.
+  - `cranelift/codegen/meta/src/isa/arm64.rs:73–78`: `use_csdb` defaults to false, and nothing under
+    `crates/` sets it.
+- **Jump tables:** `cranelift/codegen/src/isa/aarch64/inst/emit.rs:3240–3282`, `JTSequence`, clamps the
+  index to the default entry with `csel …, lo` (line 3271). It adds `csdb` (lines 3278–3282) only under
+  `enable_table_access_spectre_mitigation` and `use_csdb`.
+- **Under explicit checks:** no clamp at all.
+  - `bounds_checks.rs:175–177`: the clamp needs `clif_memory_traps_enabled()`, which is
+    `signals_based_traps` (`crates/cranelift/src/func_environ.rs:6026–6028`).
+  - With `signals-based-traps=n`, the configuration Contour runs and P6's benchmark bar compares against,
+    each access is only a `trapnz` branch (`OobBehavior::ExplicitTrap`, lines 203–213).
+
+So in both cases Cranelift is weaker than P6's rows, and P6 keeps its stricter ones: `csel` and `csdb` on
+every checked access, table index and dispatch row under `SpectreGuard::Enabled`. Task 15's benchmark
+numbers state this difference beside them (spec §10). Against Wasmtime on explicit bounds checks, each
+checked access costs Isoline two instructions more than Cranelift emits: the `csel` and the `csdb`. With
+`SpectreGuard::Disabled`, both emit a branch only.
