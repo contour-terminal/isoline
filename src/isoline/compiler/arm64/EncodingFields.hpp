@@ -491,4 +491,11 @@ enum class RowWidth : uint8_t
     X64,  ///< sf = 1: an X operand width.
 };
 
+/// What a row does with the register in its destination field: the Destination column.
+enum class DestinationUse : uint8_t
+{
+    Overwritten, ///< Writes it whole, reading nothing of it (every row but movk; also a row without one).
+    Kept,        ///< Reads it too: movk replaces one halfword and keeps the rest.
+};
+
 } // namespace isoline::compiler::arm64

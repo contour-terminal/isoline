@@ -405,6 +405,19 @@ inline constexpr auto AllocatableGeneral =
 inline constexpr auto AllocatableFloat =
     detail::allocationOrderOf<detail::allocatableCount(FloatRegisterTable)>(FloatRegisterTable);
 
+// P7's fault handler reads the context of a faulting frame from x27, x28 and x29 (P7 Task 14's carry), so
+// none of the three may ever be allocated: each keeps its pinned value at every instruction of generated
+// code.
+static_assert(
+    [] {
+        for (auto const reg: AllocatableGeneral)
+            if (reg == physical(GeneralRegister::X27) || reg == physical(GeneralRegister::X28)
+                || reg == physical(GeneralRegister::FramePointer))
+                return false;
+        return true;
+    }(),
+    "x27, x28 and x29 hold the pinned context P7's fault handler reads: never allocatable");
+
 /// What AAPCS64 preserves across a call: x19–x28, the frame pointer x29, and the low 64 bits of v8–v15.
 /// Derived from both tables' CalleeSaved column.
 inline constexpr auto Aapcs64CalleeSaved =

@@ -11,6 +11,7 @@ target_sources(isoline_core
         Expansion.cpp
         Immediates.cpp
         Registers.cpp
+        Selector.cpp
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
@@ -22,7 +23,10 @@ target_sources(isoline_core
             Immediates.hpp
             Instructions.hpp
             LogicalImmediates.def
-            Registers.hpp)
+            PendingSelection.def
+            Registers.hpp
+            Selection.def
+            Selector.hpp)
 
 # The generator of LogicalImmediates.def, from decodeLogicalImmediate() alone (a header function, so it links
 # nothing of the library): `--output <file>` writes the table, `--check <file>` compares. The table is

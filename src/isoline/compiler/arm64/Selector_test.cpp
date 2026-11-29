@@ -1,0 +1,1492 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <core/Utils.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <iterator>
+#include <optional>
+#include <ranges>
+#include <span>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include <isoline/binary/Opcode.hpp>
+#include <isoline/binary/testing/Code.hpp>
+#include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/arm64/Instructions.hpp>
+#include <isoline/compiler/arm64/Selector.hpp>
+#include <isoline/compiler/arm64/testing/Selection.hpp>
+#include <isoline/compiler/intermediate/Operation.hpp>
+#include <isoline/compiler/machine/MachineVerifier.hpp>
+#include <isoline/compiler/registerallocation/LinearScan.hpp>
+#include <isoline/compiler/translation/NumericRules.hpp>
+#include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
+
+namespace
+{
+
+using isoline::binary::FuncType;
+using isoline::binary::ValueType;
+using isoline::binary::testing::code;
+using isoline::binary::testing::drop;
+using isoline::binary::testing::i32Const;
+using isoline::binary::testing::i64Const;
+using isoline::binary::testing::localGet;
+using isoline::compiler::CompileErrorCode;
+using isoline::compiler::arm64::ConditionCode;
+using isoline::compiler::arm64::EmitterKind;
+using isoline::compiler::arm64::encodingRow;
+using isoline::compiler::arm64::inverse;
+using isoline::compiler::arm64::isSelectionTableComplete;
+using isoline::compiler::arm64::Mnemonic;
+using isoline::compiler::arm64::opcodeOf;
+using isoline::compiler::arm64::PendingOperation;
+using isoline::compiler::arm64::PendingOperationTable;
+using isoline::compiler::arm64::Pseudo;
+using isoline::compiler::arm64::rowsByOperation;
+using isoline::compiler::arm64::RowsByOperation;
+using isoline::compiler::arm64::SelectionRow;
+using isoline::compiler::arm64::SelectionRowCount;
+using isoline::compiler::arm64::SelectionTable;
+using isoline::compiler::arm64::testing::AllFeatures;
+using isoline::compiler::arm64::testing::FrameRewrite;
+using isoline::compiler::arm64::testing::instructionsOf;
+using isoline::compiler::arm64::testing::namesOf;
+using isoline::compiler::arm64::testing::SelectedInstruction;
+using isoline::compiler::arm64::testing::SelectionOptions;
+using isoline::compiler::arm64::testing::SelectionTarget;
+using isoline::compiler::arm64::testing::selectOf;
+using isoline::compiler::arm64::testing::trySelect;
+using isoline::compiler::intermediate::Operation;
+using isoline::compiler::translation::testing::Bytes;
+using isoline::compiler::translation::testing::ModuleBuilder;
+using isoline::compiler::translation::testing::opcodeBytes;
+using MachineCpuFeatures = isoline::compiler::machine::CpuFeatures;
+using isoline::compiler::machine::MachineOperand;
+
+constexpr auto I32 = isoline::binary::I32;
+constexpr auto I64 = isoline::binary::I64;
+constexpr auto F32 = isoline::binary::F32;
+constexpr auto F64 = isoline::binary::F64;
+
+/// An if with an empty body: a branch on the value on the stack.
+Bytes ifEmpty()
+{
+    return { 0x04, 0x40, 0x0B };
+}
+
+/// select.
+Bytes select()
+{
+    return { 0x1B };
+}
+
+/// local.tee @p index.
+Bytes localTee(uint8_t index)
+{
+    return { 0x22, index };
+}
+
+/// f32.const of @p bits.
+Bytes f32Const(uint32_t bits)
+{
+    auto bytes = Bytes { 0x43 };
+    for (auto const shift: { 0U, 8U, 16U, 24U })
+        bytes.push_back(static_cast<uint8_t>(bits >> shift));
+    return bytes;
+}
+
+/// f64.const of @p bits.
+Bytes f64Const(uint64_t bits)
+{
+    auto bytes = Bytes { 0x44 };
+    for (auto const shift: std::views::iota(0U, 8U))
+        bytes.push_back(static_cast<uint8_t>(bits >> (shift * 8)));
+    return bytes;
+}
+
+/// A module of one function (param @p first, @p second, i32) with @p body and no results.
+ModuleBuilder moduleOf(ValueType first, ValueType second, Bytes const& body)
+{
+    return isoline::compiler::translation::testing::oneFunction(
+        FuncType { .params = { first, second, I32 }, .results = {} }, {}, body);
+}
+
+/// The value type of an operand type.
+ValueType valueTypeOf(isoline::compiler::intermediate::OperandType type)
+{
+    using isoline::compiler::intermediate::OperandType;
+    switch (type)
+    {
+        case OperandType::I32: return I32;
+        case OperandType::I64: return I64;
+        case OperandType::F32: return F32;
+        default: return F64;
+    }
+}
+
+/// The instructions of @p function named @p name.
+std::vector<SelectedInstruction> named(std::vector<SelectedInstruction> const& instructions,
+                                       std::string_view name)
+{
+    auto found = std::vector<SelectedInstruction> {};
+    for (auto const& instruction: instructions)
+        if (instruction.name == name)
+            found.push_back(instruction);
+    return found;
+}
+
+/// The value of immediate operand @p position of @p instruction.
+int64_t immediateAt(SelectedInstruction const& instruction, std::size_t position)
+{
+    REQUIRE(position < instruction.operands.size());
+    auto const* value = std::get_if<isoline::compiler::machine::Immediate>(&instruction.operands[position]);
+    REQUIRE(value != nullptr);
+    return value->value;
+}
+
+/// Whether register operand @p position of @p instruction is the zero register.
+bool isZeroRegisterAt(SelectedInstruction const& instruction, std::size_t position)
+{
+    auto const* reg =
+        std::get_if<isoline::compiler::machine::RegisterOperand>(&instruction.operands[position]);
+    return reg != nullptr
+           && reg->name
+                  == isoline::compiler::machine::RegisterName::of(
+                      isoline::compiler::arm64::physical(isoline::compiler::arm64::GeneralRegister::Zero));
+}
+
+/// The register of operand @p position of @p instruction.
+isoline::compiler::machine::RegisterName registerAt(SelectedInstruction const& instruction,
+                                                    std::size_t position)
+{
+    REQUIRE(position < instruction.operands.size());
+    auto const* reg =
+        std::get_if<isoline::compiler::machine::RegisterOperand>(&instruction.operands[position]);
+    REQUIRE(reg != nullptr);
+    return reg->name;
+}
+
+/// Whether @p names contains @p name.
+bool contains(std::vector<std::string_view> const& names, std::string_view name)
+{
+    return std::ranges::find(names, name) != names.end();
+}
+
+/// @p names joined by spaces, for a failure's message.
+std::string joined(std::vector<std::string_view> const& names)
+{
+    auto text = std::string {};
+    for (auto const name: names)
+        text += std::string { name } + ' ';
+    return text;
+}
+
+/// One example of selection: a module and how it is selected.
+struct Example
+{
+    std::string name;         ///< What it is.
+    ModuleBuilder module;     ///< Its module; function 0 is selected.
+    SelectionOptions options; ///< How.
+};
+
+/// Every numeric operation with rows: of a local; of two locals, a local and several constants, and as a
+/// comparison into a branch and a select; at the baseline and with every feature.
+std::vector<Example> numericExamples()
+{
+    auto result = std::vector<Example> {};
+    for (auto const features: { MachineCpuFeatures {}, AllFeatures })
+        for (auto const& info: isoline::binary::OpcodeTable)
+        {
+            auto const operation = isoline::compiler::translation::numericOperationOf(info.opcode);
+            if (!operation)
+                continue;
+            auto const& range = RowsByOperation[static_cast<std::size_t>(*operation)];
+            if (range.begin == range.end)
+                continue;
+            auto const operands = isoline::compiler::intermediate::operandSignatureRow(
+                                      isoline::compiler::intermediate::operationRow(*operation).operands)
+                                      .fixed();
+            auto const name = std::string { info.text };
+            auto const op = opcodeBytes(info.opcode);
+            auto const options = SelectionOptions { .features = features };
+            if (operands.empty())
+                continue; // a constant: its own examples below
+            auto const type = valueTypeOf(operands[0]);
+            if (operands.size() == 1)
+            {
+                result.push_back(Example { .name = name + " of a local",
+                                           .module = moduleOf(type, type, code({ localGet(0), op, drop() })),
+                                           .options = options });
+                continue;
+            }
+            result.push_back(
+                Example { .name = name + " of two locals",
+                          .module = moduleOf(type, type, code({ localGet(0), localGet(1), op, drop() })),
+                          .options = options });
+            auto const isI32 = operands[0] == isoline::compiler::intermediate::OperandType::I32;
+            // Its result an I32 (a comparison's, or an I32 operation's), on which a branch and a select may
+            // test.
+            auto const isCondition = isI32
+                                     || isoline::compiler::intermediate::operationRow(*operation).result
+                                            == isoline::compiler::intermediate::ResultRule::I32;
+            auto const isInteger = isI32 || operands[0] == isoline::compiler::intermediate::OperandType::I64;
+            if (!isInteger)
+            {
+                if (!isCondition)
+                    continue;
+                for (auto const& right: { localGet(1), localGet(0) })
+                {
+                    result.push_back(
+                        Example { .name = name + " into a branch",
+                                  .module = moduleOf(type, type, code({ localGet(0), right, op, ifEmpty() })),
+                                  .options = options });
+                    result.push_back(Example {
+                        .name = name + " into a select",
+                        .module = moduleOf(
+                            type,
+                            type,
+                            code({ localGet(2), localGet(2), localGet(0), right, op, select(), drop() })),
+                        .options = options });
+                }
+                continue;
+            }
+            for (auto const constant:
+                 { int64_t { 7 }, int64_t { 4096 }, int64_t { -8 }, int64_t { 0xFF00 }, int64_t { 33 } })
+            {
+                auto const right = isI32 ? i32Const(static_cast<int32_t>(constant)) : i64Const(constant);
+                result.push_back(
+                    Example { .name = name + " of a constant",
+                              .module = moduleOf(type, type, code({ localGet(0), right, op, drop() })),
+                              .options = options });
+                if (!isCondition)
+                    continue;
+                result.push_back(
+                    Example { .name = name + " into a branch",
+                              .module = moduleOf(type, type, code({ localGet(0), right, op, ifEmpty() })),
+                              .options = options });
+                result.push_back(Example {
+                    .name = name + " into a select",
+                    .module = moduleOf(
+                        type,
+                        type,
+                        code({ localGet(2), localGet(2), localGet(0), right, op, select(), drop() })),
+                    .options = options });
+            }
+            if (isCondition)
+                result.push_back(Example {
+                    .name = name + " into a branch",
+                    .module = moduleOf(type, type, code({ localGet(0), localGet(1), op, ifEmpty() })),
+                    .options = options });
+        }
+    return result;
+}
+
+/// The folding shapes: shifted operands, products, bit and zero tests; branches and selects on a local;
+/// constants in registers.
+std::vector<Example> foldingExamples()
+{
+    auto result = std::vector<Example> {};
+    for (auto const& [width, constant, shl, add, sub, mul, andOp, eqz, ne]: { std::tuple { I32,
+                                                                                           i32Const(3),
+                                                                                           Bytes { 0x74 },
+                                                                                           Bytes { 0x6A },
+                                                                                           Bytes { 0x6B },
+                                                                                           Bytes { 0x6C },
+                                                                                           Bytes { 0x71 },
+                                                                                           Bytes { 0x45 },
+                                                                                           Bytes { 0x47 } },
+                                                                              std::tuple { I64,
+                                                                                           i64Const(3),
+                                                                                           Bytes { 0x86 },
+                                                                                           Bytes { 0x7C },
+                                                                                           Bytes { 0x7D },
+                                                                                           Bytes { 0x7E },
+                                                                                           Bytes { 0x83 },
+                                                                                           Bytes { 0x50 },
+                                                                                           Bytes { 0x52 } } })
+    {
+        auto const isI32 = width == I32;
+        auto const zero = isI32 ? i32Const(0) : i64Const(0);
+        auto const bit = isI32 ? i32Const(16) : i64Const(int64_t { 1 } << 40);
+        result.push_back(Example {
+            .name = "add of a shifted local",
+            .module = moduleOf(width, width, code({ localGet(0), localGet(1), constant, shl, add, drop() })),
+            .options = {} });
+        result.push_back(Example {
+            .name = "sub of a shifted local",
+            .module = moduleOf(width, width, code({ localGet(0), localGet(1), constant, shl, sub, drop() })),
+            .options = {} });
+        // and, or and xor: and's opcode, then the next two.
+        for (auto const offset: { uint8_t { 0 }, uint8_t { 1 }, uint8_t { 2 } })
+            result.push_back(Example { .name = "a logical operation of a shifted local",
+                                       .module = moduleOf(width,
+                                                          width,
+                                                          code({ localGet(0),
+                                                                 localGet(1),
+                                                                 constant,
+                                                                 shl,
+                                                                 { static_cast<uint8_t>(andOp[0] + offset) },
+                                                                 drop() })),
+                                       .options = {} });
+        result.push_back(Example {
+            .name = "add of a product",
+            .module =
+                moduleOf(width, width, code({ localGet(0), localGet(1), localGet(0), mul, add, drop() })),
+            .options = {} });
+        result.push_back(Example {
+            .name = "sub of a product",
+            .module =
+                moduleOf(width, width, code({ localGet(0), localGet(1), localGet(0), mul, sub, drop() })),
+            .options = {} });
+        result.push_back(Example {
+            .name = "a bit test into a branch",
+            .module = moduleOf(width, width, code({ localGet(0), bit, andOp, zero, ne, ifEmpty() })),
+            .options = {} });
+        result.push_back(
+            Example { .name = "a bit test's eqz into a branch",
+                      .module = moduleOf(width, width, code({ localGet(0), bit, andOp, eqz, ifEmpty() })),
+                      .options = {} });
+        result.push_back(Example { .name = "eqz into a branch",
+                                   .module = moduleOf(width, width, code({ localGet(0), eqz, ifEmpty() })),
+                                   .options = {} });
+        result.push_back(Example {
+            .name = "eqz into a select",
+            .module = moduleOf(
+                width, width, code({ localGet(2), localGet(2), localGet(0), eqz, select(), drop() })),
+            .options = {} });
+    }
+    result.push_back(
+        Example { .name = "a single-bit and into a branch",
+                  .module = moduleOf(I32, I32, code({ localGet(0), i32Const(8), { 0x71 }, ifEmpty() })),
+                  .options = {} });
+    result.push_back(Example { .name = "a branch on a local",
+                               .module = moduleOf(I32, I32, code({ localGet(2), ifEmpty() })),
+                               .options = {} });
+    result.push_back(Example {
+        .name = "a select on a local",
+        .module = moduleOf(I64, I64, code({ localGet(0), localGet(1), localGet(2), select(), drop() })),
+        .options = {} });
+    result.push_back(
+        Example { .name = "a constant in a register",
+                  .module = moduleOf(I32, I32, code({ localGet(0), i32Const(0x12345), { 0x71 }, drop() })),
+                  .options = {} });
+    result.push_back(Example {
+        .name = "a 64-bit constant in a register",
+        .module =
+            moduleOf(I64, I64, code({ localGet(0), i64Const(0x1234'0000'FFF7'FFFF), { 0x83 }, drop() })),
+        .options = {} });
+    for (auto const bits: { uint32_t { 0x3FC0'0000 }, uint32_t { 0 }, uint32_t { 0x3DCC'CCCD } })
+        result.push_back(
+            Example { .name = "an f32 constant",
+                      .module = moduleOf(F32, F32, code({ localGet(0), f32Const(bits), { 0x5B }, drop() })),
+                      .options = {} });
+    for (auto const bits:
+         { uint64_t { 0x3FF8'0000'0000'0000 }, uint64_t { 0 }, uint64_t { 0x3FB9'9999'9999'999A } })
+        result.push_back(
+            Example { .name = "an f64 constant",
+                      .module = moduleOf(F64, F64, code({ localGet(0), f64Const(bits), { 0x61 }, drop() })),
+                      .options = {} });
+    return result;
+}
+
+/// The names a row of @p kind leaves in its function: each inner list one of whose names must appear.
+std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& row)
+{
+    auto const& emitter = row.emitter;
+    auto const form = encodingRow(emitter.form).name;
+    auto const alternate = encodingRow(emitter.alternate).name;
+    switch (emitter.kind)
+    {
+        case EmitterKind::Nothing: return {};
+        case EmitterKind::Constant: return { { "MoveConstant" } };
+        case EmitterKind::FloatConstant:
+        case EmitterKind::CompareImmediate:
+        case EmitterKind::ArithmeticImmediate: return { { form, alternate } };
+        case EmitterKind::CompareZero:
+        case EmitterKind::Compare:
+        case EmitterKind::FloatCompare:
+            return { { form }, { "CsincW", "BCond", "CselW", "CselX", "FcselS", "FcselD" } };
+        case EmitterKind::UnaryPair:
+        case EmitterKind::RotateLeft: return { { form }, { alternate } };
+        case EmitterKind::PopulationCount:
+            return { { form }, { "CntEightBytes" }, { "AddvEightBytes" }, { "FmovWS" } };
+        case EmitterKind::Multiply: return { { form } };
+        case EmitterKind::Select:
+        case EmitterKind::CompareSelect: return { { "CselW", "CselX", "FcselS", "FcselD" } };
+        case EmitterKind::Branch: return { { form }, { alternate } };
+        case EmitterKind::BitTestBranch: return { { "Tbz", "Tbnz" }, { "B" } };
+        case EmitterKind::ZeroTestBranch: return { { "CbzW", "CbzX", "CbnzW", "CbnzX" }, { "B" } };
+        case EmitterKind::CompareBranch: return { { "BCond" }, { "B" } };
+        default: return { { form } };
+    }
+}
+
+/// @p emitter spelled again by the helper its kind's rows use (Selector.hpp's emitters namespace).
+isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission const& emitter)
+{
+    namespace emitters = isoline::compiler::arm64::emitters;
+    switch (emitter.kind)
+    {
+        case EmitterKind::Nothing: return emitters::nothing();
+        case EmitterKind::Constant:
+        case EmitterKind::CompareSelect:
+        case EmitterKind::BitTestBranch:
+        case EmitterKind::ZeroTestBranch:
+        case EmitterKind::CompareBranch: return emitters::special(emitter.kind);
+        case EmitterKind::FloatConstant:
+        case EmitterKind::UnaryPair:
+        case EmitterKind::ArithmeticImmediate:
+        case EmitterKind::RotateLeft:
+        case EmitterKind::Select:
+        case EmitterKind::Branch: return emitters::pair(emitter.kind, emitter.form, emitter.alternate);
+        case EmitterKind::CompareZero:
+        case EmitterKind::CompareImmediate:
+        case EmitterKind::Compare:
+        case EmitterKind::FloatCompare:
+            return emitters::compare(emitter.kind, emitter.form, emitter.alternate, emitter.condition);
+        case EmitterKind::ShiftImmediate:
+            return emitters::shiftImmediate(
+                emitter.form, static_cast<isoline::compiler::arm64::ShiftDirection>(emitter.parameter));
+        case EmitterKind::Extend: return emitters::extend(emitter.form, emitter.parameter);
+        default: return emitters::of(emitter.kind, emitter.form);
+    }
+}
+
+/// NZCV after a comparison of two floats in @p order (fcmp's): less, equal, greater, or unordered.
+struct Flags
+{
+    bool isNegative = false;  ///< N.
+    bool isZero = false;      ///< Z.
+    bool hasCarry = false;    ///< C.
+    bool hasOverflow = false; ///< V.
+};
+
+/// Whether @p condition holds on @p flags (the ARM ARM's ConditionHolds()).
+bool holds(ConditionCode condition, Flags flags)
+{
+    switch (condition)
+    {
+        case ConditionCode::Equal: return flags.isZero;
+        case ConditionCode::NotEqual: return !flags.isZero;
+        case ConditionCode::CarrySet: return flags.hasCarry;
+        case ConditionCode::CarryClear: return !flags.hasCarry;
+        case ConditionCode::Minus: return flags.isNegative;
+        case ConditionCode::Plus: return !flags.isNegative;
+        case ConditionCode::Overflow: return flags.hasOverflow;
+        case ConditionCode::NoOverflow: return !flags.hasOverflow;
+        case ConditionCode::Higher: return flags.hasCarry && !flags.isZero;
+        case ConditionCode::LowerOrSame: return !flags.hasCarry || flags.isZero;
+        case ConditionCode::GreaterOrEqual: return flags.isNegative == flags.hasOverflow;
+        case ConditionCode::Less: return flags.isNegative != flags.hasOverflow;
+        case ConditionCode::Greater: return !flags.isZero && flags.isNegative == flags.hasOverflow;
+        case ConditionCode::LessOrEqual: return flags.isZero || flags.isNegative != flags.hasOverflow;
+        default: return true;
+    }
+}
+
+/// One float comparison: its opcodes, the condition its row must hold, and its result per relation.
+struct FloatComparison
+{
+    uint8_t f32Opcode;        ///< The f32 opcode.
+    uint8_t f64Opcode;        ///< The f64 opcode.
+    ConditionCode condition;  ///< The row's condition.
+    std::array<bool, 4> wasm; ///< Its Wasm result on less, equal, greater, unordered.
+};
+
+constexpr auto FloatComparisons = std::to_array<FloatComparison>({
+    { .f32Opcode = 0x5B,
+      .f64Opcode = 0x61,
+      .condition = ConditionCode::Equal,
+      .wasm = { false, true, false, false } },
+    { .f32Opcode = 0x5C,
+      .f64Opcode = 0x62,
+      .condition = ConditionCode::NotEqual,
+      .wasm = { true, false, true, true } },
+    { .f32Opcode = 0x5D,
+      .f64Opcode = 0x63,
+      .condition = ConditionCode::Minus,
+      .wasm = { true, false, false, false } },
+    { .f32Opcode = 0x5E,
+      .f64Opcode = 0x64,
+      .condition = ConditionCode::Greater,
+      .wasm = { false, false, true, false } },
+    { .f32Opcode = 0x5F,
+      .f64Opcode = 0x65,
+      .condition = ConditionCode::LowerOrSame,
+      .wasm = { true, true, false, false } },
+    { .f32Opcode = 0x60,
+      .f64Opcode = 0x66,
+      .condition = ConditionCode::GreaterOrEqual,
+      .wasm = { false, true, true, false } },
+});
+
+/// fcmp's NZCV for less, equal, greater and unordered (the ARM ARM's FPCompare()).
+constexpr auto FcmpFlags = std::to_array<Flags>({
+    { .isNegative = true, .isZero = false, .hasCarry = false, .hasOverflow = false },
+    { .isNegative = false, .isZero = true, .hasCarry = true, .hasOverflow = false },
+    { .isNegative = false, .isZero = false, .hasCarry = true, .hasOverflow = false },
+    { .isNegative = false, .isZero = false, .hasCarry = true, .hasOverflow = true },
+});
+
+} // namespace
+
+TEST_CASE("Arm64Selector.tableIsComplete")
+{
+    STATIC_CHECK(isSelectionTableComplete());
+    CHECK(SelectionRowCount == SelectionTable.size());
+    for (auto const& pending: PendingOperationTable)
+    {
+        INFO(isoline::compiler::intermediate::nameOf(pending.operation));
+        CHECK((pending.owner == 9 || pending.owner == 10 || pending.owner == 11));
+    }
+    // Every operation either has rows, its baseline last, or stands pending: never both, never neither.
+    for (auto const operation:
+         std::views::iota(std::size_t { 0 }, isoline::compiler::intermediate::OperationCount))
+    {
+        auto const& range = RowsByOperation[operation];
+        auto const isPending = std::ranges::any_of(PendingOperationTable, [&](PendingOperation const& entry) {
+            return static_cast<std::size_t>(entry.operation) == operation;
+        });
+        INFO(isoline::compiler::intermediate::nameOf(static_cast<Operation>(operation)));
+        CHECK(isPending == (range.begin == range.end));
+        if (range.begin != range.end)
+        {
+            CHECK(SelectionTable[range.end - 1].requirement == MachineCpuFeatures {});
+            CHECK(SelectionTable[range.end - 1].pattern == isoline::compiler::arm64::Pattern::Any);
+        }
+    }
+    auto const table = std::vector<SelectionRow>(SelectionTable.begin(), SelectionTable.end());
+    // The same check at run time, over a copy: complete as it is.
+    CHECK(isSelectionTableComplete(table, rowsByOperation(table), PendingOperationTable));
+    // Every row's emitter is exactly what its spelling in Selection.def gives: no field set by hand.
+    for (auto const& row: table)
+    {
+        INFO(row.name);
+        CHECK(respelled(row.emitter) == row.emitter);
+        CHECK(isoline::compiler::arm64::nameOf(row.row) == row.name);
+    }
+    SECTION("a row out of operation order")
+    {
+        auto broken = table;
+        std::swap(broken[1], broken[5]);
+        CHECK_FALSE(isSelectionTableComplete(broken, rowsByOperation(broken), PendingOperationTable));
+    }
+    SECTION("an operation's baseline row gated")
+    {
+        auto broken = table;
+        auto const& range = RowsByOperation[static_cast<std::size_t>(Operation::I32Ctz)];
+        broken[range.end - 1].requirement = AllFeatures;
+        CHECK_FALSE(isSelectionTableComplete(broken, rowsByOperation(broken), PendingOperationTable));
+    }
+    SECTION("an operation both pending and with rows")
+    {
+        auto pending =
+            std::vector<PendingOperation>(PendingOperationTable.begin(), PendingOperationTable.end());
+        pending.insert(pending.begin(), PendingOperation { .operation = Operation::I32Const, .owner = 9 });
+        CHECK_FALSE(isSelectionTableComplete(table, rowsByOperation(table), pending));
+    }
+    SECTION("an operation neither pending nor with rows")
+    {
+        auto pending =
+            std::vector<PendingOperation>(PendingOperationTable.begin(), PendingOperationTable.end());
+        pending.erase(pending.begin());
+        CHECK_FALSE(isSelectionTableComplete(table, rowsByOperation(table), pending));
+    }
+    SECTION("the pending table out of order")
+    {
+        auto pending =
+            std::vector<PendingOperation>(PendingOperationTable.begin(), PendingOperationTable.end());
+        std::swap(pending[0], pending[1]);
+        CHECK_FALSE(isSelectionTableComplete(table, rowsByOperation(table), pending));
+    }
+}
+
+TEST_CASE("Arm64Selector.everyRowIsExercised")
+{
+    auto hits = std::vector<uint64_t>(SelectionRowCount, 0);
+    auto const allocator =
+        isoline::compiler::registerallocation::LinearScanAllocator { isoline::compiler::CompileLimits {} };
+    auto all = numericExamples();
+    std::ranges::move(foldingExamples(), std::back_inserter(all));
+    for (auto const& example: all)
+    {
+        INFO(example.name);
+        auto selected = selectOf(example.module, example.options);
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        for (auto const index: std::views::iota(std::size_t { 0 }, SelectionRowCount))
+        {
+            auto const rowHits =
+                selected->statistics.hitsOf(static_cast<isoline::compiler::arm64::SelectionRowId>(index));
+            if (rowHits == 0)
+                continue;
+            hits[index] += rowHits;
+            INFO(SelectionTable[index].name);
+            for (auto const& alternatives: expectedNamesOf(SelectionTable[index]))
+                CHECK(std::ranges::any_of(alternatives,
+                                          [&](std::string_view name) { return contains(names, name); }));
+        }
+        // What selection emits, the register allocator takes: arm64's constraints are its rows'.
+        auto const target =
+            SelectionTarget { isoline::compiler::arm64::testing::descriptionOf(example.options.features) };
+        auto& function = *selected->function;
+        auto const cancellation = isoline::compiler::CompileCancellation {};
+        auto const frame = allocator.allocate(function,
+                                              target,
+                                              selected->translated->module->frameCost(0),
+                                              cancellation,
+                                              selected->translated->memory);
+        REQUIRE(frame.has_value());
+        CHECK(isoline::compiler::machine::verifyAllocatedMachineFunction(function, target).has_value());
+    }
+    for (auto const index: std::views::iota(std::size_t { 0 }, SelectionRowCount))
+    {
+        INFO(SelectionTable[index].name);
+        CHECK(hits[index] > 0);
+    }
+}
+
+TEST_CASE("Arm64Selector.immediatePatterns")
+{
+    struct Case
+    {
+        std::string_view name;             ///< What it is.
+        ValueType type;                    ///< The operand type.
+        Bytes constant;                    ///< The constant.
+        Bytes operation;                   ///< The operation.
+        std::string_view form;             ///< The form it selects.
+        std::array<int64_t, 2> immediates; ///< Its immediates after the registers.
+    };
+    auto const cases = std::to_array<Case>({
+        { "add x, 4095 → add imm", I64, i64Const(4095), { 0x7C }, "AddImmediateX", { 4095, 0 } },
+        { "add x, 4096 → add imm, lsl 12", I64, i64Const(4096), { 0x7C }, "AddImmediateX", { 1, 1 } },
+        { "add x, -8 → sub", I64, i64Const(-8), { 0x7C }, "SubImmediateX", { 8, 0 } },
+        { "i32 add x, -8 → sub", I32, i32Const(-8), { 0x6A }, "SubImmediateW", { 8, 0 } },
+        { "sub x, -8 → add", I32, i32Const(-8), { 0x6B }, "AddImmediateW", { 8, 0 } },
+        { "i32.shl x, 33 → lsl #1", I32, i32Const(33), { 0x74 }, "UbfmW", { 31, 30 } },
+        { "i64.shl x, 65 → lsl #1", I64, i64Const(65), { 0x86 }, "UbfmX", { 63, 62 } },
+        { "i32.shr_u x, 33 → lsr #1", I32, i32Const(33), { 0x76 }, "UbfmW", { 1, 31 } },
+        { "i64.shr_s x, 65 → asr #1", I64, i64Const(65), { 0x87 }, "SbfmX", { 1, 63 } },
+    });
+    for (auto const& entry: cases)
+    {
+        INFO(entry.name);
+        auto selected = selectOf(
+            moduleOf(entry.type, entry.type, code({ localGet(0), entry.constant, entry.operation, drop() })));
+        auto const instructions = instructionsOf(*selected->function);
+        INFO(joined(namesOf(*selected->function)));
+        auto const found = named(instructions, entry.form);
+        REQUIRE(found.size() == 1);
+        CHECK(immediateAt(found[0], 2) == entry.immediates[0]);
+        CHECK(immediateAt(found[0], 3) == entry.immediates[1]);
+        CHECK_FALSE(contains(namesOf(*selected->function), "MoveConstant"));
+    }
+    SECTION("and x, 0xFF00 → and imm")
+    {
+        auto selected =
+            selectOf(moduleOf(I64, I64, code({ localGet(0), i64Const(0xFF00), { 0x83 }, drop() })));
+        auto const found = named(instructionsOf(*selected->function), "AndImmediateX");
+        REQUIRE(found.size() == 1);
+        CHECK(immediateAt(found[0], 2) == 0xFF00);
+        CHECK_FALSE(contains(namesOf(*selected->function), "MoveConstant"));
+    }
+    SECTION("and x, 0x1234 → synthesized + and")
+    {
+        auto selected =
+            selectOf(moduleOf(I64, I64, code({ localGet(0), i64Const(0x1234), { 0x83 }, drop() })));
+        auto const instructions = instructionsOf(*selected->function);
+        auto const constants = named(instructions, "MoveConstant");
+        REQUIRE(constants.size() == 1);
+        CHECK(immediateAt(constants[0], 1) == 0x1234);
+        CHECK(immediateAt(constants[0], 2)
+              == std::to_underlying(isoline::compiler::arm64::OperandWidth::X64));
+        CHECK(named(instructions, "AndX").size() == 1);
+        CHECK(named(instructions, "AndImmediateX").empty());
+    }
+    SECTION("a 32-bit constant keeps its width")
+    {
+        auto selected = selectOf(moduleOf(I32, I32, code({ localGet(0), i32Const(-2), { 0x6C }, drop() })));
+        auto const constants = named(instructionsOf(*selected->function), "MoveConstant");
+        REQUIRE(constants.size() == 1);
+        CHECK(immediateAt(constants[0], 1) == 0xFFFF'FFFE);
+        CHECK(immediateAt(constants[0], 2)
+              == std::to_underlying(isoline::compiler::arm64::OperandWidth::W32));
+    }
+    SECTION("cmp x, -8 → cmn")
+    {
+        auto selected = selectOf(moduleOf(I32, I32, code({ localGet(0), i32Const(-8), { 0x48 }, drop() })));
+        auto const found = named(instructionsOf(*selected->function), "AddsImmediateW");
+        REQUIRE(found.size() == 1);
+        CHECK(isZeroRegisterAt(found[0], 0));
+        CHECK(immediateAt(found[0], 2) == 8);
+    }
+}
+
+TEST_CASE("Arm64Selector.shiftedOperandFoldsOnlySingleUse")
+{
+    SECTION("a single use folds, its amount masked")
+    {
+        auto selected = selectOf(
+            moduleOf(I32, I32, code({ localGet(0), localGet(1), i32Const(35), { 0x74 }, { 0x6A }, drop() })));
+        auto const instructions = instructionsOf(*selected->function);
+        INFO(joined(namesOf(*selected->function)));
+        auto const found = named(instructions, "AddShiftedW");
+        REQUIRE(found.size() == 1);
+        CHECK(immediateAt(found[0], 3) == 0); // lsl
+        CHECK(immediateAt(found[0], 4) == 3); // 35 & 31
+        CHECK(named(instructions, "UbfmW").empty());
+        CHECK(named(instructions, "MoveConstant").empty());
+    }
+    SECTION("a shift right folds as its own shift type")
+    {
+        auto selected = selectOf(
+            moduleOf(I64, I64, code({ localGet(0), localGet(1), i64Const(5), { 0x87 }, { 0x85 }, drop() })));
+        auto const found = named(instructionsOf(*selected->function), "EorShiftedX");
+        REQUIRE(found.size() == 1);
+        CHECK(immediateAt(found[0], 3) == 2); // asr
+        CHECK(immediateAt(found[0], 4) == 5);
+    }
+    SECTION("a shift of two uses stays")
+    {
+        // (x + s) ^ s, s = y << 3: s has two uses, so neither folds it.
+        auto selected = selectOf(moduleOf(I32,
+                                          I32,
+                                          code({ localGet(0),
+                                                 localGet(1),
+                                                 i32Const(3),
+                                                 { 0x74 },
+                                                 localTee(2),
+                                                 { 0x6A },
+                                                 localGet(2),
+                                                 { 0x73 },
+                                                 drop() })));
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(contains(names, "UbfmW"));
+        CHECK(contains(names, "AddW"));
+        CHECK(contains(names, "EorW"));
+        CHECK_FALSE(contains(names, "AddShiftedW"));
+        CHECK_FALSE(contains(names, "EorShiftedW"));
+    }
+    SECTION("a shift by a register stays")
+    {
+        auto selected = selectOf(
+            moduleOf(I32, I32, code({ localGet(0), localGet(1), localGet(2), { 0x74 }, { 0x6A }, drop() })));
+        auto const names = namesOf(*selected->function);
+        CHECK(contains(names, "LslvW"));
+        CHECK(contains(names, "AddW"));
+    }
+}
+
+TEST_CASE("Arm64Selector.compareIntoBranchForms")
+{
+    struct Case
+    {
+        std::string_view name;      ///< What it is.
+        ValueType type;             ///< The operand type.
+        Bytes condition;            ///< The condition's code.
+        std::string_view form;      ///< The branch it selects.
+        std::optional<int64_t> bit; ///< tbz's and tbnz's bit.
+    };
+    auto const cases = std::to_array<Case>({
+        { "i32 eq 0 → cbz", I32, code({ localGet(0), i32Const(0), { 0x46 } }), "CbzW", std::nullopt },
+        { "i64 eq 0 → cbz", I64, code({ localGet(0), i64Const(0), { 0x51 } }), "CbzX", std::nullopt },
+        { "i32 eqz → cbz", I32, code({ localGet(0), { 0x45 } }), "CbzW", std::nullopt },
+        { "i64 ne 0 → cbnz", I64, code({ localGet(0), i64Const(0), { 0x52 } }), "CbnzX", std::nullopt },
+        { "and(x, 1 << 4) != 0 → tbnz",
+          I32,
+          code({ localGet(0), i32Const(16), { 0x71 }, i32Const(0), { 0x47 } }),
+          "Tbnz",
+          4 },
+        { "and(x, 1 << 4) → tbnz", I32, code({ localGet(0), i32Const(16), { 0x71 } }), "Tbnz", 4 },
+        { "and(x, 1 << 40) == 0 → tbz",
+          I64,
+          code({ localGet(0), i64Const(int64_t { 1 } << 40), { 0x83 }, i64Const(0), { 0x51 } }),
+          "Tbz",
+          40 },
+        { "eqz(and(x, 1 << 63)) → tbz",
+          I64,
+          code({ localGet(0), i64Const(std::bit_cast<int64_t>(uint64_t { 1 } << 63)), { 0x83 }, { 0x50 } }),
+          "Tbz",
+          63 },
+    });
+    for (auto const& entry: cases)
+    {
+        INFO(entry.name);
+        auto selected = selectOf(moduleOf(entry.type, entry.type, code({ entry.condition, ifEmpty() })));
+        auto const instructions = instructionsOf(*selected->function);
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        auto const found = named(instructions, entry.form);
+        REQUIRE(found.size() == 1);
+        if (entry.bit)
+            CHECK(immediateAt(found[0], 1) == *entry.bit);
+        for (auto const absent: { "SubsW",
+                                  "SubsX",
+                                  "SubsImmediateW",
+                                  "SubsImmediateX",
+                                  "CsincW",
+                                  "AndImmediateW",
+                                  "AndImmediateX",
+                                  "MoveConstant",
+                                  "CbnzW" })
+            if (absent != entry.form)
+                CHECK_FALSE(contains(names, absent));
+    }
+    SECTION("eq with a constant other than zero is no cbz")
+    {
+        auto selected = selectOf(moduleOf(I32, I32, code({ localGet(0), i32Const(7), { 0x46 }, ifEmpty() })));
+        auto const instructions = instructionsOf(*selected->function);
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(named(instructions, "SubsImmediateW").size() == 1);
+        auto const branches = named(instructions, "BCond");
+        REQUIRE(branches.size() == 1);
+        CHECK(immediateAt(branches[0], 0) == std::to_underlying(ConditionCode::Equal));
+        CHECK_FALSE(contains(names, "CbzW"));
+    }
+    SECTION("a bit test of two bits is no tbz")
+    {
+        auto selected =
+            selectOf(moduleOf(I32, I32, code({ localGet(0), i32Const(24), { 0x71 }, ifEmpty() })));
+        auto const names = namesOf(*selected->function);
+        CHECK(contains(names, "AndImmediateW"));
+        CHECK(contains(names, "CbnzW"));
+        CHECK_FALSE(contains(names, "Tbnz"));
+    }
+    SECTION("i64 lt_u → cmp + b.lo")
+    {
+        auto selected = selectOf(moduleOf(I64, I64, code({ localGet(0), localGet(1), { 0x54 }, ifEmpty() })));
+        auto const instructions = instructionsOf(*selected->function);
+        auto const compares = named(instructions, "SubsX");
+        REQUIRE(compares.size() == 1);
+        CHECK(isZeroRegisterAt(compares[0], 0));
+        auto const branches = named(instructions, "BCond");
+        REQUIRE(branches.size() == 1);
+        CHECK(immediateAt(branches[0], 0) == std::to_underlying(ConditionCode::CarryClear));
+        CHECK(named(instructions, "CsincW").empty());
+    }
+    SECTION("a comparison of two uses sets a register")
+    {
+        // c = x < y, used by the branch and by an add after it: no fold.
+        auto selected = selectOf(moduleOf(I32,
+                                          I32,
+                                          code({ localGet(0),
+                                                 localGet(1),
+                                                 { 0x48 },
+                                                 localTee(2),
+                                                 ifEmpty(),
+                                                 localGet(2),
+                                                 localGet(0),
+                                                 { 0x6A },
+                                                 drop() })));
+        auto const names = namesOf(*selected->function);
+        CHECK(contains(names, "CsincW"));
+        CHECK(contains(names, "CbnzW"));
+        CHECK_FALSE(contains(names, "BCond"));
+    }
+}
+
+TEST_CASE("Arm64Selector.floatComparesHandleUnordered")
+{
+    // The condition each row names holds exactly where Wasm's comparison is true: on less, equal, greater,
+    // and on an unordered operand (a NaN), for which only ne is.
+    for (auto const& comparison: FloatComparisons)
+        for (auto const relation: std::views::iota(std::size_t { 0 }, FcmpFlags.size()))
+        {
+            INFO(static_cast<int>(comparison.f64Opcode) << " relation " << relation);
+            CHECK(holds(comparison.condition, FcmpFlags[relation]) == comparison.wasm[relation]);
+        }
+    for (auto const& comparison: FloatComparisons)
+        for (auto const isDouble: { false, true })
+        {
+            auto const type = isDouble ? F64 : F32;
+            auto const opcode = Bytes { isDouble ? comparison.f64Opcode : comparison.f32Opcode };
+            INFO(static_cast<int>(opcode[0]));
+            auto const fcmp = isDouble ? std::string_view { "FcmpD" } : std::string_view { "FcmpS" };
+            {
+                auto selected =
+                    selectOf(moduleOf(type, type, code({ localGet(0), localGet(1), opcode, drop() })));
+                auto const instructions = instructionsOf(*selected->function);
+                CHECK(named(instructions, fcmp).size() == 1);
+                auto const sets = named(instructions, "CsincW");
+                REQUIRE(sets.size() == 1);
+                CHECK(immediateAt(sets[0], 3) == std::to_underlying(*inverse(comparison.condition)));
+            }
+            {
+                auto selected = selectOf(moduleOf(
+                    type,
+                    type,
+                    code({ localGet(2), localGet(2), localGet(0), localGet(1), opcode, select(), drop() })));
+                auto const instructions = instructionsOf(*selected->function);
+                CHECK(named(instructions, fcmp).size() == 1);
+                auto const selects = named(instructions, "CselW");
+                REQUIRE(selects.size() == 1);
+                CHECK(immediateAt(selects[0], 3) == std::to_underlying(comparison.condition));
+            }
+            {
+                auto selected =
+                    selectOf(moduleOf(type, type, code({ localGet(0), localGet(1), opcode, ifEmpty() })));
+                auto const instructions = instructionsOf(*selected->function);
+                CHECK(named(instructions, fcmp).size() == 1);
+                auto const branches = named(instructions, "BCond");
+                REQUIRE(branches.size() == 1);
+                CHECK(immediateAt(branches[0], 0) == std::to_underlying(comparison.condition));
+            }
+        }
+}
+
+TEST_CASE("Arm64Selector.wrapWritesAWRegister")
+{
+    // i32.wrap_i64 of a parameter: a mov w, w (orr from wzr), which clears bits 32–63, never elided even
+    // where the value is already in a register.
+    auto selected = selectOf(
+        moduleOf(I64, I64, code({ localGet(0), { 0xA7 }, localGet(0), { 0xA7 }, { 0x6A }, drop() })));
+    auto const instructions = instructionsOf(*selected->function);
+    INFO(joined(namesOf(*selected->function)));
+    auto const moves = named(instructions, "OrrW");
+    REQUIRE(moves.size() == 2);
+    for (auto const& move: moves)
+    {
+        CHECK(isZeroRegisterAt(move, 1));
+        CHECK_FALSE(isZeroRegisterAt(move, 2));
+    }
+    SECTION("so does i64.extend_i32_u")
+    {
+        auto extended = selectOf(moduleOf(I32, I32, code({ localGet(0), { 0xAD }, drop() })));
+        CHECK(named(instructionsOf(*extended->function), "OrrW").size() == 1);
+    }
+}
+
+TEST_CASE("Arm64Selector.csscRowsFallBack")
+{
+    struct Case
+    {
+        std::string_view name;                  ///< What it is.
+        ValueType type;                         ///< The operand type.
+        Bytes operation;                        ///< The operation.
+        std::vector<std::string_view> baseline; ///< What it selects without Cssc, in order.
+        std::string_view cssc;                  ///< What it selects with it.
+    };
+    auto const cases = std::to_array<Case>({
+        { "i32.popcnt", I32, { 0x69 }, { "FmovSW", "CntEightBytes", "AddvEightBytes", "FmovWS" }, "CntW" },
+        { "i64.popcnt", I64, { 0x7B }, { "FmovDX", "CntEightBytes", "AddvEightBytes", "FmovWS" }, "CntX" },
+        { "i32.ctz", I32, { 0x68 }, { "RbitW", "ClzW" }, "CtzW" },
+        { "i64.ctz", I64, { 0x7A }, { "RbitX", "ClzX" }, "CtzX" },
+    });
+    for (auto const& entry: cases)
+    {
+        INFO(entry.name);
+        auto const module = moduleOf(entry.type, entry.type, code({ localGet(0), entry.operation, drop() }));
+        auto baseline = selectOf(module);
+        auto const names = namesOf(*baseline->function);
+        INFO(joined(names));
+        CHECK(std::ranges::search(names, entry.baseline).size() == entry.baseline.size());
+        CHECK_FALSE(contains(names, entry.cssc));
+        auto cssc = selectOf(module, SelectionOptions { .features = AllFeatures });
+        auto const csscNames = namesOf(*cssc->function);
+        CHECK(contains(csscNames, entry.cssc));
+        for (auto const name: entry.baseline)
+            CHECK_FALSE(contains(csscNames, name));
+    }
+}
+
+TEST_CASE("Arm64Selector.pendingOperationsAreRefused")
+{
+    SECTION("an operation a later task selects")
+    {
+        auto const selected =
+            trySelect(moduleOf(I32, I32, code({ localGet(0), localGet(1), { 0x6D }, drop() })));
+        REQUIRE_FALSE(selected.has_value());
+        CHECK(selected.error().code == CompileErrorCode::UnsupportedTarget);
+    }
+    SECTION("the frame and the return, which are Task 9's")
+    {
+        auto const selected =
+            trySelect(moduleOf(I32, I32, code({})), SelectionOptions { .frame = FrameRewrite::None });
+        REQUIRE_FALSE(selected.has_value());
+        CHECK(selected.error().code == CompileErrorCode::UnsupportedTarget);
+    }
+    SECTION("an argument on the stack")
+    {
+        auto const module = isoline::compiler::translation::testing::oneFunction(
+            FuncType { .params = std::vector<ValueType>(9, I64), .results = {} }, {}, code({}));
+        auto const selected = trySelect(module);
+        REQUIRE_FALSE(selected.has_value());
+        CHECK(selected.error().code == CompileErrorCode::UnsupportedTarget);
+    }
+    SECTION("eight arguments arrive in registers")
+    {
+        auto const module = isoline::compiler::translation::testing::oneFunction(
+            FuncType { .params = std::vector<ValueType>(8, I64), .results = {} }, {}, code({}));
+        auto const selected = trySelect(module);
+        REQUIRE(selected.has_value());
+        CHECK(named(instructionsOf(*(*selected)->function), "OrrX").size() == 8);
+    }
+}
+
+TEST_CASE("Arm64Instructions.constraintsFollowTheRows")
+{
+    using isoline::compiler::arm64::constraintsOf;
+    using isoline::compiler::machine::AllowsMemory;
+    using isoline::compiler::machine::OperandRole;
+    using isoline::compiler::machine::RegisterClass;
+    struct Case
+    {
+        uint16_t opcode;                ///< The opcode.
+        std::vector<OperandRole> roles; ///< Its register operands' roles, in order.
+    };
+    auto const cases = std::to_array<Case>({
+        { opcodeOf(Mnemonic::AddW), { OperandRole::Def, OperandRole::Use, OperandRole::Use } },
+        { opcodeOf(Mnemonic::SubsImmediateX), { OperandRole::Def, OperandRole::Use } },
+        { opcodeOf(Mnemonic::MovkX), { OperandRole::UseDef } },
+        { opcodeOf(Mnemonic::LdrX), { OperandRole::Def, OperandRole::Use } },
+        { opcodeOf(Mnemonic::StrX), { OperandRole::Use, OperandRole::Use } },
+        { opcodeOf(Mnemonic::LdpX), { OperandRole::Def, OperandRole::Def, OperandRole::Use } },
+        { opcodeOf(Mnemonic::CbzW), { OperandRole::Use } },
+        { opcodeOf(Mnemonic::Tbnz), { OperandRole::Use } },
+        { opcodeOf(Mnemonic::FcmpD), { OperandRole::Use, OperandRole::Use } },
+        { opcodeOf(Pseudo::MoveConstant), { OperandRole::Def } },
+    });
+    for (auto const& entry: cases)
+    {
+        INFO(isoline::compiler::arm64::opcodeName(entry.opcode));
+        // The rows at immediates, conditions and labels are not read: keep the register and memory slots'.
+        auto const rows = constraintsOf(entry.opcode);
+        auto registerRoles = std::vector<OperandRole> {};
+        if (auto const mnemonic = isoline::compiler::arm64::mnemonicOf(entry.opcode))
+        {
+            for (auto const [index, slot]: core::views::enumerate(encodingRow(*mnemonic).slots))
+                if (slot.role != isoline::compiler::arm64::OperandRole::Immediate
+                    && slot.role != isoline::compiler::arm64::OperandRole::Condition
+                    && slot.role != isoline::compiler::arm64::OperandRole::Label)
+                    registerRoles.push_back(rows[static_cast<std::size_t>(index)].role);
+        }
+        else
+            registerRoles.push_back(rows[0].role);
+        CHECK(registerRoles == entry.roles);
+    }
+    // Every row's constraints, derived at run time, are its row of the table.
+    for (auto const& row: isoline::compiler::arm64::EncodingTable)
+    {
+        INFO(row.name);
+        auto const derived = constraintsOf(row);
+        auto const& tabled = isoline::compiler::arm64::OpcodeConstraintTable[opcodeOf(row.mnemonic)];
+        CHECK(derived.count == tabled.count);
+        CHECK(std::ranges::equal(derived.rows, tabled.rows));
+    }
+    CHECK(constraintsOf(opcodeOf(Mnemonic::LdrX))[1].memory == AllowsMemory::Yes);
+    CHECK(constraintsOf(opcodeOf(Mnemonic::FcmpD))[0].registerClass == RegisterClass::Float);
+    CHECK(constraintsOf(opcodeOf(Pseudo::AllocateStack)).size() == 1);
+}
+
+TEST_CASE("Arm64Selector.multiplyAccumulateForms")
+{
+    struct Case
+    {
+        std::string_view name; ///< What it is.
+        Bytes body;            ///< The code, over locals 0 (x) and 1 (y).
+        std::string_view form; ///< The form it selects.
+        bool isFused;          ///< Whether the mul folds into it.
+    };
+    auto const cases = std::to_array<Case>({
+        { "x + x * y → madd",
+          code({ localGet(0), localGet(0), localGet(1), { 0x6C }, { 0x6A } }),
+          "MaddW",
+          true },
+        { "x * y + x → madd",
+          code({ localGet(0), localGet(1), { 0x6C }, localGet(0), { 0x6A } }),
+          "MaddW",
+          true },
+        { "x - x * y → msub",
+          code({ localGet(0), localGet(0), localGet(1), { 0x6C }, { 0x6B } }),
+          "MsubW",
+          true },
+        { "x * y - x → mul, sub",
+          code({ localGet(0), localGet(1), { 0x6C }, localGet(0), { 0x6B } }),
+          "SubW",
+          false },
+    });
+    for (auto const& entry: cases)
+    {
+        INFO(entry.name);
+        auto selected = selectOf(moduleOf(I32, I32, code({ entry.body, drop() })));
+        auto const instructions = instructionsOf(*selected->function);
+        INFO(joined(namesOf(*selected->function)));
+        CHECK(named(instructions, entry.form).size() == 1);
+        // A product on its own is madd with the zero register as its addend.
+        auto const standalone =
+            std::ranges::count_if(named(instructions, "MaddW"), [](SelectedInstruction const& instruction) {
+                return isZeroRegisterAt(instruction, 3);
+            });
+        CHECK(standalone == (entry.isFused ? 0 : 1));
+        if (entry.isFused)
+        {
+            // The addend is x, the operand that is no product, which is also the product's first factor.
+            auto const fused = named(instructions, entry.form)[0];
+            CHECK_FALSE(isZeroRegisterAt(fused, 3));
+            CHECK(fused.operands[3] == fused.operands[1]);
+        }
+    }
+}
+
+namespace
+{
+
+/// How a comparison with a constant sets the flags.
+enum class FlagSource : uint8_t
+{
+    Subtraction,     ///< subs a, b: cmp.
+    NegatedAddition, ///< adds a, −b: cmn, which the CompareImmediate row emits for a negative constant.
+};
+
+/// NZCV of subs @p a, @p b at @p bits; or, from NegatedAddition, of adds @p a, −@p b (cmn), what the
+/// CompareImmediate row emits for a negative constant.
+Flags subtractionFlags(uint64_t a, uint64_t b, uint32_t bits, FlagSource source)
+{
+    auto const mask = bits == 64 ? ~uint64_t { 0 } : (uint64_t { 1 } << bits) - 1;
+    auto const sign = uint64_t { 1 } << (bits - 1);
+    if (source == FlagSource::NegatedAddition)
+    {
+        auto const addend = (0 - b) & mask;
+        auto const result = (a + addend) & mask;
+        return Flags { .isNegative = (result & sign) != 0,
+                       .isZero = result == 0,
+                       .hasCarry = a > mask - addend,
+                       .hasOverflow = (~(a ^ addend) & (a ^ result) & sign) != 0 };
+    }
+    auto const result = (a - b) & mask;
+    return Flags { .isNegative = (result & sign) != 0,
+                   .isZero = result == 0,
+                   .hasCarry = a >= b,
+                   .hasOverflow = ((a ^ b) & (a ^ result) & sign) != 0 };
+}
+
+/// One integer comparison and its Wasm result.
+struct IntegerComparison
+{
+    Operation operation;                                ///< The I32 comparison.
+    bool (*wasm)(int64_t, int64_t, uint64_t, uint64_t); ///< Its result on the operands, signed then unsigned.
+};
+
+constexpr auto IntegerComparisons = std::to_array<IntegerComparison>({
+    { .operation = Operation::I32Eq,
+      .wasm = [](int64_t a, int64_t b, uint64_t, uint64_t) { return a == b; } },
+    { .operation = Operation::I32Ne,
+      .wasm = [](int64_t a, int64_t b, uint64_t, uint64_t) { return a != b; } },
+    { .operation = Operation::I32LtS,
+      .wasm = [](int64_t a, int64_t b, uint64_t, uint64_t) { return a < b; } },
+    { .operation = Operation::I32LtU,
+      .wasm = [](int64_t, int64_t, uint64_t a, uint64_t b) { return a < b; } },
+    { .operation = Operation::I32GtS,
+      .wasm = [](int64_t a, int64_t b, uint64_t, uint64_t) { return a > b; } },
+    { .operation = Operation::I32GtU,
+      .wasm = [](int64_t, int64_t, uint64_t a, uint64_t b) { return a > b; } },
+    { .operation = Operation::I32LeS,
+      .wasm = [](int64_t a, int64_t b, uint64_t, uint64_t) { return a <= b; } },
+    { .operation = Operation::I32LeU,
+      .wasm = [](int64_t, int64_t, uint64_t a, uint64_t b) { return a <= b; } },
+    { .operation = Operation::I32GeS,
+      .wasm = [](int64_t a, int64_t b, uint64_t, uint64_t) { return a >= b; } },
+    { .operation = Operation::I32GeU,
+      .wasm = [](int64_t, int64_t, uint64_t a, uint64_t b) { return a >= b; } },
+});
+
+} // namespace
+
+TEST_CASE("Arm64Selector.integerConditionsMatchWasm")
+{
+    // Each integer comparison's condition holds on subs's flags exactly where Wasm's comparison is true, and
+    // on adds's flags of the negated constant (cmn), which its immediate row selects for a negative one.
+    auto const samples = std::to_array<int64_t>({ 0,
+                                                  1,
+                                                  -1,
+                                                  7,
+                                                  -8,
+                                                  4095,
+                                                  -4096,
+                                                  0x7FFF'FFFF,
+                                                  -0x7FFF'FFFF - 1,
+                                                  0x7FFF'FFFF'FFFF'FFFF,
+                                                  -0x7FFF'FFFF'FFFF'FFFF - 1,
+                                                  0x1'0000'0000 });
+    for (auto const& comparison: IntegerComparisons)
+        for (auto const bits: { 32U, 64U })
+        {
+            // The I64 comparisons lie as far from I64Eq as the I32 ones from I32Eq.
+            auto const operation = bits == 32
+                                       ? comparison.operation
+                                       : static_cast<Operation>(std::to_underlying(Operation::I64Eq)
+                                                                + std::to_underlying(comparison.operation)
+                                                                - std::to_underlying(Operation::I32Eq));
+            auto const& range = RowsByOperation[static_cast<std::size_t>(operation)];
+            auto const& immediateRow = SelectionTable[range.begin];
+            auto const& registerRow = SelectionTable[range.end - 1];
+            INFO(registerRow.name);
+            REQUIRE(immediateRow.emitter.kind == EmitterKind::CompareImmediate);
+            CHECK(immediateRow.emitter.condition == registerRow.emitter.condition);
+            auto const mask = bits == 64 ? ~uint64_t { 0 } : uint64_t { 0xFFFF'FFFF };
+            auto const signedOf = [bits](uint64_t value) {
+                return bits == 64 ? static_cast<int64_t>(value)
+                                  : static_cast<int64_t>(static_cast<int32_t>(static_cast<uint32_t>(value)));
+            };
+            auto const minimum = signedOf(uint64_t { 1 } << (bits - 1));
+            for (auto const a: samples)
+                for (auto const b: samples)
+                {
+                    auto const left = static_cast<uint64_t>(a) & mask;
+                    auto const right = static_cast<uint64_t>(b) & mask;
+                    auto const expected = comparison.wasm(signedOf(left), signedOf(right), left, right);
+                    INFO(a << " against " << b << " at " << bits << " bits");
+                    CHECK(holds(registerRow.emitter.condition,
+                                subtractionFlags(left, right, bits, FlagSource::Subtraction))
+                          == expected);
+                    if (signedOf(right) < 0 && signedOf(right) != minimum)
+                        CHECK(holds(registerRow.emitter.condition,
+                                    subtractionFlags(left, right, bits, FlagSource::NegatedAddition))
+                              == expected);
+                }
+        }
+}
+
+TEST_CASE("Arm64Selector.stopsWhenCancelled")
+{
+    // One count of instructions across the phases: a function of N additions polls N times counting uses, N
+    // deciding and N emitting, so a cancelled compile stops in the phase where the count crosses the
+    // interval.
+    constexpr auto Interval = 65'536;
+    for (auto const additions: { Interval + 10, (Interval / 2) + 10, (Interval / 3) + 10 })
+    {
+        INFO(additions << " additions");
+        auto body = Bytes {};
+        body.reserve(static_cast<std::size_t>(additions) * 7);
+        for ([[maybe_unused]] auto const index: std::views::iota(0, additions))
+            body.insert(body.end(), { 0x20, 0x00, 0x20, 0x00, 0x6A, 0x21, 0x00 });
+        auto const module = isoline::compiler::translation::testing::oneFunction(
+            FuncType { .params = { I32 }, .results = {} }, {}, body);
+        auto const selected =
+            trySelect(module,
+                      SelectionOptions {
+                          .cancellation = isoline::compiler::translation::testing::Cancellation::Cancelled });
+        REQUIRE_FALSE(selected.has_value());
+        CHECK(selected.error().code == CompileErrorCode::Cancelled);
+    }
+}
+
+TEST_CASE("Arm64Selector.argumentsArriveInTheirRegisters")
+{
+    // Five results, three of them integers: the third goes to the result area, whose pointer arrives in x8
+    // and shifts no argument. The entry copies the pointer out first, then the arguments from x0, v0, x1
+    // and x2.
+    auto const module = isoline::compiler::translation::testing::oneFunction(
+        FuncType { .params = { I64, F64, I32, isoline::binary::ExternRef },
+                   .results = { I32, I64, F32, F64, isoline::binary::ExternRef } },
+        {},
+        code({ i32Const(1),
+               i64Const(2),
+               f32Const(0x3F80'0000),
+               f64Const(0x3FF0'0000'0000'0000),
+               localGet(3) }));
+    auto selected = selectOf(module);
+    auto const& function = *selected->function;
+    auto const entry = function.instructions(isoline::compiler::machine::BlockId { 0 });
+    auto copies = std::vector<std::pair<std::string_view, isoline::compiler::machine::PhysicalRegister>> {};
+    for (auto const index: entry)
+    {
+        auto const name = isoline::compiler::arm64::opcodeName(function.instruction(index).opcode);
+        if (name == "B")
+            continue;
+        auto const operands = function.operands(index);
+        auto const& source = std::get<isoline::compiler::machine::RegisterOperand>(operands.back());
+        REQUIRE(source.name.kind == isoline::compiler::machine::RegisterKind::Physical);
+        copies.emplace_back(name, source.name.physicalRegister());
+    }
+    using isoline::compiler::arm64::FloatRegister;
+    using isoline::compiler::arm64::GeneralRegister;
+    using isoline::compiler::arm64::physical;
+    auto const expected =
+        std::vector<std::pair<std::string_view, isoline::compiler::machine::PhysicalRegister>> {
+            { "OrrX", physical(GeneralRegister::X8) }, { "OrrX", physical(GeneralRegister::X0) },
+            { "FmovD", physical(FloatRegister::V0) },  { "OrrX", physical(GeneralRegister::X1) },
+            { "OrrX", physical(GeneralRegister::X2) },
+        };
+    CHECK(copies == expected);
+}
+
+TEST_CASE("Arm64Selector.criticalEdgesAreSplit")
+{
+    // (block (result i32) (i32.const 1) (br_if 0 (local.get 2)) drop (i32.const 2)): the br_if's taken edge
+    // passes 1 to the block's end, which the fallthrough reaches too. That edge is critical, so it goes
+    // through a block of its own, which passes the argument on and holds only a b.
+    auto selected = selectOf(moduleOf(I32,
+                                      I32,
+                                      code({ { 0x02, 0x7F },
+                                             i32Const(1),
+                                             localGet(2),
+                                             { 0x0D, 0x00 },
+                                             drop(),
+                                             i32Const(2),
+                                             { 0x0B },
+                                             drop() })));
+    auto const& function = *selected->function;
+    INFO(joined(namesOf(function)));
+    using isoline::compiler::machine::BlockId;
+    auto const isBranch = [&](uint32_t index) {
+        return isoline::compiler::arm64::opcodeName(function.instruction(index).opcode) == "CbnzW";
+    };
+    auto const blocks = std::views::iota(uint32_t { 0 }, function.blockCount());
+    auto const branch = std::ranges::find_if(blocks, [&](uint32_t block) {
+        return std::ranges::any_of(function.instructions(BlockId { block }), isBranch);
+    });
+    REQUIRE(branch != blocks.end());
+    // The branch passes nothing itself; its taken edge reaches the join through a block of one b that does.
+    auto const edges = function.edges(BlockId { *branch });
+    REQUIRE(edges.size() == 2);
+    for (auto const& edge: edges)
+        CHECK(function.arguments(edge).empty());
+    auto const split = edges[0].target;
+    auto const instructions = function.instructions(split);
+    REQUIRE(instructions.size() == 1);
+    CHECK(isoline::compiler::arm64::opcodeName(function.instruction(instructions[0]).opcode) == "B");
+    REQUIRE(function.edges(split).size() == 1);
+    CHECK(function.arguments(function.edges(split)[0]).size() == 1);
+    CHECK(function.parameters(function.edges(split)[0].target).size() == 1);
+    CHECK(contains(namesOf(function), "CbnzW"));
+}
+
+TEST_CASE("Arm64Selector.emittersPlaceTheirOperands")
+{
+    // The entry copies the three parameters out in order (OrrX), so the k-th copy's register is local k.
+    auto const parameterOf = [](std::vector<SelectedInstruction> const& instructions, std::size_t local) {
+        auto const copies = named(instructions, "OrrX");
+        REQUIRE(local < copies.size());
+        return registerAt(copies[local], 0);
+    };
+    SECTION("rotl negates its amount, then rotates right by it")
+    {
+        struct Case
+        {
+            ValueType type;            ///< The operands' type.
+            uint8_t opcode;            ///< rotl's.
+            std::string_view negation; ///< The sub that negates the amount.
+            std::string_view rotate;   ///< The rotate right.
+        };
+        for (auto const& entry:
+             std::to_array<Case>({ { I32, 0x77, "SubW", "RorvW" }, { I64, 0x89, "SubX", "RorvX" } }))
+        {
+            auto selected = selectOf(moduleOf(
+                entry.type, entry.type, code({ localGet(0), localGet(1), { entry.opcode }, drop() })));
+            auto const instructions = instructionsOf(*selected->function);
+            INFO(joined(namesOf(*selected->function)));
+            auto const negations = named(instructions, entry.negation);
+            auto const rotates = named(instructions, entry.rotate);
+            REQUIRE(negations.size() == 1);
+            REQUIRE(rotates.size() == 1);
+            // sub neg, zr, amount: zero less the amount, never the amount less zero.
+            CHECK(isZeroRegisterAt(negations[0], 1));
+            CHECK(registerAt(negations[0], 2) == parameterOf(instructions, 1));
+            // rorv result, value, neg.
+            CHECK(registerAt(rotates[0], 1) == parameterOf(instructions, 0));
+            CHECK(registerAt(rotates[0], 2) == registerAt(negations[0], 0));
+        }
+    }
+    SECTION("each sign extension keeps bits 0 … its top bit")
+    {
+        struct Case
+        {
+            ValueType type;        ///< The operand's type.
+            uint8_t opcode;        ///< The extension's.
+            std::string_view form; ///< Its bitfield move.
+            int64_t topBit;        ///< Its top bit.
+        };
+        for (auto const& entry: std::to_array<Case>({ { I32, 0xC0, "SbfmW", 7 },
+                                                      { I32, 0xC1, "SbfmW", 15 },
+                                                      { I64, 0xC2, "SbfmX", 7 },
+                                                      { I64, 0xC3, "SbfmX", 15 },
+                                                      { I64, 0xC4, "SbfmX", 31 },
+                                                      { I32, 0xAC, "SbfmX", 31 } }))
+        {
+            INFO("opcode " << int { entry.opcode });
+            auto selected =
+                selectOf(moduleOf(entry.type, entry.type, code({ localGet(0), { entry.opcode }, drop() })));
+            auto const instructions = instructionsOf(*selected->function);
+            auto const extensions = named(instructions, entry.form);
+            REQUIRE(extensions.size() == 1);
+            CHECK(registerAt(extensions[0], 1) == parameterOf(instructions, 0));
+            CHECK(immediateAt(extensions[0], 2) == 0);
+            CHECK(immediateAt(extensions[0], 3) == entry.topBit);
+        }
+    }
+    SECTION("a float constant is fmov's immediate, the zero register's +0, or its bits")
+    {
+        struct Case
+        {
+            std::string_view name;               ///< What it is.
+            Bytes constant;                      ///< The constant.
+            std::vector<std::string_view> forms; ///< What it selects, in order.
+            std::optional<int64_t> immediate {}; ///< The fmov immediate or the bits moved.
+        };
+        auto const cases = std::to_array<Case>({
+            { "f32 1.0", f32Const(0x3F80'0000), { "FmovSImmediate" }, 0x70 },
+            { "f64 -2.0", f64Const(0xC000'0000'0000'0000), { "FmovDImmediate" }, 0x80 },
+            { "f32 +0", f32Const(0), { "FmovSW" } },
+            { "f64 +0", f64Const(0), { "FmovDX" } },
+            // −0 is no fmov immediate and not the zero register's bits: its sign bit is moved.
+            { "f32 -0", f32Const(0x8000'0000), { "MoveConstant", "FmovSW" }, 0x8000'0000 },
+            { "f64 -0",
+              f64Const(0x8000'0000'0000'0000),
+              { "MoveConstant", "FmovDX" },
+              std::bit_cast<int64_t>(uint64_t { 0x8000'0000'0000'0000 }) },
+            { "f32 0.1", f32Const(0x3DCC'CCCD), { "MoveConstant", "FmovSW" }, 0x3DCC'CCCD },
+        });
+        for (auto const& entry: cases)
+        {
+            INFO(entry.name);
+            auto selected = selectOf(moduleOf(I32, I32, code({ entry.constant, drop() })));
+            auto instructions = instructionsOf(*selected->function);
+            std::erase_if(instructions, [](SelectedInstruction const& instruction) {
+                return instruction.name == "OrrX" || instruction.name == "B";
+            });
+            INFO(joined(namesOf(*selected->function)));
+            REQUIRE(instructions.size() == entry.forms.size());
+            for (auto const [position, form]: core::views::enumerate(entry.forms))
+                CHECK(instructions[static_cast<std::size_t>(position)].name == form);
+            if (entry.forms.size() == 1 && !entry.immediate)
+                CHECK(isZeroRegisterAt(instructions[0], 1));
+            if (entry.immediate)
+                CHECK(immediateAt(instructions[0], 1) == *entry.immediate);
+            if (entry.forms.size() == 2)
+                CHECK(registerAt(instructions[1], 1) == registerAt(instructions[0], 0));
+        }
+    }
+}
+
+TEST_CASE("Arm64Selector.selectsByItsOwnTable")
+{
+    // A table without i32.add's immediate, shifted-register and multiply-accumulate rows: its baseline row
+    // alone selects an add of a constant, which a selector reading SelectionTable's ranges would not.
+    auto table = std::vector<SelectionRow>(SelectionTable.begin(), SelectionTable.end());
+    auto const& range = RowsByOperation[static_cast<std::size_t>(Operation::I32Add)];
+    REQUIRE(range.end - range.begin > 1);
+    table.erase(table.begin() + range.begin, table.begin() + range.end - 1);
+    for (auto const index: std::views::iota(std::size_t { 0 }, table.size()))
+        table[index].row = static_cast<isoline::compiler::arm64::SelectionRowId>(index);
+    auto const body = code({ localGet(0), i32Const(4), { 0x6A }, drop() });
+    auto const own = selectOf(moduleOf(I32, I32, body), { .table = table });
+    auto const names = namesOf(*own->function);
+    INFO(joined(names));
+    CHECK(contains(names, "AddW"));
+    CHECK_FALSE(contains(names, "AddImmediateW"));
+    auto const full = selectOf(moduleOf(I32, I32, body));
+    CHECK(contains(namesOf(*full->function), "AddImmediateW"));
+}
