@@ -43,7 +43,10 @@ set(faultProbeTests
     "sentSegvDies|POSIX|sent-segv|signal:SEGV|-|-"
     # macOS cannot tell a sent SIGSEGV from a fault (ChainActionTable's known limitation): fatal there.
     "sentSegvUnderIgnoreContinues|POSIX|sent-segv-previous-ignore|exit:0|signal:SEGV|-"
-    "linuxBusErrorIsNeverIntercepted|LINUX|truncated-mapping-bus|signal:BUS|-|-")
+    "linuxBusErrorIsNeverIntercepted|LINUX|truncated-mapping-bus|signal:BUS|-|-"
+    # The previous handler's own status, which only a clean chain on Isoline's alternate stack reaches;
+    # whichever signal the overflow raises (macOS: SIGSEGV or SIGBUS), both go to that handler.
+    "hostStackOverflowOnAPreparedThread|POSIX|host-stack-overflow-prepared|exit:47|-|-")
 if(WIN32)
     set(faultProbeSystems WINDOWS)
 elseif(ISOLINE_TARGET_LINUX)

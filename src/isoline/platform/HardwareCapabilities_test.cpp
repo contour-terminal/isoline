@@ -6,39 +6,33 @@
 #include <isoline/platform/HardwareCapabilities.hpp>
 #include <isoline/platform/Platform.hpp>
 #include <isoline/platform/ThisPlatform.hpp>
+#include <isoline/platform/testing/FakeAuxiliaryVector.hpp>
 
 using namespace isoline::platform;
 
 namespace
 {
 
-/// An auxiliary vector with a chosen AT_HWCAP2.
-class FakeAuxiliaryVector final: public IAuxiliaryVector
+/// An auxiliary vector with @p hardwareCapabilities2 as its AT_HWCAP2.
+[[nodiscard]] testing::FakeAuxiliaryVector withCapabilities2(uint64_t hardwareCapabilities2) noexcept
 {
-  public:
-    explicit FakeAuxiliaryVector(uint64_t hardwareCapabilities2) noexcept:
-        _hardwareCapabilities2 { hardwareCapabilities2 }
-    {
-    }
-
-    [[nodiscard]] uint64_t hardwareCapabilities2() const noexcept override { return _hardwareCapabilities2; }
-
-  private:
-    uint64_t _hardwareCapabilities2;
-};
+    auto vector = testing::FakeAuxiliaryVector {};
+    vector.capabilities2 = hardwareCapabilities2;
+    return vector;
+}
 
 } // namespace
 
 TEST_CASE("HardwareCapabilities.rowsPerPlatform")
 {
     // Linux arm64 reads HWCAP2_BTI, and only that bit, from its auxiliary vector.
-    CHECK(AuxiliaryVectorCapabilities { FakeAuxiliaryVector { LinuxArm64HardwareCapability2Bti } }
+    CHECK(AuxiliaryVectorCapabilities { withCapabilities2(LinuxArm64HardwareCapability2Bti) }
               .branchTargetIdentification()
           == CapabilityState::Supported);
-    CHECK(AuxiliaryVectorCapabilities { FakeAuxiliaryVector { ~LinuxArm64HardwareCapability2Bti } }
+    CHECK(AuxiliaryVectorCapabilities { withCapabilities2(~LinuxArm64HardwareCapability2Bti) }
               .branchTargetIdentification()
           == CapabilityState::Unsupported);
-    CHECK(AuxiliaryVectorCapabilities { FakeAuxiliaryVector { 0 } }.branchTargetIdentification()
+    CHECK(AuxiliaryVectorCapabilities { withCapabilities2(0) }.branchTargetIdentification()
           == CapabilityState::Unsupported);
     // Every other row has none.
     CHECK(NoHardwareCapabilities {}.branchTargetIdentification() == CapabilityState::Unsupported);

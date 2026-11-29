@@ -97,6 +97,11 @@ std::expected<void, ProbeExit> installFaultHandler()
     return {};
 }
 
+std::shared_ptr<execution::FaultHandler> installedFaultHandler()
+{
+    return installedHandler();
+}
+
 void destroyFaultHandler()
 {
     installedHandler().reset();

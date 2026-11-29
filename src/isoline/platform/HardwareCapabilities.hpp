@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <memory>
 
+#include <isoline/platform/AuxiliaryVector.hpp>
+
 namespace isoline::platform
 {
 
@@ -23,17 +25,6 @@ class IHardwareCapabilities
     /// Whether arm64 branch-target identification (BTI) can be enforced on executable pages.
     /// @return Its state.
     [[nodiscard]] virtual CapabilityState branchTargetIdentification() const noexcept = 0;
-};
-
-/// Linux's auxiliary vector (getauxval): how the kernel tells a process its hardware capabilities.
-class IAuxiliaryVector
-{
-  public:
-    virtual ~IAuxiliaryVector() = default;
-
-    /// The AT_HWCAP2 entry: the second word of hardware-capability bits.
-    /// @return Its bits; 0 when the kernel passes none.
-    [[nodiscard]] virtual uint64_t hardwareCapabilities2() const noexcept = 0;
 };
 
 /// AT_HWCAP2's BTI bit on Linux arm64 (HWCAP2_BTI, arch/arm64/include/uapi/asm/hwcap.h), spelled here

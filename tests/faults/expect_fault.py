@@ -11,6 +11,9 @@ windows:CODE the command ended with the 32-bit exit code CODE, as Windows report
              Under wine on a POSIX host the status is that code's low byte, which is what is compared.
 --output     the command's standard error or output holds TEXT.
 
+Several endings, comma-separated (signal:SEGV,signal:BUS), each satisfy it: a system that may report one
+fault as either signal.
+
 A command still running at the timeout is killed and fails the expectation: a fault that loops (an ignored
 synchronous fault run again forever) is a failure, never a hang of the suite. Exits 0 when the command ended
 as expected, 1 when it did not, 2 on a malformed command line.
@@ -33,7 +36,7 @@ EXPECTATIONS = {
 
 
 def parse_expectation(text):
-    """The (kind, value) of an --expect argument; raises ValueError when it names none."""
+    """The (kind, value) of one ending; raises ValueError when it names none."""
     kind, separator, value = text.partition(":")
     if not separator or kind not in EXPECTATIONS:
         raise ValueError(f"unknown expectation {text!r}: expected signal:NAME, exit:N or windows:CODE")
@@ -41,6 +44,11 @@ def parse_expectation(text):
         return kind, EXPECTATIONS[kind][0](value)
     except (KeyError, ValueError) as error:
         raise ValueError(f"malformed expectation {text!r}") from error
+
+
+def parse_expectations(text):
+    """The (kind, value) pairs of an --expect argument, one per comma-separated ending."""
+    return [parse_expectation(ending) for ending in text.split(",")]
 
 
 def describe(code):
@@ -65,7 +73,7 @@ def main(arguments):
         print("expect_fault.py: no command", file=sys.stderr)
         return 2
     try:
-        kind, expected = parse_expectation(options.expect)
+        endings = parse_expectations(options.expect)
     except ValueError as error:
         print(f"expect_fault.py: {error}", file=sys.stderr)
         return 2
@@ -80,7 +88,7 @@ def main(arguments):
         return 1
     print(completed.stdout, end="")
     print(completed.stderr, end="")
-    matches = EXPECTATIONS[kind][1](expected, completed.returncode)
+    matches = any(EXPECTATIONS[kind][1](expected, completed.returncode) for kind, expected in endings)
     if not matches:
         print(f"expect_fault.py: expected {options.expect}, got {describe(completed.returncode)}")
         return 1

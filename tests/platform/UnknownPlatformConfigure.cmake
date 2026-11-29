@@ -52,14 +52,14 @@ endwhile()
 
 # (kind, system, architecture → the files, `,`-separated).
 set(sourceCases
-    "core" "Linux"   "X64"   "VirtualMemoryPosix.cpp,HardwareCapabilitiesNone.cpp,JitMemoryNone.cpp,InstructionCacheCoherent.cpp,MembarrierLinux.cpp,FaultContextLinuxX86_64.cpp,FaultInterceptionPosix.cpp,ForkHandlersPosix.cpp"
-    "core" "Linux"   "Arm64" "VirtualMemoryPosix.cpp,HardwareCapabilitiesLinuxArm64.cpp,JitMemoryNone.cpp,InstructionCacheClearCacheArm64.cpp,MembarrierLinux.cpp,FaultContextLinuxArm64.cpp,FaultInterceptionPosix.cpp,ForkHandlersPosix.cpp"
-    "core" "Linux"   "Other" "VirtualMemoryPosix.cpp,HardwareCapabilitiesNone.cpp,JitMemoryNone.cpp,InstructionCacheCoherent.cpp,MembarrierLinux.cpp,FaultContextNone.cpp,FaultInterceptionPosix.cpp,ForkHandlersPosix.cpp"
-    "core" "FreeBSD" "Arm64" "VirtualMemoryPosix.cpp,HardwareCapabilitiesNone.cpp,JitMemoryNone.cpp,InstructionCacheClearCacheArm64.cpp,MembarrierNone.cpp,FaultContextFreeBSDArm64.cpp,FaultInterceptionPosix.cpp,ForkHandlersPosix.cpp"
-    "core" "MacOS"   "X64"   "VirtualMemoryPosix.cpp,HardwareCapabilitiesNone.cpp,JitMemoryMacOS.cpp,InstructionCacheCoherent.cpp,MembarrierNone.cpp,FaultContextMacOSX86_64.cpp,FaultInterceptionPosix.cpp,ForkHandlersPosix.cpp"
-    "core" "MacOS"   "Arm64" "VirtualMemoryPosix.cpp,HardwareCapabilitiesNone.cpp,JitMemoryMacOS.cpp,InstructionCacheMacOSArm64.cpp,MembarrierNone.cpp,FaultContextMacOSArm64.cpp,FaultInterceptionPosix.cpp,ForkHandlersPosix.cpp"
-    "core" "Windows" "X64"   "VirtualMemoryWindows.cpp,HardwareCapabilitiesNone.cpp,JitMemoryNone.cpp,InstructionCacheCoherent.cpp,MembarrierNone.cpp,FaultContextWindowsX86_64.cpp,FaultInterceptionWindows.cpp,ForkHandlersNone.cpp"
-    "core" "Windows" "Arm64" "VirtualMemoryWindows.cpp,HardwareCapabilitiesNone.cpp,JitMemoryNone.cpp,InstructionCacheWindowsArm64.cpp,MembarrierNone.cpp,FaultContextWindowsArm64.cpp,FaultInterceptionWindows.cpp,ForkHandlersNone.cpp"
+    "core" "Linux"   "X64"   "VirtualMemoryPosix.cpp,HardwareCapabilitiesNone.cpp,JitMemoryNone.cpp,InstructionCacheCoherent.cpp,MembarrierLinux.cpp,FaultContextLinuxX86_64.cpp,FaultInterceptionPosix.cpp,ForkHandlersPosix.cpp,AlternateStackPosix.cpp,AuxiliaryVectorLinux.cpp"
+    "core" "Linux"   "Arm64" "VirtualMemoryPosix.cpp,HardwareCapabilitiesLinuxArm64.cpp,JitMemoryNone.cpp,InstructionCacheClearCacheArm64.cpp,MembarrierLinux.cpp,FaultContextLinuxArm64.cpp,FaultInterceptionPosix.cpp,ForkHandlersPosix.cpp,AlternateStackPosix.cpp,AuxiliaryVectorLinux.cpp"
+    "core" "Linux"   "Other" "VirtualMemoryPosix.cpp,HardwareCapabilitiesNone.cpp,JitMemoryNone.cpp,InstructionCacheCoherent.cpp,MembarrierLinux.cpp,FaultContextNone.cpp,FaultInterceptionPosix.cpp,ForkHandlersPosix.cpp,AlternateStackPosix.cpp,AuxiliaryVectorLinux.cpp"
+    "core" "FreeBSD" "Arm64" "VirtualMemoryPosix.cpp,HardwareCapabilitiesNone.cpp,JitMemoryNone.cpp,InstructionCacheClearCacheArm64.cpp,MembarrierNone.cpp,FaultContextFreeBSDArm64.cpp,FaultInterceptionPosix.cpp,ForkHandlersPosix.cpp,AlternateStackPosix.cpp,AuxiliaryVectorNone.cpp"
+    "core" "MacOS"   "X64"   "VirtualMemoryPosix.cpp,HardwareCapabilitiesNone.cpp,JitMemoryMacOS.cpp,InstructionCacheCoherent.cpp,MembarrierNone.cpp,FaultContextMacOSX86_64.cpp,FaultInterceptionPosix.cpp,ForkHandlersPosix.cpp,AlternateStackPosix.cpp,AuxiliaryVectorNone.cpp"
+    "core" "MacOS"   "Arm64" "VirtualMemoryPosix.cpp,HardwareCapabilitiesNone.cpp,JitMemoryMacOS.cpp,InstructionCacheMacOSArm64.cpp,MembarrierNone.cpp,FaultContextMacOSArm64.cpp,FaultInterceptionPosix.cpp,ForkHandlersPosix.cpp,AlternateStackPosix.cpp,AuxiliaryVectorNone.cpp"
+    "core" "Windows" "X64"   "VirtualMemoryWindows.cpp,HardwareCapabilitiesNone.cpp,JitMemoryNone.cpp,InstructionCacheCoherent.cpp,MembarrierNone.cpp,FaultContextWindowsX86_64.cpp,FaultInterceptionWindows.cpp,ForkHandlersNone.cpp,AlternateStackNone.cpp,AuxiliaryVectorNone.cpp"
+    "core" "Windows" "Arm64" "VirtualMemoryWindows.cpp,HardwareCapabilitiesNone.cpp,JitMemoryNone.cpp,InstructionCacheWindowsArm64.cpp,MembarrierNone.cpp,FaultContextWindowsArm64.cpp,FaultInterceptionWindows.cpp,ForkHandlersNone.cpp,AlternateStackNone.cpp,AuxiliaryVectorNone.cpp"
     "test" "Windows" "X64"   "testing/BackedMemoryWindows.cpp"
     "test" "Linux"   "Arm64" "testing/BackedMemoryPosix.cpp")
 while(sourceCases)

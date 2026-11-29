@@ -28,6 +28,10 @@ class ExpectFaultTest(unittest.TestCase):
         self.assertEqual(expect("--expect", "signal:BUS", child=DIES_OF_SEGV), 1)
         self.assertEqual(expect("--expect", "signal:SEGV", child=DIES_OF_BUS), 1)
         self.assertEqual(expect("--expect", "signal:SEGV", child="pass"), 1)
+        # Either of several endings.
+        self.assertEqual(expect("--expect", "signal:SEGV,signal:BUS", child=DIES_OF_BUS), 0)
+        self.assertEqual(expect("--expect", "signal:SEGV,signal:BUS", child=DIES_OF_SEGV), 0)
+        self.assertEqual(expect("--expect", "signal:SEGV,exit:3", child="pass"), 1)
 
     def test_exit(self):
         self.assertEqual(expect("--expect", "exit:42", child="raise SystemExit(42)"), 0)
@@ -53,6 +57,7 @@ class ExpectFaultTest(unittest.TestCase):
         self.assertEqual(expect("--expect", "status:3", child="pass"), 2)
         self.assertEqual(expect("--expect", "signal:NOSUCH", child="pass"), 2)
         self.assertEqual(expect("--expect", "exit:three", child="pass"), 2)
+        self.assertEqual(expect("--expect", "exit:0,bogus", child="pass"), 2)
 
 
 if __name__ == "__main__":

@@ -230,6 +230,7 @@ TEST_CASE("ErrorDetails.PrepareErrorIsPinned", "[c-api]")
                 api::LastPrepareError,
                 std::to_array<Pinned<api::PrepareError>>({
                     { 1, api::PrepareError::Unavailable },
+                    { 2, api::PrepareError::AlternateStackRefused },
                 }));
 }
 

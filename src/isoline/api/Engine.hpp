@@ -21,9 +21,13 @@
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/Profiler.hpp>
 #include <isoline/execution/StackBounds.hpp>
+#include <isoline/platform/AlternateStack.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 
 namespace isoline::api
 {
@@ -49,6 +53,19 @@ struct LoadLimits
 
     /// Two sets of limits are equal when every limit is.
     bool operator==(LoadLimits const&) const = default;
+};
+
+/// How a compiled engine's code leaves its bounds checks to guard pages (spec §7): opt-in, and never
+/// automatic. The engine's code relies on every memory being laid out as @p layout says, and the embedder's
+/// fault handler turns a guest's out-of-bounds access, which then faults, into its trap.
+struct GuardPageMode
+{
+    /// The reservation and guard every linear memory has: the guard a non-zero multiple of the page size
+    /// and at most runtime::MaximumGuardBytes, the reservation a multiple of the page size (checked).
+    runtime::MemoryLayout layout {};
+    /// The process's fault handler (execution::FaultHandler::install()), which every guard-mode engine
+    /// shares (checked: not null).
+    std::shared_ptr<execution::FaultHandler> faultHandler = nullptr;
 };
 
 /// Everything an Engine is: what it accepts, how it runs code, and the limits of what it loads and of
@@ -130,6 +147,22 @@ struct EngineConfig
     /// (EngineUnavailable{ProfilerUnavailable}). Called from every thread loading on the engine.
     std::shared_ptr<execution::IProfilerSink> profilerSink = nullptr;
 
+    /// Guard pages in place of explicit bounds checks: the compiled engine only (checked), and only where
+    /// the embedder asks. Empty, the default, checks every access explicitly and installs nothing.
+    std::optional<GuardPageMode> guardPages {};
+
+    /// The alternate signal stack prepareThread() maps for a thread that has none, in guard mode on
+    /// POSIX: 64 KiB by default, and at least four times the system's minimum whatever is asked.
+    uint64_t alternateSignalStackBytes = uint64_t { 64 } << 10;
+
+    /// The address space the engine reserves from, and whose page size guard mode's layout is checked
+    /// against; when null, the system's (platform::SystemVirtualMemory).
+    std::shared_ptr<platform::IVirtualMemory> virtualMemory = nullptr;
+
+    /// The threads' alternate signal stacks prepareThread() reads and installs; when null, the system's
+    /// (platform::makeSystemAlternateStack()).
+    std::shared_ptr<platform::IAlternateStack> alternateStack = nullptr;
+
     /// What a module this configuration loads depends on: the engine, the mode, the features and, for
     /// the interpreter alone, the dispatch, for the compiled engine alone the CPU features, the Spectre
     /// guard and the compile limits; not the limits of loading or of stores.
@@ -186,11 +219,12 @@ enum class EngineNameError : uint8_t
 enum class PrepareError : uint8_t
 {
     Unavailable, ///< What the engine needs of a thread (a signal stack, a guard) could not be set up.
+    AlternateStackRefused, ///< The system refused to install the thread's alternate signal stack.
 };
 
 /// The last PrepareError enumerator; it must name whichever enumerator is listed last above. The C API's
 /// error rows (c/detail/ErrorRows.hpp) hold one row per enumerator up to it.
-inline constexpr auto LastPrepareError = PrepareError::Unavailable;
+inline constexpr auto LastPrepareError = PrepareError::AlternateStackRefused;
 
 /// What an engine sets up on one thread to run its code there, implemented by the engines that need
 /// any (a compiled engine's signal stack); its destructor releases it. Interpreters have none.
@@ -247,7 +281,9 @@ class Engine
     ///               features must lie within compiler::compiledFeatures() (checked: every engine refuses
     ///               the same modules), and in Deterministic mode, on a host with a compiled backend, its
     ///               nativeStackBytes must cover execution::requiredNativeStack() of config.store
-    ///               (checked).
+    ///               (checked). In guard mode, its engine must be the compiled one, its fault handler
+    ///               not null, and its layout's guard and reservation whole pages of its virtual memory
+    ///               (GuardPageMode, checked).
     explicit Engine(EngineConfig config) noexcept
         ISOLINE_PRE(config.features.checkPrerequisites().has_value());
 
@@ -286,12 +322,16 @@ class Engine
     /// Makes the calling thread ready to run guest code of this engine. A thread calls it before its
     /// first call into guest code and keeps the token while it runs any.
     ///
-    /// Interpreters need nothing of a thread: their token holds nothing and the call cannot fail. A
-    /// compiling engine may set up a signal stack or a guard here, which the token owns.
+    /// Interpreters need nothing of a thread, nor does explicit mode: their token holds nothing and the
+    /// call cannot fail. In guard mode on POSIX it gives a thread without an alternate signal stack one
+    /// (EngineConfig::alternateSignalStackBytes, with a guard below), which the token owns; a thread with
+    /// one a signal frame fits keeps it, a thread with a smaller one has it replaced until the last token
+    /// goes and then put back exactly, and Windows needs none.
     ///
     /// It may be called again on a thread already prepared, by this engine or another: tokens nest (see
     /// ThreadPreparation), and the thread stays prepared while any of them lives.
-    /// @return The token, or why the thread could not be prepared.
+    /// @return The token, or why the thread could not be prepared: Unavailable when the stack's memory could
+    ///         not be mapped, AlternateStackRefused when the system refused it.
     [[nodiscard]] std::expected<ThreadPreparation, PrepareError> prepareThread() const noexcept;
 
     /// The bytes of inaccessible guard every linear memory must have past its end for this engine's
@@ -303,6 +343,8 @@ class Engine
 
   private:
     EngineConfig _config;
+    std::shared_ptr<platform::IVirtualMemory> _virtualMemory;   ///< The config's, or the system's.
+    std::shared_ptr<platform::IAlternateStack> _alternateStack; ///< The config's, or the system's.
 };
 
 } // namespace isoline::api

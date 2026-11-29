@@ -55,6 +55,7 @@ target_sources(isoline_core
         ${isolineCpuFeatureProbe}
         ${isolineStackAddress}
         ${isolineProfilerSink}
+        AlternateSignalStack.cpp
         CodeRegistry.cpp
         CompiledExecutor.cpp
         CompiledModuleCode.cpp
@@ -67,6 +68,7 @@ target_sources(isoline_core
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
+            AlternateSignalStack.hpp
             CodeMemory.hpp
             CodeRegistry.hpp
             CompiledExecutor.hpp

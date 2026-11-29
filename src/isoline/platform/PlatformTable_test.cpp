@@ -133,6 +133,24 @@ TEST_CASE("PlatformTable.decommitMechanismPerSystem")
     }
 }
 
+TEST_CASE("PlatformTable.alternateStackGuardCoversASignalFrame")
+{
+    // Every system with alternate signal stacks guards them by more than a page: a signal frame of AMX (11
+    // KiB) or SME (64 KiB and more) state that overflows the stack would skip a single 4 KiB page. Windows
+    // has none to guard.
+    for (auto const& row: PlatformTable)
+    {
+        INFO("system " << std::to_underlying(row.system) << ", architecture "
+                       << std::to_underlying(row.architecture));
+        if (row.system == OperatingSystem::Windows)
+            CHECK(row.alternateStackGuardBytes == 0);
+        else
+            CHECK(
+                row.alternateStackGuardBytes
+                >= (row.architecture == Architecture::X64 ? uint64_t { 64 } << 10 : uint64_t { 128 } << 10));
+    }
+}
+
 TEST_CASE("PlatformTable.everyArm64RowNamesItsInstructionCache")
 {
     CHECK(platformRow(OperatingSystem::Linux, Architecture::Arm64).instructionCache

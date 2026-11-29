@@ -336,6 +336,7 @@ Reported with `ISOLINE_ERROR_THREAD_PREPARATION_UNAVAILABLE`.
 | Detail | Cause |
 |---|---|
 | 1 | `Unavailable` |
+| 2 | `AlternateStackRefused` |
 
 <a id="details-mismatchkind"></a>
 ### Details: MismatchKind

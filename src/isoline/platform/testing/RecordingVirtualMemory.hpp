@@ -86,7 +86,7 @@ class RecordingVirtualMemory final: public IVirtualMemory
     /// @copydoc IVirtualMemory::reserve
     [[nodiscard]] std::expected<Region, VirtualMemoryFailure> reserve(uint64_t bytes) noexcept override
     {
-        detail::requireReservationSize(bytes, allocationGranularity());
+        platform::detail::requireReservationSize(bytes, allocationGranularity());
         auto call = RecordedCall { .call = VirtualMemoryCall::Reserve, .region = { .bytes = bytes } };
         auto result = refusesThisCall() ? refused<Region>() : _inner->reserve(bytes);
         call.outcome = _takenRefusal ? CallOutcome::Refused : CallOutcome::Forwarded;
@@ -105,7 +105,7 @@ class RecordingVirtualMemory final: public IVirtualMemory
     [[nodiscard]] std::expected<void, VirtualMemoryFailure> protect(Region region,
                                                                     Protection protection) noexcept override
     {
-        detail::requirePageRange(region, pageSize());
+        platform::detail::requirePageRange(region, pageSize());
         auto call =
             RecordedCall { .call = VirtualMemoryCall::Protect, .region = region, .protection = protection };
         if (protectionRow(protection).commitment == Commitment::Decommit)
@@ -118,12 +118,12 @@ class RecordingVirtualMemory final: public IVirtualMemory
     /// @copydoc IVirtualMemory::release
     [[nodiscard]] std::expected<void, VirtualMemoryFailure> release(Region region) noexcept override
     {
-        detail::requirePageRange(region, pageSize());
+        platform::detail::requirePageRange(region, pageSize());
         auto const reservation = std::ranges::find_if(_reservations, [&region](Region const& reserved) {
             return region.base >= reserved.base && region.base < reserved.base + reserved.bytes;
         });
-        detail::requireWholeReservation(region,
-                                        reservation == _reservations.end() ? Region {} : *reservation);
+        platform::detail::requireWholeReservation(
+            region, reservation == _reservations.end() ? Region {} : *reservation);
         auto call = RecordedCall { .call = VirtualMemoryCall::Release, .region = region };
         auto result = refusesThisCall() ? refused<void>() : _inner->release(region);
         if (result)

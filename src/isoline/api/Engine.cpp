@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/api/Engine.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -16,8 +17,12 @@
 
 #include <isoline/HostTarget.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
+#include <isoline/execution/AlternateSignalStack.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/platform/AlternateStack.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
@@ -58,11 +63,57 @@ std::string_view executionEngineName(ExecutionEngine engine) noexcept
     return row->name;
 }
 
-Engine::Engine(EngineConfig config) noexcept: _config { std::move(config) }
+namespace
+{
+    /// A thread's alternate signal stack, owned by a ThreadPreparation token, shared with every other token
+    /// of the same thread.
+    class SignalStackResource final: public IThreadResource
+    {
+      public:
+        explicit SignalStackResource(std::shared_ptr<execution::AlternateSignalStack> stack) noexcept:
+            _stack { std::move(stack) }
+        {
+        }
+
+      private:
+        std::shared_ptr<execution::AlternateSignalStack> _stack;
+    };
+
+    /// What prepareThread() reports for each refusal of the alternate signal stack, at its index.
+    constexpr auto PrepareErrorTable = std::to_array<PrepareError>({
+        PrepareError::Unavailable,           // AlternateSignalStackError::MapRefused
+        PrepareError::AlternateStackRefused, // AlternateSignalStackError::InstallRefused
+    });
+
+    static_assert(
+        PrepareErrorTable.size()
+            == std::size_t { std::to_underlying(execution::AlternateSignalStackError::InstallRefused) } + 1,
+        "PrepareErrorTable holds one row per AlternateSignalStackError");
+} // namespace
+
+Engine::Engine(EngineConfig config) noexcept:
+    _config { std::move(config) },
+    _virtualMemory { _config.virtualMemory != nullptr ? _config.virtualMemory
+                                                      : std::make_shared<platform::SystemVirtualMemory>() },
+    _alternateStack { _config.alternateStack != nullptr ? _config.alternateStack
+                                                        : std::shared_ptr<platform::IAlternateStack> {
+                                                              platform::makeSystemAlternateStack() } }
 {
     ISOLINE_PRECONDITION(_config.features.checkPrerequisites().has_value());
     ISOLINE_PRECONDITION(engines::rowOf(_config.engine) != nullptr);
     ISOLINE_PRECONDITION(engines::rowOf(_config.engine)->admits(_config));
+    // Guard mode (Decisions, "How the embedder picks"): every invalid combination a precondition, never a
+    // quiet fallback to explicit checks.
+    if (_config.guardPages)
+    {
+        auto const& mode = *_config.guardPages;
+        auto const pageSize = _virtualMemory->pageSize();
+        Require(_config.engine == ExecutionEngine::Compiled);
+        Require(mode.faultHandler != nullptr);
+        Require(mode.layout.guardBytes != 0 && mode.layout.guardBytes % pageSize == 0);
+        Require(mode.layout.guardBytes <= runtime::MaximumGuardBytes);
+        Require(mode.layout.reservationBytes % pageSize == 0);
+    }
 }
 
 ThreadPreparation::ThreadPreparation(std::unique_ptr<IThreadResource> resource) noexcept:
@@ -116,7 +167,22 @@ std::expected<Module, LoadError> Engine::load(std::span<std::byte const> bytes,
 
 std::expected<ThreadPreparation, PrepareError> Engine::prepareThread() const noexcept
 {
-    return ThreadPreparation {};
+    if (!_config.guardPages)
+        return ThreadPreparation {};
+    try
+    {
+        auto stack = execution::AlternateSignalStacks::process().prepare(
+            _alternateStack, _virtualMemory, _config.alternateSignalStackBytes);
+        if (!stack)
+            return std::unexpected { PrepareErrorTable[std::to_underlying(stack.error())] };
+        if (*stack == nullptr)
+            return ThreadPreparation {};
+        return ThreadPreparation { std::make_unique<SignalStackResource>(std::move(*stack)) };
+    }
+    catch (std::bad_alloc const&)
+    {
+        return std::unexpected { PrepareError::Unavailable }; // uncovered(prepare-out-of-memory)
+    } // uncovered(prepare-out-of-memory)
 }
 
 uint64_t Engine::requiredGuardBytes() const noexcept
