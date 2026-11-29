@@ -167,8 +167,8 @@ void CompiledExecutor::prepareInstance(runtime::Store& store, uint32_t moduleIns
 
 std::expected<void, runtime::Abrupt> CompiledExecutor::invoke(runtime::Store& store,
                                                               runtime::FuncAddr function,
-                                                              std::span<runtime::Value const> args,
-                                                              std::span<runtime::Value> results)
+                                                              std::span<runtime::Value const> const& args,
+                                                              std::span<runtime::Value> const& results)
 {
     return enter(store, function, args, results, nullptr);
 }

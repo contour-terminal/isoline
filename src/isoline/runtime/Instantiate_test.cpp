@@ -194,8 +194,8 @@ class PreparingExecutor final: public isoline::runtime::ICodeExecutor
 
     [[nodiscard]] std::expected<void, Abrupt> invoke(Store& /*store*/,
                                                      FuncAddr /*function*/,
-                                                     std::span<Value const> /*args*/,
-                                                     std::span<Value> /*results*/) override
+                                                     std::span<Value const> const& /*args*/,
+                                                     std::span<Value> const& /*results*/) override
     {
         events.push_back(Event::Invoked);
         return {};

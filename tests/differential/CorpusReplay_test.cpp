@@ -32,8 +32,8 @@
 #include "testing/EnvironmentNumber.hpp"
 #include "testing/RecordedRunner.hpp"
 #include "testing/ScratchDirectory.hpp"
-#include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/numerics/Float.hpp>
+#include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/Value.hpp>
@@ -264,8 +264,8 @@ namespace
             [[nodiscard]] std::expected<void, runtime::Abrupt> invoke(
                 runtime::Store& store,
                 runtime::FuncAddr function,
-                std::span<runtime::Value const> args,
-                std::span<runtime::Value> results) override
+                std::span<runtime::Value const> const& args,
+                std::span<runtime::Value> const& results) override
             {
                 auto outcome = _inner.invoke(store, function, args, results);
                 for (auto& result: results)

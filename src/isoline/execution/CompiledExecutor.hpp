@@ -138,10 +138,11 @@ class CompiledExecutor final: public runtime::ICodeExecutor
     ///         outermost invocation's thread has stack bounds the system does not report, and
     ///         Trap{CallStackExhausted} when the entry does not fit above the native stack limit or, in
     ///         Deterministic mode, when an outermost invocation's thread has less than the grant left.
-    [[nodiscard]] std::expected<void, runtime::Abrupt> invoke(runtime::Store& store,
-                                                              runtime::FuncAddr function,
-                                                              std::span<runtime::Value const> args,
-                                                              std::span<runtime::Value> results) override;
+    [[nodiscard]] std::expected<void, runtime::Abrupt> invoke(
+        runtime::Store& store,
+        runtime::FuncAddr function,
+        std::span<runtime::Value const> const& args,
+        std::span<runtime::Value> const& results) override;
 
     /// Prepares an instance of compiled code: builds its InstanceContext and binds its own functions'
     /// dispatch rows to their code and that context.

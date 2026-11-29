@@ -40,8 +40,8 @@
 #include <isoline/execution/RuntimeStubs.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
-#include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/numerics/CanonicalNan.hpp>
+#include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
@@ -1282,10 +1282,11 @@ class CountingExecutor final: public runtime::ICodeExecutor
 
     [[nodiscard]] runtime::ExecutionEngine engine() const noexcept override { return _inner->engine(); }
 
-    [[nodiscard]] std::expected<void, runtime::Abrupt> invoke(runtime::Store& store,
-                                                              runtime::FuncAddr function,
-                                                              std::span<runtime::Value const> args,
-                                                              std::span<runtime::Value> results) override
+    [[nodiscard]] std::expected<void, runtime::Abrupt> invoke(
+        runtime::Store& store,
+        runtime::FuncAddr function,
+        std::span<runtime::Value const> const& args,
+        std::span<runtime::Value> const& results) override
     {
         return _inner->invoke(store, function, args, results);
     }

@@ -32,14 +32,11 @@ std::expected<std::shared_ptr<CompiledModuleCode const>, CodeMemoryError> Compil
 
 CompiledModuleCode::CompiledModuleCode(std::shared_ptr<compiler::CompiledCode const> code,
                                        std::unique_ptr<ISealedCode> sealed):
-    _code { std::move(code) }, _sealed { std::move(sealed) }
+    runtime::ModuleCode { runtime::ExecutionEngine::Compiled },
+    _code { std::move(code) },
+    _sealed { std::move(sealed) }
 {
     Require(_code != nullptr && _sealed != nullptr);
-}
-
-runtime::ExecutionEngine CompiledModuleCode::engine() const noexcept
-{
-    return runtime::ExecutionEngine::Compiled;
 }
 
 compiler::EntryTrampoline CompiledModuleCode::trampoline() const noexcept

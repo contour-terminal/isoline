@@ -31,10 +31,6 @@ class CompiledModuleCode final: public runtime::ModuleCode
     [[nodiscard]] static std::expected<std::shared_ptr<CompiledModuleCode const>, CodeMemoryError> create(
         std::shared_ptr<compiler::CompiledCode const> code, ICodeMemory& memory);
 
-    /// The compiled engine, whose executor (CompiledExecutor) runs it.
-    /// @return ExecutionEngine::Compiled.
-    [[nodiscard]] runtime::ExecutionEngine engine() const noexcept override;
-
     /// The code and its metadata.
     [[nodiscard]] compiler::CompiledCode const& compiled() const noexcept { return *_code; }
 
