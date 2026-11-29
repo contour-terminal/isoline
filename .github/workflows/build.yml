@@ -749,7 +749,10 @@ jobs:
             fi
             python3 -I -c 'import plistlib, sys
           entitlements = plistlib.load(open(sys.argv[1], "rb"))
-          sys.exit(0 if entitlements == {"com.apple.security.cs.allow-jit": True} else f"entitlements beyond allow-jit: {entitlements}")' entitlements.plist
+          key = "com.apple.security.cs.allow-jit"
+          value = entitlements.get(key)
+          exact = set(entitlements) == {key} and type(value) is bool and value is True
+          sys.exit(0 if exact else f"entitlements are not exactly allow-jit (the boolean true): {entitlements}")' entitlements.plist
           done
       - name: Platform code memory under the hardened runtime
         run: out/macos-clang/src/isoline/isoline_test "PlatformCodeMemory.*"
