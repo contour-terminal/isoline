@@ -20,15 +20,18 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "GuestRun.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/Module.hpp>
 #include <isoline/api/testing/EngineRows.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/compiler/CompileError.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 
 using isoline::Feature;
@@ -133,6 +136,26 @@ EngineConfig configOf(isoline::api::testing::EngineRow const& row)
     return config;
 }
 
+/// Whether @p row's engine refuses @p bytes for a feature it does not have: the compiled engine on the SIMD
+/// guest, whose features (compiler::compiledFeatures()) leave SIMD out until P5b, so that its instructions do
+/// not decode; or a compile refused for a feature the compiler defers. The reference loads the same bytes
+/// under every feature, so a decode or validation error here is the feature set's. Any other refusal is not
+/// one, and the checksum case still fails on it.
+[[nodiscard]] bool refusesForAFeatureItLacks(isoline::api::testing::EngineRow const& row,
+                                             std::span<std::byte const> bytes)
+{
+    auto const engine = isoline::api::Engine { configOf(row) };
+    auto const loaded = engine.load(bytes);
+    if (loaded)
+        return false;
+    if (std::holds_alternative<isoline::api::DecodeError>(loaded.error())
+        || std::holds_alternative<isoline::api::ValidationError>(loaded.error()))
+        return !row.features.includes(isoline::FeatureSet::all());
+    auto const* const refused = std::get_if<isoline::api::CompileRefused>(&loaded.error());
+    return refused != nullptr
+           && refused->error.code == isoline::compiler::CompileErrorCode::UnsupportedFeature;
+}
+
 /// A clock that moves one millisecond on at every reading, so that each phase runGuest() times between two
 /// readings takes exactly that.
 class SteppingClock final: public core::IClock
@@ -210,7 +233,8 @@ TEST_CASE("BenchmarkGuests.lockPinsEveryCommittedGuest", "[benchmark]")
 
 TEST_CASE("BenchmarkGuests.checksumsAgreeAcrossEngines", "[benchmark]")
 {
-    // Every guest's run(3) returns the same checksum on every engine of the build as on the reference.
+    // Every guest's run(3) returns the same checksum on every engine of the build as on the reference, but on
+    // an engine whose compiler defers a feature the guest uses (refusesForAFeatureItLacks()).
     auto const guest = GENERATE(from_range(committedGuests()));
     CAPTURE(guest.file);
     auto const bytes = guestBytes(guest);
@@ -221,7 +245,11 @@ TEST_CASE("BenchmarkGuests.checksumsAgreeAcrossEngines", "[benchmark]")
     for (auto const& row: engineRows() | std::views::drop(1))
     {
         CAPTURE(row);
+        if (refusesForAFeatureItLacks(row, bytes))
+            continue;
         auto const outcome = runGuest(configOf(row), request, clock);
+        if (!outcome)
+            FAIL_CHECK(std::string { nameOf(outcome.error().error) } + ": " + outcome.error().detail);
         REQUIRE(outcome.has_value());
         CHECK(outcome->checksum == reference->checksum);
     }
