@@ -61,8 +61,10 @@ ROW = re.compile(r'ISOLINE_INTERPRETER_OPERATION\((\w+), "([^"]*)", (\w+), \d+, 
 # destination and source) and the count, by argument position: a call proves its mask only where every one of them
 # is tainted, the count too, which bounds how far past the masked address it writes or reads.
 BULK_CALLS = {"memset": ((0,), 2), "memmove": ((0, 1), 2), "memcpy": ((0, 1), 2)}
-# The paths a trace follows from one entry, at most: (instruction, taint) states visited.
-TRACE_BUDGET = 6000
+# The paths a trace follows from one entry, at most: (instruction, taint) states visited. GCC's indirect calls
+# need about 4 times the 6000 it was once, their path through Invocation::call() longer since the entry is
+# inlined.
+TRACE_BUDGET = 24000
 # An instruction or a relocation line, as GNU objdump ("  3e:\tmov ...") and llvm-objdump ("  3e:   \tmov ...")
 # print them.
 INSTRUCTION = re.compile(r"^\s*([0-9a-f]+):[ \t]+(\S+)[ \t]*(.*)$")
