@@ -702,16 +702,6 @@ namespace
                 bind(value, registers[static_cast<std::size_t>(position)]);
         }
 
-        /// The physical clobbers of a call under @p row, appended to @p operands.
-        static void appendClobbers(std::pmr::vector<MachineOperand>& operands,
-                                   machine::ConventionRow const& row)
-        {
-            machine::forEachCallerSaved(row, AllocatableGeneral, AllocatableFloat, [&](PhysicalRegister reg) {
-                operands.emplace_back(machine::RegisterOperand { .name = machine::RegisterName::of(reg),
-                                                                 .role = OperandRole::Def });
-            });
-        }
-
         /// For each target of the terminator at @p index, the position of the target whose edge it takes: its
         /// own, or for a switch the first target to the same block with the same arguments. A jump table
         /// names a target once per entry, and 65'520 entries to two blocks are two edges, not 65'520: one
@@ -1294,7 +1284,8 @@ namespace
                     pollOperands.push_back(_writer.useDef(*steps));
                 }
                 pollOperands.push_back(immediate(static_cast<int64_t>(immediates[0])));
-                appendClobbers(pollOperands, _conventions.host);
+                pollOperands.emplace_back(
+                    machine::ClobberOperand { .convention = _conventions.host.convention });
                 auto const poll = _writer.append(
                     emitter.kind == EmitterKind::Poll ? Pseudo::Poll : Pseudo::PollStored, pollOperands);
                 _machine.addCallSite(poll, stubOutgoingBytes(_conventions.host, 1, _memory));

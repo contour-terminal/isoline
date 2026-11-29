@@ -86,16 +86,11 @@ MachineOperand physical(PhysicalRegister reg, OperandRole role)
     return RegisterOperand { .name = RegisterName::of(reg), .role = role };
 }
 
-/// The operands of a call under @p convention on @p target: a physical definition of every register it
-/// clobbers, derived from the convention row (callerSavedRegisters()), never listed by hand.
-std::vector<MachineOperand> clobbers(isoline::compiler::machine::ITarget const& target,
-                                     Convention convention = Convention::WasmInternal)
+/// The operands of a call under @p convention: its clobber set, which names the convention's row (the
+/// registers it does not preserve, forEachClobbered()), never a list by hand.
+std::vector<MachineOperand> clobbers(Convention convention = Convention::WasmInternal)
 {
-    auto memory = std::pmr::monotonic_buffer_resource {};
-    auto operands = std::vector<MachineOperand> {};
-    for (auto const reg: isoline::compiler::machine::callerSavedRegisters(target, convention, memory))
-        operands.push_back(physical(reg, OperandRole::Def));
-    return operands;
+    return { isoline::compiler::machine::ClobberOperand { .convention = convention } };
 }
 
 /// The target a Builder derives its calls' clobbers from when a test names none.
@@ -154,15 +149,15 @@ class Builder
     /// A call that clobbers every register.
     uint32_t call(BlockId block)
     {
-        auto const operands = clobbers(_target);
+        auto const operands = clobbers();
         return _function.append(block, opcodeOf(FakeOpcode::Call), operands);
     }
 
     /// An indirect call through @p target, its result @p result in g0, clobbering every other register.
     uint32_t callIndirect(BlockId block, VirtualRegister target, VirtualRegister result)
     {
-        auto operands = clobbers(_target);
-        operands[0] = def(_function, result);
+        auto operands = clobbers();
+        operands.push_back(def(_function, result));
         operands.insert(operands.begin(), use(_function, target));
         return _function.append(block, opcodeOf(FakeOpcode::CallIndirect), operands);
     }
@@ -170,8 +165,7 @@ class Builder
     /// A poll, whose slow path calls the runtime: it clobbers the host convention's caller-saved registers.
     uint32_t poll(BlockId block)
     {
-        auto const operands =
-            clobbers(_target, isoline::compiler::machine::hostConvention(_target.description()));
+        auto const operands = clobbers(isoline::compiler::machine::hostConvention(_target.description()));
         return _function.append(block, opcodeOf(FakeOpcode::Poll), operands);
     }
 
@@ -984,9 +978,12 @@ TEST_CASE("LinearScan.spillsAndReloadsAroundPollsAndTraps")
             b.ret(exit, kept);
         },
         memory);
-    // Whatever was in g0 before the poll is not read from it after.
+    // Whatever was in g0 before the poll is not read from it after (the checker), and the poll keeps its
+    // clobber set through the allocation.
     CHECK(allocation.frame.has_value());
-    CHECK(nameOf(allocation.after, poll, 0) == generalRegister(0));
+    CHECK(allocation.after.operands(poll)[0]
+          == MachineOperand {
+              isoline::compiler::machine::ClobberOperand { .convention = Convention::SystemV } });
 }
 
 TEST_CASE("LinearScan.usesLifetimeHoles")
@@ -1570,9 +1567,8 @@ TEST_CASE("LinearScan.refusesWhatTheSelectorMustNotMake")
                 auto& f = b.function();
                 auto const block = f.createBlock(Hotness::Normal);
                 auto const result = b.general();
-                auto operands = clobbers(defaultTarget);
-                operands[0] =
-                    def(f, result); // the call's result, fixed to g0, as the block's last instruction
+                auto operands = clobbers();
+                operands.push_back(def(f, result)); // the call's result, fixed to g0, as the block's last one
                 std::ignore = f.append(block, opcodeOf(FakeOpcode::Call), operands);
             },
             FakeTarget {},

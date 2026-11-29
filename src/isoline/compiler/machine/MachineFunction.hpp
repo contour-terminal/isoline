@@ -19,6 +19,7 @@
 
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
+#include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/Registers.hpp>
 
 namespace isoline::compiler::machine
@@ -153,9 +154,30 @@ struct ConstantOperand
     [[nodiscard]] constexpr bool operator==(ConstantOperand const&) const noexcept = default;
 };
 
+/// Every register a call under a convention clobbers: what the convention's row does not preserve, among the
+/// registers the target allocates (forEachClobbered()), all written by the instruction. One operand names the
+/// whole set, so that a call costs one operand for its clobbers, not one per register (P5 Task 18). A
+/// definition of the same instruction fixed to one of them (a result) writes it after the clobber.
+struct ClobberOperand
+{
+    Convention convention = Convention::WasmInternal; ///< The convention whose row names the set.
+
+    /// Whether both name the same set.
+    [[nodiscard]] constexpr bool operator==(ClobberOperand const&) const noexcept = default;
+};
+
 /// One operand of a machine instruction.
-using MachineOperand =
-    std::variant<RegisterOperand, Immediate, MemoryOperand, LabelOperand, StubOperand, ConstantOperand>;
+using MachineOperand = std::variant<RegisterOperand,
+                                    Immediate,
+                                    MemoryOperand,
+                                    LabelOperand,
+                                    StubOperand,
+                                    ConstantOperand,
+                                    ClobberOperand>;
+
+// What a machine function's operand pool costs per operand, which a call's operands multiply and the compile
+// memory each function reserves is measured over (Compiler.hpp's CompileWeights).
+static_assert(sizeof(MachineOperand) <= 48, "a machine operand outgrew its 48 bytes");
 
 /// A run of one of a MachineFunction's pools.
 struct PoolRange

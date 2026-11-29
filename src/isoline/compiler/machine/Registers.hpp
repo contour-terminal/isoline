@@ -116,6 +116,9 @@ enum class OperandRole : uint8_t
     UseDef, ///< Read and written, in one register: the target's two-address forms (a tied operand).
     Early,  ///< Written before the instruction's uses are read (early clobber): it shares no register with
             ///< them.
+    /// A constraint row only: the position takes a ClobberOperand (MachineFunction.hpp), every register of
+    /// the set it names written by the instruction, before the instruction's own definitions.
+    Clobber,
 };
 
 /// Whether an operand position may take a memory operand (a spill slot) in place of a register.

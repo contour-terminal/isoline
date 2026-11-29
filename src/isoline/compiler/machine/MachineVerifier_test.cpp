@@ -12,6 +12,8 @@
 #include <isoline/compiler/machine/testing/FakeTarget.hpp>
 
 using isoline::compiler::CompileErrorCode;
+using isoline::compiler::machine::ClobberOperand;
+using isoline::compiler::machine::Convention;
 using isoline::compiler::machine::EdgeTo;
 using isoline::compiler::machine::Hotness;
 using isoline::compiler::machine::Immediate;
@@ -124,6 +126,53 @@ TEST_CASE("MachineVerifier.refusesOperandsAgainstTheirRows")
             entry,
             opcodeOf(FakeOpcode::Copy),
             std::to_array<MachineOperand>({ def(function, w), MemoryOperand { .base = function.name(v) } }));
+    }));
+    // A call whose clobber set is dropped: its clobber row takes nothing but a clobber set.
+    CHECK(refuses([](MachineFunction& function, auto entry) {
+        std::ignore = function.append(
+            entry, opcodeOf(FakeOpcode::Call), std::to_array<MachineOperand>({ Immediate { 0 } }));
+    }));
+    // A clobber set where the row takes a register.
+    CHECK(refuses([](MachineFunction& function, auto entry) {
+        auto const v = function.createVirtualRegister(RegisterClass::General);
+        std::ignore =
+            function.append(entry,
+                            opcodeOf(FakeOpcode::Copy),
+                            std::to_array<MachineOperand>(
+                                { def(function, v), ClobberOperand { .convention = Convention::SystemV } }));
+    }));
+}
+
+TEST_CASE("MachineVerifier.aClobberSetDefinesItsRegisters")
+{
+    // A call's clobber set writes every register its convention does not preserve, so g0 read after it in
+    // the same block outside the entry block follows a definition there; read before it, it does not.
+    auto const g0 = PhysicalRegister { .registerClass = RegisterClass::General, .number = 0 };
+    auto const call = [](MachineFunction& function, isoline::compiler::machine::BlockId block) {
+        std::ignore = function.append(
+            block,
+            opcodeOf(FakeOpcode::Call),
+            std::to_array<MachineOperand>({ ClobberOperand { .convention = Convention::WasmInternal } }));
+    };
+    auto const read = [&](MachineFunction& function, isoline::compiler::machine::BlockId block) {
+        std::ignore = function.append(block,
+                                      opcodeOf(FakeOpcode::Return),
+                                      std::to_array<MachineOperand>({ RegisterOperand {
+                                          .name = RegisterName::of(g0), .role = OperandRole::Use } }));
+    };
+    CHECK_FALSE(refuses([&](MachineFunction& function, auto entry) {
+        auto const next = function.createBlock(Hotness::Normal);
+        terminate(function, entry, std::array { EdgeTo { .target = next } });
+        call(function, next);
+        read(function, next);
+        function.setEdges(next, {});
+    }));
+    CHECK(refuses([&](MachineFunction& function, auto entry) {
+        auto const next = function.createBlock(Hotness::Normal);
+        terminate(function, entry, std::array { EdgeTo { .target = next } });
+        read(function, next);
+        call(function, next);
+        function.setEdges(next, {});
     }));
 }
 

@@ -175,11 +175,13 @@ namespace detail
       public:
         Checker(machine::MachineFunction const& before,
                 machine::MachineFunction const& after,
+                machine::ITarget const& target,
                 machine::FrameLayout const& frame,
                 machine::RegisterSet allocatable,
                 std::pmr::memory_resource& memory):
             _before { before },
             _after { after },
+            _target { target },
             _frame { frame },
             _allocatable { allocatable },
             _memory { memory },
@@ -211,6 +213,8 @@ namespace detail
                                 _outValue[reg->name.number] = next;
                             ++next;
                         }
+                        else if (auto const* clobber = std::get_if<machine::ClobberOperand>(&operand))
+                            next += clobberCount(*clobber);
                 }
             }
         }
@@ -390,6 +394,15 @@ namespace detail
             return state;
         }
 
+        /// How many registers @p clobber writes: one value each.
+        [[nodiscard]] uint32_t clobberCount(machine::ClobberOperand const& clobber) const
+        {
+            auto count = uint32_t { 0 };
+            machine::forEachClobbered(
+                _target, clobber.convention, [&](machine::PhysicalRegister) { ++count; });
+            return count;
+        }
+
         /// Checks a read of @p was, allocated to @p now, by operand @p operand of @p instruction.
         [[nodiscard]] std::expected<void, AssignmentFault> read(State const& state,
                                                                 machine::RegisterName const& was,
@@ -457,6 +470,8 @@ namespace detail
             auto const count = static_cast<uint32_t>(original.size());
             auto values = std::pmr::vector<uint32_t>(count, NoValue, &_memory);
             auto definition = _firstDefinition[instruction];
+            auto const* clobber = static_cast<machine::ClobberOperand const*>(nullptr);
+            auto clobberValue = NoValue;
             for (auto const position: std::views::iota(uint32_t { 0 }, count))
             {
                 if (original[position].index() != allocated[position].index())
@@ -470,6 +485,12 @@ namespace detail
                     return fault(AssignmentFaultKind::ShapeChanged, instruction, position);
                 if (reg != nullptr && reg->role != machine::OperandRole::Use)
                     values[position] = definition++;
+                if (auto const* set = std::get_if<machine::ClobberOperand>(&original[position]))
+                {
+                    clobber = set;
+                    clobberValue = definition;
+                    definition += clobberCount(*set);
+                }
             }
             // Early definitions (which), or the others.
             auto const writeAll = [&](machine::OperandRole which) -> std::expected<void, AssignmentFault> {
@@ -508,11 +529,18 @@ namespace detail
                 if (!checked)
                     return checked;
             }
+            // The clobber set is written first, then the definitions, a result's register among them.
+            if (clobber != nullptr)
+                machine::forEachClobbered(_target, clobber->convention, [&](machine::PhysicalRegister reg) {
+                    auto const name = machine::RegisterName::of(reg);
+                    write(state, name, name, clobberValue++);
+                });
             return writeAll(machine::OperandRole::Def);
         }
 
         machine::MachineFunction const& _before;
         machine::MachineFunction const& _after;
+        machine::ITarget const& _target;
         machine::FrameLayout const& _frame;
         machine::RegisterSet _allocatable; ///< The registers the target allocates.
         std::pmr::memory_resource& _memory;
@@ -570,17 +598,27 @@ namespace detail
                 return std::unexpected { AssignmentFault { .kind = AssignmentFaultKind::UnsavedRegister,
                                                            .instruction = instruction } };
         for (auto const& operand: after.operands(instruction))
+        {
             if (auto const* reg = std::get_if<machine::RegisterOperand>(&operand);
                 reg != nullptr && reg->role != machine::OperandRole::Use
                 && reg->name.kind == machine::RegisterKind::Physical && unsaved(reg->name.physicalRegister()))
                 return std::unexpected { AssignmentFault { .kind = AssignmentFaultKind::UnsavedRegister,
                                                            .instruction = instruction } };
+            auto clobbersUnsaved = false;
+            if (auto const* clobber = std::get_if<machine::ClobberOperand>(&operand))
+                machine::forEachClobbered(target, clobber->convention, [&](machine::PhysicalRegister reg) {
+                    clobbersUnsaved = clobbersUnsaved || unsaved(reg);
+                });
+            if (clobbersUnsaved)
+                return std::unexpected { AssignmentFault { .kind = AssignmentFaultKind::UnsavedRegister,
+                                                           .instruction = instruction } };
+        }
     }
     auto allocatable = machine::RegisterSet {};
     for (auto const registerClass: { machine::RegisterClass::General, machine::RegisterClass::Float })
         for (auto const reg: target.allocatable(registerClass))
             allocatable = allocatable.with(reg);
-    return detail::Checker { before, after, frame, allocatable, memory }.run();
+    return detail::Checker { before, after, target, frame, allocatable, memory }.run();
 }
 
 } // namespace isoline::compiler::registerallocation::testing

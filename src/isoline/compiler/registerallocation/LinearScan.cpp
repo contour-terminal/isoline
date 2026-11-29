@@ -34,6 +34,7 @@ namespace isoline::compiler::registerallocation
 
 using machine::BlockId;
 using machine::BlockOrder;
+using machine::ClobberOperand;
 using machine::FrameLayout;
 using machine::LiveIntervals;
 using machine::LiveRange;
@@ -402,6 +403,13 @@ namespace
                 else if (reg->name.kind == RegisterKind::Virtual && !readFixed(*reg, row, position))
                     return false;
             }
+            // A clobber set is written before the physical definitions (none of which names one of its
+            // registers: a call's results are virtual, fixed to their registers).
+            for (auto const& operand: operands)
+                if (auto const* clobber = std::get_if<ClobberOperand>(&operand))
+                    machine::forEachClobbered(_target, clobber->convention, [&](PhysicalRegister reg) {
+                        physicalWrite(reg, position);
+                    });
             for (auto const& operand: operands)
                 if (auto const* reg = std::get_if<RegisterOperand>(&operand);
                     reg != nullptr && reg->role != OperandRole::Use

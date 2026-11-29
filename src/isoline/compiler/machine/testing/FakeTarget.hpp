@@ -40,14 +40,13 @@ enum class FakeOpcode : uint8_t
     Shift,        ///< UseDef <<= Use (fixed g1): x86-64's shift count in rcx.
     EarlyClobber, ///< Early Def ← Use: the result is written before the operand is read.
     Load,         ///< Def ← memory (a MemoryOperand).
-    Call,         ///< A Wasm call: Defs fixed to every register FakeConvention does not preserve (all four).
-    Jump,         ///< To a label.
-    Branch,       ///< On a Use, to one of two labels.
-    Return,       ///< Returns its Use (fixed g0).
-    Store, ///< Stores its Use to memory (a MemoryOperand): a call's stack argument, a host call's scratch.
-    Poll,  ///< A poll: its slow path calls the runtime, so Defs fixed to the host convention's caller-saved
-           ///< set.
-    CallIndirect,         ///< Calls through its Use, clobbering what Call does: x86-64's call r64.
+    Call,   ///< A Wasm call: the internal convention's clobber set, then its result (if any) fixed to g0.
+    Jump,   ///< To a label.
+    Branch, ///< On a Use, to one of two labels.
+    Return, ///< Returns its Use (fixed g0).
+    Store,  ///< Stores its Use to memory (a MemoryOperand): a call's stack argument, a host call's scratch.
+    Poll,   ///< A poll: its slow path calls the runtime, so the host convention's clobber set.
+    CallIndirect,         ///< Calls through its Use, then as Call: x86-64's call r64.
     PassArguments,        ///< Reads two Uses fixed to g0 and g1: a call's argument registers.
     PassArgumentsSwapped, ///< PassArguments with its operands the other way round: g1, then g0.
     ConstantFloat,        ///< Def (Float) ← immediate.
@@ -214,36 +213,15 @@ namespace fake
         OperandConstraint {
             .role = OperandRole::Use, .registerClass = RegisterClass::General, .memory = AllowsMemory::Yes },
     });
-    /// How many of @p file's registers a call under @p row clobbers: those it does not preserve, walked as
-    /// callerSavedRegisters() walks them.
-    constexpr std::size_t clobberCount(FakeRegisterFile const& file, ConventionRow const& row) noexcept
-    {
-        auto count = std::size_t { 0 };
-        forEachCallerSaved(row, file.general, file.floats, [&](PhysicalRegister) { ++count; });
-        return count;
-    }
-
-    /// The rows of a call under @p row on @p file: one Def fixed to each register it clobbers, General then
-    /// Float, after @p Lead leading rows of @p lead. Derived from the convention row by
-    /// callerSavedRegisters()'s own walk (forEachCallerSaved()), over the files allocatable() returns, so the
-    /// two never drift apart.
-    template <std::size_t Count, std::size_t Lead = 0>
-    constexpr std::array<OperandConstraint, Count + Lead> clobberRows(
-        FakeRegisterFile const& file,
-        ConventionRow const& row,
-        std::array<OperandConstraint, Lead> const& lead = {}) noexcept
-    {
-        auto rows = std::array<OperandConstraint, Count + Lead> {};
-        auto next = std::size_t { 0 };
-        for (auto const& constraint: lead)
-            rows[next++] = constraint;
-        forEachCallerSaved(row, file.general, file.floats, [&](PhysicalRegister reg) {
-            rows[next++] = OperandConstraint { .role = OperandRole::Def,
-                                               .registerClass = reg.registerClass,
-                                               .fixed = reg.number };
-        });
-        return rows;
-    }
+    /// A call's clobber position: it takes a ClobberOperand naming the call's convention.
+    inline constexpr auto Clobber = OperandConstraint { .role = OperandRole::Clobber };
+    /// A Wasm call's rows: its clobber set, then its result fixed to g0.
+    inline constexpr auto Call = std::to_array({ Clobber, fixedGeneral(OperandRole::Def, 0) });
+    /// A poll's rows: its clobber set.
+    inline constexpr auto Poll = std::to_array({ Clobber });
+    /// An indirect call's rows: its target's Use, then Call's.
+    inline constexpr auto CallIndirect =
+        std::to_array({ general(OperandRole::Use), Clobber, fixedGeneral(OperandRole::Def, 0) });
 
     inline constexpr auto Jump = std::to_array({ general(OperandRole::Use) });
     inline constexpr auto Branch = std::to_array({
@@ -274,19 +252,11 @@ struct FakeConstraintRow
     std::span<OperandConstraint const> operands; ///< Its operands' constraints, by position.
 };
 
-/// The constraint rows of the fake opcodes on @p File: the calls' and the poll's clobbers are its own.
+/// The constraint rows of the fake opcodes on @p File; which registers a call's or a poll's clobber set holds
+/// is the File's conventions' (forEachClobbered()).
 template <FakeRegisterFile const& File>
 struct FakeConstraints
 {
-    /// A Wasm call's rows: a Def of every register the internal convention does not preserve.
-    static constexpr auto Call =
-        fake::clobberRows<fake::clobberCount(File, *File.internal)>(File, *File.internal);
-    /// A poll's rows: a Def of every register the host convention does not preserve.
-    static constexpr auto Poll = fake::clobberRows<fake::clobberCount(File, *File.host)>(File, *File.host);
-    /// An indirect call's rows: its target's Use, then Call's.
-    static constexpr auto CallIndirect = fake::clobberRows<fake::clobberCount(File, *File.internal), 1>(
-        File, *File.internal, { fake::general(OperandRole::Use) });
-
     /// Every FakeOpcode's constraints, in enumerator order.
     static constexpr auto Table = std::to_array<FakeConstraintRow>({
         { .opcode = FakeOpcode::Constant, .operands = fake::Constant },
@@ -298,13 +268,13 @@ struct FakeConstraints
         { .opcode = FakeOpcode::Shift, .operands = fake::Shift },
         { .opcode = FakeOpcode::EarlyClobber, .operands = fake::EarlyClobber },
         { .opcode = FakeOpcode::Load, .operands = fake::Load },
-        { .opcode = FakeOpcode::Call, .operands = Call },
+        { .opcode = FakeOpcode::Call, .operands = fake::Call },
         { .opcode = FakeOpcode::Jump, .operands = fake::Jump },
         { .opcode = FakeOpcode::Branch, .operands = fake::Branch },
         { .opcode = FakeOpcode::Return, .operands = fake::Return },
         { .opcode = FakeOpcode::Store, .operands = fake::Store },
-        { .opcode = FakeOpcode::Poll, .operands = Poll },
-        { .opcode = FakeOpcode::CallIndirect, .operands = CallIndirect },
+        { .opcode = FakeOpcode::Poll, .operands = fake::Poll },
+        { .opcode = FakeOpcode::CallIndirect, .operands = fake::CallIndirect },
         { .opcode = FakeOpcode::PassArguments, .operands = fake::PassArguments },
         { .opcode = FakeOpcode::PassArgumentsSwapped, .operands = fake::PassArgumentsSwapped },
         { .opcode = FakeOpcode::ConstantFloat, .operands = fake::ConstantFloat },

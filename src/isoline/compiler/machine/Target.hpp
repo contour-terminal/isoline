@@ -179,6 +179,20 @@ constexpr void forEachCallerSaved(ConventionRow const& row,
                 visit(reg);
 }
 
+/// Visits the registers a ClobberOperand naming @p convention writes on @p target: every allocatable register
+/// its row does not preserve, General then Float, in the target's order (forEachCallerSaved()).
+/// @param target The target.
+/// @param convention The convention the operand names.
+/// @param visit Called with each clobbered register.
+template <typename Visit>
+void forEachClobbered(ITarget const& target, Convention convention, Visit const& visit)
+{
+    forEachCallerSaved(target.conventionRow(convention),
+                       target.allocatable(RegisterClass::General),
+                       target.allocatable(RegisterClass::Float),
+                       visit);
+}
+
 /// The registers a call under @p convention clobbers on @p target: every allocatable register its row does
 /// not preserve, General then Float, in the target's order. What a call's, a poll's, a stub's and CallHost's
 /// physical definitions are, derived from the convention row and never listed by hand. (Registers the
@@ -190,10 +204,7 @@ constexpr void forEachCallerSaved(ConventionRow const& row,
     ITarget const& target, Convention convention, std::pmr::memory_resource& memory)
 {
     auto clobbered = std::pmr::vector<PhysicalRegister> { &memory };
-    forEachCallerSaved(target.conventionRow(convention),
-                       target.allocatable(RegisterClass::General),
-                       target.allocatable(RegisterClass::Float),
-                       [&](PhysicalRegister reg) { clobbered.push_back(reg); });
+    forEachClobbered(target, convention, [&](PhysicalRegister reg) { clobbered.push_back(reg); });
     return clobbered;
 }
 

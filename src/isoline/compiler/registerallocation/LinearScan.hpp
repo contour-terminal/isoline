@@ -23,8 +23,9 @@
 // register, and a definition at p may take it. Fixed operands are pre-coloured: the fixed register is taken
 // from the gap before to the instruction for a use, copied into there, and from the instruction to the gap
 // after for a definition, copied out of there; physical register operands take their register from definition
-// to last read. So a call, whose definitions are fixed to every register it clobbers, moves every value live
-// across it to its stack slot. A tied operand (UseDef) reads and writes one location by construction. An
+// to last read, and a clobber set (ClobberOperand) takes each of its registers at the instruction. So a call,
+// which clobbers every register its convention does not preserve, moves every value live across it to its
+// stack slot. A tied operand (UseDef) reads and writes one location by construction. An
 // Early definition starts in the gap before its instruction, where it overlaps the uses.
 //
 // The moves of one gap are parallel and are sequentialized (sequentializeParallelMoves()) through one scratch

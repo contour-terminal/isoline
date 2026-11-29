@@ -78,14 +78,17 @@ TEST_CASE("Target.constraintsFollowTheEncodingTable")
     CHECK(divide[1].role == isoline::compiler::machine::OperandRole::UseDef);
     CHECK(divide[2].fixed == 2);
     CHECK(target->constraints(opcodeOf(Mnemonic::Push64R)).size() == 1);
-    // A Wasm call's rows: the target, six General and eight Float arguments, every clobber of the internal
-    // convention; a stub's the host's.
+    // A Wasm call's rows: the target, six General and eight Float arguments, one clobber set (not one row per
+    // register it clobbers), two General and two Float results; a stub's the host's General ones.
     auto const direct = target->constraints(opcodeOf(Pseudo::CallDirect));
-    CHECK(direct.size() == 1 + 6 + 8 + 25);
+    CHECK(direct.size() == 1 + 6 + 8 + 1 + 4);
+    CHECK(direct[1 + 6 + 8].role == isoline::compiler::machine::OperandRole::Clobber);
+    CHECK(direct[1 + 6 + 8 + 1].fixed == 0);
     auto const windows = X64Target::create(TargetDescription { .abi = OperatingSystemAbi::Windows });
     REQUIRE(windows.has_value());
-    CHECK(windows->constraints(opcodeOf(Pseudo::CallStub)).size() == 1 + 4 + 13);
-    CHECK(target->constraints(opcodeOf(Pseudo::CallStub)).size() == 1 + 6 + 25);
+    CHECK(windows->constraints(opcodeOf(Pseudo::CallStub)).size() == 1 + 4 + 1 + 1);
+    CHECK(target->constraints(opcodeOf(Pseudo::CallStub)).size() == 1 + 6 + 1 + 2);
+    CHECK(target->constraints(opcodeOf(Pseudo::Poll)).size() == 2 + 1);
 }
 
 TEST_CASE("Target.allocatesAndEncodesEveryOpcodeOnItsRegisterFile")
@@ -184,7 +187,7 @@ TEST_CASE("Target.constraintTablesRebuildAtRuntime")
     using Constraints = x64::PseudoConstraints<x64::SystemVConvention>;
     auto lead = std::array { x64::detail::NotRead };
     auto const direct = x64::detail::callRows<Constraints::DirectLayout.size()>(
-        lead, &x64::WasmInternalConvention, x64::WasmInternalConvention);
+        lead, x64::WasmInternalConvention, x64::detail::Positions::Each, x64::detail::Positions::Each);
     CHECK(std::ranges::equal(direct, Constraints::CallDirect));
     auto const leadCount = lead.size();
     CHECK(Constraints::wasmCall(leadCount).size() == Constraints::DirectLayout.size());

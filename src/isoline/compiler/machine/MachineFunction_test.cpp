@@ -251,10 +251,10 @@ TEST_CASE("MachineFunction.fakeTargetRows")
     CHECK(target.constraints(opcodeOf(FakeOpcode::EarlyClobber))[0].role == OperandRole::Early);
     CHECK(target.constraints(opcodeOf(FakeOpcode::Add))[2].memory
           == isoline::compiler::machine::AllowsMemory::Yes);
-    CHECK(target.constraints(opcodeOf(FakeOpcode::Call)).size() == 4);
+    CHECK(target.constraints(opcodeOf(FakeOpcode::Call)).size() == 2);
     CHECK(FakeConstraintTable.size()
           == static_cast<std::size_t>(isoline::compiler::machine::testing::LastFakeOpcode) + 1);
-    CHECK(target.constraints(opcodeOf(FakeOpcode::Poll))[0].fixed == 0);
+    CHECK(target.constraints(opcodeOf(FakeOpcode::Poll))[0].role == OperandRole::Clobber);
     CHECK(target.constraints(opcodeOf(FakeOpcode::CallIndirect))[0].fixed == std::nullopt);
 }
 
