@@ -817,3 +817,50 @@ TEST_CASE("Liveness.refusesIllFormedFunctions")
         CHECK(refused.error().code == CompileErrorCode::InternalVerificationFailed);
     }
 }
+
+TEST_CASE("Liveness.countsWhatLivesOutOfEachBlock")
+{
+    // 256 values of the first block that the last of a line of 1'024 blocks reads: 262'144 live-in entries,
+    // and as many values live out of the blocks, each a unit of work for the backward walk as it starts a
+    // block, though the blocks hold one instruction each. Counted, the walk asks the cancellation every
+    // 65'536 of them as the sets do: at least four questions per interval of entries (20 measured: the sets
+    // found, the sets by block, the walk's live-out values and their ranges), where a walk counting only its
+    // instructions asks three (12).
+    constexpr auto Values = 256U;
+    constexpr auto Blocks = 1'024U;
+    std::pmr::monotonic_buffer_resource memory;
+    auto function = MachineFunction { memory };
+    auto ids = std::vector<BlockId> {};
+    for ([[maybe_unused]] auto const index: std::views::iota(0U, Blocks))
+        ids.push_back(function.createBlock(Hotness::Normal));
+    auto values = std::vector<VirtualRegister> {};
+    for ([[maybe_unused]] auto const index: std::views::iota(0U, Values))
+    {
+        values.push_back(general(function));
+        constant(function, ids.front(), values.back());
+    }
+    auto sum = values.front();
+    for (auto const index: std::views::iota(std::size_t { 1 }, values.size()))
+    {
+        auto const next = general(function);
+        add(function, ids.back(), next, sum, values[index]);
+        sum = next;
+    }
+    for (auto const index: std::views::iota(std::size_t { 0 }, ids.size()))
+    {
+        if (index + 1 < ids.size())
+            terminate(function, ids[index], to(ids[index + 1]));
+        else
+            terminate(function, ids[index], {}, sum);
+    }
+    auto const loops = LoopsOf { function, memory };
+    auto const order = linearize(function, loops.loops, memory);
+    REQUIRE(order.has_value());
+    FixedInterruption const interruption { WalkControl::Continue };
+    REQUIRE(computeLiveIntervals(function, *order, loops.loops, CompileLimits {}, interruption, memory)
+                .has_value());
+    auto const entries = uint64_t { Values } * Blocks;
+    INFO(interruption.questions() << " questions for " << entries << " live-in entries");
+    CHECK(interruption.questions()
+          >= 4 * entries / isoline::compiler::intermediate::InterruptionPoll::Interval);
+}
