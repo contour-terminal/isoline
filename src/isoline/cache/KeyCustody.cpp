@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/cache/KeyCustody.hpp>
 
-#include <core/ConstantTime.hpp>
+#include <core/Assert.hpp>
+#include <core/Utf8Path.hpp>
 #include <core/fs/AccessScope.hpp>
 
 #include <algorithm>
@@ -16,6 +17,8 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#include <isoline/cache/detail/Secret.hpp>
 
 namespace isoline::cache
 {
@@ -37,8 +40,8 @@ namespace
     /// How many random bytes a temporary's name holds, spelled as twice as many hex digits.
     constexpr auto TemporaryNameBytes = std::size_t { 16 };
 
-    /// The secret as it is read from or written to the key file. Wiped once it is no longer needed.
-    using Secret = std::array<std::byte, MacKey::Bytes>;
+    /// The secret as it is read from or written to the key file, wiped however its frame ends.
+    using Secret = detail::SecretBytes<MacKey::Bytes>;
 
     /// An open that failed with @c code is refused with @c error.
     struct OpenRefusal
@@ -56,12 +59,10 @@ namespace
         std::span<OpenRefusal const> openErrors; ///< How a failed open of it is refused; Unreadable else.
     };
 
-    /// A directory: a link in its place is refused as no directory. Opening it asks for
-    /// MutateDirectory, which a base without it cannot grant: nothing can be created in it.
+    /// A directory: a link in its place is refused as no directory.
     constexpr auto DirectoryOpenErrors = std::to_array<OpenRefusal>({
         { .code = FsErrorCode::NotDirectory, .error = KeyError::NotADirectory },
         { .code = FsErrorCode::Loop, .error = KeyError::NotADirectory },
-        { .code = FsErrorCode::NotPermitted, .error = KeyError::Unwritable },
     });
 
     /// The key file: a link in its place is refused as no regular file.
@@ -281,29 +282,20 @@ namespace
 
         auto secret = Secret {};
         auto filled = std::size_t { 0 };
-        while (filled < secret.size())
+        while (filled < secret.bytes().size())
         {
-            auto chunk = co_await handle->read(secret.size() - filled, filled);
+            auto chunk = co_await handle->read(secret.bytes().size() - filled, filled);
             if (!chunk)
-            {
-                core::secureZero(secret);
                 co_return refuse(KeyError::Unreadable, path, chunk.error());
-            }
-            auto const taken = std::min(chunk->bytes.size(), secret.size() - filled);
-            std::ranges::copy(std::span { chunk->bytes }.first(taken),
-                              secret.begin() + static_cast<std::ptrdiff_t>(filled));
-            core::secureZero(chunk->bytes);
+            auto const received = detail::SecretBuffer { std::move(chunk->bytes) };
+            auto const taken = std::min(received.bytes().size(), secret.bytes().size() - filled);
+            std::ranges::copy(received.bytes().first(taken), secret.bytes().subspan(filled).begin());
             filled += taken;
             // Shorter than its stat said: it shrank since.
             if (taken == 0)
-            {
-                core::secureZero(secret);
                 co_return refuse(KeyError::WrongSize, path);
-            }
         }
-        auto key = MacKey::fromBytes(secret);
-        core::secureZero(secret);
-        co_return std::optional<MacKey> { std::move(key).value() };
+        co_return std::optional<MacKey> { MacKey::fromBytes(secret.bytes()).value() };
     }
 
     /// Writes @p secret to the new owner-only temporary @p handle, times from @p clock, synced, and
@@ -312,10 +304,10 @@ namespace
         IDescriptor* handle, Secret const* secret, core::platform::IWallClock const* clock, std::string path)
     {
         auto const written =
-            co_await handle->write(std::vector<std::byte>(secret->begin(), secret->end()), 0);
+            co_await handle->write(std::vector<std::byte>(secret->bytes().begin(), secret->bytes().end()), 0);
         if (!written)
             co_return refuse(KeyError::Unwritable, path, written.error());
-        if (*written != secret->size())
+        if (*written != secret->bytes().size())
             co_return refuse(KeyError::Unwritable, path);
         auto const now = fileTimeOf(clock->now());
         if (auto const timed = co_await handle->setTimes(now, now); !timed)
@@ -346,7 +338,7 @@ namespace
             co_return refuse(KeyError::Unwritable, temporaryPath, opened.error());
 
         auto secret = Secret {};
-        random->fill(secret);
+        random->fill(secret.bytes());
         auto outcome = co_await writeTemporary(opened->get(), &secret, clock, temporaryPath);
         opened->reset();
         auto linked = std::expected<void, FsError> {};
@@ -357,17 +349,9 @@ namespace
         // it.
         (void) co_await directory->unlinkFileAt(temporary);
         if (!outcome)
-        {
-            core::secureZero(secret);
             co_return std::unexpected { std::move(outcome).error() };
-        }
         if (linked)
-        {
-            auto key = MacKey::fromBytes(secret);
-            core::secureZero(secret);
-            co_return std::move(key).value();
-        }
-        core::secureZero(secret);
+            co_return MacKey::fromBytes(secret.bytes()).value();
         if (linked.error().code != FsErrorCode::Exist)
             co_return refuse(KeyError::Unwritable, joined(directoryPath, KeyFileName), linked.error());
         // Another creator won: its key is the key, read through the same checks.
@@ -406,6 +390,14 @@ namespace
         core::platform::IWallClock const* clock,
         KeyCustodyConfig config)
     {
+        // Every directory below the base is opened to create in: a base that cannot grant it can hold no
+        // key this call may make.
+        if (!core::fs::hasFlag(base->flags(), DescriptorFlags::MutateDirectory))
+            co_return refuse(KeyError::Unwritable,
+                             keyDirectory.empty() ? std::string { KeyFileName } : keyDirectory.front(),
+                             FsError { .code = FsErrorCode::NotPermitted,
+                                       .systemCode = 0,
+                                       .context = "the base directory was opened without MutateDirectory" });
         auto directory = co_await openKeyDirectory(base, std::move(keyDirectory));
         if (!directory)
             co_return std::unexpected { std::move(directory).error() };
@@ -420,12 +412,67 @@ namespace
     }
 } // namespace
 
+namespace
+{
+    /// The components that are no single name, whatever they hold.
+    constexpr auto RefusedComponents = std::to_array<std::string_view>({ "", ".", ".." });
+
+    /// The characters no single name holds: separators on some system, and the end of a C string.
+    constexpr auto RefusedComponentCharacters = std::string_view { "/\\\0", 3 };
+
+    [[nodiscard]] Task<std::expected<KeyLocation, KeyFailure>> openUserDirectoryIn(
+        core::fs::IDescriptorFileSystem* fileSystem,
+        std::filesystem::path userDirectory,
+        std::vector<std::string> keyDirectory)
+    {
+        auto path = userDirectory.lexically_normal();
+        if (!path.has_filename() && path.has_relative_path())
+            path = path.parent_path();
+        // The names of the user's directory that do not exist yet, innermost first.
+        auto missing = std::vector<std::string> {};
+        while (true)
+        {
+            auto opened = co_await fileSystem->openPreopen(path, DirectoryRights);
+            if (opened)
+            {
+                auto components = std::vector<std::string>(missing.rbegin(), missing.rend());
+                components.insert(components.end(),
+                                  std::make_move_iterator(keyDirectory.begin()),
+                                  std::make_move_iterator(keyDirectory.end()));
+                co_return KeyLocation { .base = std::move(*opened), .keyDirectory = std::move(components) };
+            }
+            if (opened.error().code != FsErrorCode::NoEntry || !path.has_relative_path())
+                co_return refuse(openRefusalOf(DirectoryRule, opened.error().code),
+                                 core::pathToUtf8(path),
+                                 opened.error());
+            missing.push_back(core::pathToUtf8(path.filename()));
+            path = path.parent_path();
+        }
+    }
+} // namespace
+
+bool isSingleName(std::string_view name) noexcept
+{
+    return std::ranges::find(RefusedComponents, name) == RefusedComponents.end()
+           && name.find_first_of(RefusedComponentCharacters) == std::string_view::npos;
+}
+
+Task<std::expected<KeyLocation, KeyFailure>> openUserDirectory(core::fs::IDescriptorFileSystem& fileSystem,
+                                                               std::filesystem::path userDirectory,
+                                                               std::vector<std::string> keyDirectory)
+{
+    Require(userDirectory.has_root_directory());
+    Require(std::ranges::all_of(keyDirectory, isSingleName));
+    return openUserDirectoryIn(&fileSystem, std::move(userDirectory), std::move(keyDirectory));
+}
+
 Task<std::expected<MacKey, KeyFailure>> loadOrCreateKey(core::fs::IDescriptor& base,
                                                         std::vector<std::string> keyDirectory,
                                                         core::IRandom& random,
                                                         core::platform::IWallClock const& clock,
                                                         KeyCustodyConfig config)
 {
+    Require(std::ranges::all_of(keyDirectory, isSingleName));
     return loadOrCreateKeyIn(&base, std::move(keyDirectory), &random, &clock, config);
 }
 

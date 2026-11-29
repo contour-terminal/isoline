@@ -86,6 +86,10 @@ class MemoryFileSystemFixture
         return driveToCompletion(std::move(task), _home, _blocking);
     }
 
+    /// Runs one piece of queued work, the blocking executor's first.
+    /// @return Whether there was any.
+    bool step() { return _blocking.runOne() || _home.runOne(); }
+
     /// @param flags The rights the root carries.
     /// @return The model's root.
     [[nodiscard]] std::unique_ptr<core::fs::IDescriptor> root(
@@ -131,6 +135,9 @@ class NativeFileSystemFixture
 
     /// @return The system's wall clock.
     [[nodiscard]] core::platform::IWallClock const& clock() const noexcept { return _clock; }
+
+    /// @return The native file system.
+    [[nodiscard]] core::fs::IDescriptorFileSystem& fileSystem() noexcept { return *_fileSystem; }
 
   private:
     core::async::testing::ManualExecutor _home;                   ///< Where every operation resumes.
