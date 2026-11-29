@@ -618,7 +618,9 @@ under Wine). How it is measured, and why each guest costs what it does, is [perf
 run of Task 19b, Step 4.
 
 **Instructions** (callgrind, ratio over wamr-contour; the MSVC row over wamr-contour-msvc, counted by `perf`
-under Wine), every cell at most 0.95, from `benchmarks/baseline-instructions.json`:
+under Wine), every cell at most 0.95: `benchmarks/baseline-instructions.json`, re-measured on 2026-11-29 after
+the multiply-add fix (`benchmark.py instructions --compare`, stamped trees), which moved only the round trip of
+the GCC 14 and MSVC rows:
 
 | Guest | tailcall, Clang | tailcall, GCC 16 | threaded, GCC 14 | switch, MSVC (Wine) |
 |---|---|---|---|---|
@@ -641,6 +643,6 @@ under Wine), every cell at most 0.95, from `benchmarks/baseline-instructions.jso
 | switch | 0.402 | 0.437 | 0.339 | 0.121 |
 | xblabla20 | 0.755 | 0.810 | 0.757 | 0.465 |
 | xchacha20 | 0.758 | 0.781 | 0.761 | 0.471 |
-| host→guest round trip | 0.891 | 0.941 | 0.935 | 0.345 |
+| host→guest round trip | 0.891 | 0.941 | 0.945 | 0.341 |
 | **worst** | **0.942** | **0.941** | **0.948** | **0.613** |
 <!-- interpreter-performance:end -->
