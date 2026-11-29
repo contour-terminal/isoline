@@ -30,6 +30,9 @@ jobs:
     name: Linux Clang (ASan + UBSan, clang-tidy)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    # The sanitizer badge reads the test step's outcome, so that a clang-tidy failure is not an ASan one.
+    outputs:
+      tests: ${{ steps.test.outcome }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
@@ -47,6 +50,7 @@ jobs:
       - name: Build
         run: cmake --build --preset clang-asan
       - name: Test
+        id: test
         # The JUnit report, written into the build tree, is the spec-tests badge's input (scripts/badges.py).
         run: ctest --preset clang-asan --output-on-failure --output-junit ctest-junit.xml
       - name: Upload the test report
@@ -61,6 +65,8 @@ jobs:
     name: Linux Clang (TSan)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    outputs:
+      tests: ${{ steps.test.outcome }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
@@ -79,6 +85,7 @@ jobs:
       - name: Build
         run: cmake --build --preset clang-tsan
       - name: Test
+        id: test
         # TSan's shadow mapping cannot take the runner kernel's full mmap randomisation.
         run: |
           sudo sysctl vm.mmap_rnd_bits=28
@@ -273,6 +280,14 @@ jobs:
             out/clang-coverage/coverage-totals.json
             out/clang-coverage/coverage.lcov
             out/clang-coverage/coverage-html
+      - name: Upload the coverage totals
+        # The coverage badge's input alone, so that the badges job need not download the whole report.
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: coverage-totals
+          path: out/clang-coverage/coverage-totals.json
+          retention-days: 7
 
   linux-clang-libcxx-hardened:
     # libc++ in its fast hardening mode traps on a broken precondition of its own, such as a string_view
@@ -796,16 +811,17 @@ jobs:
         with:
           name: asan-ctest-junit
           path: inputs/asan
-      - name: Download the coverage report
+      - name: Download the coverage totals
         continue-on-error: true
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: coverage-report
+          name: coverage-totals
           path: inputs/coverage
       - name: Write the badges' JSON
         env:
-          ASAN_RESULT: ${{ needs.linux-clang-asan.result }}
-          TSAN_RESULT: ${{ needs.linux-clang-tsan.result }}
+          # The sanitizer jobs' test steps, not the jobs: their lint and build failures are no sanitizer's.
+          ASAN_RESULT: ${{ needs.linux-clang-asan.outputs.tests }}
+          TSAN_RESULT: ${{ needs.linux-clang-tsan.outputs.tests }}
           COVERAGE_RESULT: ${{ needs.linux-clang-coverage.result }}
         run: >
           python3 -I scripts/badges.py json badges
@@ -822,4 +838,4 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -- *.json
           git commit --quiet --message "badges: ${GITHUB_SHA}"
-          git push --force --quiet "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:badges
+          git push --force --quiet "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/badges

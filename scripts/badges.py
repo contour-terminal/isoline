@@ -48,9 +48,41 @@ UNKNOWN = ("unknown", "lightgrey")
 
 @dataclasses.dataclass(frozen=True)
 class Evidence:
-    """A regular expression that must match the text of a repository file for a static badge to hold."""
+    """A claim of a static badge, and the regular expression (multi-line: `^` and `$` anchor lines) that
+    must match the repository files path names (a glob) for it to hold. With a job, only that job's block
+    of the workflow is searched, so a claim is vouched for by the lane that builds it, not by a line some
+    other job shares. With absent, the expression must not match: a forbidden line."""
+    claim: str
     path: str
     pattern: str
+    job: str = ""
+    absent: bool = False
+
+
+def lane(claim, job, *patterns):
+    """The evidence that the workflow's job builds the claim: each pattern matches within the job."""
+    return tuple(Evidence(claim, WORKFLOW, pattern, job=job) for pattern in patterns)
+
+
+def buildStep(preset):
+    return rf"^        run: cmake --build --preset {preset}$"
+
+
+# The build step of a matrix job, its preset a matrix column.
+MATRIX_BUILD = buildStep(r'"\$\{\{ matrix\.preset \}\}"')
+
+# The first-party CMake files, where a dependency would be declared: the vendored copies and build trees
+# are not searched.
+CMAKE_FILES = ("CMakeLists.txt", "cmake/*.cmake", "src/**/CMakeLists.txt", "src/**/*.cmake", "tests/**/CMakeLists.txt",
+               "tests/**/*.cmake")
+
+# A dependency call of those files that names anything but what is allowed: core-cpp, first-party
+# (contour-terminal/core-cpp, vendored); Catch2, which only the tests (ISOLINE_TESTING) link; the system's
+# Threads; the Python3 interpreter the lints run with; and Isoline itself, as the package tests consume it.
+# A third-party dependency fails the badge.
+DEPENDENCY_CALL = (r"^\s*(?:find_package|CPMAddPackage|CPMFindPackage|FetchContent_Declare|ExternalProject_Add|"
+                   r"pkg_check_modules)\((?!Catch2 |NAME Catch2 |Threads |Python3 |isoline[ )])|"
+                   r"^\s*add_subdirectory\([^)\n]*vendor/(?!core-cpp\")")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -78,11 +110,15 @@ def workflowRuns():
 BADGES = (
     Badge("basics", "build", "build", "workflow", link=workflowRuns()),
     Badge("basics", "license", "license", "static", message="Apache-2.0", link=repoLink("LICENSE"),
-          evidence=(Evidence("LICENSE", r"Apache License\s+Version 2\.0"),)),
+          evidence=(Evidence("Apache-2.0", "LICENSE", r"^ +Apache License\n +Version 2\.0, January 2004$"),)),
     Badge("basics", "cxx", "C++", "static", message="23", link=repoLink("CMakeLists.txt"),
-          evidence=(Evidence("CMakeLists.txt", r"set\(CMAKE_CXX_STANDARD 23\)"),)),
-    Badge("basics", "dependencies", "dependencies", "static", message="none (C++23 + CMake)", color="brightgreen",
-          link=repoLink("AGENT.md"), evidence=(Evidence("AGENT.md", r"no Rust in its source or build"),)),
+          evidence=(Evidence("C++23", "CMakeLists.txt", r"^set\(CMAKE_CXX_STANDARD 23\)$"),)),
+    # core-cpp is first-party (contour-terminal/core-cpp, vendored); Catch2 builds the tests only, never the library.
+    Badge("basics", "dependencies", "third-party dependencies", "static", message="none (C++23 + CMake)",
+          color="brightgreen", link=repoLink("cmake/IsolineDependencies.cmake"),
+          evidence=(*(Evidence("none", path, DEPENDENCY_CALL, absent=True) for path in CMAKE_FILES),
+                    Evidence("none", "cmake/IsolineDependencies.cmake",
+                             r"^if\(ISOLINE_TESTING AND NOT TARGET Catch2::"))),
 
     Badge("rigor", "spec-tests", "WebAssembly spec tests", "endpoint", measure="specTests",
           link=repoLink("docs/conformance.md")),
@@ -94,19 +130,33 @@ BADGES = (
           image=f"https://api.scorecard.dev/projects/github.com/{REPOSITORY}/badge",
           link=f"https://scorecard.dev/viewer/?uri=github.com/{REPOSITORY}"),
 
-    # No FreeBSD lane runs on master, so FreeBSD is not listed.
+    # Each platform, architecture and compiler names the job that builds on it. No FreeBSD lane runs on master.
     Badge("reach", "platforms", "platforms", "static", message="Linux | macOS | Windows", link=workflowRuns(),
-          evidence=(Evidence(WORKFLOW, r"runs-on: ubuntu-"), Evidence(WORKFLOW, r"runs-on: macos-"),
-                    Evidence(WORKFLOW, r"runs-on: windows-"))),
-    # macos-15 is GitHub's arm64 (Apple silicon) runner; no s390x lane runs on master.
+          evidence=(*lane("Linux", "linux-clang-asan", r"^    runs-on: ubuntu-24\.04$", buildStep("clang-asan")),
+                    *lane("macOS", "macos-clang", r"^    runs-on: macos-15$", buildStep("macos-clang")),
+                    *lane("Windows", "windows-msvc", r"^    runs-on: windows-latest$", buildStep("msvc-debug")))),
+    # ubuntu-24.04 is GitHub's x86-64 runner and macos-15 its arm64 (Apple silicon) one; no s390x lane runs.
     Badge("reach", "architectures", "architectures", "static", message="x86-64 | arm64", link=workflowRuns(),
-          evidence=(Evidence(WORKFLOW, r"runs-on: ubuntu-24\.04"), Evidence(WORKFLOW, r"runs-on: macos-15"))),
+          evidence=(*lane("x86-64", "linux-clang-asan", r"^    runs-on: ubuntu-24\.04$", buildStep("clang-asan")),
+                    *lane("arm64", "macos-clang", r"^    runs-on: macos-15$", buildStep("macos-clang")))),
     Badge("reach", "compilers", "compilers", "static",
           message="GCC 14 | 15 | 16, Clang 19 | 22, Apple Clang, MSVC", link=workflowRuns(),
-          evidence=(Evidence(WORKFLOW, r'GCC_VERSION: "14"'), Evidence(WORKFLOW, r"container: gcc:15\."),
-                    Evidence(WORKFLOW, r"container: gcc:16\."), Evidence("scripts/tools.lock", r"llvm\.version = 19\."),
-                    Evidence(WORKFLOW, r"llvm: archive"), Evidence(WORKFLOW, r'LLVM_VERSION: "22"'),
-                    Evidence(WORKFLOW, r"--preset macos-clang"), Evidence(WORKFLOW, r"--preset msvc-debug"))),
+          evidence=(Evidence("GCC 14", WORKFLOW, r'^  GCC_VERSION: "14"$'),
+                    *lane("GCC 14", "linux-gcc", r"^        preset: \[gcc-debug, gcc-release\]$",
+                          r'^          -DCMAKE_CXX_COMPILER="g\+\+-\$GCC_VERSION"$',
+                          buildStep(r"\$\{\{ matrix\.preset \}\}")),
+                    *lane("GCC 15", "linux-gcc-modules", r"^    container: gcc:15\.\d+\.\d+@sha256:[0-9a-f]{64}$",
+                          MATRIX_BUILD),
+                    *lane("GCC 16", "linux-gcc-cxx26", r"^    container: gcc:16\.\d+\.\d+@sha256:[0-9a-f]{64}$",
+                          MATRIX_BUILD),
+                    Evidence("Clang 19", "scripts/tools.lock", r"^llvm\.version = 19\.\d+\.\d+$"),
+                    *lane("Clang 19", "linux-clang-modules", r"^            llvm: archive$", MATRIX_BUILD),
+                    Evidence("Clang 22", WORKFLOW, r'^  LLVM_VERSION: "22"$'),
+                    *lane("Clang 22", "linux-clang-asan",
+                          r'^          -DCMAKE_CXX_COMPILER="clang\+\+-\$LLVM_VERSION"$',
+                          buildStep("clang-asan")),
+                    *lane("Apple Clang", "macos-clang", r"^    runs-on: macos-15$", buildStep("macos-clang")),
+                    *lane("MSVC", "windows-msvc", r"^    runs-on: windows-latest$", buildStep("msvc-debug")))),
     Badge("reach", "performance", "performance", "placeholder",
           message="the fast interpreter against Wasmtime, once P4 is merged"),
 )
@@ -212,16 +262,27 @@ def readmeBlock():
     return "\n".join([*lines, "", END])
 
 
+def jobBlock(text, job):
+    """The lines of a workflow's job, from its `  <job>:` line to the next job's; empty when it has none."""
+    found = re.search(rf"^  {re.escape(job)}:\n(?:(?:    .*|\s*)\n)*", text + "\n", re.M)
+    return found.group(0) if found else ""
+
+
 def evidenceFindings(root):
-    """The evidence of static rows that no longer matches its file."""
+    """The evidence of static rows that no longer holds."""
     findings = []
     for badge in BADGES:
         for item in badge.evidence:
-            path = root / item.path
-            text = path.read_text(encoding="utf-8") if path.is_file() else ""
-            if not re.search(item.pattern, text):
-                findings.append(f"{item.path}: no match for /{item.pattern}/, the evidence of the "
-                                f"'{badge.label}: {badge.message}' badge")
+            text = "\n".join(path.read_text(encoding="utf-8") for path in sorted(root.glob(item.path))
+                              if path.is_file())
+            where = item.path
+            if item.job:
+                text = jobBlock(text, item.job)
+                where += f", job {item.job}"
+            if bool(re.search(item.pattern, text, re.M)) == item.absent:
+                problem = "a forbidden match" if item.absent else "no match"
+                findings.append(f"{where}: {problem} for /{item.pattern}/, the evidence of "
+                                f"'{badge.label}: {item.claim}' in the '{badge.label}: {badge.message}' badge")
     return findings
 
 

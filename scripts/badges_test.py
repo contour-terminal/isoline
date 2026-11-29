@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Self-test of badges.py: the endpoint JSON it writes from fixture CI results, and the README check."""
 
+import importlib.util
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -12,6 +14,35 @@ import unittest
 
 SCRIPT = pathlib.Path(__file__).resolve().parent / "badges.py"
 ROOT = SCRIPT.parent.parent
+
+
+def loadBadges():
+    """badges.py, by path, for its table: its file name is a module name, but the scripts are no package."""
+    sys.dont_write_bytecode = True  # leave no __pycache__ in the source tree
+    spec = importlib.util.spec_from_file_location("badges", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+BADGES = loadBadges()
+
+# Each claim of a static badge, and the build.yml job that alone vouches for it.
+LANES = (("platforms", "Linux", "linux-clang-asan"), ("platforms", "macOS", "macos-clang"),
+         ("platforms", "Windows", "windows-msvc"), ("architectures", "x86-64", "linux-clang-asan"),
+         ("architectures", "arm64", "macos-clang"), ("compilers", "GCC 14", "linux-gcc"),
+         ("compilers", "GCC 15", "linux-gcc-modules"), ("compilers", "GCC 16", "linux-gcc-cxx26"),
+         ("compilers", "Clang 19", "linux-clang-modules"), ("compilers", "Clang 22", "linux-clang-asan"),
+         ("compilers", "Apple Clang", "macos-clang"), ("compilers", "MSVC", "windows-msvc"))
+
+
+def withoutJob(workflow, job):
+    """The workflow's text with the job's block, from `  <job>:` to the next job, deleted."""
+    lines = workflow.splitlines(True)
+    start = lines.index(f"  {job}:\n")
+    end = next((index for index in range(start + 1, len(lines)) if re.match(r"^  \S", lines[index])), len(lines))
+    return "".join(lines[:start] + lines[end:])
+
 
 # The shields.io endpoint schema's keys, and the endpoint badges of the table.
 SCHEMA_KEYS = {"schemaVersion", "label", "message", "color"}
@@ -105,10 +136,18 @@ class BadgesReadmeTest(unittest.TestCase):
         self.directory = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.directory)
         # A copy of every file the static badges' evidence reads, and the README.
-        for path in ("README.md", "LICENSE", "CMakeLists.txt", "AGENT.md", "scripts/tools.lock",
-                     ".github/workflows/build.yml"):
-            (self.directory / path).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / path, self.directory / path)
+        paths = {item.path for badge in BADGES.BADGES for item in badge.evidence} | {"README.md"}
+        for pattern in paths:
+            for source in ROOT.glob(pattern):
+                target = self.directory / source.relative_to(ROOT)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+        self.workflow = self.directory / ".github/workflows/build.yml"
+
+    def assertClaimFails(self, label, claim):
+        result = self.run_()
+        self.assertEqual(result.returncode, 1, f"{label}: {claim}")
+        self.assertIn(f"the evidence of '{label}: {claim}'", result.stderr)
 
     def run_(self, *options):
         return subprocess.run([sys.executable, "-I", str(SCRIPT), "readme", "--root", str(self.directory), *options],
@@ -129,13 +168,42 @@ class BadgesReadmeTest(unittest.TestCase):
         self.assertEqual(readme.read_text(encoding="utf-8"), current)
 
     def test_staleEvidenceFails(self):
-        # A CI lane the badge claims, gone from the workflow.
-        workflow = self.directory / ".github/workflows/build.yml"
-        workflow.write_text(workflow.read_text(encoding="utf-8").replace("runs-on: macos-15", "runs-on: ubuntu-24.04"),
-                            encoding="utf-8")
-        result = self.run_()
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("the evidence of the 'architectures: x86-64 | arm64' badge", result.stderr)
+        # Each lane a badge claims, gone from the workflow: the claim fails, whatever other job remains.
+        original = self.workflow.read_text(encoding="utf-8")
+        for label, claim, job in LANES:
+            with self.subTest(claim=claim, job=job):
+                self.workflow.write_text(withoutJob(original, job), encoding="utf-8")
+                self.assertClaimFails(label, claim)
+
+    def test_lookalikeRunnersFail(self):
+        # An anchored runner: macos-15-intel is no arm64 lane, ubuntu-24.04-arm no x86-64 one.
+        original = self.workflow.read_text(encoding="utf-8")
+        for old, new, label, claim in (("runs-on: macos-15\n", "runs-on: macos-15-intel\n", "architectures", "arm64"),
+                                       ("runs-on: ubuntu-24.04\n", "runs-on: ubuntu-24.04-arm\n", "architectures",
+                                        "x86-64")):
+            with self.subTest(new=new):
+                self.workflow.write_text(original.replace(old, new), encoding="utf-8")
+                self.assertClaimFails(label, claim)
+
+    def test_compilerVersionWithoutItsLaneFails(self):
+        # The top-level version env stays, but no job builds with it any more.
+        original = self.workflow.read_text(encoding="utf-8")
+        for old, label, claim in (('-DCMAKE_CXX_COMPILER="g++-$GCC_VERSION"', "compilers", "GCC 14"),
+                                  ('-DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"', "compilers", "Clang 22")):
+            with self.subTest(claim=claim):
+                self.workflow.write_text(original.replace(old, '-DCMAKE_CXX_COMPILER="c++"'), encoding="utf-8")
+                self.assertClaimFails(label, claim)
+
+    def test_thirdPartyDependencyFails(self):
+        for path, line in (("cmake/IsolineDependencies.cmake", "find_package(fmt REQUIRED)\n"),
+                           ("src/isoline/CMakeLists.txt", "    CPMAddPackage(NAME zlib VERSION 1.3)\n"),
+                           ("CMakeLists.txt", 'add_subdirectory("${PROJECT_SOURCE_DIR}/vendor/zstd")\n')):
+            with self.subTest(path=path):
+                target = self.directory / path
+                original = target.read_text(encoding="utf-8")
+                target.write_text(original + line, encoding="utf-8")
+                self.assertClaimFails("third-party dependencies", "none")
+                target.write_text(original, encoding="utf-8")
 
     def test_missingBlockFails(self):
         readme = self.directory / "README.md"
