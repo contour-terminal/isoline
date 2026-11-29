@@ -56,10 +56,13 @@ using isoline::interpreter::availableDispatches;
 using isoline::interpreter::FirstChunkSlots;
 using isoline::interpreter::LoweringConfig;
 using isoline::interpreter::MaximumGrownChunkSlots;
+using isoline::interpreter::testing::chunkBytesBound;
+using isoline::interpreter::testing::CountingResource;
 using isoline::interpreter::testing::EngineUnderTest;
 using isoline::interpreter::testing::Harness;
 using isoline::interpreter::testing::interpreterOfEachDispatch;
 using isoline::interpreter::testing::interpreterUnder;
+using isoline::interpreter::testing::KeptChunkBytes;
 using isoline::interpreter::testing::lowered;
 using isoline::interpreter::testing::op;
 using isoline::interpreter::testing::Reference;
@@ -270,55 +273,6 @@ struct Observed
     REQUIRE_FALSE(observed.outcome.has_value());
     REQUIRE(std::holds_alternative<Trap>(observed.outcome.error()));
     return std::get<Trap>(observed.outcome.error()).code;
-}
-
-/// Passes every allocation on to the global heap, and records the bytes held at once, now and at the most.
-class PeakResource final: public std::pmr::memory_resource
-{
-  public:
-    [[nodiscard]] uint64_t peak() const noexcept { return _peak; }
-
-    [[nodiscard]] uint64_t held() const noexcept { return _held; }
-
-    [[nodiscard]] uint64_t allocations() const noexcept { return _allocations; }
-
-  private:
-    void* do_allocate(std::size_t bytes, std::size_t alignment) override
-    {
-        ++_allocations;
-        _held += bytes;
-        _peak = std::max(_peak, _held);
-        return std::pmr::new_delete_resource()->allocate(bytes, alignment);
-    }
-
-    void do_deallocate(void* pointer, std::size_t bytes, std::size_t alignment) override
-    {
-        _held -= bytes;
-        std::pmr::new_delete_resource()->deallocate(pointer, bytes, alignment);
-    }
-
-    [[nodiscard]] bool do_is_equal(std::pmr::memory_resource const& other) const noexcept override
-    {
-        return this == &other;
-    }
-
-    uint64_t _held = 0;
-    uint64_t _peak = 0;
-    uint64_t _allocations = 0;
-};
-
-/// What the interpreter keeps of the slot memory once an invocation ended, for its next one: the invocation's
-/// first chunk, where it is of FirstChunkSlots (Interpreter.cpp's InvocationStorage); nothing where a larger
-/// chunk replaced it.
-constexpr auto KeptChunkBytes = FirstChunkSlots * sizeof(isoline::interpreter::Slot);
-
-/// The most bytes one invocation's slot chunks may hold, its frames active at once taking @p activeSlots
-/// slots: docs/interpreter.md's bound, 2 × A + min(2 × A, MaximumGrownChunkSlots) + FirstChunkSlots
-/// slots.
-[[nodiscard]] uint64_t chunkBytesBound(uint64_t activeSlots) noexcept
-{
-    return ((2 * activeSlots) + std::min(2 * activeSlots, MaximumGrownChunkSlots) + FirstChunkSlots)
-           * sizeof(isoline::interpreter::Slot);
 }
 
 /// The slots of @p harness's function @p codeIndex's frame.
@@ -779,7 +733,7 @@ TEST_CASE("Calls.newChunkCopiesOnlyTheArguments")
     auto const limits = StoreLimits { .maxStackValues = module0->frameCost(0) + module0->frameCost(1)
                                                         + module0->frameCost(2) };
     auto const dispatch = GENERATE(from_range(availableDispatches()));
-    auto memory = PeakResource {};
+    auto memory = CountingResource {};
     auto harness =
         Harness { module, EngineUnderTest { .dispatch = dispatch, .slotMemory = &memory }, limits };
     auto reference = Harness { module, Reference, limits };
@@ -796,7 +750,7 @@ TEST_CASE("Calls.newChunkCopiesOnlyTheArguments")
     // Every value is a number, one slot each, so that is within twice the stack budget plus one grown chunk.
     CHECK(chunkBytesBound(active)
           <= ((2 * limits.maxStackValues) + MaximumGrownChunkSlots + FirstChunkSlots) * 8);
-    auto replaced = PeakResource {};
+    auto replaced = CountingResource {};
     auto replacing = Harness { module, EngineUnderTest { .dispatch = dispatch, .slotMemory = &replaced } };
     CHECK(replacing.result(4, { i32(3), i32(4) }) == i32(51));
     CHECK(replacing.result(4, { i32(3), i32(4) })
@@ -815,7 +769,7 @@ TEST_CASE("Calls.deepRecursionDoesNotRecurseOnTheHostStack", "[.memory]")
     constexpr auto Depth = uint32_t { 1'000'000 };
     auto const dispatch = GENERATE(from_range(availableDispatches()));
     auto const cost = validated(recursiveGuest(Recursion::Call))->frameCost(0);
-    auto memory = PeakResource {};
+    auto memory = CountingResource {};
     auto guest = Recursive { Recursion::Call,
                              EngineUnderTest { .dispatch = dispatch, .slotMemory = &memory },
                              StoreLimits { .maxCallDepth = Depth,
@@ -852,7 +806,7 @@ TEST_CASE("Calls.tailChainKeepsOneChunk")
     for (auto const& [entry, driverSlots]: { std::pair { 0U, false }, std::pair { Steps, true } })
     {
         INFO("entry " << entry);
-        auto memory = PeakResource {};
+        auto memory = CountingResource {};
         auto harness = Harness { module, EngineUnderTest { .dispatch = dispatch, .slotMemory = &memory } };
         CHECK(harness.result(entry, { i32(3), i32(4) }) == reference.result(entry, { i32(3), i32(4) }));
         // One chain frame at a time, the largest the last, beside the driver's.
@@ -899,7 +853,7 @@ TEST_CASE("Calls.tailCallOutOfTheFirstChunkKeepsItsResults")
         module.importFunction("env", "add", 0);
         module.function(0, {}, code({ localGet(0), localGet(1), op(0x12, 2) }));
         module.function(0, { binary::I32 }, highFunction(FirstChunkSlots + 100, ending.tail));
-        auto memory = PeakResource {};
+        auto memory = CountingResource {};
         auto harness =
             Harness { module, EngineUnderTest { .dispatch = dispatch, .slotMemory = &memory }, imports };
         auto reference = Harness { module, Reference, imports };
@@ -971,7 +925,7 @@ TEST_CASE("Calls.nestedInvocationsHoldSmallChunks")
     // invocation's first chunk is FirstChunkSlots, not a grown chunk, so the slot memory is the bound of
     // each.
     auto const dispatch = GENERATE(from_range(availableDispatches()));
-    auto memory = PeakResource {};
+    auto memory = CountingResource {};
     auto guest = Recursive { Recursion::HostReentry,
                              EngineUnderTest { .dispatch = dispatch, .slotMemory = &memory },
                              {} };

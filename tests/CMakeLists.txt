@@ -646,7 +646,12 @@ if(NOT ISOLINE_SANITIZE STREQUAL "thread")
     # them, a Windows release build included (clangcl-cross-release, under wine).
     # It measures memory bounds, so it runs under the build's memory cap (cmake/IsolineCappedTest.cmake).
     isoline_add_capped_test(NAME isoline_memory_test TARGET isoline_memory_test LABELS unit
-        ARGS "$<IF:$<AND:$<BOOL:${MSVC}>,$<CONFIG:Debug>>,~[host-memory]~[branch-cost],~[branch-cost]>")
+        ARGS "$<IF:$<AND:$<BOOL:${MSVC}>,$<CONFIG:Debug>>,~[host-memory]~[branch-cost]~[lowering-bounds],~[branch-cost]~[lowering-bounds]>")
+    # The [lowering-bounds] case lowers the interpreter's hostile shapes, bodies of up to 7 MB, each twice where
+    # it passes the default compile budget: about three minutes under ASan, so a test of its own beside the
+    # rest of the suite, under the same caps.
+    isoline_add_capped_test(NAME isoline_lowering_bounds_test TARGET isoline_memory_test LABELS unit
+        ARGS "[lowering-bounds]")
     # The [branch-cost] cases bound validation time: branches whose labels carry a thousand operands,
     # which typed per operand per branch take about 18 s on clang-release, and far longer under a sanitizer
     # or an emulator. Checked in place, as the validator does, they take seconds, which the timeout holds

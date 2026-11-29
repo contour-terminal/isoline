@@ -125,6 +125,16 @@ struct RecordBounds
 /// @return The bytes.
 [[nodiscard]] uint64_t loweringReservation(binary::Module const& module, uint32_t codeIndex);
 
+/// The most bytes lowering @p module charges its arena at once, its peak: every function's reservation
+/// (loweringReservation()), which bounds what it keeps; the module's own tables; and, for the function whose
+/// lowering holds the most, its temporaries (the abstract operand stack, its index list, the open blocks, the
+/// local runs, the chains it starts), each reserved to its bound before its body is lowered, and the copies
+/// that fit its code and records to their size. Linear in the module: a module whose peak passes
+/// LoadLimits::maxCompileBytes is refused at the first byte past it.
+/// @param module A validated module.
+/// @return The bytes.
+[[nodiscard]] uint64_t loweringPeakBound(validate::ValidatedModule const& module);
+
 /// Lowers every function of @p module into slot operations, once, for every instance of it in every store.
 ///
 /// Each function is reserved its loweringReservation() before it is lowered, and every allocation is

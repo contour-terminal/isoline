@@ -5,6 +5,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -82,7 +83,7 @@ inline constexpr auto Reference = EngineUnderTest {};
     return GENERATE_COPY(from_range(engines));
 }
 
-/// Counts the allocations it passes on to the global heap, and the bytes they hold.
+/// Counts the allocations it passes on to the global heap, and the bytes they hold, now and at the most.
 class CountingResource final: public std::pmr::memory_resource
 {
   public:
@@ -92,11 +93,15 @@ class CountingResource final: public std::pmr::memory_resource
     /// The bytes allocated and not yet given back.
     [[nodiscard]] uint64_t held() const noexcept { return _held; }
 
+    /// The most bytes held at once.
+    [[nodiscard]] uint64_t peak() const noexcept { return _peak; }
+
   private:
     void* do_allocate(std::size_t bytes, std::size_t alignment) override
     {
         ++_allocations;
         _held += bytes;
+        _peak = std::max(_peak, _held);
         return std::pmr::new_delete_resource()->allocate(bytes, alignment);
     }
 
@@ -113,6 +118,7 @@ class CountingResource final: public std::pmr::memory_resource
 
     uint64_t _allocations = 0;
     uint64_t _held = 0;
+    uint64_t _peak = 0;
 };
 
 /// One module instantiated on a fresh store, executed by one engine.
@@ -297,6 +303,20 @@ class Harness
     for (auto const& function: module.functions())
         operations.merge(operationsOf(function));
     return operations;
+}
+
+/// What the interpreter keeps of the slot memory once an invocation ended, for its next one: the invocation's
+/// first chunk, where it is of FirstChunkSlots (Interpreter.cpp's InvocationStorage); nothing where a larger
+/// chunk replaced it.
+inline constexpr auto KeptChunkBytes = FirstChunkSlots * sizeof(Slot);
+
+/// The most bytes one invocation's slot chunks may hold, its frames active at once taking @p activeSlots
+/// slots: docs/interpreter.md's bound, 2 × A + min(2 × A, MaximumGrownChunkSlots) + FirstChunkSlots
+/// slots.
+[[nodiscard]] inline uint64_t chunkBytesBound(uint64_t activeSlots) noexcept
+{
+    return ((2 * activeSlots) + std::min(2 * activeSlots, MaximumGrownChunkSlots) + FirstChunkSlots)
+           * sizeof(Slot);
 }
 
 } // namespace isoline::interpreter::testing

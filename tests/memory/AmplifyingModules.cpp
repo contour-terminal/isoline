@@ -206,6 +206,28 @@ std::vector<std::byte> wideLocalRuns(uint32_t functions, uint32_t locals)
     return builder.build();
 }
 
+std::vector<std::byte> declaredLocalRuns(uint32_t functions, uint32_t locals)
+{
+    auto declarations = encodeU32(functions);
+    auto bodies = encodeU32(functions);
+    auto body = std::vector<uint8_t> { 0x01 }; // one run
+    append(body, encodeU32(locals));
+    body.insert(body.end(), { 0x7F, 0x0B }); // of i32; end
+    auto const size = encodeU32(static_cast<uint32_t>(body.size()));
+    for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, functions))
+    {
+        declarations.push_back(0x00); // type 0
+        append(bodies, size);
+        append(bodies, body);
+    }
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {});
+    // Raw sections follow the structured ones, in order: the type section, then these two.
+    builder.rawSection(3, std::move(declarations));
+    builder.rawSection(10, std::move(bodies));
+    return builder.build();
+}
+
 /// A module of @p functions functions of one type of @p params i32 params, whose name section names
 /// the first parameter of each.
 std::vector<std::byte> namedParameterFunctions(std::size_t params, uint32_t functions)

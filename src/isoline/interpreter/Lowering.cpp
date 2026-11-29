@@ -2123,6 +2123,43 @@ uint64_t loweringReservation(binary::Module const& module, uint32_t codeIndex)
     return bytes;
 }
 
+uint64_t loweringPeakBound(validate::ValidatedModule const& module)
+{
+    auto const& source = module.module();
+    // The module's tables (lowerFunctions()), each reserved to its size, and the one chain table.
+    auto mostLocals = uint64_t { 0 };
+    for (auto const& function: source.code)
+        mostLocals = std::max(mostLocals, localsOf(source.types.at(function.typeIndex), function));
+    auto bytes =
+        (source.types.size() * sizeof(TypeSlots))
+        + ((source.importedCount(binary::ExternKind::Memory) + source.memories.size())
+           * sizeof(binary::AddressType))
+        + ((source.importedCount(binary::ExternKind::Table) + source.tables.size())
+           * sizeof(binary::TableType))
+        + (source.importedCount(binary::ExternKind::Global) * sizeof(ValueType))
+        + ((source.importedCount(binary::ExternKind::Func) + source.importedCount(binary::ExternKind::Tag))
+           * sizeof(uint32_t))
+        + (mostLocals * sizeof(uint32_t));
+    // What every function keeps, at most its reservation, and while one is lowered, its temporaries, each
+    // reserved to its bound, and the copies that fit its code and records to their size, at most its
+    // reservation again.
+    auto mostTransient = uint64_t { 0 };
+    for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(source.code.size())))
+    {
+        auto const& function = source.code[index];
+        auto const& type = source.types.at(function.typeIndex);
+        auto const& shape = module.frameShape(index);
+        auto const reservation = loweringReservation(source, index);
+        auto const temporaries = (uint64_t { shape.maxOperands } * (sizeof(Entry) + sizeof(uint32_t)))
+                                 + ((uint64_t { shape.maxLabels } + 1) * sizeof(Control))
+                                 + ((type.params.size() + function.locals.size()) * sizeof(LocalRun))
+                                 + (forwardingInstructions(function) * sizeof(uint32_t));
+        bytes += reservation;
+        mostTransient = std::max(mostTransient, reservation + temporaries);
+    }
+    return bytes + mostTransient;
+}
+
 std::expected<std::shared_ptr<LoweredModule const>, LoweringError> lower(
     validate::ValidatedModule const& module,
     LoweringConfig const& config,

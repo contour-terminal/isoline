@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -40,7 +41,14 @@
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/NameSection.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/interpreter/Code.hpp>
+#include <isoline/interpreter/Dispatch.hpp>
+#include <isoline/interpreter/Interpreter.hpp>
+#include <isoline/interpreter/Lowering.hpp>
+#include <isoline/interpreter/testing/Engines.hpp>
+#include <isoline/interpreter/testing/HostileModules.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
@@ -59,6 +67,7 @@ using isoline::binary::testing::ModuleBuilder;
 using isoline::testing::AllocationLimit;
 using isoline::testing::AllocationScope;
 using isoline::testing::compactImportGroup;
+using isoline::testing::declaredLocalRuns;
 using isoline::testing::deepTypeChain;
 using isoline::testing::lyingNameCount;
 using isoline::testing::manyCatchClauses;
@@ -754,4 +763,158 @@ TEST_CASE("MemoryBounds.nameCountsAreNotTrusted")
     auto const refused = isoline::binary::decodeNameSection(overclaimed);
     REQUIRE(!refused.has_value());
     CHECK(refused.error().code == isoline::binary::DecodeErrorCode::LengthOutOfBounds);
+}
+
+// The interpreter's bounds (docs/interpreter.md, "The published bounds"). Lowering a module holds at most
+// interpreter::loweringPeakBound() of it at once, which is linear in the module, and never more than
+// LoadLimits::maxCompileBytes: each module below is loaded with exactly its bound as the compile budget, so a
+// lowering that held a byte more is refused, and the lowering memory, counted, peaks within it. The shapes
+// are the hostile ones of Tasks 6, 7 and 13 (interpreter/testing/HostileModules.hpp) and the validator's
+// branch-cost bodies.
+
+namespace
+{
+
+/// The most bytes lowering's peak bound may name per byte of the module: the bound is linear, with the
+/// constants of the published bounds and of lowering's records. The largest of the shapes below, the
+/// exnref locals around three million calls, names 88 per byte; the measured peaks are about two thirds of
+/// their bounds, the copies that fit a function's code and records to their size being the slack.
+constexpr auto LoweringBoundBytesPerModuleByte = uint64_t { 128 };
+
+/// Loads @p bytes on an interpreter engine of every feature whose compile budget is the module's
+/// loweringPeakBound(), and checks that it loads, the lowering memory peaking within the bound, and that the
+/// bound is linear in the module. A module whose peak passes the default budget, LoadLimits {}, is refused
+/// with it (CompileLimitExceeded), at the budget, not past it.
+void checkLoweringWithinItsBound(std::vector<std::byte> const& bytes)
+{
+    auto const validated =
+        isoline::validate::ValidatedModule::load(bytes, FeatureSet::all(), isoline::binary::DecodeLimits {});
+    REQUIRE(validated.has_value());
+    auto const bound = isoline::interpreter::loweringPeakBound(**validated);
+    CAPTURE(bytes.size(), bound);
+    CHECK(bound <= (LoweringBoundBytesPerModuleByte * bytes.size()) + FixedBytes);
+    auto const memory = std::make_shared<isoline::interpreter::testing::CountingResource>();
+    auto const engine = isoline::api::Engine { isoline::api::EngineConfig {
+        .features = FeatureSet::all(),
+        .load = isoline::api::LoadLimits { .maxCompileBytes = bound },
+        .loweringMemory = memory } };
+    auto const module = engine.load(bytes);
+    auto const peak = memory->peak();
+    CAPTURE(peak);
+    REQUIRE(module.has_value());
+    CHECK(peak <= bound);
+    auto const defaultBudget = isoline::api::LoadLimits {}.maxCompileBytes;
+    if (bound <= defaultBudget)
+        return;
+    // Past the default budget the bound says nothing; the peak decides.
+    auto const defaultMemory = std::make_shared<isoline::interpreter::testing::CountingResource>();
+    auto const defaultEngine = isoline::api::Engine { isoline::api::EngineConfig {
+        .features = FeatureSet::all(), .loweringMemory = defaultMemory } };
+    auto const atDefault = defaultEngine.load(bytes);
+    CHECK(atDefault.has_value() == (peak <= defaultBudget));
+    CHECK(defaultMemory->peak() <= defaultBudget);
+    if (!atDefault.has_value())
+        CHECK(std::holds_alternative<isoline::api::CompileLimitExceeded>(atDefault.error()));
+}
+
+/// checkLoweringWithinItsBound() of @p builder's module.
+void checkLoweringWithinItsBound(ModuleBuilder const& builder)
+{
+    checkLoweringWithinItsBound(builder.build());
+}
+
+/// How long an interpreter engine of every feature takes to load @p bytes.
+std::chrono::steady_clock::duration loadTime(std::vector<std::byte> const& bytes)
+{
+    auto const engine = isoline::api::Engine { isoline::api::EngineConfig { .features = FeatureSet::all() } };
+    auto const start = std::chrono::steady_clock::now();
+    auto const module = engine.load(bytes);
+    auto const elapsed = std::chrono::steady_clock::now() - start;
+    REQUIRE(module.has_value());
+    return elapsed;
+}
+
+} // namespace
+
+TEST_CASE("MemoryBounds.fastLoweringIsLinear", "[lowering-bounds]")
+{
+    namespace hostile = isoline::interpreter::testing;
+    SECTION("forwarded locals")
+    {
+        checkLoweringWithinItsBound(hostile::forwardedStack(50'000, 50'000, 1'000'000));
+    }
+    SECTION("a 7 MB body of constants and drops")
+    {
+        checkLoweringWithinItsBound(hostile::constantsAndDrops(7'000'000));
+    }
+    SECTION("100'000 nested blocks, loops and ifs")
+    {
+        for (auto const opcode: { uint8_t { 0x02 }, uint8_t { 0x03 }, uint8_t { 0x04 } })
+            checkLoweringWithinItsBound(hostile::nestedBlocks(100'000, opcode));
+    }
+    SECTION("branches and br_tables aimed at labels of 1'000 values")
+    {
+        checkLoweringWithinItsBound(hostile::branchesWithValues(1'000, 100'000));
+        checkLoweringWithinItsBound(hostile::branchTableWithValues(1'000, 65'520));
+        checkLoweringWithinItsBound(hostile::reenteredBlocks(1'000, 20'000, 0x02));
+        checkLoweringWithinItsBound(hostile::reenteredBlocks(1'000, 20'000, 0x04));
+    }
+    SECTION("exception records")
+    {
+        checkLoweringWithinItsBound(hostile::exnrefLocalsAroundCalls(50'000, 3'000'000));
+        checkLoweringWithinItsBound(hostile::nestedTryTablesAroundCalls(50'000, 1'000'000));
+    }
+    SECTION("a million br_ifs")
+    {
+        // The validator's branch-cost shapes: a million br_ifs to a label of one value, and of a thousand.
+        checkLoweringWithinItsBound(brIfsToWideLabel(1, 1'000'000));
+        checkLoweringWithinItsBound(brIfsToWideLabel(1000, 1'000'000));
+    }
+    SECTION("functions of 50'000 declared locals")
+    {
+        checkLoweringWithinItsBound(declaredLocalRuns(20'000, 50'000));
+    }
+}
+
+TEST_CASE("MemoryBounds.declaredLocalsCostNoLoweringTime")
+{
+    // 20'000 functions of 50'000 declared locals each, six bytes a function: lowering costs each the chains
+    // it starts, none here, not its locals. With a chain table per function, assigned for every local, it
+    // wrote 10^9 heads for a module of 120 KB. Measured against the same functions of one local each, on the
+    // same machine: both load in about the same time.
+    constexpr auto Functions = uint32_t { 20'000 };
+    auto const hostile = loadTime(declaredLocalRuns(Functions, 50'000));
+    auto const control = loadTime(declaredLocalRuns(Functions, 1));
+    INFO("hostile " << std::chrono::duration<double>(hostile).count() << " s, control "
+                    << std::chrono::duration<double>(control).count() << " s");
+    CHECK(hostile < 3 * control);
+}
+
+TEST_CASE("MemoryBounds.fastSlotStackIsBounded")
+{
+    // f(n) = f(n) + 1, recursing until the stack budget of 100'000 values runs out: every value is a number,
+    // one slot, so the slot chunks hold at most twice the budget and one grown chunk (docs/interpreter.md,
+    // "The slot stack is per invocation and chunked"), on every dispatch.
+    constexpr auto MaxStackValues = uint64_t { 100'000 };
+    auto module = ModuleBuilder {};
+    module.type(FuncType { .params = { I32 }, .results = { I32 } });
+    module.function(0,
+                    {},
+                    isoline::binary::testing::code({ isoline::binary::testing::localGet(0),
+                                                     isoline::binary::testing::call(0),
+                                                     isoline::binary::testing::i32Const(1),
+                                                     { 0x6A } }));
+    auto const dispatch = GENERATE(from_range(isoline::interpreter::availableDispatches()));
+    auto memory = isoline::interpreter::testing::CountingResource {};
+    auto harness = isoline::interpreter::testing::Harness {
+        module,
+        isoline::interpreter::testing::EngineUnderTest { .dispatch = dispatch, .slotMemory = &memory },
+        isoline::runtime::StoreLimits { .maxCallDepth = 1'000'000, .maxStackValues = MaxStackValues }
+    };
+    CHECK(harness.trap(0, { isoline::runtime::I32 { 1 } }) == isoline::runtime::TrapCode::CallStackExhausted);
+    CAPTURE(memory.peak());
+    CHECK(memory.peak() <= ((2 * MaxStackValues) + isoline::interpreter::MaximumGrownChunkSlots
+                            + isoline::interpreter::FirstChunkSlots)
+                               * sizeof(isoline::interpreter::Slot));
+    CHECK(harness.store().chargedStackValues() == 0);
 }
