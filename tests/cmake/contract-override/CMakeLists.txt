@@ -32,6 +32,9 @@ add_library(fixture_core_fs INTERFACE)
 add_library(core::fs ALIAS fixture_core_fs)
 add_library(fixture_core_net INTERFACE)
 add_library(core::net ALIAS fixture_core_net)
+# A stand-in with neither a MANIFEST nor a core/Config.hpp, which the build identity hashes of a real
+# core-cpp: the parent opts it out, as a normal variable (CMP0077).
+set(ISOLINE_BUILD_IDENTITY_WITHOUT_CORE_CPP ON)
 
 if(ISOLINE_FIXTURE_OVERRIDE MATCHES "^(interface-option|c-parent)$")
     # A usage requirement of a library Isoline links.

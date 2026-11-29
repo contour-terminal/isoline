@@ -4,12 +4,15 @@
 # is what the build is, read from the files the build wrote rather than from the function's own lists:
 #   - INPUTS, the text the hash read, holds `setting config=<CONFIG>` (the configuration this test runs
 #     for), at least one `setting option:` row, the compiler and the standard library;
+#   - every input of REQUIRED_INPUTS (core-cpp:MANIFEST, core-cpp:Config.hpp where core-cpp is in the
+#     identity) is hashed, and every row of REQUIRED_SETTINGS (exact `setting ...` lines) is there;
 #   - every generated header under GENERATED_DIRECTORIES is hashed, as a `binary:` row;
 #   - where NINJA is given, every file of MANIFEST is an input of the hash's STAMP as Ninja sees it
 #     (`ninja -t inputs`), so that editing one reruns the hash.
 #
 #   cmake -DINPUTS=<inputs.txt> -DMANIFEST=<manifest.txt> -DCONFIG=<configuration>
 #         -DBINARY_ROOT=<build tree> -DGENERATED_DIRECTORIES=<dir>[;<dir>...]
+#         [-DREQUIRED_INPUTS=<name>[;<name>...]] [-DREQUIRED_SETTINGS=<line>[;<line>...]]
 #         [-DNINJA=<ninja> -DNINJA_FILE=<build.ninja> -DSTAMP=<hash.stamp>] -P check-configured.cmake
 
 cmake_minimum_required(VERSION 3.25)
@@ -50,6 +53,25 @@ foreach(row IN LISTS requiredRows)
     endif()
 endforeach()
 
+# The inputs from outside the trees, each a `<name>\t<digest>` row, and the settings, each a line exactly.
+foreach(input IN LISTS REQUIRED_INPUTS)
+    set(found OFF)
+    foreach(line IN LISTS inputLines)
+        if(line MATCHES "^([^\t]+)\t[0-9a-f]+$" AND CMAKE_MATCH_1 STREQUAL input)
+            set(found ON)
+            break()
+        endif()
+    endforeach()
+    if(NOT found)
+        list(APPEND failures "the input ${input} is not hashed")
+    endif()
+endforeach()
+foreach(setting IN LISTS REQUIRED_SETTINGS)
+    if(NOT setting IN_LIST inputLines)
+        list(APPEND failures "no row reads '${setting}'")
+    endif()
+endforeach()
+
 # The generated headers, each a binary: row.
 foreach(directory IN LISTS GENERATED_DIRECTORIES)
     file(GLOB_RECURSE generated LIST_DIRECTORIES false "${directory}/*")
@@ -84,6 +106,25 @@ if(DEFINED NINJA)
         endif()
         cmake_path(ABSOLUTE_PATH input BASE_DIRECTORY "${BINARY_ROOT}" NORMALIZE)
         list(APPEND dependencies "${input}")
+    endforeach()
+    # -t inputs leaves out a file that is the output of a phony edge: one CMake lists as a configure
+    # dependency (CMAKE_CONFIGURE_DEPENDS, the interpreter's probe files). The edge's own inputs, which
+    # -t query lists, hold it, and editing it reruns the hash all the same.
+    execute_process(COMMAND "${NINJA}" -C "${BINARY_ROOT}" -f "${NINJA_FILE}" -t query "${stampTarget}"
+                    RESULT_VARIABLE result OUTPUT_VARIABLE queryOutput ERROR_VARIABLE queryErrors)
+    if(NOT result EQUAL 0)
+        message(FATAL_ERROR "check-configured.cmake: ninja -t query ${stampTarget} failed:\n${queryErrors}")
+    endif()
+    string(REPLACE "\n" ";" queryLines "${queryOutput}")
+    set(section "")
+    foreach(line IN LISTS queryLines)
+        if(line MATCHES "^  ([a-z]+):")
+            set(section "${CMAKE_MATCH_1}")
+        elseif(section STREQUAL "input" AND line MATCHES "^    (\\| )?([^|].*)$")
+            set(input "${CMAKE_MATCH_2}")
+            cmake_path(ABSOLUTE_PATH input BASE_DIRECTORY "${BINARY_ROOT}" NORMALIZE)
+            list(APPEND dependencies "${input}")
+        endif()
     endforeach()
     file(STRINGS "${MANIFEST}" manifestLines)
     foreach(line IN LISTS manifestLines)

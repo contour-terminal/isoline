@@ -17,8 +17,10 @@
 # directory (quoted only) and then the engine's include directories (INCLUDE_DIRECTORIES, one per line).
 # A file it reaches under src/isoline/ or the binary tree must be hashed, a generated header (the output
 # of a configured `.in` template, a `binary:` row) as much as a source; one in a vendored dependency's
-# tree is core-cpp's, which its MANIFEST covers. A quoted include, or one of <isoline/...>, that resolves
-# nowhere fails as well: the lint cannot see what it reaches.
+# tree is core-cpp's, which its MANIFEST covers. A quoted include that resolves nowhere fails, and so
+# does an angle one unless a row of ISOLINE_BUILD_IDENTITY_SYSTEM_HEADERS names it a toolchain header: the
+# lint cannot see what it reaches. So does an include whose operand is neither <...> nor "..."
+# (`#include ISOLINE_HEADER(x)`), which only the preprocessor could resolve.
 #
 #   cmake -DINPUTS=<inputs.txt> -DOWNED=<owned.txt> -DINCLUDE_DIRECTORIES=<include-directories.txt>
 #         -DSOURCE_ROOT=<isoline's source tree> -DBINARY_ROOT=<its build tree> -P check-complete.cmake
@@ -51,6 +53,7 @@ endforeach()
 # The files other targets own, and the directories that define targets: `file <path>` and
 # `directory engine|other <path>` lines.
 set(owned "")
+set(alternatives "")
 set(ownerDirectories "")
 file(STRINGS "${OWNED}" ownedLines)
 foreach(line IN LISTS ownedLines)
@@ -61,6 +64,10 @@ foreach(line IN LISTS ownedLines)
             cmake_path(RELATIVE_PATH path BASE_DIRECTORY "${SOURCE_ROOT}" OUTPUT_VARIABLE relative)
             list(APPEND owned "${relative}")
         endif()
+    elseif(line MATCHES "^alternative (.+)$")
+        # Another platform's source of the engine, which this host does not hash: read textually below.
+        cmake_path(RELATIVE_PATH CMAKE_MATCH_1 BASE_DIRECTORY "${SOURCE_ROOT}" OUTPUT_VARIABLE relative)
+        list(APPEND alternatives "${relative}")
     elseif(line MATCHES "^directory (engine|other) (.+)$")
         set(kind "${CMAKE_MATCH_1}")
         cmake_path(RELATIVE_PATH CMAKE_MATCH_2 BASE_DIRECTORY "${SOURCE_ROOT}" OUTPUT_VARIABLE relative)
@@ -147,10 +154,12 @@ foreach(name IN LISTS hashed)
     else()
         set(path "${SOURCE_ROOT}/${name}")
     endif()
-    file(STRINGS "${path}" includeLines REGEX "^[ \t]*#[ \t]*include[ \t]*[<\"]")
+    file(STRINGS "${path}" includeLines REGEX "^[ \t]*#[ \t]*include([ \t]|[<\"])")
     cmake_path(GET path PARENT_PATH includingDirectory)
     foreach(line IN LISTS includeLines)
         if(NOT line MATCHES "^[ \t]*#[ \t]*include[ \t]*([<\"])([^>\"]+)[>\"]")
+            string(STRIP "${line}" line)
+            list(APPEND includeFailures "${name}: unresolvable include '${line}': its operand is neither <...> nor \"...\"")
             continue()
         endif()
         set(delimiter "${CMAKE_MATCH_1}")
@@ -167,8 +176,13 @@ foreach(name IN LISTS hashed)
             endif()
         endforeach()
         if(resolved STREQUAL "")
-            if(delimiter STREQUAL "\"" OR included MATCHES "^isoline/")
-                list(APPEND includeFailures "${name} includes ${included}, which resolves nowhere")
+            set(systemHeader "")
+            if(delimiter STREQUAL "<")
+                isoline_build_identity_system_header_of("${included}" systemHeader)
+            endif()
+            if(systemHeader STREQUAL "")
+                list(APPEND includeFailures
+                     "${name} includes ${included}, which resolves nowhere and no system-header row names")
             endif()
             continue()
         endif()
@@ -181,6 +195,32 @@ foreach(name IN LISTS hashed)
         endif()
         if(NOT resolvedName IN_LIST hashed)
             list(APPEND includeFailures "${name} includes ${resolvedName}, which is not hashed")
+        endif()
+    endforeach()
+endforeach()
+
+# The same for the alternatives of other platforms, which no host but theirs hashes: a macOS or FreeBSD or
+# Windows source's angle include that resolves nowhere needs its system-header row too, or the lint passes
+# here and fails on that host (what Linux, wine and qemu runs alone would never show). Read textually,
+# unresolved angle includes only; their quoted and in-tree ones are the selecting host's to check.
+foreach(name IN LISTS alternatives)
+    file(STRINGS "${SOURCE_ROOT}/${name}" includeLines REGEX "^[ \t]*#[ \t]*include[ \t]*<[^>]+>")
+    foreach(line IN LISTS includeLines)
+        string(REGEX REPLACE "^[ \t]*#[ \t]*include[ \t]*<([^>]+)>.*$" "\\1" included "${line}")
+        set(found FALSE)
+        foreach(candidate IN LISTS includeDirectories)
+            if(EXISTS "${candidate}/${included}" AND NOT IS_DIRECTORY "${candidate}/${included}")
+                set(found TRUE)
+                break()
+            endif()
+        endforeach()
+        if(found)
+            continue()
+        endif()
+        isoline_build_identity_system_header_of("${included}" systemHeader)
+        if(systemHeader STREQUAL "")
+            list(APPEND includeFailures
+                 "${name} (another platform's alternative) includes ${included}, which resolves nowhere and no system-header row names")
         endif()
     endforeach()
 endforeach()

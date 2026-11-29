@@ -182,6 +182,11 @@ find_package(isoline 0.1 REQUIRED COMPONENTS core)
 target_link_libraries(app PRIVATE isoline::core)
 ```
 
+A parent project that adds Isoline as a subdirectory may bring its own core-cpp (Contour does); Isoline then
+uses the `core::base` it finds. The cache's build identity hashes that core-cpp's `MANIFEST` and its generated
+`core/Config.hpp`, so a copy without them is a configure error; `-DISOLINE_BUILD_IDENTITY_WITHOUT_CORE_CPP=ON`
+leaves core-cpp out of the identity instead, and cached objects then survive a change of it.
+
 From a Linux host, Isoline also cross-compiles for Windows (clang-cl, tests under wine) and arm64
 (clang, tests under qemu); see [docs/cross-compiling.md](docs/cross-compiling.md).
 
