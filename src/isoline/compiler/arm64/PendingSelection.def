@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The operations arm64's selection table has no rows for yet, in Operations.def's order, each with the P6 task
-// that brings them (P6 Task 8 ruling): 9 the frames, polls, calls, switch, return and traps; 10 the float,
-// conversion and division lowerings; 11 memory, tables, references and globals. A task moves its operations
+// that brings them (P6 Task 8 ruling): 10 the float, conversion and division lowerings; 11 memory, tables,
+// references and globals (Task 9's frames, polls, calls, switch, return and traps have their rows). A task moves its operations
 // from here into Selection.def; isSelectionTableComplete() holds every operation to exactly one of the two.
 // Selecting a function that uses one refuses with UnsupportedTarget.
 //
@@ -98,20 +98,7 @@ ISOLINE_ARM64_PENDING(RefFunc,           11)
 ISOLINE_ARM64_PENDING(RefIsNull,         11)
 ISOLINE_ARM64_PENDING(LoadGlobal,        11)
 ISOLINE_ARM64_PENDING(StoreGlobal,       11)
-ISOLINE_ARM64_PENDING(LoadContext,       9)
-ISOLINE_ARM64_PENDING(StoreContext,      9)
-ISOLINE_ARM64_PENDING(Poll,              9)
-ISOLINE_ARM64_PENDING(PollStored,        9)
-ISOLINE_ARM64_PENDING(EnterFrame,        9)
-ISOLINE_ARM64_PENDING(LeaveFrame,        9)
-ISOLINE_ARM64_PENDING(Call,              9)
-ISOLINE_ARM64_PENDING(CallIndirect,      9)
-ISOLINE_ARM64_PENDING(CallImport,        9)
-ISOLINE_ARM64_PENDING(CallStub,          9)
-ISOLINE_ARM64_PENDING(TrapIf,            9)
-ISOLINE_ARM64_PENDING(TrapIfSubject,     9)
-ISOLINE_ARM64_PENDING(Switch,            9)
-ISOLINE_ARM64_PENDING(Return,            9)
-ISOLINE_ARM64_PENDING(Trap,              9)
+// Its first operand is checkDispatch's row, which Task 11 selects.
+ISOLINE_ARM64_PENDING(CallIndirect,      11)
 
 // clang-format on

@@ -555,9 +555,15 @@ if(ISOLINE_TESTING)
         "Arm64Conventions"
         "Arm64Encoder|300"
         "Arm64EncodingSamples"
+        "Arm64Executed|600"
+        "Arm64Frame|300"
+        "Arm64Hardening"
         "Arm64Instructions"
+        "Arm64Lowering"
         "Arm64Registers"
         "Arm64Selector"
+        "Arm64Target|300"
+        "Arm64Trampoline|300"
         "BodyUnits"
         "BoundsChecks|300"
         "BranchLayout|300"
@@ -751,7 +757,8 @@ if(ISOLINE_TESTING)
         # The tags and the cases run apart first: Catch2 reads a name pattern to the end of the argument. A name
         # pattern selects hidden cases too, which ~[.] leaves to their own tests.
         add_test(NAME isoline_test.${area} COMMAND isoline_test "~[.] ~[memory] ~[guardpages] ~[shadow-stack]${isolineTestAreaApart_${area}} ${area}.*")
-        # An area whose every case skips on this host (no backend to seal code for) exits 4: skipped.
+        # An area whose every case skips on this host (no backend to seal code for, or Arm64Executed on a host
+        # that runs no arm64 code) exits 4: skipped.
         set_tests_properties(isoline_test.${area} PROPERTIES LABELS "${labels}" TIMEOUT ${timeout}
                                                              SKIP_RETURN_CODE 4)
         # The contract and latency cases run a guard-page engine row too (api/testing/EngineRows.hpp).

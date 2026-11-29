@@ -2,6 +2,7 @@
 #include <isoline/compiler/arm64/Expansion.hpp>
 
 #include <core/Assert.hpp>
+#include <core/Utils.hpp>
 
 #include <array>
 #include <cstddef>
@@ -161,19 +162,40 @@ namespace
         allocateStack(assembler, static_cast<uint64_t>(immediateOf(operands[0])), memory);
     }
 
-    /// Emits pseudo-instruction @p pseudo with @p operands.
+    /// Emits pseudo-instruction @p pseudo of instruction @p instruction with @p operands: a frame-free one
+    /// here, every other through @p lowering.
     void expandPseudo(IAssembler& assembler,
+                      uint32_t instruction,
                       Pseudo pseudo,
                       std::span<MachineOperand const> operands,
-                      std::pmr::memory_resource& memory)
+                      std::pmr::memory_resource& memory,
+                      IPseudoExpander* lowering)
     {
         switch (pseudo)
         {
             case Pseudo::MoveConstant: expandMoveConstant(assembler, operands, memory); return;
             case Pseudo::AllocateStack: expandAllocateStack(assembler, operands, memory); return;
+            case Pseudo::Entry:
+            case Pseudo::LoadIncomingGeneral:
+            case Pseudo::LoadIncomingFloat:
+            case Pseudo::Poll:
+            case Pseudo::PollStored:
+            case Pseudo::TrapIf:
+            case Pseudo::TrapIfSubject:
+            case Pseudo::TrapIfPending:
+            case Pseudo::Trap:
+            case Pseudo::Switch:
+            case Pseudo::Return:
+            case Pseudo::CallDirect:
+            case Pseudo::CallDispatched:
+            case Pseudo::CallStub:
+            case Pseudo::RestoreInstanceContext:
+                Require(lowering
+                        != nullptr); // a function of the frame's pseudo-instructions has its lowering
+                lowering->expand(assembler, instruction, pseudo, operands);
+                return;
         }
-        Require(false); // a Pseudo without a case
-    } // uncovered(pseudo-without-case)
+    }
 
     /// The block a relaxable branch's LabelOperand names.
     machine::BlockId targetOf(std::span<MachineOperand const> operands)
@@ -209,6 +231,11 @@ void SizingAssembler::bind(LocalLabel /*label*/)
 
 void SizingAssembler::bindBlock(machine::BlockId /*block*/)
 {
+}
+
+void SizingAssembler::tableEntryTo(machine::BlockId /*block*/, LocalLabel /*anchor*/)
+{
+    _offset += 4;
 }
 
 BufferAssembler::BufferAssembler(machine::CodeBuffer& buffer,
@@ -258,6 +285,14 @@ void BufferAssembler::bindBlock(machine::BlockId block)
 uint64_t BufferAssembler::offset() const noexcept
 {
     return _buffer->offset();
+}
+
+void BufferAssembler::tableEntryTo(machine::BlockId block, LocalLabel anchor)
+{
+    _buffer->emitFixup(machine::FixupRequest { .kind = machine::FixupKind::TableEntry32,
+                                               .target = _blockLabels[std::to_underlying(block)],
+                                               .anchor = machine::CodeLabel { std::to_underlying(anchor) } });
+    _buffer->emitLittleEndian(0, 4);
 }
 
 void expandBranch(IAssembler& assembler,
@@ -366,11 +401,18 @@ void emitBody(machine::MachineFunction const& function,
               std::span<BranchForm const> forms,
               IAssembler& assembler,
               IBodyObserver* observer,
-              std::pmr::memory_resource& memory)
+              std::pmr::memory_resource& memory,
+              IPseudoExpander* lowering)
 {
     Require(forms.size() == function.instructionCount());
-    for (auto const block: order.blocks())
+    if (lowering != nullptr)
+        lowering->beginBody();
+    auto const blocks = order.blocks();
+    for (auto const [position, block]: core::views::enumerate(blocks))
     {
+        auto const next = static_cast<std::size_t>(position) + 1 < blocks.size()
+                              ? std::optional { blocks[static_cast<std::size_t>(position) + 1] }
+                              : std::nullopt;
         assembler.bindBlock(block);
         if (observer != nullptr)
             observer->blockAt(block, assembler.offset());
@@ -382,10 +424,14 @@ void emitBody(machine::MachineFunction const& function,
             auto const operands = function.operands(index);
             if (auto const pseudo = pseudoOf(opcode))
             {
-                expandPseudo(assembler, *pseudo, operands, memory);
+                expandPseudo(assembler, index, *pseudo, operands, memory, lowering);
                 continue;
             }
             auto const mnemonic = *mnemonicOf(opcode);
+            // A b to the next block in the layout falls through.
+            if (mnemonic == Mnemonic::B && next
+                && std::get<machine::LabelOperand>(operands[0]).block == *next)
+                continue;
             if (relaxationOf(mnemonic).has_value())
             {
                 if (observer != nullptr)

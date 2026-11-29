@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/compiler/machine/TargetTable.hpp>
 
+#include <core/Assert.hpp>
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -11,6 +13,8 @@
 #include <span>
 #include <utility>
 
+#include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/arm64/Target.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
 
@@ -21,11 +25,21 @@ namespace
 {
     constexpr auto TargetTable = std::to_array<TargetRow>({
         { .architecture = Architecture::X64,
+          .engine = EngineOffer::Offered,
           .frameRule = x86_64::X64FrameRule,
           .registerRoles = x86_64::X64RegisterRoles,
           .create = [](TargetDescription const& description) -> TargetOutcome {
               return x86_64::X64Target::create(description).transform([](x86_64::X64Target target) {
                   return std::unique_ptr<ITarget const> { std::make_unique<x86_64::X64Target>(
+                      std::move(target)) };
+              });
+          } },
+        { .architecture = Architecture::Arm64,
+          .engine = EngineOffer::Withheld,
+          .frameRule = arm64::FrameRuleRow,
+          .create = [](TargetDescription const& description) -> TargetOutcome {
+              return arm64::Arm64Target::create(description).transform([](arm64::Arm64Target target) {
+                  return std::unique_ptr<ITarget const> { std::make_unique<arm64::Arm64Target>(
                       std::move(target)) };
               });
           } },
@@ -52,11 +66,17 @@ TargetRow const* targetRowOf(std::optional<Architecture> architecture) noexcept
     return row == TargetTable.end() ? nullptr : &*row;
 }
 
+TargetRow const* offeredTargetRowOf(std::optional<Architecture> architecture) noexcept
+{
+    auto const* const row = targetRowOf(architecture);
+    return row != nullptr && row->engine == EngineOffer::Offered ? row : nullptr;
+}
+
 TargetOutcome createTarget(TargetDescription const& description)
 {
+    // Every Architecture has a row (TargetTable.oneRowPerArchitecture constructs each).
     auto const* const row = targetRowOf(description.architecture);
-    if (row == nullptr)
-        return std::unexpected { CompileError { .code = CompileErrorCode::UnsupportedTarget } };
+    Require(row != nullptr);
     return row->create(description);
 }
 

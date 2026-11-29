@@ -69,7 +69,7 @@ namespace
 
 std::optional<compiler::machine::FrameRule> frameRuleOf(compiler::machine::Architecture architecture) noexcept
 {
-    auto const* const row = compiler::machine::targetRowOf(architecture);
+    auto const* const row = compiler::machine::offeredTargetRowOf(architecture);
     if (row == nullptr)
         return std::nullopt;
     return row->frameRule;

@@ -20,6 +20,8 @@
 using isoline::compiler::CompileErrorCode;
 using isoline::compiler::machine::Architecture;
 using isoline::compiler::machine::createTarget;
+using isoline::compiler::machine::EngineOffer;
+using isoline::compiler::machine::offeredTargetRowOf;
 using isoline::compiler::machine::OperatingSystemAbi;
 using isoline::compiler::machine::TargetDescription;
 using isoline::compiler::machine::targetRowOf;
@@ -58,18 +60,28 @@ TEST_CASE("TargetTable.oneRowPerArchitecture")
         REQUIRE(target.has_value());
         CHECK((*target)->description().architecture == row.architecture);
         CHECK((*target)->frameRule() == row.frameRule);
-        CHECK(isoline::execution::frameRuleOf(row.architecture) == row.frameRule);
+        // The engine runs, and its executor's frame rule names, only an offered backend.
+        auto const offered = row.engine == EngineOffer::Offered;
+        CHECK((offeredTargetRowOf(row.architecture) == &row) == offered);
+        CHECK(isoline::execution::frameRuleOf(row.architecture)
+              == (offered ? std::optional { row.frameRule } : std::nullopt));
     }
-    // Arm64's backend is P6's: no row yet, so nothing constructs its target.
-    CHECK(targetRowOf(Architecture::Arm64) == nullptr);
-    CHECK_FALSE(isoline::execution::frameRuleOf(Architecture::Arm64).has_value());
+    // Arm64's backend compiles, and its suites run its code, but the engine withholds it until P6 Task 13.
+    REQUIRE(targetRowOf(Architecture::Arm64) != nullptr);
+    CHECK(targetRowOf(Architecture::Arm64)->engine == EngineOffer::Withheld);
+    CHECK(offeredTargetRowOf(Architecture::Arm64) == nullptr);
     CHECK(targetRowOf(std::nullopt) == nullptr);
-    auto const missing = createTarget(TargetDescription { .architecture = Architecture::Arm64 });
-    REQUIRE_FALSE(missing.has_value());
-    CHECK(missing.error().code == CompileErrorCode::UnsupportedTarget);
-    // The host has a backend exactly when its architecture has a row.
+    CHECK(offeredTargetRowOf(std::nullopt) == nullptr);
+    // A description its row's backend cannot serve is refused by the backend.
+    auto const refused =
+        createTarget(TargetDescription { .architecture = Architecture::Arm64,
+                                         .features = isoline::compiler::machine::CpuFeatures {}.with(
+                                             isoline::compiler::machine::CpuFeature::Sse41) });
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code == CompileErrorCode::UnsupportedTarget);
+    // The host has a backend exactly when its architecture's row is offered.
     CHECK(isoline::execution::hostFrameRule().has_value()
-          == (targetRowOf(isoline::HostArchitecture) != nullptr));
+          == (offeredTargetRowOf(isoline::HostArchitecture) != nullptr));
 }
 
 TEST_CASE("TargetTable.rowsAreTheBuildsBackends")
@@ -78,7 +90,8 @@ TEST_CASE("TargetTable.rowsAreTheBuildsBackends")
     // (isolineCompiledArchitectures): the table's, in its order.
     auto names = std::vector<std::string_view> {};
     for (auto const& row: targetRows())
-        names.push_back(cmakeNameOf(row.architecture));
+        if (row.engine == EngineOffer::Offered)
+            names.push_back(cmakeNameOf(row.architecture));
     auto listed = std::vector<std::string_view> {};
     for (auto const name: std::string_view { ISOLINE_TEST_COMPILED_ARCHITECTURES } | std::views::split(','))
         listed.emplace_back(name.begin(), name.end());

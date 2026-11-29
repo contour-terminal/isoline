@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+// The arm64 target: machine::ITarget over arm64's tables (P6 Task 9). Its register file, conventions, frame
+// and stack rules are Registers.hpp's rows; its operand constraints are the encoding table's and the
+// pseudo-instructions' (Instructions.hpp); selection is the Selector over Selection.def; encoding lays the
+// branches out (BranchLayout.hpp) and emits the function through the frame's lowering (Lowering.hpp). Every
+// arm64 ABI (Linux, macOS, Windows) has the one host convention row, Aapcs64. Constructed for one
+// TargetDescription by create(), which refuses a description it cannot serve; stateless thereafter.
+
+#include <cstdint>
+#include <expected>
+#include <span>
+
+#include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/arm64/Hardening.hpp>
+#include <isoline/compiler/machine/CallingConvention.hpp>
+#include <isoline/compiler/machine/Target.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
+
+namespace isoline::compiler::arm64
+{
+
+/// The most bytes of code one arm64 module spans: what b and bl reach (±128 MiB), from its first byte to its
+/// last (P6 Decision "Branch ranges").
+inline constexpr auto Arm64CodeLimit = uint64_t { 128 } << 20;
+
+/// The arm64 code generator for one target description.
+class Arm64Target final: public machine::ITarget
+{
+  public:
+    /// The target for @p description.
+    /// @param description What to generate code for: arm64, an ABI with a host convention row, any of
+    ///                    arm64's features.
+    /// @return The target; or UnsupportedTarget for another architecture, an ABI without a host convention,
+    ///         or a feature of another architecture (x86-64's).
+    [[nodiscard]] static std::expected<Arm64Target, CompileError> create(
+        machine::TargetDescription description);
+
+    /// The target for @p description whose encode() checks landing pads against @p hardening rather than the
+    /// description's OS row (OsHardeningTable): the seam through which a test reaches the refusal of code
+    /// without the pads a row asks for.
+    /// @param description As create()'s.
+    /// @param hardening The landing-pad row encode() verifies against.
+    /// @return As create()'s.
+    [[nodiscard]] static std::expected<Arm64Target, CompileError> create(
+        machine::TargetDescription description, OsHardeningRow const& hardening);
+
+    [[nodiscard]] machine::TargetDescription const& description() const noexcept override
+    {
+        return _description;
+    }
+
+    [[nodiscard]] machine::FrameRule frameRule() const noexcept override;
+
+    [[nodiscard]] machine::StackRule stackRule() const noexcept override;
+
+    [[nodiscard]] uint64_t codeLimit() const noexcept override;
+
+    [[nodiscard]] machine::ConventionRow const& conventionRow(machine::Convention convention) const override;
+
+    [[nodiscard]] std::span<machine::PhysicalRegister const> allocatable(
+        machine::RegisterClass registerClass) const noexcept override;
+
+    [[nodiscard]] std::span<machine::OperandConstraint const> constraints(
+        uint16_t machineOpcode) const override;
+
+    /// Selects @p function (Require: the compile's target is this one's description).
+    [[nodiscard]] std::expected<machine::MachineFunction, CompileError> select(
+        intermediate::Function const& function, machine::SelectionContext const& context) const override;
+
+    /// Encodes @p function: its branches laid out, the whole function sized and checked against the code
+    /// limit from the buffer's start (ArtifactTooLarge, before a byte is written), then emitted, the body's
+    /// bytes Required equal to the layout's. @p interruption is asked through the dominator tree, the loop
+    /// nesting and the block order, and between the layout, the sizing and the emission (Cancelled).
+    [[nodiscard]] std::expected<void, CompileError> encode(
+        machine::MachineFunction const& function,
+        machine::FrameLayout const& frame,
+        machine::ModuleLabels const& labels,
+        machine::CodeBuffer& buffer,
+        intermediate::IInterruption const& interruption) const override;
+
+    /// The entry adapter of @p type (Trampoline.cpp): called with the function's code in x3 and the RawValue
+    /// cells in x4, it keeps both in its frame, passes the arguments under the internal convention (stack
+    /// arguments and a result area in its own frame, the area's pointer in x8), calls the function, and
+    /// writes the results back into the cells.
+    void emitEntryAdapter(binary::FuncType const& type, machine::CodeBuffer& buffer) const override;
+
+    /// The entry adapter's stack arguments and result area (Trampoline.cpp), rounded to 16.
+    [[nodiscard]] uint64_t entryAdapterAreaBytes(binary::FuncType const& type) const override;
+
+    /// The module's entry trampoline and its trap exit (Trampoline.cpp), by TrampolineEntryRows and
+    /// TrapExitRows: isb, the frame record, x19–x28 and d8–d15 saved in pairs, x28 and x27 from x0 and x1,
+    /// sp recorded as ExecutionState::entryStackPointer, the adapter called through x2; the trap exit resets
+    /// sp from entryStackPointer, so that both ways out restore from the same layout.
+    void emitEntryTrampoline(machine::CodeBuffer& buffer, machine::CodeLabel trapExit) const override;
+
+  private:
+    Arm64Target(machine::TargetDescription description, OsHardeningRow const& hardening) noexcept:
+        _description { description }, _hardening { hardening }
+    {
+    }
+
+    machine::TargetDescription _description;
+    OsHardeningRow _hardening; ///< What encode() verifies the landing pads against.
+};
+
+} // namespace isoline::compiler::arm64

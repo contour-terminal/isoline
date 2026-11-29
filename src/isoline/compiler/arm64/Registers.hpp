@@ -18,12 +18,16 @@
 // Wasm functions and AAPCS64, the one host convention of every arm64 ABI (P6 Decision "Calling conventions
 // are rows"), which the runtime stubs and the entry trampoline use.
 
+#include <core/Assert.hpp>
+
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <ranges>
 #include <string_view>
+#include <utility>
 
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
@@ -288,6 +292,29 @@ inline constexpr auto GeneralRegisterTable = std::to_array<RegisterRow>({
       .calleeSaved = CalleeSaved::No },
 });
 
+/// The General register of @p role: the first row of GeneralRegisterTable with it (Require: one has it; a
+/// constant expression's caller fails to compile on it).
+[[nodiscard]] constexpr GeneralRegister registerWithRole(RegisterRole role) noexcept
+{
+    auto const* const found = std::ranges::find(GeneralRegisterTable, role, &RegisterRow::role);
+    Require(found != GeneralRegisterTable.end());
+    return found->reg;
+}
+
+/// The pinned registers, by their role's row: what generated code and P7's fault handler read them as.
+inline constexpr auto ExecutionStateRegister = registerWithRole(RegisterRole::ExecutionState);
+inline constexpr auto InstanceContextRegister = registerWithRole(RegisterRole::InstanceContext); ///< x27.
+
+/// The scratch registers (IP0, IP1), in their rows' order: an address or value an encode-time sequence
+/// forms, live within that sequence only.
+inline constexpr auto FirstScratch = registerWithRole(RegisterRole::Scratch);
+inline constexpr auto SecondScratch = static_cast<GeneralRegister>(std::to_underlying(FirstScratch) + 1);
+
+static_assert(
+    ExecutionStateRegister == GeneralRegister::X28 && InstanceContextRegister == GeneralRegister::X27
+        && FirstScratch == GeneralRegister::X16 && SecondScratch == GeneralRegister::X17,
+    "the pinned roles are P6's row: x28 the execution state, x27 the instance context; x16, x17 scratch");
+
 /// One Float register of arm64: the register, its name and whether a call preserves it. Every one is
 /// allocatable as a scalar.
 struct FloatRegisterRow
@@ -550,7 +577,11 @@ inline constexpr auto FrameRuleRow = machine::FrameRule { .bytesPerStackValue = 
 /// the 16-byte frame record x29/x30 the prologue stores first, which is not among the saved registers.
 /// Incoming stack arguments are at [x29, #16].
 inline constexpr auto StackRuleRow = machine::StackRule {
-    .alignment = 16, .returnAddressBytes = 0, .savedRegisterBytes = { 8, 8 }, .framePointerBytes = 16
+    .alignment = 16,
+    .returnAddressBytes = 0,
+    .savedRegisterBytes = { 8, 8 },
+    .framePointerBytes = 16,
+    .saveAreaAlignment = 16,
 };
 
 // The Float column saves 8 bytes because AAPCS64 preserves only the low 64 bits of v8–v15, which holds while

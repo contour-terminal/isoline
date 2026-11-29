@@ -112,7 +112,7 @@ inline constexpr bool BuildRunsGuardPages = ISOLINE_TEST_RUNS_GUARD_PAGES != 0;
         return false;
     auto const* const engine = engines::rowOf(row.engine);
     if (engine->compile == engines::CompileUse::Compiled)
-        return compiler::machine::targetRowOf(HostArchitecture) != nullptr;
+        return compiler::machine::offeredTargetRowOf(HostArchitecture) != nullptr;
     return engine->dispatch == engines::DispatchUse::None || interpreter::isAvailable(row.dispatch);
 }
 

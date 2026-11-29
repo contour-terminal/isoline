@@ -91,6 +91,29 @@
 # check moved into inverse() (Encoder.hpp), taking covered lines out of the file, so its only two uncovered lines, the
 # excluded pseudo-without-case and relaxable-without-label preconditions, weigh more. No line lost its coverage.
 #
+# P6 Task 9 lowered four entries, each by lines it marks rather than by lines a test could reach:
+#   arm64/Selector.cpp (98.93/91.54 → 96.47/85.26): the exhaustive emitFlags() switch lists every non-comparison
+#   kind as a marked range (flags-of-a-non-comparison), the call lowering gained two marked Requires, and its
+#   branches include sides only the pending operations take (Tasks 10 and 11 raise them);
+#   arm64/Registers.hpp (100/100 → 97.36/93.75): registerWithRole()'s fallback (role-without-row);
+#   arm64/Instructions.hpp (branches 100 → 92.85): callRows()'s argument loop never runs out of room for an
+#   integer argument, a branch side no layout reaches;
+#   machine/TargetTable.cpp (100/100 → 97.43/80.00): every Architecture has a row now (every-architecture-has-a-row).
+#   LoweringFrame.cpp's trap-if-producers-pending range goes with Tasks 10 and 11, which select its producers.
+# Its fix round lowered two more, again by no line or branch a test takes:
+#   arm64/LoweringFrame.cpp (lines 93.13 → 93.00): the odd save moved inside the save area, which took covered lines
+#   out of the file; its uncovered lines are the same marked ranges;
+#   arm64/Registers.hpp (branches 93.75 → 93.33): registerWithRole()'s marked fallback became a Require, whose failing
+#   side, like every Require's, ends the process; the static_assert on the pinned and scratch roles fails the build first.
+#   arm64/Hardening.cpp enters at 96.77/84.00: its untaken sides are the Require on a target's offset and the marked
+#   target-without-case.
+# Its fix round 2 lowered three more, by no line or branch a test takes:
+#   arm64/LoweringFrame.cpp (branches 77.10 → 76.68): transferSlot() moved here from Trampoline.cpp, its Require on
+#   the slot's offset adding two failing sides;
+#   arm64/Trampoline.cpp (branches 95.18 → 95.06): the covered branches transferSlot() took with it;
+#   arm64/Selector.cpp (lines 96.54 → 96.53): a call's clobbers became one ClobberOperand (P5 dc0e81c6), removing
+#   covered lines; its uncovered lines are the same marked ones.
+#
 # src/isoline/api/ExecutionEngines.cpp (lines 100.00 to 99.26, branches 100.00 to 90.00) and src/isoline/api/Store.cpp (branches
 # 97.56 to 97.20) were lowered when the compiled engine got its row (P5 Task 16). The new uncovered branches are the failing sides of preconditions, which end their contract case's process before it
 # writes a profile (the compiled row's admits(): features outside compiledFeatures(), a Deterministic grant below
@@ -827,13 +850,18 @@ exclude src/isoline/compiler/arm64/Encoder.hpp width-without-case operandWidthOf
 exclude src/isoline/compiler/arm64/EncodingSamples.cpp alias-without-case aliasText() of a PrintedAlias without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/compiler/arm64/EncodingSamples.cpp no-such-field immediateIn() of a field the row has no operand in (its Require): its callers ask of the fields their row's PrintedAlias column or tbz's view names, which every such row has
 exclude src/isoline/compiler/arm64/EncodingSamples.cpp role-without-case valuesOf() and operandText() of an OperandRole without a case: each switch names every enumerator, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/arm64/Expansion.cpp pseudo-without-case expandPseudo() of a Pseudo without a case (its Require): the switch names every enumerator, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/compiler/arm64/Expansion.cpp relaxable-without-label targetOf() of a relaxable branch without a LabelOperand (its Require): RelaxationTable's static_assert holds it to the rows of a label field, and the encoder refuses a non-label operand there
+exclude src/isoline/compiler/arm64/Hardening.cpp target-without-case branchOf() of an IndirectTarget without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/arm64/LoweringFrame.cpp frame-free-pseudo expand() of MoveConstant or AllocateStack (its Require): emitBody() expands the frame-free pseudo-instructions itself and hands the lowering only the others
+exclude src/isoline/compiler/arm64/LoweringFrame.cpp stored-poll-only-at-entry poll() of a PollStored away from the function's entry: the translator emits PollStored only as the FunctionEntry poll, which the prologue runs
+exclude src/isoline/compiler/arm64/LoweringFrame.cpp trap-if-producers-pending TrapIf, TrapIfSubject and the subject's trap site: the operations that produce them (division and truncation, Task 10; bounds and dispatch checks, Task 11) are still in PendingSelection.def, and the marker goes with their rows
+exclude src/isoline/compiler/arm64/LoweringFrame.cpp v128-refused-before typeOf() of a v128 result: the compiler refuses every v128 before selection (checkValueType()), so the switch never reaches its V128 case
+exclude src/isoline/compiler/arm64/Selector.cpp argument-register-of-another-row a call argument's location outside its convention row (its Require): the assignment is computed from that same row
 exclude src/isoline/compiler/arm64/Selector.cpp flags-of-a-non-comparison emitFlags() of a row that is no comparison (its Require): only a folded comparison reaches it, and every pattern that folds one takes it by its baseline row's comparison kind
-exclude src/isoline/compiler/arm64/Selector.cpp kind-of-another-group an emitter group (emitValue(), emitControl()) given a kind of another group: emitRow() dispatches each EmitterKind to the one group that has it
 exclude src/isoline/compiler/arm64/Selector.cpp no-baseline-row rowFor() of an operation none of whose rows matches (its Require): isSelectionTableComplete() holds every operation with rows to a last baseline row, which needs no feature and matches Any
 exclude src/isoline/compiler/arm64/Selector.cpp pattern-without-case matches() of a Pattern without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/arm64/Selector.cpp v128-refused-before typeOf() of a v128 result: the compiler refuses every v128 before selection (checkValueType()), so the switch never reaches its V128 case
+exclude src/isoline/compiler/arm64/Selector.cpp result-register-of-another-row a call result's location outside the internal row (its Require): the assignment is computed from that same row
+exclude src/isoline/compiler/arm64/Target.cpp layout-refuses-the-selection encode() of a function layoutBranches() refuses: it refuses only an unconditional b.cond, which no selection row emits (BranchLayout.refusesAnUnconditionalConditionalBranch)
 exclude src/isoline/compiler/intermediate/Operation.hpp result-rule-without-case fixedTypeOf() of a ResultRule without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/compiler/intermediate/Verifier.cpp guard-scope-without-case scopeFieldOf() of a GuardScope without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/compiler/intermediate/Verifier.cpp immediate-values-without-case fits() of an ImmediateValues without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
@@ -1002,19 +1030,26 @@ src/isoline/compiler/WindowsUnwind.cpp                    100.00 76.47
 src/isoline/compiler/WindowsUnwind.hpp                    100.00 -
 src/isoline/compiler/arm64/BranchLayout.cpp               100.00 90.47
 src/isoline/compiler/arm64/Encoder.cpp                    99.56 92.90
-src/isoline/compiler/arm64/Encoder.hpp                    98.55 83.82
+src/isoline/compiler/arm64/Encoder.hpp                    98.63 84.72
 src/isoline/compiler/arm64/EncodingFields.hpp             100.00 100.00
 src/isoline/compiler/arm64/EncodingSamples.cpp            99.22 95.69
 src/isoline/compiler/arm64/EncodingSamples.hpp            100.00 -
-src/isoline/compiler/arm64/Expansion.cpp                  99.11 75.80
+src/isoline/compiler/arm64/Expansion.cpp                  99.61 80.60
 src/isoline/compiler/arm64/Expansion.hpp                  100.00 100.00
+src/isoline/compiler/arm64/Hardening.cpp                  96.77 84.00
+src/isoline/compiler/arm64/Hardening.hpp                  100.00 -
 src/isoline/compiler/arm64/Immediates.cpp                 100.00 95.31
 src/isoline/compiler/arm64/Immediates.hpp                 100.00 100.00
-src/isoline/compiler/arm64/Instructions.hpp               100.00 100.00
+src/isoline/compiler/arm64/Instructions.hpp               100.00 94.23
+src/isoline/compiler/arm64/Lowering.hpp                   100.00 -
+src/isoline/compiler/arm64/LoweringFrame.cpp              93.07 76.68
 src/isoline/compiler/arm64/Registers.cpp                  100.00 66.66
-src/isoline/compiler/arm64/Registers.hpp                  100.00 100.00
-src/isoline/compiler/arm64/Selector.cpp                   98.93 91.54
-src/isoline/compiler/arm64/Selector.hpp                   100.00 90.90
+src/isoline/compiler/arm64/Registers.hpp                  100.00 93.33
+src/isoline/compiler/arm64/Selector.cpp                   96.53 85.83
+src/isoline/compiler/arm64/Selector.hpp                   100.00 92.30
+src/isoline/compiler/arm64/Target.cpp                     98.90 83.33
+src/isoline/compiler/arm64/Target.hpp                     100.00 -
+src/isoline/compiler/arm64/Trampoline.cpp                 100.00 95.06
 src/isoline/compiler/intermediate/Dominators.cpp          100.00 89.82
 src/isoline/compiler/intermediate/Dominators.hpp          100.00 -
 src/isoline/compiler/intermediate/Function.cpp            100.00 82.01
@@ -1049,8 +1084,8 @@ src/isoline/compiler/machine/Registers.hpp                100.00 75.00
 src/isoline/compiler/machine/ShadowStack.hpp             100.00 -
 src/isoline/compiler/machine/ShadowStackSamples.cpp       98.24 88.46
 src/isoline/compiler/machine/Target.hpp                   100.00 100.00
-src/isoline/compiler/machine/TargetDescription.hpp        100.00 -
-src/isoline/compiler/machine/TargetTable.cpp              100.00 100.00
+src/isoline/compiler/machine/TargetDescription.hpp        100.00 100.00
+src/isoline/compiler/machine/TargetTable.cpp              100.00 81.81
 src/isoline/compiler/optimization/BoundsChecks.cpp        100.00 98.68
 src/isoline/compiler/optimization/ConstantFolding.cpp     97.16 91.30
 src/isoline/compiler/optimization/ControlFlow.cpp         100.00 91.66

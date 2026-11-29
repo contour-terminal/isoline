@@ -60,10 +60,13 @@ enum class Pattern : uint8_t
     CompareIntoBranch,  ///< A branch on an integer comparison of one use, in the block: cmp and b.cond.
     FloatCompareIntoBranch, ///< A branch on a float comparison of one use, in the block: fcmp and b.cond.
     CompareIntoSelect,      ///< A select on a comparison of one use, in the block: cmp or fcmp, and csel.
+    /// The function's entry: the FunctionEntry poll first in the entry block, or the frame's charge first or
+    /// right after it, which the prologue runs (Pseudo::Entry).
+    FunctionEntry,
 };
 
 /// The last Pattern enumerator.
-inline constexpr auto LastPattern = Pattern::CompareIntoSelect;
+inline constexpr auto LastPattern = Pattern::FunctionEntry;
 
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t
@@ -90,12 +93,28 @@ enum class EmitterKind : uint8_t
     Extend,              ///< A bitfield move (form) of bits 0 … parameter.
     Select,              ///< A comparison of the condition with #0, then a conditional select by type.
     CompareSelect,       ///< The folded comparison's flags, then a conditional select by type.
+    LoadContext,         ///< A context value: the step countdown, memory 0's base or bound.
+    StoreContext,        ///< The step countdown stored.
+    Poll,                ///< Pseudo::Poll on the countdown's copy, which it defines.
+    PollStored,          ///< Pseudo::PollStored.
+    EntryPoll,           ///< The FunctionEntry poll, run by the prologue: Pseudo::Entry's.
+    EnterFrame,          ///< The call depth, then the stack values, each trapping CallStackExhausted.
+    EntryCharge,         ///< The frame's charge, run by the prologue: Pseudo::Entry's.
+    LeaveFrame,          ///< The depth and the stack values given back.
+    Call,                ///< A direct call (Pseudo::CallDirect).
+    CallImport,          ///< A call of an import through its dispatch row (Pseudo::CallDispatched).
+    CallStub,            ///< A runtime stub under the host convention (Pseudo::CallStub), its status tested.
+    TrapIf,              ///< A comparison of the condition with #0, then Pseudo::TrapIf on ne.
+    TrapIfSubject,       ///< The same, its site storing the subject (Pseudo::TrapIfSubject).
     // The control group, which starts here, branches; every kind before it computes a value.
     Jump,           ///< b (form), its arguments the edge's.
     Branch,         ///< cbnz (form) of the condition to the first target, b to the second.
     BitTestBranch,  ///< tbnz or tbz of the folded bit, b to the second target.
     ZeroTestBranch, ///< cbz or cbnz of the folded comparison's operand, b to the second target.
     CompareBranch,  ///< The folded comparison's flags, b.cond to the first target, b to the second.
+    Switch,         ///< Pseudo::Switch: the clamped index through a jump table of count + 1 entries.
+    Return,         ///< The results to their registers or the result area, then Pseudo::Return.
+    Trap,           ///< Pseudo::Trap of its code.
 };
 
 /// The direction a ShiftImmediate row shifts in: its parameter.
@@ -179,8 +198,8 @@ namespace requirements
     inline constexpr auto Cssc = machine::CpuFeatures {}.with(machine::CpuFeature::Cssc); ///< FEAT_CSSC.
 } // namespace requirements
 
-/// A row of the selection table: one enumerator per row of Selection.def, in its order. (A byte holds Task
-/// 8's rows; the task whose rows outgrow it widens it, which the compiler insists on.)
+/// A row of the selection table: one enumerator per row of Selection.def, in its order. (A byte holds Tasks
+/// 8 and 9's rows; the task whose rows outgrow it widens it, which the compiler insists on.)
 enum class SelectionRowId : uint8_t
 {
 #define ISOLINE_ARM64_SELECTION(name, root, pattern, requirement, cost, emitter) name,
@@ -230,9 +249,9 @@ struct PendingOperation
     uint8_t owner;                     ///< The task of the plan that adds its rows.
 };
 
-/// Every operation without rows yet, in Operation order (P6 Task 8 ruling): Task 9's frames, polls, calls,
-/// switch, return and traps; Task 10's float, conversion and division lowerings; Task 11's memory, tables,
-/// references and globals. Each of those tasks moves its operations from here into Selection.def.
+/// Every operation without rows yet, in Operation order (P6 Task 8 ruling): Task 10's float, conversion and
+/// division lowerings; Task 11's memory, tables, references and globals. Each of those tasks moves its
+/// operations from here into Selection.def.
 inline constexpr auto PendingOperationTable = std::to_array<PendingOperation>({
 #define ISOLINE_ARM64_PENDING(operationName, ownerTask) \
     PendingOperation { .operation = intermediate::Operation::operationName, .owner = (ownerTask) },
@@ -352,8 +371,7 @@ class Selector
     /// @param function A verified, optimized function.
     /// @param context The compile's context: its configuration, the module, the cancellation and the arena.
     /// @return The machine function, its critical edges split; Cancelled; or UnsupportedTarget for a function
-    ///         that uses an operation of PendingOperationTable or takes an argument on the stack (Task 9's
-    ///         incoming-argument load).
+    ///         that uses an operation of PendingOperationTable.
     [[nodiscard]] std::expected<machine::MachineFunction, CompileError> select(
         intermediate::Function const& function, machine::SelectionContext const& context);
 

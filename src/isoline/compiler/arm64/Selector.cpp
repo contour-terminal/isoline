@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <expected>
 #include <initializer_list>
+#include <limits>
 #include <memory_resource>
 #include <optional>
 #include <ranges>
@@ -20,10 +21,16 @@
 #include <vector>
 
 #include <isoline/binary/Module.hpp>
+#include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/arm64/Immediates.hpp>
+#include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
+#include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
+#include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/Store.hpp>
+#include <isoline/runtime/Trap.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 namespace isoline::compiler::arm64
@@ -40,8 +47,9 @@ using machine::VirtualRegister;
 
 namespace
 {
-    /// How many instructions selection handles between polls of its cancellation.
-    constexpr auto CancellationInterval = uint32_t { 65'536 };
+    /// How many units of work selection does between polls of its cancellation: each instruction it handles,
+    /// and each of its operands and immediates (a switch's targets among them) one more.
+    constexpr auto CancellationInterval = uint64_t { 65'536 };
 
     /// Whether every value fmov's 8-bit immediate stands for is a float as well as a double: ±(16 … 31) / 16
     /// × 2^(−3 … 4) needs 5 significant bits and a small exponent, so a float constant's
@@ -62,21 +70,6 @@ namespace
     {
         return type == Type::I32 ? OperandWidth::W32 : OperandWidth::X64;
     }
-
-    /// The IR type of a function result's value type (V128 is refused before compilation).
-    [[nodiscard]] Type typeOf(binary::ValueType const& type) noexcept
-    {
-        switch (type.kind)
-        {
-            case binary::ValueKind::I32: return Type::I32;
-            case binary::ValueKind::I64: return Type::I64;
-            case binary::ValueKind::F32: return Type::F32;
-            case binary::ValueKind::F64: return Type::F64;
-            case binary::ValueKind::Ref: return Type::Ref;
-            case binary::ValueKind::V128: break; // uncovered(v128-refused-before)
-        }
-        core::unreachable(); // uncovered(v128-refused-before)
-    } // uncovered(v128-refused-before)
 
     /// An immediate operand of @p value.
     [[nodiscard]] MachineOperand immediate(int64_t value) noexcept
@@ -101,6 +94,184 @@ namespace
     {
         return machine::RegisterOperand { .name = machine::RegisterName::of(physical(GeneralRegister::Zero)),
                                           .role = role };
+    }
+
+    /// The largest value an int64_t holds, as an unsigned count.
+    constexpr auto Int64Maximum = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
+
+    /// The furthest an outgoing slot lies from sp as an immediate: a doubleword's scaled 12-bit offset. A
+    /// call's stack arguments and results stay below it under the default DecodeLimits (1'000 of each); past
+    /// raised limits a slot is reached through its address (stackAt()).
+    constexpr auto OutgoingReach = uint64_t { 4095 } * 8;
+
+    /// The furthest emitStackAddress() reaches from sp: two add immediates, the high one shifted by 12.
+    constexpr auto StackAddressReach = (uint64_t { 1 } << 24) - 1;
+
+    /// The operand of physical register @p reg in @p role.
+    [[nodiscard]] MachineOperand physicalOperand(PhysicalRegister reg, machine::OperandRole role) noexcept
+    {
+        return machine::RegisterOperand { .name = machine::RegisterName::of(reg), .role = role };
+    }
+
+    /// The memory operand [@p base, #@p displacement] of a pinned register.
+    [[nodiscard]] MachineOperand pinnedAt(GeneralRegister base, uint64_t displacement) noexcept
+    {
+        return machine::MemoryOperand { .base = machine::RegisterName::of(physical(base)),
+                                        .displacement = static_cast<int64_t>(displacement) };
+    }
+
+    /// The execution state's @p field: [x28, #offset].
+    [[nodiscard]] MachineOperand stateAt(ExecutionStateField field) noexcept
+    {
+        return pinnedAt(ExecutionStateRegister, layoutOf(field).offset);
+    }
+
+    /// The instance context's @p field: [x27, #offset].
+    [[nodiscard]] MachineOperand contextAt(InstanceContextField field) noexcept
+    {
+        return pinnedAt(InstanceContextRegister, layoutOf(field).offset);
+    }
+
+    /// Where a context value lives: a field of the execution state, or of memory 0's view in the context.
+    struct ContextValueRow
+    {
+        intermediate::ContextValue value; ///< The value; equal to the row's index.
+        /// Its field of the execution state, read through x28 (the step countdown); none for a view's.
+        std::optional<ExecutionStateField> state;
+        MemoryViewField view; ///< Otherwise its field of memory 0's view, read through x27's Memory0.
+    };
+
+    constexpr auto ContextValueTable = std::to_array<ContextValueRow>({
+        { .value = intermediate::ContextValue::StepCountdown,
+          .state = ExecutionStateField::StepsLeft,
+          .view = MemoryViewField::Base },
+        { .value = intermediate::ContextValue::Memory0Base,
+          .state = std::nullopt,
+          .view = MemoryViewField::Base },
+        { .value = intermediate::ContextValue::Memory0Bound,
+          .state = std::nullopt,
+          .view = MemoryViewField::Bytes },
+    });
+
+    static_assert(
+        [] {
+            if (ContextValueTable.size()
+                != std::to_underlying(intermediate::LastContextValue) + std::size_t { 1 })
+                return false;
+            for (auto const index: std::views::iota(std::size_t { 0 }, ContextValueTable.size()))
+                if (std::to_underlying(ContextValueTable[index].value) != index)
+                    return false;
+            return true;
+        }(),
+        "ContextValueTable must hold one row per ContextValue, at the index of its enumerator");
+
+    /// What a frame's charge or release does to one execution-state count.
+    struct FrameCountRow
+    {
+        ExecutionStateField field; ///< The count.
+        OperandWidth width;        ///< Its width.
+        /// Whether it is charged by one (the call depth) or by the frame's cost (the stack values).
+        enum class Amount : uint8_t
+        {
+            One,
+            FrameCost,
+        } amount;
+    };
+
+    /// The counts an enterFrame charges, in the reference's order: the call depth, then the stack values. A
+    /// leaveFrame gives each back.
+    constexpr auto FrameCountTable = std::to_array<FrameCountRow>({
+        { .field = ExecutionStateField::CallDepthLeft,
+          .width = OperandWidth::W32,
+          .amount = FrameCountRow::Amount::One },
+        { .field = ExecutionStateField::StackValuesLeft,
+          .width = OperandWidth::X64,
+          .amount = FrameCountRow::Amount::FrameCost },
+    });
+
+    /// The forms of a count's load, store and arithmetic, by its width.
+    struct CountForms
+    {
+        OperandWidth width;         ///< The width; equal to the row's index.
+        Mnemonic load;              ///< ldr.
+        Mnemonic store;             ///< str.
+        Mnemonic subtract;          ///< subs, register.
+        Mnemonic add;               ///< add, register.
+        Mnemonic subtractImmediate; ///< subs, immediate.
+        Mnemonic addImmediate;      ///< add, immediate.
+    };
+
+    constexpr auto CountFormTable = std::to_array<CountForms>({
+        { .width = OperandWidth::W32,
+          .load = Mnemonic::LdrW,
+          .store = Mnemonic::StrW,
+          .subtract = Mnemonic::SubsW,
+          .add = Mnemonic::AddW,
+          .subtractImmediate = Mnemonic::SubsImmediateW,
+          .addImmediate = Mnemonic::AddImmediateW },
+        { .width = OperandWidth::X64,
+          .load = Mnemonic::LdrX,
+          .store = Mnemonic::StrX,
+          .subtract = Mnemonic::SubsX,
+          .add = Mnemonic::AddX,
+          .subtractImmediate = Mnemonic::SubsImmediateX,
+          .addImmediate = Mnemonic::AddImmediateX },
+    });
+
+    static_assert(std::to_underlying(CountFormTable[0].width) == 0
+                      && std::to_underlying(CountFormTable[1].width) == 1,
+                  "CountFormTable must hold W32's forms, then X64's");
+
+    /// A value passed to or returned from a call.
+    struct CallValue
+    {
+        VirtualRegister reg {}; ///< Its register.
+        Type type = Type::I64;  ///< Its type.
+    };
+
+    /// Whether a call's operands end in its signature's types, as Immediates.
+    enum class TrailingTypes : uint8_t
+    {
+        No,  ///< They do not.
+        Yes, ///< The parameter count, each parameter's type, then each result's (CallDispatched's host path).
+    };
+
+    /// What a call sequence emits around its pseudo-instruction.
+    struct CallShape
+    {
+        Pseudo pseudo;                            ///< CallDirect, CallDispatched or CallStub.
+        CallLayout layout;                        ///< Its operands' layout.
+        machine::ConventionRow const& convention; ///< Its convention.
+        std::span<MachineOperand const> lead;     ///< Its leading operands.
+        std::span<CallValue const> arguments;     ///< Its arguments.
+        std::span<Type const> results;            ///< Its results' types.
+        TrailingTypes types = TrailingTypes::No;  ///< Whether its types follow as Immediates.
+        /// The outgoing bytes it needs at least: a dispatched call's host path calls CallHost from the same
+        /// frame bottom.
+        uint32_t minimumOutgoing = 0;
+    };
+
+    /// The outgoing bytes a stub call with @p operands operands needs: none on AAPCS64, which passes every
+    /// stub's eight words at most in registers and returns StubResult in x0:x1; derived, so that a row that
+    /// did otherwise would be counted.
+    [[nodiscard]] uint32_t stubOutgoingBytes(std::size_t operands, std::pmr::memory_resource& memory)
+    {
+        auto const parameters = std::pmr::vector<Type>(2 + operands, Type::I64, &memory);
+        auto const results = std::array { Type::I64, Type::I64 };
+        auto const assignment = machine::assignCall(pseudoRows::Host, parameters, results, memory);
+        return assignment.arguments.memoryBytes + assignment.results.memoryBytes;
+    }
+
+    /// The forms that load and store a value of each type from a slot: an 8-byte word for every type.
+    [[nodiscard]] constexpr Mnemonic slotLoadOf(RegisterClass registerClass) noexcept
+    {
+        return registerClass == RegisterClass::Float ? Mnemonic::LdrD : Mnemonic::LdrX;
+    }
+
+    /// @copydoc slotLoadOf
+    [[nodiscard]] constexpr Mnemonic slotStoreOf(RegisterClass registerClass) noexcept
+    {
+        return registerClass == RegisterClass::Float ? Mnemonic::StrD : Mnemonic::StrX;
     }
 
     /// The forms of a branch on whether a register is zero, by its width.
@@ -281,10 +452,42 @@ namespace
                                               .role = machine::OperandRole::Def };
         }
 
+        [[nodiscard]] MachineOperand useDef(VirtualRegister reg) const
+        {
+            return machine::RegisterOperand { .name = _function->name(reg),
+                                              .role = machine::OperandRole::UseDef };
+        }
+
+        /// The memory operand [@p base, #@p displacement].
+        [[nodiscard]] MachineOperand at(VirtualRegister base, int64_t displacement = 0) const
+        {
+            return machine::MemoryOperand { .base = _function->name(base), .displacement = displacement };
+        }
+
+        /// The memory operand [@p base, @p index, lsl #log2(@p scale)].
+        [[nodiscard]] MachineOperand indexed(VirtualRegister base, VirtualRegister index, uint8_t scale) const
+        {
+            return machine::MemoryOperand { .base = _function->name(base),
+                                            .index = _function->name(index),
+                                            .scale = scale };
+        }
+
+        /// Appends @p pseudo with @p operands.
+        /// @return The instruction's index.
+        [[nodiscard]] uint32_t append(Pseudo pseudo, std::span<MachineOperand const> operands) const
+        {
+            return _function->append(_block, opcodeOf(pseudo), operands);
+        }
+
         void emit(Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) const
         {
             std::ignore = _function->append(
                 _block, opcodeOf(mnemonic), std::span { operands.begin(), operands.size() });
+        }
+
+        void emit(Pseudo pseudo, std::span<MachineOperand const> operands) const
+        {
+            std::ignore = _function->append(_block, opcodeOf(pseudo), operands);
         }
 
         void emit(Pseudo pseudo, std::initializer_list<MachineOperand> operands) const
@@ -329,7 +532,9 @@ namespace
             _blockOf(function.instructionCount(), 0, &_memory),
             _blocks(function.blockCount(), intermediate::Unnumbered, &_memory),
             _predecessors(function.blockCount(), 0, &_memory),
-            _resultTypes { &_memory }
+            _resultTypes { &_memory },
+            _leaderStamp(function.blockCount(), intermediate::Unnumbered, &_memory),
+            _leader(function.blockCount(), 0, &_memory)
         {
         }
 
@@ -359,11 +564,16 @@ namespace
             return std::unexpected { CompileError { .code = CompileErrorCode::UnsupportedTarget } };
         }
 
-        /// Every phase's poll, one count across them: every CancellationInterval instructions handled.
-        [[nodiscard]] std::expected<void, CompileError> poll()
+        /// Every phase's poll, one count across them: every CancellationInterval units of work, the
+        /// instruction at @p index and its operands and immediates the work it counts.
+        [[nodiscard]] std::expected<void, CompileError> poll(uint32_t index)
         {
-            if (++_handled % CancellationInterval == 0
-                && _context.cancellation.state() == CancellationState::Cancelled)
+            auto const& instruction = _function.instruction(index);
+            _handled += 1 + uint64_t { instruction.operands.count } + instruction.immediates.count;
+            if (_handled < _nextPoll)
+                return {};
+            _nextPoll = _handled + CancellationInterval;
+            if (_context.interruption.control() == intermediate::WalkControl::Stop)
                 return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
             return {};
         }
@@ -381,7 +591,7 @@ namespace
                 for (auto const [position, index]:
                      core::views::enumerate(_function.block(BlockId { block }).instructions))
                 {
-                    if (auto polled = poll(); !polled)
+                    if (auto polled = poll(index); !polled)
                         return polled;
                     auto const& instruction = _function.instruction(index);
                     auto const& range = _ranges[static_cast<std::size_t>(instruction.operation)];
@@ -394,9 +604,14 @@ namespace
                     for (auto const result: _function.operands(instruction.results))
                         _definition[std::to_underlying(result)] = index;
                     if (intermediate::isTerminator(instruction.operation))
-                        _function.forEachTarget(instruction, [&](intermediate::BranchTarget const& target) {
-                            ++_predecessors[std::to_underlying(target.block)];
-                        });
+                    {
+                        // A switch's targets to one block with the same arguments are one edge.
+                        auto const targets = _function.targets(instruction);
+                        auto const leaders = edgeLeadersOf(index, targets);
+                        for (auto const [slot, target]: core::views::enumerate(targets))
+                            if (leaders[static_cast<std::size_t>(slot)] == static_cast<std::size_t>(slot))
+                                ++_predecessors[std::to_underlying(target.block)];
+                    }
                 }
             }
             return {};
@@ -589,8 +804,32 @@ namespace
                 case Pattern::FloatCompareIntoBranch:
                     return compareMatch(index, operands[0], FloatComparisons);
                 case Pattern::CompareIntoSelect: return compareMatch(index, operands[2], EveryComparison);
+                case Pattern::FunctionEntry:
+                    if (isAtFunctionEntry(index))
+                        return Match {};
+                    return std::nullopt;
             }
             return std::nullopt; // uncovered(pattern-without-case)
+        }
+
+        /// Whether the instruction at @p index, an entry poll or a frame charge (Require: in the entry
+        /// block), is where the prologue runs it: the FunctionEntry poll first in the entry block, the charge
+        /// first or right after that poll.
+        [[nodiscard]] bool isAtFunctionEntry(uint32_t index) const noexcept
+        {
+            auto const isEntryPoll = [this](uint32_t candidate) {
+                auto const& instruction = _function.instruction(candidate);
+                return instruction.operation == Operation::PollStored
+                       && static_cast<runtime::PollSite>(_function.immediates(instruction.immediates)[0])
+                              == runtime::PollSite::FunctionEntry;
+            };
+            // The translator emits the entry poll and the frame charge in the entry block only.
+            Require(_blockOf[index] == 0);
+            auto const& instructions = _function.block(BlockId { 0 }).instructions;
+            auto const position = _position[index];
+            if (_function.instruction(index).operation == Operation::PollStored)
+                return position == 0 && isEntryPoll(index);
+            return position == 0 || (position == 1 && isEntryPoll(instructions[0]));
         }
 
         /// The comparison kinds an integer comparison's rows emit.
@@ -651,7 +890,7 @@ namespace
                 auto const instructions = std::span { _function.block(BlockId { block }).instructions };
                 for (auto const index: std::views::reverse(instructions))
                 {
-                    if (auto polled = poll(); !polled)
+                    if (auto polled = poll(index); !polled)
                         return polled;
                     if (_coverage[index] == Coverage::Folded)
                         continue;
@@ -727,8 +966,7 @@ namespace
 
         [[nodiscard]] std::expected<void, CompileError> emit()
         {
-            if (auto entered = emitEntry(); !entered)
-                return entered;
+            emitEntry();
             auto const graph = intermediate::controlFlowGraphOf(_function, _memory);
             auto const order = machine::reversePostorderOf(graph, _memory);
             for (auto const block: order)
@@ -742,7 +980,7 @@ namespace
                     _machine.setParameters(blockOf(id), parameters);
                 for (auto const index: _function.block(id).instructions)
                 {
-                    if (auto polled = poll(); !polled)
+                    if (auto polled = poll(index); !polled)
                         return polled;
                     if (_coverage[index] == Coverage::Folded || isFoldedConstant(index))
                         continue;
@@ -754,13 +992,15 @@ namespace
             return {};
         }
 
-        /// The entry block: the result area's pointer (x8) when the results need one, then each argument,
-        /// copied out of the register the internal convention passes it in; then a b into the function's
-        /// first block with them. (An argument on the stack is refused here: its incoming load is Task 9's.)
-        [[nodiscard]] std::expected<void, CompileError> emitEntry()
+        /// The entry block: Pseudo::Entry, which the prologue reads; the result area's pointer (x8) when the
+        /// results need one, then each argument, copied out of the register the internal convention passes it
+        /// in or loaded from the caller's stack; then a b into the function's first block with them.
+        void emitEntry()
         {
             auto const entry = _machine.createBlock(intermediate::Hotness::Normal);
             _writer.moveTo(entry);
+            _entryInstruction =
+                _writer.append(Pseudo::Entry, std::array { immediate(0), immediate(0), immediate(0) });
             auto const parameters = _function.operands(_function.block(BlockId { 0 }).parameters);
             auto parameterTypes = std::pmr::vector<Type> { &_memory };
             for (auto const parameter: parameters)
@@ -791,17 +1031,25 @@ namespace
             {
                 auto const& location =
                     assignment.arguments.locations[hidden + static_cast<std::size_t>(index)];
-                auto const* incoming = std::get_if<PhysicalRegister>(&location);
-                if (incoming == nullptr)
-                    return unsupported();
-                arguments.push_back(copyIn(*incoming, machine::registerClassOf(type)));
+                auto const registerClass = machine::registerClassOf(type);
+                if (auto const* incoming = std::get_if<PhysicalRegister>(&location))
+                {
+                    arguments.push_back(copyIn(*incoming, registerClass));
+                    continue;
+                }
+                auto const reg = _writer.create(registerClass);
+                _writer.emit(
+                    registerClass == RegisterClass::Float ? Pseudo::LoadIncomingFloat
+                                                          : Pseudo::LoadIncomingGeneral,
+                    { _writer.def(reg),
+                      immediate(static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes)) });
+                arguments.push_back(reg);
             }
             auto const first = blockOf(BlockId { 0 });
             for (auto const [index, parameter]: core::views::enumerate(parameters))
                 bind(parameter, arguments[static_cast<std::size_t>(index)]);
             _machine.setEdges(_writer.block(), std::array { machine::EdgeTo { .target = first } });
             _writer.emit(Mnemonic::B, { labelOf(first) });
-            return {};
         }
 
         /// Whether the instruction at @p index is a constant every use of which reads it as an immediate.
@@ -814,27 +1062,64 @@ namespace
             return _foldedUses[value] == _uses[value];
         }
 
+        /// For each target of the terminator at @p index, the position of the target whose edge it takes: its
+        /// own, or for a switch the first target to the same block with the same arguments. A jump table
+        /// names a target once per entry, and 65'520 entries to two blocks are two edges, not 65'520: one
+        /// split block each where the edge is critical, one set of edge moves.
+        [[nodiscard]] std::pmr::vector<std::size_t> edgeLeadersOf(
+            uint32_t index, std::span<intermediate::BranchTarget const> targets)
+        {
+            auto leaders = std::pmr::vector<std::size_t> { &_memory };
+            leaders.reserve(targets.size());
+            auto const grouped = _function.instruction(index).operation == Operation::Switch;
+            for (auto const [position, target]: core::views::enumerate(targets))
+            {
+                auto const block = std::to_underlying(target.block);
+                auto const at = static_cast<std::size_t>(position);
+                if (grouped && _leaderStamp[block] == index
+                    && std::ranges::equal(_function.operands(targets[_leader[block]].arguments),
+                                          _function.operands(target.arguments)))
+                {
+                    leaders.push_back(_leader[block]);
+                    continue;
+                }
+                if (_leaderStamp[block] != index)
+                {
+                    _leaderStamp[block] = index;
+                    _leader[block] = at;
+                }
+                leaders.push_back(at);
+            }
+            return leaders;
+        }
+
         /// The edges of a terminator and its targets' labels: each target with its arguments, through a split
-        /// block when the edge is critical (two successors here, two predecessors there).
+        /// block when the edge is critical (two successors here, two predecessors there). A switch's targets
+        /// to one block with the same arguments share an edge (edgeLeadersOf()).
         [[nodiscard]] std::pmr::vector<machine::BlockId> edgesOf(uint32_t index)
         {
             auto const targets = _function.targets(_function.instruction(index));
+            auto const leaders = edgeLeadersOf(index, targets);
             auto const critical = targets.size() > 1;
             auto edges = std::pmr::vector<machine::EdgeTo> { &_memory };
             auto labels = std::pmr::vector<machine::BlockId> { &_memory };
+            labels.reserve(targets.size());
+            // Each edge's arguments, alive until setEdges() has taken them: one per leader.
             auto arguments = std::pmr::vector<std::pmr::vector<VirtualRegister>> { &_memory };
             arguments.reserve(targets.size());
-            for (auto const& target: targets)
-            {
-                auto& passed = arguments.emplace_back();
-                for (auto const value: _function.operands(target.arguments))
-                    passed.push_back(registerOf(value));
-            }
             auto const here = _writer.block();
             for (auto const [position, target]: core::views::enumerate(targets))
             {
+                auto const leader = leaders[static_cast<std::size_t>(position)];
+                if (leader != static_cast<std::size_t>(position))
+                {
+                    labels.push_back(labels[leader]);
+                    continue;
+                }
                 auto const destination = blockOf(target.block);
-                auto const& passed = arguments[static_cast<std::size_t>(position)];
+                auto& passed = arguments.emplace_back();
+                for (auto const value: _function.operands(target.arguments))
+                    passed.push_back(registerOf(value));
                 if (critical && _predecessors[std::to_underlying(target.block)] > 1)
                 {
                     auto const split = _machine.createBlock(intermediate::Hotness::Normal);
@@ -874,6 +1159,7 @@ namespace
                 case EmitterKind::FloatCompare:
                     _writer.emit(emitter.form, { use(operands[0]), use(operands[1]) });
                     break;
+                // uncovered-begin(flags-of-a-non-comparison)
                 case EmitterKind::Nothing:
                 case EmitterKind::Constant:
                 case EmitterKind::FloatConstant:
@@ -897,9 +1183,26 @@ namespace
                 case EmitterKind::BitTestBranch:
                 case EmitterKind::ZeroTestBranch:
                 case EmitterKind::CompareBranch:
+                case EmitterKind::LoadContext:
+                case EmitterKind::StoreContext:
+                case EmitterKind::Poll:
+                case EmitterKind::PollStored:
+                case EmitterKind::EntryPoll:
+                case EmitterKind::EnterFrame:
+                case EmitterKind::EntryCharge:
+                case EmitterKind::LeaveFrame:
+                case EmitterKind::Call:
+                case EmitterKind::CallImport:
+                case EmitterKind::CallStub:
+                case EmitterKind::TrapIf:
+                case EmitterKind::TrapIfSubject:
+                case EmitterKind::Switch:
+                case EmitterKind::Return:
+                case EmitterKind::Trap:
                     // Only a comparison's row folds into a branch or a select (the Into patterns).
-                    Require(false); // uncovered(flags-of-a-non-comparison)
+                    Require(false);
                     break;
+                    // uncovered-end(flags-of-a-non-comparison)
             }
             return emitter.condition;
         }
@@ -948,6 +1251,333 @@ namespace
             return *definition;
         }
 
+        // --- Frames, calls and traps (P6 Task 9)
+        // ---------------------------------------------------------------------------------------------
+
+        /// The operands of a call's results and arguments, from @p first on.
+        [[nodiscard]] std::pmr::vector<CallValue> callArguments(uint32_t index, std::size_t first)
+        {
+            auto values = std::pmr::vector<CallValue> { &_memory };
+            for (auto const value: operandsOf(index).subspan(first))
+                values.push_back(CallValue { .reg = registerOf(value), .type = _function.typeOf(value) });
+            return values;
+        }
+
+        /// The types of the instruction at @p index's results.
+        [[nodiscard]] std::pmr::vector<Type> resultTypesOf(uint32_t index) const
+        {
+            auto types = std::pmr::vector<Type> { &_memory };
+            for (auto const value: _function.operands(_function.instruction(index).results))
+                types.push_back(_function.typeOf(value));
+            return types;
+        }
+
+        /// Binds the result of the instruction at @p index to @p reg.
+        void define(uint32_t index, VirtualRegister reg)
+        {
+            bind(_function.operands(_function.instruction(index).results)[0], reg);
+        }
+
+        /// Binds each result of the instruction at @p index to its register of @p registers.
+        void defineAll(uint32_t index, std::span<VirtualRegister const> registers)
+        {
+            for (auto const [position, value]:
+                 core::views::enumerate(_function.operands(_function.instruction(index).results)))
+                bind(value, registers[static_cast<std::size_t>(position)]);
+        }
+
+        /// Nothing, or the flags of @p condition compared with #0 and the trap-if pseudo of the IR's trap.
+        void emitTrapIf(uint32_t index, Pseudo pseudo)
+        {
+            auto const operands = operandsOf(index);
+            emitCompareWithZero(Mnemonic::SubsImmediateW, operands[0]);
+            auto const code = immediate(static_cast<int64_t>(immediatesOf(index)[0]));
+            if (pseudo == Pseudo::TrapIf)
+                _writer.emit(Pseudo::TrapIf, { conditionOperand(ConditionCode::NotEqual), code });
+            else
+                // Every I32 is zero-extended in its X register (each W write clears bits 32–63), so the
+                // subject's 64 bits are its value.
+                _writer.emit(Pseudo::TrapIfSubject,
+                             { conditionOperand(ConditionCode::NotEqual), code, use(operands[1]) });
+        }
+
+        /// One count of FrameCountTable charged (@p sign Charge, trapping CallStackExhausted on a borrow) or
+        /// given back, by @p frameCost for the stack values.
+        enum class FrameSign : uint8_t
+        {
+            Release, ///< Given back: an add, which cannot overflow what was charged.
+            Charge,  ///< Charged: a subs, trapping on a borrow.
+        };
+
+        void adjustFrameCounts(uint64_t frameCost, FrameSign sign)
+        {
+            for (auto const& count: FrameCountTable)
+            {
+                auto const& forms = CountFormTable[std::to_underlying(count.width)];
+                auto const value = _writer.create(RegisterClass::General);
+                _writer.emit(forms.load, { _writer.def(value), stateAt(count.field) });
+                auto const amount = count.amount == FrameCountRow::Amount::One ? uint64_t { 1 } : frameCost;
+                auto const encoded = encodeArithmeticImmediate(static_cast<int64_t>(amount));
+                auto const adjusted = _writer.create(RegisterClass::General);
+                auto const discardedFlags = sign == FrameSign::Charge;
+                if (amount <= Int64Maximum && encoded && encoded->sign == ImmediateSign::AsIs)
+                    _writer.emit(discardedFlags ? forms.subtractImmediate : forms.addImmediate,
+                                 { _writer.def(adjusted),
+                                   _writer.use(value),
+                                   immediate(encoded->immediate12),
+                                   immediate(encoded->shift == ImmediateShift::Lsl12 ? 1 : 0) });
+                else
+                {
+                    auto const constant = _writer.create(RegisterClass::General);
+                    _writer.emit(Pseudo::MoveConstant,
+                                 { _writer.def(constant),
+                                   immediate(static_cast<int64_t>(amount)),
+                                   immediate(std::to_underlying(count.width)) });
+                    _writer.emit(discardedFlags ? forms.subtract : forms.add,
+                                 { _writer.def(adjusted), _writer.use(value), _writer.use(constant) });
+                }
+                // A borrow clears C: lo.
+                if (sign == FrameSign::Charge)
+                    _writer.emit(Pseudo::TrapIf,
+                                 { conditionOperand(ConditionCode::CarryClear),
+                                   immediate(std::to_underlying(runtime::TrapCode::CallStackExhausted)) });
+                _writer.emit(forms.store, { _writer.use(adjusted), stateAt(count.field) });
+            }
+        }
+
+        /// The internal convention's call of @p shape: stack arguments stored to the outgoing area, the
+        /// result area's pointer in x8 when the results need one, the pseudo-instruction with an argument at
+        /// each register's position and a result at each result register's, the call site recorded with the
+        /// outgoing bytes it needs, and the results in memory loaded after it.
+        /// @return The results' registers, in order.
+        std::pmr::vector<VirtualRegister> emitCall(CallShape const& shape)
+        {
+            auto parameterTypes = std::pmr::vector<Type> { &_memory };
+            for (auto const& argument: shape.arguments)
+                parameterTypes.push_back(argument.type);
+            auto const assignment =
+                machine::assignCall(shape.convention, parameterTypes, shape.results, _memory);
+            auto operands = std::pmr::vector<MachineOperand>(shape.layout.size(), immediate(0), &_memory);
+            std::ranges::copy(shape.lead, operands.begin());
+            auto const argumentIndexOf = [&](PhysicalRegister reg) -> std::size_t {
+                auto const& row = shape.convention;
+                for (auto const [position, candidate]: core::views::enumerate(row.integerArguments))
+                    if (candidate == reg)
+                        return static_cast<std::size_t>(position);
+                for (auto const [position, candidate]: core::views::enumerate(row.floatArguments))
+                    if (candidate == reg)
+                        return row.integerArguments.size() + static_cast<std::size_t>(position);
+                Require(false); // an argument register is one of its row's
+                return 0;       // uncovered(argument-register-of-another-row)
+            };
+            // arm64 passes the result area's pointer in x8, beside the arguments: none shifts.
+            auto const hidden = assignment.arguments.locations.size() - shape.arguments.size();
+            for (auto const [position, argument]: core::views::enumerate(shape.arguments))
+            {
+                auto const& location =
+                    assignment.arguments.locations[hidden + static_cast<std::size_t>(position)];
+                if (auto const* reg = std::get_if<PhysicalRegister>(&location))
+                    operands[shape.layout.argument(argumentIndexOf(*reg))] = _writer.use(argument.reg);
+                else
+                {
+                    auto const offset = std::get<machine::StackOffset>(location).bytes;
+                    _writer.emit(slotStoreOf(_machine.registerClass(argument.reg)),
+                                 { _writer.use(argument.reg), stackAt(offset) });
+                }
+            }
+            auto const resultArea = assignment.arguments.memoryBytes;
+            if (assignment.resultPointer)
+            {
+                Require(shape.layout.resultPointer != 0); // the layout has x8's position
+                auto const pointer = _writer.create(RegisterClass::General);
+                emitStackAddress(pointer, resultArea);
+                operands[shape.layout.pointer()] = _writer.use(pointer);
+            }
+            auto results = std::pmr::vector<VirtualRegister> { &_memory };
+            auto inMemory = std::pmr::vector<std::pair<std::size_t, uint32_t>> { &_memory };
+            // Every register the convention does not preserve is clobbered, and a result is a definition
+            // fixed to its register, written after the clobber.
+            operands[shape.layout.clobber()] =
+                machine::ClobberOperand { .convention = shape.convention.convention };
+            for (auto const [position, location]: core::views::enumerate(assignment.results.locations))
+            {
+                if (auto const* reg = std::get_if<PhysicalRegister>(&location))
+                {
+                    auto const result = _writer.create(reg->registerClass);
+                    auto const slot = resultIndexOf(shape.convention, *reg);
+                    Require(slot.has_value() && *slot < shape.layout.results); // one of the row's
+                    operands[shape.layout.result(*slot)] = _writer.def(result);
+                    results.push_back(result);
+                }
+                else
+                {
+                    results.push_back(VirtualRegister {});
+                    inMemory.emplace_back(static_cast<std::size_t>(position),
+                                          resultArea + std::get<machine::StackOffset>(location).bytes);
+                }
+            }
+            if (shape.types == TrailingTypes::Yes)
+            {
+                operands.push_back(immediate(static_cast<int64_t>(shape.arguments.size())));
+                for (auto const& argument: shape.arguments)
+                    operands.push_back(immediate(std::to_underlying(argument.type)));
+                for (auto const type: shape.results)
+                    operands.push_back(immediate(std::to_underlying(type)));
+            }
+            auto const call = _writer.append(shape.pseudo, operands);
+            _machine.addCallSite(call,
+                                 std::max(shape.minimumOutgoing,
+                                          assignment.arguments.memoryBytes + assignment.results.memoryBytes));
+            for (auto const& [position, offset]: inMemory)
+            {
+                auto const type = shape.results[position];
+                auto const result = _writer.create(machine::registerClassOf(type));
+                _writer.emit(slotLoadOf(machine::registerClassOf(type)),
+                             { _writer.def(result), stackAt(offset) });
+                results[position] = result;
+            }
+            return results;
+        }
+
+        /// The outgoing area's slot at @p offset: [sp, #offset] within the scaled reach; past it, [address]
+        /// of the slot's address computed into a register of its own (a call past raised DecodeLimits).
+        [[nodiscard]] MachineOperand stackAt(uint64_t offset)
+        {
+            Require(offset % 8 == 0);
+            if (offset <= OutgoingReach)
+                return pinnedAt(GeneralRegister::StackPointer, offset);
+            auto const address = _writer.create(RegisterClass::General);
+            emitStackAddress(address, offset);
+            return _writer.at(address);
+        }
+
+        /// @p reg = sp + @p offset: the high part's add shifted by 12 when there is one, then the low part's.
+        void emitStackAddress(VirtualRegister reg, uint64_t offset)
+        {
+            Require(offset <= StackAddressReach);
+            auto const high = offset >> 12;
+            auto const stackPointer =
+                physicalOperand(physical(GeneralRegister::StackPointer), machine::OperandRole::Use);
+            if (high == 0)
+            {
+                _writer.emit(Mnemonic::AddImmediateX,
+                             { _writer.def(reg),
+                               stackPointer,
+                               immediate(static_cast<int64_t>(offset)),
+                               immediate(0) });
+                return;
+            }
+            auto const upper = _writer.create(RegisterClass::General);
+            _writer.emit(
+                Mnemonic::AddImmediateX,
+                { _writer.def(upper), stackPointer, immediate(static_cast<int64_t>(high)), immediate(1) });
+            _writer.emit(Mnemonic::AddImmediateX,
+                         { _writer.def(reg),
+                           _writer.use(upper),
+                           immediate(static_cast<int64_t>(offset & 0xFFF)),
+                           immediate(0) });
+        }
+
+        /// A dispatched call of the row @p row, of function address @p address, then x27 restored (the
+        /// callee may have set its own instance's).
+        std::pmr::vector<VirtualRegister> callThroughRow(VirtualRegister row,
+                                                         VirtualRegister address,
+                                                         std::span<CallValue const> arguments,
+                                                         std::span<Type const> results)
+        {
+            auto const saved = _writer.create(RegisterClass::General);
+            _writer.emit(Mnemonic::OrrX,
+                         { _writer.def(saved),
+                           zeroRegister(machine::OperandRole::Use),
+                           physicalOperand(physical(InstanceContextRegister), machine::OperandRole::Use) });
+            auto const lead = std::array { _writer.use(row), _writer.use(address) };
+            auto values = emitCall(CallShape { .pseudo = Pseudo::CallDispatched,
+                                               .layout = pseudoRows::DispatchedLayout,
+                                               .convention = _internal,
+                                               .lead = lead,
+                                               .arguments = arguments,
+                                               .results = results,
+                                               .types = TrailingTypes::Yes,
+                                               .minimumOutgoing = stubOutgoingBytes(1, _memory) });
+            _writer.emit(Pseudo::RestoreInstanceContext, { _writer.use(saved) });
+            return values;
+        }
+
+        /// The dispatch row of function address @p address: chunk address >> log2(DispatchChunkRows) of the
+        /// execution state's dispatch view, row address % DispatchChunkRows in it.
+        [[nodiscard]] VirtualRegister dispatchRowOf(VirtualRegister address)
+        {
+            static_assert(std::has_single_bit(runtime::DispatchChunkRows));
+            constexpr auto ChunkShift = std::countr_zero(runtime::DispatchChunkRows);
+            auto const view = _writer.create(RegisterClass::General);
+            _writer.emit(Mnemonic::LdrX, { _writer.def(view), stateAt(ExecutionStateField::Dispatch) });
+            auto const chunks = _writer.create(RegisterClass::General);
+            _writer.emit(
+                Mnemonic::LdrX,
+                { _writer.def(chunks),
+                  _writer.at(view, static_cast<int64_t>(layoutOf(DispatchViewField::Chunks).offset)) });
+            // lsr #k is ubfm #k, #63.
+            auto const chunk = _writer.create(RegisterClass::General);
+            _writer.emit(Mnemonic::UbfmX,
+                         { _writer.def(chunk), _writer.use(address), immediate(ChunkShift), immediate(63) });
+            auto const rows = _writer.create(RegisterClass::General);
+            _writer.emit(Mnemonic::LdrXRegister, { _writer.def(rows), _writer.indexed(chunks, chunk, 8) });
+            // The row within the chunk, times the row's size, plus the chunk's rows.
+            auto const within = _writer.create(RegisterClass::General);
+            _writer.emit(
+                Mnemonic::UbfmX,
+                { _writer.def(within), _writer.use(address), immediate(0), immediate(ChunkShift - 1) });
+            auto const size = _writer.create(RegisterClass::General);
+            _writer.emit(Pseudo::MoveConstant,
+                         { _writer.def(size),
+                           immediate(static_cast<int64_t>(sizeof(runtime::FunctionDispatch))),
+                           immediate(std::to_underlying(OperandWidth::X64)) });
+            auto const pointer = _writer.create(RegisterClass::General);
+            _writer.emit(Mnemonic::MaddX,
+                         { _writer.def(pointer), _writer.use(within), _writer.use(size), _writer.use(rows) });
+            return pointer;
+        }
+
+        /// The results of a Return at @p index to the internal result registers and the caller's area, then
+        /// Pseudo::Return.
+        void emitReturn(uint32_t index)
+        {
+            auto const values = operandsOf(index);
+            auto types = std::pmr::vector<Type> { &_memory };
+            for (auto const value: values)
+                types.push_back(_function.typeOf(value));
+            auto const assignment = machine::assignResults(_internal, types, _memory);
+            // Pseudo::Return reads the internal result registers by position: x0, x1, v0, v1.
+            auto operands = std::array { immediate(0), immediate(0), immediate(0), immediate(0) };
+            auto const positionOf = [&](PhysicalRegister reg) -> std::size_t {
+                for (auto const [position, candidate]: core::views::enumerate(_internal.integerResults))
+                    if (candidate == reg)
+                        return static_cast<std::size_t>(position);
+                for (auto const [position, candidate]: core::views::enumerate(_internal.floatResults))
+                    if (candidate == reg)
+                        return _internal.integerResults.size() + static_cast<std::size_t>(position);
+                Require(false); // a result register is one of the row's
+                return 0;       // uncovered(result-register-of-another-row)
+            };
+            for (auto const [position, location]: core::views::enumerate(assignment.locations))
+            {
+                auto const value = registerOf(values[static_cast<std::size_t>(position)]);
+                if (auto const* reg = std::get_if<PhysicalRegister>(&location))
+                {
+                    operands[positionOf(*reg)] = _writer.use(value);
+                    continue;
+                }
+                Require(_resultArea.has_value()); // the caller passed its area
+                auto const offset = static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes);
+                _writer.emit(slotStoreOf(_machine.registerClass(value)),
+                             { _writer.use(value), _writer.at(*_resultArea, offset) });
+            }
+            // The internal convention splits its results (SplitAcrossRegisters): no pointer comes back.
+            Require(assignment.area != machine::ResultArea::HiddenPointer);
+            _machine.setEdges(_writer.block(), {});
+            _writer.emit(Pseudo::Return, std::span<MachineOperand const> { operands });
+        }
+
         void emitRow(SelectionRow const& row, uint32_t index);
 
         intermediate::Function const& _function;
@@ -972,7 +1602,12 @@ namespace
         std::pmr::vector<uint32_t> _predecessors; ///< Per IR block, its incoming edges.
         std::pmr::vector<Type> _resultTypes;      ///< The function's results.
         std::optional<VirtualRegister> _resultArea {}; ///< The caller's result area, when it passes one.
-        uint32_t _handled = 0;                         ///< The instructions handled, every phase's (poll()).
+        std::pmr::vector<uint32_t>
+            _leaderStamp;                      ///< Per IR block, the terminator that last led an edge to it.
+        std::pmr::vector<std::size_t> _leader; ///< Per IR block, that terminator's leading target to it.
+        uint32_t _entryInstruction = 0;        ///< Pseudo::Entry, in the entry block.
+        uint64_t _handled = 0;                 ///< The work done, every phase's (poll()).
+        uint64_t _nextPoll = CancellationInterval; ///< The work at which poll() next asks.
     };
 
     void FunctionSelection::emitRow(SelectionRow const& row, uint32_t index)
@@ -1142,6 +1777,128 @@ namespace
                 emitSelect(index, ConditionCode::NotEqual);
                 return;
             case EmitterKind::CompareSelect: emitSelect(index, emitFlags(foldedAt(index, 2))); return;
+            case EmitterKind::LoadContext: {
+                auto const& context = ContextValueTable[immediatesOf(index)[0]];
+                if (context.state)
+                {
+                    _writer.emit(Mnemonic::LdrX, { _writer.def(resultOf(index)), stateAt(*context.state) });
+                    return;
+                }
+                auto const view = _writer.create(RegisterClass::General);
+                _writer.emit(Mnemonic::LdrX, { _writer.def(view), contextAt(InstanceContextField::Memory0) });
+                _writer.emit(Mnemonic::LdrX,
+                             { _writer.def(resultOf(index)),
+                               _writer.at(view, static_cast<int64_t>(layoutOf(context.view).offset)) });
+                return;
+            }
+            case EmitterKind::StoreContext: {
+                auto const& context = ContextValueTable[immediatesOf(index)[0]];
+                Require(context.state.has_value()); // only the countdown is stored
+                _writer.emit(Mnemonic::StrX, { use(operands[0]), stateAt(*context.state) });
+            }
+                return;
+            case EmitterKind::Poll:
+            case EmitterKind::PollStored: {
+                auto pollOperands = std::pmr::vector<MachineOperand> { &_memory };
+                auto steps = std::optional<VirtualRegister> {};
+                if (emitter.kind == EmitterKind::Poll)
+                {
+                    // The countdown's own register, decremented in place: a copy, so that the operand keeps
+                    // its value for any other use.
+                    steps = _writer.create(RegisterClass::General);
+                    _writer.emit(
+                        Mnemonic::OrrX,
+                        { _writer.def(*steps), zeroRegister(machine::OperandRole::Use), use(operands[0]) });
+                    pollOperands.push_back(_writer.useDef(*steps));
+                }
+                pollOperands.push_back(immediate(static_cast<int64_t>(immediatesOf(index)[0])));
+                pollOperands.emplace_back(
+                    machine::ClobberOperand { .convention = pseudoRows::Host.convention });
+                auto const poll = _writer.append(
+                    emitter.kind == EmitterKind::Poll ? Pseudo::Poll : Pseudo::PollStored, pollOperands);
+                _machine.addCallSite(poll, stubOutgoingBytes(1, _memory));
+                if (steps)
+                    define(index, *steps);
+            }
+                return;
+            case EmitterKind::EntryPoll: _machine.operands(_entryInstruction)[0] = immediate(1); return;
+            case EmitterKind::EnterFrame:
+                adjustFrameCounts(immediatesOf(index)[0], FrameSign::Charge);
+                return;
+            case EmitterKind::EntryCharge: {
+                auto entry = _machine.operands(_entryInstruction);
+                entry[1] = immediate(1);
+                entry[2] = immediate(static_cast<int64_t>(immediatesOf(index)[0]));
+            }
+                return;
+            case EmitterKind::LeaveFrame:
+                adjustFrameCounts(immediatesOf(index)[0], FrameSign::Release);
+                return;
+            case EmitterKind::Call: {
+                auto const function = immediatesOf(index)[0];
+                Require(function >= _context.importedFunctions);
+                auto const codeIndex = static_cast<int64_t>(function - _context.importedFunctions);
+                auto const lead = std::array { immediate(codeIndex) };
+                auto const arguments = callArguments(index, 0);
+                auto const results = resultTypesOf(index);
+                defineAll(index,
+                          emitCall(CallShape { .pseudo = Pseudo::CallDirect,
+                                               .layout = pseudoRows::DirectLayout,
+                                               .convention = _internal,
+                                               .lead = lead,
+                                               .arguments = arguments,
+                                               .results = results }));
+            }
+                return;
+            case EmitterKind::CallImport: {
+                // The import's function address from the instance's functions, its dispatch row from the
+                // store's.
+                auto const functions = _writer.create(RegisterClass::General);
+                _writer.emit(Mnemonic::LdrX,
+                             { _writer.def(functions), contextAt(InstanceContextField::Functions) });
+                auto const address = _writer.create(RegisterClass::General);
+                _writer.emit(
+                    Mnemonic::LdrW,
+                    { _writer.def(address),
+                      _writer.at(functions,
+                                 static_cast<int64_t>(immediatesOf(index)[0] * sizeof(runtime::FuncAddr))) });
+                auto const rowPointer = dispatchRowOf(address);
+                auto const arguments = callArguments(index, 0);
+                auto const results = resultTypesOf(index);
+                defineAll(index, callThroughRow(rowPointer, address, arguments, results));
+            }
+                return;
+            case EmitterKind::CallStub: {
+                // The execution state and the instance context, then the operands, each one 64-bit word (an
+                // I32's register holds it zero-extended).
+                auto arguments = std::pmr::vector<CallValue> { &_memory };
+                for (auto const pinned: { ExecutionStateRegister, InstanceContextRegister })
+                {
+                    auto const copy = _writer.create(RegisterClass::General);
+                    _writer.emit(Mnemonic::OrrX,
+                                 { _writer.def(copy),
+                                   zeroRegister(machine::OperandRole::Use),
+                                   physicalOperand(physical(pinned), machine::OperandRole::Use) });
+                    arguments.push_back(CallValue { .reg = copy, .type = Type::Pointer });
+                }
+                for (auto const value: operands)
+                    arguments.push_back(CallValue { .reg = registerOf(value), .type = Type::I64 });
+                auto const lead = std::array { immediate(static_cast<int64_t>(immediatesOf(index)[0])) };
+                auto const resultTypes = std::array { Type::I64, Type::I64 };
+                auto const results = emitCall(CallShape { .pseudo = Pseudo::CallStub,
+                                                          .layout = pseudoRows::StubLayout,
+                                                          .convention = pseudoRows::Host,
+                                                          .lead = lead,
+                                                          .arguments = arguments,
+                                                          .results = resultTypes });
+                // The status is a uint32_t: its whole W register is tested (P5 amendment I8).
+                _writer.emit(Pseudo::TrapIfPending, { _writer.use(results[0]) });
+                if (instruction.results.count != 0)
+                    define(index, results[1]);
+            }
+                return;
+            case EmitterKind::TrapIf: emitTrapIf(index, Pseudo::TrapIf); return;
+            case EmitterKind::TrapIfSubject: emitTrapIf(index, Pseudo::TrapIfSubject); return;
             case EmitterKind::Jump: {
                 auto const labels = edgesOf(index);
                 _writer.emit(emitter.form, { labelOf(labels[0]) });
@@ -1182,6 +1939,22 @@ namespace
                 _writer.emit(Mnemonic::BCond, { conditionOperand(condition), labelOf(labels[0]) });
                 _writer.emit(Mnemonic::B, { labelOf(labels[1]) });
             }
+                return;
+            case EmitterKind::Switch: {
+                auto const labels = edgesOf(index);
+                auto switchOperands = std::pmr::vector<MachineOperand> { &_memory };
+                switchOperands.push_back(use(operands[0]));
+                switchOperands.push_back(immediate(static_cast<int64_t>(labels.size() - 1)));
+                switchOperands.push_back(immediate(std::to_underlying(_context.config.spectre)));
+                for (auto const label: labels)
+                    switchOperands.push_back(labelOf(label));
+                _writer.emit(Pseudo::Switch, switchOperands);
+            }
+                return;
+            case EmitterKind::Return: emitReturn(index); return;
+            case EmitterKind::Trap:
+                _machine.setEdges(_writer.block(), {});
+                _writer.emit(Pseudo::Trap, { immediate(static_cast<int64_t>(immediatesOf(index)[0])) });
                 return;
         }
     }

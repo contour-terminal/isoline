@@ -133,7 +133,11 @@ inline constexpr auto FakeHostConvention = ConventionRow {
 
 /// FakeTarget's stack rule: x86-64's.
 inline constexpr auto FakeStackRule = StackRule {
-    .alignment = 16, .returnAddressBytes = 8, .savedRegisterBytes = { 8, 16 }, .framePointerBytes = 8
+    .alignment = 16,
+    .returnAddressBytes = 8,
+    .savedRegisterBytes = { 8, 16 },
+    .framePointerBytes = 8,
+    .saveAreaAlignment = 1,
 };
 
 /// FakeTarget's frame rule unless a test asks for another: x86-64's numbers.
