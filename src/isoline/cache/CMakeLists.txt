@@ -44,8 +44,14 @@ if(ISOLINE_TESTING)
         testing/CacheTestSupport.hpp
         testing/FailingDescriptor.cpp
         testing/FailingDescriptor.hpp
+        testing/PlatformFacts.hpp
         testing/StorageTestSupport.cpp
         testing/StorageTestSupport.hpp)
+    if(WIN32)
+        target_sources(isoline_cache_testing PRIVATE testing/windows/PlatformFacts.cpp)
+    else()
+        target_sources(isoline_cache_testing PRIVATE testing/posix/PlatformFacts.cpp)
+    endif()
     target_include_directories(isoline_cache_testing PUBLIC "${PROJECT_SOURCE_DIR}/src")
     target_link_libraries(isoline_cache_testing PUBLIC isoline::cache core::testing)
     isoline_apply_target_policy(isoline_cache_testing)
