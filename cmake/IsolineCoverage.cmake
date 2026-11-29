@@ -52,10 +52,11 @@ set(ISOLINE_COVERAGE_IGNORE_REGEX "vendor/|_deps/|^/usr/|_test\\.cpp$|/out/|/tes
 ##
 ##     cmake --build --preset clang-coverage --target isoline_coverage_check
 ##
-## merges the profiles, writes the report (coverage-summary.txt, coverage.json, coverage.lcov and
-## coverage-html/ in the build tree) over the binaries of ISOLINE_COVERAGE_BINARIES_FILE, leaving out
-## ISOLINE_COVERAGE_IGNORE_REGEX, and holds it to coverage-baseline.txt (scripts/coverage-check.py). CI runs
-## the same target, so a local run and CI's measure the same thing. Called once, after
+## merges the profiles, writes the report (coverage-summary.txt, coverage.json, coverage.lcov,
+## coverage-totals.json and coverage-html/ in the build tree) over the binaries of
+## ISOLINE_COVERAGE_BINARIES_FILE, leaving out ISOLINE_COVERAGE_IGNORE_REGEX, and holds it to
+## coverage-baseline.txt (scripts/coverage-check.py). CI runs the same target, so a local run and CI's
+## measure the same thing. Called once, after
 ## isoline_write_coverage_binaries().
 function(isoline_add_coverage_check)
     if(NOT ISOLINE_COVERAGE OR NOT ISOLINE_TESTING)
