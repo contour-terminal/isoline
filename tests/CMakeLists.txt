@@ -8,6 +8,8 @@ add_subdirectory(component/contour-clock)
 if(ISOLINE_MODULES)
     add_subdirectory(modules)
 endif()
+# The component model's fuzz targets, and the replay of their seeds and regressions.
+add_subdirectory(fuzz)
 # The C API's C tests and its lints.
 if(ISOLINE_C_API)
     add_subdirectory(c)
@@ -718,9 +720,8 @@ endif()
 # build leaves it out; the bounds hold under every other build.
 if(NOT ISOLINE_SANITIZE STREQUAL "thread")
     add_executable(isoline_memory_test
-                   memory/AllocationCounter.cpp memory/AmplifyingModules.cpp memory/ComponentMemory_test.cpp
-                   memory/MemoryBounds_test.cpp)
-    target_link_libraries(isoline_memory_test PRIVATE isoline::core isoline::component Catch2::Catch2WithMain)
+                   memory/AllocationCounter.cpp memory/AmplifyingModules.cpp memory/MemoryBounds_test.cpp)
+    target_link_libraries(isoline_memory_test PRIVATE isoline::core Catch2::Catch2WithMain)
     isoline_apply_target_policy(isoline_memory_test TEST)
     # The [host-memory] cases refuse allocations at every budget. MSVC's debug STL allocates a container
     # proxy in container constructors that are noexcept, where a refusal terminates (a debug-CRT dialog
@@ -736,6 +737,34 @@ if(NOT ISOLINE_SANITIZE STREQUAL "thread")
     # them to. Validator_test counts their type checks, which holds in every build.
     add_test(NAME isoline_branch_cost_test COMMAND isoline_memory_test "[branch-cost]")
     set_tests_properties(isoline_branch_cost_test PROPERTIES LABELS unit TIMEOUT 120)
+
+    # What a component may make the host hold, measured the same way: decoding, validating, planning,
+    # instantiating and calling, under hostile inputs (deep and doubling types, deep nesting, exponential
+    # instantiation, lying lengths, handles to the store's cap, reverse drops). A binary of its own, since
+    # only it links the component model, which the core memory test must not.
+    add_executable(isoline_component_memory_test memory/AllocationCounter.cpp memory/ComponentMemory_test.cpp)
+    # The recursion runs on a thread of a measured stack size (runtime/testing/StackThread.hpp).
+    if(WIN32)
+        target_sources(isoline_component_memory_test PRIVATE
+                       "${PROJECT_SOURCE_DIR}/src/isoline/component/runtime/testing/StackThreadWindows.cpp")
+    else()
+        target_sources(isoline_component_memory_test PRIVATE
+                       "${PROJECT_SOURCE_DIR}/src/isoline/component/runtime/testing/StackThreadPosix.cpp")
+    endif()
+    target_link_libraries(isoline_component_memory_test PRIVATE isoline::component isoline::text
+                          Catch2::Catch2WithMain core::testing_dialogs)
+    isoline_apply_target_policy(isoline_component_memory_test TEST)
+    # [host-memory] as isoline_memory_test's, for MSVC's debug STL.
+    isoline_add_capped_test(NAME isoline_component_memory_test TARGET isoline_component_memory_test LABELS unit
+        ARGS "$<IF:$<AND:$<BOOL:${MSVC}>,$<CONFIG:Debug>>,~[host-memory],>" TIMEOUT ${isolineMemoryTestTimeout})
+    # The [heavy] case copies 40 GB (100 hops of a 200 MiB list, twice): an optimized native build without a
+    # sanitizer runs it in seconds; a debug or sanitizer build, or one under an emulator (qemu-s390x did not
+    # within ten minutes), would not within any timeout.
+    if(NOT ISOLINE_SANITIZE AND NOT CMAKE_CROSSCOMPILING_EMULATOR
+       AND CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo)$")
+        isoline_add_capped_test(NAME isoline_component_memory_test_heavy TARGET isoline_component_memory_test
+                                LABELS unit ARGS "[heavy]" TIMEOUT ${isolineMemoryTestTimeout})
+    endif()
 
     # What reading text may hold, measured the same way: a binary of its own, since only it links the
     # text format, which the core memory test must not.

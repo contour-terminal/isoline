@@ -105,6 +105,30 @@
             }
         },
         {
+            "name": "clang-fuzz",
+            "displayName": "Clang RelWithDebInfo + libFuzzer (tests/fuzz)",
+            "description": "The fuzz targets, optimized; clang-tidy runs in clang-asan",
+            "inherits": [
+                "clang-common"
+            ],
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+                "ISOLINE_FUZZING": "ON",
+                "ISOLINE_CLANG_TIDY": "OFF"
+            }
+        },
+        {
+            "name": "clang-fuzz-asan",
+            "displayName": "Clang RelWithDebInfo + libFuzzer + ASan/UBSan (tests/fuzz)",
+            "description": "The fuzz targets under AddressSanitizer and UndefinedBehaviorSanitizer",
+            "inherits": [
+                "clang-fuzz"
+            ],
+            "cacheVariables": {
+                "ISOLINE_SANITIZE": "address"
+            }
+        },
+        {
             "name": "clang-libcxx-hardened",
             "displayName": "Clang Debug, libc++ in its fast hardening mode",
             "description": "libc++ checks its preconditions (a string_view's length, an index) and traps on a broken one: a host bug libstdc++ and ASan let pass, such as a view made longer than its bytes, ends the test. Catch2 is built here, since an installed one is built for libstdc++",
@@ -362,6 +386,8 @@
         { "name": "clang-tsan", "configurePreset": "clang-tsan" },
         { "name": "clang-release", "configurePreset": "clang-release" },
         { "name": "clang-coverage", "configurePreset": "clang-coverage" },
+        { "name": "clang-fuzz", "configurePreset": "clang-fuzz", "targets": [ "isoline_component_decode_fuzzer", "isoline_component_lift_fuzzer", "isoline_component_text_fuzzer" ] },
+        { "name": "clang-fuzz-asan", "configurePreset": "clang-fuzz-asan", "targets": [ "isoline_component_decode_fuzzer", "isoline_component_lift_fuzzer", "isoline_component_text_fuzzer" ] },
         {
             "name": "clang-libcxx-hardened",
             "configurePreset": "clang-libcxx-hardened",

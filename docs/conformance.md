@@ -329,6 +329,48 @@ component-wasm-tools very-nested:1871: message unexpected token
 ```
 <!-- component-divergences:end -->
 
+### Hostile components
+
+Beyond the suites, a component is held to the host's memory and time under inputs made to break them.
+`isoline_component_memory_test` (`tests/memory/ComponentMemory_test.cpp`, label `memory`, under the build's
+memory cap) measures what the host holds with a counting allocator, through the whole path (`Component::load`,
+`ComponentStore::instantiate`, a call), and asserts each bound as a ratio, at most 2.2 times at an input of 2n
+what it holds at n (3.3 under the MSVC STL, whose vectors grow by 1.5, not 2), or as a refusal under a budget
+the test sets, never as bytes per input:
+
+| Case | Input | Bound |
+|---|---|---|
+| `deepTypes` | a list chain 50 000 and 100 000 deep | refused at `maxTypeDepth`, holding linearly |
+| `doublingGraphs` | 500 and 1 000 levels of records naming the previous twice (effective size 2^n) | refused at `maxTypeSize`, holding linearly |
+| `deepNesting` | components nested 45 and 90 deep, each instantiating the next; 101 and 1 100 deep | instantiated holding linearly; refused at `maxNesting` within the component's budget |
+| `exponentialInstantiation` | 40 levels each instantiating the next twice (2^39 instances) | refused at a `maxInstantiationSteps` of 50 000 and 100 000, holding linearly in the steps; the store locks down |
+| `lyingLengths` | results claiming 2^32 - 1 and 2^31 - 1 bytes, or a whole 4 MiB memory | `OutOfBounds`, or `LiveValueBytes` under a 64 KiB budget, before the host holds the claim |
+| `recursiveSelfCalls` | 100 hops of a 100 MiB and a 200 MiB list, budget one and a half copies | fits, holding linearly; optimized builds only (`isoline_component_memory_test_heavy`), as it copies 40 GB |
+| `handleCap` | 500 000 and 1 000 000 handles (the default `maxHandles`), then one more | held linearly; the one more traps `Handles` and locks the store down |
+| `reverseDrops` | 50 000 and 100 000 resources made, then dropped from the last down | held linearly; making them again reuses every slot |
+
+Three fuzz targets (`tests/fuzz/ComponentFuzzers.cmake`) check oracles on arbitrary inputs, built with
+libFuzzer by the `clang-fuzz` and `clang-fuzz-asan` presets, and in every other build replaying their seeds
+and committed findings (`tests/fuzz/regressions/<target>/`) as unit tests:
+
+| Target | Input | Oracle |
+|---|---|---|
+| `isoline_component_decode_fuzzer` | bytes, decoded under the WASI 0.3 features | the encoding of a decoded component decodes to itself (the canonical form is a fixed point); a valid one plans into one plan per component |
+| `isoline_component_lift_fuzzer` | one of eight fixed signatures, a string encoding, 16 core values and a memory | a lift charges exactly what its values hold, lowers again into a fresh memory and lifts back to equal values, and gives its charge back |
+| `isoline_component_text_fuzzer` | text, compiled with the component forms | a component it reads from text decodes under every feature and encodes back to the same bytes (a binary form compiles to its bytes as they are, as wasm-tools compiles it: the decode target covers those) |
+
+The decode target starts from the imported suites and `tests/component` (each directory read recursively,
+as libFuzzer reads a corpus); the text target from `tests/component` and every component form of the
+suites' scripts, one `.wat` file each, which the build writes to `<build>/tests/fuzz/seeds/component_text`
+(`isoline-component-fuzz-seeds`), since a whole script is no component text; the lift target from
+`tests/fuzz/seeds/component_lift` (`tests/fuzz/make-component-lift-seeds.py`). A campaign runs each for 10
+minutes on a `clang-fuzz-asan` tree:
+
+    out/clang-fuzz-asan/tests/fuzz/isoline_component_decode_fuzzer -max_total_time=600 -rss_limit_mb=2048 \
+        -timeout=10 <corpus> tests/component tests/component-model tests/component-wasm-tools tests/component-wasmtime
+
+A finding is minimized (`-minimize_crash=1`) and committed to `tests/fuzz/regressions/<target>/` with its fix.
+
 ## Features
 
 Suite paths are relative to the source's `test/` directory.
