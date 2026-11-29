@@ -1,0 +1,8 @@
+head 101d5dc1c9b0b337c37a444c4c687eab4dbf5c44
+start 2026-11-29T13:50:00+01:00 target 1.0 runs 12 rounds 15
+ 13:50:00 up 4 days, 20:25,  1 user,  load average: 6.67, 11.34, 17.43
+wine-11.20 (Staging)
+end 2026-11-29T14:07:27+01:00
+ 14:07:27 up 4 days, 20:42,  1 user,  load average: 1.40, 3.44, 8.17
+combine exit 0
+LANES-DONE

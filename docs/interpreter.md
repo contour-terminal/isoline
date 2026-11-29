@@ -628,37 +628,69 @@ GCC 15 and later, `threaded` under GCC 14, and `switch` under MSVC, against WAMR
 under Wine). How it is measured, and why each guest costs what it does, is [performance.md](performance.md).
 
 <!-- interpreter-performance:begin -->
-<!-- The wall-clock rows are filled in by the benchmark run (Task 19b, Step 4); until then they read "pending". -->
-**Wall time** (ratio over wamr-contour plus the A/A spread, per cell, < 1.00 each): **pending** the quiet-machine
-run of Task 19b, Step 4.
-
-**Instructions** (callgrind, ratio over wamr-contour; the MSVC row over wamr-contour-msvc, counted by `perf`
-under Wine), every cell at most 0.95: `benchmarks/baseline-instructions.json`, re-measured on 2026-11-29 after
-the multiply-add fix (`benchmark.py instructions --compare`, stamped trees), which moved only the round trip of
-the GCC 14 and MSVC rows; the MSVC row again once MSVC inlines every body too (`__forceinline`, the forced-body
-row), which in wall time took keccak from 1.00-1.07 of wamr-contour-msvc to 0.72:
+**Wall time: the bar is met in all 80 cells** (ratio over wamr-contour, the MSVC row over wamr-contour-msvc, ±
+the A/A spread; every cell's ratio plus its spread below 1.00), measured at `101d5dc1` on 2026-11-29, 13:50-14:07,
+in a quiet window (no other build or test on the machine): four lanes at once, each a shipped row and its WAMR
+baseline pinned to one physical core of its own (cores 6, 8, 10 and 12, the SMT siblings idle, the harness on
+cores 0-3 and 16-19), `benchmark.py run` with an `N` calibrated to 1 s per guest and 12 interleaved pairs of `t(N)` and
+`t(0)` per runner and guest, then as many again for the A/A spread, then `benchmark.py calls`, 15 interleaved
+rounds of the host→guest round trip (10^6 calls a process, 2·10^5 under Wine) and as many for its spread, then
+`benchmark.py combine` (`scripts/benchmark.py`, `docs/performance.md`). The MSVC row runs under Wine 11.20
+(Staging), both it and its baseline built by msvc-wine's `cl.exe`; WAMR's fast interpreter under MSVC falls back to
+a switch, which the row's small ratios show.
 
 | Guest | tailcall, Clang | tailcall, GCC 16 | threaded, GCC 14 | switch, MSVC (Wine) |
 |---|---|---|---|---|
-| ackermann | 0.484 | 0.488 | 0.473 | 0.121 |
+| ackermann | 0.457 ±0.5 % | 0.417 ±1.2 % | 0.390 ±0.5 % | 0.021 ±0.7 % |
+| base64 | 0.577 ±0.2 % | 0.608 ±0.4 % | 0.608 ±0.2 % | 0.042 ±0.3 % |
+| ctype | 0.393 ±0.7 % | 0.414 ±2.0 % | 0.400 ±0.9 % | 0.027 ±0.7 % |
+| ed25519 | 0.698 ±0.4 % | 0.704 ±1.3 % | 0.731 ±2.4 % | 0.097 ±0.1 % |
+| fib2 | 0.565 ±0.8 % | 0.573 ±0.2 % | 0.519 ±0.0 % | 0.031 ±0.2 % |
+| gimli | 0.618 ±0.3 % | 0.604 ±0.4 % | 0.607 ±0.6 % | 0.065 ±0.2 % |
+| heapsort | 0.433 ±0.3 % | 0.430 ±0.2 % | 0.426 ±0.9 % | 0.019 ±0.3 % |
+| keccak | 0.731 ±0.6 % | 0.736 ±1.8 % | 0.732 ±1.0 % | 0.730 ±0.6 % |
+| matrix | 0.630 ±0.1 % | 0.596 ±0.5 % | 0.549 ±7.3 % | 0.087 ±1.8 % |
+| memmove | 0.923 ±0.2 % | 0.946 ±3.1 % | 0.939 ±0.3 % | 0.133 ±1.1 % |
+| minicsv | 0.472 ±0.6 % | 0.476 ±0.4 % | 0.458 ±0.3 % | 0.019 ±0.9 % |
+| nestedloop | 0.437 ±0.1 % | 0.417 ±1.1 % | 0.394 ±0.3 % | 0.018 ±3.1 % |
+| random | 0.943 ±0.0 % | 0.894 ±2.5 % | 0.860 ±0.5 % | 0.037 ±1.8 % |
+| ratelimit | 0.578 ±0.5 % | 0.540 ±0.6 % | 0.617 ±0.3 % | 0.095 ±0.6 % |
+| seqhash | 0.525 ±0.2 % | 0.531 ±0.3 % | 0.525 ±0.1 % | 0.209 ±1.3 % |
+| sieve | 0.369 ±0.0 % | 0.332 ±0.6 % | 0.297 ±0.4 % | 0.015 ±2.8 % |
+| switch | 0.581 ±0.6 % | 0.592 ±2.5 % | 0.568 ±0.6 % | 0.013 ±0.5 % |
+| xblabla20 | 0.573 ±0.1 % | 0.583 ±0.9 % | 0.576 ±0.9 % | 0.235 ±0.3 % |
+| xchacha20 | 0.460 ±0.1 % | 0.481 ±0.3 % | 0.465 ±1.1 % | 0.135 ±4.8 % |
+| host→guest round trip | 0.897 ±0.6 % | 0.902 ±0.1 % | 0.900 ±0.7 % | 0.043 ±0.4 % |
+| **geomean** | **0.558** | **0.553** | **0.539** | **0.055** |
+| **worst, ratio + spread** | **0.943** | **0.978** | **0.942** | **0.736** |
+
+**Instructions** (callgrind, ratio over wamr-contour; the MSVC row over wamr-contour-msvc, counted by `perf`
+under Wine), every cell at most 0.95, the gate a tuning commit is held to before a timed run (instructions
+undershoot time): `benchmarks/baseline-instructions.json` at `101d5dc1`, after the leaner entry and call
+(`benchmark.py instructions --compare`, stamped trees; `--matrix` prints the rows). MSVC inlines every body
+(`__forceinline`, the forced-body row), which in wall time took keccak from 1.00-1.07 of wamr-contour-msvc to 0.73:
+
+| Guest | tailcall, Clang | tailcall, GCC 16 | threaded, GCC 14 | switch, MSVC (Wine) |
+|---|---|---|---|---|
+| ackermann | 0.476 | 0.456 | 0.439 | 0.113 |
 | base64 | 0.686 | 0.723 | 0.749 | 0.283 |
 | ctype | 0.579 | 0.624 | 0.622 | 0.233 |
-| ed25519 | 0.815 | 0.871 | 0.812 | 0.404 |
-| fib2 | 0.577 | 0.592 | 0.563 | 0.176 |
-| gimli | 0.849 | 0.857 | 0.839 | 0.343 |
+| ed25519 | 0.797 | 0.852 | 0.792 | 0.393 |
+| fib2 | 0.572 | 0.566 | 0.535 | 0.165 |
+| gimli | 0.850 | 0.857 | 0.840 | 0.343 |
 | heapsort | 0.434 | 0.461 | 0.410 | 0.142 |
-| keccak | 0.848 | 0.935 | 0.896 | 0.580 |
-| matrix | 0.868 | 0.926 | 0.786 | 0.434 |
+| keccak | 0.848 | 0.935 | 0.896 | 0.579 |
+| matrix | 0.868 | 0.926 | 0.786 | 0.435 |
 | memmove | 0.942 | 0.940 | 0.948 | 0.468 |
-| minicsv | 0.489 | 0.503 | 0.423 | 0.140 |
+| minicsv | 0.488 | 0.497 | 0.418 | 0.139 |
 | nestedloop | 0.610 | 0.659 | 0.543 | 0.199 |
 | random | 0.729 | 0.757 | 0.745 | 0.285 |
-| ratelimit | 0.756 | 0.800 | 0.751 | 0.369 |
+| ratelimit | 0.749 | 0.791 | 0.742 | 0.366 |
 | seqhash | 0.807 | 0.835 | 0.807 | 0.418 |
 | sieve | 0.446 | 0.484 | 0.370 | 0.145 |
 | switch | 0.402 | 0.437 | 0.339 | 0.117 |
-| xblabla20 | 0.755 | 0.810 | 0.757 | 0.450 |
-| xchacha20 | 0.758 | 0.781 | 0.761 | 0.378 |
-| host→guest round trip | 0.891 | 0.941 | 0.945 | 0.284 |
-| **worst** | **0.942** | **0.941** | **0.948** | **0.580** |
+| xblabla20 | 0.754 | 0.809 | 0.756 | 0.449 |
+| xchacha20 | 0.757 | 0.780 | 0.759 | 0.377 |
+| host→guest round trip | 0.760 | 0.782 | 0.781 | 0.260 |
+| **worst** | **0.942** | **0.940** | **0.948** | **0.579** |
 <!-- interpreter-performance:end -->

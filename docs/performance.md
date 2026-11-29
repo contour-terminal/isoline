@@ -98,7 +98,58 @@ kernel: counters, not hosted CI. Its `host-to-guest-call` row is the round trip 
 
 ## The numbers
 
-### Run notes (2026-11-28)
+### The bar (2026-11-29): met in all 80 cells
+
+The P4 bar, every shipped dispatch row strictly below `wamr-contour` (the MSVC row below `wamr-contour-msvc`) on
+each of the 19 shootout guests and in the host→guest round trip, its ratio plus its A/A spread, was measured at
+`101d5dc1` in a quiet window, 2026-11-29 13:50-14:07, with nothing else running on the machine. Four lanes ran at
+once, each a shipped row and its baseline pinned to one physical core of its own (cores 6, 8, 10 and 12, their SMT
+siblings idle; the harness on cores 0-3 and 16-19): `benchmark.py run --core C --runs 12 --target-seconds 1.0`
+over the 19 shootout guests (12 interleaved pairs per runner and guest, and 12 more for the A/A spread), then
+`benchmark.py calls --rounds 15` (10^6 calls a process, 2·10^5 for the MSVC row under Wine 11.20 Staging, both of
+its runners built by msvc-wine's `cl.exe`), then `benchmark.py combine`, which printed the table below. The lanes'
+raw runs are `benchmarks/results/2026-11-29/` (`provenance.txt` the head, the load and Wine's version):
+
+```sh
+python3 -I scripts/benchmark.py combine benchmarks/results/2026-11-29/isoline-interpreter-tailcall.json \
+    benchmarks/results/2026-11-29/isoline-interpreter-tailcall-gcc.json \
+    benchmarks/results/2026-11-29/isoline-interpreter-threaded-gcc14.json \
+    benchmarks/results/2026-11-29/isoline-interpreter-switch-msvc.json --json out/combined.json
+```
+
+| guest | isoline-interpreter-switch-msvc | isoline-interpreter-tailcall | isoline-interpreter-tailcall-gcc | isoline-interpreter-threaded-gcc14 |
+|---|---:|---:|---:|---:|
+| shootout-ackermann | 0.021 ±0.7 % pass | 0.457 ±0.5 % pass | 0.417 ±1.2 % pass | 0.390 ±0.5 % pass |
+| shootout-base64 | 0.042 ±0.3 % pass | 0.577 ±0.2 % pass | 0.608 ±0.4 % pass | 0.608 ±0.2 % pass |
+| shootout-ctype | 0.027 ±0.7 % pass | 0.393 ±0.7 % pass | 0.414 ±2.0 % pass | 0.400 ±0.9 % pass |
+| shootout-ed25519 | 0.097 ±0.1 % pass | 0.698 ±0.4 % pass | 0.704 ±1.3 % pass | 0.731 ±2.4 % pass |
+| shootout-fib2 | 0.031 ±0.2 % pass | 0.565 ±0.8 % pass | 0.573 ±0.2 % pass | 0.519 ±0.0 % pass |
+| shootout-gimli | 0.065 ±0.2 % pass | 0.618 ±0.3 % pass | 0.604 ±0.4 % pass | 0.607 ±0.6 % pass |
+| shootout-heapsort | 0.019 ±0.3 % pass | 0.433 ±0.3 % pass | 0.430 ±0.2 % pass | 0.426 ±0.9 % pass |
+| shootout-keccak | 0.730 ±0.6 % pass | 0.731 ±0.6 % pass | 0.736 ±1.8 % pass | 0.732 ±1.0 % pass |
+| shootout-matrix | 0.087 ±1.8 % pass | 0.630 ±0.1 % pass | 0.596 ±0.5 % pass | 0.549 ±7.3 % pass |
+| shootout-memmove | 0.133 ±1.1 % pass | 0.923 ±0.2 % pass | 0.946 ±3.1 % pass | 0.939 ±0.3 % pass |
+| shootout-minicsv | 0.019 ±0.9 % pass | 0.472 ±0.6 % pass | 0.476 ±0.4 % pass | 0.458 ±0.3 % pass |
+| shootout-nestedloop | 0.018 ±3.1 % pass | 0.437 ±0.1 % pass | 0.417 ±1.1 % pass | 0.394 ±0.3 % pass |
+| shootout-random | 0.037 ±1.8 % pass | 0.943 ±0.0 % pass | 0.894 ±2.5 % pass | 0.860 ±0.5 % pass |
+| shootout-ratelimit | 0.095 ±0.6 % pass | 0.578 ±0.5 % pass | 0.540 ±0.6 % pass | 0.617 ±0.3 % pass |
+| shootout-seqhash | 0.209 ±1.3 % pass | 0.525 ±0.2 % pass | 0.531 ±0.3 % pass | 0.525 ±0.1 % pass |
+| shootout-sieve | 0.015 ±2.8 % pass | 0.369 ±0.0 % pass | 0.332 ±0.6 % pass | 0.297 ±0.4 % pass |
+| shootout-switch | 0.013 ±0.5 % pass | 0.581 ±0.6 % pass | 0.592 ±2.5 % pass | 0.568 ±0.6 % pass |
+| shootout-xblabla20 | 0.235 ±0.3 % pass | 0.573 ±0.1 % pass | 0.583 ±0.9 % pass | 0.576 ±0.9 % pass |
+| shootout-xchacha20 | 0.135 ±4.8 % pass | 0.460 ±0.1 % pass | 0.481 ±0.3 % pass | 0.465 ±1.1 % pass |
+| round trip | 0.043 ±0.4 % pass | 0.897 ±0.6 % pass | 0.902 ±0.1 % pass | 0.900 ±0.7 % pass |
+| geomean | 0.055 | 0.558 | 0.553 | 0.539 |
+
+Bar: met.
+
+The worst cell is memmove under GCC 16, 0.946 ±3.1 %. The round trip is 59.0 ns against WAMR's 65.7 ns under Clang
+(58.2 against 64.6 under GCC 16, 58.2 against 64.7 under GCC 14; 112 ns against 2'611 under MSVC and Wine) and, in
+instructions, 1'491 against 1'962 (0.760; GCC 16 0.782, GCC 14 0.781, MSVC 0.260 over WAMR's MSVC build,
+`benchmarks/baseline-instructions.json`). WAMR's fast interpreter under MSVC falls back to a switch, which the
+MSVC row's small ratios show; its keccak cell, the one MSVC cell near the others, is 0.730.
+
+### Run notes (2026-11-28, superseded by the bar above)
 
 The numbers below are generated from the committed raw runs, `benchmarks/results/2026-11-28/`: the
 full run (`run.json`, with the host→guest call rows of `benchmark.py calls`), and the guests measured
@@ -113,7 +164,9 @@ python3 -I scripts/benchmark.py report --json out/benchmark.json
 
 `merge` keeps, per guest, the measurement whose worst A/A spread is smaller, records which input each
 guest's numbers come from (`merged`), and computes the A/A verdicts and the bar again. `report` reads the
-instruction counts from `benchmarks/baseline-instructions.json`.
+instruction counts from `benchmarks/baseline-instructions.json`. Judged by today's `benchmark.py`, which holds every blocking cell
+and the round trip below 1.00, the block's bar reads "missed": the run predates Task 19b's tuning, and its
+geomean bar (0.7933) is the one the owner's ruling replaced.
 
 - **Background load.** The runner was pinned to core 2. From 10:00 another lane's builds (P6, arm64)
   shared the machine (load average 9–17 on 32 threads); before that it was 2–4. Nine guests whose A/A
@@ -126,8 +179,9 @@ instruction counts from `benchmarks/baseline-instructions.json`.
 - **Calls** are where the interpreter trails WAMR. micro-call takes 2.2× WAMR's time at 1.08× its
   instructions, so there the time goes to the call path's dependent loads and calls, which callgrind does
   not price; micro-call_indirect takes 2.7× at 1.57× its instructions, so it also does more work. The
-  host→guest round trip is 3.1× WAMR's (214 ns against 68 ns) at 2.1× its instructions (4'216 against
-  1'962, the `host-to-guest-call` row, which `instructions --compare` holds to 1 %).
+  host→guest round trip was then 3.1× WAMR's (214 ns against 68 ns) at 2.1× its instructions (4'216 against
+  1'962, the `host-to-guest-call` row, which `instructions --compare` holds to 1 %); the call-path work of
+  Task 19b took it to 0.897 of WAMR's time at 0.760 of its instructions (1'491), the bar above.
 - **IPC.** micro-loop's tail-call dispatch runs at 6.4 instructions per cycle (user-space
   `perf_event_open`, 2'000 iterations less 0, core 2, AMD Ryzen 9 9950X3D): 8.40 M instructions and
   1.31 M cycles per iteration, 3 branch misses; WAMR's fast interpreter runs 11.5 M instructions at 4.3.
@@ -166,9 +220,11 @@ instruction counts from `benchmarks/baseline-instructions.json`.
 <!-- benchmark:begin -->
 Measured 2026-11-28 on x86_64, 10 pairs per runner and guest, by `scripts/benchmark.py run`.
 
-**Bar** (geomean over the 19 shootout guests of the best dispatch over wamr-contour, at most 1.00): isoline-interpreter-tailcall at 0.7933, met.
-**Secondary target** (over 19 shootout guests, at most 1.25): isoline-interpreter-switch at 1.0338, met.
-**Secondary target** (over 19 shootout guests, at most 1.25): isoline-interpreter-switch-gcc at 2.0859, missed.
+**Bar** (every blocking row below 1.00 on each shootout guest and in the round trip, its ratio plus its A/A spread): missed.
+**Round trip**: not measured (`scripts/benchmark.py calls`); without it the bar is met nowhere.
+**Blocking row** isoline-interpreter-tailcall over wamr-contour: geomean 0.7933 over 19 shootout guests, worst shootout-fib2 at 1.6575 (+0.3 % A/A), missed in 5 of 19.
+**Published row** isoline-interpreter-switch over wamr-contour: geomean 1.0338 over 19 shootout guests, worst shootout-memmove at 1.6319 (+1.5 % A/A), published.
+**Published row** isoline-interpreter-switch-gcc over wamr-contour: geomean 2.0859 over 19 shootout guests, worst shootout-matrix at 4.0988 (+1.9 % A/A), published.
 
 Each cell is the median time per iteration (the median of t(N) - t(0), over the runner's own N, in parentheses), and its ratio over wamr-contour's.
 
@@ -251,34 +307,34 @@ t(0): process start, load, lowering and instantiation, the median over every gue
 
 callgrind's instruction count of one run() iteration (1 iteration less 0), and its ratio over wamr-contour's: deterministic, whatever the machine's load (`benchmark.py instructions`).
 
-| guest | isoline-interpreter-switch | isoline-interpreter-switch-gcc | isoline-interpreter-tailcall | isoline-reference | wamr-classic | wamr-contour |
-|---|---:|---:|---:|---:|---:|---:|
-| host-to-guest-call | 4'348 (2.22×) | 4'832 (2.46×) | 4'216 (2.15×) | 7'372 (3.76×) | 2'830 (1.44×) | 1'962 |
-| micro-call | 70'200'684 (1.17×) | 79'900'779 (1.33×) | 65'200'697 (1.08×) | 271'103'574 (4.51×) | 93'799'702 (1.56×) | 60'100'537 |
-| micro-call_indirect | 94'849'521 (1.60×) | 113'950'690 (1.93×) | 92'729'084 (1.57×) | 318'129'716 (5.38×) | 91'368'121 (1.54×) | 59'176'661 |
-| micro-float | 13'250'797 (1.91×) | 17'926'028 (2.59×) | 8'550'844 (1.23×) | 97'005'411 (14.01×) | 14'899'350 (2.15×) | 6'925'580 |
-| micro-loop | 14'375'658 (1.25×) | 16'025'763 (1.40×) | 8'400'671 (0.73×) | 177'728'574 (15.49×) | 22'648'834 (1.97×) | 11'475'513 |
-| micro-memory | 21'500'659 (1.52×) | 32'050'739 (2.27×) | 18'450'648 (1.31×) | 250'753'806 (17.75×) | 35'948'296 (2.54×) | 14'125'516 |
-| micro-simd | 44'995'171 | 59'918'528 | 32'457'687 | 95'874'071 | – | – |
-| shootout-ackermann | 229'885'135 (0.84×) | 255'901'554 (0.94×) | 217'364'517 (0.80×) | 1'145'578'315 (4.21×) | 400'365'223 (1.47×) | 272'313'878 |
-| shootout-base64 | 2'909'655 (1.27×) | 3'519'182 (1.53×) | 1'696'840 (0.74×) | 35'566'845 (15.51×) | 6'171'785 (2.69×) | 2'292'679 |
-| shootout-ctype | 38'050'582 (1.03×) | 49'900'595 (1.36×) | 25'700'594 (0.70×) | 481'602'558 (13.09×) | 98'699'317 (2.68×) | 36'800'483 |
-| shootout-ed25519 | 84'735'945 (1.49×) | 104'510'554 (1.84×) | 70'729'779 (1.25×) | 628'655'091 (11.07×) | 116'554'192 (2.05×) | 56'793'636 |
-| shootout-fib2 | 87'888'087 (1.00×) | 98'199'926 (1.12×) | 82'787'078 (0.94×) | 426'540'880 (4.86×) | 126'810'711 (1.45×) | 87'702'201 |
-| shootout-gimli | 36'328 (1.47×) | 41'387 (1.68×) | 21'943 (0.89×) | 510'258 (20.68×) | 59'506 (2.41×) | 24'670 |
-| shootout-heapsort | 70'582'886 (0.79×) | 98'968'186 (1.11×) | 53'979'769 (0.60×) | 896'533'580 (10.01×) | 171'123'563 (1.91×) | 89'555'598 |
-| shootout-keccak | 89'135 (1.56×) | 101'100 (1.77×) | 49'811 (0.87×) | 1'093'495 (19.14×) | 158'610 (2.78×) | 57'133 |
-| shootout-matrix | 141'921 (1.79×) | 218'647 (2.76×) | 130'133 (1.64×) | 1'300'621 (16.44×) | 151'444 (1.91×) | 79'121 |
-| shootout-memmove | 34'739'928 (1.17×) | 36'726'429 (1.24×) | 33'433'345 (1.13×) | 74'928'475 (2.52×) | 33'954'399 (1.14×) | 29'712'059 |
-| shootout-minicsv | 86'324 (0.77×) | 113'630 (1.01×) | 73'146 (0.65×) | 897'622 (7.99×) | 216'999 (1.93×) | 112'384 |
-| shootout-nestedloop | 127'622'344 (1.00×) | 195'311'266 (1.53×) | 120'522'321 (0.95×) | 1'343'370'071 (10.54×) | 245'974'570 (1.93×) | 127'455'746 |
-| shootout-random | 9'875'210 (1.55×) | 12'825'254 (2.01×) | 7'600'137 (1.19×) | 82'179'328 (12.89×) | 23'849'587 (3.74×) | 6'375'625 |
-| shootout-ratelimit | 3'573'020 (1.33×) | 4'490'007 (1.67×) | 2'663'009 (0.99×) | 38'939'767 (14.44×) | 5'618'153 (2.08×) | 2'696'021 |
-| shootout-seqhash | 119'188'374 (1.42×) | 153'369'974 (1.82×) | 83'821'994 (1.00×) | 1'560'155'449 (18.52×) | 183'761'450 (2.18×) | 84'221'892 |
-| shootout-sieve | 3'687'957 (0.72×) | 4'885'156 (0.95×) | 2'882'781 (0.56×) | 40'967'572 (7.98×) | 11'620'348 (2.26×) | 5'136'969 |
-| shootout-switch | 982'342 (0.64×) | 1'330'170 (0.86×) | 893'556 (0.58×) | 1'219'976'888 (793.11×) | 1'392'874'930 (905.51×) | 1'538'225 |
-| shootout-xblabla20 | 153'128 (1.33×) | 188'203 (1.64×) | 104'516 (0.91×) | 2'008'016 (17.51×) | 237'172 (2.07×) | 114'707 |
-| shootout-xchacha20 | 286'867 (1.32×) | 360'401 (1.66×) | 198'336 (0.91×) | 3'782'769 (17.45×) | 441'267 (2.04×) | 216'766 |
+| guest | isoline-interpreter-switch | isoline-interpreter-switch-gcc | isoline-interpreter-switch-msvc | isoline-interpreter-tailcall | isoline-interpreter-tailcall-gcc | isoline-interpreter-threaded | isoline-interpreter-threaded-gcc | isoline-interpreter-threaded-gcc14 | isoline-reference | wamr-classic | wamr-contour | wamr-contour-msvc |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| host-to-guest-call | 1'596 (0.81×) | 1'576 (0.80×) | 2'273 (1.16×) | 1'491 (0.76×) | 1'535 (0.78×) | 1'536 (0.78×) | 1'520 (0.77×) | 1'533 (0.78×) | 6'855 (3.49×) | 2'830 (1.44×) | 1'962 | 8'751 (4.46×) |
+| micro-call | 43'000'400 (0.72×) | 40'800'377 (0.68×) | 57'500'487 (0.96×) | 39'900'360 (0.66×) | 39'100'358 (0.65×) | 39'600'392 (0.66×) | 36'500'346 (0.61×) | 37'100'332 (0.62×) | 266'203'475 (4.43×) | 93'799'701 (1.56×) | 60'100'536 | 295'103'299 (4.91×) |
+| micro-call_indirect | 59'476'558 (1.01×) | 55'924'215 (0.95×) | 79'380'193 (1.34×) | 55'128'747 (0.93×) | 53'552'617 (0.90×) | 55'526'469 (0.94×) | 51'124'158 (0.86×) | 51'174'173 (0.86×) | 302'179'647 (5.11×) | 91'368'130 (1.54×) | 59'176'663 | 261'205'480 (4.41×) |
+| micro-float | 11'175'476 (1.61×) | 10'650'453 (1.54×) | 18'301'886 (2.64×) | 8'700'461 (1.26×) | 9'075'457 (1.31×) | 9'150'481 (1.32×) | 8'350'402 (1.21×) | 8'250'365 (1.19×) | 97'880'145 (14.13×) | 14'899'349 (2.15×) | 6'925'579 | 35'478'208 (5.12×) |
+| micro-loop | 11'200'376 (0.98×) | 10'675'355 (0.93×) | 15'375'485 (1.34×) | 8'550'329 (0.75×) | 8'425'381 (0.73×) | 9'250'368 (0.81×) | 8'075'346 (0.70×) | 8'050'356 (0.70×) | 179'378'470 (15.63×) | 22'648'833 (1.97×) | 11'475'512 | 51'427'842 (4.48×) |
+| micro-memory | 16'200'381 (1.15×) | 15'400'365 (1.09×) | 23'875'529 (1.69×) | 12'175'407 (0.86×) | 13'225'373 (0.94×) | 13'625'346 (0.96×) | 12'100'302 (0.86×) | 12'075'336 (0.85×) | 244'378'595 (17.30×) | 35'948'320 (2.54×) | 14'125'515 | 57'177'831 (4.05×) |
+| micro-simd | 36'607'386 | 42'780'473 | 69'881'646 | 31'932'372 | 38'867'989 | 34'894'827 | 41'155'431 | 41'716'766 | 96'498'928 | – | – | – |
+| shootout-ackermann | 138'358'777 (0.51×) | 130'735'371 (0.48×) | 175'182'048 (0.64×) | 129'693'817 (0.48×) | 124'141'222 (0.46×) | 127'603'823 (0.47×) | 117'202'517 (0.43×) | 119'629'922 (0.44×) | 1'130'691'694 (4.15×) | 400'365'220 (1.47×) | 272'313'881 | 1'556'499'987 (5.72×) |
+| shootout-base64 | 2'258'242 (0.98×) | 2'255'157 (0.98×) | 3'206'839 (1.40×) | 1'572'163 (0.69×) | 1'656'909 (0.72×) | 1'855'694 (0.81×) | 1'719'733 (0.75×) | 1'717'088 (0.75×) | 35'744'764 (15.59×) | 6'171'772 (2.69×) | 2'292'678 | 11'350'953 (4.95×) |
+| shootout-ctype | 30'100'372 (0.82×) | 29'750'342 (0.81×) | 44'350'369 (1.21×) | 21'300'365 (0.58×) | 22'950'334 (0.62×) | 25'050'277 (0.68×) | 22'950'294 (0.62×) | 22'900'329 (0.62×) | 479'752'872 (13.04×) | 98'699'310 (2.68×) | 36'800'511 | 190'302'903 (5.17×) |
+| shootout-ed25519 | 55'933'181 (0.98×) | 53'615'801 (0.94×) | 81'721'019 (1.44×) | 45'239'784 (0.80×) | 48'401'285 (0.85×) | 49'003'977 (0.86×) | 44'648'013 (0.79×) | 45'005'899 (0.79×) | 620'282'587 (10.92×) | 116'554'198 (2.05×) | 56'793'635 | 207'800'543 (3.66×) |
+| shootout-fib2 | 53'394'266 (0.61×) | 51'087'761 (0.58×) | 75'881'218 (0.87×) | 50'131'778 (0.57×) | 49'599'812 (0.57×) | 49'381'495 (0.56×) | 46'282'556 (0.53×) | 46'935'911 (0.54×) | 421'437'981 (4.81×) | 126'810'700 (1.45×) | 87'702'190 | 459'058'606 (5.23×) |
+| shootout-gimli | 28'603 (1.16×) | 27'438 (1.11×) | 37'180 (1.51×) | 20'974 (0.85×) | 21'146 (0.86×) | 23'667 (0.96×) | 20'739 (0.84×) | 20'716 (0.84×) | 514'192 (20.84×) | 59'504 (2.41×) | 24'668 | 108'526 (4.40×) |
+| shootout-heapsort | 48'678'433 (0.54×) | 47'231'976 (0.53×) | 77'618'898 (0.87×) | 38'845'636 (0.43×) | 41'272'103 (0.46×) | 41'667'944 (0.47×) | 36'855'249 (0.41×) | 36'732'583 (0.41×) | 887'955'411 (9.92×) | 171'123'528 (1.91×) | 89'555'597 | 545'700'986 (6.09×) |
+| shootout-keccak | 72'537 (1.27×) | 68'422 (1.20×) | 114'636 (2.01×) | 48'442 (0.85×) | 53'397 (0.93×) | 59'844 (1.05×) | 51'183 (0.90×) | 51'189 (0.90×) | 1'102'152 (19.29×) | 158'610 (2.78×) | 57'133 | 197'935 (3.46×) |
+| shootout-matrix | 84'254 (1.06×) | 76'156 (0.96×) | 126'179 (1.59×) | 68'693 (0.87×) | 73'278 (0.93×) | 70'914 (0.90×) | 62'260 (0.79×) | 62'162 (0.79×) | 1'246'007 (15.75×) | 151'444 (1.91×) | 79'121 | 289'752 (3.66×) |
+| shootout-memmove | 28'856'969 (0.97×) | 28'723'631 (0.97×) | 17'662'583 (0.59×) | 27'983'727 (0.94×) | 27'930'359 (0.94×) | 28'436'958 (0.96×) | 28'236'959 (0.95×) | 28'170'335 (0.95×) | 72'688'691 (2.45×) | 33'954'384 (1.14×) | 29'712'036 | 37'747'867 (1.27×) |
+| shootout-minicsv | 58'192 (0.52×) | 58'227 (0.52×) | 101'549 (0.90×) | 54'820 (0.49×) | 55'882 (0.50×) | 50'263 (0.45×) | 47'159 (0.42×) | 46'923 (0.42×) | 886'578 (7.89×) | 216'935 (1.93×) | 112'384 | 730'304 (6.50×) |
+| shootout-nestedloop | 89'588'988 (0.70×) | 87'189'025 (0.68×) | 146'312'244 (1.15×) | 77'722'299 (0.61×) | 84'011'189 (0.66×) | 75'900'093 (0.60×) | 69'455'617 (0.54×) | 69'155'647 (0.54×) | 1'293'892'258 (10.15×) | 245'974'576 (1.93×) | 127'455'745 | 734'489'360 (5.76×) |
+| shootout-random | 5'900'157 (0.93×) | 6'175'164 (0.97×) | 9'274'963 (1.45×) | 4'650'138 (0.73×) | 4'825'147 (0.76×) | 4'850'108 (0.76×) | 4'775'123 (0.75×) | 4'750'103 (0.75×) | 82'954'341 (13.01×) | 23'849'572 (3.74×) | 6'375'610 | 32'528'496 (5.10×) |
+| shootout-ratelimit | 2'716'017 (1.01×) | 2'546'019 (0.94×) | 4'225'058 (1.57×) | 2'020'032 (0.75×) | 2'133'006 (0.79×) | 2'286'013 (0.85×) | 1'991'011 (0.74×) | 2'001'013 (0.74×) | 38'702'775 (14.36×) | 5'618'160 (2.08×) | 2'696'021 | 11'543'598 (4.28×) |
+| shootout-seqhash | 94'892'843 (1.13×) | 88'962'171 (1.06×) | 234'667'980 (2.79×) | 67'973'434 (0.81×) | 70'320'322 (0.83×) | 78'896'622 (0.94×) | 67'984'221 (0.81×) | 67'946'244 (0.81×) | 1'552'434'396 (18.43×) | 183'761'449 (2.18×) | 84'221'891 | 561'715'720 (6.67×) |
+| shootout-sieve | 2'477'915 (0.48×) | 2'441'454 (0.48×) | 4'944'943 (0.96×) | 2'291'212 (0.45×) | 2'485'626 (0.48×) | 2'094'029 (0.41×) | 1'926'083 (0.37×) | 1'899'745 (0.37×) | 40'452'351 (7.87×) | 11'620'335 (2.26×) | 5'136'956 | 34'079'801 (6.63×) |
+| shootout-switch | 661'201 (0.43×) | 665'034 (0.43×) | 1'229'171 (0.80×) | 618'701 (0.40×) | 672'782 (0.44×) | 553'000 (0.36×) | 525'932 (0.34×) | 522'085 (0.34×) | 1'229'742'357 (799.46×) | 1'392'874'930 (905.51×) | 1'538'225 | 10'527'271 (6.84×) |
+| shootout-xblabla20 | 119'796 (1.04×) | 113'090 (0.99×) | 191'213 (1.67×) | 86'439 (0.75×) | 92'749 (0.81×) | 100'001 (0.87×) | 86'723 (0.76×) | 86'737 (0.76×) | 2'004'066 (17.47×) | 237'171 (2.07×) | 114'707 | 425'732 (3.71×) |
+| shootout-xchacha20 | 227'750 (1.05×) | 214'567 (0.99×) | 305'674 (1.41×) | 164'017 (0.76×) | 168'978 (0.78×) | 189'644 (0.87×) | 164'572 (0.76×) | 164'538 (0.76×) | 3'774'749 (17.41×) | 441'268 (2.04×) | 216'768 | 810'514 (3.74×) |
 
 
 The flag table of every C and C++ build: `-O2` `-DNDEBUG` `-fno-lto` `-fPIE` `-U_FORTIFY_SOURCE` `-D_FORTIFY_SOURCE=3` `-fstack-protector-strong` `-fstack-clash-protection` `-fcf-protection` `-pie` `-Wl,-z,relro` `-Wl,-z,now`.
