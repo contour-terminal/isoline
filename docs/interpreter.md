@@ -620,29 +620,30 @@ run of Task 19b, Step 4.
 **Instructions** (callgrind, ratio over wamr-contour; the MSVC row over wamr-contour-msvc, counted by `perf`
 under Wine), every cell at most 0.95: `benchmarks/baseline-instructions.json`, re-measured on 2026-11-29 after
 the multiply-add fix (`benchmark.py instructions --compare`, stamped trees), which moved only the round trip of
-the GCC 14 and MSVC rows:
+the GCC 14 and MSVC rows; the MSVC row again once MSVC inlines every body too (`__forceinline`, the forced-body
+row), which in wall time took keccak from 1.00-1.07 of wamr-contour-msvc to 0.72:
 
 | Guest | tailcall, Clang | tailcall, GCC 16 | threaded, GCC 14 | switch, MSVC (Wine) |
 |---|---|---|---|---|
-| ackermann | 0.484 | 0.488 | 0.473 | 0.154 |
-| base64 | 0.686 | 0.723 | 0.749 | 0.364 |
-| ctype | 0.579 | 0.624 | 0.622 | 0.286 |
-| ed25519 | 0.815 | 0.871 | 0.812 | 0.453 |
-| fib2 | 0.577 | 0.592 | 0.563 | 0.200 |
-| gimli | 0.849 | 0.857 | 0.839 | 0.440 |
-| heapsort | 0.434 | 0.461 | 0.410 | 0.166 |
-| keccak | 0.848 | 0.935 | 0.896 | 0.613 |
-| matrix | 0.868 | 0.926 | 0.786 | 0.494 |
-| memmove | 0.942 | 0.940 | 0.948 | 0.475 |
-| minicsv | 0.489 | 0.503 | 0.423 | 0.146 |
-| nestedloop | 0.610 | 0.659 | 0.543 | 0.223 |
-| random | 0.729 | 0.757 | 0.745 | 0.362 |
-| ratelimit | 0.756 | 0.800 | 0.751 | 0.391 |
-| seqhash | 0.807 | 0.835 | 0.807 | 0.520 |
-| sieve | 0.446 | 0.484 | 0.370 | 0.144 |
-| switch | 0.402 | 0.437 | 0.339 | 0.121 |
-| xblabla20 | 0.755 | 0.810 | 0.757 | 0.465 |
-| xchacha20 | 0.758 | 0.781 | 0.761 | 0.471 |
-| host→guest round trip | 0.891 | 0.941 | 0.945 | 0.341 |
-| **worst** | **0.942** | **0.941** | **0.948** | **0.613** |
+| ackermann | 0.484 | 0.488 | 0.473 | 0.121 |
+| base64 | 0.686 | 0.723 | 0.749 | 0.283 |
+| ctype | 0.579 | 0.624 | 0.622 | 0.233 |
+| ed25519 | 0.815 | 0.871 | 0.812 | 0.404 |
+| fib2 | 0.577 | 0.592 | 0.563 | 0.176 |
+| gimli | 0.849 | 0.857 | 0.839 | 0.343 |
+| heapsort | 0.434 | 0.461 | 0.410 | 0.142 |
+| keccak | 0.848 | 0.935 | 0.896 | 0.580 |
+| matrix | 0.868 | 0.926 | 0.786 | 0.434 |
+| memmove | 0.942 | 0.940 | 0.948 | 0.468 |
+| minicsv | 0.489 | 0.503 | 0.423 | 0.140 |
+| nestedloop | 0.610 | 0.659 | 0.543 | 0.199 |
+| random | 0.729 | 0.757 | 0.745 | 0.285 |
+| ratelimit | 0.756 | 0.800 | 0.751 | 0.369 |
+| seqhash | 0.807 | 0.835 | 0.807 | 0.418 |
+| sieve | 0.446 | 0.484 | 0.370 | 0.145 |
+| switch | 0.402 | 0.437 | 0.339 | 0.117 |
+| xblabla20 | 0.755 | 0.810 | 0.757 | 0.450 |
+| xchacha20 | 0.758 | 0.781 | 0.761 | 0.378 |
+| host→guest round trip | 0.891 | 0.941 | 0.945 | 0.284 |
+| **worst** | **0.942** | **0.941** | **0.948** | **0.580** |
 <!-- interpreter-performance:end -->
