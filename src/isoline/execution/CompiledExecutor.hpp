@@ -65,12 +65,13 @@ enum class ExecutorError : uint8_t
 
 /// The frame rule of the compiled backend of @p architecture.
 /// @param architecture The architecture.
-/// @return The rule; nullopt where no backend generates code (compiler::machine::targetRows()).
+/// @return The rule; nullopt where the compiled engine offers no backend
+/// (compiler::machine::offeredTargetRowOf()).
 [[nodiscard]] std::optional<compiler::machine::FrameRule> frameRuleOf(
     compiler::machine::Architecture architecture) noexcept;
 
 /// The frame rule of the compiled backend of this host's architecture.
-/// @return The rule; nullopt where no backend runs (compiler::machine::targetRows()).
+/// @return The rule; nullopt where no backend is offered (compiler::machine::offeredTargetRowOf()).
 [[nodiscard]] std::optional<compiler::machine::FrameRule> hostFrameRule() noexcept;
 
 /// Runs compiled code (CompiledModuleCode) behind runtime::ICodeExecutor, with the published contract of

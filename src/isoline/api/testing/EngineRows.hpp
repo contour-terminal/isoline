@@ -88,7 +88,7 @@ inline constexpr auto EngineRowTable = std::to_array<EngineRow>({
 {
     auto const* const engine = engines::rowOf(row.engine);
     if (engine->compile == engines::CompileUse::Compiled)
-        return compiler::machine::targetRowOf(HostArchitecture) != nullptr;
+        return compiler::machine::offeredTargetRowOf(HostArchitecture) != nullptr;
     return engine->dispatch == engines::DispatchUse::None || interpreter::isAvailable(row.dispatch);
 }
 

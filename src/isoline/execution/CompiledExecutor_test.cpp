@@ -918,7 +918,7 @@ TEST_CASE("Contract.executorDescribesItself")
     REQUIRE(rule.has_value());
     CHECK(rule->bytesPerStackValue == isoline::compiler::x86_64::X64FrameRule.bytesPerStackValue);
     CHECK(rule->frameOverhead == isoline::compiler::x86_64::X64FrameRule.frameOverhead);
-    // An architecture without a backend's row has none (Arm64's, until P6 adds it).
+    // A backend the engine withholds has none (Arm64's, until P6 Task 13 offers it).
     CHECK_FALSE(isoline::execution::frameRuleOf(isoline::compiler::machine::Architecture::Arm64).has_value());
     class RefusingCodeMemory final: public isoline::execution::ICodeMemory
     {

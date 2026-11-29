@@ -23,17 +23,26 @@ namespace isoline::compiler::machine
 /// What a backend's factory makes of a description: its target, or why it cannot serve the description.
 using TargetOutcome = std::expected<std::unique_ptr<ITarget const>, CompileError>;
 
-/// One compiled backend: the architecture it generates code for, its published frame rule, and the factory
-/// of its target.
+/// Whether the compiled engine offers a backend: a backend whose operations are not all selected yet
+/// compiles, and its own suites execute its code, but an engine on its host reports no backend.
+enum class EngineOffer : uint8_t
+{
+    Withheld, ///< Not offered yet: arm64 until P6 Task 13, while Tasks 10 and 11 add the last operations.
+    Offered,  ///< The compiled engine uses it on its host.
+};
+
+/// One compiled backend: the architecture it generates code for, its published frame rule, whether the
+/// engine offers it, and the factory of its target.
 struct TargetRow
 {
     Architecture architecture = Architecture::X64; ///< The architecture.
+    EngineOffer engine = EngineOffer::Withheld;    ///< Whether the compiled engine uses it.
     FrameRule frameRule {}; ///< Its backend's bound on a native frame (ITarget::frameRule()).
     /// The backend's target for @p description, whose architecture is the row's.
     TargetOutcome (*create)(TargetDescription const& description) = nullptr;
 };
 
-/// Every compiled backend, in Architecture order: x86-64's (P5); P6 appends arm64's.
+/// Every compiled backend, in Architecture order: x86-64's (P5), arm64's (P6, Withheld until Task 13).
 /// @return The rows.
 [[nodiscard]] std::span<TargetRow const> targetRows() noexcept;
 
@@ -42,10 +51,15 @@ struct TargetRow
 /// @return Its row; null where no backend generates code for it.
 [[nodiscard]] TargetRow const* targetRowOf(std::optional<Architecture> architecture) noexcept;
 
+/// The backend the compiled engine runs on @p architecture: targetRowOf()'s, where it is Offered.
+/// @param architecture The architecture; none for one the compiler does not describe.
+/// @return Its row; null where no backend is offered for it.
+[[nodiscard]] TargetRow const* offeredTargetRowOf(std::optional<Architecture> architecture) noexcept;
+
 /// The target for @p description, from its architecture's row.
 /// @param description What to generate code for.
-/// @return The target; UnsupportedTarget for an architecture without a row, or the row's own refusal (an ABI
-///         its backend has no host convention for).
+/// @return The target; or the row's own refusal (an ABI its backend has no host convention for). Every
+///         Architecture has a row (Require).
 [[nodiscard]] TargetOutcome createTarget(TargetDescription const& description);
 
 } // namespace isoline::compiler::machine

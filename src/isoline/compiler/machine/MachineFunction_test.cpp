@@ -210,7 +210,8 @@ TEST_CASE("MachineFunction.framesKeepTheStackAtEveryCall")
                               isoline::compiler::machine::StackRule { .alignment = 0,
                                                                       .returnAddressBytes = 8,
                                                                       .savedRegisterBytes = { 8, 16 },
-                                                                      .framePointerBytes = 8 },
+                                                                      .framePointerBytes = 8,
+                                                                      .saveAreaAlignment = 1 },
                               unaligned,
                               10,
                               frame(32, 0, 0, 16))));

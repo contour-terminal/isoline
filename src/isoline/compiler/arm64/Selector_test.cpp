@@ -63,7 +63,6 @@ using isoline::compiler::arm64::testing::instructionsOf;
 using isoline::compiler::arm64::testing::namesOf;
 using isoline::compiler::arm64::testing::SelectedInstruction;
 using isoline::compiler::arm64::testing::SelectionOptions;
-using isoline::compiler::arm64::testing::SelectionTarget;
 using isoline::compiler::arm64::testing::selectOf;
 using isoline::compiler::arm64::testing::trySelect;
 using isoline::compiler::intermediate::Operation;
@@ -427,6 +426,23 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::BitTestBranch: return { { "Tbz", "Tbnz" }, { "B" } };
         case EmitterKind::ZeroTestBranch: return { { "CbzW", "CbzX", "CbnzW", "CbnzX" }, { "B" } };
         case EmitterKind::CompareBranch: return { { "BCond" }, { "B" } };
+        case EmitterKind::LoadContext: return { { "LdrX" } };
+        case EmitterKind::StoreContext: return { { "StrX" } };
+        case EmitterKind::Poll: return { { "Poll" } };
+        case EmitterKind::PollStored: return { { "PollStored" } };
+        case EmitterKind::EntryPoll:
+        case EmitterKind::EntryCharge: return { { "Entry" } };
+        case EmitterKind::EnterFrame:
+            return { { "SubsImmediateW" }, { "SubsImmediateX", "SubsX" }, { "TrapIf" } };
+        case EmitterKind::LeaveFrame: return { { "AddImmediateW" }, { "AddImmediateX", "AddX" } };
+        case EmitterKind::Call: return { { "CallDirect" } };
+        case EmitterKind::CallImport: return { { "CallDispatched" }, { "RestoreInstanceContext" } };
+        case EmitterKind::CallStub: return { { "CallStub" }, { "TrapIfPending" } };
+        case EmitterKind::TrapIf: return { { "TrapIf" } };
+        case EmitterKind::TrapIfSubject: return { { "TrapIfSubject" } };
+        case EmitterKind::Switch: return { { "Switch" } };
+        case EmitterKind::Return: return { { "Return" } };
+        case EmitterKind::Trap: return { { "Trap" } };
         default: return { { form } };
     }
 }
@@ -442,7 +458,23 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::CompareSelect:
         case EmitterKind::BitTestBranch:
         case EmitterKind::ZeroTestBranch:
-        case EmitterKind::CompareBranch: return emitters::special(emitter.kind);
+        case EmitterKind::CompareBranch:
+        case EmitterKind::LoadContext:
+        case EmitterKind::StoreContext:
+        case EmitterKind::Poll:
+        case EmitterKind::PollStored:
+        case EmitterKind::EntryPoll:
+        case EmitterKind::EnterFrame:
+        case EmitterKind::EntryCharge:
+        case EmitterKind::LeaveFrame:
+        case EmitterKind::Call:
+        case EmitterKind::CallImport:
+        case EmitterKind::CallStub:
+        case EmitterKind::TrapIf:
+        case EmitterKind::TrapIfSubject:
+        case EmitterKind::Switch:
+        case EmitterKind::Return:
+        case EmitterKind::Trap: return emitters::special(emitter.kind);
         case EmitterKind::FloatConstant:
         case EmitterKind::UnaryPair:
         case EmitterKind::ArithmeticImmediate:
@@ -460,6 +492,107 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::Extend: return emitters::extend(emitter.form, emitter.parameter);
         default: return emitters::of(emitter.kind, emitter.form);
     }
+}
+
+/// @p function's first instruction of @p from turned into @p to with @p immediates and no result: an effect
+/// no translation emits yet (a trap-if is division's, Task 10, and a table's, Task 11).
+void retyped(isoline::compiler::intermediate::Function& function,
+             Operation from,
+             Operation to,
+             std::vector<uint64_t> immediates)
+{
+    auto builder = isoline::compiler::intermediate::Builder { function };
+    for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+    {
+        auto& instruction = function.instruction(index);
+        if (instruction.operation != from)
+            continue;
+        instruction.operation = to;
+        instruction.results.count = 0;
+        builder.replaceImmediates(index, immediates);
+        return;
+    }
+    FAIL("no instruction to retype");
+}
+
+/// One example per row of the frame's, the polls', the calls', the traps' and the switch's: translated as
+/// they are, frame and all.
+std::vector<Example> frameExamples()
+{
+    using isoline::binary::testing::ModuleBuilder;
+    auto const none = SelectionOptions { .frame = FrameRewrite::None };
+    auto result = std::vector<Example> {};
+    auto const deterministic = [&] {
+        auto options = none;
+        options.translation.mode = isoline::runtime::ExecutionMode::Deterministic;
+        return options;
+    };
+    // The entry's poll and charge, a loop's poll on the countdown, the return.
+    result.push_back(
+        { "loop", moduleOf(I32, I32, code({ { 0x03, 0x40, 0x0C, 0x00, 0x0B } })), deterministic() });
+    // A loop's poll on the stored countdown (Production keeps no countdown in a register).
+    result.push_back(
+        { "loop, production", moduleOf(I32, I32, code({ { 0x03, 0x40, 0x0C, 0x00, 0x0B } })), none });
+    // A direct call: the callee charges its frame and gives it back.
+    {
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType { .params = {}, .results = {} })
+            .function(0, {}, code({ { 0x10, 0x01 } }))
+            .function(0, {}, code({}));
+        result.push_back({ "call", builder, deterministic() });
+    }
+    // A call of an import, through its dispatch row.
+    {
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType { .params = { I32 }, .results = { I32 } })
+            .importFunction("host", "f", 0)
+            .function(0, {}, code({ localGet(0), { 0x10, 0x00 } }));
+        result.push_back({ "call import", builder, none });
+    }
+    // A stub: memory.grow.
+    {
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType { .params = { I32 }, .results = { I32 } })
+            .memory(isoline::binary::Limits { .min = 1, .max = std::nullopt })
+            .function(0, {}, code({ localGet(0), { 0x40, 0x00 } }));
+        result.push_back({ "memory.grow", builder, none });
+    }
+    // A switch, a trap.
+    result.push_back(
+        { "br_table",
+          moduleOf(I32,
+                   I32,
+                   code({ { 0x02, 0x40, 0x02, 0x40 }, localGet(0), { 0x0E, 0x01, 0x00, 0x01, 0x0B, 0x0B } })),
+          none });
+    result.push_back({ "unreachable", moduleOf(I32, I32, code({ { 0x00 } })), none });
+    // A poll and a charge away from the entry (its poll's site another), which the body runs.
+    auto awayFromEntry = deterministic();
+    awayFromEntry.rewrite = [](isoline::compiler::intermediate::Function& function) {
+        auto builder = isoline::compiler::intermediate::Builder { function };
+        for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+            if (function.instruction(index).operation == Operation::PollStored)
+            {
+                builder.replaceImmediates(
+                    index,
+                    std::array { uint64_t { std::to_underlying(isoline::runtime::PollSite::LoopBackEdge) } });
+                return;
+            }
+    };
+    result.push_back({ "poll and charge in the body", moduleOf(I32, I32, code({})), awayFromEntry });
+    // The trap-ifs, from IR no operation with rows translates to yet.
+    auto trapIf = none;
+    trapIf.rewrite = [](isoline::compiler::intermediate::Function& function) {
+        retyped(function, Operation::I32Eqz, Operation::TrapIf, { 3 });
+    };
+    result.push_back({ "trap if", moduleOf(I32, I32, code({ localGet(0), { 0x45 }, drop() })), trapIf });
+    auto trapIfSubject = none;
+    trapIfSubject.rewrite = [](isoline::compiler::intermediate::Function& function) {
+        retyped(function, Operation::I32Add, Operation::TrapIfSubject, { 3 });
+    };
+    result.push_back({ "trap if, subject",
+                       moduleOf(I32, I32, code({ localGet(0), localGet(1), { 0x6A }, drop() })),
+                       trapIfSubject });
+    return result;
 }
 
 /// NZCV after a comparison of two floats in @p order (fcmp's): less, equal, greater, or unordered.
@@ -618,6 +751,7 @@ TEST_CASE("Arm64Selector.everyRowIsExercised")
         isoline::compiler::registerallocation::LinearScanAllocator { isoline::compiler::CompileLimits {} };
     auto all = numericExamples();
     std::ranges::move(foldingExamples(), std::back_inserter(all));
+    std::ranges::move(frameExamples(), std::back_inserter(all));
     for (auto const& example: all)
     {
         INFO(example.name);
@@ -637,14 +771,13 @@ TEST_CASE("Arm64Selector.everyRowIsExercised")
                                           [&](std::string_view name) { return contains(names, name); }));
         }
         // What selection emits, the register allocator takes: arm64's constraints are its rows'.
-        auto const target =
-            SelectionTarget { isoline::compiler::arm64::testing::descriptionOf(example.options.features) };
+        auto const target = isoline::compiler::arm64::testing::targetOf(
+            isoline::compiler::arm64::testing::descriptionOf(example.options.features));
         auto& function = *selected->function;
-        auto const cancellation = isoline::compiler::CompileCancellation {};
         auto const frame = allocator.allocate(function,
                                               target,
                                               selected->translated->module->frameCost(0),
-                                              cancellation,
+                                              isoline::compiler::arm64::testing::neverInterrupted,
                                               selected->translated->memory);
         REQUIRE(frame.has_value());
         CHECK(isoline::compiler::machine::verifyAllocatedMachineFunction(function, target).has_value());
@@ -1010,20 +1143,12 @@ TEST_CASE("Arm64Selector.pendingOperationsAreRefused")
         REQUIRE_FALSE(selected.has_value());
         CHECK(selected.error().code == CompileErrorCode::UnsupportedTarget);
     }
-    SECTION("the frame and the return, which are Task 9's")
-    {
-        auto const selected =
-            trySelect(moduleOf(I32, I32, code({})), SelectionOptions { .frame = FrameRewrite::None });
-        REQUIRE_FALSE(selected.has_value());
-        CHECK(selected.error().code == CompileErrorCode::UnsupportedTarget);
-    }
-    SECTION("an argument on the stack")
+    SECTION("an argument on the stack is loaded from the caller's frame")
     {
         auto const module = isoline::compiler::translation::testing::oneFunction(
             FuncType { .params = std::vector<ValueType>(9, I64), .results = {} }, {}, code({}));
-        auto const selected = trySelect(module);
-        REQUIRE_FALSE(selected.has_value());
-        CHECK(selected.error().code == CompileErrorCode::UnsupportedTarget);
+        auto const selected = selectOf(module);
+        CHECK(contains(namesOf(*selected->function), "LoadIncomingGeneral"));
     }
     SECTION("eight arguments arrive in registers")
     {
@@ -1033,6 +1158,40 @@ TEST_CASE("Arm64Selector.pendingOperationsAreRefused")
         REQUIRE(selected.has_value());
         CHECK(named(instructionsOf(*(*selected)->function), "OrrX").size() == 8);
     }
+}
+
+TEST_CASE("Arm64Instructions.callRowsAtRunTime")
+{
+    // The layouts and rows PseudoTable's call rows are built with, derived again at run time: they agree with
+    // the constants.
+    namespace arm64 = isoline::compiler::arm64;
+    namespace rows = arm64::pseudoRows;
+    using isoline::compiler::machine::OperandRole;
+    using isoline::compiler::machine::RegisterClass;
+    auto const lead = std::array { arm64::detail::NotRead };
+    auto const layout = rows::wasmCall(lead.size());
+    CHECK(layout.size() == rows::DirectLayout.size());
+    CHECK(rows::StubLayout.results == rows::Host.integerResults.size());
+    CHECK(rows::StubLayout.result(0) == rows::StubLayout.clobber() + 1);
+    // A result's position is its register's among the row's results, General then Float; none for another.
+    CHECK(arm64::resultIndexOf(rows::Internal, rows::Internal.integerResults[1]) == 1);
+    CHECK(arm64::resultIndexOf(rows::Internal, rows::Internal.floatResults[0])
+          == rows::Internal.integerResults.size());
+    CHECK_FALSE(
+        arm64::resultIndexOf(rows::Internal, arm64::physical(arm64::GeneralRegister::X19)).has_value());
+    auto const direct = arm64::detail::callRows<rows::DirectLayout.size()>(layout, lead, rows::Internal);
+    CHECK(std::ranges::equal(direct, rows::CallDirect));
+    auto const stub = arm64::detail::callRows<rows::StubLayout.size()>(rows::StubLayout, lead, rows::Host);
+    CHECK(std::ranges::equal(stub, rows::CallStub));
+    // A layout without argument positions passes none of its row's argument registers.
+    auto const pollLead = std::array { arm64::detail::general(OperandRole::UseDef), arm64::detail::NotRead };
+    auto const poll =
+        arm64::detail::callRows<rows::PollLayout.size()>(rows::PollLayout, pollLead, rows::Host);
+    CHECK(std::ranges::equal(poll, rows::Poll));
+    CHECK(arm64::detail::general(OperandRole::Use).registerClass == RegisterClass::General);
+    CHECK(arm64::detail::ofClass(OperandRole::Def, RegisterClass::Float).registerClass
+          == RegisterClass::Float);
+    CHECK(arm64::detail::fixedTo(OperandRole::Use, arm64::physical(arm64::GeneralRegister::X8)).fixed == 8);
 }
 
 TEST_CASE("Arm64Instructions.constraintsFollowTheRows")
@@ -1304,7 +1463,7 @@ TEST_CASE("Arm64Selector.argumentsArriveInTheirRegisters")
     for (auto const index: entry)
     {
         auto const name = isoline::compiler::arm64::opcodeName(function.instruction(index).opcode);
-        if (name == "B")
+        if (name == "B" || name == "Entry")
             continue;
         auto const operands = function.operands(index);
         auto const& source = std::get<isoline::compiler::machine::RegisterOperand>(operands.back());
@@ -1455,7 +1614,7 @@ TEST_CASE("Arm64Selector.emittersPlaceTheirOperands")
             auto selected = selectOf(moduleOf(I32, I32, code({ entry.constant, drop() })));
             auto instructions = instructionsOf(*selected->function);
             std::erase_if(instructions, [](SelectedInstruction const& instruction) {
-                return instruction.name == "OrrX" || instruction.name == "B";
+                return instruction.name == "OrrX" || instruction.name == "B" || instruction.name == "Entry";
             });
             INFO(joined(namesOf(*selected->function)));
             REQUIRE(instructions.size() == entry.forms.size());

@@ -23,6 +23,8 @@
 namespace isoline::compiler::arm64
 {
 
+class IPseudoExpander;
+
 /// How a conditional branch is emitted.
 enum class BranchForm : uint8_t
 {
@@ -53,11 +55,14 @@ struct BranchLayout
 /// @param function The function, allocated: physical registers, its moves set.
 /// @param order Its block layout; every block a branch reaches is laid out.
 /// @param memory What the layout and the passes allocate from.
+/// @param lowering What sizes the frame's pseudo-instructions, as the encoder emits them; null for a
+///                 function without any.
 /// @return The layout; or InternalVerificationFailed (pass "branch-layout") for a relaxable b.al or b.nv,
 ///         whose inversion would never branch (the selector emits b for an unconditional branch).
 [[nodiscard]] std::expected<BranchLayout, CompileError> layoutBranches(
     machine::MachineFunction const& function,
     machine::BlockOrder const& order,
-    std::pmr::memory_resource& memory);
+    std::pmr::memory_resource& memory,
+    IPseudoExpander* lowering = nullptr);
 
 } // namespace isoline::compiler::arm64

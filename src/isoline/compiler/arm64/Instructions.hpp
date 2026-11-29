@@ -25,13 +25,17 @@
 #include <utility>
 
 #include <isoline/compiler/arm64/Encoder.hpp>
+#include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/Registers.hpp>
+#include <isoline/compiler/machine/Target.hpp>
 
 namespace isoline::compiler::arm64
 {
 
-/// arm64's pseudo-instructions, each expanded into encoding rows (Expansion.hpp). Their operands, by
-/// position, are documented per enumerator.
+/// arm64's pseudo-instructions, each expanded into encoding rows (Expansion.hpp, and the frame, poll and call
+/// sequences of Lowering.hpp). Their operands, by position, are documented per enumerator; their constraints
+/// are PseudoTable's.
 enum class Pseudo : uint8_t
 {
     /// A General Def, then the constant (an Immediate, its bits), then its OperandWidth (an Immediate): the
@@ -40,10 +44,46 @@ enum class Pseudo : uint8_t
     /// The bytes to allocate below sp (an Immediate, a multiple of 16): one sub, or past ProbePageBytes the
     /// probe loop that touches every page on the way down.
     AllocateStack,
+    /// The function's entry, first in its entry block, read by the prologue, which runs it before the frame
+    /// is allocated: whether the FunctionEntry poll runs (an Immediate, 0 or 1), whether the frame is charged
+    /// (0 or 1), and its cost. It emits nothing where it stands.
+    Entry,
+    /// A General Def from an incoming stack argument: its offset above the caller's sp (an Immediate).
+    LoadIncomingGeneral,
+    /// A Float Def from an incoming stack argument: its offset above the caller's sp (an Immediate).
+    LoadIncomingFloat,
+    /// The poll fast path on its countdown (a General UseDef) at its site (an Immediate), the slow path out
+    /// of line; then the host convention's clobbers (its slow path calls a stub).
+    Poll,
+    /// The poll fast path on the stored countdown at its site (an Immediate); then the host's clobbers.
+    PollStored,
+    /// On a condition (an Immediate) of the flags before it, to a trap site of its code (an Immediate).
+    TrapIf,
+    /// TrapIf, the site also storing its General Use as the trap's subject.
+    TrapIfSubject,
+    /// A stub's status (a General Use, all 32 bits) other than StubSucceeded leaves through the trap exit.
+    TrapIfPending,
+    /// Terminator: to a trap site of its code (an Immediate).
+    Trap,
+    /// Terminator: on an I32 Use, through a jump table of count + 1 entries to one of its labels: the count
+    /// (an Immediate), the Spectre guard (an Immediate), the fallback's label, then each target's.
+    Switch,
+    /// Terminator: the epilogue and ret, reading the internal result registers: x0, x1, v0, v1 (each a Use,
+    /// or an Immediate where the function returns less).
+    Return,
+    /// A call of a function of the module: its code index (an Immediate), then CallLayout's operands.
+    CallDirect,
+    /// A call through a dispatch row (a Use in x9) of function address (a Use in x10): compiled code, or the
+    /// host-call path; then CallLayout's operands, then its signature's types as Immediates.
+    CallDispatched,
+    /// A call of a runtime stub, by its row (an Immediate), under the host convention: CallLayout's operands.
+    CallStub,
+    /// x27 from its General Use, after a call that may have set another instance's.
+    RestoreInstanceContext,
 };
 
 /// The last Pseudo enumerator.
-inline constexpr auto LastPseudo = Pseudo::AllocateStack;
+inline constexpr auto LastPseudo = Pseudo::RestoreInstanceContext;
 
 /// How many pseudo-instructions there are.
 inline constexpr auto PseudoCount = static_cast<std::size_t>(LastPseudo) + 1;
@@ -194,24 +234,221 @@ static_assert(
     }(),
     "every EncodingTable row with a memory operand must load (ld…) or store (st…), and only those load");
 
+/// Where a call's operands lie, by position: its leading operands, then one per argument register of its
+/// convention (General, then Float when the call passes floats), the result area's pointer (x8) when its
+/// convention has one, then its clobber set (one ClobberOperand naming the convention, forEachClobbered()),
+/// then one per result register of its convention (General, then Float when the call returns floats), an
+/// Immediate where the call has no result in it.
+struct CallLayout
+{
+    std::size_t lead = 0;          ///< How many leading operands (the target, the row, the address).
+    std::size_t arguments = 0;     ///< How many argument positions follow them.
+    std::size_t resultPointer = 0; ///< 1 where the result area's pointer has a position, else 0.
+    std::size_t results = 0;       ///< How many result positions follow the clobber set.
+
+    /// The position of argument register @p index (General first, then Float).
+    [[nodiscard]] constexpr std::size_t argument(std::size_t index) const noexcept { return lead + index; }
+
+    /// The position of the result area's pointer (Require: resultPointer is 1).
+    [[nodiscard]] constexpr std::size_t pointer() const noexcept { return lead + arguments; }
+
+    /// The position of the clobber set.
+    [[nodiscard]] constexpr std::size_t clobber() const noexcept { return lead + arguments + resultPointer; }
+
+    /// The position of result register @p index (General first, then Float).
+    [[nodiscard]] constexpr std::size_t result(std::size_t index) const noexcept
+    {
+        return clobber() + 1 + index;
+    }
+
+    /// How many operands the call has before any trailing Immediates.
+    [[nodiscard]] constexpr std::size_t size() const noexcept { return clobber() + 1 + results; }
+};
+
+namespace detail
+{
+    /// A row at a position that is not read: an Immediate's or a label's.
+    inline constexpr auto NotRead = machine::OperandConstraint {};
+
+    /// An operand of @p role in @p registerClass.
+    constexpr machine::OperandConstraint ofClass(machine::OperandRole role,
+                                                 machine::RegisterClass registerClass) noexcept
+    {
+        return machine::OperandConstraint { .role = role, .registerClass = registerClass };
+    }
+
+    /// A General operand of @p role.
+    constexpr machine::OperandConstraint general(machine::OperandRole role) noexcept
+    {
+        return ofClass(role, machine::RegisterClass::General);
+    }
+
+    /// An operand of @p role fixed to @p reg.
+    constexpr machine::OperandConstraint fixedTo(machine::OperandRole role,
+                                                 machine::PhysicalRegister reg) noexcept
+    {
+        return machine::OperandConstraint { .role = role,
+                                            .registerClass = reg.registerClass,
+                                            .fixed = reg.number };
+    }
+
+    /// The row of a call's clobber position: it takes a ClobberOperand.
+    inline constexpr auto ClobberRow = machine::OperandConstraint { .role = machine::OperandRole::Clobber };
+
+    /// The rows of a call laid out by @p layout: @p lead, a fixed Use per argument register of @p row
+    /// (General, then Float when the layout has room for them), x8 when the layout has its position, the
+    /// clobber row, then a fixed Def per result register of @p row (General, then Float when the layout has
+    /// room for them).
+    template <std::size_t Count, std::size_t Lead>
+    constexpr std::array<machine::OperandConstraint, Count> callRows(
+        CallLayout layout,
+        std::array<machine::OperandConstraint, Lead> const& lead,
+        machine::ConventionRow const& arguments) noexcept
+    {
+        auto rows = std::array<machine::OperandConstraint, Count> {};
+        auto next = std::size_t { 0 };
+        for (auto const& constraint: lead)
+            rows[next++] = constraint;
+        for (auto const reg: arguments.integerArguments)
+            if (next < layout.pointer())
+                rows[next++] = fixedTo(machine::OperandRole::Use, reg);
+        for (auto const reg: arguments.floatArguments)
+            if (next < layout.pointer())
+                rows[next++] = fixedTo(machine::OperandRole::Use, reg);
+        if (layout.resultPointer != 0)
+            rows[next++] = fixedTo(machine::OperandRole::Use, *arguments.resultAreaPointer);
+        rows[next++] = ClobberRow;
+        for (auto const files: { arguments.integerResults, arguments.floatResults })
+            for (auto const reg: files)
+                if (next < layout.size())
+                    rows[next++] = fixedTo(machine::OperandRole::Def, reg);
+        return rows;
+    }
+} // namespace detail
+
+/// The position of @p reg among @p row's result registers (General, then Float); none when it is not one.
+[[nodiscard]] constexpr std::optional<std::size_t> resultIndexOf(machine::ConventionRow const& row,
+                                                                 machine::PhysicalRegister reg) noexcept
+{
+    auto index = std::size_t { 0 };
+    for (auto const files: { row.integerResults, row.floatResults })
+        for (auto const candidate: files)
+        {
+            if (candidate == reg)
+                return index;
+            ++index;
+        }
+    return std::nullopt;
+}
+
+/// The register a dispatched call finds its row in, and the one holding the function's address.
+inline constexpr auto DispatchRowRegister = physical(GeneralRegister::X9);
+
+/// @copydoc DispatchRowRegister
+inline constexpr auto DispatchAddressRegister = physical(GeneralRegister::X10);
+
+/// The pseudo-instructions' operand rows: arm64's two conventions are one AAPCS64 register file, so a Wasm
+/// call, a stub and a poll clobber the same registers.
+namespace pseudoRows
+{
+    inline constexpr auto& Internal = ConventionRows[0]; ///< WasmInternal.
+    inline constexpr auto& Host = ConventionRows[1];     ///< Aapcs64.
+
+    /// A Wasm call's layout after @p lead leading operands: every argument register, x8, the clobbers, every
+    /// result register.
+    constexpr CallLayout wasmCall(std::size_t lead) noexcept
+    {
+        return CallLayout { .lead = lead,
+                            .arguments = Internal.integerArguments.size() + Internal.floatArguments.size(),
+                            .resultPointer = 1,
+                            .results = Internal.integerResults.size() + Internal.floatResults.size() };
+    }
+
+    inline constexpr auto DirectLayout = wasmCall(1);     ///< CallDirect's: the code index first.
+    inline constexpr auto DispatchedLayout = wasmCall(2); ///< CallDispatched's: the row and the address.
+    /// CallStub's: the stub, the host's General argument registers, its clobbers, its General results
+    /// (StubResult in x0:x1).
+    inline constexpr auto StubLayout = CallLayout { .lead = 1,
+                                                    .arguments = Host.integerArguments.size(),
+                                                    .resultPointer = 0,
+                                                    .results = Host.integerResults.size() };
+    /// Poll's: its countdown and site, the host's clobbers.
+    inline constexpr auto PollLayout = CallLayout { .lead = 2 };
+    /// PollStored's: its site, the host's clobbers.
+    inline constexpr auto PollStoredLayout = CallLayout { .lead = 1 };
+
+    using machine::OperandRole;
+    inline constexpr auto MoveConstant = std::to_array({ detail::general(OperandRole::Def) });
+    inline constexpr auto AllocateStack = std::to_array({ detail::NotRead });
+    inline constexpr auto Entry = std::to_array({ detail::NotRead, detail::NotRead, detail::NotRead });
+    inline constexpr auto LoadIncomingGeneral =
+        std::to_array({ detail::general(OperandRole::Def), detail::NotRead });
+    inline constexpr auto LoadIncomingFloat =
+        std::to_array({ detail::ofClass(OperandRole::Def, machine::RegisterClass::Float), detail::NotRead });
+    inline constexpr auto Poll = detail::callRows<PollLayout.size()>(
+        PollLayout, std::array { detail::general(OperandRole::UseDef), detail::NotRead }, Host);
+    inline constexpr auto PollStored =
+        detail::callRows<PollStoredLayout.size()>(PollStoredLayout, std::array { detail::NotRead }, Host);
+    inline constexpr auto TrapIf = std::to_array({ detail::NotRead, detail::NotRead });
+    inline constexpr auto TrapIfSubject =
+        std::to_array({ detail::NotRead, detail::NotRead, detail::general(OperandRole::Use) });
+    inline constexpr auto TrapIfPending = std::to_array({ detail::general(OperandRole::Use) });
+    inline constexpr auto Trap = std::to_array({ detail::NotRead });
+    /// The index, then the count, the guard and the labels, none of which is read.
+    inline constexpr auto Switch = std::to_array({ detail::general(OperandRole::Use), detail::NotRead });
+    inline constexpr auto Return = std::to_array({
+        detail::fixedTo(OperandRole::Use, Internal.integerResults[0]),
+        detail::fixedTo(OperandRole::Use, Internal.integerResults[1]),
+        detail::fixedTo(OperandRole::Use, Internal.floatResults[0]),
+        detail::fixedTo(OperandRole::Use, Internal.floatResults[1]),
+    });
+    inline constexpr auto CallDirect =
+        detail::callRows<DirectLayout.size()>(DirectLayout, std::array { detail::NotRead }, Internal);
+    inline constexpr auto CallDispatched = detail::callRows<DispatchedLayout.size()>(
+        DispatchedLayout,
+        std::array { detail::fixedTo(OperandRole::Use, DispatchRowRegister),
+                     detail::fixedTo(OperandRole::Use, DispatchAddressRegister) },
+        Internal);
+    inline constexpr auto CallStub =
+        detail::callRows<StubLayout.size()>(StubLayout, std::array { detail::NotRead }, Host);
+    inline constexpr auto RestoreInstanceContext = std::to_array({ detail::general(OperandRole::Use) });
+} // namespace pseudoRows
+
 /// One pseudo-instruction: its name and what it asks of its operands.
 struct PseudoRow
 {
-    Pseudo pseudo;                 ///< The pseudo-instruction; equal to the row's index.
-    std::string_view name;         ///< Its name.
-    OpcodeConstraints constraints; ///< Its operands' constraints, by position.
+    Pseudo pseudo;                                           ///< The pseudo-instruction; equal to its index.
+    std::string_view name;                                   ///< Its name.
+    std::span<machine::OperandConstraint const> constraints; ///< Its operands' constraints, by position; a
+                                                             ///< variadic tail (a switch's labels, a
+                                                             ///< dispatched call's types) takes the last.
 };
 
 /// Every pseudo-instruction, in Pseudo order.
 inline constexpr auto PseudoTable = std::to_array<PseudoRow>({
-    { .pseudo = Pseudo::MoveConstant,
-      .name = "MoveConstant",
-      .constraints = { .rows = { machine::OperandConstraint { .role = machine::OperandRole::Def,
-                                                              .registerClass =
-                                                                  machine::RegisterClass::General } },
-                       .count = 1 } },
-    // Its one operand is an Immediate, whose row is not read.
-    { .pseudo = Pseudo::AllocateStack, .name = "AllocateStack", .constraints = { .rows = {}, .count = 1 } },
+    { .pseudo = Pseudo::MoveConstant, .name = "MoveConstant", .constraints = pseudoRows::MoveConstant },
+    { .pseudo = Pseudo::AllocateStack, .name = "AllocateStack", .constraints = pseudoRows::AllocateStack },
+    { .pseudo = Pseudo::Entry, .name = "Entry", .constraints = pseudoRows::Entry },
+    { .pseudo = Pseudo::LoadIncomingGeneral,
+      .name = "LoadIncomingGeneral",
+      .constraints = pseudoRows::LoadIncomingGeneral },
+    { .pseudo = Pseudo::LoadIncomingFloat,
+      .name = "LoadIncomingFloat",
+      .constraints = pseudoRows::LoadIncomingFloat },
+    { .pseudo = Pseudo::Poll, .name = "Poll", .constraints = pseudoRows::Poll },
+    { .pseudo = Pseudo::PollStored, .name = "PollStored", .constraints = pseudoRows::PollStored },
+    { .pseudo = Pseudo::TrapIf, .name = "TrapIf", .constraints = pseudoRows::TrapIf },
+    { .pseudo = Pseudo::TrapIfSubject, .name = "TrapIfSubject", .constraints = pseudoRows::TrapIfSubject },
+    { .pseudo = Pseudo::TrapIfPending, .name = "TrapIfPending", .constraints = pseudoRows::TrapIfPending },
+    { .pseudo = Pseudo::Trap, .name = "Trap", .constraints = pseudoRows::Trap },
+    { .pseudo = Pseudo::Switch, .name = "Switch", .constraints = pseudoRows::Switch },
+    { .pseudo = Pseudo::Return, .name = "Return", .constraints = pseudoRows::Return },
+    { .pseudo = Pseudo::CallDirect, .name = "CallDirect", .constraints = pseudoRows::CallDirect },
+    { .pseudo = Pseudo::CallDispatched, .name = "CallDispatched", .constraints = pseudoRows::CallDispatched },
+    { .pseudo = Pseudo::CallStub, .name = "CallStub", .constraints = pseudoRows::CallStub },
+    { .pseudo = Pseudo::RestoreInstanceContext,
+      .name = "RestoreInstanceContext",
+      .constraints = pseudoRows::RestoreInstanceContext },
 });
 
 static_assert(
@@ -225,19 +462,19 @@ static_assert(
     }(),
     "PseudoTable must hold one row per Pseudo, at the index of its enumerator");
 
-/// Every machine opcode's constraints, in opcode order: the encoding rows', then the pseudo-instructions'.
+/// Every encoding row's constraints, in Mnemonic order.
 inline constexpr auto OpcodeConstraintTable = [] {
-    auto table = std::array<OpcodeConstraints, MachineOpcodeCount> {};
+    auto table = std::array<OpcodeConstraints, MnemonicCount> {};
     for (auto const& row: EncodingTable)
         table[opcodeOf(row.mnemonic)] = constraintsOf(row);
-    for (auto const& row: PseudoTable)
-        table[opcodeOf(row.pseudo)] = row.constraints;
     return table;
 }();
 
 /// What machine opcode @p opcode asks of its operands, by position (Require: below MachineOpcodeCount).
 [[nodiscard]] constexpr std::span<machine::OperandConstraint const> constraintsOf(uint16_t opcode) noexcept
 {
+    if (auto const pseudo = pseudoOf(opcode))
+        return PseudoTable[std::to_underlying(*pseudo)].constraints;
     auto const& constraints = OpcodeConstraintTable[opcode];
     return std::span { constraints.rows }.first(constraints.count);
 }

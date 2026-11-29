@@ -342,7 +342,7 @@ std::expected<void, EngineUnavailable> checkCompiledHost(
     std::optional<compiler::machine::Architecture> architecture,
     compiler::machine::CpuFeatures cpu) noexcept
 {
-    if (compiler::machine::targetRowOf(architecture) == nullptr)
+    if (compiler::machine::offeredTargetRowOf(architecture) == nullptr)
         return std::unexpected { EngineUnavailable { EngineUnavailableReason::NoBackendForHost } };
     if (!config.cpuFeatures)
         return std::unexpected { EngineUnavailable { EngineUnavailableReason::CpuFeaturesNotGiven } };

@@ -260,6 +260,11 @@ TEST_CASE("Arm64Registers.derivationsAtRunTime")
     CHECK(changed[16] == physical(GeneralRegister::X18));
     general[static_cast<std::size_t>(GeneralRegister::X18)].calleeSaved = CalleeSaved::Yes;
     CHECK(detail::withCalleeSaved({}, general).contains(physical(GeneralRegister::X18)));
+    // The pinned and scratch registers, by their roles' rows.
+    using isoline::compiler::arm64::registerWithRole;
+    CHECK(registerWithRole(RegisterRole::ExecutionState) == GeneralRegister::X28);
+    CHECK(registerWithRole(RegisterRole::InstanceContext) == GeneralRegister::X27);
+    CHECK(registerWithRole(RegisterRole::Scratch) == GeneralRegister::X16);
 }
 
 TEST_CASE("Arm64Conventions.assignsInOrder")
@@ -354,7 +359,16 @@ TEST_CASE("Arm64Registers.frameAndStackRules")
           == isoline::compiler::machine::StackRule { .alignment = 16,
                                                      .returnAddressBytes = 0,
                                                      .savedRegisterBytes = { 8, 8 },
-                                                     .framePointerBytes = 16 });
+                                                     .framePointerBytes = 16,
+                                                     .saveAreaAlignment = 16 });
+    // An odd number of saved words is padded to 16: the prologue's one stp pre-index keeps sp aligned.
+    auto const three = isoline::compiler::machine::RegisterSet {}
+                           .with(physical(GeneralRegister::X19))
+                           .with(physical(GeneralRegister::X20))
+                           .with(physical(FloatRegister::V8));
+    CHECK(StackRuleRow.savedBytes(three) == 32);
+    CHECK(StackRuleRow.savedBytes(three.with(physical(FloatRegister::V9))) == 32);
+    CHECK(StackRuleRow.savedBytes({}) == 0);
     for (auto const& row: ConventionRows)
         CHECK(row.stackAlignment == StackRuleRow.alignment);
 }

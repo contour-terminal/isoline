@@ -1,0 +1,424 @@
+// SPDX-License-Identifier: Apache-2.0
+// arm64's entry code (P6 Decision "The trampoline and entry adapters"): the module's entry trampoline with
+// its trap exit, written as rows (TrampolineEntryRows, TrapExitRows, TrampolineReturnRows) so that P7's
+// shadow-stack sequences (Task 16) are rows added, not logic edited; and the entry adapters, which place what
+// assignCall() places under the internal convention.
+
+#include <core/Assert.hpp>
+#include <core/Utils.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory_resource>
+#include <optional>
+#include <ranges>
+#include <span>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/arm64/Expansion.hpp>
+#include <isoline/compiler/arm64/Instructions.hpp>
+#include <isoline/compiler/arm64/Lowering.hpp>
+#include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/arm64/Target.hpp>
+#include <isoline/compiler/machine/CallingConvention.hpp>
+#include <isoline/runtime/RawValue.hpp>
+
+namespace isoline::compiler::arm64
+{
+
+namespace
+{
+    using intermediate::Type;
+    using machine::MachineOperand;
+    using machine::MemoryOperand;
+    using machine::PhysicalRegister;
+    using machine::RegisterClass;
+    using machine::RegisterName;
+    using machine::RegisterOperand;
+
+    constexpr auto WordBytes = int64_t { 8 };
+
+    /// Where the adapter finds the function's code and the RawValue cells: EntryTrampoline's fourth and fifth
+    /// arguments, which the trampoline leaves where the host convention passed them.
+    constexpr auto AdapterFunction = GeneralRegister::X3;
+    constexpr auto AdapterValues = GeneralRegister::X4;
+
+    /// The adapter's register for the cells' address while it loads the arguments, and after the call: no
+    /// argument or result register of the internal convention.
+    constexpr auto Cells = GeneralRegister::X9;
+
+    [[nodiscard]] MachineOperand operandOf(PhysicalRegister reg) noexcept
+    {
+        return RegisterOperand { .name = RegisterName::of(reg) };
+    }
+
+    [[nodiscard]] MachineOperand reg(GeneralRegister general) noexcept
+    {
+        return operandOf(physical(general));
+    }
+
+    [[nodiscard]] MachineOperand immediate(int64_t value) noexcept
+    {
+        return machine::Immediate { .value = value };
+    }
+
+    [[nodiscard]] MachineOperand at(GeneralRegister base, int64_t displacement = 0) noexcept
+    {
+        return MemoryOperand { .base = RegisterName::of(physical(base)), .displacement = displacement };
+    }
+
+    [[nodiscard]] MachineOperand stateAt(ExecutionStateField field) noexcept
+    {
+        return at(ExecutionStateRegister, static_cast<int64_t>(layoutOf(field).offset));
+    }
+
+    void emit(IAssembler& assembler, Mnemonic mnemonic, std::initializer_list<MachineOperand> operands)
+    {
+        assembler.emit(mnemonic, std::span { operands.begin(), operands.size() });
+    }
+
+    void moveGeneral(IAssembler& assembler, GeneralRegister destination, GeneralRegister source)
+    {
+        emit(assembler, Mnemonic::OrrX, { reg(destination), reg(GeneralRegister::Zero), reg(source) });
+    }
+
+    void moveStack(IAssembler& assembler, GeneralRegister destination, GeneralRegister source)
+    {
+        emit(assembler,
+             Mnemonic::AddImmediateX,
+             { reg(destination), reg(source), immediate(0), immediate(0) });
+    }
+
+    [[nodiscard]] constexpr int64_t roundUp(int64_t bytes) noexcept
+    {
+        return (bytes + 15) / 16 * 16;
+    }
+
+    /// What the trampoline saves of the host's registers, from its convention row: every General register it
+    /// preserves but x29 (the frame record's), then every Float one, in register order; one word each.
+    [[nodiscard]] std::pmr::vector<PhysicalRegister> hostSavesOf(std::pmr::memory_resource& memory)
+    {
+        auto const& host = pseudoRows::Host;
+        auto saves = std::pmr::vector<PhysicalRegister> { &memory };
+        for (auto const registerClass: { RegisterClass::General, RegisterClass::Float })
+            for (auto const number: std::views::iota(uint8_t { 0 }, uint8_t { RegistersPerFile }))
+                if (auto const saved = PhysicalRegister { .registerClass = registerClass, .number = number };
+                    saved != physical(GeneralRegister::FramePointer) && host.calleeSaved.contains(saved))
+                    saves.push_back(saved);
+        return saves;
+    }
+
+    /// The trampoline's frame: the record, then the saves, a multiple of 16 (x19–x28 and d8–d15 are 18
+    /// words: 160 bytes in all).
+    [[nodiscard]] int64_t trampolineFrameBytes(std::span<PhysicalRegister const> saves) noexcept
+    {
+        return roundUp(static_cast<int64_t>(FrameRecordBytes)
+                       + (WordBytes * static_cast<int64_t>(saves.size())));
+    }
+
+    /// One step of the entry trampoline or its trap exit.
+    enum class TrampolineStep : uint8_t
+    {
+        Synchronize,             ///< isb: the context-synchronizing event after acquiring code (F5).
+        PushFrameRecord,         ///< stp x29, x30, [sp, #-frame]!
+        SetFramePointer,         ///< mov x29, sp.
+        SaveRegisters,           ///< The host's callee-saved registers, in pairs.
+        SetPinnedRegisters,      ///< x28 and x27 from x0 and x1.
+        RecordEntryStackPointer, ///< sp to ExecutionState::entryStackPointer, through x16.
+        CallAdapter,             ///< blr x2, the function in x3 and the cells in x4.
+        Returned,                ///< w0 = EntryStatus::Returned.
+        ResetStackPointer,       ///< sp from ExecutionState::entryStackPointer, through x16.
+        Pending,                 ///< w0 = EntryStatus::Pending.
+        RestoreRegisters,        ///< The saves, reloaded.
+        PopFrameRecord,          ///< ldp x29, x30, [sp], #frame.
+        Return,                  ///< ret.
+    };
+
+    /// The entry, up to the adapter's return.
+    constexpr auto TrampolineEntryRows = std::to_array<TrampolineStep>({
+        TrampolineStep::Synchronize,
+        TrampolineStep::PushFrameRecord,
+        TrampolineStep::SetFramePointer,
+        TrampolineStep::SaveRegisters,
+        TrampolineStep::SetPinnedRegisters,
+        TrampolineStep::RecordEntryStackPointer,
+        TrampolineStep::CallAdapter,
+        TrampolineStep::Returned,
+    });
+
+    /// The trap exit, up to the shared return: only generated frames lie between it and the trampoline, so
+    /// resetting sp skips no C++ frame (P5 Decision "Traps never skip a C++ frame"); x28 is pinned, so it
+    /// still points at the state.
+    constexpr auto TrapExitRows = std::to_array<TrampolineStep>({
+        TrampolineStep::ResetStackPointer,
+        TrampolineStep::Pending,
+    });
+
+    /// What both ways out share: the restores and the return, from the layout the entry built.
+    constexpr auto TrampolineReturnRows = std::to_array<TrampolineStep>({
+        TrampolineStep::RestoreRegisters,
+        TrampolineStep::PopFrameRecord,
+        TrampolineStep::Return,
+    });
+
+    /// The saves at [sp, #16] up, paired.
+    [[nodiscard]] std::pmr::vector<SavedRegister> savedAt(std::span<PhysicalRegister const> saves,
+                                                          std::pmr::memory_resource& memory)
+    {
+        auto placed = std::pmr::vector<SavedRegister> { &memory };
+        for (auto const [index, saved]: core::views::enumerate(saves))
+            placed.push_back(SavedRegister { .reg = saved,
+                                             .offset = static_cast<int64_t>(FrameRecordBytes)
+                                                       + (WordBytes * static_cast<int64_t>(index)) });
+        return placed;
+    }
+
+    /// Emits @p step of a trampoline of frame @p frame saving @p saves.
+    void emitStep(IAssembler& assembler,
+                  TrampolineStep step,
+                  int64_t frame,
+                  std::span<SavedRegister const> saves,
+                  std::pmr::memory_resource& memory)
+    {
+        switch (step)
+        {
+            case TrampolineStep::Synchronize: emit(assembler, Mnemonic::Isb, {}); return;
+            case TrampolineStep::PushFrameRecord:
+                emit(assembler,
+                     Mnemonic::StpXPreIndex,
+                     { reg(GeneralRegister::FramePointer),
+                       reg(GeneralRegister::LinkRegister),
+                       at(GeneralRegister::StackPointer, -frame) });
+                return;
+            case TrampolineStep::SetFramePointer:
+                moveStack(assembler, GeneralRegister::FramePointer, GeneralRegister::StackPointer);
+                return;
+            case TrampolineStep::SaveRegisters:
+                transferSaves(assembler, saves, GeneralRegister::StackPointer, SaveTransfer::Save);
+                return;
+            case TrampolineStep::SetPinnedRegisters:
+                moveGeneral(assembler, ExecutionStateRegister, GeneralRegister::X0);
+                moveGeneral(assembler, InstanceContextRegister, GeneralRegister::X1);
+                return;
+            case TrampolineStep::RecordEntryStackPointer:
+                moveStack(assembler, FirstScratch, GeneralRegister::StackPointer);
+                emit(assembler,
+                     Mnemonic::StrX,
+                     { reg(FirstScratch), stateAt(ExecutionStateField::EntryStackPointer) });
+                return;
+            case TrampolineStep::CallAdapter:
+                emit(assembler, Mnemonic::Blr, { reg(GeneralRegister::X2) });
+                return;
+            case TrampolineStep::Returned:
+                expandConstant(assembler,
+                               GeneralRegister::X0,
+                               std::to_underlying(EntryStatus::Returned),
+                               OperandWidth::W32,
+                               memory);
+                return;
+            case TrampolineStep::ResetStackPointer:
+                emit(assembler,
+                     Mnemonic::LdrX,
+                     { reg(FirstScratch), stateAt(ExecutionStateField::EntryStackPointer) });
+                moveStack(assembler, GeneralRegister::StackPointer, FirstScratch);
+                return;
+            case TrampolineStep::Pending:
+                expandConstant(assembler,
+                               GeneralRegister::X0,
+                               std::to_underlying(EntryStatus::Pending),
+                               OperandWidth::W32,
+                               memory);
+                return;
+            case TrampolineStep::RestoreRegisters:
+                transferSaves(assembler, saves, GeneralRegister::StackPointer, SaveTransfer::Restore);
+                return;
+            case TrampolineStep::PopFrameRecord:
+                emit(assembler,
+                     Mnemonic::LdpXPostIndex,
+                     { reg(GeneralRegister::FramePointer),
+                       reg(GeneralRegister::LinkRegister),
+                       at(GeneralRegister::StackPointer, frame) });
+                return;
+            case TrampolineStep::Return: emit(assembler, Mnemonic::Ret, {}); return;
+        }
+    }
+
+    /// Where an entry adapter keeps what it passes and receives, from sp up: the stack arguments, the result
+    /// area, the cells' address, the function's code.
+    struct AdapterLayout
+    {
+        machine::CallAssignment assignment; ///< The internal convention's placement of the type.
+        std::pmr::vector<Type> parameters;  ///< The parameters' types.
+        std::pmr::vector<Type> results;     ///< The results' types.
+        int64_t resultArea = 0;             ///< Where the result area begins: past the stack arguments.
+        int64_t valuesSlot = 0;             ///< The cells' address's slot.
+        int64_t functionSlot = 0;           ///< The function's code's slot.
+        int64_t frameBytes = 0;             ///< The whole body, below the frame record, aligned.
+
+        /// The stack arguments and the result area, aligned: what the frame takes beyond its two slots.
+        [[nodiscard]] int64_t areaBytes() const noexcept
+        {
+            return roundUp(resultArea + static_cast<int64_t>(assignment.results.memoryBytes));
+        }
+    };
+
+    [[nodiscard]] AdapterLayout adapterLayoutOf(binary::FuncType const& type,
+                                                std::pmr::memory_resource& memory)
+    {
+        auto parameters = std::pmr::vector<Type> { &memory };
+        for (auto const& parameter: type.params)
+            parameters.push_back(typeOf(parameter));
+        auto results = std::pmr::vector<Type> { &memory };
+        for (auto const& result: type.results)
+            results.push_back(typeOf(result));
+        auto assignment = machine::assignCall(pseudoRows::Internal, parameters, results, memory);
+        auto const resultArea = static_cast<int64_t>(assignment.arguments.memoryBytes);
+        auto const valuesSlot = resultArea + static_cast<int64_t>(assignment.results.memoryBytes);
+        auto const functionSlot = valuesSlot + WordBytes;
+        return AdapterLayout { .assignment = std::move(assignment),
+                               .parameters = std::move(parameters),
+                               .results = std::move(results),
+                               .resultArea = resultArea,
+                               .valuesSlot = valuesSlot,
+                               .functionSlot = functionSlot,
+                               .frameBytes = roundUp(functionSlot + WordBytes) };
+    }
+} // namespace
+
+void Arm64Target::emitEntryTrampoline(machine::CodeBuffer& buffer, machine::CodeLabel trapExit) const
+{
+    auto memory = std::pmr::unsynchronized_pool_resource {};
+    auto assembler = BufferAssembler { buffer, {} };
+    auto const hostSaves = hostSavesOf(memory);
+    auto const saves = savedAt(hostSaves, memory);
+    auto const frame = trampolineFrameBytes(hostSaves);
+    for (auto const step: TrampolineEntryRows)
+        emitStep(assembler, step, frame, saves, memory);
+    auto const restore = assembler.label();
+    assembler.bind(restore);
+    for (auto const step: TrampolineReturnRows)
+        emitStep(assembler, step, frame, saves, memory);
+    assembler.bind(localOf(trapExit));
+    for (auto const step: TrapExitRows)
+        emitStep(assembler, step, frame, saves, memory);
+    auto const jump = std::to_array({ MachineOperand { machine::LabelOperand {} } });
+    assembler.branchTo(Mnemonic::B, jump, restore);
+}
+
+void Arm64Target::emitEntryAdapter(binary::FuncType const& type, machine::CodeBuffer& buffer) const
+{
+    auto memory = std::pmr::unsynchronized_pool_resource {};
+    auto assembler = BufferAssembler { buffer, {} };
+    auto const layout = adapterLayoutOf(type, memory);
+    auto const& assignment = layout.assignment;
+    auto const hidden = assignment.arguments.locations.size() - layout.parameters.size();
+    emit(assembler,
+         Mnemonic::StpXPreIndex,
+         { reg(GeneralRegister::FramePointer),
+           reg(GeneralRegister::LinkRegister),
+           at(GeneralRegister::StackPointer, -static_cast<int64_t>(FrameRecordBytes)) });
+    moveStack(assembler, GeneralRegister::FramePointer, GeneralRegister::StackPointer);
+    // The probe loop counts in x17, no input of the adapter's.
+    allocateStack(assembler, static_cast<uint64_t>(layout.frameBytes), memory);
+    transferSlot(assembler, physical(AdapterValues), layout.valuesSlot, SaveTransfer::Save);
+    transferSlot(assembler, physical(AdapterFunction), layout.functionSlot, SaveTransfer::Save);
+    moveGeneral(assembler, Cells, AdapterValues);
+    // The arguments, each from its cell: x16 (v16 for a float) carries one that goes to the stack, x17 a
+    // Ref's temporary.
+    auto arguments = CellCursor { Cells };
+    for (auto const [index, parameter]: core::views::enumerate(layout.parameters))
+    {
+        auto const cell = arguments.displacementOf(assembler, static_cast<std::size_t>(index));
+        auto const& location = assignment.arguments.locations[hidden + static_cast<std::size_t>(index)];
+        auto const* inRegister = std::get_if<PhysicalRegister>(&location);
+        auto const scratch = machine::registerClassOf(parameter) == RegisterClass::Float
+                                 ? physical(FloatRegister::V16)
+                                 : physical(FirstScratch);
+        auto const target = inRegister != nullptr ? *inRegister : scratch;
+        if (parameter == Type::Ref)
+            refWordFromCell(
+                assembler, static_cast<GeneralRegister>(target.number), Cells, cell, SecondScratch);
+        else
+            emit(assembler, valueFormOf(parameter).load, { operandOf(target), at(Cells, cell) });
+        if (inRegister == nullptr)
+            transferSlot(assembler,
+                         target,
+                         static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes),
+                         SaveTransfer::Save);
+    }
+    if (assignment.resultPointer)
+    {
+        // The internal convention passes the result area's pointer in x8.
+        // The area lies past the outgoing arguments, which a signature of many parameters puts beyond an
+        // add's 12 bits: the high part shifted by 12 first, then the low part.
+        auto const* pointer = std::get_if<PhysicalRegister>(&*assignment.resultPointer);
+        auto const area = static_cast<uint64_t>(layout.resultArea);
+        Require(pointer != nullptr && area <= 0xFF'FFFF);
+        auto base = reg(GeneralRegister::StackPointer);
+        if (auto const high = area >> 12; high != 0)
+        {
+            emit(assembler,
+                 Mnemonic::AddImmediateX,
+                 { operandOf(*pointer), base, immediate(static_cast<int64_t>(high)), immediate(1) });
+            base = operandOf(*pointer);
+        }
+        emit(assembler,
+             Mnemonic::AddImmediateX,
+             { operandOf(*pointer), base, immediate(static_cast<int64_t>(area & 0xFFF)), immediate(0) });
+    }
+    transferSlot(assembler, physical(FirstScratch), layout.functionSlot, SaveTransfer::Restore);
+    emit(assembler, Mnemonic::Blr, { reg(FirstScratch) });
+    // The results, each into its cell as it is read: x16 (v16) carries one from the result area, x10 and x11
+    // a Ref's temporaries.
+    transferSlot(assembler, physical(Cells), layout.valuesSlot, SaveTransfer::Restore);
+    auto resultCells = CellCursor { Cells };
+    for (auto const [index, location]: core::views::enumerate(assignment.results.locations))
+    {
+        auto const result = layout.results[static_cast<std::size_t>(index)];
+        auto const cell = resultCells.displacementOf(assembler, static_cast<std::size_t>(index));
+        auto const* inRegister = std::get_if<PhysicalRegister>(&location);
+        auto const scratch = machine::registerClassOf(result) == RegisterClass::Float
+                                 ? physical(FloatRegister::V16)
+                                 : physical(FirstScratch);
+        auto const source = inRegister != nullptr ? *inRegister : scratch;
+        if (inRegister == nullptr)
+            transferSlot(assembler,
+                         source,
+                         layout.resultArea
+                             + static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes),
+                         SaveTransfer::Restore);
+        if (result == Type::Ref)
+        {
+            refWordToCell(assembler,
+                          static_cast<GeneralRegister>(source.number),
+                          Cells,
+                          cell,
+                          GeneralRegister::X10,
+                          GeneralRegister::X11);
+            continue;
+        }
+        emit(assembler,
+             Mnemonic::StpX,
+             { reg(GeneralRegister::Zero), reg(GeneralRegister::Zero), at(Cells, cell) });
+        emit(assembler, valueFormOf(result).store, { operandOf(source), at(Cells, cell) });
+    }
+    moveStack(assembler, GeneralRegister::StackPointer, GeneralRegister::FramePointer);
+    emit(assembler,
+         Mnemonic::LdpXPostIndex,
+         { reg(GeneralRegister::FramePointer),
+           reg(GeneralRegister::LinkRegister),
+           at(GeneralRegister::StackPointer, static_cast<int64_t>(FrameRecordBytes)) });
+    emit(assembler, Mnemonic::Ret, {});
+}
+
+uint64_t Arm64Target::entryAdapterAreaBytes(binary::FuncType const& type) const
+{
+    auto memory = std::pmr::unsynchronized_pool_resource {};
+    return static_cast<uint64_t>(adapterLayoutOf(type, memory).areaBytes());
+}
+
+} // namespace isoline::compiler::arm64

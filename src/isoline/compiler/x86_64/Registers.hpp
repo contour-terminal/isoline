@@ -455,7 +455,11 @@ inline constexpr auto X64FrameRule = machine::FrameRule { .bytesPerStackValue = 
 /// in 8 bytes and a Float one in 16 (Microsoft x64 preserves xmm6–xmm15 whole), and the prologue's
 /// `push rbp`.
 inline constexpr auto X64StackRule = machine::StackRule {
-    .alignment = 16, .returnAddressBytes = 8, .savedRegisterBytes = { 8, 16 }, .framePointerBytes = 8
+    .alignment = 16,
+    .returnAddressBytes = 8,
+    .savedRegisterBytes = { 8, 16 },
+    .framePointerBytes = 8,
+    .saveAreaAlignment = 1,
 };
 
 /// x86-64's code limit (ITarget::codeLimit()): what its call and jmp rel32 reach, 2 GiB − 1.

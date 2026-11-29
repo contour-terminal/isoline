@@ -95,11 +95,12 @@ namespace
                       machine::BlockOrder const& order,
                       std::span<BranchForm const> forms,
                       PassObserver& observer,
-                      std::pmr::memory_resource& memory)
+                      std::pmr::memory_resource& memory,
+                      IPseudoExpander* lowering)
     {
         observer.clear();
         auto sizing = SizingAssembler {};
-        emitBody(function, order, forms, sizing, &observer, memory);
+        emitBody(function, order, forms, sizing, &observer, memory, lowering);
         return sizing.offset();
     }
 
@@ -123,7 +124,8 @@ namespace
 
 std::expected<BranchLayout, CompileError> layoutBranches(machine::MachineFunction const& function,
                                                          machine::BlockOrder const& order,
-                                                         std::pmr::memory_resource& memory)
+                                                         std::pmr::memory_resource& memory,
+                                                         IPseudoExpander* lowering)
 {
     if (hasUnconditionalBCond(function))
         return std::unexpected { CompileError { .code = CompileErrorCode::InternalVerificationFailed,
@@ -133,7 +135,7 @@ std::expected<BranchLayout, CompileError> layoutBranches(machine::MachineFunctio
     auto observer = PassObserver { function.blockCount(), memory };
     for (auto const pass: std::views::iota(uint8_t { 1 }, uint8_t { MaximumRelaxationPasses + 1 }))
     {
-        auto const bytes = sizeBody(function, order, forms, observer, memory);
+        auto const bytes = sizeBody(function, order, forms, observer, memory, lowering);
         auto relaxed = false;
         for (auto const& site: observer.branches)
         {
@@ -158,7 +160,7 @@ std::expected<BranchLayout, CompileError> layoutBranches(machine::MachineFunctio
         if (auto const mnemonic = mnemonicOf(function.instruction(index).opcode);
             mnemonic && relaxationOf(*mnemonic).has_value())
             forms[index] = BranchForm::Relaxed;
-    auto const bytes = sizeBody(function, order, forms, observer, memory);
+    auto const bytes = sizeBody(function, order, forms, observer, memory, lowering);
     return layoutOf(observer, bytes, std::move(forms), FallbackPasses, memory);
 }
 

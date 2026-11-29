@@ -507,6 +507,10 @@ TEST_CASE("Arm64Encoder.wellFormedRefusesBrokenRows")
     broken = add;
     broken.baseWord |= 1; // a base word bit under Rd
     CHECK_FALSE(isWellFormed(broken));
+    broken = encodingRow(Mnemonic::CbzW);
+    REQUIRE(isWellFormed(broken));
+    broken.destination = arm64::DestinationUse::Kept; // a kept destination of a row without one
+    CHECK_FALSE(isWellFormed(broken));
     auto const wideHint = std::to_array({ fields::fixed(fields::HintNumber, 200) });
     broken = encodingRow(Mnemonic::Paciasp);
     broken.fields = wideHint; // a fixed value past its field's 7 bits

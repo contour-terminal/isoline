@@ -1,0 +1,774 @@
+// SPDX-License-Identifier: Apache-2.0
+// arm64's frames, polls, stub calls, jump tables and trampoline, read back from the code the Compiler emits
+// for arm64 on any host (P6 Task 9): every word decoded to its encoding row by the rows' own patterns
+// (Encoder.hpp's RowPatterns), so that a shape is checked on the bytes that run, not on a model of them.
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <iterator>
+#include <optional>
+#include <ranges>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <isoline/Features.hpp>
+#include <isoline/binary/DecodeLimits.hpp>
+#include <isoline/compiler/CompiledCode.hpp>
+#include <isoline/compiler/arm64/Encoder.hpp>
+#include <isoline/compiler/arm64/Lowering.hpp>
+#include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/machine/FrameRule.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/text/TextLimits.hpp>
+#include <isoline/text/TopLevel.hpp>
+#include <isoline/validate/ValidatedModule.hpp>
+
+using isoline::compiler::CompiledCode;
+using isoline::compiler::SpectreGuard;
+using isoline::compiler::arm64::encodingRow;
+using isoline::compiler::arm64::Mnemonic;
+using isoline::compiler::arm64::MnemonicCount;
+using isoline::compiler::arm64::RowPatterns;
+using isoline::compiler::machine::Architecture;
+using isoline::execution::testing::compileModule;
+using isoline::execution::testing::configFor;
+using isoline::execution::testing::moduleOf;
+
+namespace
+{
+
+constexpr auto Deterministic = isoline::runtime::ExecutionMode::Deterministic;
+
+/// The row @p word is: the most specific whose pattern it matches; none for data (a jump table's entry).
+[[nodiscard]] std::optional<Mnemonic> rowOf(uint32_t word)
+{
+    auto found = std::optional<Mnemonic> {};
+    auto fixed = 0;
+    for (auto const index: std::views::iota(std::size_t { 0 }, MnemonicCount))
+    {
+        auto const& pattern = RowPatterns[index];
+        if ((word & pattern.mask) == pattern.value && std::popcount(pattern.mask) > fixed)
+        {
+            found = static_cast<Mnemonic>(index);
+            fixed = std::popcount(pattern.mask);
+        }
+    }
+    return found;
+}
+
+/// A stretch of code, word by word, with each word's row.
+struct Disassembly
+{
+    std::vector<uint32_t> words;
+    std::vector<std::optional<Mnemonic>> rows;
+
+    /// The positions of every word of @p mnemonic.
+    [[nodiscard]] std::vector<std::size_t> positionsOf(Mnemonic mnemonic) const
+    {
+        auto positions = std::vector<std::size_t> {};
+        for (auto const index: std::views::iota(std::size_t { 0 }, rows.size()))
+            if (rows[index] == mnemonic)
+                positions.push_back(index);
+        return positions;
+    }
+
+    /// The rows' names from @p begin on, @p count of them, for a failure's message.
+    [[nodiscard]] std::string text(std::size_t begin = 0, std::size_t count = SIZE_MAX) const
+    {
+        auto out = std::string {};
+        for (auto const index:
+             std::views::iota(begin, std::min(rows.size(), begin + std::min(count, rows.size()))))
+            out += (rows[index] ? std::string { encodingRow(*rows[index]).name } : std::string { "?" }) + ' ';
+        return out;
+    }
+
+    /// Whether the rows from @p at are @p expected.
+    [[nodiscard]] bool hasAt(std::size_t at, std::span<Mnemonic const> expected) const
+    {
+        if (at + expected.size() > rows.size())
+            return false;
+        return std::ranges::equal(
+            expected,
+            std::span { rows }.subspan(at, expected.size()),
+            [](Mnemonic mnemonic, std::optional<Mnemonic> row) { return row == mnemonic; });
+    }
+
+    /// The first position from which the rows are @p expected; none if they never are.
+    [[nodiscard]] std::optional<std::size_t> find(std::span<Mnemonic const> expected,
+                                                  std::size_t from = 0) const
+    {
+        for (auto const index: std::views::iota(from, rows.size()))
+            if (hasAt(index, expected))
+                return index;
+        return std::nullopt;
+    }
+};
+
+/// The words of @p code from @p begin to @p end.
+[[nodiscard]] Disassembly disassembled(CompiledCode const& code, std::size_t begin, std::size_t end)
+{
+    REQUIRE(begin % 4 == 0);
+    REQUIRE(end <= code.code.size());
+    auto disassembly = Disassembly {};
+    for (auto const index: std::views::iota(begin / 4, end / 4))
+    {
+        auto word = uint32_t { 0 };
+        std::memcpy(&word, code.code.data() + (index * 4), sizeof(word));
+        disassembly.words.push_back(word);
+        disassembly.rows.push_back(rowOf(word));
+    }
+    return disassembly;
+}
+
+/// The function of code index @p codeIndex of @p code: up to the next function, or to the trampoline.
+[[nodiscard]] Disassembly functionOf(CompiledCode const& code, uint32_t codeIndex)
+{
+    auto const begin = code.functionOffsets[codeIndex];
+    auto const end = codeIndex + 1 < code.functionOffsets.size() ? code.functionOffsets[codeIndex + 1]
+                                                                 : code.trampolineOffset;
+    return disassembled(code, begin, end);
+}
+
+/// The trampoline of @p code: up to the first adapter.
+[[nodiscard]] Disassembly trampolineOf(CompiledCode const& code)
+{
+    REQUIRE_FALSE(code.adapterOffsets.empty());
+    return disassembled(code, code.trampolineOffset, code.adapterOffsets.front());
+}
+
+/// @p wat compiled for Linux arm64 in @p mode with @p spectre.
+[[nodiscard]] CompiledCode compiled(std::string_view wat,
+                                    isoline::runtime::ExecutionMode mode = Deterministic,
+                                    SpectreGuard spectre = SpectreGuard::Enabled)
+{
+    auto config = configFor(Architecture::Arm64, mode, {});
+    config.target.abi = isoline::compiler::machine::OperatingSystemAbi::SystemV;
+    config.spectre = spectre;
+    auto const code = compileModule(*moduleOf(wat), config);
+    if (!code)
+        UNSCOPED_INFO("refused: " << describe(code.error()));
+    REQUIRE(code.has_value());
+    return (*code)->compiled();
+}
+
+/// A register field of @p word: bits @p low … @p low + 4.
+[[nodiscard]] constexpr uint32_t registerAt(uint32_t word, uint32_t low) noexcept
+{
+    return (word >> low) & 0x1F;
+}
+
+} // namespace
+
+TEST_CASE("Arm64Lowering.pollTestsBeforeDecrement")
+{
+    // A loop's poll on the countdown's register (Deterministic): the interrupt flag's address, its byte,
+    // cbnz to the slow path; then the countdown tested (cbz) before it is decremented (sub #1), so that it
+    // never wraps.
+    auto const code = compiled("(module (func (loop $l (br $l))))");
+    auto const function = functionOf(code, 0);
+    INFO(function.text());
+    auto const poll = std::to_array(
+        { Mnemonic::LdrX, Mnemonic::LdrB, Mnemonic::CbnzW, Mnemonic::CbzX, Mnemonic::SubImmediateX });
+    auto const at = function.find(poll);
+    REQUIRE(at.has_value());
+    // The countdown cbz tests is the one sub decrements, by one.
+    auto const test = function.words[*at + 3];
+    auto const decrement = function.words[*at + 4];
+    CHECK(registerAt(test, 0) == registerAt(decrement, 0));
+    CHECK(registerAt(decrement, 5) == registerAt(decrement, 0));
+    CHECK(((decrement >> 10) & 0xFFF) == 1);
+    // The flag is the execution state's (x28), read through x16.
+    CHECK(registerAt(function.words[*at], 5) == 28);
+    CHECK(registerAt(function.words[*at + 1], 5) == 16);
+    SECTION("the entry poll too, on the stored countdown")
+    {
+        auto const entry = std::to_array({ Mnemonic::LdrX,
+                                           Mnemonic::LdrB,
+                                           Mnemonic::CbnzW,
+                                           Mnemonic::LdrX,
+                                           Mnemonic::CbzX,
+                                           Mnemonic::SubImmediateX,
+                                           Mnemonic::StrX });
+        CHECK(function.hasAt(0, entry));
+    }
+}
+
+TEST_CASE("Arm64Lowering.enterFrameChecksBeforeAllocating")
+{
+    // The entry in the reference's order: the FunctionEntry poll, the call depth, the stack values, the
+    // native stack; only then does sp move (the frame record's pre-indexed stp). Every check traps by b.lo.
+    auto const code = compiled("(module (func (param i32) (result i32) (local.get 0)))");
+    auto const function = functionOf(code, 0);
+    INFO(function.text());
+    auto const push = function.positionsOf(Mnemonic::StpXPreIndex);
+    REQUIRE_FALSE(push.empty());
+    auto const charge = std::to_array({ Mnemonic::LdrW,
+                                        Mnemonic::SubsImmediateW,
+                                        Mnemonic::BCond,
+                                        Mnemonic::StrW,
+                                        Mnemonic::LdrX,
+                                        Mnemonic::SubsImmediateX,
+                                        Mnemonic::BCond,
+                                        Mnemonic::StrX });
+    auto const charged = function.find(charge);
+    REQUIRE(charged.has_value());
+    // The native check: x16 = sp − (frame + reserve), by one subs immediate or, where none holds the
+    // reserve, mov x16, sp, the reserve into x17 and subs; a borrow traps; then x16 against the limit.
+    auto const limit = std::to_array({ Mnemonic::BCond, Mnemonic::LdrX, Mnemonic::SubsX, Mnemonic::BCond });
+    auto const compared = function.find(limit, *charged + charge.size());
+    REQUIRE(compared.has_value());
+    CHECK(*compared + limit.size() == push.front());
+    auto const start = *charged + charge.size();
+    auto const isImmediate = function.rows[start] == Mnemonic::SubsImmediateX;
+    CHECK((isImmediate ? start + 1 : start + 3) == *compared);
+    // It measures from sp (31 in the first instruction's source).
+    CHECK(registerAt(function.words[start], 5) == 31);
+    CHECK(registerAt(function.words[*compared + 1], 5) == 28); // the limit is the execution state's
+    for (auto const position: { *charged + 2, *charged + 6, *compared, *compared + 3 })
+        CHECK((function.words[position] & 0xF) == 3); // lo
+    // Nothing before the push writes sp.
+    for (auto const index: std::views::iota(std::size_t { 0 }, push.front()))
+    {
+        auto const row = function.rows[index];
+        REQUIRE(row.has_value());
+        auto const isAdd = *row == Mnemonic::AddImmediateX || *row == Mnemonic::SubImmediateX;
+        if (isAdd)
+            CHECK(registerAt(function.words[index], 0) != 31);
+    }
+    SECTION("a frame past 4 KiB is probed a page at a time")
+    {
+        // 600 i64 arguments: 4'736 bytes of them on the outgoing stack.
+        auto params = std::string {};
+        auto args = std::string {};
+        for (auto const index: std::views::iota(0, 600))
+        {
+            params += " i64";
+            args += std::format(" (i64.const {})", index);
+        }
+        auto const wat = std::format("(module (func $f (param{})) (func (call $f{})))", params, args);
+        auto const large = compiled(wat);
+        auto const caller = functionOf(large, 1);
+        // The probe loop: sub sp, sp, #4096; str xzr, [sp]; subs x17, x17, #1; b.ne.
+        auto const probe = std::to_array(
+            { Mnemonic::SubImmediateX, Mnemonic::StrX, Mnemonic::SubsImmediateX, Mnemonic::BCond });
+        auto const probing = caller.find(probe);
+        REQUIRE(probing.has_value());
+        CHECK(((caller.words[*probing] >> 10) & 0xFFF) == 1); // #1, lsl #12: one page
+        CHECK(registerAt(caller.words[*probing + 1], 0) == 31);
+        CHECK(*probing > caller.positionsOf(Mnemonic::StpXPreIndex).front());
+    }
+}
+
+TEST_CASE("Arm64Lowering.switchTableClampsTheIndex")
+{
+    // Review Focus 3: the index is clamped to the fallback's entry (cmp, csel lo) and, under
+    // SpectreGuard::Enabled, csdb follows, before the table's entry is loaded; the table holds count + 1
+    // entries, directly after the br.
+    constexpr auto Switch = std::string_view { R"((module (func (param i32) (result i32)
+  (block (block (block (br_table 0 1 2 (local.get 0))) (return (i32.const 10))) (return (i32.const 11)))
+  (i32.const 12)))
+)" };
+    for (auto const spectre: { SpectreGuard::Enabled, SpectreGuard::Disabled })
+    {
+        INFO("spectre " << int { std::to_underlying(spectre) });
+        auto const code = compiled(Switch, Deterministic, spectre);
+        auto const function = functionOf(code, 0);
+        INFO(function.text());
+        auto const dispatch =
+            spectre == SpectreGuard::Enabled
+                ? std::vector { Mnemonic::SubsW,         Mnemonic::CselW, Mnemonic::Csdb, Mnemonic::Adr,
+                                Mnemonic::LdrswRegister, Mnemonic::AddX,  Mnemonic::Br }
+                : std::vector { Mnemonic::SubsW,         Mnemonic::CselW, Mnemonic::Adr,
+                                Mnemonic::LdrswRegister, Mnemonic::AddX,  Mnemonic::Br };
+        auto const at = function.find(dispatch);
+        REQUIRE(at.has_value());
+        CHECK(function.positionsOf(Mnemonic::Csdb).empty() == (spectre == SpectreGuard::Disabled));
+        // csel w16, wIndex, w17, lo: the index below the count, else the count.
+        auto const select = function.words[*at + 1];
+        CHECK(((select >> 12) & 0xF) == 3);
+        CHECK(registerAt(select, 16) == 17);
+        auto const compare = function.words[*at];
+        CHECK(registerAt(compare, 16) == 17);
+        CHECK(registerAt(select, 5) == registerAt(compare, 5));
+        // The table: count + 1 (here 3) word offsets after the br, each to a block of the function.
+        auto const table = *at + dispatch.size();
+        auto const adr = function.words[*at + dispatch.size() - 4];
+        CHECK((((adr >> 5) & 0x7FFFF) * 4) + ((adr >> 29) & 3) == 16);
+        for (auto const entry: std::views::iota(table, table + 3))
+        {
+            auto const offset = std::bit_cast<int32_t>(function.words[entry]);
+            auto const target = (static_cast<int64_t>(table) * 4) + offset;
+            CHECK(target > 0);
+            CHECK(target < static_cast<int64_t>(function.words.size()) * 4);
+            CHECK(target % 4 == 0);
+        }
+    }
+}
+
+TEST_CASE("Arm64Lowering.stubStatusTestsTheFullWord")
+{
+    // After every blr to a stub, its status is tested whole: cbnz of a W register (the uint32_t), never a
+    // byte or a bit.
+    auto const code = compiled(R"((module (memory 1)
+  (func (param i32) (result i32) (memory.grow (local.get 0)))
+  (func (loop $l (br $l))))
+)");
+    for (auto const codeIndex: { 0U, 1U })
+    {
+        auto const function = functionOf(code, codeIndex);
+        INFO(function.text());
+        auto const calls = function.positionsOf(Mnemonic::Blr);
+        REQUIRE_FALSE(calls.empty());
+        for (auto const call: calls)
+        {
+            auto const next = std::ranges::find_if(
+                std::views::iota(call + 1, function.rows.size()), [&](std::size_t index) {
+                    auto const row = function.rows[index];
+                    return row == Mnemonic::CbnzW || row == Mnemonic::CbnzX || row == Mnemonic::CbzW
+                           || row == Mnemonic::Tbz || row == Mnemonic::Tbnz || row == Mnemonic::LdrB
+                           || row == Mnemonic::AndsImmediateW;
+                });
+            REQUIRE(next != std::views::iota(call + 1, function.rows.size()).end());
+            CHECK(function.rows[*next] == Mnemonic::CbnzW);
+            // The status is the host's first result register.
+            CHECK(registerAt(function.words[*next], 0) == 0);
+        }
+    }
+}
+
+TEST_CASE("Arm64Trampoline.entryContextSynchronizes")
+{
+    // The isb, the context-synchronizing event after acquiring code (P5 amendment F5), comes before the first
+    // branch into generated code: the blr of the adapter.
+    auto const code = compiled("(module (func))");
+    auto const trampoline = trampolineOf(code);
+    INFO(trampoline.text());
+    auto const isb = trampoline.positionsOf(Mnemonic::Isb);
+    auto const calls = trampoline.positionsOf(Mnemonic::Blr);
+    REQUIRE(isb.size() == 1);
+    REQUIRE(calls.size() == 1);
+    CHECK(isb.front() == 0);
+    CHECK(isb.front() < calls.front());
+    CHECK(registerAt(trampoline.words[calls.front()], 5) == 2); // blr x2
+    // The frame record, then x19–x28 and d8–d15 in pairs, before the pinned registers are set.
+    CHECK(trampoline.rows[1] == Mnemonic::StpXPreIndex);
+    CHECK(trampoline.positionsOf(Mnemonic::StpX).size() == 5);
+    CHECK(trampoline.positionsOf(Mnemonic::StpD).size() == 4);
+}
+
+TEST_CASE("Arm64Trampoline.trapExitRestoresByShape")
+{
+    // Offline, the trap exit's exact steps: sp back to the entry's (ldr x16, [x28, #entryStackPointer];
+    // mov sp, x16), the Pending status into w0, then a b to the restores both ways out share: 5 ldp x
+    // (x19–x28) and 4 ldp d (d8–d15), the frame record, ret.
+    auto const code = compiled("(module (func))");
+    auto const trampoline = trampolineOf(code);
+    INFO(trampoline.text());
+    auto const returns = trampoline.positionsOf(Mnemonic::Ret);
+    REQUIRE(returns.size() == 1);
+    REQUIRE(trampoline.rows.back() == Mnemonic::B);
+    auto const jump = trampoline.words.size() - 1;
+    auto const displacement = static_cast<int32_t>(trampoline.words[jump] << 6) >> 6; // imm26, in words
+    auto const restore = static_cast<std::size_t>(static_cast<int64_t>(jump) + displacement);
+    REQUIRE(restore < returns.front());
+    auto restores = std::vector<std::optional<Mnemonic>> {};
+    for (auto const index: std::views::iota(restore, returns.front() + 1))
+        restores.push_back(trampoline.rows[index]);
+    auto expected = std::vector<std::optional<Mnemonic>>(5, Mnemonic::LdpX);
+    expected.insert(expected.end(), 4, Mnemonic::LdpD);
+    expected.emplace_back(Mnemonic::LdpXPostIndex);
+    expected.emplace_back(Mnemonic::Ret);
+    CHECK(restores == expected);
+    // The exit itself, after the ret.
+    auto const exit = returns.front() + 1;
+    REQUIRE(exit + 3 <= jump);
+    CHECK(trampoline.rows[exit] == Mnemonic::LdrX);
+    CHECK(registerAt(trampoline.words[exit], 5) == 28);
+    CHECK(trampoline.rows[exit + 1] == Mnemonic::AddImmediateX); // mov sp, x16
+    CHECK(registerAt(trampoline.words[exit + 1], 0) == 31);
+    CHECK(registerAt(trampoline.words[exit + 1], 5) == 16);
+    for (auto const index: std::views::iota(exit + 2, jump))
+        CHECK(registerAt(trampoline.words[index], 0) == 0); // the status, into w0
+}
+
+namespace
+{
+
+/// The save area of @p function: what its prologue's stp x29, x30, [sp, #-N]! pushes (N).
+[[nodiscard]] int64_t saveAreaOf(Disassembly const& function)
+{
+    auto const push = function.positionsOf(Mnemonic::StpXPreIndex);
+    REQUIRE_FALSE(push.empty());
+    auto const frame = function.words[push.front()];
+    auto const preIndex = static_cast<int32_t>(frame << 10) >> 25; // imm7, scaled by 8
+    return int64_t { -preIndex } * 8;
+}
+
+/// The largest save area: the frame record and every callee-saved register the allocator may use, x19–x26
+/// and d8–d15, one word each.
+constexpr auto MaximalSaveArea = int64_t { 16 + (16 * 8) };
+
+} // namespace
+
+TEST_CASE("Arm64Frame.overheadWithinTheRule")
+{
+    // The frame rule's overhead holds the largest real prologue: the frame record, every callee-saved
+    // register the allocator may use (x19–x26, d8–d15), the alignment; sp stays 16-aligned (frameShapeOf()
+    // Requires both). The pressure function reaches the maximal 144 bytes; every function of the committed
+    // spec binaries that compiles for arm64 stays within it. And the entry's path before its frame fits the
+    // stub reserve beside a stub's budget.
+    static_assert(MaximalSaveArea
+                  <= static_cast<int64_t>(isoline::compiler::arm64::FrameRuleRow.frameOverhead) - 15);
+    SECTION("the pressure function saves every callee-saved register")
+    {
+        // Ten i64 values and the eight f64 parameters live across a call, all read after it.
+        constexpr auto Pressure = std::string_view { R"((module
+  (func $g)
+  (func (param i64 f64 f64 f64 f64 f64 f64 f64 f64) (result i64)
+    (local i64 i64 i64 i64 i64 i64 i64 i64 i64 i64)
+    (local.set 9 (i64.add (local.get 0) (i64.const 1))) (local.set 10 (i64.add (local.get 9) (i64.const 2)))
+    (local.set 11 (i64.add (local.get 10) (i64.const 3))) (local.set 12 (i64.add (local.get 11) (i64.const 4)))
+    (local.set 13 (i64.add (local.get 12) (i64.const 5))) (local.set 14 (i64.add (local.get 13) (i64.const 6)))
+    (local.set 15 (i64.add (local.get 14) (i64.const 7))) (local.set 16 (i64.add (local.get 15) (i64.const 8)))
+    (local.set 17 (i64.add (local.get 16) (i64.const 9))) (local.set 18 (i64.add (local.get 17) (i64.const 10)))
+    (call $g)
+    (i64.add (i64.extend_i32_u (i32.add (i32.add (i32.add (f64.lt (local.get 1) (f64.const 0))
+                                                          (f64.lt (local.get 2) (f64.const 0)))
+                                                 (i32.add (f64.lt (local.get 3) (f64.const 0))
+                                                          (f64.lt (local.get 4) (f64.const 0))))
+                                        (i32.add (i32.add (f64.lt (local.get 5) (f64.const 0))
+                                                          (f64.lt (local.get 6) (f64.const 0)))
+                                                 (i32.add (f64.lt (local.get 7) (f64.const 0))
+                                                          (f64.lt (local.get 8) (f64.const 0))))))
+    (i64.add (local.get 9) (i64.add (local.get 10) (i64.add (local.get 11) (i64.add (local.get 12)
+      (i64.add (local.get 13) (i64.add (local.get 14) (i64.add (local.get 15) (i64.add (local.get 16)
+      (i64.add (local.get 17) (local.get 18)))))))))))))
+)" };
+        auto const function = functionOf(compiled(Pressure), 1);
+        INFO(function.text());
+        CHECK(saveAreaOf(function) == MaximalSaveArea);
+        // Every save is a pair between the push and the body's allocation: eight of them.
+        CHECK(function.positionsOf(Mnemonic::StpX).size() + function.positionsOf(Mnemonic::StpD).size() >= 8);
+    }
+    SECTION("no function of the spec binaries saves more")
+    {
+        auto binaries = std::vector<std::filesystem::path> {};
+        for (auto const& entry: std::filesystem::recursive_directory_iterator {
+                 std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "spec" })
+            if (entry.is_regular_file() && entry.path().extension() == ".wasm")
+                binaries.push_back(entry.path());
+        std::ranges::sort(binaries);
+        auto config = configFor(Architecture::Arm64, Deterministic, {});
+        config.target.abi = isoline::compiler::machine::OperatingSystemAbi::SystemV;
+        auto functions = std::size_t { 0 };
+        auto largest = int64_t { 0 };
+        for (auto const& path: binaries)
+        {
+            auto stream = std::ifstream { path, std::ios::binary };
+            auto const bytes = std::vector<char>(std::istreambuf_iterator<char> { stream }, {});
+            auto const loaded = isoline::validate::ValidatedModule::load(std::as_bytes(std::span { bytes }),
+                                                                         isoline::FeatureSet::all(),
+                                                                         isoline::binary::DecodeLimits {});
+            if (!loaded)
+                continue;
+            auto const code = compileModule(**loaded, config); // refused where a pending row is needed
+            if (!code)
+                continue;
+            auto const& compiledCode = (*code)->compiled();
+            for (auto const index: std::views::iota(std::size_t { 0 }, compiledCode.functionOffsets.size()))
+            {
+                auto const saveArea = saveAreaOf(functionOf(compiledCode, static_cast<uint32_t>(index)));
+                INFO(path.string() << ": function " << index);
+                CHECK(saveArea % 16 == 0);
+                CHECK(saveArea <= MaximalSaveArea);
+                largest = std::max(largest, saveArea);
+                ++functions;
+            }
+        }
+        INFO(functions << " functions");
+        CHECK(functions > 1'000);
+        CHECK(largest > 16);
+    }
+    CHECK(isoline::compiler::arm64::entryPathBytes()
+              + isoline::compiler::machine::stubStackBudgetBytes(Architecture::Arm64)
+          <= isoline::compiler::machine::StubReserveBytes);
+    CHECK(isoline::compiler::arm64::entryPathBytes() <= 2'560);
+    CHECK(isoline::compiler::arm64::entryPathBytes() % 16 == 0);
+}
+
+TEST_CASE("Arm64Frame.oddSaveInsideTheSaveArea")
+{
+    // Seven callee-saved registers: three pairs and one alone, all stored inside the pushed area (16 + 8 × 7,
+    // padded to 80) before the body's sub, relative to sp: the one contiguous prologue P7's unwind
+    // descriptions take (Windows .xdata among them).
+    auto locals = std::string {};
+    auto sets = std::string {};
+    auto sum = std::string { "(local.get 1)" };
+    for (auto const index: std::views::iota(1, 8))
+    {
+        locals += " i64";
+        sets += std::format(" (local.set {} (i64.add (local.get 0) (i64.const {})))", index, index);
+        if (index > 1)
+            sum = std::format("(i64.add {} (local.get {}))", sum, index);
+    }
+    auto const wat =
+        std::format("(module (func $g (param i64 i64 i64 i64 i64 i64 i64 i64 i64 i64))"
+                    " (func (param i64) (result i64) (local{}){}"
+                    " (call $g (i64.const 0) (i64.const 1) (i64.const 2) (i64.const 3) (i64.const 4)"
+                    "  (i64.const 5) (i64.const 6) (i64.const 7) (i64.const 8) (i64.const 9)) {}))",
+                    locals,
+                    sets,
+                    sum);
+    auto const function = functionOf(compiled(wat), 1);
+    INFO(function.text());
+    CHECK(saveAreaOf(function) == 80);
+    auto const push = function.positionsOf(Mnemonic::StpXPreIndex).front();
+    // The saves follow the push and mov x29, sp; the body's sub after them (the call's two stack arguments
+    // give the body an outgoing area).
+    auto const isSave = [](std::optional<Mnemonic> row) {
+        return row == Mnemonic::StpX || row == Mnemonic::StpD || row == Mnemonic::StrX
+               || row == Mnemonic::StrD;
+    };
+    auto saves = std::vector<std::optional<Mnemonic>> {};
+    auto last = push + 1;
+    for (auto const index: std::views::iota(push + 2, function.rows.size()))
+    {
+        if (!isSave(function.rows[index]))
+            break;
+        saves.push_back(function.rows[index]);
+        CHECK(registerAt(function.words[index], 5) == 31); // [sp, #…]
+        last = index;
+    }
+    CHECK(saves
+          == std::vector<std::optional<Mnemonic>> {
+              Mnemonic::StpX, Mnemonic::StpX, Mnemonic::StpX, Mnemonic::StrX });
+    CHECK(((function.words[last] >> 10) & 0xFFF) * 8 == 64); // the seventh, at [sp, #64]
+    CHECK(function.positionsOf(Mnemonic::SturX).empty());
+}
+
+TEST_CASE("Arm64Lowering.lowersEveryValueShapeOfACall")
+{
+    // What the executed suites leave to other hosts' coverage, lowered here on every host: Ref and float
+    // values through a direct call, a host import and the entry adapter, with arguments and results past
+    // their registers; a jump table whose targets repeat; a result area past the 12-bit reach of an add.
+    auto const sameTypes = [](std::string_view type, int count) {
+        auto types = std::string {};
+        for ([[maybe_unused]] auto const index: std::views::iota(0, count))
+            types += std::format(" {}", type);
+        return types;
+    };
+    auto const repeated = [](std::string_view value, int count) {
+        auto values = std::string {};
+        for ([[maybe_unused]] auto const index: std::views::iota(0, count))
+            values += std::format(" ({})", value);
+        return values;
+    };
+    SECTION("Ref and float values past their registers")
+    {
+        auto const wat =
+            std::format("(module (import \"host\" \"h\" (func $h (param externref{0}{1})"
+                        " (result externref i64 f64 i64 i64 i64 f64 f64 f64)))"
+                        " (func $g (param externref f64 f64) (result externref f64 f64)"
+                        "  (local.get 0) (local.get 2) (local.get 1))"
+                        " (func (param externref f64) (result externref i64 f64 i64 i64 i64 f64 f64 f64)"
+                        "  (call $g (local.get 0) (local.get 1) (local.get 1)) (drop) (drop) (drop)"
+                        "  (call $h (local.get 0){2}{3})))",
+                        sameTypes("i64", 9),
+                        sameTypes("f64", 9),
+                        repeated("i64.const 1", 9),
+                        repeated("local.get 1", 9));
+        auto const code = compiled(wat);
+        CHECK(code.functionOffsets.size() == 2);
+        CHECK_FALSE(functionOf(code, 1).positionsOf(Mnemonic::Blr).empty());
+    }
+    SECTION("a jump table whose targets repeat")
+    {
+        auto const code = compiled(R"((module (func (param i32) (result i32)
+  (block (block (br_table 0 1 0 1 (local.get 0))) (return (i32.const 1))) (i32.const 2)))
+)");
+        CHECK_FALSE(functionOf(code, 0).positionsOf(Mnemonic::Br).empty());
+    }
+    SECTION("a result area past an add's 12-bit reach")
+    {
+        // 600 i64 arguments on the outgoing stack (4'720 bytes past x0–x7), then the results' area.
+        auto const wat = std::format("(module (func $callee (param{0}) (result i64 i64 i64 i64)"
+                                     "  (local.get 0) (local.get 1) (local.get 2) (local.get 3))"
+                                     " (func (result i64 i64 i64 i64) (call $callee{1})))",
+                                     sameTypes("i64", 600),
+                                     repeated("i64.const 7", 600));
+        auto const function = functionOf(compiled(wat), 1);
+        INFO(function.text());
+        // add x?, sp, #hi, lsl #12: the high part of the result area's address.
+        auto const adds = function.positionsOf(Mnemonic::AddImmediateX);
+        CHECK(std::ranges::any_of(adds, [&](std::size_t at) {
+            auto const word = function.words[at];
+            return ((word >> 22) & 1) == 1 && registerAt(word, 5) == 31;
+        }));
+    }
+}
+
+TEST_CASE("Arm64Lowering.nativeCheckTakesAnEncodableReserve")
+{
+    // The native check subtracts frame + StubReserveBytes from sp in one subs where that encodes (a multiple
+    // of 4 KiB, lsl #12), else through x17: some caller's frame of 500–540 stack-passing arguments is one.
+    auto const takesTheImmediate = [](int arguments) {
+        auto params = std::string {};
+        auto args = std::string {};
+        for ([[maybe_unused]] auto const index: std::views::iota(0, arguments))
+        {
+            params += " i64";
+            args += " (i64.const 1)";
+        }
+        auto const code = compiled(std::format("(module (func $callee (param{}) (result i64) (local.get 0)) "
+                                               "(func (result i64) (call $callee{})))",
+                                               params,
+                                               args));
+        auto const caller = functionOf(code, 1);
+        auto const subtractions = caller.positionsOf(Mnemonic::SubsImmediateX);
+        return std::ranges::any_of(subtractions, [&](std::size_t at) {
+            auto const word = caller.words[at];
+            return registerAt(word, 0) == 16 && registerAt(word, 5) == 31 && ((word >> 22) & 1) == 1;
+        });
+    };
+    CHECK(std::ranges::any_of(std::views::iota(500, 540), takesTheImmediate));
+}
+
+namespace
+{
+
+/// The adapter of code index @p codeIndex of @p code: up to the next adapter, or to the code's end.
+[[nodiscard]] Disassembly adapterOf(CompiledCode const& code, uint32_t codeIndex)
+{
+    auto const begin = code.adapterOffsets[codeIndex];
+    auto const end = codeIndex + 1 < code.adapterOffsets.size() ? code.adapterOffsets[codeIndex + 1]
+                                                                : static_cast<uint32_t>(code.code.size());
+    return disassembled(code, begin, end);
+}
+
+/// How many times @p code advances @p base by a cell window: add base, base, #(CellWindow × CellBytes).
+[[nodiscard]] std::size_t cellAdvancesOf(Disassembly const& code, uint32_t base)
+{
+    constexpr auto Advance = isoline::compiler::arm64::CellWindow * isoline::compiler::arm64::CellBytes;
+    return static_cast<std::size_t>(
+        std::ranges::count_if(code.positionsOf(Mnemonic::AddImmediateX), [&](std::size_t at) {
+            auto const word = code.words[at];
+            return registerAt(word, 0) == base && registerAt(word, 5) == base
+                   && ((word >> 10) & 0xFFF) == Advance && ((word >> 22) & 1) == 0;
+        }));
+}
+
+/// The artifact bytes per module byte a wide signature's marshalling needs: a stack argument or result is a
+/// few instructions per byte of its type's encoding, past the default cap of 4.
+constexpr auto WideSignatureArtifactBytes = uint32_t { 64 };
+
+/// @p wat compiled for arm64 (SystemV) past the default DecodeLimits: loaded with 4'000 parameters and
+/// results allowed, under WideSignatureArtifactBytes. The refusal, if any, is reported.
+[[nodiscard]] auto compiledRaised(std::string const& wat)
+{
+    auto const bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto limits = isoline::binary::DecodeLimits {};
+    limits.maxParams = 4'000;
+    limits.maxResults = 4'000;
+    auto const loaded = isoline::validate::ValidatedModule::load(*bytes, isoline::FeatureSet::all(), limits);
+    REQUIRE(loaded.has_value());
+    auto config = configFor(Architecture::Arm64, Deterministic, {});
+    config.target.abi = isoline::compiler::machine::OperatingSystemAbi::SystemV;
+    config.limits.artifactBytesPerModuleByte = WideSignatureArtifactBytes;
+    auto code = compileModule(**loaded, config);
+    if (!code)
+        UNSCOPED_INFO("refused: " << describe(code.error()));
+    return code;
+}
+
+/// @p count copies of @p item, each after a space.
+[[nodiscard]] std::string repeated(std::string_view item, int count)
+{
+    auto text = std::string {};
+    for ([[maybe_unused]] auto const index: std::views::iota(0, count))
+        text += std::format(" {}", item);
+    return text;
+}
+
+} // namespace
+
+TEST_CASE("Arm64Lowering.cellsPastTheImmediateReach")
+{
+    // A signature's RawValue cells are reached from a base the CellCursor advances every 32 cells, so that no
+    // access passes its form's immediate (stp's 504, ldrh's 8'190, ldr w's 16'380): an adapter's 33 results
+    // and 513 Ref parameters, a host import's 33 parameters and results, and past raised DecodeLimits
+    // 2'100 i32 parameters.
+    SECTION("an adapter of 33 results")
+    {
+        auto const wat =
+            std::format("(module (func (result{}){}))", repeated("i32", 33), repeated("(i32.const 7)", 33));
+        auto const code = compiled(wat);
+        CHECK(cellAdvancesOf(adapterOf(code, 0), 9) == 1);
+    }
+    SECTION("an adapter of 513 Ref parameters")
+    {
+        auto const wat = std::format("(module (func (param{})))", repeated("externref", 513));
+        auto const code = compiled(wat);
+        CHECK(cellAdvancesOf(adapterOf(code, 0), 9) == 16);
+    }
+    SECTION("a host import of 33 parameters and 33 results")
+    {
+        auto const wat = std::format("(module (import \"host\" \"h\" (func $h (param{0}) (result{0})))"
+                                     " (func (result{0}) (call $h{1})))",
+                                     repeated("i64", 33),
+                                     repeated("(i64.const 3)", 33));
+        auto const function = functionOf(compiled(wat), 0);
+        INFO(function.text());
+        CHECK(cellAdvancesOf(function, 11) == 2); // one past the arguments' 32nd cell, one past the results'
+    }
+    SECTION("2'100 parameters past raised decode limits")
+    {
+        auto const code = compiledRaised(std::format("(module (func (param{})))", repeated("i32", 2'100)));
+        REQUIRE(code.has_value());
+        CHECK(cellAdvancesOf(adapterOf((*code)->compiled(), 0), 9) == 2'099 / 32);
+    }
+}
+
+TEST_CASE("Arm64Lowering.hostStackPastTheImmediateReach")
+{
+    // A host import's stack arguments are read, and its stack results written, sp-relative: past ldr w's
+    // 16'380 and str x's 32'760 they are reached through x16 (transferSlot()), not refused by the encoder. An
+    // import of 2'060 i32 parameters puts its last arguments past the first; one of 4'000 i64 parameters and
+    // 4'000 results its results past the second, beyond the result area.
+    struct Row
+    {
+        std::string_view name;
+        std::string_view type;
+        int parameters;
+        int results;
+        std::string_view constant;
+    };
+    for (auto const& row: std::to_array<Row>({
+             { "2'060 i32 parameters", "i32", 2'060, 0, "(i32.const 3)" },
+             { "4'000 i64 parameters and results", "i64", 4'000, 4'000, "(i64.const 3)" },
+         }))
+    {
+        INFO(row.name);
+        auto const results =
+            row.results == 0 ? std::string {} : std::format(" (result{})", repeated(row.type, row.results));
+        auto const wat =
+            std::format(R"((module (import "host" "h" (func $h (param{}){})) (func{} (call $h{}))))",
+                        repeated(row.type, row.parameters),
+                        results,
+                        results,
+                        repeated(row.constant, row.parameters));
+        REQUIRE(compiledRaised(wat).has_value());
+    }
+}

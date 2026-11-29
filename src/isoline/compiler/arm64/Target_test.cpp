@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: Apache-2.0
+// Arm64Target: what it serves, its rows, its code limit, and that it compiles a module for every arm64 ABI on
+// any host (P6 Task 9).
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <cstdint>
+#include <expected>
+#include <functional>
+#include <memory_resource>
+#include <ranges>
+#include <span>
+#include <string_view>
+#include <vector>
+
+#include <isoline/binary/testing/Code.hpp>
+#include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/arm64/Target.hpp>
+#include <isoline/compiler/arm64/testing/Selection.hpp>
+#include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
+#include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/registerallocation/LinearScan.hpp>
+#include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/runtime/ExecutionMode.hpp>
+
+using isoline::compiler::CompileErrorCode;
+using isoline::compiler::arm64::Arm64CodeLimit;
+using isoline::compiler::arm64::Arm64Target;
+using isoline::compiler::machine::Architecture;
+using isoline::compiler::machine::CpuFeature;
+using isoline::compiler::machine::CpuFeatures;
+using isoline::compiler::machine::OperatingSystemAbi;
+using isoline::compiler::machine::TargetDescription;
+
+TEST_CASE("Arm64Target.refusesAnotherArchitecture")
+{
+    auto const x64 = Arm64Target::create(TargetDescription {
+        .architecture = Architecture::X64, .abi = OperatingSystemAbi::SystemV, .features = {} });
+    REQUIRE_FALSE(x64.has_value());
+    CHECK(x64.error().code == CompileErrorCode::UnsupportedTarget);
+    auto const foreignFeature =
+        Arm64Target::create(TargetDescription { .architecture = Architecture::Arm64,
+                                                .abi = OperatingSystemAbi::SystemV,
+                                                .features = CpuFeatures {}.with(CpuFeature::Sse41) });
+    REQUIRE_FALSE(foreignFeature.has_value());
+    CHECK(foreignFeature.error().code == CompileErrorCode::UnsupportedTarget);
+    // Every arm64 ABI has the one host row, Aapcs64; Cssc is arm64's own.
+    for (auto const abi:
+         { OperatingSystemAbi::SystemV, OperatingSystemAbi::Apple, OperatingSystemAbi::Windows })
+    {
+        auto const target =
+            Arm64Target::create(TargetDescription { .architecture = Architecture::Arm64,
+                                                    .abi = abi,
+                                                    .features = CpuFeatures {}.with(CpuFeature::Cssc) });
+        REQUIRE(target.has_value());
+        CHECK(target->codeLimit() == Arm64CodeLimit);
+        CHECK(target->frameRule() == isoline::compiler::arm64::FrameRuleRow);
+        CHECK(&target->conventionRow(isoline::compiler::machine::hostConvention(target->description()))
+              == &isoline::compiler::arm64::conventionRow(isoline::compiler::machine::Convention::Aapcs64));
+    }
+    CHECK(Arm64CodeLimit == uint64_t { 128 } * 1024 * 1024);
+}
+
+TEST_CASE("Arm64Target.refusesBeyondTheCodeLimit")
+{
+    // A function whose end would lie past 128 MiB from the module buffer's start is refused before a byte of
+    // it is written: its b to the trap exit and its bl could not reach.
+    using isoline::binary::testing::code;
+    using isoline::binary::testing::localGet;
+    auto const module = isoline::compiler::translation::testing::oneFunction(
+        isoline::binary::FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } },
+        {},
+        code({ localGet(0) }));
+    auto selected = isoline::compiler::arm64::testing::selectOf(
+        module, { .frame = isoline::compiler::arm64::testing::FrameRewrite::None });
+    auto& function = *selected->function;
+    auto const target = isoline::compiler::arm64::testing::targetOf(
+        isoline::compiler::arm64::testing::descriptionOf(CpuFeatures {}));
+    auto const allocator =
+        isoline::compiler::registerallocation::LinearScanAllocator { isoline::compiler::CompileLimits {} };
+    auto const frame = allocator.allocate(function,
+                                          target,
+                                          selected->translated->module->frameCost(0),
+                                          isoline::compiler::arm64::testing::neverInterrupted,
+                                          selected->translated->memory);
+    REQUIRE(frame.has_value());
+    auto arena = std::pmr::monotonic_buffer_resource {};
+    auto const labels = [&](isoline::compiler::machine::CodeBuffer& buffer) {
+        return std::vector { buffer.createLabel(), buffer.createLabel() };
+    };
+    SECTION("within the limit it encodes")
+    {
+        auto buffer = isoline::compiler::machine::CodeBuffer { arena };
+        auto const created = labels(buffer);
+        auto const moduleLabels =
+            isoline::compiler::machine::ModuleLabels { .functions = std::span { created }.first(1),
+                                                       .trapExit = created[1] };
+        REQUIRE(target
+                    .encode(function,
+                            *frame,
+                            moduleLabels,
+                            buffer,
+                            isoline::compiler::arm64::testing::neverInterrupted)
+                    .has_value());
+        CHECK(buffer.offset() > 0);
+        CHECK(buffer.offset() % 4 == 0);
+    }
+    SECTION("past it, nothing is written")
+    {
+        auto buffer = isoline::compiler::machine::CodeBuffer { arena };
+        auto const created = labels(buffer);
+        auto const moduleLabels =
+            isoline::compiler::machine::ModuleLabels { .functions = std::span { created }.first(1),
+                                                       .trapExit = created[1] };
+        buffer.emit(std::vector<uint8_t>(Arm64CodeLimit - 16, 0));
+        auto const before = buffer.offset();
+        auto const encoded = target.encode(
+            function, *frame, moduleLabels, buffer, isoline::compiler::arm64::testing::neverInterrupted);
+        REQUIRE_FALSE(encoded.has_value());
+        CHECK(encoded.error().code == CompileErrorCode::ArtifactTooLarge);
+        CHECK(encoded.error().limit == Arm64CodeLimit);
+        CHECK(encoded.error().requested > Arm64CodeLimit);
+        CHECK(buffer.offset() == before);
+    }
+}
+
+namespace
+{
+
+/// @p count repetitions of @p piece.
+[[nodiscard]] isoline::binary::testing::Bytes repeated(isoline::binary::testing::Bytes const& piece,
+                                                       uint32_t count)
+{
+    auto bytes = isoline::binary::testing::Bytes {};
+    bytes.reserve(piece.size() * count);
+    for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, count))
+        bytes.insert(bytes.end(), piece.begin(), piece.end());
+    return bytes;
+}
+
+/// The most questions a sweep stops at before it gives up on a phase that never finishes.
+constexpr auto MaximumQuestions = uint64_t { 64 };
+
+/// Runs @p phase once per question it asks, answering the first run's first question Stop, the next run's
+/// second, and so on until a run finishes (as P5's CompileCancellation sweeps do for x86-64).
+/// @param phase One run, asking the interruption it is given.
+/// @return How many runs ended Cancelled before one finished.
+uint64_t sweep(std::function<std::expected<void, isoline::compiler::CompileError>(
+                   isoline::compiler::intermediate::IInterruption const&)> const& phase)
+{
+    auto stopped = uint64_t { 0 };
+    for (auto const continues: std::views::iota(uint64_t { 0 }, MaximumQuestions))
+    {
+        INFO("stopped at question " << continues + 1);
+        auto const interruption =
+            isoline::compiler::intermediate::testing::StoppingInterruption { continues };
+        auto const ran = phase(interruption);
+        if (ran.has_value())
+        {
+            CHECK(interruption.questions() <= continues);
+            return stopped;
+        }
+        REQUIRE(ran.error().code == CompileErrorCode::Cancelled);
+        ++stopped;
+    }
+    FAIL("the phase never finished");
+    return stopped;
+}
+
+/// A module of one (i32) -> () function: 35'000 loops in a row, the walks a block or a loop member at a time
+/// and past an interval of instructions and their operands.
+[[nodiscard]] isoline::compiler::translation::testing::ModuleBuilder manyLoops()
+{
+    auto builder = isoline::compiler::translation::testing::ModuleBuilder {};
+    builder.type(isoline::binary::FuncType { .params = { isoline::binary::I32 }, .results = {} });
+    builder.function(0, {}, repeated({ 0x03, 0x40, 0x20, 0x00, 0x0D, 0x00, 0x0B }, 35'000));
+    return builder;
+}
+
+} // namespace
+
+TEST_CASE("Arm64Target.stopsSelectionAtEveryQuestion")
+{
+    // Every question selection asks, answered Stop in turn: it ends Cancelled in whichever of its phases (the
+    // use count, the folding, the emission) the Stop lands, and finishes once no answer stops it.
+    auto const translated = isoline::compiler::translation::testing::translateOf(manyLoops());
+    REQUIRE(translated->function.has_value());
+    auto const description = isoline::compiler::arm64::testing::descriptionOf(CpuFeatures {});
+    auto const target = isoline::compiler::arm64::testing::targetOf(description);
+    auto const config = isoline::compiler::CompileConfig { description,
+                                                           isoline::runtime::ExecutionMode::Production,
+                                                           isoline::compiler::SpectreGuard::Enabled };
+    auto const stopped = sweep([&](isoline::compiler::intermediate::IInterruption const& interruption) {
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const context = isoline::compiler::machine::SelectionContext { .config = config,
+                                                                            .module = *translated->module,
+                                                                            .codeIndex = 0,
+                                                                            .importedFunctions = 0,
+                                                                            .interruption = interruption,
+                                                                            .memory = memory };
+        return target.select(*translated->function, context).transform([](auto const&) {});
+    });
+    CHECK(stopped >= 3);
+}
+
+TEST_CASE("Arm64Target.stopsEncodingAtEveryQuestion")
+{
+    // Every question encode() asks its cancellation, answered Stop in turn: it ends Cancelled at whichever
+    // the Stop lands on, through the dominator tree, the loop nesting, the block order or between its passes,
+    // and finishes once no answer stops it.
+    auto selected = isoline::compiler::arm64::testing::selectOf(
+        manyLoops(), { .frame = isoline::compiler::arm64::testing::FrameRewrite::None });
+    auto& function = *selected->function;
+    auto& memory = selected->translated->memory;
+    auto const target = isoline::compiler::arm64::testing::targetOf(
+        isoline::compiler::arm64::testing::descriptionOf(CpuFeatures {}));
+    auto const frame =
+        isoline::compiler::registerallocation::LinearScanAllocator {
+            isoline::compiler::CompileLimits {}
+        }.allocate(function,
+                   target,
+                   selected->translated->module->frameCost(0),
+                   isoline::compiler::arm64::testing::neverInterrupted,
+                   memory);
+    REQUIRE(frame.has_value());
+    auto const stopped = sweep([&](isoline::compiler::intermediate::IInterruption const& interruption) {
+        auto buffer = isoline::compiler::machine::CodeBuffer { memory };
+        auto const functions = std::vector { buffer.createLabel(), buffer.createLabel() };
+        auto const labels =
+            isoline::compiler::machine::ModuleLabels { .functions = std::span { functions }.first(1),
+                                                       .trapExit = functions[1] };
+        return target.encode(function, *frame, labels, buffer, interruption);
+    });
+    CHECK(stopped > 0);
+}
+
+TEST_CASE("Arm64Target.refusesCodeWithoutTheLandingPadsItsRowAsks")
+{
+    // A hardening row that asks for BTI pads, injected before Task 12 emits them: encode() verifies every
+    // function entry and refuses the code, whose first instruction is no pad.
+    using isoline::binary::testing::code;
+    using isoline::binary::testing::localGet;
+    auto const module = isoline::compiler::translation::testing::oneFunction(
+        isoline::binary::FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } },
+        {},
+        code({ localGet(0) }));
+    auto selected = isoline::compiler::arm64::testing::selectOf(
+        module, { .frame = isoline::compiler::arm64::testing::FrameRewrite::None });
+    auto& function = *selected->function;
+    auto const description = isoline::compiler::arm64::testing::descriptionOf(CpuFeatures {});
+    auto const padded =
+        isoline::compiler::arm64::OsHardeningRow { .abi = description.abi,
+                                                   .pads = isoline::compiler::arm64::LandingPads::Bti };
+    auto const target = Arm64Target::create(description, padded);
+    REQUIRE(target.has_value());
+    auto const frame =
+        isoline::compiler::registerallocation::LinearScanAllocator {
+            isoline::compiler::CompileLimits {}
+        }.allocate(function,
+                   *target,
+                   selected->translated->module->frameCost(0),
+                   isoline::compiler::arm64::testing::neverInterrupted,
+                   selected->translated->memory);
+    REQUIRE(frame.has_value());
+    auto arena = std::pmr::monotonic_buffer_resource {};
+    auto buffer = isoline::compiler::machine::CodeBuffer { arena };
+    auto const functions = std::vector { buffer.createLabel(), buffer.createLabel() };
+    auto const labels =
+        isoline::compiler::machine::ModuleLabels { .functions = std::span { functions }.first(1),
+                                                   .trapExit = functions[1] };
+    auto const encoded =
+        target->encode(function, *frame, labels, buffer, isoline::compiler::arm64::testing::neverInterrupted);
+    REQUIRE_FALSE(encoded.has_value());
+    CHECK(encoded.error().code == CompileErrorCode::InternalVerificationFailed);
+    CHECK(encoded.error().pass == "landing-pads");
+}
+
+TEST_CASE("Arm64Target.compilesForEveryAbi")
+{
+    // Every ABI's code is the same today: they differ in no row Task 9 reads (the hardening rows are Task
+    // 12's).
+    constexpr auto Wat = std::string_view { R"((module
+  (func $f (param i32 i64) (result i64) (i64.add (i64.extend_i32_u (local.get 0)) (local.get 1)))
+  (func (param i32) (result i64) (call $f (local.get 0) (i64.const 7))))
+)" };
+    auto const module = isoline::execution::testing::moduleOf(Wat);
+    auto codes = std::vector<std::vector<std::byte>> {};
+    for (auto const abi:
+         { OperatingSystemAbi::SystemV, OperatingSystemAbi::Apple, OperatingSystemAbi::Windows })
+    {
+        auto config = isoline::execution::testing::configFor(
+            Architecture::Arm64, isoline::runtime::ExecutionMode::Deterministic, {});
+        config.target.abi = abi;
+        auto const compiled = isoline::execution::testing::compileModule(*module, config);
+        REQUIRE(compiled.has_value());
+        codes.push_back((*compiled)->compiled().code);
+    }
+    CHECK(codes[0] == codes[1]);
+    CHECK(codes[0] == codes[2]);
+}

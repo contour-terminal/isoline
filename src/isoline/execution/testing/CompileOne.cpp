@@ -16,8 +16,7 @@
 #include <isoline/Features.hpp>
 #include <isoline/HostTarget.hpp>
 #include <isoline/compiler/Compiler.hpp>
-#include <isoline/compiler/x86_64/Registers.hpp>
-#include <isoline/compiler/x86_64/Target.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/HostFunction.hpp>
@@ -46,30 +45,43 @@ std::shared_ptr<validate::ValidatedModule const> moduleOf(std::string_view wat)
     return std::move(*loaded);
 }
 
-compiler::CompileConfig hostConfig(runtime::ExecutionMode mode, compiler::machine::CpuFeatures features)
+compiler::CompileConfig configFor(compiler::machine::Architecture architecture,
+                                  runtime::ExecutionMode mode,
+                                  compiler::machine::CpuFeatures features)
 {
-    return compiler::CompileConfig { compiler::machine::TargetDescription {
-                                         .architecture = compiler::machine::Architecture::X64,
-                                         .abi = HostOperatingSystemAbi,
-                                         .features = features },
+    return compiler::CompileConfig { compiler::machine::TargetDescription { .architecture = architecture,
+                                                                            .abi = HostOperatingSystemAbi,
+                                                                            .features = features },
                                      mode,
                                      compiler::SpectreGuard::Enabled };
 }
 
+compiler::CompileConfig hostConfig(runtime::ExecutionMode mode, compiler::machine::CpuFeatures features)
+{
+    auto const* const offered = compiler::machine::offeredTargetRowOf(HostArchitecture);
+    return configFor(
+        offered != nullptr ? offered->architecture : compiler::machine::Architecture::X64, mode, features);
+}
+
 bool hostRunsCompiledCode() noexcept
 {
-    return HostArchitecture == compiler::machine::Architecture::X64;
+    return compiler::machine::offeredTargetRowOf(HostArchitecture) != nullptr;
+}
+
+bool hostRuns(compiler::machine::Architecture architecture) noexcept
+{
+    return HostArchitecture == architecture;
 }
 
 std::expected<std::shared_ptr<CompiledModuleCode const>, compiler::CompileError> compileModule(
     validate::ValidatedModule const& module, compiler::CompileConfig const& config)
 {
-    auto target = compiler::x86_64::X64Target::create(config.target);
+    auto target = compiler::machine::createTarget(config.target);
     if (!target)
         return std::unexpected { target.error() };
     auto arena = runtime::CountingArena { uint64_t { 4 } << 30, *std::pmr::new_delete_resource() };
     auto const cancellation = compiler::CompileCancellation {};
-    auto const compiler = compiler::Compiler { config, *target, arena, cancellation };
+    auto const compiler = compiler::Compiler { config, **target, arena, cancellation };
     auto compiled = compiler.compile(module);
     if (!compiled)
         return std::unexpected { compiled.error() };
@@ -105,8 +117,10 @@ CompiledInstance::CompiledInstance(std::shared_ptr<validate::ValidatedModule con
                                       .dispatchRows = runtime::DispatchRows::Kept } }
 {
     auto const& bounds = _options.bounds != nullptr ? *_options.bounds : _threadBounds;
-    auto const grant = _options.nativeStackBytes.value_or(
-        requiredNativeStack(compiler::x86_64::X64FrameRule, _store.limits()));
+    auto const* const row = compiler::machine::targetRowOf(_code->compiled().config.target.architecture);
+    Require(row != nullptr); // the code compiled for it
+    auto const grant =
+        _options.nativeStackBytes.value_or(requiredNativeStack(row->frameRule, _store.limits()));
     auto const config = CompiledExecutorConfig { _code->mode(), grant };
     if (hostFrameRule())
     {
@@ -116,7 +130,8 @@ CompiledInstance::CompiledInstance(std::shared_ptr<validate::ValidatedModule con
     }
     else
     {
-        // No backend runs on this host: the tests that get here call stubs directly and run no generated
+        // The engine offers no backend on this host: the tests that get here run the code of a backend it
+        // withholds on its own host (arm64's until P6 Task 13), or call stubs directly and run no generated
         // code.
         _executor = ExecutorInternals::createOnAnyHost(config, bounds);
     }

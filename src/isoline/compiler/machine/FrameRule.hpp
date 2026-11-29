@@ -109,15 +109,20 @@ struct StackRule
     /// AAPCS64 preserves x29, and the link register x30 is the return address a `bl` does not push). Counted
     /// before the frame is aligned, so every call still leaves aligned.
     uint32_t framePointerBytes;
+    /// What the save area rounds up to (x86-64: 1, its pushes; arm64: 16, as the prologue pushes the record
+    /// and the saves with one stp pre-index, which keeps sp 16-aligned: an odd register's word is padded).
+    uint32_t saveAreaAlignment;
 
-    /// The bytes a prologue saves for @p saved: each register at its class's width.
+    /// The bytes a prologue saves for @p saved: each register at its class's width, rounded up to the save
+    /// area's alignment.
     [[nodiscard]] constexpr uint64_t savedBytes(RegisterSet const& saved) const noexcept
     {
         auto bytes = uint64_t { 0 };
         for (auto const registerClass: { RegisterClass::General, RegisterClass::Float })
             bytes += uint64_t { saved.countIn(registerClass) }
                      * savedRegisterBytes[static_cast<std::size_t>(registerClass)];
-        return bytes;
+        auto const unit = uint64_t { std::max(saveAreaAlignment, uint32_t { 1 }) };
+        return ((bytes + unit - 1) / unit) * unit;
     }
 
     /// Whether both rules are alike.

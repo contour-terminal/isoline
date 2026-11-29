@@ -49,13 +49,24 @@ namespace isoline::execution::testing
 /// feature).
 [[nodiscard]] std::shared_ptr<validate::ValidatedModule const> moduleOf(std::string_view wat);
 
-/// A compile for this host's ABI on x86-64, in @p mode, with @p features: what code the tests run is compiled
-/// for (a feature the running CPU lacks is the test's to avoid).
+/// A compile for @p architecture and this host's ABI, in @p mode, with @p features: what a backend's own
+/// suites compile for (a feature the running CPU lacks is the test's to avoid).
+[[nodiscard]] compiler::CompileConfig configFor(compiler::machine::Architecture architecture,
+                                                runtime::ExecutionMode mode,
+                                                compiler::machine::CpuFeatures features);
+
+/// A compile for this host's ABI and the backend the compiled engine offers on it (x86-64 where it offers
+/// none), in @p mode, with @p features: what code the engine's suites run is compiled for.
 [[nodiscard]] compiler::CompileConfig hostConfig(runtime::ExecutionMode mode,
                                                  compiler::machine::CpuFeatures features);
 
-/// Whether this host runs x86-64 code: where compiled code executes.
+/// Whether the compiled engine offers a backend on this host: where the engine's suites execute compiled
+/// code.
 [[nodiscard]] bool hostRunsCompiledCode() noexcept;
+
+/// Whether this host runs @p architecture's code: where that backend's own suites execute it, offered by the
+/// engine or not.
+[[nodiscard]] bool hostRuns(compiler::machine::Architecture architecture) noexcept;
 
 /// Store limits whose requiredNativeStack() a test thread holds, the main thread of every platform included
 /// (Windows' 1 MiB too): what the harness's stores have unless a test says otherwise, so that Deterministic

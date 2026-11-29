@@ -11,7 +11,8 @@
 // - RootOperation: the intermediate::Operation it selects.
 // - Pattern: what it asks of the operands (Pattern): Any, RhsArithmeticImmediate, RhsLogicalImmediate,
 //   RhsShiftImmediate, RhsShiftedRegister, MultiplyAccumulate, BitTestIntoBranch, ZeroTestIntoBranch,
-//   CompareIntoBranch, FloatCompareIntoBranch, CompareIntoSelect.
+//   CompareIntoBranch, FloatCompareIntoBranch, CompareIntoSelect, FunctionEntry (the entry's poll or charge,
+//   which the prologue runs before the frame).
 // - Requires: the CPU features the row needs (Cssc), or Baseline. Every operation's last row is its baseline:
 //   Baseline and Any, which every gated or folding row falls back to.
 // - Cost: about how many instructions it emits, for the statistics.
@@ -155,11 +156,27 @@ ISOLINE_ARM64_SELECTION(I64Extend16S,       I64Extend16S,  Any,                 
 ISOLINE_ARM64_SELECTION(I64Extend32S,       I64Extend32S,  Any,                    Baseline, 1, extend(SbfmX, 31))
 ISOLINE_ARM64_SELECTION(SelectCompare,      Select,        CompareIntoSelect,      Baseline, 2, special(CompareSelect))
 ISOLINE_ARM64_SELECTION(Select,             Select,        Any,                    Baseline, 2, pair(Select, SubsImmediateW, SubsImmediateW))
+ISOLINE_ARM64_SELECTION(LoadContext,        LoadContext,   Any,                    Baseline, 2, special(LoadContext))
+ISOLINE_ARM64_SELECTION(StoreContext,       StoreContext,  Any,                    Baseline, 1, special(StoreContext))
+ISOLINE_ARM64_SELECTION(Poll,               Poll,          Any,                    Baseline, 5, special(Poll))
+ISOLINE_ARM64_SELECTION(PollStoredAtEntry,  PollStored,    FunctionEntry,          Baseline, 0, special(EntryPoll))
+ISOLINE_ARM64_SELECTION(PollStored,         PollStored,    Any,                    Baseline, 7, special(PollStored))
+ISOLINE_ARM64_SELECTION(EnterFrameAtEntry,  EnterFrame,    FunctionEntry,          Baseline, 0, special(EntryCharge))
+ISOLINE_ARM64_SELECTION(EnterFrame,         EnterFrame,    Any,                    Baseline, 8, special(EnterFrame))
+ISOLINE_ARM64_SELECTION(LeaveFrame,         LeaveFrame,    Any,                    Baseline, 6, special(LeaveFrame))
+ISOLINE_ARM64_SELECTION(Call,               Call,          Any,                    Baseline, 1, special(Call))
+ISOLINE_ARM64_SELECTION(CallImport,         CallImport,    Any,                    Baseline, 10, special(CallImport))
+ISOLINE_ARM64_SELECTION(CallStub,           CallStub,      Any,                    Baseline, 4, special(CallStub))
+ISOLINE_ARM64_SELECTION(TrapIf,             TrapIf,        Any,                    Baseline, 2, special(TrapIf))
+ISOLINE_ARM64_SELECTION(TrapIfSubject,      TrapIfSubject, Any,                    Baseline, 2, special(TrapIfSubject))
 ISOLINE_ARM64_SELECTION(Jump,               Jump,          Any,                    Baseline, 1, of(Jump, B))
 ISOLINE_ARM64_SELECTION(BranchBitTest,      Branch,        BitTestIntoBranch,      Baseline, 2, special(BitTestBranch))
 ISOLINE_ARM64_SELECTION(BranchZeroTest,     Branch,        ZeroTestIntoBranch,     Baseline, 2, special(ZeroTestBranch))
 ISOLINE_ARM64_SELECTION(BranchCompare,      Branch,        CompareIntoBranch,      Baseline, 3, special(CompareBranch))
 ISOLINE_ARM64_SELECTION(BranchFloatCompare, Branch,        FloatCompareIntoBranch, Baseline, 3, special(CompareBranch))
 ISOLINE_ARM64_SELECTION(Branch,             Branch,        Any,                    Baseline, 2, pair(Branch, CbnzW, B))
+ISOLINE_ARM64_SELECTION(Switch,             Switch,        Any,                    Baseline, 8, special(Switch))
+ISOLINE_ARM64_SELECTION(Return,             Return,        Any,                    Baseline, 6, special(Return))
+ISOLINE_ARM64_SELECTION(Trap,               Trap,          Any,                    Baseline, 1, special(Trap))
 
 // clang-format on

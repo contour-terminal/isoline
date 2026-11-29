@@ -537,11 +537,11 @@ TEST_CASE("Engine.referenceIgnoresTheDispatch")
 namespace
 {
 
-/// Whether a compiled backend generates code for this host (compiler::machine::targetRows()): where the
-/// compiled engine's code runs, rather than being refused NoBackendForHost.
+/// Whether the compiled engine offers a backend for this host (compiler::machine::offeredTargetRowOf()):
+/// where the compiled engine's code runs, rather than being refused NoBackendForHost.
 [[nodiscard]] bool hostRunsCompiledCode() noexcept
 {
-    return isoline::compiler::machine::targetRowOf(isoline::HostArchitecture) != nullptr;
+    return isoline::compiler::machine::offeredTargetRowOf(isoline::HostArchitecture) != nullptr;
 }
 
 /// A compiled engine's configuration: the features it compiles and the running CPU's own.

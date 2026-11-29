@@ -5,11 +5,9 @@
 // the machine verifier against arm64's operand constraints (constraintsOf(), Instructions.hpp), and the names
 // of what it selected. Test support, linked into no shipped binary.
 //
-// Until Task 9 brings Arm64Target, SelectionTarget stands in for it where the machine layer asks: the
-// register files, the conventions, the frame rule and the constraints are arm64's rows; it encodes nothing.
-// And since a translated function polls, charges its frame and returns, which are Task 9's rows
-// (PendingSelection.def), withoutFrame() turns those into what Task 8 selects: the poll and the charges
-// Removed, every return a jump to a block that jumps to itself.
+// A translated function polls, charges its frame and returns; withoutFrame() takes those out for the suites
+// that pin what an operation's own rows emit: the poll and the charges Removed, every return a jump to a
+// block that jumps to itself.
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -24,11 +22,13 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
 #include <isoline/compiler/arm64/Selector.hpp>
+#include <isoline/compiler/arm64/Target.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/MachineVerifier.hpp>
@@ -39,91 +39,34 @@
 namespace isoline::compiler::arm64::testing
 {
 
+/// A compile never cancelled: what the tests allocate and encode under.
+inline CompileCancellation const neverCancelled {};
+/// neverCancelled, as selection, allocation and encoding ask it.
+inline CancellationInterruption const neverInterrupted { neverCancelled };
+
 /// Every CPU feature an arm64 selection row requires.
 inline constexpr auto AllFeatures = machine::CpuFeatures {}.with(machine::CpuFeature::Cssc);
 
-/// arm64's rows behind the machine layer's target seam, for the verifier and the register allocator: what
-/// Arm64Target (Task 9) will answer, without its encoder, trampoline or adapters.
-class SelectionTarget final: public machine::ITarget
+/// The arm64 target of @p description, for the verifier and the register allocator (Require: it serves it).
+[[nodiscard]] inline Arm64Target targetOf(machine::TargetDescription description)
 {
-  public:
-    /// A target for @p description (Linux arm64 by default).
-    explicit SelectionTarget(machine::TargetDescription description) noexcept: _description { description } {}
-
-    [[nodiscard]] machine::TargetDescription const& description() const noexcept override
-    {
-        return _description;
-    }
-
-    [[nodiscard]] machine::FrameRule frameRule() const noexcept override { return FrameRuleRow; }
-
-    [[nodiscard]] machine::StackRule stackRule() const noexcept override { return StackRuleRow; }
-
-    [[nodiscard]] uint64_t codeLimit() const noexcept override { return uint64_t { 128 } << 20; }
-
-    [[nodiscard]] machine::ConventionRow const& conventionRow(machine::Convention convention) const override
-    {
-        return arm64::conventionRow(convention);
-    }
-
-    [[nodiscard]] std::span<machine::PhysicalRegister const> allocatable(
-        machine::RegisterClass registerClass) const noexcept override
-    {
-        if (registerClass == machine::RegisterClass::Float)
-            return AllocatableFloat;
-        return AllocatableGeneral;
-    }
-
-    [[nodiscard]] std::span<machine::OperandConstraint const> constraints(
-        uint16_t machineOpcode) const override
-    {
-        return constraintsOf(machineOpcode);
-    }
-
-    [[nodiscard]] std::expected<machine::MachineFunction, CompileError> select(
-        intermediate::Function const& function, machine::SelectionContext const& context) const override
-    {
-        auto selector = Selector { _description.features,
-                                   arm64::conventionRow(machine::Convention::WasmInternal),
-                                   SelectionTable };
-        return selector.select(function, context);
-    }
-
-    [[nodiscard]] std::expected<void, CompileError> encode(machine::MachineFunction const& /*function*/,
-                                                           machine::FrameLayout const& /*frame*/,
-                                                           machine::ModuleLabels const& /*labels*/,
-                                                           machine::CodeBuffer& /*buffer*/) const override
-    {
-        return std::unexpected { CompileError { .code = CompileErrorCode::UnsupportedTarget } };
-    }
-
-    void emitEntryAdapter(binary::FuncType const& /*type*/, machine::CodeBuffer& /*buffer*/) const override {}
-
-    [[nodiscard]] uint64_t entryAdapterAreaBytes(binary::FuncType const& /*type*/) const override
-    {
-        return 0;
-    }
-
-    void emitEntryTrampoline(machine::CodeBuffer& /*buffer*/, machine::CodeLabel /*trapExit*/) const override
-    {
-    }
-
-  private:
-    machine::TargetDescription _description;
-};
+    auto target = Arm64Target::create(description);
+    REQUIRE(target.has_value());
+    return *target;
+}
 
 /// What a test applies to a translated function before selection.
 enum class FrameRewrite : uint8_t
 {
-    WithoutFrame, ///< withoutFrame(): what Task 8 selects.
-    None,         ///< The translation as it is: Task 9's operations included.
+    WithoutFrame, ///< withoutFrame(): the operations alone.
+    None,         ///< The translation as it is: its frame, polls and returns included.
 };
 
 /// How a test selects.
 struct SelectionOptions
 {
     machine::CpuFeatures features {};                ///< The target's features.
-    FrameRewrite frame = FrameRewrite::WithoutFrame; ///< Whether Task 9's operations go first.
+    FrameRewrite frame = FrameRewrite::WithoutFrame; ///< Whether the frame's operations go first.
     translation::testing::Options translation {};    ///< How the function translates.
     /// Whether selection's compile is cancelled before it starts.
     translation::testing::Cancellation cancellation = translation::testing::Cancellation::Running;
@@ -132,8 +75,8 @@ struct SelectionOptions
     std::span<SelectionRow const> table = SelectionTable;
 };
 
-/// @p function without the operations Task 9 selects: its FunctionEntry poll, its step countdown's load and
-/// store and its frame charges Removed, and every return a jump to a new block that jumps to itself.
+/// @p function without its frame's operations: its FunctionEntry poll, its step countdown's load and store
+/// and its frame charges Removed, and every return a jump to a new block that jumps to itself.
 inline void withoutFrame(intermediate::Function& function)
 {
     auto builder = intermediate::Builder { function };
@@ -195,19 +138,20 @@ inline std::expected<std::unique_ptr<Selected>, CompileError> trySelect(
     auto cancellation = CompileCancellation {};
     if (options.cancellation == translation::testing::Cancellation::Cancelled)
         cancellation.cancel();
+    auto const interruption = CancellationInterruption { cancellation };
     auto const& module = *selected->translated->module;
     auto const context = machine::SelectionContext { .config = config,
                                                      .module = module,
                                                      .codeIndex = options.translation.codeIndex,
                                                      .importedFunctions = 0,
-                                                     .cancellation = cancellation,
+                                                     .interruption = interruption,
                                                      .memory = selected->translated->memory };
     auto selector =
         Selector { options.features, arm64::conventionRow(machine::Convention::WasmInternal), options.table };
     auto machineFunction = selector.select(function, context);
     if (!machineFunction)
         return std::unexpected { machineFunction.error() };
-    auto const target = SelectionTarget { description };
+    auto const target = targetOf(description);
     auto const verified = machine::verifyMachineFunction(*machineFunction, target);
     INFO(selected->translated->text());
     REQUIRE(verified.has_value());

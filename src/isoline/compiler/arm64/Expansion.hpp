@@ -64,6 +64,10 @@ class IAssembler
     /// The bytes emitted so far.
     [[nodiscard]] virtual uint64_t offset() const noexcept = 0;
 
+    /// Emits a jump table's entry: 4 bytes, @p block's offset from @p anchor (the table's label, bound here
+    /// or before), a TableEntry32 fixup.
+    virtual void tableEntryTo(machine::BlockId block, LocalLabel anchor) = 0;
+
   protected:
     IAssembler() = default;
     IAssembler(IAssembler const&) = default;
@@ -84,6 +88,7 @@ class SizingAssembler final: public IAssembler
     void bind(LocalLabel label) override;
     void bindBlock(machine::BlockId block) override;
     [[nodiscard]] uint64_t offset() const noexcept override { return _offset; }
+    void tableEntryTo(machine::BlockId block, LocalLabel anchor) override;
 
   private:
     uint64_t _offset = 0;
@@ -105,6 +110,7 @@ class BufferAssembler final: public IAssembler
     void bind(LocalLabel label) override;
     void bindBlock(machine::BlockId block) override;
     [[nodiscard]] uint64_t offset() const noexcept override;
+    void tableEntryTo(machine::BlockId block, LocalLabel anchor) override;
 
   private:
     machine::CodeBuffer* _buffer;
@@ -209,6 +215,31 @@ void expandMove(IAssembler& assembler, machine::Move const& move);
 /// storing to each, counted in x17.
 void allocateStack(IAssembler& assembler, uint64_t bytes, std::pmr::memory_resource& memory);
 
+/// Expands the pseudo-instructions that need the frame, the module's labels or out-of-line paths: the
+/// frame's, the poll's, the calls', the traps' and the switch's (Lowering.hpp's FunctionLowering). The
+/// frame-free ones (MoveConstant, AllocateStack) emitBody() expands itself.
+class IPseudoExpander
+{
+  public:
+    virtual ~IPseudoExpander() = default;
+
+    /// Forgets what a previous emission of the body deferred: called once before each.
+    virtual void beginBody() = 0;
+
+    /// Emits pseudo-instruction @p pseudo of instruction @p instruction with @p operands.
+    virtual void expand(IAssembler& assembler,
+                        uint32_t instruction,
+                        Pseudo pseudo,
+                        std::span<machine::MachineOperand const> operands) = 0;
+
+  protected:
+    IPseudoExpander() = default;
+    IPseudoExpander(IPseudoExpander const&) = default;
+    IPseudoExpander(IPseudoExpander&&) = default;
+    IPseudoExpander& operator=(IPseudoExpander const&) = default;
+    IPseudoExpander& operator=(IPseudoExpander&&) = default;
+};
+
 /// Watches emitBody(): where each block starts and each relaxable branch stands.
 class IBodyObserver
 {
@@ -230,14 +261,17 @@ class IBodyObserver
 };
 
 /// Emits @p function's body in @p order: per block its label, then per instruction the moves before it and
-/// its expansion, a relaxable branch in its form of @p forms.
+/// its expansion, a relaxable branch in its form of @p forms. A b to the next block in @p order falls
+/// through: it emits nothing, in the layout's sizing as in the encoder.
 /// @param forms Per instruction, its form (Require: one per instruction).
 /// @param observer What watches the offsets; null for none.
+/// @param lowering What expands the frame's pseudo-instructions; null for a function with none (Require).
 void emitBody(machine::MachineFunction const& function,
               machine::BlockOrder const& order,
               std::span<BranchForm const> forms,
               IAssembler& assembler,
               IBodyObserver* observer,
-              std::pmr::memory_resource& memory);
+              std::pmr::memory_resource& memory,
+              IPseudoExpander* lowering = nullptr);
 
 } // namespace isoline::compiler::arm64
