@@ -43,19 +43,25 @@ constexpr auto Layout = isoline::runtime::MemoryLayout { .reservationBytes = uin
 /// A guard-page module with one access: one fault site.
 constexpr auto OneAccess = R"((module (memory 1) (func (param i32) (result i32) (i32.load (local.get 0)))))";
 
+/// The fault handler installed on @p interception, with x86-64's pinned registers (a named function: GCC 14
+/// cannot parse a Catch2 assertion in a lambda that initializes a member).
+[[nodiscard]] std::shared_ptr<FaultHandler> installedOn(
+    isoline::platform::testing::FakeFaultInterception& interception)
+{
+    auto const* const row =
+        isoline::compiler::machine::targetRowOf(isoline::compiler::machine::Architecture::X64);
+    REQUIRE(row != nullptr);
+    auto installed = FaultHandler::install(
+        FaultHandlerConfig { .maxCodeRegions = 1, .roles = row->registerRoles }, interception);
+    REQUIRE(installed.has_value());
+    return std::move(*installed);
+}
+
 /// A fault handler on a fake interception, with x86-64's pinned registers: registration without a signal.
 struct FakeHandler
 {
     isoline::platform::testing::FakeFaultInterception interception {};
-    std::shared_ptr<FaultHandler> handler = [this] {
-        auto const* const row =
-            isoline::compiler::machine::targetRowOf(isoline::compiler::machine::Architecture::X64);
-        REQUIRE(row != nullptr);
-        auto installed = FaultHandler::install(
-            FaultHandlerConfig { .maxCodeRegions = 1, .roles = row->registerRoles }, interception);
-        REQUIRE(installed.has_value());
-        return std::move(*installed);
-    }();
+    std::shared_ptr<FaultHandler> handler = installedOn(interception);
 };
 
 /// Sealed code that records, when it is unmapped, whether its code was still registered.
