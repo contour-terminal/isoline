@@ -6,33 +6,42 @@
 
 include_guard(GLOBAL)
 
-option(ISOLINE_TESTING "Build Isoline's tests and register them with CTest" ${PROJECT_IS_TOP_LEVEL})
-option(ISOLINE_WERROR "Treat compiler warnings in Isoline's own targets as errors" OFF)
-option(ISOLINE_CLANG_TIDY "Run clang-tidy on Isoline's own targets as part of the build" OFF)
-option(ISOLINE_COVERAGE "Instrument Isoline's own targets for source-based coverage (Clang)" OFF)
-option(ISOLINE_INSTALL
-       "Install Isoline's libraries and headers as the CMake package isoline (cmake/IsolineInstall.cmake)"
-       ${PROJECT_IS_TOP_LEVEL})
-option(ISOLINE_MODULES
-       "Build the C++ module isoline too; the configure fails on a toolchain that cannot (IsolineModules.cmake)"
-       OFF)
-option(ISOLINE_EXPECT_IMPORT_STD
-       "Fail, rather than skip, the install test of import std; where the toolchain provides no std module"
-       OFF)
-option(ISOLINE_EXPECT_MODULE_SURFACE
-       "Fail the configure, rather than leave it out, where the reflected module surface's test cannot run \
+## @brief Declares the option @p name, as option() does, and records it in the global property
+## ISOLINE_OPTION_NAMES, which the build identity reads (cmake/IsolineBuildIdentity.cmake): a parent
+## project that sets an option as a normal variable leaves no cache entry to find it by (CMP0077).
+function(isoline_option name help default)
+    option(${name} "${help}" ${default})
+    set_property(GLOBAL APPEND PROPERTY ISOLINE_OPTION_NAMES ${name})
+endfunction()
+
+isoline_option(ISOLINE_TESTING "Build Isoline's tests and register them with CTest" ${PROJECT_IS_TOP_LEVEL})
+isoline_option(ISOLINE_WERROR "Treat compiler warnings in Isoline's own targets as errors" OFF)
+isoline_option(ISOLINE_CLANG_TIDY "Run clang-tidy on Isoline's own targets as part of the build" OFF)
+isoline_option(ISOLINE_COVERAGE "Instrument Isoline's own targets for source-based coverage (Clang)" OFF)
+isoline_option(ISOLINE_INSTALL
+               "Install Isoline's libraries and headers as the CMake package isoline (cmake/IsolineInstall.cmake)"
+               ${PROJECT_IS_TOP_LEVEL})
+isoline_option(ISOLINE_MODULES
+               "Build the C++ module isoline too; the configure fails on a toolchain that cannot (IsolineModules.cmake)"
+               OFF)
+isoline_option(ISOLINE_EXPECT_IMPORT_STD
+               "Fail, rather than skip, the install test of import std; where the toolchain provides no std module"
+               OFF)
+isoline_option(ISOLINE_EXPECT_MODULE_SURFACE
+               "Fail the configure, rather than leave it out, where the reflected module surface's test cannot run \
 (cmake/IsolineModuleSurface.cmake); the native CI rows set it"
-       OFF)
-option(ISOLINE_FETCH_DEPS
-       "Fetch a dependency (Catch2) with CPM when neither the parent project nor find_package() provides it"
-       OFF)
+               OFF)
+isoline_option(ISOLINE_FETCH_DEPS
+               "Fetch a dependency (Catch2) with CPM when neither the parent project nor find_package() provides it"
+               OFF)
 
-option(ISOLINE_C_API "Build the C API (wasm.h + isoline.h): the isoline_c shared and static libraries"
-       ${PROJECT_IS_TOP_LEVEL})
+isoline_option(ISOLINE_C_API "Build the C API (wasm.h + isoline.h): the isoline_c shared and static libraries"
+               ${PROJECT_IS_TOP_LEVEL})
 
-option(ISOLINE_BUILD_EXAMPLES "Build the embedding examples of examples/ and register their runs with CTest"
-       ${PROJECT_IS_TOP_LEVEL})
+isoline_option(ISOLINE_BUILD_EXAMPLES "Build the embedding examples of examples/ and register their runs with CTest"
+               ${PROJECT_IS_TOP_LEVEL})
 
+set_property(GLOBAL APPEND PROPERTY ISOLINE_OPTION_NAMES ISOLINE_EXPECT_LANGUAGE_FEATURES ISOLINE_SANITIZE)
 set(ISOLINE_EXPECT_LANGUAGE_FEATURES "" CACHE STRING
     "Fail the configure unless every C++26 language feature takes this path: empty (any), native or fallback")
 set_property(CACHE ISOLINE_EXPECT_LANGUAGE_FEATURES PROPERTY STRINGS "" native fallback)

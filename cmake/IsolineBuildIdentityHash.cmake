@@ -5,15 +5,20 @@
 # build-identity-tracks-sources over a fixture tree.
 #
 #   cmake -DMANIFEST=<file> -DSOURCE_ROOT=<dir> -DBINARY_ROOT=<dir> -DTEMPLATE=<BuildIdentity.cpp.in>
-#         -DOUTPUT=<BuildIdentity.cpp> -DINPUTS=<file> [-DSTAMP=<file>] -P IsolineBuildIdentityHash.cmake
+#         -DOUTPUT=<BuildIdentity.cpp> -DINPUTS=<file> [-DSTAMP=<file>]
+#         [-DCOMPILER=<path> -DCOMPILER_VERSION_ARGUMENT=<argument>] -P IsolineBuildIdentityHash.cmake
 #
 # MANIFEST holds one line per input, as isoline_build_identity() generates it for one configuration:
 #     file <absolute path>        a file the engine is built from
+#     input <name> <path>         one from outside the trees, hashed under <name> (core-cpp's MANIFEST)
 #     setting <name>=<value>      a value its build depends on (compiler, configuration, ISOLINE_* options)
 # Each file is named by its path relative to the root it lies under, the binary root (which may lie inside
 # the source root) first, as `binary:<path>`, so that moving either tree leaves the identity unchanged. A
-# file a row of cmake/BuildIdentityExclusions.cmake matches is left out, and so is OUTPUT itself. The
-# digest is the SHA-256 of
+# file a row of cmake/BuildIdentityExclusions.cmake matches is refused: the rows say what the engine does
+# not list, so one that matches a file it lists is wrong. OUTPUT itself is left out. Where COMPILER is
+# given, the SHA-256 of what it prints for COMPILER_VERSION_ARGUMENT is a setting too, read now rather
+# than at the configure, so that a compiler upgraded in place changes the identity. The digest is the
+# SHA-256 of
 #     <path>\t<SHA-256 of the file's content>\n      for every file, sorted by path, then
 #     setting <name>=<value>\n                       for every setting, in the manifest's order.
 # A tab rather than D3's NUL separates the path from its digest, since a CMake string cannot hold a NUL;
@@ -72,12 +77,20 @@ foreach(line IN LISTS manifestLines)
         endif()
         isoline_build_identity_exclusion_of("${name}" exclusion)
         if(NOT exclusion STREQUAL "")
-            continue()
+            message(FATAL_ERROR "[isoline] build identity: the engine lists ${name}, which the exclusion row "
+                                "'${exclusion}' (cmake/BuildIdentityExclusions.cmake) says it does not")
         endif()
         if(NOT EXISTS "${path}" OR IS_DIRECTORY "${path}")
             message(FATAL_ERROR "[isoline] build identity: the input ${name} (${path}) is not a file")
         endif()
         file(SHA256 "${path}" digest)
+        list(APPEND fileEntries "${name}\t${digest}")
+    elseif(line MATCHES "^input ([^ ]+) (.+)$")
+        set(name "${CMAKE_MATCH_1}")
+        if(NOT EXISTS "${CMAKE_MATCH_2}" OR IS_DIRECTORY "${CMAKE_MATCH_2}")
+            message(FATAL_ERROR "[isoline] build identity: the input ${name} (${CMAKE_MATCH_2}) is not a file")
+        endif()
+        file(SHA256 "${CMAKE_MATCH_2}" digest)
         list(APPEND fileEntries "${name}\t${digest}")
     elseif(line MATCHES "^setting [^=]+=")
         string(APPEND settingsText "${line}\n")
@@ -94,6 +107,15 @@ foreach(entry IN LISTS fileEntries)
     string(APPEND hashedText "${entry}\n")
 endforeach()
 string(APPEND hashedText "${settingsText}")
+if(DEFINED COMPILER)
+    execute_process(COMMAND "${COMPILER}" "${COMPILER_VERSION_ARGUMENT}" RESULT_VARIABLE result
+                    OUTPUT_VARIABLE versionOutput ERROR_VARIABLE versionErrors)
+    if(NOT result EQUAL 0)
+        message(FATAL_ERROR "[isoline] build identity: ${COMPILER} ${COMPILER_VERSION_ARGUMENT} failed:\n${versionErrors}")
+    endif()
+    string(SHA256 versionDigest "${versionOutput}")
+    string(APPEND hashedText "setting compiler-version-output=${versionDigest}\n")
+endif()
 string(SHA256 identity "${hashedText}")
 
 # The digest as the initializer of a Digest: 32 bytes, in the order SHA-256 writes them.

@@ -14,8 +14,10 @@
 # Files that another target owns (the text format, the tool, the C API, the test binaries) need no row:
 # the lint accepts those by their owner. A row that matches no file is stale, and the lint says so.
 #
-# Not files, and left out on purpose too (D3): the compiler's flags and LTO, and core-cpp. The engine's
-# output is a function of its inputs and its tables (P5's I9), not of how the engine itself was compiled.
+# Not files, and left out on purpose too (D3): the compiler's flags and LTO. The engine's output is a
+# function of its inputs and its tables (P5's I9), not of how the engine itself was compiled. core-cpp is
+# not left out: spec §14 rule 4 wins over D3, and its MANIFEST, which lists every one of its files with
+# its digest, is hashed as one input.
 
 include_guard(GLOBAL)
 
