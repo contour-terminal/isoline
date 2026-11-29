@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/cache/detail/FileTime.hpp>
 #include <isoline/cache/detail/StorageSupport.hpp>
 
 namespace isoline::cache

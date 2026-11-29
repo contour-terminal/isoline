@@ -19,7 +19,12 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/cache/detail/FileTime.hpp>
+#include <isoline/cache/detail/Hex.hpp>
+#include <isoline/cache/detail/OwnerOnlyDirectory.hpp>
+#include <isoline/cache/detail/PathNames.hpp>
 #include <isoline/cache/detail/Secret.hpp>
+#include <isoline/cache/detail/StaleTemporaries.hpp>
 
 namespace isoline::cache
 {
@@ -34,6 +39,7 @@ namespace
     using core::fs::IDescriptor;
     using core::fs::OpenFlags;
     using core::fs::SymlinkPolicy;
+    using detail::joined;
 
     /// What the key directory and each directory made on the way to it are opened with.
     constexpr auto DirectoryRights = DescriptorFlags::Read | DescriptorFlags::MutateDirectory;
@@ -60,24 +66,11 @@ namespace
         std::span<OpenRefusal const> openErrors; ///< How a failed open of it is refused; Unreadable else.
     };
 
-    /// A directory: a link in its place is refused as no directory.
-    constexpr auto DirectoryOpenErrors = std::to_array<OpenRefusal>({
-        { .code = FsErrorCode::NotDirectory, .error = KeyError::NotADirectory },
-        { .code = FsErrorCode::Loop, .error = KeyError::NotADirectory },
-    });
-
     /// The key file: a link in its place is refused as no regular file.
     constexpr auto KeyFileOpenErrors = std::to_array<OpenRefusal>({
         { .code = FsErrorCode::Loop, .error = KeyError::NotARegularFile },
         { .code = FsErrorCode::IsDirectory, .error = KeyError::NotARegularFile },
     });
-
-    constexpr auto DirectoryRule = ObjectRule {
-        .type = DescriptorType::Directory,
-        .wrongType = KeyError::NotADirectory,
-        .size = std::nullopt,
-        .openErrors = DirectoryOpenErrors,
-    };
 
     constexpr auto KeyFileRule = ObjectRule {
         .type = DescriptorType::RegularFile,
@@ -94,16 +87,6 @@ namespace
             .error = error, .path = std::move(path), .cause = std::move(cause) } };
     }
 
-    [[nodiscard]] std::string joined(std::string_view directory, std::string_view name)
-    {
-        if (directory.empty())
-            return std::string { name };
-        auto path = std::string { directory };
-        path += '/';
-        path += name;
-        return path;
-    }
-
     /// @return The refusal for a failed open of an object of @p rule.
     [[nodiscard]] KeyError openRefusalOf(ObjectRule const& rule, FsErrorCode code) noexcept
     {
@@ -111,16 +94,35 @@ namespace
         return row == rule.openErrors.end() ? KeyError::Unreadable : row->error;
     }
 
-    /// @return Nothing for an owner-only object, else its refusal (KeyRefusalRows); a scope without a row
-    ///         fails closed.
-    [[nodiscard]] std::optional<KeyError> accessRefusalOf(
-        std::optional<core::fs::AccessScope> access) noexcept
+    /// How a refusal of the shared walk (and of the shared access decision) is a key error.
+    struct DirectoryRefusalRow
     {
-        if (access == core::fs::AccessScope::OwnerOnly)
-            return std::nullopt;
-        auto const row = std::ranges::find(KeyRefusalRows, access, &KeyRefusalRow::scope);
-        return row == KeyRefusalRows.end() ? KeyError::AccessUnknown : row->error;
+        detail::DirectoryRefusal refusal; ///< The shared refusal; equal to the row's index.
+        KeyError error;                   ///< What key custody reports.
+    };
+
+    constexpr auto DirectoryRefusals = std::to_array<DirectoryRefusalRow>({
+        { .refusal = detail::DirectoryRefusal::Exposed, .error = KeyError::Exposed },
+        { .refusal = detail::DirectoryRefusal::ForeignOwner, .error = KeyError::ForeignOwner },
+        { .refusal = detail::DirectoryRefusal::AccessUnknown, .error = KeyError::AccessUnknown },
+        { .refusal = detail::DirectoryRefusal::NotADirectory, .error = KeyError::NotADirectory },
+        { .refusal = detail::DirectoryRefusal::Unopenable, .error = KeyError::Unreadable },
+        { .refusal = detail::DirectoryRefusal::Uncreatable, .error = KeyError::Unwritable },
+        { .refusal = detail::DirectoryRefusal::Unstatable, .error = KeyError::Unreadable },
+    });
+
+    /// @return @p refusal as key custody reports it.
+    [[nodiscard]] constexpr KeyError keyErrorOf(detail::DirectoryRefusal refusal) noexcept
+    {
+        return std::ranges::find(DirectoryRefusals, refusal, &DirectoryRefusalRow::refusal)->error;
     }
+
+    static_assert(std::ranges::all_of(KeyRefusalRows,
+                                      [](KeyRefusalRow const& row) {
+                                          auto const refusal = detail::accessRefusalOf(row.scope);
+                                          return refusal && keyErrorOf(*refusal) == row.error;
+                                      }),
+                  "KeyRefusalRows must say what the shared access decision and DirectoryRefusals decide");
 
     // The coroutines below take what they borrow by pointer, as core-cpp's do: a reference parameter of a
     // coroutine reads as a copy at the call site, yet must outlive the frame like a pointer. Each pointer
@@ -136,67 +138,17 @@ namespace
             co_return refuse(KeyError::Unreadable, path, stat.error());
         if (stat->type != rule.type)
             co_return refuse(rule.wrongType, path);
-        if (auto const refusal = accessRefusalOf(stat->access))
-            co_return refuse(*refusal, path);
+        if (auto const refusal = detail::accessRefusalOf(stat->access))
+            co_return refuse(keyErrorOf(*refusal), path);
         if (rule.size && stat->size != *rule.size)
             co_return refuse(KeyError::WrongSize, path);
         co_return std::expected<void, KeyFailure> {};
     }
 
-    /// The key directory, open.
-    struct KeyDirectory
+    /// @return @p failure as key custody reports it.
+    [[nodiscard]] std::unexpected<KeyFailure> refusalOf(detail::DirectoryFailure failure)
     {
-        std::unique_ptr<IDescriptor> owned; ///< Its descriptor, where it is not the base.
-        IDescriptor* handle;                ///< Its descriptor.
-        std::string path;                   ///< Its path below the base.
-    };
-
-    /// Opens, creating owner-only what is missing, each component of @p components below @p base.
-    /// Each directory this call creates, and the last one always, is decided on its handle.
-    [[nodiscard]] Task<std::expected<KeyDirectory, KeyFailure>> openKeyDirectory(
-        IDescriptor* base, std::vector<std::string> components)
-    {
-        auto directory = KeyDirectory { .owned = nullptr, .handle = base, .path = {} };
-        for (auto const& component: components)
-        {
-            auto const path = joined(directory.path, component);
-            auto opened = co_await directory.handle->openAt(
-                SymlinkPolicy::NoFollow, component, OpenFlags::Directory, DirectoryRights);
-            auto ownsIt = false;
-            if (!opened && opened.error().code == FsErrorCode::NoEntry)
-            {
-                auto const made = co_await directory.handle->createDirectoryAt(
-                    component, core::fs::CreationAccess::OwnerOnly);
-                // Exist: a concurrent creator made it first, so it is opened as one this call did not make.
-                if (!made && made.error().code != FsErrorCode::Exist)
-                    co_return refuse(KeyError::Unwritable, path, made.error());
-                ownsIt = made.has_value();
-                opened = co_await directory.handle->openAt(
-                    SymlinkPolicy::NoFollow, component, OpenFlags::Directory, DirectoryRights);
-            }
-            if (!opened)
-                co_return refuse(openRefusalOf(DirectoryRule, opened.error().code), path, opened.error());
-            auto const isLast = &component == &components.back();
-            if (ownsIt || isLast)
-            {
-                if (auto checked = co_await checkHandle(opened->get(), DirectoryRule, path); !checked)
-                    co_return std::unexpected { std::move(checked).error() };
-            }
-            directory.owned = std::move(*opened);
-            directory.handle = directory.owned.get();
-            directory.path = path;
-        }
-        if (components.empty())
-        {
-            if (auto checked = co_await checkHandle(base, DirectoryRule, directory.path); !checked)
-                co_return std::unexpected { std::move(checked).error() };
-        }
-        co_return directory;
-    }
-
-    [[nodiscard]] constexpr bool isLowerHexDigit(char c) noexcept
-    {
-        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        return refuse(keyErrorOf(failure.refusal), std::move(failure.path), std::move(failure.cause));
     }
 
     /// @return Whether @p name is a temporary key file's: KeyFileName, a dot, the hex digits, the suffix.
@@ -208,61 +160,16 @@ namespace
         if (!name.starts_with(KeyFileName) || name[KeyFileName.size()] != '.'
             || !name.ends_with(KeyTemporarySuffix))
             return false;
-        return std::ranges::all_of(name.substr(prefixLength, 2 * TemporaryNameBytes), isLowerHexDigit);
+        return detail::isLowerHex(name.substr(prefixLength, 2 * TemporaryNameBytes));
     }
 
     [[nodiscard]] std::string temporaryNameOf(std::span<std::byte const, TemporaryNameBytes> random)
     {
-        constexpr auto Digits = std::string_view { "0123456789abcdef" };
         auto name = std::string { KeyFileName };
         name += '.';
-        for (auto const byte: random)
-        {
-            name += Digits[std::to_integer<std::size_t>(byte) >> 4U];
-            name += Digits[std::to_integer<std::size_t>(byte) & 0xFU];
-        }
+        detail::appendLowerHex(name, random);
         name += KeyTemporarySuffix;
         return name;
-    }
-
-    [[nodiscard]] core::fs::FileTime fileTimeOf(std::chrono::system_clock::time_point when) noexcept
-    {
-        auto const sinceEpoch = when.time_since_epoch();
-        auto const seconds = std::chrono::floor<std::chrono::seconds>(sinceEpoch);
-        return core::fs::FileTime {
-            .seconds = seconds.count(),
-            .nanoseconds = static_cast<std::uint32_t>(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(sinceEpoch - seconds).count()),
-        };
-    }
-
-    /// Removes the temporaries a creator that died left behind: those modified before @p cutoff, each
-    /// decided on its own open handle. Housekeeping: what cannot be read or removed is left for the next
-    /// load, and never fails this one.
-    [[nodiscard]] Task<void> sweepStaleTemporaries(IDescriptor* directory, core::fs::FileTime cutoff)
-    {
-        auto stream = co_await directory->readDirectory();
-        if (!stream)
-            co_return;
-        while (true)
-        {
-            auto entry = co_await (*stream)->next();
-            if (!entry && entry.error().code == FsErrorCode::IllegalByteSequence)
-                continue;
-            if (!entry || !*entry)
-                co_return;
-            auto const& name = (*entry)->name;
-            if (!isTemporaryName(name))
-                continue;
-            auto opened = co_await directory->openAt(
-                SymlinkPolicy::NoFollow, name, OpenFlags::None, DescriptorFlags::Read);
-            if (!opened)
-                continue;
-            auto const stat = co_await (*opened)->stat();
-            opened->reset();
-            if (stat && stat->modified && *stat->modified < cutoff)
-                (void) co_await directory->unlinkFileAt(name);
-        }
     }
 
     /// Reads the key file in @p directory, deciding on its handle.
@@ -310,7 +217,7 @@ namespace
             co_return refuse(KeyError::Unwritable, path, written.error());
         if (*written != secret->bytes().size())
             co_return refuse(KeyError::Unwritable, path);
-        auto const now = fileTimeOf(clock->now());
+        auto const now = detail::fileTimeOf(clock->now());
         if (auto const timed = co_await handle->setTimes(now, now); !timed)
             co_return refuse(KeyError::Unwritable, path, timed.error());
         if (auto const synced = co_await handle->sync(); !synced)
@@ -399,11 +306,12 @@ namespace
                              FsError { .code = FsErrorCode::NotPermitted,
                                        .systemCode = 0,
                                        .context = "the base directory was opened without MutateDirectory" });
-        auto directory = co_await openKeyDirectory(base, std::move(keyDirectory));
+        auto directory = co_await detail::walkOwnerOnlyDirectories(base, std::move(keyDirectory));
         if (!directory)
-            co_return std::unexpected { std::move(directory).error() };
-        co_await sweepStaleTemporaries(directory->handle,
-                                       fileTimeOf(clock->now() - config.staleTemporaryAge));
+            co_return refusalOf(std::move(directory).error());
+        // Housekeeping: what cannot be listed or removed is left for the next load, and never fails this one.
+        [[maybe_unused]] auto const swept = co_await detail::removeStaleTemporaries(
+            directory->handle, detail::fileTimeOf(clock->now() - config.staleTemporaryAge), isTemporaryName);
         auto existing = co_await readKey(directory->handle, directory->path);
         if (!existing)
             co_return std::unexpected { std::move(existing).error() };
@@ -415,13 +323,6 @@ namespace
 
 namespace
 {
-    /// The components that are no single name, whatever they hold.
-    constexpr auto RefusedComponents = std::to_array<std::string_view>({ "", ".", ".." });
-
-    /// The character no name holds on any system: the end of a C string. The separators, and what else a
-    /// name may not hold, are the path policy's rows (`/` everywhere, `\\` on Windows).
-    constexpr auto EndOfString = '\0';
-
     [[nodiscard]] Task<std::expected<KeyLocation, KeyFailure>> openUserDirectoryIn(
         core::fs::IDescriptorFileSystem* fileSystem,
         std::filesystem::path userDirectory,
@@ -451,10 +352,10 @@ namespace
             // and is none this system can create a directory by is refused by its path, whatever the open
             // answered: it is never passed on as a component.
             auto name = core::pathToUtf8(path.filename());
-            if (path.has_relative_path() && !isSingleName(name, core::fs::nativePathPolicy()))
+            if (path.has_relative_path() && !detail::isSingleName(name, core::fs::nativePathPolicy()))
                 co_return refuse(KeyError::NotAName, core::pathToUtf8(path), opened.error());
             if (opened.error().code != FsErrorCode::NoEntry || !path.has_relative_path())
-                co_return refuse(openRefusalOf(DirectoryRule, opened.error().code),
+                co_return refuse(keyErrorOf(detail::openRefusalOf(opened.error().code)),
                                  core::pathToUtf8(path),
                                  opened.error());
             missing.push_back(std::move(name));
@@ -462,26 +363,14 @@ namespace
         }
     }
 
-    /// @return Whether @p name is a single name under the operating system's path policy.
-    [[nodiscard]] bool isNativeName(std::string const& name) noexcept
-    {
-        return isSingleName(name, core::fs::nativePathPolicy());
-    }
 } // namespace
-
-bool isSingleName(std::string_view name, core::fs::PathPolicy const& policy) noexcept
-{
-    return std::ranges::find(RefusedComponents, name) == RefusedComponents.end()
-           && !name.contains(EndOfString) && name.find_first_of(policy.separators) == std::string_view::npos
-           && name.find_first_of(policy.forbiddenCharacters) == std::string_view::npos;
-}
 
 Task<std::expected<KeyLocation, KeyFailure>> openUserDirectory(core::fs::IDescriptorFileSystem& fileSystem,
                                                                std::filesystem::path userDirectory,
                                                                std::vector<std::string> keyDirectory)
 {
     Require(userDirectory.is_absolute());
-    Require(std::ranges::all_of(keyDirectory, isNativeName));
+    Require(std::ranges::all_of(keyDirectory, detail::isNativeName));
     return openUserDirectoryIn(&fileSystem, std::move(userDirectory), std::move(keyDirectory));
 }
 
@@ -491,7 +380,7 @@ Task<std::expected<MacKey, KeyFailure>> loadOrCreateKey(core::fs::IDescriptor& b
                                                         core::platform::IWallClock const& clock,
                                                         KeyCustodyConfig config)
 {
-    Require(std::ranges::all_of(keyDirectory, isNativeName));
+    Require(std::ranges::all_of(keyDirectory, detail::isNativeName));
     return loadOrCreateKeyIn(&base, std::move(keyDirectory), &random, &clock, config);
 }
 

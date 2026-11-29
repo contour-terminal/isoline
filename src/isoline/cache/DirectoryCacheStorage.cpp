@@ -2,8 +2,6 @@
 #include <isoline/cache/DirectoryCacheStorage.hpp>
 
 #include <core/Assert.hpp>
-#include <core/fs/AccessScope.hpp>
-#include <core/fs/PathPolicy.hpp>
 
 #include <algorithm>
 #include <array>
@@ -20,8 +18,11 @@
 #include <utility>
 #include <vector>
 
-#include <isoline/cache/KeyCustody.hpp>
+#include <isoline/cache/detail/FileTime.hpp>
 #include <isoline/cache/detail/Hex.hpp>
+#include <isoline/cache/detail/OwnerOnlyDirectory.hpp>
+#include <isoline/cache/detail/PathNames.hpp>
+#include <isoline/cache/detail/StaleTemporaries.hpp>
 #include <isoline/cache/detail/StorageSupport.hpp>
 
 namespace isoline::cache
@@ -38,42 +39,27 @@ namespace
     using core::fs::OpenFlags;
     using core::fs::SymlinkPolicy;
 
-    /// What the cache directory and its directories are opened with.
-    constexpr auto DirectoryRights = DescriptorFlags::Read | DescriptorFlags::MutateDirectory;
-
     /// The most bytes one read or write asks for: what an entry costs beyond its own size is bounded by it.
     constexpr auto TransferChunkBytes = std::size_t { 1 } << 20U;
 
     /// How often a temporary's name is drawn again where another writer holds the one drawn.
     constexpr auto TemporaryNameAttempts = 4;
 
-    /// A directory open that failed with @c code is refused with @c error.
-    struct OpenRefusal
+    /// How a refused directory of the cache is reported: each of the walk's refusals as its storage error.
+    struct DirectoryRefusalRow
     {
-        FsErrorCode code;       ///< What the open answered.
-        StorageErrorCode error; ///< What the cache directory is refused with.
+        detail::DirectoryRefusal refusal; ///< The walk's refusal; equal to the row's index.
+        StorageErrorCode error;           ///< What the storage reports.
     };
 
-    /// A link or a file in a directory's place is refused as no directory; anything else as unavailable.
-    constexpr auto DirectoryOpenRefusals = std::to_array<OpenRefusal>({
-        { .code = FsErrorCode::NotDirectory, .error = StorageErrorCode::NotADirectory },
-        { .code = FsErrorCode::Loop, .error = StorageErrorCode::NotADirectory },
-    });
-
-    /// One access scope a directory of the cache is refused for. AccessScope::OwnerOnly is the only scope
-    /// accepted, so it has no row; a scope with no row is refused as AccessUnknown, failing closed.
-    struct AccessRefusal
-    {
-        std::optional<core::fs::AccessScope>
-            scope;              ///< What the handle reported; nullopt where it cannot tell.
-        StorageErrorCode error; ///< The refusal.
-    };
-
-    /// Every scope a directory of the cache is refused for (Task 5's rows, for the cache directory).
-    constexpr auto AccessRefusals = std::to_array<AccessRefusal>({
-        { .scope = core::fs::AccessScope::Shared, .error = StorageErrorCode::Exposed },
-        { .scope = core::fs::AccessScope::ForeignOwner, .error = StorageErrorCode::ForeignOwner },
-        { .scope = std::nullopt, .error = StorageErrorCode::AccessUnknown },
+    constexpr auto DirectoryRefusals = std::to_array<DirectoryRefusalRow>({
+        { .refusal = detail::DirectoryRefusal::Exposed, .error = StorageErrorCode::Exposed },
+        { .refusal = detail::DirectoryRefusal::ForeignOwner, .error = StorageErrorCode::ForeignOwner },
+        { .refusal = detail::DirectoryRefusal::AccessUnknown, .error = StorageErrorCode::AccessUnknown },
+        { .refusal = detail::DirectoryRefusal::NotADirectory, .error = StorageErrorCode::NotADirectory },
+        { .refusal = detail::DirectoryRefusal::Unopenable, .error = StorageErrorCode::Unavailable },
+        { .refusal = detail::DirectoryRefusal::Uncreatable, .error = StorageErrorCode::Unavailable },
+        { .refusal = detail::DirectoryRefusal::Unstatable, .error = StorageErrorCode::Unavailable },
     });
 
     /// A rename onto an entry or a removal of one refused with one of these is contended, not failed: another
@@ -100,27 +86,11 @@ namespace
             .code = code, .path = std::move(path), .cause = std::move(cause) } };
     }
 
-    [[nodiscard]] std::string joined(std::string_view directory, std::string_view name)
-    {
-        auto path = std::string { directory };
-        if (!path.empty())
-            path += '/';
-        path += name;
-        return path;
-    }
-
-    /// @return Whether @p name is a single name under the operating system's path policy.
-    [[nodiscard]] bool isNativeName(std::string const& name) noexcept
-    {
-        return isSingleName(name, core::fs::nativePathPolicy());
-    }
-
     /// @return Whether @p name is one @p row's files are named by: its hex digits, then its suffix.
     [[nodiscard]] bool isNameOf(StorageDirectoryRow const& row, std::string_view name) noexcept
     {
         return name.size() == row.hexDigits + row.suffix.size() && name.ends_with(row.suffix)
-               && std::ranges::all_of(name.substr(0, row.hexDigits),
-                                      [](char digit) { return detail::lowerHexValueOf(digit).has_value(); });
+               && detail::isLowerHex(name.substr(0, row.hexDigits));
     }
 
     [[nodiscard]] std::string entryNameOf(CacheKey const& key)
@@ -136,68 +106,17 @@ namespace
         return parseCacheKey(name.substr(0, row.hexDigits));
     }
 
-    /// @return Nothing for an owner-only directory, else its refusal; a scope without a row fails closed.
-    [[nodiscard]] std::optional<StorageErrorCode> accessRefusalOf(
-        std::optional<core::fs::AccessScope> access) noexcept
+    /// @return @p failure as the storage reports it (DirectoryRefusals).
+    [[nodiscard]] std::unexpected<StorageError> directoryRefusalOf(detail::DirectoryFailure failure)
     {
-        if (access == core::fs::AccessScope::OwnerOnly)
-            return std::nullopt;
-        auto const row = std::ranges::find(AccessRefusals, access, &AccessRefusal::scope);
-        return row == AccessRefusals.end() ? StorageErrorCode::AccessUnknown : row->error;
+        auto const row = std::ranges::find(DirectoryRefusals, failure.refusal, &DirectoryRefusalRow::refusal);
+        return refuse(row->error, std::move(failure.path), std::move(failure.cause));
     }
 
-    /// Decides on the open @p handle whether its owner alone may reach it. That it is a directory, the open
-    /// decided: OpenFlags::Directory with NoFollow opens nothing else.
-    [[nodiscard]] Task<std::expected<void, StorageError>> checkDirectory(IDescriptor* handle,
-                                                                         std::string path)
+    /// @return Whether @p name is a temporary's: StorageLayout's hex digits and suffix for tmp/.
+    [[nodiscard]] bool isTemporaryName(std::string_view name) noexcept
     {
-        auto const stat = co_await handle->stat();
-        if (!stat)
-            co_return refuse(StorageErrorCode::Unavailable, std::move(path), stat.error());
-        if (auto const refusal = accessRefusalOf(stat->access))
-            co_return refuse(*refusal, std::move(path));
-        co_return std::expected<void, StorageError> {};
-    }
-
-    /// Which directories of a walk are decided on.
-    enum class Judgement : std::uint8_t
-    {
-        CreatedOnly, ///< Only one this call creates: an existing parent is the user's, not the cache's.
-        Always,      ///< Whether it existed or not: the cache's own.
-    };
-
-    /// Opens the directory @p name beneath @p parent, creating it owner-only where it is missing, and
-    /// decides on its handle as @p judgement says.
-    [[nodiscard]] Task<std::expected<std::unique_ptr<IDescriptor>, StorageError>> openOwnDirectory(
-        IDescriptor* parent, std::string name, std::string path, Judgement judgement)
-    {
-        auto opened =
-            co_await parent->openAt(SymlinkPolicy::NoFollow, name, OpenFlags::Directory, DirectoryRights);
-        auto created = false;
-        if (!opened && opened.error().code == FsErrorCode::NoEntry)
-        {
-            auto const made = co_await parent->createDirectoryAt(name, core::fs::CreationAccess::OwnerOnly);
-            // Exist: a concurrent opener made it first, so it is opened as one this call did not make.
-            if (!made && made.error().code != FsErrorCode::Exist)
-                co_return refuse(StorageErrorCode::Unavailable, std::move(path), made.error());
-            created = made.has_value();
-            opened =
-                co_await parent->openAt(SymlinkPolicy::NoFollow, name, OpenFlags::Directory, DirectoryRights);
-        }
-        if (!opened)
-        {
-            auto const row =
-                std::ranges::find(DirectoryOpenRefusals, opened.error().code, &OpenRefusal::code);
-            co_return refuse(row == DirectoryOpenRefusals.end() ? StorageErrorCode::Unavailable : row->error,
-                             std::move(path),
-                             opened.error());
-        }
-        if (created || judgement == Judgement::Always)
-        {
-            if (auto checked = co_await checkDirectory(opened->get(), path); !checked)
-                co_return std::unexpected { std::move(checked).error() };
-        }
-        co_return std::move(*opened);
+        return isNameOf(storageDirectoryRowOf(StorageDirectory::Temporaries), name);
     }
 
     /// @return The temporary's name for @p random bytes of it.
@@ -231,7 +150,7 @@ Task<std::expected<std::unique_ptr<DirectoryCacheStorage>, StorageError>> Direct
     core::platform::IWallClock const& clock)
 {
     Require(!path.empty());
-    Require(std::ranges::all_of(path, isNativeName));
+    Require(std::ranges::all_of(path, detail::isNativeName));
     return openBeneath(&base, std::move(path), &random, &clock);
 }
 
@@ -241,26 +160,21 @@ Task<std::expected<std::unique_ptr<DirectoryCacheStorage>, StorageError>> Direct
     core::IRandom* random,
     core::platform::IWallClock const* clock)
 {
-    auto root = std::unique_ptr<IDescriptor> {};
-    auto rootPath = std::string {};
-    for (auto const& component: path)
-    {
-        rootPath = joined(rootPath, component);
-        auto const judgement = &component == &path.back() ? Judgement::Always : Judgement::CreatedOnly;
-        auto* const parent = root ? root.get() : base;
-        auto opened = co_await openOwnDirectory(parent, component, rootPath, judgement);
-        if (!opened)
-            co_return std::unexpected { std::move(opened).error() };
-        root = std::move(*opened);
-    }
+    auto walked = co_await detail::walkOwnerOnlyDirectories(base, std::move(path));
+    if (!walked)
+        co_return directoryRefusalOf(std::move(walked).error());
+    auto root = std::move(walked->owned);
+    auto rootPath = std::move(walked->path);
 
     auto directories = Directories {};
     for (auto const& row: StorageLayout)
     {
-        auto opened = co_await openOwnDirectory(
-            root.get(), std::string { row.name }, joined(rootPath, row.name), Judgement::Always);
+        auto opened = co_await detail::openOwnerOnlyDirectory(root.get(),
+                                                              std::string { row.name },
+                                                              detail::joined(rootPath, row.name),
+                                                              detail::Judgement::Always);
         if (!opened)
-            co_return std::unexpected { std::move(opened).error() };
+            co_return directoryRefusalOf(std::move(opened).error());
         directories[static_cast<std::size_t>(row.directory)] = std::move(*opened);
     }
     co_return std::make_unique<DirectoryCacheStorage>(
@@ -274,7 +188,7 @@ core::fs::IDescriptor& DirectoryCacheStorage::directory(StorageDirectory directo
 
 std::string DirectoryCacheStorage::pathOf(StorageDirectory directory, std::string const& name) const
 {
-    return joined(joined(_rootPath, storageDirectoryRowOf(directory).name), name);
+    return detail::joined(detail::joined(_rootPath, storageDirectoryRowOf(directory).name), name);
 }
 
 StorageError DirectoryCacheStorage::refusalOf(StorageDirectory directory,
@@ -482,37 +396,11 @@ Task<std::expected<StorageScan, StorageError>> DirectoryCacheStorage::scan(std::
 Task<std::expected<std::uint32_t, StorageError>> DirectoryCacheStorage::removeTemporariesOlderThan(
     core::fs::FileTime cutoff)
 {
-    auto& temporaries = directory(StorageDirectory::Temporaries);
-    auto stream = co_await temporaries.readDirectory();
-    if (!stream)
-        co_return std::unexpected { ioError(StorageDirectory::Temporaries, {}, stream.error()) };
-    auto removed = std::uint32_t { 0 };
-    while (true)
-    {
-        auto next = co_await (*stream)->next();
-        if (!next && next.error().code == FsErrorCode::IllegalByteSequence)
-            continue;
-        if (!next)
-            co_return std::unexpected { ioError(StorageDirectory::Temporaries, {}, next.error()) };
-        if (!*next)
-            break;
-        auto const& name = (*next)->name;
-        if (!isNameOf(storageDirectoryRowOf(StorageDirectory::Temporaries), name))
-            continue;
-        // Its age is read from its own handle, opened without following a link: what is removed is the
-        // temporary that was judged stale. One that cannot be opened or read is left for a later sweep.
-        auto opened = co_await temporaries.openAt(
-            SymlinkPolicy::NoFollow, name, OpenFlags::None, DescriptorFlags::Read);
-        if (!opened)
-            continue;
-        auto const stat = co_await (*opened)->stat();
-        opened->reset();
-        if (!stat || !stat->modified || !(*stat->modified < cutoff))
-            continue;
-        if (auto const unlinked = co_await temporaries.unlinkFileAt(name); unlinked)
-            ++removed;
-    }
-    co_return removed;
+    auto removed = co_await detail::removeStaleTemporaries(
+        &directory(StorageDirectory::Temporaries), cutoff, isTemporaryName);
+    if (!removed)
+        co_return std::unexpected { ioError(StorageDirectory::Temporaries, {}, std::move(removed).error()) };
+    co_return *removed;
 }
 
 } // namespace isoline::cache
