@@ -108,6 +108,8 @@ are the same.
     `StoreDeleted` (`CallFailure::StoreDeleted`), `memoryRange()`, `memorySize()` and `exportAt()` fail
     with `StoreDeleted`, and the by-name lookups (`function()`, `memory()`, `global()`, `table()`,
     `tag()`) find nothing: a deleted store names no export.
+  - A `MemoryBytes` (`Store::memoryBytes()`) keeps the token too: its `view()` fails with
+    `StoreDeleted` once the store is gone.
   - `Function::type()`, `Tag::type()` and every handle's `store()` return a reference into the store, so
     they check that it is alive and abort when it is not (a checked precondition violation, never
     undefined behaviour); `Imports::define()` of an instance or an extern reads the store and checks it
@@ -120,8 +122,9 @@ are the same.
     refuses it as `ForeignImport`. The only checks that abort on a handle's store are those above: the
     accessors returning a reference into it (`Function::type()`, `Tag::type()`, `store()`), and
     `Imports::define()` of an instance or an extern, a builder the C API does not reach.
-- A memory view (`Store::memoryRange()`, `Instance::memoryRange()`) is valid until the next call into the
-  store or grow of the memory, either of which may move it.
+- A memory view (`Store::memoryRange()`, `Store::memoryView()`, `Instance::memoryRange()`, a
+  `MemoryBytes::view()`) is valid until the next call into the store or grow of the memory, either of
+  which may move it.
 
 ## Memory provision
 
@@ -170,6 +173,8 @@ without an instance:
 | `memorySize(memory)` | its `MemorySize`, in pages and bytes | `ForeignHandle` |
 | `memoryType(memory)` | its `MemoryType`, its minimum the current size in pages | `ForeignHandle` |
 | `memoryRange(memory, offset, length)` | a view of its bytes | `ForeignHandle`, `OutOfBounds` |
+| `memoryView(memory)` | a view of all its bytes, empty for an empty memory | `ForeignHandle` |
+| `memoryBytes(memory)` | a `MemoryBytes`: where its whole view is renewed from, with no look-up | `ForeignHandle` |
 | `growMemory(memory, deltaPages)` | the old size in pages | `MemoryGrowthError`: `ForeignHandle`, or a `Refusal` |
 
 A refused call changes nothing. A value is checked as a call's arguments are: of the global's type, or
@@ -187,9 +192,16 @@ store's form, as `Function::type()` is: a concrete heap names a type of the stor
 `Limit`, or the memory's own `Embedder` or `HostMemory`), and a refusal during a call is recorded in its
 `refusedGrowth.memory`. Each growth error is a variant of what its call can produce, so a `Refusal`
 alternative always means the guest's own refusal: `MemoryGrowthError` is `ForeignHandle` or a `Refusal`,
-`TableGrowthError` adds `InitValueMismatch`. A view of a memory (`memoryRange()`, or
+`TableGrowthError` adds `InitValueMismatch`. A view of a memory (`memoryRange()`, `memoryView()`, or
 `Instance::memoryRange()`) is valid until the next call into the store or grow of that memory; a view
 of length 0 is valid at any offset.
+
+`memoryView()` is `memoryRange()` of the whole memory, one look-up for a caller that reads and writes many
+times before it next calls into the store. `memoryBytes()` goes one further, for a caller that renews a view
+of the same memory on every call (a component's direct call, below): its `MemoryBytes` is looked up once and
+gives the memory's current view with `view()`, which follows the memory as it grows and moves. It is
+copyable and may outlive the store, keeping the store's alive-token as a handle does: once the store is gone,
+`view()` fails with `StoreDeleted` and reads nothing of it.
 
 `Store::function(ref)` names the function a funcref refers to, one read from a table or a global,
 returned by a call or passed to a host function, as a `Function` to call or to ask the type of, an
@@ -255,6 +267,13 @@ call's refusals stay in the outer record. A scope opened while another is open a
 it and changes nothing. An instantiation made in a scope shares its step budget, its start function
 included, but keeps its refused grows to itself. Destroying a scope while a call made in it still runs
 is a contract violation (checked); destroying it after its store is fine, and does nothing.
+
+`Store::openBoundInvocation(key)` opens the same invocation as a `BoundInvocationScope`, for a caller the
+store is known to outlive, one that opens and closes it within one call of its own: it keeps no alive-token,
+so opening and closing it counts no reference, and it is neither copied nor moved. Its `BoundInvocationKey`
+is a passkey only the component runtime makes: `ComponentRuntimeAccess`'s factory is private to
+`runtime::DirectCall`, which `ComponentInstance::callDirect()` constructs once it has refused a store that is
+gone, so no embedder holds one past its store; an embedder opens an `InvocationScope`.
 
 **Polling host work.** Host work done on a call's behalf (a component call's copies and transcodes)
 polls with `Store::poll(BulkGranule { bytes })` at least every `BulkPollBytes` (65536) bytes, from a
@@ -764,6 +783,22 @@ auto render = TypedFunction<std::vector<uint8_t>(uint32_t, uint32_t)>::bind(inst
 auto const bytes = (*render)(80, 1);   // std::expected<std::vector<uint8_t>, ComponentCallError>
 ```
 
+**Direct calls.** `bind` routes a signature without handles through
+`ComponentInstance::callDirect()`, which an embedder of its own lowering may call too. `planDirect(function,
+signature, scratchBuffers)` makes the function's `DirectPlan` once, at binding: the core signature (checked
+against the function's), whether the call needs a task, the callee's `MemoryBytes`, and the scratch buffers
+a call leases at most, which the store then holds. It answers none for a function whose type holds a
+handle, a host function an instance re-exports, another store's function, or once the store is gone.
+`callDirect(function, plan, values, lower, lift)` then calls it with no `canonical::Values` in between:
+`lower` writes the arguments' core values and `lift` reads the results', each through a view of the callee's
+memory. It refuses a store that is gone, a function of another store and a locked-down store before
+anything runs (`StoreDeleted`, `ForeignFunction`, `LockedDown`), and any failure past them locks the store
+down, as `call()`; a plan made for another function is a contract violation (checked, aborting). **`lower` and `lift` must not call into the store**: they
+are the canonical ABI's lowering and lifting, run on the call's behalf, and another call from inside them
+could grow and move the memory the call's view points into. Such a call is a contract violation, checked
+(`runtime::CallerCode`) and aborting, never a stale read; an instantiate there is refused `Reentrant`, as
+from inside any call.
+
 A watchdog on another thread stops a call that runs past its deadline (`render`, or `load` itself) with
 `store.interrupter()->interrupt()`: the call fails `Interrupted` and the store is locked down, so every
 later call fails `LockedDown`. The embedder then drops the store and instantiates the component afresh in
@@ -859,6 +894,31 @@ store built on the core API alone keeps that contract. What lockdown leaves unto
 its core modules were loaded once, are shared and immutable, and serve every new store, so re-instantiating
 after a lockdown costs an instantiation, not a load (nor, with a cache behind the loader, a compile).
 
+### Calls, budgets and teardown
+
+What a component store takes from the core store under it, and what it gives back:
+
+- **Nesting.** Each component call is one invocation of the store's core store, and each hop back into a
+  guest (a lowered import reaching a lifted export, a host function calling an export) one more: a chain of
+  N hops nests N + 1 invocations, against the lower of `ComponentLimits::maxNestedCalls` and the engine's
+  `StoreLimits::maxNestedInvocations` (Calls and re-entrancy, above; Stack per hop for the thread's stack).
+- **Steps.** One component call runs in one invocation scope, so its argument `realloc`s, the callee, its
+  `post-return` and every hop it nests share the one step budget (`maxSteps`) the outermost call opened.
+  One `instantiate` is one invocation too: every core instantiation and start function in it shares one
+  budget, beside `maxInstantiationSteps`, which counts the plan's own steps.
+- **Memory provision.** A store on an allocator that provides one memory (Memory provision, above) holds
+  one memory in all, across every core instance of every component instance: a component whose core
+  instances define two fails to instantiate with `AllocationFailure { Memory, Embedder }`. Give each
+  `ComponentStore` an allocator of its own.
+- **Host destructors.** A host resource's destructor runs when its own handle is dropped, by the guest or the
+  host, and for every own the host still holds when the store is destroyed: once each, then. Lockdown runs
+  none; the store's destruction does, after the store refuses further calls, so a destructor that calls back
+  meets `StoreDeleted` (a call, a drop, a host own), and one that instantiates is refused `Reentrant`, as an
+  instantiate from inside the store is. Keep what the destructors reach alive until the store is gone.
+- **No re-entrant instantiate.** `instantiate` while the store is instantiating or running a call (from a
+  host function, say) is refused (`Reentrant`) before its first step, so it changes nothing and does not
+  lock the store down. Instantiate before calling, or in a store of its own.
+
 ### Checklist for an embedder hosting extensions
 
 What Contour's extension host (P9) does, each item shown by `Extension_test.cpp`:
@@ -925,6 +985,20 @@ module's size but not interruptible midway:
   resolving and checking its imports, allocating its functions and its tags (`maxTags`), evaluating
   its globals' initializers and allocating the globals (up to `DecodeLimits::maxGlobals`, a million),
   re-filling each table that has an initializer with its value, and building the instance's exports.
+
+The component layer adds its own, each bounded by a cap but not interruptible midway:
+
+- loading a component (`Component::load()`): decoding, validating and planning, bounded by
+  `maxComponentBytes` and the type caps (only the `ICoreModuleLoader` may end it, by refusing);
+- the `canonical::Values` route's reads after a call: `StringValue::utf8()`, which `TypedFunction` uses
+  to read a `std::string` result off that route, converts a string the guest gave in UTF-16 or Latin-1 in
+  one pass, reserved once at the most it can take, bounded by `maxLiveValueBytes`; the direct route's
+  typed lift converts a granule at a time and polls each (`api::BulkPollBytes`);
+- building and destroying a `canonical::Values` on the host's side, bounded by `maxLiveValueBytes`;
+- `ComponentInstance::call()`'s argument checks, the structural type comparison and the walk over the
+  arguments' handles, bounded by the function's types and the arguments' size;
+- a store's teardown, destroying the host resources its tables and the host still hold, bounded by
+  `maxHandles` and `maxHostOwns` (each `destroy()` is the embedder's).
 
 **Latency.** The specification bounds the 99th percentile of interrupt-to-return at 10 ms on the
 reference machine, a fifth of the 50 ms Contour gives a guest before it kills the helper. Release builds

@@ -100,7 +100,10 @@ auto const called =
 
 [docs/embedding.md](docs/embedding.md) is the embedder's contract as it stands: the life cycle, the thread
 and lifetime rules, every limit with its default, every place a running guest can be interrupted, and
-every way a load, a call or an instantiation fails.
+every way a load, a call or an instantiation fails. Components are hosted through `component::api`: a
+`Linker` for the host's side, `Component::load` once, a `ComponentStore` that holds the instances (one
+store holds many; an extension host gives each extension a store of its own), and typed bindings over C++
+types ([docs/embedding.md, Components](docs/embedding.md#components)).
 
 ## Platforms
 
@@ -122,10 +125,13 @@ ctest --preset clang-asan
 ```
 
 Other presets: `clang-release`, `clang-coverage`, `gcc-debug`, `gcc-release`, `macos-clang` and `msvc-debug`
-(from a Visual Studio Developer Command Prompt). Every preset builds into `out/<preset>/`.
+(from a Visual Studio Developer Command Prompt); `clang-fuzz` and `clang-fuzz-asan` build the fuzz targets
+with libFuzzer. Every preset builds into `out/<preset>/`.
 
 A top-level build installs as the CMake package `isoline` (`-DISOLINE_INSTALL=OFF` turns that off), with
-the components `core` (`isoline::core`) and `text` (`isoline::text`, the text format). Its one dependency,
+the components `core` (`isoline::core`) and `text` (`isoline::text`, the text format). The component model
+(`isoline::component`, `isoline::component_text`) is not installed yet: an embedder of components builds
+Isoline as a subproject (`add_subdirectory`) for now. Its one dependency,
 [core-cpp](https://github.com/contour-terminal/core-cpp), is not installed with it: install core-cpp
 first, into the same prefix, built by the same compiler and standard library as the consumer.
 
@@ -223,6 +229,11 @@ arithmetic, custom page sizes and compact import section proposals. It runs the 
 suite and each proposal's suite, every script read by Isoline's own text format: only the assertions
 about garbage collection are skipped. [docs/conformance.md](docs/conformance.md) pins every suite and
 lists each excluded file and skipped assertion with its reason.
+
+The synchronous component model runs three suites: the component model's own `test/`, wasm-tools' and a
+curated part of Wasmtime's, each pinned there with its skips (async is decoded and refused until it lands).
+Hostile components are held to linear memory and their caps by a memory suite and three fuzz targets,
+of the decoder, the canonical ABI's lift and the component text (docs/conformance.md, Hostile components).
 
 ## Contributing
 
