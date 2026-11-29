@@ -47,7 +47,15 @@ jobs:
       - name: Build
         run: cmake --build --preset clang-asan
       - name: Test
-        run: ctest --preset clang-asan --output-on-failure
+        # The JUnit report, written into the build tree, is the spec-tests badge's input (scripts/badges.py).
+        run: ctest --preset clang-asan --output-on-failure --output-junit ctest-junit.xml
+      - name: Upload the test report
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: asan-ctest-junit
+          path: out/clang-asan/ctest-junit.xml
+          retention-days: 7
 
   linux-clang-tsan:
     name: Linux Clang (TSan)
@@ -262,6 +270,7 @@ jobs:
           name: coverage-report
           path: |
             out/clang-coverage/coverage-summary.txt
+            out/clang-coverage/coverage-totals.json
             out/clang-coverage/coverage.lcov
             out/clang-coverage/coverage-html
 
@@ -764,3 +773,53 @@ jobs:
         run: cmake -DMODE=check -DDEST=vendor/core-cpp -P vendor/core-cpp/cmake/CoreCppVendor.cmake
       - name: Check vendor/wasm-c-api
         run: cmake -DMODE=check -DDEST=vendor/wasm-c-api -P cmake/WasmCApiVendor.cmake
+
+  # The README's endpoint badges (scripts/badges.py): measured from this run's results on master and
+  # force-pushed, as a single commit, to the orphan branch `badges`, whose raw files shields.io reads.
+  # GitHub Pages is left to the website. A job that failed or left no report gives "unknown", never the
+  # number of an earlier run.
+  badges:
+    name: Badges
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+    needs: [linux-clang-asan, linux-clang-tsan, linux-clang-coverage]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Download the test report
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: asan-ctest-junit
+          path: inputs/asan
+      - name: Download the coverage report
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: coverage-report
+          path: inputs/coverage
+      - name: Write the badges' JSON
+        env:
+          ASAN_RESULT: ${{ needs.linux-clang-asan.result }}
+          TSAN_RESULT: ${{ needs.linux-clang-tsan.result }}
+          COVERAGE_RESULT: ${{ needs.linux-clang-coverage.result }}
+        run: >
+          python3 -I scripts/badges.py json badges
+          --spec-junit inputs/asan/ctest-junit.xml
+          --coverage-totals inputs/coverage/coverage-totals.json
+          --job "asan=$ASAN_RESULT" --job "tsan=$TSAN_RESULT" --job "coverage=$COVERAGE_RESULT"
+      - name: Publish to the badges branch
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        working-directory: badges
+        run: |
+          git init --quiet --initial-branch=badges
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- *.json
+          git commit --quiet --message "badges: ${GITHUB_SHA}"
+          git push --force --quiet "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:badges

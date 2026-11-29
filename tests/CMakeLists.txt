@@ -423,6 +423,14 @@ if(Python3_Interpreter_FOUND)
                          --object "$<TARGET_OBJECTS:isoline_core>")
         set_tests_properties(interpreter-spectre-select PROPERTIES LABELS "lint;interpreter")
     endif()
+    # README.md's badges block is the one scripts/badges.py generates, every static badge's evidence still
+    # matches, and the endpoint JSON CI publishes is valid, unknown on a missing or failed input.
+    add_test(NAME badges-readme-current
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/badges.py" readme)
+    set_tests_properties(badges-readme-current PROPERTIES LABELS lint)
+    add_test(NAME badges-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/badges_test.py")
+    set_tests_properties(badges-selftest PROPERTIES LABELS lint)
     # The pinned-tool fetcher's lock rows, digest check and cache, on fixture archives: offline.
     add_test(NAME fetch-tools-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/fetch-tools_test.py")
