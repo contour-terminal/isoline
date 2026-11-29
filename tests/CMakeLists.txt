@@ -1074,6 +1074,8 @@ set(isolineContractRows
     "Contract.Engine.guardPagesNeedAFaultHandler|mode\\.faultHandler != nullptr"
     "Contract.Engine.guardMustBeAPageMultipleOfTheInjectedPageSize|mode\\.layout\\.guardBytes != 0 && mode\\.layout\\.guardBytes % pageSize == 0"
     "Contract.Engine.guardMustNotBeEmpty|mode\\.layout\\.guardBytes != 0 && mode\\.layout\\.guardBytes % pageSize == 0"
+    "Contract.CompiledExecutor.storeHasTheExecutorsLayout|store\\.guardPageLayout\\(\\) == _config\\.guardPageLayout"
+    "Contract.CompiledExecutor.guardCodeReliesOnTheStoresLayout|compiled\\.boundsMode != compiler::BoundsMode::GuardPages \\|\\| std::optional \\{ compiled\\.layout \\} == _config\\.guardPageLayout"
     "Contract.Engine.guardIsAtMostTwoGiB|mode\\.layout\\.guardBytes <= runtime::MaximumGuardBytes"
     "Contract.Engine.reservationIsWholePages|mode\\.layout\\.reservationBytes % pageSize == 0")
 set(isolineContractCases)

@@ -24,12 +24,16 @@
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
+#include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/platform/FaultInterception.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
@@ -317,6 +321,42 @@ TEST_CASE("Contract.pollsMatchTheReference")
         CHECK(instance->store().used(Limit::Steps) == reference.steps);
         CHECK(instance->store().chargedStackValues() == 0);
     }
+}
+
+TEST_CASE("GuardPages.explicitAndGuardAgreeOnSelftests", "[guardpages]")
+{
+    // The contract corpus, compiled as explicit code and as guard-page code under each published layout:
+    // identical results, traps, poll sites, steps and stack, their memory accesses checked by a guard page
+    // where the explicit code compares.
+    if (!hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    auto limits = HarnessLimits;
+    limits.maxMemoryBytes = uint64_t { 16 } << 16;
+    auto handler = isoline::execution::FaultHandler::install(isoline::execution::FaultHandlerConfig {},
+                                                             isoline::platform::systemFaultInterception());
+    REQUIRE(handler.has_value());
+    auto const pageSize = isoline::platform::SystemVirtualMemory {}.pageSize();
+    for (auto const& row: isoline::runtime::MemoryLayoutTable)
+        for (auto const& program: contractPrograms())
+        {
+            INFO(row.name << ": " << program.name);
+            auto explicitPolls = PollRecorder {};
+            auto explicitInstance =
+                compiled(program.wat, InstanceOptions { .limits = limits, .observer = &explicitPolls });
+            auto const expected = explicitInstance->call(program.codeIndex, program.arguments);
+            auto guardPolls = PollRecorder {};
+            auto created = CompiledInstance::create(
+                moduleOf(program.wat),
+                isoline::execution::testing::guardConfig(
+                    Deterministic, isoline::runtime::layoutOf(row.row, limits.maxMemoryBytes, pageSize)),
+                InstanceOptions { .limits = limits, .observer = &guardPolls, .faultHandler = *handler });
+            REQUIRE(created.has_value());
+            auto& guarded = **created;
+            CHECK(guarded.call(program.codeIndex, program.arguments) == expected);
+            CHECK(guardPolls.sites() == explicitPolls.sites());
+            CHECK(guarded.store().used(Limit::Steps) == explicitInstance->store().used(Limit::Steps));
+            CHECK(guarded.store().chargedStackValues() == 0);
+        }
 }
 
 TEST_CASE("Contract.exhaustsAtTheSamePointAsTheReference")
@@ -947,7 +987,8 @@ TEST_CASE("Contract.executorDescribesItself")
                                               .adapterAreaBytes = {},
                                               .dataRanges = {},
                                               .faultSites = {} }),
-        memory);
+        memory,
+        nullptr);
     REQUIRE_FALSE(code.has_value());
     CHECK(code.error() == isoline::execution::CodeMemoryError::ProtectRefused);
 }

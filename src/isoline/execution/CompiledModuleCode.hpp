@@ -4,10 +4,13 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 
 #include <isoline/compiler/CompiledCode.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/execution/CodeMemory.hpp>
+#include <isoline/execution/CodeRegistry.hpp>
+#include <isoline/execution/FaultHandler.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 
@@ -20,26 +23,41 @@ namespace isoline::execution
 ///
 /// It keeps the CompiledCode it was sealed from, for the metadata the executor reads (offsets, adapter
 /// areas), and the sealed bytes, unmapped when the last instance lets go of it. The engine seals straight
-/// from the compile's code buffer, so its CompiledCode holds no copy of the code past sealing.
+/// from the compile's code buffer, so its CompiledCode holds no copy of the code past sealing. Guard-page code
+/// (BoundsMode::GuardPages) is registered with the process's fault handler as well, before create() returns
+/// it, so before any executor can run it, and unregistered only when the last instance lets go of it, so
+/// once no thread runs it: a fault at one of its sites becomes the site's trap from its first instruction
+/// on. Its members go in reverse order: the registration first, then the sealed bytes (with whatever the
+/// system registered for them), then the metadata the registration read its sites from.
 class CompiledModuleCode final: public runtime::ModuleCode
 {
   public:
-    /// Seals @p code through @p memory.
-    /// Precondition (checked): @p code is not null.
+    /// Seals @p code through @p memory, then registers guard-page code with @p handler.
+    /// Preconditions (checked): @p code is not null; guard-page code comes with a handler.
     /// @param code The compiled code.
     /// @param memory What seals it.
-    /// @return The module's code; or why the system refused to seal it.
+    /// @param handler The process's fault handler, which guard-page code's registration co-owns, so that it
+    ///        outlives the module; ignored, and may be null, for explicit code.
+    /// @return The module's code; or why the system refused to seal it, or RegistryFull when the handler
+    ///         holds as much code as it may (nothing stays sealed then).
     [[nodiscard]] static std::expected<std::shared_ptr<CompiledModuleCode const>, CodeMemoryError> create(
-        std::shared_ptr<compiler::CompiledCode const> code, ICodeMemory& memory);
+        std::shared_ptr<compiler::CompiledCode const> code,
+        ICodeMemory& memory,
+        std::shared_ptr<FaultHandler> const& handler);
 
     /// The module's code of @p code, already sealed as @p sealed straight from the compile's code buffer
-    /// (compiler::ICodeSealer; @p code holds no bytes of its own).
-    /// Precondition (checked): neither is null, and @p sealed holds @p code's codeBytes.
+    /// (compiler::ICodeSealer; @p code holds no bytes of its own), its guard-page code registered with
+    /// @p handler.
+    /// Preconditions (checked): neither is null, @p sealed holds @p code's codeBytes, and guard-page code
+    /// comes with a handler.
     /// @param code The compiled code's metadata.
     /// @param sealed Its code, sealed.
-    /// @return The module's code.
-    [[nodiscard]] static std::shared_ptr<CompiledModuleCode const> create(
-        std::shared_ptr<compiler::CompiledCode const> code, std::unique_ptr<ISealedCode> sealed);
+    /// @param handler As the other create()'s.
+    /// @return The module's code; or RegistryFull when the handler holds as much code as it may.
+    [[nodiscard]] static std::expected<std::shared_ptr<CompiledModuleCode const>, CodeMemoryError> create(
+        std::shared_ptr<compiler::CompiledCode const> code,
+        std::unique_ptr<ISealedCode> sealed,
+        std::shared_ptr<FaultHandler> const& handler);
 
     /// The code and its metadata.
     [[nodiscard]] compiler::CompiledCode const& compiled() const noexcept { return *_code; }
@@ -59,12 +77,15 @@ class CompiledModuleCode final: public runtime::ModuleCode
     /// What lies at @p offset of the sealed code (Require: within it).
     [[nodiscard]] void const* at(uint64_t offset) const;
 
+    /// For create() (Require: neither null; a registration exactly for guard-page code).
     CompiledModuleCode(std::shared_ptr<compiler::CompiledCode const> code,
-                       std::unique_ptr<ISealedCode> sealed);
+                       std::unique_ptr<ISealedCode> sealed,
+                       std::optional<CodeRegistration> registration);
 
   private:
-    std::shared_ptr<compiler::CompiledCode const> _code;
-    std::unique_ptr<ISealedCode> _sealed;
+    std::shared_ptr<compiler::CompiledCode const> _code; ///< The metadata, the fault sites among it.
+    std::unique_ptr<ISealedCode> _sealed;                ///< The sealed bytes.
+    std::optional<CodeRegistration> _registration;       ///< Guard-page code's registration; else none.
 };
 
 } // namespace isoline::execution

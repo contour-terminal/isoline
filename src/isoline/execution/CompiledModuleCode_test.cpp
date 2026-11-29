@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <catch2/catch_test_macros.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <memory>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <isoline/compiler/CompiledCode.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
+#include <isoline/execution/CodeMemory.hpp>
+#include <isoline/execution/CompiledModuleCode.hpp>
+#include <isoline/execution/FaultHandler.hpp>
+#include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/platform/ThisPlatform.hpp>
+#include <isoline/platform/testing/FakeFaultInterception.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
+
+using isoline::execution::CodeMemoryError;
+using isoline::execution::CompiledModuleCode;
+using isoline::execution::FaultHandler;
+using isoline::execution::FaultHandlerConfig;
+using isoline::execution::ICodeMemory;
+using isoline::execution::ISealedCode;
+
+namespace
+{
+
+/// A layout every system's pages divide.
+constexpr auto Layout = isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 1 } << 20,
+                                                         .guardBytes = uint64_t { 1 } << 16 };
+
+/// A guard-page module with one access: one fault site.
+constexpr auto OneAccess = R"((module (memory 1) (func (param i32) (result i32) (i32.load (local.get 0)))))";
+
+/// A fault handler on a fake interception, with x86-64's pinned registers: registration without a signal.
+struct FakeHandler
+{
+    isoline::platform::testing::FakeFaultInterception interception {};
+    std::shared_ptr<FaultHandler> handler = [this] {
+        auto const* const row =
+            isoline::compiler::machine::targetRowOf(isoline::compiler::machine::Architecture::X64);
+        REQUIRE(row != nullptr);
+        auto installed = FaultHandler::install(
+            FaultHandlerConfig { .maxCodeRegions = 1, .roles = row->registerRoles }, interception);
+        REQUIRE(installed.has_value());
+        return std::move(*installed);
+    }();
+};
+
+/// Sealed code that records, when it is unmapped, whether its code was still registered.
+class RecordingSealedCode final: public ISealedCode
+{
+  public:
+    RecordingSealedCode(std::unique_ptr<ISealedCode> inner,
+                        std::shared_ptr<FaultHandler const> handler,
+                        std::vector<std::string>& log):
+        _inner { std::move(inner) }, _handler { std::move(handler) }, _log { &log }
+    {
+    }
+
+    RecordingSealedCode(RecordingSealedCode const&) = delete;
+    RecordingSealedCode(RecordingSealedCode&&) = delete;
+    RecordingSealedCode& operator=(RecordingSealedCode const&) = delete;
+    RecordingSealedCode& operator=(RecordingSealedCode&&) = delete;
+
+    ~RecordingSealedCode() override
+    {
+        auto const begin = reinterpret_cast<std::uintptr_t>(_inner->code().data());
+        _log->emplace_back(_handler->regionAt(begin).has_value() ? "unmap while registered" : "unmap");
+    }
+
+    [[nodiscard]] std::span<std::byte const> code() const noexcept override { return _inner->code(); }
+
+  private:
+    std::unique_ptr<ISealedCode> _inner;
+    std::shared_ptr<FaultHandler const> _handler;
+    std::vector<std::string>* _log;
+};
+
+/// The portable code memory, its sealed code recording its unmap.
+class RecordingCodeMemory final: public ICodeMemory
+{
+  public:
+    RecordingCodeMemory(std::shared_ptr<FaultHandler const> handler, std::vector<std::string>& log):
+        _handler { std::move(handler) }, _log { &log }
+    {
+    }
+
+    [[nodiscard]] std::expected<std::unique_ptr<ISealedCode>, CodeMemoryError> seal(
+        std::span<std::byte const> bytes) override
+    {
+        return _inner.seal(bytes).transform([this](std::unique_ptr<ISealedCode> sealed) {
+            return std::unique_ptr<ISealedCode> { std::make_unique<RecordingSealedCode>(
+                std::move(sealed), _handler, *_log) };
+        });
+    }
+
+  private:
+    isoline::execution::PortableCodeMemory _inner {};
+    std::shared_ptr<FaultHandler const> _handler;
+    std::vector<std::string>* _log;
+};
+
+/// Guard-page code of OneAccess, compiled and sealed once, as a test seals it again.
+[[nodiscard]] std::shared_ptr<isoline::compiler::CompiledCode const> guardCode(
+    std::shared_ptr<FaultHandler> const& handler)
+{
+    auto const sealed = isoline::execution::testing::compileModule(
+        *isoline::execution::testing::moduleOf(OneAccess),
+        isoline::execution::testing::guardConfig(isoline::runtime::ExecutionMode::Deterministic, Layout),
+        handler);
+    REQUIRE(sealed.has_value());
+    return std::make_shared<isoline::compiler::CompiledCode const>((*sealed)->compiled());
+}
+
+} // namespace
+
+TEST_CASE("CompiledModuleCode.teardownOrder")
+{
+    // Registered before it is handed out, at its sites and trap exit; on the way out unregistered before it
+    // is unmapped, so that no fault ever classifies against code that is gone. (No unwind table is registered
+    // on this chain's platforms yet: Task 4 adds its deletion between the two.)
+    if (isoline::platform::ThisPlatform.codeMemory == isoline::platform::CodeMemoryKind::Unavailable)
+        SKIP("no code can be sealed on this platform");
+    auto const fake = FakeHandler {};
+    auto const code = guardCode(fake.handler);
+    REQUIRE_FALSE(code->faultSites.empty());
+    auto log = std::vector<std::string> {};
+    auto memory = RecordingCodeMemory { fake.handler, log };
+    {
+        auto const module = CompiledModuleCode::create(code, memory, fake.handler);
+        REQUIRE(module.has_value());
+        auto const begin = reinterpret_cast<std::uintptr_t>((*module)->at(0));
+        auto const region = fake.handler->regionAt(begin);
+        REQUIRE(region.has_value());
+        CHECK(region->begin == begin);
+        CHECK(region->end == begin + code->code.size());
+        CHECK(region->sites.data() == code->faultSites.data());
+        CHECK(region->layout == Layout);
+        CHECK(region->trapExit == begin + code->trapExitOffset);
+        CHECK(code->trapExitOffset > code->trampolineOffset);
+        CHECK(log.empty());
+    }
+    CHECK(log == std::vector<std::string> { "unmap" });
+}
+
+TEST_CASE("CompiledModuleCode.fullRegistryRefusesTheCode")
+{
+    // A handler holding as much code as it may: the second module's code is refused with RegistryFull, and
+    // unmapped again rather than handed out unregistered.
+    if (isoline::platform::ThisPlatform.codeMemory == isoline::platform::CodeMemoryKind::Unavailable)
+        SKIP("no code can be sealed on this platform");
+    auto const fake = FakeHandler {};
+    auto const code = guardCode(fake.handler);
+    auto log = std::vector<std::string> {};
+    auto memory = RecordingCodeMemory { fake.handler, log };
+    auto const first = CompiledModuleCode::create(code, memory, fake.handler);
+    REQUIRE(first.has_value());
+    auto const second = CompiledModuleCode::create(code, memory, fake.handler);
+    REQUIRE_FALSE(second.has_value());
+    CHECK(second.error() == CodeMemoryError::RegistryFull);
+    CHECK(log == std::vector<std::string> { "unmap" });
+}
+
+TEST_CASE("CompiledModuleCode.explicitCodeRegistersNothing")
+{
+    // Explicit code installs nothing and registers nothing, whatever handler is around.
+    if (isoline::platform::ThisPlatform.codeMemory == isoline::platform::CodeMemoryKind::Unavailable)
+        SKIP("no code can be sealed on this platform");
+    auto const fake = FakeHandler {};
+    auto const sealed = isoline::execution::testing::compileModule(
+        *isoline::execution::testing::moduleOf(OneAccess),
+        isoline::execution::testing::hostConfig(isoline::runtime::ExecutionMode::Deterministic, {}),
+        fake.handler);
+    REQUIRE(sealed.has_value());
+    CHECK((*sealed)->compiled().faultSites.empty());
+    CHECK_FALSE(fake.handler->regionAt(reinterpret_cast<std::uintptr_t>((*sealed)->at(0))).has_value());
+}

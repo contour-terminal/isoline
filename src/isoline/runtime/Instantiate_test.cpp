@@ -1194,6 +1194,88 @@ TEST_CASE("Store.memory64NeedsNoGuardUnderGuardMode", "[memory]")
         == InstantiationError { AllocationFailure { .kind = ExternKind::Memory, .reason = Refusal::Guard } });
 }
 
+TEST_CASE("Instantiate.importedMemoryMeetsTheGuardLayout")
+{
+    // A memory handed in to guard-page code must provide the guard its importer's code relies on, as one the
+    // instance allocates must: a memory that declared the layout's guard when the store allocated it and one
+    // page less since is refused at the import (IncompatibleImportType), and the full guard links.
+    class DeclaredGuardAllocator final: public isoline::runtime::IMemoryAllocator
+    {
+      public:
+        explicit DeclaredGuardAllocator(std::shared_ptr<uint64_t const> guard): _guard { std::move(guard) } {}
+
+        [[nodiscard]] std::expected<std::unique_ptr<isoline::runtime::ILinearMemory>, Refusal> allocate(
+            isoline::runtime::MemoryRequest const& request) noexcept override
+        {
+            return _heap.allocate(request).transform(
+                [&](std::unique_ptr<isoline::runtime::ILinearMemory> memory)
+                    -> std::unique_ptr<isoline::runtime::ILinearMemory> {
+                    return std::make_unique<Declared>(std::move(memory), _guard);
+                });
+        }
+
+      private:
+        /// A heap memory declaring whatever guard the test holds now.
+        class Declared final: public isoline::runtime::ILinearMemory
+        {
+          public:
+            Declared(std::unique_ptr<isoline::runtime::ILinearMemory> memory,
+                     std::shared_ptr<uint64_t const> guard):
+                _memory { std::move(memory) }, _guard { std::move(guard) }
+            {
+            }
+
+            [[nodiscard]] std::span<std::byte> bytes() noexcept override { return _memory->bytes(); }
+
+            [[nodiscard]] std::span<std::byte const> bytes() const noexcept override
+            {
+                return std::as_const(*_memory).bytes();
+            }
+
+            [[nodiscard]] uint64_t guardBytes() const noexcept override { return *_guard; }
+
+            [[nodiscard]] uint64_t tailBytes() const noexcept override { return _memory->tailBytes(); }
+
+            [[nodiscard]] std::expected<void, Refusal> grow(
+                isoline::runtime::GrowRequest const& request) noexcept override
+            {
+                return _memory->grow(request);
+            }
+
+          private:
+            std::unique_ptr<isoline::runtime::ILinearMemory> _memory;
+            std::shared_ptr<uint64_t const> _guard;
+        };
+
+        HeapMemoryAllocator _heap;
+        std::shared_ptr<uint64_t const> _guard;
+    };
+
+    auto const layout = isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 1 } << 20,
+                                                         .guardBytes = uint64_t { 1 } << 16 };
+    auto const guard = std::make_shared<uint64_t>(layout.guardBytes);
+    auto allocator = DeclaredGuardAllocator { guard };
+    auto store =
+        Store { StoreLimits {}, StoreServices { .allocator = allocator, .guardPageLayout = layout } };
+    auto executor = StubExecutor {};
+    auto builder = ModuleBuilder {};
+    builder.importMemory("m", "mem", atLeast(1));
+    auto const module = moduleOf(builder);
+    auto const memory = store.addMemory(MemoryType { .limits = atLeast(1) });
+    REQUIRE(memory.has_value());
+    auto const imports = std::vector { ExternValue { .kind = ExternKind::Memory, .address = *memory } };
+    CHECK(store.providesGuardPageLayout(*memory, MemoryType { .limits = atLeast(1) }));
+    CHECK(instantiate(store, executor, module, imports).has_value());
+    *guard = layout.guardBytes - 4'096;
+    CHECK_FALSE(store.providesGuardPageLayout(*memory, MemoryType { .limits = atLeast(1) }));
+    CHECK(errorOf(instantiate(store, executor, module, imports))
+          == InstantiationError { LinkError { LinkErrorCode::IncompatibleImportType, 0 } });
+    // A memory64 import relies on nothing: any guard links.
+    CHECK(store.providesGuardPageLayout(
+        *memory,
+        MemoryType { .limits = Limits { .min = 1, .max = std::nullopt, .addressType = AddressType::I64 } }));
+}
+
 TEST_CASE("Instantiate.typeIdentityAcrossModules")
 {
     auto allocator = HeapMemoryAllocator {};

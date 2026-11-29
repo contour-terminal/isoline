@@ -29,13 +29,16 @@
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/CompiledModuleCode.hpp>
+#include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/RuntimeStubs.hpp>
 #include <isoline/execution/StackBounds.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/PollGate.hpp>
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -54,6 +57,11 @@ namespace isoline::execution::testing
 [[nodiscard]] compiler::CompileConfig hostConfig(runtime::ExecutionMode mode,
                                                  compiler::machine::CpuFeatures features);
 
+/// hostConfig() of guard-page code (BoundsMode::GuardPages) relying on @p layout.
+/// @param mode The mode.
+/// @param layout The layout the code relies on; well-formed (checked).
+[[nodiscard]] compiler::CompileConfig guardConfig(runtime::ExecutionMode mode, runtime::MemoryLayout layout);
+
 /// Whether this host runs x86-64 code: where compiled code executes.
 [[nodiscard]] bool hostRunsCompiledCode() noexcept;
 
@@ -63,10 +71,14 @@ namespace isoline::execution::testing
 inline constexpr auto HarnessLimits =
     runtime::StoreLimits { .maxCallDepth = 500, .maxStackValues = 4'096, .maxNestedInvocations = 4 };
 
-/// Compiles @p module for @p config through the Compiler (on a budget no test reaches), and seals it.
+/// Compiles @p module for @p config through the Compiler (on a budget no test reaches), and seals it,
+/// registering guard-page code with @p handler (Require: sealed and, for guard-page code, registered).
+/// @param handler The process's fault handler for guard-page code; null for explicit code.
 /// @return The module's code; or the compile error.
 [[nodiscard]] std::expected<std::shared_ptr<CompiledModuleCode const>, compiler::CompileError> compileModule(
-    validate::ValidatedModule const& module, compiler::CompileConfig const& config);
+    validate::ValidatedModule const& module,
+    compiler::CompileConfig const& config,
+    std::shared_ptr<FaultHandler> const& handler = nullptr);
 
 /// Whether a store is interrupted before its first call.
 enum class Interruption : uint8_t
@@ -91,6 +103,9 @@ struct InstanceOptions
     /// How the store's floating-point scopes switch the rounding mode; the C library's when null.
     /// Referenced, so it must outlive the instance.
     runtime::IRoundingMode* roundingMode = nullptr;
+    /// The process's fault handler, which guard-page code registers with (Require: set for it). The store of
+    /// guard-page code reserves its memories with the code's layout (runtime::ReservedMemoryAllocator).
+    std::shared_ptr<FaultHandler> faultHandler {};
 };
 
 /// A compiled module instantiated in a store of its own, run by a CompiledExecutor of its config's mode.
@@ -164,7 +179,9 @@ class CompiledInstance
     std::shared_ptr<CompiledModuleCode const> _code;
     InstanceOptions _options;
     ThreadStackBounds _threadBounds;
-    runtime::HeapMemoryAllocator _allocator;
+    platform::SystemVirtualMemory _virtualMemory;
+    /// The code's memories: reserved with its layout for guard-page code, on the heap otherwise.
+    std::unique_ptr<runtime::IMemoryAllocator> _allocator;
     runtime::Store _store;
     std::unique_ptr<CompiledExecutor> _executor;
     uint32_t _instance = 0;

@@ -663,6 +663,15 @@ exclude src/isoline/api/Engine.cpp prepare-out-of-memory std::bad_alloc while pr
 # P7 Task 15 lowered src/isoline/api/Engine.cpp (lines 100.00 to 98.14, branches 86.66 to 81.96) without a covered line or
 # branch lost: guard mode's construction Requires, whose failing sides end their contract case's process before it writes a
 # profile, and prepareThread()'s out-of-memory catch.
+#
+# P7 Task 15 fix round and Task 16 lowered src/isoline/execution/AlternateSignalStack.cpp (branches 86.20 to 80.95),
+# src/isoline/execution/CompiledExecutor.cpp (branches 80.64 to 79.61) and src/isoline/platform/AlternateStackPosix.cpp
+# (lines 100.00 to 95.65, branches 80.00 to 71.42). The new uncovered branches are the failing sides of preconditions
+# (create() requiring both seams and power-of-two pages, the executor requiring the store's layout and guard-page code
+# relying on it, and Compiler.cpp's (branches 90.00 to 88.67) trap exit bound by every target), each held by its contract
+# case or by every compile, whose failing side ends the process before it writes a profile; and the refusals of
+# sigaltstack that no thread outside its own signal handler can provoke (sigaltstack-query-refused,
+# sigaltstack-disable-refused). No line or branch lost its coverage.
 exclude src/isoline/c/Error.cpp immortal-error-lifetime the immortal error's holder: constinit, so its constructor runs at compile time, and its destructor, which destroys nothing, runs at exit after the profile is written
 exclude src/isoline/cli/FileAccess.cpp non-utf8-path a path that core::pathFromUtf8 refuses: only Windows refuses one (text that is not UTF-8), and the coverage run is Linux's; SystemFileAccess.files covers it under wine
 exclude src/isoline/cli/RunFailures.cpp exhaustive-switch storeReason()'s fall-through after a switch whose every case returns; -Wswitch makes a new StoreError without a case a build error
@@ -779,6 +788,8 @@ exclude src/isoline/interpreter/Lowering.cpp code-words-past-32-bits the refusal
 exclude src/isoline/interpreter/Lowering.cpp materialize-in-slot materialize() of an entry in its slot already: its callers pass only forwarded locals and constants, the entries of the index list and the forwarding chains
 exclude src/isoline/interpreter/SwitchDispatchCold.cpp inline-operation the out-of-line switch's cases of the operations the loop runs inline: runSwitch() never calls runOutOfLine() for them, so their case line and body run in no build
 exclude src/isoline/meta/FixedText.hpp constant-evaluation-only the body of detail::fixedTextNeedsANulTerminatedLiteral(): FixedText calls it only in constant evaluation, to end one with its name (compile-fail-fixed-text-unterminated), so it never runs
+exclude src/isoline/platform/AlternateStackPosix.cpp sigaltstack-disable-refused disabling fails only with EPERM while the thread runs on that stack, inside a signal handler; a token is never released there
+exclude src/isoline/platform/AlternateStackPosix.cpp sigaltstack-query-refused sigaltstack(nullptr, &old) only reads the calling thread's own setting, which POSIX gives no error for (EFAULT needs a bad pointer, which it never passes)
 exclude src/isoline/platform/FaultInterceptionPosix.cpp chain-to-default chaining a fault to SIG_DFL, or a kernel fault to SIG_IGN: the process ends of the signal, so no in-process test returns from it; Task 14's subprocess probes (expect_fault.py) assert the termination
 exclude src/isoline/platform/FaultInterceptionPosix.cpp concurrent-sigaction another thread's sigaction between install's read of the previous disposition and its own: a race no test can time, so the swapped-out disposition is adopted where it differs
 exclude src/isoline/platform/FaultInterceptionPosix.cpp install-refused a sigaction that fails or does not take: only an invalid signal or action fails it, and the platform's rows name valid ones; a sanitizer keeping its own handler is the one real case, and the coverage run has none
@@ -875,7 +886,7 @@ src/isoline/compiler/CompileError.cpp                     100.00 91.66
 src/isoline/compiler/CompileError.hpp                     100.00 -
 src/isoline/compiler/CompileLimits.hpp                    100.00 -
 src/isoline/compiler/CompiledCode.hpp                     100.00 -
-src/isoline/compiler/Compiler.cpp                         100.00 90.00
+src/isoline/compiler/Compiler.cpp                         100.00 88.67
 src/isoline/compiler/Compiler.hpp                         100.00 -
 src/isoline/compiler/ContextLayout.hpp                    97.43 91.66
 src/isoline/compiler/CountingSort.hpp                     100.00 90.90
@@ -1018,15 +1029,15 @@ src/isoline/component/validate/Subtyping.cpp              99.55 95.31
 src/isoline/component/validate/Subtyping.hpp              100.00 100.00
 src/isoline/component/validate/Validator.cpp              98.23 90.87
 src/isoline/component/validate/Validator.hpp              100.00 -
-src/isoline/execution/AlternateSignalStack.cpp            100.00 86.20
+src/isoline/execution/AlternateSignalStack.cpp            100.00 80.95
 src/isoline/execution/AlternateSignalStack.hpp            100.00 -
 src/isoline/execution/CodeMemory.hpp                      100.00 100.00
 src/isoline/execution/CodeMemoryPosix.cpp                 90.47 66.66
 src/isoline/execution/CodeRegistry.cpp                    100.00 87.75
 src/isoline/execution/CodeRegistry.hpp                    100.00 50.00
-src/isoline/execution/CompiledExecutor.cpp                99.49 80.64
+src/isoline/execution/CompiledExecutor.cpp                99.50 79.61
 src/isoline/execution/CompiledExecutor.hpp                100.00 -
-src/isoline/execution/CompiledModuleCode.cpp              100.00 60.00
+src/isoline/execution/CompiledModuleCode.cpp              100.00 69.56
 src/isoline/execution/CompiledModuleCode.hpp              100.00 -
 src/isoline/execution/CpuFeatureProbe.hpp                 100.00 100.00
 src/isoline/execution/CpuFeatureProbeX86_64.cpp           100.00 -
@@ -1083,7 +1094,9 @@ src/isoline/numerics/SimdKernels.cpp                      100.00 100.00
 src/isoline/numerics/SimdKernels.hpp                      100.00 -
 src/isoline/numerics/SimdLanes.hpp                        100.00 86.95
 src/isoline/platform/AlternateStack.hpp                   100.00 -
-src/isoline/platform/AlternateStackPosix.cpp              100.00 80.00
+src/isoline/platform/AlternateStackPosix.cpp              95.65 71.42
+src/isoline/platform/AuxiliaryVector.hpp                  100.00 -
+src/isoline/platform/AuxiliaryVectorLinux.cpp             100.00 -
 src/isoline/platform/ChainAction.hpp                      100.00 -
 src/isoline/platform/FaultCodes.hpp                       100.00 100.00
 src/isoline/platform/FaultContext.hpp                     100.00 -
@@ -1123,7 +1136,7 @@ src/isoline/runtime/Forwarders.hpp                        100.00 -
 src/isoline/runtime/HostCall.cpp                          100.00 80.00
 src/isoline/runtime/HostFunction.cpp                      100.00 100.00
 src/isoline/runtime/HostFunction.hpp                      100.00 -
-src/isoline/runtime/Instantiate.cpp                       100.00 91.94
+src/isoline/runtime/Instantiate.cpp                       100.00 93.14
 src/isoline/runtime/Instantiate.hpp                       100.00 -
 src/isoline/runtime/Interrupt.hpp                         93.75 90.00
 src/isoline/runtime/Limits.hpp                            100.00 -

@@ -675,6 +675,11 @@ std::expected<void, LimitExceeded> Store::checkInstanceDemand(InstanceDemand con
     return {};
 }
 
+bool Store::providesGuardPageLayout(MemAddr address, binary::MemoryType const& type) const noexcept
+{
+    return provides(memory(address).storage(), memoryRequirementsFor(_guardPageLayout, type));
+}
+
 uint64_t Store::used(Limit limit) const noexcept
 {
     struct Usage

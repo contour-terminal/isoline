@@ -8,8 +8,10 @@ if(WIN32)
 else()
     set(faultProbeScenarios FaultProbePosix.cpp)
 endif()
-add_executable(isoline_fault_probe FaultProbeMain.cpp ${faultProbeScenarios})
-target_link_libraries(isoline_fault_probe PRIVATE isoline::core)
+# CompileOne (the execution suites' harness) compiles and runs the guard-page scenarios' code.
+add_executable(isoline_fault_probe FaultProbeMain.cpp ${faultProbeScenarios}
+               "${PROJECT_SOURCE_DIR}/src/isoline/execution/testing/CompileOne.cpp")
+target_link_libraries(isoline_fault_probe PRIVATE isoline::core isoline::text)
 if(NOT WIN32)
     find_package(Threads REQUIRED)
     target_link_libraries(isoline_fault_probe PRIVATE Threads::Threads)
@@ -27,7 +29,8 @@ add_test(NAME fault.expectFaultSelftest
          COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/expect_fault_test.py")
 set_tests_properties(fault.expectFaultSelftest PROPERTIES LABELS lint TIMEOUT 120)
 
-# One row per test: its name, the systems it runs on (POSIX, LINUX, WINDOWS), the scenario, the
+# One row per test: its name, the systems it runs on (POSIX, LINUX, WINDOWS; POSIX_COMPILED and
+# WINDOWS_COMPILED where compiled code runs on the host), the scenario, the
 # expected ending, the ending macOS has instead where it differs (- for none), and text its output must hold
 # (- for none; no spaces: underscores stand for them).
 set(faultProbeTests
@@ -35,6 +38,9 @@ set(faultProbeTests
     "hostFaultDiesWithTheOriginalSignal|WINDOWS|host-fault|windows:0xC0000005|-|-"
     "hostFaultAfterUninstallDies|POSIX|host-fault-after-uninstall|signal:SEGV|-|-"
     "hostFaultAfterUninstallDies|WINDOWS|host-fault-after-uninstall|windows:0xC0000005|-|-"
+    # Where compiled code runs: a host function's fault under guard-page code on the stack chains.
+    "hostFaultDuringAGuestCallStillChains|POSIX_COMPILED|host-fault-in-host-call|signal:SEGV|-|-"
+    "hostFaultDuringAGuestCallStillChains|WINDOWS_COMPILED|host-fault-in-host-call|windows:0xC0000005|-|-"
     "chainsToAPreviousSigInfoHandler|POSIX|chain-to-siginfo|exit:42|-|-"
     "chainAppliesThePreviousMask|POSIX|chain-to-siginfo-with-mask|exit:44|-|-"
     "chainsToAPlainHandler|POSIX|chain-to-plain|exit:43|-|-"
@@ -53,6 +59,12 @@ elseif(ISOLINE_TARGET_LINUX)
     set(faultProbeSystems POSIX LINUX)
 else()
     set(faultProbeSystems POSIX)
+endif()
+get_property(faultProbeHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
+if(faultProbeHostRunsCompiledCode)
+    list(TRANSFORM faultProbeSystems APPEND _COMPILED OUTPUT_VARIABLE faultProbeCompiledSystems)
+    list(FILTER faultProbeCompiledSystems INCLUDE REGEX "^(POSIX|WINDOWS)_COMPILED$")
+    list(APPEND faultProbeSystems ${faultProbeCompiledSystems})
 endif()
 # AddressSanitizer keeps out of the way (no SIGSEGV or SIGBUS handler of its own), so that the previous
 # disposition is the scenario's; wine starts no debugger for an unhandled exception.
