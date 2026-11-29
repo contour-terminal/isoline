@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <deque>
 #include <utility>
@@ -35,6 +36,9 @@ class StableVector
     /// The number of elements.
     [[nodiscard]] std::size_t size() const noexcept { return _addresses.size(); }
 
+    /// The elements it holds room for in its address vector: appends up to it reallocate nothing.
+    [[nodiscard]] std::size_t capacity() const noexcept { return _addresses.capacity(); }
+
     /// Whether it holds no element.
     [[nodiscard]] bool empty() const noexcept { return _addresses.empty(); }
 
@@ -44,12 +48,16 @@ class StableVector
     /// The element at @p index. Precondition: @p index < size().
     [[nodiscard]] T const& operator[](std::size_t index) const noexcept { return *_addresses[index]; }
 
-    /// Appends @p element at index size(); no element before it moves.
+    /// Appends @p element at index size(); no element before it moves. Amortized O(1): the address vector
+    /// grows geometrically, from MinimumCapacity on.
     /// @return The appended element.
     T& append(T element)
     {
-        // Reserved first: once the element is in place, recording its address cannot fail.
-        _addresses.reserve(_addresses.size() + 1);
+        // Reserved first: once the element is in place, recording its address cannot fail. Doubled, never
+        // grown by one: reserve() allocates exactly what it is asked for, so asking for one more on every
+        // append copies every address on every append (10^5 appends took 3.9 s).
+        if (_addresses.size() == _addresses.capacity())
+            _addresses.reserve(std::max(MinimumCapacity, 2 * _addresses.capacity()));
         _addresses.push_back(&_elements.emplace_back(std::move(element)));
         return *_addresses.back();
     }
@@ -72,6 +80,9 @@ class StableVector
     [[nodiscard]] auto end() const noexcept { return _elements.end(); }
 
   private:
+    /// The address vector's first capacity.
+    static constexpr auto MinimumCapacity = std::size_t { 16 };
+
     std::deque<T> _elements;
     std::vector<T*> _addresses;
 };

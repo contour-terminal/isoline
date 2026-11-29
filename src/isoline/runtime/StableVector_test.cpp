@@ -28,6 +28,30 @@ TEST_CASE("StableVector.keepsEveryElementInPlaceAcrossAppends")
     CHECK(elements[10'000] == "9999");
 }
 
+TEST_CASE("StableVector.appendsInAmortizedConstantTime")
+{
+    // A million appends reallocate the address vector about log2(10^6 / 16) times, not once per append, which
+    // copied every address on every append: quadratic, 15 s for 200'000 appends.
+    constexpr auto Appends = 1'000'000;
+    constexpr auto MostReallocations = 20;
+    auto elements = StableVector<int> {};
+    auto reallocations = 0;
+    auto capacity = elements.capacity();
+    for (auto const index: std::views::iota(0, Appends))
+    {
+        elements.append(index);
+        if (elements.capacity() != capacity)
+        {
+            capacity = elements.capacity();
+            ++reallocations;
+        }
+        if (reallocations > MostReallocations)
+            break;
+    }
+    CHECK(reallocations <= MostReallocations);
+    CHECK(elements.size() == Appends);
+}
+
 TEST_CASE("StableVector.iteratesInIndexOrder")
 {
     auto elements = StableVector<int> {};
