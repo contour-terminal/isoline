@@ -29,6 +29,12 @@ struct FloatControlLayout
     /// in another register (arm64's FPSR) or the row has none (portable): there they stay raised only if
     /// the C library's fesetround() leaves them alone, as glibc's does.
     FloatControlWord flags = 0;
+    /// The register's rounding control, a subset of cleared, where the register is what the C library's
+    /// fesetround() sets and the guest's float operations round by (x86-64 MXCSR's RC, which glibc's and
+    /// Microsoft's fesetround() write beside the x87 control word; arm64 FPCR's RMode, the one register):
+    /// all zero is round-to-nearest-even. A scope then reads the C library's rounding mode only where these
+    /// bits say the host rounds otherwise (hostRoundingMode()). 0 where the register carries none (portable).
+    FloatControlWord rounding = 0;
 };
 
 /// The control bits of @p word that @p layout governs, the sticky exception flags and every other bit
@@ -105,6 +111,18 @@ class IRoundingMode
 /// @return The one instance; it holds no state.
 [[nodiscard]] IRoundingMode& libraryRoundingMode() noexcept;
 
+/// The host's rounding mode, as the floating-point scopes switch it: FE_TONEAREST where the target's
+/// register (FloatControlLayout::rounding) says round-to-nearest-even, without asking the C library, and
+/// @p rounding's otherwise, or always where the register carries no rounding control. What it saves: on
+/// x86-64, std::fegetround() reads the x87 control word (fnstcw), whose store no later load can be
+/// forwarded from, a stall of every invocation. What it leaves aside: an x87 rounding mode a host set
+/// without its fesetround() (fldcw alone) stays the host's while the guest runs; the guest's float
+/// operations round by the register.
+/// @param rounding How the rounding mode is read.
+/// @param control The register's value now (readFloatControl()).
+/// @return One of FE_TONEAREST, FE_UPWARD, FE_DOWNWARD and FE_TOWARDZERO.
+[[nodiscard]] int hostRoundingMode(IRoundingMode const& rounding, FloatControlWord control) noexcept;
+
 /// Establishes the IEEE defaults on the calling thread: round-to-nearest-even as the C library
 /// sees it (std::fesetround()), and the control register's row (ieeeDefaults()). Writes only what
 /// differs. What an executor does when a host function returns (HostCallScope), so that a host that
@@ -122,8 +140,9 @@ void establishFloatDefaults(IRoundingMode& rounding) noexcept;
 /// What it restores is the host's control state: its rounding mode and its row's bits (cleared and
 /// set). The sticky exception flags are status, not control: the guest's float operations may raise
 /// them, as any of the host's own would, and they stay raised after the scope. Costs one read of the
-/// rounding mode and one of the control register at entry; writes happen only where the host's
-/// environment differs from the defaults. On the portable row, flushing to zero cannot be controlled
+/// control register at entry, and one of the rounding mode where the register says the host does not
+/// round to nearest (hostRoundingMode()); writes happen only where the host's environment differs from
+/// the defaults. On the portable row, flushing to zero cannot be controlled
 /// and only the rounding mode is pinned.
 ///
 /// No `#pragma STDC FENV_ACCESS` is used. What keeps the compiler from moving a guest's float

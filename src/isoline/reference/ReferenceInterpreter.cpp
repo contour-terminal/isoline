@@ -25,6 +25,7 @@
 #include <isoline/reference/Simd.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ConstantExpression.hpp>
+#include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Segment.hpp>
@@ -1135,8 +1136,9 @@ std::expected<void, Abrupt> ReferenceInterpreter::invoke(Store& store,
                                                          std::span<Value> results)
 {
     // Float results are the spec's only in the default floating-point environment, which the
-    // invocation's scope establishes (runtime::FloatEnvironmentScope).
-    assert(std::fegetround() == FE_TONEAREST);
+    // invocation's scope establishes (runtime::FloatEnvironmentScope), as the scope reads it.
+    assert(runtime::hostRoundingMode(runtime::libraryRoundingMode(), runtime::readFloatControl())
+           == FE_TONEAREST);
     // The invocation's scope, its nesting limit and its step budget, is the entry's to open.
     Require(store.invocationDepth() > 0);
     return Machine { store, *this, _depth }.run(function, args, results);

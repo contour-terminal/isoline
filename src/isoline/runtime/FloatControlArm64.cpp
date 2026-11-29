@@ -26,6 +26,7 @@ namespace
         .set = 0,
         .flushes = Flushes,
         .traps = TrapEnables,
+        .rounding = RoundingMode,
     };
 } // namespace
 

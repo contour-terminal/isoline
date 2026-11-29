@@ -27,10 +27,18 @@ IRoundingMode& libraryRoundingMode() noexcept
 // whenever one ran: a C library may implement fesetround() by rewriting the whole register, its sticky
 // flags included (wine's ucrtbase clears them), and the write puts the flags read before back.
 
+int hostRoundingMode(IRoundingMode const& rounding, FloatControlWord control) noexcept
+{
+    auto const& layout = hostFloatControlLayout();
+    if (layout.rounding != 0 && (control & layout.rounding) == 0)
+        return FE_TONEAREST;
+    return rounding.get();
+}
+
 void establishFloatDefaults(IRoundingMode& rounding) noexcept
 {
     auto const control = readFloatControl();
-    auto const rounded = rounding.get() != FE_TONEAREST;
+    auto const rounded = hostRoundingMode(rounding, control) != FE_TONEAREST;
     if (rounded)
         rounding.set(FE_TONEAREST);
     if (auto const defaults = ieeeDefaults(hostFloatControlLayout(), control); rounded || defaults != control)
@@ -41,7 +49,9 @@ void establishFloatDefaults(IRoundingMode& rounding) noexcept
 // x86-64 fesetround() writes MXCSR besides the x87 control word), the register's write then wins at
 // entry, and the saved register's control bits at exit, even where the host had the two disagree.
 FloatEnvironmentScope::FloatEnvironmentScope(IRoundingMode& rounding) noexcept:
-    _rounding { &rounding }, _hostControl { readFloatControl() }, _hostRounding { rounding.get() }
+    _rounding { &rounding },
+    _hostControl { readFloatControl() },
+    _hostRounding { hostRoundingMode(rounding, _hostControl) }
 {
     auto const rounded = _hostRounding != FE_TONEAREST;
     if (rounded)

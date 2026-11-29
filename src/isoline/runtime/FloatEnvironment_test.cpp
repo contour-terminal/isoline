@@ -147,6 +147,7 @@ TEST_CASE("FloatEnvironment.layoutRowIsConsistent")
     CHECK(ieeeDefaults(layout, ieeeDefaults(layout, flushing)) == ieeeDefaults(layout, flushing));
     CHECK((layout.traps & ~(layout.cleared | layout.set)) == 0);
     CHECK((layout.flags & (layout.cleared | layout.set)) == 0);
+    CHECK((layout.rounding & ~layout.cleared) == 0);
 }
 
 TEST_CASE("FloatEnvironment.scopeRestoresTheHostEnvironment")
@@ -196,6 +197,50 @@ TEST_CASE("FloatEnvironment.defaultsAreReestablishedOverAFlushingHost")
     CHECK(std::fegetround() == FE_TONEAREST);
     CHECK((readFloatControl() & hostFloatControlLayout().flushes) == 0);
     CHECK(governed(readFloatControl()) == governed(ieeeDefaults(hostFloatControlLayout(), flushing)));
+}
+
+namespace
+{
+
+/// The C library's rounding mode, counting its reads.
+class CountingRoundingMode final: public IRoundingMode
+{
+  public:
+    [[nodiscard]] int get() const noexcept override
+    {
+        ++_reads;
+        return std::fegetround();
+    }
+
+    void set(int mode) noexcept override { std::fesetround(mode); }
+
+    /// How often get() ran.
+    [[nodiscard]] int reads() const noexcept { return _reads; }
+
+  private:
+    mutable int _reads = 0; ///< The reads so far.
+};
+
+} // namespace
+
+TEST_CASE("FloatEnvironment.roundingModeIsReadWhereTheRegisterDeparts")
+{
+    auto const host = HostFloatEnvironment {};
+    auto counting = CountingRoundingMode {};
+    {
+        auto const scope = FloatEnvironmentScope { counting };
+    }
+    isoline::runtime::establishFloatDefaults(counting);
+    // A register that carries the rounding control and says round-to-nearest answers for the C library:
+    // neither the scope nor the defaults read its mode (on x86-64 an x87 store no load forwards from).
+    CHECK(counting.reads() == (hostFloatControlLayout().rounding != 0 ? 0 : 2));
+    std::fesetround(FE_UPWARD);
+    CHECK(isoline::runtime::hostRoundingMode(counting, readFloatControl()) == FE_UPWARD);
+    {
+        auto const scope = FloatEnvironmentScope { counting };
+        CHECK(std::fegetround() == FE_TONEAREST);
+    }
+    CHECK(std::fegetround() == FE_UPWARD);
 }
 
 TEST_CASE("FloatEnvironment.scopeLeavesTheDefaultsAlone")
