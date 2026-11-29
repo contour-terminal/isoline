@@ -28,7 +28,7 @@ enum class CompileErrorCode : uint8_t
     FrameTooLarge,          ///< A native frame exceeds the target's frame rule.
     ArtifactTooLarge,       ///< The module's code exceeds its artifact cap (CompileLimits).
     BranchOutOfRange,       ///< A branch's displacement does not fit its encoding.
-    LiveSetTooLarge, ///< Liveness would take more than CompileLimits::maxLiveSetBits (values × blocks).
+    LiveSetTooLarge, ///< Liveness found more than CompileLimits::maxLiveInEntries (values live into blocks).
     Cancelled,       ///< The compile was cancelled (CompileCancellation).
     /// A target was asked for code it does not generate: another architecture, or an ABI without its host
     /// convention (X64Target::create()).

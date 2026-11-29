@@ -538,8 +538,9 @@ TEST_CASE("Liveness.branchHintedJoin")
 
 TEST_CASE("Liveness.refusesPastTheLiveSetCap")
 {
-    // The reviewer's shape, scaled down: K values read inside N nested loops need K × blocks live-set bits.
-    // With the cap below that, liveness refuses before it works, naming what it needed.
+    // The reviewer's shape, scaled down: K values read inside N self-looping headers in a row, each live into
+    // every header up to its last read, and c, which every header's terminator reads, into all of them. With
+    // the cap one below that, liveness refuses at the entry past it, naming the cap; at it, it builds.
     constexpr auto Depth = uint32_t { 50 };
     constexpr auto Values = uint32_t { 40 };
     std::pmr::monotonic_buffer_resource memory;
@@ -571,26 +572,35 @@ TEST_CASE("Liveness.refusesPastTheLiveSetCap")
     auto const loops = LoopsOf { function, memory };
     auto const order = linearize(function, loops.loops, memory);
     REQUIRE(order.has_value());
-    auto const blockCount = uint64_t { Depth + 2 };
-    auto const needed = blockCount * (Values + 1);
+    // Header i reads values i mod K and i + 1 mod K: each value is live into headers 0 through its last
+    // reader, and c into every header.
+    auto needed = uint64_t { Depth };
+    for (auto const value: std::views::iota(uint32_t { 0 }, Values))
+    {
+        auto lastReader = uint32_t { 0 };
+        for (auto const header: std::views::iota(uint32_t { 0 }, Depth))
+            if (header % Values == value || (header + 1) % Values == value)
+                lastReader = header;
+        needed += lastReader + 1;
+    }
     auto limits = CompileLimits {};
-    limits.maxLiveSetBits = needed - 1;
+    limits.maxLiveInEntries = needed - 1;
     auto const refused = computeLiveIntervals(function, *order, loops.loops, limits, cancellation, memory);
     REQUIRE_FALSE(refused.has_value());
     CHECK(refused.error().code == CompileErrorCode::LiveSetTooLarge);
     CHECK(refused.error().requested == needed);
     CHECK(refused.error().limit == needed - 1);
-    limits.maxLiveSetBits = needed;
+    limits.maxLiveInEntries = needed;
     CHECK(computeLiveIntervals(function, *order, loops.loops, limits, cancellation, memory).has_value());
 }
 
 TEST_CASE("Liveness.pollsTheCancellation")
 {
     // Cancelled before it starts, liveness stops at its first poll, every 65'536 units of work counted across
-    // the fixpoint (a block's instructions and its live set's words, and one) and the walk (one per
-    // instruction): a line of 30'000 blocks of one instruction each stops, and so does one block of
-    // 70'000 instructions, which a poll per block count would never reach; a line of 2'000 blocks, or one
-    // block of 10'000 instructions, finishes.
+    // the facts (a block and each of its instructions), the live-in sets (a block and each edge into it, per
+    // value) and the walk (one per instruction): a line of 30'000 blocks of one instruction each stops, and
+    // so does one block of 70'000 instructions, which a poll per block count would never reach; a line of
+    // 2'000 blocks, or one block of 10'000 instructions, finishes.
     struct Shape
     {
         uint32_t blocks;

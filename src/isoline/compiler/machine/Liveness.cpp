@@ -4,7 +4,6 @@
 #include <core/Assert.hpp>
 
 #include <algorithm>
-#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -14,6 +13,8 @@
 #include <span>
 #include <utility>
 #include <variant>
+
+#include <isoline/compiler/CancellationPoll.hpp>
 
 namespace isoline::compiler::machine
 {
@@ -147,40 +148,6 @@ namespace
         return result;
     }
 
-    /// How often the fixpoint and the walk poll the cancellation, in units of work: a block's instructions
-    /// and its live set's words in the fixpoint, an instruction in the walk.
-    constexpr auto PollInterval = uint64_t { 65'536 };
-
-    /// The cancellation's poll, counted across the fixpoint and the walk: every PollInterval units of work,
-    /// so that a function of one block of millions of instructions polls as often as one of many small
-    /// blocks.
-    class LivenessPoll
-    {
-      public:
-        explicit LivenessPoll(CompileCancellation const& cancellation) noexcept:
-            _cancellation { cancellation }
-        {
-        }
-
-        /// Counts @p units of work done.
-        /// @param units The work.
-        /// @return Nothing; or Cancelled, once an interval is complete and the compile was cancelled.
-        [[nodiscard]] std::expected<void, CompileError> step(uint64_t units) noexcept
-        {
-            _taken += units;
-            if (_taken < PollInterval)
-                return {};
-            _taken = 0;
-            if (_cancellation.state() != CancellationState::Cancelled)
-                return {};
-            return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
-        }
-
-      private:
-        CompileCancellation const& _cancellation;
-        uint64_t _taken = 0;
-    };
-
     /// The refusal of a function liveness cannot take: a compiler bug.
     [[nodiscard]] std::unexpected<CompileError> illFormed() noexcept
     {
@@ -222,6 +189,42 @@ namespace
     class BlockFacts
     {
       public:
+        /// The facts of @p function's laid-out blocks, counting a block and each of its instructions on
+        /// @p poll.
+        /// @return The facts; or Cancelled.
+        [[nodiscard]] static std::expected<BlockFacts, CompileError> of(MachineFunction const& function,
+                                                                        BlockOrder const& order,
+                                                                        CancellationPoll& poll,
+                                                                        std::pmr::memory_resource& memory)
+        {
+            auto facts = BlockFacts { function, order, memory };
+            if (auto read = facts.read(function, order, poll, memory); !read)
+                return std::unexpected { read.error() };
+            return facts;
+        }
+
+        /// Whether a value is defined in two blocks.
+        [[nodiscard]] bool isIllFormed() const noexcept { return _isIllFormed; }
+
+        /// How many values live across block boundaries.
+        [[nodiscard]] uint32_t globalCount() const noexcept { return static_cast<uint32_t>(_globals.size()); }
+
+        /// The register of global value @p index.
+        [[nodiscard]] uint32_t registerOf(uint32_t index) const noexcept { return _globals[index]; }
+
+        /// The global values the block at layout slot @p slot reads before it defines them.
+        [[nodiscard]] std::span<uint32_t const> gen(uint32_t slot) const noexcept
+        {
+            return std::span { _genPool }.subspan(_gen[slot].begin, _gen[slot].count);
+        }
+
+        /// What the block at layout slot @p slot defines, as global indices (Unnumbered for a local value).
+        [[nodiscard]] std::span<uint32_t const> kill(uint32_t slot) const noexcept
+        {
+            return std::span { _killPool }.subspan(_kill[slot].begin, _kill[slot].count);
+        }
+
+      private:
         BlockFacts(MachineFunction const& function,
                    BlockOrder const& order,
                    std::pmr::memory_resource& memory):
@@ -231,6 +234,13 @@ namespace
             _kill(order.blocks().size(), PoolRange {}, &memory),
             _genPool { &memory },
             _killPool { &memory }
+        {
+        }
+
+        [[nodiscard]] std::expected<void, CompileError> read(MachineFunction const& function,
+                                                             BlockOrder const& order,
+                                                             CancellationPoll& poll,
+                                                             std::pmr::memory_resource& memory)
         {
             auto const registers = function.virtualRegisterCount();
             auto definingBlock = std::pmr::vector<uint32_t>(registers, Unnumbered, &memory);
@@ -259,10 +269,14 @@ namespace
                         _killPool.push_back(reg);
                     }
                 };
+                if (auto polled = poll.step(1); !polled)
+                    return polled;
                 for (auto const parameter: function.parameters(block))
                     write(std::to_underlying(parameter));
                 for (auto const instruction: function.instructions(block))
                 {
+                    if (auto polled = poll.step(1); !polled)
+                        return polled;
                     auto const operands = function.operands(instruction);
                     for (auto const& operand: operands)
                         forEachRead(operand, read);
@@ -290,30 +304,9 @@ namespace
                 reg = _globalIndex[reg];
             for (auto& reg: _killPool)
                 reg = _globalIndex[reg];
+            return {};
         }
 
-        /// Whether a value is defined in two blocks.
-        [[nodiscard]] bool isIllFormed() const noexcept { return _isIllFormed; }
-
-        /// How many values live across block boundaries.
-        [[nodiscard]] uint32_t globalCount() const noexcept { return static_cast<uint32_t>(_globals.size()); }
-
-        /// The register of global value @p index.
-        [[nodiscard]] uint32_t registerOf(uint32_t index) const noexcept { return _globals[index]; }
-
-        /// The global values the block at layout slot @p slot reads before it defines them.
-        [[nodiscard]] std::span<uint32_t const> gen(uint32_t slot) const noexcept
-        {
-            return std::span { _genPool }.subspan(_gen[slot].begin, _gen[slot].count);
-        }
-
-        /// What the block at layout slot @p slot defines, as global indices (Unnumbered for a local value).
-        [[nodiscard]] std::span<uint32_t const> kill(uint32_t slot) const noexcept
-        {
-            return std::span { _killPool }.subspan(_kill[slot].begin, _kill[slot].count);
-        }
-
-      private:
         std::pmr::vector<uint32_t> _globalIndex; ///< Per register, its global index, or Unnumbered.
         std::pmr::vector<uint32_t> _globals;     ///< Per global index, its register.
         std::pmr::vector<PoolRange> _gen;
@@ -323,81 +316,119 @@ namespace
         bool _isIllFormed = false; ///< Whether a value is defined in two blocks.
     };
 
-    /// One bit set per laid-out block, over the global values.
+    /// The live-in set of every laid-out block, sparse: per block the global values live into it, ascending.
+    /// Its size is the liveness itself, not values × blocks.
     class LiveSets
     {
       public:
-        LiveSets(uint32_t blocks, uint32_t values, std::pmr::memory_resource& memory):
-            _words { (values + 63) / 64 }, _bits(std::size_t { blocks } * _words, 0, &memory)
+        /// The sets: per layout slot where its entries start in @p values (and one past the last), and the
+        /// entries.
+        LiveSets(std::pmr::vector<uint32_t> offsets, std::pmr::vector<uint32_t> values) noexcept:
+            _offsets { std::move(offsets) }, _values { std::move(values) }
         {
         }
 
-        [[nodiscard]] std::span<uint64_t> of(uint32_t slot) noexcept
+        /// The global values live into the block at layout slot @p slot, ascending.
+        [[nodiscard]] std::span<uint32_t const> of(uint32_t slot) const noexcept
         {
-            return std::span { _bits }.subspan(std::size_t { slot } * _words, _words);
+            return std::span { _values }.subspan(_offsets[slot], _offsets[slot + 1] - _offsets[slot]);
         }
-
-        [[nodiscard]] std::span<uint64_t const> of(uint32_t slot) const noexcept
-        {
-            return std::span { _bits }.subspan(std::size_t { slot } * _words, _words);
-        }
-
-        [[nodiscard]] uint32_t words() const noexcept { return _words; }
 
       private:
-        uint32_t _words;
-        std::pmr::vector<uint64_t> _bits;
+        std::pmr::vector<uint32_t>
+            _offsets;                       ///< Per slot, where its set starts in _values; one past the last.
+        std::pmr::vector<uint32_t> _values; ///< Every set, slot by slot.
     };
 
-    /// The live-in sets of every laid-out block: the dataflow fixpoint over the control-flow graph, by a
-    /// worklist seeded in postorder. Each block is taken again only when a successor's live-in grew, and a
-    /// set only grows, so the work is bounded by the bits that are set.
+    /// The live-in sets of every laid-out block, value by value (Brandner et al., "Computing Liveness Sets
+    /// for SSA-Form Programs", 2011): a value is live into each block that reads it before (or without)
+    /// defining it, and from there into each predecessor's block up to the one that defines it, which it is
+    /// live out of but not into. The work is the sets' size plus the edges into their blocks, and each entry
+    /// is charged against CompileLimits::maxLiveInEntries as it is found, refused LiveSetTooLarge past it.
     [[nodiscard]] std::expected<LiveSets, CompileError> liveIns(MachineFunction const& function,
                                                                 BlockOrder const& order,
                                                                 BlockFacts const& facts,
-                                                                LivenessPoll& poll,
+                                                                CompileLimits const& limits,
+                                                                CancellationPoll& poll,
                                                                 std::pmr::memory_resource& memory)
     {
         auto const blockCount = static_cast<uint32_t>(order.blocks().size());
-        auto sets = LiveSets { blockCount, facts.globalCount(), memory };
-        auto const graph = controlFlowGraphOf(function, memory);
-        auto worklist = std::pmr::vector<uint32_t> { &memory };
-        auto queued = std::pmr::vector<uint8_t>(blockCount, 1, &memory);
-        for (auto const block: reversePostorderOf(graph, memory))
-            worklist.push_back(*order.position(BlockId { block }));
-        auto next = std::pmr::vector<uint64_t>(sets.words(), 0, &memory);
-        while (!worklist.empty())
+        auto const globals = facts.globalCount();
+        // The entries' offsets are 32-bit: nothing larger is honoured.
+        auto const cap = std::min(limits.maxLiveInEntries, uint64_t { std::numeric_limits<uint32_t>::max() });
+        // Per value, the block defining it and the blocks reading it first, in value order.
+        auto definingSlot = std::pmr::vector<uint32_t>(globals, Unnumbered, &memory);
+        auto readerOffsets = std::pmr::vector<uint32_t>(std::size_t { globals } + 1, 0, &memory);
+        for (auto const slot: std::views::iota(uint32_t { 0 }, blockCount))
         {
-            auto const slot = worklist.back();
-            worklist.pop_back();
-            queued[slot] = 0;
-            auto const block = order.blocks()[slot];
-            if (auto polled = poll.step(function.instructions(block).size() + sets.words() + 1); !polled)
-                return std::unexpected { polled.error() };
-            std::ranges::fill(next, 0);
-            for (auto const successor: graph.successors(block))
-            {
-                auto const in = sets.of(*order.position(successor));
-                for (auto const word: std::views::iota(uint32_t { 0 }, sets.words()))
-                    next[word] |= in[word];
-            }
             for (auto const index: facts.kill(slot))
                 if (index != Unnumbered)
-                    next[index / 64] &= ~(uint64_t { 1 } << (index % 64));
+                    definingSlot[index] = slot;
             for (auto const index: facts.gen(slot))
-                next[index / 64] |= uint64_t { 1 } << (index % 64);
-            auto const in = sets.of(slot);
-            if (std::ranges::equal(next, in))
-                continue;
-            std::ranges::copy(next, in.begin());
-            for (auto const predecessor: graph.predecessors(block))
-                if (auto const position = order.position(predecessor); position && queued[*position] == 0)
-                {
-                    queued[*position] = 1;
-                    worklist.push_back(*position);
-                }
+                ++readerOffsets[index + 1];
         }
-        return sets;
+        for (auto const index: std::views::iota(uint32_t { 0 }, globals))
+            readerOffsets[index + 1] += readerOffsets[index];
+        auto readers = std::pmr::vector<uint32_t>(readerOffsets.back(), 0, &memory);
+        {
+            auto next = std::pmr::vector<uint32_t>(readerOffsets.begin(), readerOffsets.end() - 1, &memory);
+            for (auto const slot: std::views::iota(uint32_t { 0 }, blockCount))
+                for (auto const index: facts.gen(slot))
+                    readers[next[index]++] = slot;
+        }
+        // Per value, the blocks it is live into, found from its readers up; then the same entries by block.
+        auto const graph = controlFlowGraphOf(function, memory);
+        auto marked = std::pmr::vector<uint32_t>(blockCount, Unnumbered, &memory);
+        auto worklist = std::pmr::vector<uint32_t> { &memory };
+        auto byValue = std::pmr::vector<uint32_t> { &memory };
+        auto valueOffsets = std::pmr::vector<uint32_t>(std::size_t { globals } + 1, 0, &memory);
+        auto offsets = std::pmr::vector<uint32_t>(std::size_t { blockCount } + 1, 0, &memory);
+        for (auto const index: std::views::iota(uint32_t { 0 }, globals))
+        {
+            valueOffsets[index] = static_cast<uint32_t>(byValue.size());
+            auto const mark = [&](uint32_t slot) -> std::expected<void, CompileError> {
+                if (marked[slot] == index)
+                    return {};
+                if (byValue.size() >= cap)
+                    return std::unexpected { CompileError { .code = CompileErrorCode::LiveSetTooLarge,
+                                                            .requested = byValue.size() + 1,
+                                                            .limit = cap } };
+                marked[slot] = index;
+                byValue.push_back(slot);
+                ++offsets[slot + 1];
+                worklist.push_back(slot);
+                return {};
+            };
+            for (auto const slot: std::span { readers }.subspan(
+                     readerOffsets[index], readerOffsets[index + 1] - readerOffsets[index]))
+                if (auto marking = mark(slot); !marking)
+                    return std::unexpected { marking.error() };
+            while (!worklist.empty())
+            {
+                auto const slot = worklist.back();
+                worklist.pop_back();
+                auto const predecessors = graph.predecessors(order.blocks()[slot]);
+                if (auto polled = poll.step(predecessors.size() + 1); !polled)
+                    return std::unexpected { polled.error() };
+                for (auto const predecessor: predecessors)
+                    if (auto const position = order.position(predecessor);
+                        position && *position != definingSlot[index])
+                        if (auto marking = mark(*position); !marking)
+                            return std::unexpected { marking.error() };
+            }
+        }
+        valueOffsets[globals] = static_cast<uint32_t>(byValue.size());
+        for (auto const slot: std::views::iota(uint32_t { 0 }, blockCount))
+            offsets[slot + 1] += offsets[slot];
+        auto values = std::pmr::vector<uint32_t>(byValue.size(), 0, &memory);
+        {
+            auto next = std::pmr::vector<uint32_t>(offsets.begin(), offsets.end() - 1, &memory);
+            for (auto const index: std::views::iota(uint32_t { 0 }, globals))
+                for (auto const slot: std::span { byValue }.subspan(
+                         valueOffsets[index], valueOffsets[index + 1] - valueOffsets[index]))
+                    values[next[slot]++] = index;
+        }
+        return LiveSets { std::move(offsets), std::move(values) };
     }
 
     /// The backward walk over a numbered layout: per block its live-out (the successors' live-ins and the
@@ -423,7 +454,7 @@ namespace
 
         /// Walks @p block backwards, counting each instruction on @p poll.
         /// @return Nothing; or Cancelled, polled midway through the block.
-        [[nodiscard]] std::expected<void, CompileError> walk(BlockId block, LivenessPoll& poll)
+        [[nodiscard]] std::expected<void, CompileError> walk(BlockId block, CancellationPoll& poll)
         {
             auto const range = _result.blockRanges[std::to_underlying(block)];
             startAtLiveOut(block, range);
@@ -445,13 +476,8 @@ namespace
         {
             _live.clear();
             for (auto const& edge: _function.edges(block))
-            {
-                auto const in = _sets.of(*_order.position(edge.target));
-                for (auto const word: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(in.size())))
-                    for (auto bits = in[word]; bits != 0; bits &= bits - 1)
-                        _live.add(
-                            _facts.registerOf((word * 64) + static_cast<uint32_t>(std::countr_zero(bits))));
-            }
+                for (auto const index: _sets.of(*_order.position(edge.target)))
+                    _live.add(_facts.registerOf(index));
             auto const instructions = _function.instructions(block);
             auto const terminator =
                 instructions.empty() ? range.start : _result.instructionPositions[instructions.back()];
@@ -518,19 +544,19 @@ std::expected<LiveIntervals, CompileError> computeLiveIntervals(MachineFunction 
     // to, and with it every reachable one.
     if (!verifyContiguousLoops(order, loops) || !verifyLayoutCoversItsSuccessors(function, order))
         return illFormed();
-    auto const facts = BlockFacts { function, order, memory };
-    if (facts.isIllFormed())
+    // One count of the work for the facts (a block and each instruction), the live-in sets (a block and each
+    // edge into it) and the walk (an instruction).
+    auto poll = CancellationPoll { cancellation };
+    auto const facts = BlockFacts::of(function, order, poll, memory);
+    if (!facts)
+        return std::unexpected { facts.error() };
+    if (facts->isIllFormed())
         return illFormed();
-    auto const bits = uint64_t { facts.globalCount() } * order.blocks().size();
-    if (bits > limits.maxLiveSetBits)
-        return std::unexpected { CompileError {
-            .code = CompileErrorCode::LiveSetTooLarge, .requested = bits, .limit = limits.maxLiveSetBits } };
-    auto poll = LivenessPoll { cancellation };
-    auto sets = liveIns(function, order, facts, poll, memory);
+    auto sets = liveIns(function, order, *facts, limits, poll, memory);
     if (!sets)
         return std::unexpected { sets.error() };
     auto result = numbered(function, order, memory);
-    auto walk = BackwardWalk { function, order, facts, *sets, result, memory };
+    auto walk = BackwardWalk { function, order, *facts, *sets, result, memory };
     // The walk polls per instruction: every block ends with its terminator, so none goes uncounted.
     for (auto const block: order.blocks() | std::views::reverse)
         if (auto walked = walk.walk(block, poll); !walked)
