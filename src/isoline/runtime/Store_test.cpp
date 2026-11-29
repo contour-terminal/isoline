@@ -256,7 +256,12 @@ TEST_CASE("Store.internTypeHashConses")
     CHECK(store.function(host).typeId == takesI32);
     auto const defined = store.addModuleFunction(returnsI32, 0, 0);
     CHECK(store.function(defined).typeId == returnsI32);
-    CHECK(store.functionType(host) == FuncType { .params = { isoline::binary::I32 }, .results = {} });
+    // Element by element: GCC 16 at -O3 reads a whole FuncType comparison's empty vector as a potential
+    // null dereference (-Wnull-dereference).
+    auto const& hostType = store.functionType(host);
+    REQUIRE(hostType.params.size() == 1);
+    CHECK(hostType.params.front() == isoline::binary::I32);
+    CHECK(hostType.results.empty());
 }
 
 TEST_CASE("Store.findTypeDoesNotIntern")
