@@ -213,6 +213,50 @@ TEST_CASE("Lowering.loweringsMatchTheReference")
     }
 }
 
+TEST_CASE("Lowering.switchTakesEveryIndexToItsTarget")
+{
+    // A br_table of 2'000 entries, its first to one block, the 1'998 between to another (one edge, which they
+    // share), its last to a third, and its default to the end, executed in both modes: index 0, 1, the last,
+    // the count (the first past the table, so the default) and two far out of range (a negative i32 and its
+    // largest unsigned value), each to its target, with the Spectre clamp on.
+    if (!hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    constexpr auto Entries = uint32_t { 2'000 };
+    auto labels = std::string { " $zero" };
+    for ([[maybe_unused]] auto const entry: std::views::iota(uint32_t { 1 }, Entries - 1))
+        labels += " $one";
+    labels += " $last $default";
+    auto const wat = "(module (func (param i32) (result i32)"
+                     " (block $default (block $last (block $one (block $zero"
+                     "   (br_table"
+                     + labels
+                     + " (local.get 0)))"
+                       "  (return (i32.const 100)))"
+                       " (return (i32.const 101)))"
+                       " (return (i32.const 102)))"
+                       " (i32.const 103)))";
+    struct Taken
+    {
+        uint32_t index;
+        uint32_t result;
+    };
+    for (auto const mode: { isoline::runtime::ExecutionMode::Production, Deterministic })
+    {
+        auto created = CompiledInstance::create(moduleOf(wat), hostConfig(mode, {}));
+        REQUIRE(created.has_value());
+        for (auto const [index, result]: { Taken { 0, 100 },
+                                           Taken { 1, 101 },
+                                           Taken { Entries - 1, 102 },
+                                           Taken { Entries, 103 },
+                                           Taken { 0x8000'0000, 103 },
+                                           Taken { 0xFFFF'FFFF, 103 } })
+        {
+            CAPTURE(index);
+            CHECK(resultOf(**created, 0, { I32 { .bits = index } }) == Value { I32 { .bits = result } });
+        }
+    }
+}
+
 TEST_CASE("Lowering.entryTrapsAsTheReferenceDoes")
 {
     // A function calling one of 5'000 locals under 1'000 stack values, in Deterministic mode, its native

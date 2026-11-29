@@ -163,6 +163,8 @@ namespace
             _barrierBefore(function.instructionCount(), -1, &_memory),
             _blocks(function.blockCount(), intermediate::Unnumbered, &_memory),
             _predecessors(function.blockCount(), 0, &_memory),
+            _leaderStamp(function.blockCount(), intermediate::Unnumbered, &_memory),
+            _leader(function.blockCount(), 0, &_memory),
             _resultTypes { &_memory },
             _parameterTypes { &_memory }
         {
@@ -228,9 +230,13 @@ namespace
                     for (auto const result: _function.operands(instruction.results))
                         _definition[std::to_underlying(result)] = index;
                     if (intermediate::isTerminator(instruction.operation))
-                        _function.forEachTarget(instruction, [&](intermediate::BranchTarget const& target) {
-                            ++_predecessors[std::to_underlying(target.block)];
-                        });
+                    {
+                        auto const targets = _function.targets(instruction);
+                        auto const leaders = edgeLeadersOf(index, targets);
+                        for (auto const [slot, target]: core::views::enumerate(targets))
+                            if (leaders[static_cast<std::size_t>(slot)] == static_cast<std::size_t>(slot))
+                                ++_predecessors[std::to_underlying(target.block)];
+                    }
                 }
             }
             return {};
@@ -700,27 +706,69 @@ namespace
             });
         }
 
+        /// For each target of the terminator at @p index, the position of the target whose edge it takes: its
+        /// own, or for a switch the first target to the same block with the same arguments. A jump table
+        /// names a target once per entry, and 65'520 entries to two blocks are two edges, not 65'520: one
+        /// split block each where the edge is critical, one set of edge moves.
+        /// @param index The terminator.
+        /// @param targets Its targets (intermediate::Function::targets()).
+        /// @return Each target's leader, in target order.
+        [[nodiscard]] std::pmr::vector<std::size_t> edgeLeadersOf(
+            uint32_t index, std::span<intermediate::BranchTarget const> targets)
+        {
+            auto leaders = std::pmr::vector<std::size_t> { &_memory };
+            leaders.reserve(targets.size());
+            auto const grouped = _function.instruction(index).operation == intermediate::Operation::Switch;
+            for (auto const [position, target]: core::views::enumerate(targets))
+            {
+                auto const block = std::to_underlying(target.block);
+                auto const at = static_cast<std::size_t>(position);
+                if (grouped && _leaderStamp[block] == index
+                    && std::ranges::equal(_function.operands(targets[_leader[block]].arguments),
+                                          _function.operands(target.arguments)))
+                {
+                    leaders.push_back(_leader[block]);
+                    continue;
+                }
+                if (_leaderStamp[block] != index)
+                {
+                    _leaderStamp[block] = index;
+                    _leader[block] = at;
+                }
+                leaders.push_back(at);
+            }
+            return leaders;
+        }
+
         /// The edges of a terminator and its targets' labels: each target with its arguments, through a split
-        /// block when the edge is critical (two successors here, two predecessors there).
+        /// block when the edge is critical (two successors here, two predecessors there). A switch's targets
+        /// to one block with the same arguments share an edge (edgeLeadersOf()).
         [[nodiscard]] std::pmr::vector<machine::BlockId> edgesOf(uint32_t index)
         {
             auto const targets = _function.targets(_function.instruction(index));
+            auto const leaders = edgeLeadersOf(index, targets);
             auto const critical = targets.size() > 1;
             auto edges = std::pmr::vector<machine::EdgeTo> { &_memory };
             auto labels = std::pmr::vector<machine::BlockId> { &_memory };
+            labels.reserve(targets.size());
+            // Each edge's arguments, alive until setEdges() has taken them: one per leader.
             auto arguments = std::pmr::vector<std::pmr::vector<VirtualRegister>> { &_memory };
-            arguments.reserve(targets.size());
-            for (auto const& target: targets)
-            {
-                auto& passed = arguments.emplace_back();
-                for (auto const value: _function.operands(target.arguments))
-                    passed.push_back(registerOf(value));
-            }
+            arguments.reserve(static_cast<std::size_t>(
+                std::ranges::count_if(std::views::iota(std::size_t { 0 }, leaders.size()),
+                                      [&](std::size_t position) { return leaders[position] == position; })));
             auto const here = _writer.block();
             for (auto const [position, target]: core::views::enumerate(targets))
             {
+                auto const leader = leaders[static_cast<std::size_t>(position)];
+                if (leader != static_cast<std::size_t>(position))
+                {
+                    labels.push_back(labels[leader]);
+                    continue;
+                }
                 auto const destination = blockOf(target.block);
-                auto const& passed = arguments[static_cast<std::size_t>(position)];
+                auto& passed = arguments.emplace_back();
+                for (auto const value: _function.operands(target.arguments))
+                    passed.push_back(registerOf(value));
                 if (critical && _predecessors[std::to_underlying(target.block)] > 1)
                 {
                     auto const split = _machine.createBlock(intermediate::Hotness::Normal);
@@ -772,8 +820,11 @@ namespace
                                                   ///< not pass; -1 for none.
         std::pmr::vector<uint32_t> _blocks;       ///< Per IR block, its machine block, or Unnumbered.
         std::pmr::vector<uint32_t> _predecessors; ///< Per IR block, its incoming edges.
-        std::pmr::vector<Type> _resultTypes;      ///< The function's results.
-        std::pmr::vector<Type> _parameterTypes;   ///< The function's parameters.
+        std::pmr::vector<uint32_t>
+            _leaderStamp; ///< Per IR block, the terminator edgeLeadersOf() last saw it in.
+        std::pmr::vector<std::size_t> _leader;         ///< Per IR block, its first target's position there.
+        std::pmr::vector<Type> _resultTypes;           ///< The function's results.
+        std::pmr::vector<Type> _parameterTypes;        ///< The function's parameters.
         std::optional<VirtualRegister> _resultArea {}; ///< The caller's result area, when it passes one.
         uint32_t _entryInstruction = 0;                ///< The Entry pseudo-instruction.
         uint32_t _handled = 0;                         ///< The instructions handled, every phase's (poll()).

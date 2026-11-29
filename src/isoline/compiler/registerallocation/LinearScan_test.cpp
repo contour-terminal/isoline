@@ -1579,7 +1579,40 @@ TEST_CASE("LinearScan.refusesWhatTheSelectorMustNotMake")
         CHECK(isRefusedAsIllFormed(result));
     }
 
-    SECTION("a jump that reads a register: its edge moves could not go before it")
+    SECTION("a jump that reads a register, into a block of two predecessors: its edge moves fit neither")
+    {
+        // The moves of a block's only edge go before its terminator, unless the terminator reads a register
+        // (a switch whose entries all take one edge reads its index); then they go into the target, which
+        // needs the edge as its only way in. Here the target has two.
+        auto const result = allocateOn(
+            [](Builder& b) {
+                auto& f = b.function();
+                auto const entry = f.createBlock(Hotness::Normal);
+                auto const left = f.createBlock(Hotness::Normal);
+                auto const right = f.createBlock(Hotness::Normal);
+                auto const exit = f.createBlock(Hotness::Normal);
+                auto const x = b.general();
+                auto const y = b.general();
+                b.constant(entry, x, 1);
+                b.constant(entry, y, 2);
+                b.branch(entry, x, left, right);
+                auto const arguments = std::to_array({ x });
+                auto const edge =
+                    std::to_array<EdgeTo>({ EdgeTo { .target = exit, .arguments = arguments } });
+                f.setEdges(left, edge);
+                b.append(
+                    left, FakeOpcode::Jump, { use(f, x), isoline::compiler::machine::testing::label(exit) });
+                b.jump(right, exit, { y });
+                auto const p = b.general();
+                f.setParameters(exit, std::to_array({ p }));
+                b.ret(exit, p);
+            },
+            FakeTarget {},
+            memory);
+        CHECK(isRefusedAsIllFormed(result));
+    }
+
+    SECTION("a jump that reads a register, into a block it alone enters: its edge moves go into the target")
     {
         auto const result = allocateOn(
             [](Builder& b) {
@@ -1596,7 +1629,7 @@ TEST_CASE("LinearScan.refusesWhatTheSelectorMustNotMake")
             },
             FakeTarget {},
             memory);
-        CHECK(isRefusedAsIllFormed(result));
+        CHECK(result.has_value());
     }
 
     SECTION("an edge into a block without instructions")
