@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -73,6 +74,14 @@ namespace
         { .scope = core::fs::AccessScope::Shared, .error = StorageErrorCode::Exposed },
         { .scope = core::fs::AccessScope::ForeignOwner, .error = StorageErrorCode::ForeignOwner },
         { .scope = std::nullopt, .error = StorageErrorCode::AccessUnknown },
+    });
+
+    /// A rename onto an entry or a removal of one refused with one of these is contended, not failed: another
+    /// program holds the entry open without sharing its deletion (Windows' sharing violation is Busy; a
+    /// reader without FILE_SHARE_DELETE, and Wine, answer Access).
+    constexpr auto ContendedErrors = std::to_array<FsErrorCode>({
+        FsErrorCode::Busy,
+        FsErrorCode::Access,
     });
 
     /// An entry whose open answers one of these is a miss: absent, or something other than a regular file
@@ -268,6 +277,16 @@ std::string DirectoryCacheStorage::pathOf(StorageDirectory directory, std::strin
     return joined(joined(_rootPath, storageDirectoryRowOf(directory).name), name);
 }
 
+StorageError DirectoryCacheStorage::refusalOf(StorageDirectory directory,
+                                              std::string const& name,
+                                              core::fs::FsError cause) const
+{
+    auto const contended = std::ranges::find(ContendedErrors, cause.code) != ContendedErrors.end();
+    return StorageError { .code = contended ? StorageErrorCode::Contended : StorageErrorCode::Io,
+                          .path = pathOf(directory, name),
+                          .cause = std::move(cause) };
+}
+
 StorageError DirectoryCacheStorage::ioError(StorageDirectory directory,
                                             std::string const& name,
                                             core::fs::FsError cause) const
@@ -307,7 +326,10 @@ Task<std::expected<std::optional<std::vector<std::byte>>, StorageError>> Directo
     while (true)
     {
         // One byte past the cap is asked for, so that an entry that grew since its stat is still refused.
-        auto const wanted = std::min<std::uint64_t>(TransferChunkBytes, maxBytes - bytes.size() + 1);
+        // bytes.size() <= maxBytes here, so neither the difference nor the added byte can wrap.
+        auto const remaining = maxBytes - bytes.size();
+        auto const wanted =
+            remaining < TransferChunkBytes ? remaining + 1 : std::uint64_t { TransferChunkBytes };
         auto chunk = co_await entry.read(static_cast<std::size_t>(wanted), bytes.size());
         if (!chunk)
             co_return std::unexpected { ioError(StorageDirectory::Objects, name, chunk.error()) };
@@ -328,7 +350,10 @@ Task<std::expected<void, StorageError>> DirectoryCacheStorage::write(CacheKey ke
         std::array<std::byte, storageDirectoryRowOf(StorageDirectory::Temporaries).hexDigits / 2> {};
     for ([[maybe_unused]] auto const attempt: std::views::iota(0, TemporaryNameAttempts))
     {
-        _random.fill(random);
+        {
+            auto const lock = std::scoped_lock { _randomMutex };
+            _random.fill(random);
+        }
         auto name = temporaryNameOf(random);
         auto created =
             co_await temporaries.openAt(SymlinkPolicy::NoFollow,
@@ -385,7 +410,7 @@ Task<std::expected<void, StorageError>> DirectoryCacheStorage::publish(
     auto const renamed = co_await directory(StorageDirectory::Temporaries)
                              .renameAt(name, &directory(StorageDirectory::Objects), entryName);
     if (!renamed)
-        co_return std::unexpected { ioError(StorageDirectory::Objects, entryName, renamed.error()) };
+        co_return std::unexpected { refusalOf(StorageDirectory::Objects, entryName, renamed.error()) };
     co_return std::expected<void, StorageError> {};
 }
 
@@ -405,7 +430,7 @@ Task<std::expected<void, StorageError>> DirectoryCacheStorage::remove(CacheKey k
     auto const name = entryNameOf(key);
     auto const removed = co_await directory(StorageDirectory::Objects).unlinkFileAt(name);
     if (!removed && removed.error().code != FsErrorCode::NoEntry)
-        co_return std::unexpected { ioError(StorageDirectory::Objects, name, removed.error()) };
+        co_return std::unexpected { refusalOf(StorageDirectory::Objects, name, removed.error()) };
     co_return std::expected<void, StorageError> {};
 }
 

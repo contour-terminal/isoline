@@ -39,10 +39,14 @@ enum class StorageErrorCode : std::uint8_t
     ForeignOwner,  ///< Another user owns a directory of the cache, and so may change who reaches it.
     AccessUnknown, ///< The file system cannot say who may reach a directory of the cache: fail closed.
     NotADirectory, ///< A component of the cache directory is something else: a link, a file.
+    /// Another program holds the entry open without sharing its deletion (a reader outside core-cpp, an
+    /// antivirus scanner, a backup, an SMB client), so it can be neither replaced nor removed now. Not a
+    /// failure of the cache: the entry present stays as it was.
+    Contended,
 };
 
 /// The last StorageErrorCode enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastStorageErrorCode = StorageErrorCode::NotADirectory;
+inline constexpr auto LastStorageErrorCode = StorageErrorCode::Contended;
 
 /// One storage error and the words that describe it.
 struct StorageErrorRow
@@ -60,6 +64,7 @@ inline constexpr auto StorageErrorTable = std::to_array<StorageErrorRow>({
     { .code = StorageErrorCode::ForeignOwner, .reason = "owned by another user" },
     { .code = StorageErrorCode::AccessUnknown, .reason = "the file system cannot report who may access it" },
     { .code = StorageErrorCode::NotADirectory, .reason = "is not a directory" },
+    { .code = StorageErrorCode::Contended, .reason = "is held open by another program" },
 });
 
 static_assert(StorageErrorTable.size()
@@ -116,6 +121,10 @@ struct StorageScan
 };
 
 /// Where the cache keeps its entries. Every operation is a coroutine (D13); a failure is a value.
+///
+/// Every implementation's operations may be called concurrently, from several threads and coroutines: each
+/// serializes what it shares (its random source included), so what it is constructed with need not be
+/// thread-safe beyond being readable (the clock).
 class ICacheStorage
 {
   public:
@@ -139,6 +148,10 @@ class ICacheStorage
     /// Writes the entry @p key, replacing what it held. Atomic: a reader sees the old entry, the new one, or
     /// none, never a part of one; where the write fails, the old entry (or none) is what remains. Its time
     /// of last use is the storage's clock's now.
+    ///
+    /// StorageErrorCode::Contended means another program holds the present entry open, so it could not be
+    /// replaced: **not stored, and the present entry stays**. The caller (Cache::store, Task 7) logs that at
+    /// debug level, warns no user, and never reports it as stored.
     /// @param key The entry's name.
     /// @param bytes What it holds.
     /// @return Nothing, or why it was not written.
@@ -152,6 +165,10 @@ class ICacheStorage
     [[nodiscard]] virtual core::async::Task<std::expected<void, StorageError>> touch(CacheKey key) = 0;
 
     /// Removes the entry @p key. An absent entry (one removed meanwhile) is no failure.
+    ///
+    /// StorageErrorCode::Contended means another program holds it open, so it stays for now. Eviction
+    /// (Cache, Task 7) skips such an entry and goes on with the next oldest, rather than abort; a corrupt
+    /// entry that stays is a miss again on its next lookup.
     /// @param key The entry's name.
     /// @return Nothing, or why it was not removed.
     [[nodiscard]] virtual core::async::Task<std::expected<void, StorageError>> remove(CacheKey key) = 0;

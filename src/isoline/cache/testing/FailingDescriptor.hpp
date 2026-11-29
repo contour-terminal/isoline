@@ -77,6 +77,7 @@ enum class FaultMoment : std::uint8_t
     AfterOpen,  ///< An openAt succeeded; the path is what it opened.
     BeforeLink, ///< A linkAt is about to run; the path is the new name.
     BeforeRead, ///< A read is about to run; the path is the descriptor's.
+    AfterWrite, ///< A write completed and succeeded; the path is the descriptor's.
 };
 
 /// What a tree of FailingDescriptor injects. Shared by every descriptor opened from the decorated root.
