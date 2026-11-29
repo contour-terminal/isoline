@@ -105,6 +105,16 @@ class CoverageCheckTest(unittest.TestCase):
         result = self.run_(files, "src/isoline/A.cpp 100.00 -\n")
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_totalsSumTheRatchetedFilesOnly(self):
+        # The coverage badge's input: the tests and helpers the ratchet ignores do not count either.
+        totals = pathlib.Path(self.directory.name) / "totals.json"
+        files = [fileEntry("src/isoline/A.cpp", (3, 4), (1, 2)), fileEntry("src/isoline/B.cpp", (5, 6), (0, 0)),
+                 fileEntry("src/isoline/A_test.cpp", (0, 9), (0, 9))]
+        result = self.run_(files, "src/isoline/A.cpp 75.00 50.00\nsrc/isoline/B.cpp 83.33 -\n", "--totals", str(totals))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(totals.read_text(encoding="utf-8")),
+                         {"lines": {"covered": 8, "count": 10}, "branches": {"covered": 1, "count": 2}})
+
     def test_malformedBaselineIsAnError(self):
         result = self.run_([fileEntry("src/isoline/A.cpp", (1, 1), (0, 0))], "src/isoline/A.cpp 100.00\n")
         self.assertNotEqual(result.returncode, 0)

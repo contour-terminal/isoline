@@ -64,5 +64,6 @@ foreach(format IN ITEMS text lcov)
     endif()
 endforeach()
 run("${COV}" show ${common} -format=html "-output-dir=${OUTPUT_DIR}/coverage-html")
+# coverage-totals.json is the coverage badge's input (scripts/badges.py).
 run("${PYTHON}" -I "${SOURCE_DIR}/scripts/coverage-check.py" "${OUTPUT_DIR}/coverage.json"
-    "${SOURCE_DIR}/coverage-baseline.txt")
+    "${SOURCE_DIR}/coverage-baseline.txt" --totals "${OUTPUT_DIR}/coverage-totals.json")

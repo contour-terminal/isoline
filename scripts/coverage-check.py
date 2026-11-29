@@ -23,6 +23,7 @@ marks no code, a marker the baseline does not list, and an exclusion whose marke
 name rather than a line number, a marker moves with its code.
 
 Usage: python3 -I scripts/coverage-check.py <coverage.json> <coverage-baseline.txt> [--update [--prune]]
+                                           [--totals <totals.json>]
 """
 
 import argparse
@@ -113,10 +114,12 @@ def lineCounts(segments):
 
 def readCoverage(path, root):
     """From an llvm-cov JSON export, maps each covered file to its (line%, branch%), and each to the
-    execution count of every line it maps."""
+    execution count of every line it maps; and sums the lines and branches the covered files cover, of
+    how many, as {"lines": {"covered", "count"}, "branches": {…}}."""
     export = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
     coverage = {}
     counts = {}
+    totals = {kind: {"covered": 0, "count": 0} for kind in ("lines", "branches")}
     for data in export["data"]:
         for entry in data["files"]:
             source = relativeSource(entry["filename"], root)
@@ -131,7 +134,10 @@ def readCoverage(path, root):
             if "segments" not in entry:
                 raise SystemExit(f"{path}: {source} has no segments; export without -summary-only")
             counts[source] = lineCounts(entry["segments"])
-    return coverage, counts
+            for kind, summary in (("lines", lines), ("branches", branches)):
+                totals[kind]["covered"] += summary["covered"]
+                totals[kind]["count"] += summary["count"]
+    return coverage, counts, totals
 
 
 # A marker comment: `// uncovered(<marker>)`, or the -begin and -end of a range.
@@ -288,14 +294,18 @@ def main(arguments=None):
                         help="with --update: drop the entries of files that no longer exist under --root")
     parser.add_argument("--root", default=ROOT.as_posix(),
                         help="the repository root the report's absolute paths are relative to")
+    parser.add_argument("--totals", type=pathlib.Path,
+                        help="also write the covered files' line and branch totals as JSON (the coverage badge's)")
     arguments = parser.parse_args(arguments)
     if arguments.prune and not arguments.update:
         parser.error("--prune needs --update")
 
-    coverage, counts = readCoverage(arguments.coverage, arguments.root.replace("\\", "/"))
+    coverage, counts, totals = readCoverage(arguments.coverage, arguments.root.replace("\\", "/"))
     if not coverage:
         print(f"{arguments.coverage}: covers no file under {SOURCE_PREFIX}", file=sys.stderr)
         return 1
+    if arguments.totals is not None:
+        arguments.totals.write_text(json.dumps(totals) + "\n", encoding="utf-8")
     comments, exclusions, entries = readBaseline(arguments.baseline) if arguments.baseline.exists() else ([], {}, {})
 
     if arguments.update:
