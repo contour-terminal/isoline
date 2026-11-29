@@ -388,7 +388,9 @@ namespace
 /// What an invocation keeps its frame records, slot chunks and host-call buffers in. Between invocations it
 /// is the interpreter's spare (Interpreter::_spare), empty of records, with the first block of records, at
 /// most the first chunk, and the buffers' capacity: the next outermost invocation runs in it as it is, so
-/// that entering and leaving the guest moves none of it. An invocation nested in another has one of its own.
+/// that entering and leaving the guest moves none of it. An invocation nested in another has one of its own,
+/// a member of it (Invocation::_nested), so that a host's call into the guest allocates no storage on the
+/// noexcept path that invokes it.
 class InvocationStorage
 {
   public:
@@ -453,16 +455,13 @@ class Invocation final: public runtime::IExceptionRoots
         _stepsLeft { _context.gate.reload() },
         _spare { spare },
         _origin { spare != nullptr ? StorageOrigin::Spare : StorageOrigin::Nested },
-        _storage {
-            spare != nullptr
-                ? std::move(spare)
-                : std::unique_ptr<InvocationStorage, InvocationStorageDeleter> { new InvocationStorage {} }
-        },
-        _chunks { storageIn(_storage).chunks },
-        _frames { storageIn(_storage).frames },
-        _hostArguments { storageIn(_storage).hostArguments },
-        _hostResults { storageIn(_storage).hostResults },
-        _rootValues { storageIn(_storage).rootValues },
+        _storage { std::move(spare) },
+        _nested {},
+        _chunks { storageOf(_storage, _nested).chunks },
+        _frames { storageOf(_storage, _nested).frames },
+        _hostArguments { storageOf(_storage, _nested).hostArguments },
+        _hostResults { storageOf(_storage, _nested).hostResults },
+        _rootValues { storageOf(_storage, _nested).rootValues },
         _rootsRegistration { store, *this }
     {
     }
@@ -487,6 +486,10 @@ class Invocation final: public runtime::IExceptionRoots
         while (_chunks.size() > keep)
             _chunks.pop_back();
         _frames.clear();
+        // The sweep's buffer stays where it is no larger than the first chunk's slots: a guest that once
+        // swept a million values would otherwise keep their buffer for as long as the interpreter lives.
+        if (_rootValues && _rootValues->capacity() > FirstChunkSlots)
+            _rootValues.reset();
         _spare = std::move(_storage);
     }
 
@@ -1259,12 +1262,16 @@ class Invocation final: public runtime::IExceptionRoots
     Dispatch _dispatch;
     std::pmr::memory_resource* _slotMemory;
     uint64_t _stepsLeft;
-    /// The storage @p storage holds. Precondition (checked): it holds one.
-    [[nodiscard]] static InvocationStorage& storageIn(
-        std::unique_ptr<InvocationStorage, InvocationStorageDeleter> const& storage) noexcept
+    /// What an invocation runs in: the spare @p spare holds, where it took one, or @p nested, made here.
+    [[nodiscard]] static InvocationStorage& storageOf(
+        std::unique_ptr<InvocationStorage, InvocationStorageDeleter> const& spare,
+        std::optional<InvocationStorage>& nested) noexcept
     {
-        ISOLINE_INVARIANT(storage != nullptr);
-        return *storage;
+        if (spare != nullptr)
+            return *spare;
+        if (!nested)
+            nested.emplace();
+        return *nested;
     }
 
     /// Where an invocation's storage came from, and so where it goes when the invocation ends.
@@ -1277,13 +1284,15 @@ class Invocation final: public runtime::IExceptionRoots
     /// The interpreter's spare storage, which _storage gives back to when the invocation ends.
     std::unique_ptr<InvocationStorage, InvocationStorageDeleter>& _spare;
     StorageOrigin _origin;
-    /// What the invocation runs in: the spare it took, or its own (_origin).
+    /// The spare the invocation took and runs in; null for a nested one (_origin).
     std::unique_ptr<InvocationStorage, InvocationStorageDeleter> _storage;
-    std::vector<SlotChunk>& _chunks;                     ///< _storage's.
-    FrameStack& _frames;                                 ///< _storage's.
-    std::vector<Value>& _hostArguments;                  ///< _storage's.
-    std::vector<Value>& _hostResults;                    ///< _storage's.
-    std::optional<std::pmr::vector<Value>>& _rootValues; ///< _storage's.
+    /// What a nested invocation runs in instead, its own: the spare is in use by one it is nested in.
+    std::optional<InvocationStorage> _nested;
+    std::vector<SlotChunk>& _chunks;                     ///< The storage's (storageOf()).
+    FrameStack& _frames;                                 ///< The storage's.
+    std::vector<Value>& _hostArguments;                  ///< The storage's.
+    std::vector<Value>& _hostResults;                    ///< The storage's.
+    std::optional<std::pmr::vector<Value>>& _rootValues; ///< The storage's.
     /// While a throw allocates its exception: the code offset of the throw, the newest frame's site.
     std::optional<std::size_t> _throwOffset;
     runtime::ExceptionRootsRegistration _rootsRegistration; ///< Last, so that it ends first.

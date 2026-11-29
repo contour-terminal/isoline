@@ -82,22 +82,27 @@ inline constexpr auto Reference = EngineUnderTest {};
     return GENERATE_COPY(from_range(engines));
 }
 
-/// Counts the allocations it passes on to the global heap.
+/// Counts the allocations it passes on to the global heap, and the bytes they hold.
 class CountingResource final: public std::pmr::memory_resource
 {
   public:
     /// The allocations so far.
     [[nodiscard]] uint64_t allocations() const noexcept { return _allocations; }
 
+    /// The bytes allocated and not yet given back.
+    [[nodiscard]] uint64_t held() const noexcept { return _held; }
+
   private:
     void* do_allocate(std::size_t bytes, std::size_t alignment) override
     {
         ++_allocations;
+        _held += bytes;
         return std::pmr::new_delete_resource()->allocate(bytes, alignment);
     }
 
     void do_deallocate(void* pointer, std::size_t bytes, std::size_t alignment) override
     {
+        _held -= bytes;
         std::pmr::new_delete_resource()->deallocate(pointer, bytes, alignment);
     }
 
@@ -107,6 +112,7 @@ class CountingResource final: public std::pmr::memory_resource
     }
 
     uint64_t _allocations = 0;
+    uint64_t _held = 0;
 };
 
 /// One module instantiated on a fresh store, executed by one engine.

@@ -783,6 +783,27 @@ TEST_CASE("Exceptions.rootsScratchComesFromTheSlotMemory")
     CHECK(allocationsWith(StoreLimits { .maxExceptions = 16 }) > 1);
 }
 
+TEST_CASE("Exceptions.sweepBufferIsNotKeptLarge")
+{
+    // A sweep over 2'000 operands decodes them into a buffer of the slot memory; once the invocation ends,
+    // the interpreter keeps no more of it than of a small sweep's, as it keeps no chunk but its first: what
+    // it holds between invocations stays below the first chunk's bytes twice, whatever the guest swept.
+    auto const engine = interpreterOfEachDispatch();
+    auto const heldAfter = [&](uint32_t operands) {
+        auto memory = CountingResource {};
+        auto under = engine;
+        under.slotMemory = &memory;
+        auto harness =
+            Harness { wideStackBelowAThrowingCall(operands), under, StoreLimits { .maxExceptions = 8 } };
+        CHECK(harness.outcome(1) == Outcome { std::vector<Value> {} });
+        return memory.held();
+    };
+    auto const small = heldAfter(8);
+    CHECK(small > 0);
+    CHECK(heldAfter(2'000) <= small);
+    CHECK(small <= 2 * isoline::interpreter::FirstChunkSlots * sizeof(isoline::interpreter::Slot));
+}
+
 TEST_CASE("Exceptions.uncaughtReachesTheEmbedder")
 {
     // A guest's exception no frame catches ends the invocation as Thrown, of the same exception as the
