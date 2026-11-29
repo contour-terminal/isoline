@@ -336,20 +336,50 @@ namespace
                    || type.heap.kind == binary::AbstractHeapType::NoExn);
     }
 
+    /// Every local's chain head, by local index, NoEntry for one nobody forwards: an O(1) look-up whatever
+    /// locals a body forwards. One table for the module, sized to its function of the most locals and
+    /// allocated once, before any body is lowered, where a refusal is caught. Per function it would cost
+    /// O(locals) a function: a three-byte declaration of 50'000 locals in each of a module's functions made
+    /// lowering do 50'000 writes per function, unbounded by the body units.
+    struct ChainTable
+    {
+        LoweringVector<uint32_t> heads; ///< Each local's newest forwarder.
+    };
+
+    /// The instructions of @p function that may start a forwarding chain: its local.gets and local.tees, each
+    /// of which pushes one forwarded local at most.
+    [[nodiscard]] std::size_t forwardingInstructions(binary::Function const& function) noexcept
+    {
+        return static_cast<std::size_t>(
+            std::ranges::count_if(function.body, [](binary::Instruction const& instruction) {
+                return instruction.opcode == Opcode::LocalGet || instruction.opcode == Opcode::LocalTee;
+            }));
+    }
+
+    /// The locals of @p function of type @p type, its parameters counted.
+    [[nodiscard]] uint64_t localsOf(binary::FuncType const& type, binary::Function const& function) noexcept
+    {
+        auto locals = uint64_t { type.params.size() };
+        for (auto const& run: function.locals)
+            locals += run.count;
+        return locals;
+    }
+
     /// The lowering of one function's body: one forward pass over its instructions with an abstract
     /// operand stack whose entries are slots, forwarded locals, constants or runs of a block's values.
     ///
     /// Each entry's home slot is fixed by its height. A local.get pushes an entry that forwards the local,
     /// linked into the local's chain, which a local.set or local.tee of it materializes, and only its own.
-    /// The chains' heads are a table indexed by local, sized to the function's locals before the body is
-    /// lowered, so finding a local's chain is O(1) in the worst case, whatever locals the body forwards.
+    /// The chains' heads are a table indexed by local, the module's (ChainTable), so finding a local's chain
+    /// is O(1) in the worst case, whatever locals the body forwards.
     /// Every entry that is not in its slot is in an index list too, which a block boundary or a conditional
     /// branch materializes whole and a terminator as far as its values reach: each entry is materialized at
-    /// most once, so the work is linear in the body, beside O(locals) once per function for the chains'
-    /// table. A branch to a block waits in a chain threaded through the target words of the branches waiting
-    /// for the same end, which resolves them when it is lowered. Dead code after a terminator is skipped up
-    /// to its block's else or end. Every container allocates from the lowering arena; the code's capacity is
-    /// the function's bound, reserved beforehand.
+    /// most once, so the work is linear in the body. The chains' table is the module's, one for every
+    /// function (ChainTable), so a function's locals cost it nothing but the chains it starts. A branch to a
+    /// block waits in a chain threaded through the target words of the branches waiting for the same end,
+    /// which resolves them when it is lowered. Dead code after a terminator is skipped up to its block's else
+    /// or end. Every container allocates from the lowering arena; the code's capacity is the function's
+    /// bound, reserved beforehand.
     class FunctionLowering
     {
       public:
@@ -359,11 +389,13 @@ namespace
         /// @param validated The validated module, for the function's frame shape and cost.
         /// @param codeIndex The function's index in the code section.
         /// @param function Where its code goes.
+        /// @param chains The module's chain table, every head NoEntry; run() leaves it so again.
         /// @param resource The lowering arena.
         FunctionLowering(ModuleContext const& context,
                          validate::ValidatedModule const& validated,
                          uint32_t codeIndex,
                          LoweredFunction& function,
+                         ChainTable& chains,
                          std::pmr::memory_resource* resource):
             _source { context.module.code.at(codeIndex) },
             _type { context.module.types.at(_source.typeIndex) },
@@ -373,7 +405,8 @@ namespace
             _localRuns(resource),
             _stack(resource),
             _unmaterialized(resource),
-            _chains(resource),
+            _chains { chains },
+            _started(resource),
             _controls(resource),
             _top { layOutLocals() },
             _maxTop { _top }
@@ -385,12 +418,8 @@ namespace
             _stack.reserve(shape.maxOperands);
             _unmaterialized.reserve(shape.maxOperands);
             _controls.reserve(std::size_t { shape.maxLabels } + 1);
-            // Every local's chain head, NoEntry for one nobody forwards: an O(1) look-up whatever locals the
-            // body forwards, allocated before the body is lowered, where a refusal is caught.
-            auto locals = uint64_t { _type.params.size() };
-            for (auto const& run: _source.locals)
-                locals += run.count;
-            _chains.assign(static_cast<std::size_t>(locals), NoEntry);
+            Require(_chains.heads.size() >= localsOf(_type, _source));
+            _started.reserve(forwardingInstructions(_source));
         }
 
         /// Lowers the body, then fits the code's capacity to its size.
@@ -429,6 +458,10 @@ namespace
             shrinkToFit(_function.handlers);
             shrinkToFit(_function.catches);
             shrinkToFit(_function.constants);
+            // The chains this function started, which lowering may leave started where dead code or a
+            // terminator dropped their entries: the table is the next function's, every head NoEntry.
+            for (auto const local: _started)
+                _chains.heads[local] = NoEntry;
             return _work;
         }
 
@@ -1610,7 +1643,7 @@ namespace
             auto const& next = _source.body[_position + 1];
             auto const set = next.opcode == Opcode::LocalSet || next.opcode == Opcode::LocalTee;
             if (!set || operationRow(operation).result != ResultWrite::AfterOperands
-                || _chains[next.a] != NoEntry)
+                || _chains.heads[next.a] != NoEntry)
                 return Result { .type = type, .slot = home, .target = ResultTarget::Operand };
             ++_position;
             return Result { .type = type,
@@ -1687,7 +1720,9 @@ namespace
             entry.olderForwarder = NoEntry;
             if (entry.kind == EntryKind::Local)
             {
-                auto& newest = _chains[entry.local];
+                auto& newest = _chains.heads[entry.local];
+                if (newest == NoEntry)
+                    _started.push_back(entry.local);
                 entry.olderForwarder = newest;
                 newest = position;
             }
@@ -1767,7 +1802,7 @@ namespace
         /// Unlinks @p entry, at @p position, from its local's chain, whose newest forwarder it is.
         void leaveChain(Entry const& entry, uint32_t position)
         {
-            auto& newest = _chains[entry.local];
+            auto& newest = _chains.heads[entry.local];
             Require(newest == position);
             newest = entry.olderForwarder;
         }
@@ -1862,7 +1897,7 @@ namespace
         /// Materializes every entry forwarding @p local, which then holds its value in its own slot.
         void materializeChain(uint32_t local)
         {
-            auto position = std::exchange(_chains[local], NoEntry);
+            auto position = std::exchange(_chains.heads[local], NoEntry);
             while (position != NoEntry)
             {
                 auto& entry = _stack[position];
@@ -1903,8 +1938,10 @@ namespace
         LoweringVector<LocalRun> _localRuns;
         LoweringVector<Entry> _stack;
         LoweringVector<uint32_t> _unmaterialized; ///< The positions of entries not in their slot, rising.
-        LoweringVector<uint32_t>
-            _chains; ///< Each local's newest forwarder, by local index; NoEntry for none.
+        ChainTable& _chains; ///< Each local's newest forwarder, by local index; NoEntry for none.
+        /// The locals whose chain this function started (a head left NoEntry), at most one per local.get or
+        /// local.tee, reserved for all of them: what run() resets.
+        LoweringVector<uint32_t> _started;
         LoweringVector<Control> _controls; ///< The open blocks, the function's body first.
         uint32_t _handler = NoHandler;     ///< The innermost try_table open: its HandlerRecord.
         uint32_t _top = 0;                 ///< The home slot of the next entry pushed.
@@ -1990,6 +2027,11 @@ namespace
                                              .memoryAddressTypes = memoryAddressTypes,
                                              .tables = tables,
                                              .importedTags = importedTags };
+        auto mostLocals = uint64_t { 0 };
+        for (auto const& function: module.code)
+            mostLocals = std::max(mostLocals, localsOf(module.types.at(function.typeIndex), function));
+        auto chains = ChainTable { .heads = LoweringVector<uint32_t>(&arena) };
+        chains.heads.assign(static_cast<std::size_t>(mostLocals), NoEntry);
         auto stats = LoweringStats {};
         for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(module.code.size())))
         {
@@ -2013,7 +2055,7 @@ namespace
             function.operands.reserve(records.operands);
             function.constants.reserve(records.constants);
             stats.bodyUnits += bodyUnits(source);
-            stats.work += FunctionLowering(context, validated, index, function, &arena).run();
+            stats.work += FunctionLowering(context, validated, index, function, chains, &arena).run();
         }
         return stats;
     }
