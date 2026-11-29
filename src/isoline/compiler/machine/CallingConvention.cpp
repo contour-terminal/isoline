@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <ranges>
 
+#include <isoline/meta/Check.hpp>
+
 namespace isoline::compiler::machine
 {
 
@@ -26,9 +28,9 @@ namespace
     /// @p bytes rounded up to a multiple of @p alignment (a power of two, Require).
     [[nodiscard]] uint32_t alignUp(uint64_t bytes, uint32_t alignment) noexcept
     {
-        Require(alignment != 0 && (alignment & (alignment - 1)) == 0);
+        ISOLINE_PRECONDITION(alignment != 0 && (alignment & (alignment - 1)) == 0);
         auto const aligned = (bytes + alignment - 1) & ~uint64_t { alignment - 1 };
-        Require(aligned <= UINT32_MAX);
+        ISOLINE_INVARIANT(aligned <= UINT32_MAX);
         return static_cast<uint32_t>(aligned);
     }
 
@@ -36,7 +38,7 @@ namespace
     [[nodiscard]] uint32_t slotOffset(uint32_t base, std::size_t used, uint32_t slotBytes) noexcept
     {
         auto const offset = uint64_t { base } + (uint64_t { used } * slotBytes);
-        Require(offset <= UINT32_MAX);
+        ISOLINE_INVARIANT(offset <= UINT32_MAX);
         return static_cast<uint32_t>(offset);
     }
 } // namespace
@@ -172,7 +174,7 @@ bool hasHostConvention(TargetDescription const& target) noexcept
 Convention hostConvention(TargetDescription const& target) noexcept
 {
     auto const* row = findHostRow(target);
-    Require(row != nullptr);
+    ISOLINE_INVARIANT(row != nullptr);
     return row->convention;
 }
 

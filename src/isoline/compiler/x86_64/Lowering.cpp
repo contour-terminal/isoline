@@ -16,6 +16,7 @@
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
+#include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Store.hpp>
 
 namespace isoline::compiler::x86_64
@@ -87,7 +88,7 @@ namespace
     [[nodiscard]] PhysicalRegister registerOf(MachineOperand const& operand) noexcept
     {
         auto const* reg = std::get_if<RegisterOperand>(&operand);
-        Require(reg != nullptr && reg->name.kind == machine::RegisterKind::Physical);
+        ISOLINE_INVARIANT(reg != nullptr && reg->name.kind == machine::RegisterKind::Physical);
         return reg->name.physicalRegister();
     }
 
@@ -95,7 +96,7 @@ namespace
     [[nodiscard]] int64_t immediateOf(MachineOperand const& operand) noexcept
     {
         auto const* value = std::get_if<machine::Immediate>(&operand);
-        Require(value != nullptr);
+        ISOLINE_INVARIANT(value != nullptr);
         return value->value;
     }
 
@@ -210,8 +211,8 @@ Type typeOf(binary::ValueType const& type) noexcept
         case binary::ValueKind::Ref: return Type::Ref;
         case binary::ValueKind::V128: break; // uncovered(simd-value-type)
     }
-    Require(false);   // checkModule refuses SIMD before translation
-    return Type::I64; // uncovered(simd-value-type)
+    ISOLINE_INVARIANT(false); // checkModule refuses SIMD before translation
+    return Type::I64;         // uncovered(simd-value-type)
 }
 
 VirtualRegister Writer::general() const
@@ -988,8 +989,8 @@ namespace
         for (auto const [index, candidate]: core::views::enumerate(row.floatArguments))
             if (candidate == reg)
                 return row.integerArguments.size() + static_cast<std::size_t>(index);
-        Require(false); // an argument register is one of its row's
-        return 0;       // uncovered(argument-register-of-another-row)
+        ISOLINE_INVARIANT(false); // an argument register is one of its row's
+        return 0;                 // uncovered(argument-register-of-another-row)
     }
 
     /// The store of @p reg to the outgoing area at @p offset: its 8-byte slot.
@@ -1223,7 +1224,7 @@ void Assembler::record(Mnemonic mnemonic,
 CodeLabel Assembler::blockLabel(machine::BlockId block) const noexcept
 {
     auto const index = std::to_underlying(block);
-    Require(index < _blockLabels.size());
+    ISOLINE_INVARIANT(index < _blockLabels.size());
     return _blockLabels[index];
 }
 
@@ -1309,7 +1310,7 @@ namespace
     [[nodiscard]] uint64_t bodyBytesOf(machine::FrameLayout const& frame) noexcept
     {
         auto const above = uint64_t { X64StackRule.returnAddressBytes } + X64StackRule.framePointerBytes;
-        Require(frame.totalBytes >= above);
+        ISOLINE_INVARIANT(frame.totalBytes >= above);
         return frame.totalBytes - above;
     }
 

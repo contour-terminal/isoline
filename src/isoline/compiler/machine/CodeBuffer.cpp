@@ -10,6 +10,8 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/meta/Check.hpp>
+
 namespace isoline::compiler::machine
 {
 
@@ -27,7 +29,7 @@ namespace
     {
         auto const bits = static_cast<uint64_t>(displacement);
         auto const alignment = (uint64_t { 1 } << lowestDisplacementBit(row)) - 1;
-        Require((bits & alignment) == 0);
+        ISOLINE_INVARIANT((bits & alignment) == 0);
         auto word = uint64_t { 0 };
         for (auto const index: std::views::iota(std::size_t { 0 }, field.size()))
             word |= uint64_t { field[index] } << (8U * index);
@@ -65,7 +67,7 @@ void CodeBuffer::bind(CodeLabel label)
 std::optional<uint64_t> CodeBuffer::labelOffset(CodeLabel label) const noexcept
 {
     auto const index = std::to_underlying(label);
-    Require(index < _labels.size());
+    ISOLINE_INVARIANT(index < _labels.size());
     if (_labels[index] == Unbound)
         return std::nullopt;
     return _labels[index];

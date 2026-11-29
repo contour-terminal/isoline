@@ -18,6 +18,7 @@
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
+#include <isoline/meta/Check.hpp>
 
 namespace isoline::compiler::optimization
 {
@@ -81,7 +82,7 @@ void Substitution::replace(ValueId from, ValueId to)
 
 ValueId Substitution::resolve(ValueId value) noexcept
 {
-    Require(std::to_underlying(value) < _next.size());
+    ISOLINE_PRECONDITION(std::to_underlying(value) < _next.size());
     auto root = value;
     while (_next[std::to_underlying(root)] != root)
         root = _next[std::to_underlying(root)];

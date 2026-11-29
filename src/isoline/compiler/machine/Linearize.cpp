@@ -10,6 +10,8 @@
 #include <span>
 #include <utility>
 
+#include <isoline/meta/Check.hpp>
+
 namespace isoline::compiler::machine
 {
 
@@ -188,7 +190,7 @@ BlockOrder::BlockOrder(std::pmr::vector<BlockId> blocks,
 std::optional<uint32_t> BlockOrder::position(BlockId block) const noexcept
 {
     auto const index = std::to_underlying(block);
-    Require(index < _positions.size());
+    ISOLINE_INVARIANT(index < _positions.size());
     if (_positions[index] == Unnumbered)
         return std::nullopt;
     return _positions[index];

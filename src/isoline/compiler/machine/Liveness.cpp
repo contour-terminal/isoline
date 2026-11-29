@@ -15,6 +15,7 @@
 #include <variant>
 
 #include <isoline/compiler/CancellationPoll.hpp>
+#include <isoline/meta/Check.hpp>
 
 namespace isoline::compiler::machine
 {
@@ -94,8 +95,10 @@ namespace
         void setFrom(uint32_t reg, uint32_t from) noexcept
         {
             auto& ranges = _intervals[reg].ranges;
-            Require(!ranges.empty() && ranges.back().start <= from && from < ranges.back().end);
-            ranges.back().start = from;
+            ISOLINE_INVARIANT(!ranges.empty());
+            auto& earliest = ranges.back();
+            ISOLINE_INVARIANT(earliest.start <= from && from < earliest.end);
+            earliest.start = from;
         }
 
         /// Records that the instruction at @p position reads or writes @p reg. The walk goes backwards, so

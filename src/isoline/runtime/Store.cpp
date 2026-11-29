@@ -172,7 +172,7 @@ namespace
     /// @p memory's bytes as generated code reads them. Precondition (checked): @p memory is not null.
     [[nodiscard]] MemoryView viewOf(ILinearMemory* memory) noexcept
     {
-        Require(memory != nullptr);
+        ISOLINE_PRECONDITION(memory != nullptr);
         auto const bytes = memory->bytes();
         return MemoryView { .base = bytes.data(), .bytes = bytes.size() };
     }
@@ -196,11 +196,12 @@ std::expected<void, Refusal> MemoryInstance::grow(uint64_t newBytes) noexcept
     _view = viewOf(_memory.get());
     if (grown)
     {
-        Require(_view.bytes == newBytes);
-        Require(keepsItsTail(*_memory));
+        auto const& memory = *_memory;
+        ISOLINE_INVARIANT(_view.bytes == newBytes);
+        ISOLINE_INVARIANT(keepsItsTail(memory));
     }
     else
-        Require(_view.bytes == before.bytes && (before.bytes == 0 || _view.base == before.base));
+        ISOLINE_INVARIANT(_view.bytes == before.bytes && (before.bytes == 0 || _view.base == before.base));
     return grown;
 }
 
@@ -327,10 +328,11 @@ void Store::bindDispatch(FuncAddr address,
                          void const* context) noexcept
 {
     requireUnobserved();
-    Require(_dispatchRows == DispatchRows::Kept);
-    Require(address < _dispatchView.rows);
-    Require(!_functions[address].isHost());
-    Require(_functions[address].moduleInstance == moduleInstance);
+    ISOLINE_PRECONDITION(_dispatchRows == DispatchRows::Kept);
+    ISOLINE_PRECONDITION(address < _dispatchView.rows);
+    auto const& functions = _functions;
+    ISOLINE_PRECONDITION(!functions[address].isHost());
+    ISOLINE_PRECONDITION(functions[address].moduleInstance == moduleInstance);
     auto& row = _dispatchChunkRows[address / DispatchChunkRows][address % DispatchChunkRows];
     row.code = code;
     row.context = context;

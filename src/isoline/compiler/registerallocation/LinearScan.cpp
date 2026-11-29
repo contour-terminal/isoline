@@ -29,6 +29,7 @@
 #include <isoline/compiler/machine/MachineVerifier.hpp>
 #include <isoline/compiler/registerallocation/ParallelMoves.hpp>
 #include <isoline/compiler/registerallocation/SpillSlots.hpp>
+#include <isoline/meta/Check.hpp>
 
 namespace isoline::compiler::registerallocation
 {
@@ -216,20 +217,21 @@ namespace
         [[nodiscard]] uint32_t slotOf(uint32_t position) const noexcept
         {
             auto const after = std::ranges::upper_bound(_starts, position);
-            Require(after != _starts.begin());
+            ISOLINE_INVARIANT(after != _starts.begin());
             return static_cast<uint32_t>(after - _starts.begin()) - 1;
         }
 
         /// The last split point at or before @p position (Require: within the layout).
         [[nodiscard]] uint32_t splitBefore(uint32_t position) const noexcept
         {
-            Require(position < end());
+            ISOLINE_PRECONDITION(position < end());
             auto const slot = slotOf(position);
             auto const start = _starts[slot];
             auto const last = terminator(slot);
             if (position == start || last == start)
                 return start;
-            Require(position <= last); // no interval starts or meets another past a block's terminator
+            ISOLINE_INVARIANT(position
+                              <= last); // no interval starts or meets another past a block's terminator
             return position % 2 == 1 ? position : position - 1;
         }
 
@@ -237,7 +239,7 @@ namespace
         /// next block's entry.
         [[nodiscard]] uint32_t splitAfter(uint32_t position) const noexcept
         {
-            Require(position < end());
+            ISOLINE_PRECONDITION(position < end());
             auto const slot = slotOf(position);
             if (position >= terminator(slot))
                 return _ends[slot];

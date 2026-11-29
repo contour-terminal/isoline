@@ -16,6 +16,7 @@
 #include <isoline/compiler/optimization/FoldingTable.hpp>
 #include <isoline/compiler/optimization/PassTable.hpp>
 #include <isoline/compiler/optimization/Rewrite.hpp>
+#include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Trap.hpp>
 
 namespace isoline::compiler::optimization
@@ -45,7 +46,7 @@ namespace
             case Type::Ref:            // uncovered(constant-of-a-non-numeric-type)
             case Type::Pointer: break; // uncovered(constant-of-a-non-numeric-type)
         }
-        Require(false);            // isFoldable() admits numeric results only
+        ISOLINE_INVARIANT(false);  // isFoldable() admits numeric results only
         return Operation::Removed; // uncovered(constant-of-a-non-numeric-type)
     }
 

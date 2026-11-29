@@ -10,6 +10,8 @@
 #include <utility>
 #include <variant>
 
+#include <isoline/meta/Check.hpp>
+
 namespace isoline::compiler::machine
 {
 
@@ -18,7 +20,7 @@ namespace
     /// @p value as an index of one of a function's pools, which stays below 2^32 (Require).
     [[nodiscard]] uint32_t narrow(std::size_t value) noexcept
     {
-        Require(value < intermediate::Unnumbered);
+        ISOLINE_PRECONDITION(value < intermediate::Unnumbered);
         return static_cast<uint32_t>(value);
     }
 } // namespace
@@ -48,7 +50,7 @@ VirtualRegister MachineFunction::createVirtualRegister(RegisterClass registerCla
 RegisterClass MachineFunction::registerClass(VirtualRegister reg) const noexcept
 {
     auto const index = std::to_underlying(reg);
-    Require(index < _registerClasses.size());
+    ISOLINE_INVARIANT(index < _registerClasses.size());
     return _registerClasses[index];
 }
 
@@ -63,7 +65,7 @@ BlockId MachineFunction::createBlock(Hotness hotness)
 MachineBlock const& MachineFunction::block(BlockId block) const noexcept
 {
     auto const index = std::to_underlying(block);
-    Require(index < _blocks.size());
+    ISOLINE_INVARIANT(index < _blocks.size());
     return _blocks[index];
 }
 
@@ -91,9 +93,9 @@ std::span<VirtualRegister const> MachineFunction::parameters(BlockId block) cons
 void MachineFunction::requireRegister(RegisterName const& name) const noexcept
 {
     if (name.kind == RegisterKind::Virtual)
-        Require(registerClass(name.virtualRegister()) == name.registerClass);
+        ISOLINE_INVARIANT(registerClass(name.virtualRegister()) == name.registerClass);
     else if (name.kind == RegisterKind::Physical)
-        Require(name.number < MaximumRegistersPerClass);
+        ISOLINE_INVARIANT(name.number < MaximumRegistersPerClass);
 }
 
 uint32_t MachineFunction::append(BlockId block, uint16_t opcode, std::span<MachineOperand const> operands)
@@ -131,7 +133,7 @@ std::span<uint32_t const> MachineFunction::instructions(BlockId block) const noe
 
 MachineInstruction const& MachineFunction::instruction(uint32_t index) const noexcept
 {
-    Require(index < _instructions.size());
+    ISOLINE_PRECONDITION(index < _instructions.size());
     return _instructions[index];
 }
 
@@ -196,7 +198,7 @@ void MachineFunction::setMovesBefore(uint32_t instruction, std::span<Move const>
 
 std::span<Move const> MachineFunction::movesBefore(uint32_t instruction) const noexcept
 {
-    Require(instruction < _instructions.size());
+    ISOLINE_PRECONDITION(instruction < _instructions.size());
     if (instruction >= _movesBefore.size())
         return {};
     auto const range = _movesBefore[instruction];

@@ -17,6 +17,7 @@
 #include <variant>
 
 #include <isoline/compiler/x86_64/InstructionText.hpp>
+#include <isoline/meta/Check.hpp>
 
 namespace isoline::compiler::x86_64
 {
@@ -74,7 +75,7 @@ namespace
         /// Steps over @p count bytes already matched (Require: within the bytes).
         void skip(std::size_t count) noexcept
         {
-            Require(_position + count <= _bytes.size());
+            ISOLINE_PRECONDITION(_position + count <= _bytes.size());
             _position += count;
         }
 

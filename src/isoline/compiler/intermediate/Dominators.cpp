@@ -13,6 +13,8 @@
 #include <tuple>
 #include <utility>
 
+#include <isoline/meta/Check.hpp>
+
 namespace isoline::compiler::intermediate
 {
 
@@ -21,7 +23,7 @@ namespace
     /// @p value as a count or index of a graph, which stays below 2^32 (Require).
     [[nodiscard]] uint32_t narrow(std::size_t value) noexcept
     {
-        Require(value < Unnumbered);
+        ISOLINE_PRECONDITION(value < Unnumbered);
         return static_cast<uint32_t>(value);
     }
 
@@ -64,7 +66,7 @@ ControlFlowGraph::ControlFlowGraph(std::pmr::vector<uint32_t> successorBegins,
 std::span<BlockId const> ControlFlowGraph::successors(BlockId block) const noexcept
 {
     auto const index = std::to_underlying(block);
-    Require(index < blockCount());
+    ISOLINE_INVARIANT(index < blockCount());
     return std::span { _successors }.subspan(_successorBegins[index],
                                              _successorBegins[index + 1] - _successorBegins[index]);
 }
@@ -72,7 +74,7 @@ std::span<BlockId const> ControlFlowGraph::successors(BlockId block) const noexc
 std::span<BlockId const> ControlFlowGraph::predecessors(BlockId block) const noexcept
 {
     auto const index = std::to_underlying(block);
-    Require(index < blockCount());
+    ISOLINE_INVARIANT(index < blockCount());
     return std::span { _predecessors }.subspan(_predecessorBegins[index],
                                                _predecessorBegins[index + 1] - _predecessorBegins[index]);
 }
@@ -258,13 +260,13 @@ WalkControl DominatorTree::compute(ControlFlowGraph const& graph,
 
 bool DominatorTree::isReachable(BlockId block) const noexcept
 {
-    Require(std::to_underlying(block) < _treeEntry.size());
+    ISOLINE_PRECONDITION(std::to_underlying(block) < _treeEntry.size());
     return _treeEntry[std::to_underlying(block)] != Unnumbered;
 }
 
 std::optional<BlockId> DominatorTree::immediateDominator(BlockId block) const noexcept
 {
-    Require(std::to_underlying(block) < _immediateDominator.size());
+    ISOLINE_PRECONDITION(std::to_underlying(block) < _immediateDominator.size());
     auto const dominator = _immediateDominator[std::to_underlying(block)];
     if (dominator == Unnumbered)
         return std::nullopt;
@@ -390,13 +392,13 @@ WalkControl LoopNesting::compute(ControlFlowGraph const& graph,
 
 bool LoopNesting::isHeader(BlockId block) const noexcept
 {
-    Require(std::to_underlying(block) < _innermostLoop.size());
+    ISOLINE_PRECONDITION(std::to_underlying(block) < _innermostLoop.size());
     return _innermostLoop[std::to_underlying(block)] == std::to_underlying(block);
 }
 
 std::optional<BlockId> LoopNesting::innermostLoop(BlockId block) const noexcept
 {
-    Require(std::to_underlying(block) < _innermostLoop.size());
+    ISOLINE_PRECONDITION(std::to_underlying(block) < _innermostLoop.size());
     auto const loop = _innermostLoop[std::to_underlying(block)];
     if (loop == Unnumbered)
         return std::nullopt;
@@ -405,7 +407,7 @@ std::optional<BlockId> LoopNesting::innermostLoop(BlockId block) const noexcept
 
 std::optional<BlockId> LoopNesting::parentLoop(BlockId header) const noexcept
 {
-    Require(isHeader(header));
+    ISOLINE_PRECONDITION(isHeader(header));
     auto const parent = _parentLoop[std::to_underlying(header)];
     if (parent == Unnumbered)
         return std::nullopt;
@@ -414,7 +416,7 @@ std::optional<BlockId> LoopNesting::parentLoop(BlockId header) const noexcept
 
 BlockId LoopNesting::loopEnd(BlockId header) const noexcept
 {
-    Require(isHeader(header));
+    ISOLINE_PRECONDITION(isHeader(header));
     return BlockId { _loopEnd[std::to_underlying(header)] };
 }
 

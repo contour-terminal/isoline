@@ -14,6 +14,8 @@
 #include <tuple>
 #include <utility>
 
+#include <isoline/meta/Check.hpp>
+
 namespace isoline::compiler::intermediate
 {
 
@@ -25,7 +27,7 @@ namespace
     /// @p size as a pool index, which every pool keeps below 2^32 (Require).
     [[nodiscard]] uint32_t poolIndex(std::size_t size) noexcept
     {
-        Require(size <= std::numeric_limits<uint32_t>::max());
+        ISOLINE_PRECONDITION(size <= std::numeric_limits<uint32_t>::max());
         return static_cast<uint32_t>(size);
     }
 
@@ -53,7 +55,7 @@ Function::Function(std::pmr::memory_resource& memory):
 
 Function& Function::operator=(Function&& other) noexcept
 {
-    Require(_memory == other._memory);
+    ISOLINE_PRECONDITION(_memory == other._memory);
     _blocks = std::move(other._blocks);
     _parameterCapacity = std::move(other._parameterCapacity);
     _instructions = std::move(other._instructions);
@@ -74,55 +76,55 @@ uint64_t Function::parameterGrowth(BlockId block) const noexcept
 
 Block const& Function::block(BlockId block) const noexcept
 {
-    Require(std::to_underlying(block) < _blocks.size());
+    ISOLINE_PRECONDITION(std::to_underlying(block) < _blocks.size());
     return _blocks[std::to_underlying(block)];
 }
 
 Block& Function::block(BlockId block) noexcept
 {
-    Require(std::to_underlying(block) < _blocks.size());
+    ISOLINE_PRECONDITION(std::to_underlying(block) < _blocks.size());
     return _blocks[std::to_underlying(block)];
 }
 
 Instruction const& Function::instruction(uint32_t index) const noexcept
 {
-    Require(index < _instructions.size());
+    ISOLINE_PRECONDITION(index < _instructions.size());
     return _instructions[index];
 }
 
 Instruction& Function::instruction(uint32_t index) noexcept
 {
-    Require(index < _instructions.size());
+    ISOLINE_PRECONDITION(index < _instructions.size());
     return _instructions[index];
 }
 
 Type Function::typeOf(ValueId value) const noexcept
 {
-    Require(std::to_underlying(value) < _valueTypes.size());
+    ISOLINE_PRECONDITION(std::to_underlying(value) < _valueTypes.size());
     return _valueTypes[std::to_underlying(value)];
 }
 
 std::span<ValueId const> Function::operands(OperandRange range) const noexcept
 {
-    Require(uint64_t { range.begin } + range.count <= _operands.size());
+    ISOLINE_PRECONDITION(uint64_t { range.begin } + range.count <= _operands.size());
     return std::span { _operands }.subspan(range.begin, range.count);
 }
 
 std::span<ValueId> Function::operands(OperandRange range) noexcept
 {
-    Require(uint64_t { range.begin } + range.count <= _operands.size());
+    ISOLINE_PRECONDITION(uint64_t { range.begin } + range.count <= _operands.size());
     return std::span { _operands }.subspan(range.begin, range.count);
 }
 
 std::span<uint64_t const> Function::immediates(ImmediateRange range) const noexcept
 {
-    Require(uint64_t { range.begin } + range.count <= _immediates.size());
+    ISOLINE_PRECONDITION(uint64_t { range.begin } + range.count <= _immediates.size());
     return std::span { _immediates }.subspan(range.begin, range.count);
 }
 
 std::span<uint64_t> Function::immediates(ImmediateRange range) noexcept
 {
-    Require(uint64_t { range.begin } + range.count <= _immediates.size());
+    ISOLINE_PRECONDITION(uint64_t { range.begin } + range.count <= _immediates.size());
     return std::span { _immediates }.subspan(range.begin, range.count);
 }
 
@@ -344,7 +346,7 @@ ValueId Builder::addParameter(BlockId block, Type type)
 
 void Builder::switchTo(BlockId block) noexcept
 {
-    Require(std::to_underlying(block) < _function->blockCount());
+    ISOLINE_PRECONDITION(std::to_underlying(block) < _function->blockCount());
     _current = block;
 }
 

@@ -13,6 +13,8 @@
 #include <span>
 #include <tuple>
 
+#include <isoline/meta/Check.hpp>
+
 namespace isoline::compiler
 {
 
@@ -60,9 +62,10 @@ FunctionArena::FunctionArena(std::pmr::memory_resource& upstream,
     _blocks { &upstream },
     _nextChunkBytes { sizes.firstChunkBytes }
 {
-    Require(sizes.firstChunkBytes >= SmallestBytes && sizes.largestChunkBytes >= sizes.firstChunkBytes
-            && sizes.ownBlockPastBytes >= SmallestBytes && sizes.ownBlockPastBytes <= sizes.largestChunkBytes
-            && sizes.ownBlockPastBytes <= MaximumClassBytes);
+    ISOLINE_PRECONDITION(
+        sizes.firstChunkBytes >= SmallestBytes && sizes.largestChunkBytes >= sizes.firstChunkBytes
+        && sizes.ownBlockPastBytes >= SmallestBytes && sizes.ownBlockPastBytes <= sizes.largestChunkBytes
+        && sizes.ownBlockPastBytes <= MaximumClassBytes);
     static_assert(classOf(MaximumClassBytes).index + 1 == ClassCount);
 }
 

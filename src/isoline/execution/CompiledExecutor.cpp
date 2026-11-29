@@ -17,6 +17,7 @@
 #include <isoline/HostTarget.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/InlineCells.hpp>
+#include <isoline/meta/Check.hpp>
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/ValueCheck.hpp>
@@ -134,7 +135,9 @@ void CompiledExecutor::prepareInstance(runtime::Store& store, uint32_t moduleIns
     auto const& instance = store.moduleInstance(moduleInstance);
     // runtime::instantiate() checked the code's engine; the mode is the executor's to check.
     auto code = std::static_pointer_cast<CompiledModuleCode const>(instance.code);
-    Require(code != nullptr && code->mode() == _config.mode);
+    ISOLINE_INVARIANT(code != nullptr);
+    auto const mode = code->mode();
+    ISOLINE_INVARIANT(mode == _config.mode);
     auto prepared = std::make_unique<InstanceBinding>();
     for (auto const address: instance.memories)
         prepared->memories.push_back(&store.memory(address).view());

@@ -20,6 +20,7 @@
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
+#include <isoline/meta/Check.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 namespace isoline::compiler::x86_64
@@ -566,7 +567,7 @@ namespace
         [[nodiscard]] int64_t immediateOperand(ValueId value, Type type) const noexcept
         {
             auto const constant = constantOf(value);
-            Require(constant.has_value());
+            ISOLINE_INVARIANT(constant.has_value());
             if (type == Type::I32)
                 return static_cast<int64_t>(static_cast<int32_t>(static_cast<uint32_t>(*constant)));
             return static_cast<int64_t>(*constant);

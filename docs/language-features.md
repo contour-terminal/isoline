@@ -161,7 +161,7 @@ by the name at its invocation, so a macro invoked through another macro is not s
 | `src/isoline/**/*.cpp`, tests and `testing/` directories left out | a `Require(` or `Guarantee(` beyond the file's throwing-site rows, fewer than they count, or a row whose file is gone or no longer defines its function (the name before a parameter list a definition's tail follows, not a call) | use `ISOLINE_PRECONDITION`/`ISOLINE_INVARIANT` in a `noexcept` function, or add a row |
 
 Comments are never code, and literals are blanked for every pattern but an `#include`. On success the lint
-prints how many `Require()`s the installed headers keep (21). They are inline header code, where a
+prints how many `Require()`s the installed headers keep (41). They are inline header code, where a
 contract would be evaluated under the consumer's semantic, so they stay `Require()`.
 
 ### Declaration contracts
@@ -296,9 +296,11 @@ anchor is neither `BeforeFirst` nor past `LastSectionAnchor` (`binary/Encoder.cp
 `Natural::bitWidth()` (`text/FloatLiteral.cpp`). The others: `Store::call()`'s refusal naming a mismatch
 (`api/Store.cpp`), `throwReferenceFrom()`'s exnref (`interpreter/Interpreter.cpp`), `callHostFunction()`'s
 argument and result counts (`runtime/HostCall.cpp`) and `addressOf()`'s value (`runtime/Instantiate.cpp`);
-`shuffle()`'s lane is a check of an installed header (`numerics/SimdLanes.hpp`). 140 checks in 111
-functions keep `Require()`, as do the 21 of the installed
-headers. The `noexcept` accessors behind installed declarations, `Engine::Engine`, `StoreLink::owner()`,
+`shuffle()`'s lane is a check of an installed header (`numerics/SimdLanes.hpp`). The compiled engine's
+sources (`compiler/`, `execution/`, and its additions to `runtime/Store.cpp`) were migrated the same way:
+78 of their checks are contracts, 43 of them entry checks (the `Function`, `MachineFunction` and
+`DominatorTree` accessors, the pool narrowings, `Store::bindDispatch()`'s four among them). In all, 282
+checks in 204 functions keep `Require()`, as do the 41 of the installed headers. The `noexcept` accessors behind installed declarations, `Engine::Engine`, `StoreLink::owner()`,
 `Function::type()` and `Tag::type()`, also carry their entry check on the declaration ("Declaration
 contracts", above).
 

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <isoline/binary/Module.hpp>
+#include <isoline/meta/Check.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 namespace isoline::compiler
@@ -161,7 +162,7 @@ namespace
                 return {};
             case binary::ImmediateKind::HeapType: return checkValueType(instruction.type, function);
             case binary::ImmediateKind::SelectTypes:
-                Require(body != nullptr);
+                ISOLINE_INVARIANT(body != nullptr);
                 return checkValueTypes(binary::selectTypesOf(*body, instruction), function);
             default: return {};
         }

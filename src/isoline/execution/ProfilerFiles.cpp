@@ -13,6 +13,8 @@
 #include <string>
 #include <utility>
 
+#include <isoline/meta/Check.hpp>
+
 namespace isoline::execution
 {
 
@@ -42,7 +44,7 @@ std::expected<void, WriteFailure> writeAll(IProfilerFileHandle& file, std::span<
 FileProfilerSink::FileProfilerSink(std::unique_ptr<IProfilerSystem> system) noexcept:
     _system { std::move(system) }
 {
-    Require(_system != nullptr);
+    ISOLINE_PRECONDITION(_system != nullptr);
 }
 
 uint32_t FileProfilerSink::processId() const noexcept

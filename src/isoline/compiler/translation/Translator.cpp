@@ -27,6 +27,7 @@
 #include <isoline/compiler/translation/LoopAssignments.hpp>
 #include <isoline/compiler/translation/MemoryTranslation.hpp>
 #include <isoline/compiler/translation/NumericRules.hpp>
+#include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -58,7 +59,7 @@ uint32_t ModuleIndex::functionType(uint32_t function) const noexcept
     if (function < _importedFunctionTypes.size())
         return _importedFunctionTypes[function];
     auto const defined = std::size_t { function } - _importedFunctionTypes.size();
-    Require(defined < _module->functions.size());
+    ISOLINE_INVARIANT(defined < _module->functions.size());
     return _module->functions[defined];
 }
 
@@ -67,7 +68,7 @@ binary::GlobalType const& ModuleIndex::globalType(uint32_t global) const noexcep
     if (global < _importedGlobals.size())
         return *_importedGlobals[global];
     auto const defined = std::size_t { global } - _importedGlobals.size();
-    Require(defined < _module->globals.size());
+    ISOLINE_INVARIANT(defined < _module->globals.size());
     return _module->globals[defined].type;
 }
 
@@ -76,7 +77,7 @@ binary::MemoryType const& ModuleIndex::memoryType(uint32_t memory) const noexcep
     if (memory < _importedMemories.size())
         return *_importedMemories[memory];
     auto const defined = std::size_t { memory } - _importedMemories.size();
-    Require(defined < _module->memories.size());
+    ISOLINE_INVARIANT(defined < _module->memories.size());
     return _module->memories[defined];
 }
 
@@ -85,7 +86,7 @@ binary::TableType const& ModuleIndex::tableType(uint32_t table) const noexcept
     if (table < _importedTables.size())
         return *_importedTables[table];
     auto const defined = std::size_t { table } - _importedTables.size();
-    Require(defined < _module->tables.size());
+    ISOLINE_INVARIANT(defined < _module->tables.size());
     return _module->tables[defined].type;
 }
 
@@ -528,7 +529,7 @@ namespace
             auto const hasElse = frame.kind == ConstructKind::If && opening.elseIndex != opening.endIndex;
             target = hasElse && frame.elseArm == ElseArm::Pending ? opening.elseIndex : opening.endIndex;
         }
-        Require(target >= index);
+        ISOLINE_INVARIANT(target >= index);
         _nextOrdinal = _assignments.firstAtOrAfter(target);
         return target;
     }
@@ -1609,7 +1610,7 @@ namespace
     std::span<uint32_t const> Translation::setOf(Frame const& frame) const noexcept
     {
         // Only a loop has a set: its edges pass it.
-        Require(frame.ordinal != Unnumbered);
+        ISOLINE_PRECONDITION(frame.ordinal != Unnumbered);
         return _assignments.locals(frame.ordinal);
     }
 
@@ -1754,7 +1755,7 @@ namespace
 
     ValueId Translation::pop() noexcept
     {
-        Require(!_stack.empty());
+        ISOLINE_PRECONDITION(!_stack.empty());
         auto const value = _stack.back();
         _stack.pop_back();
         return value;
@@ -1762,7 +1763,7 @@ namespace
 
     std::span<ValueId const> Translation::top(uint32_t count) const noexcept
     {
-        Require(count <= _stack.size());
+        ISOLINE_PRECONDITION(count <= _stack.size());
         return std::span { _stack }.last(count);
     }
 

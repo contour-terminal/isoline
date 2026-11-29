@@ -20,6 +20,7 @@
 
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/execution/InlineCells.hpp>
+#include <isoline/meta/Check.hpp>
 #include <isoline/numerics/Float.hpp>
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -68,7 +69,7 @@ namespace
             _record { static_cast<ExecutorRecord*>(state.executorState) },
             _settles { rowOf(stub).settles }
         {
-            Require(_record != nullptr);
+            ISOLINE_PRECONDITION(_record != nullptr);
             if (_settles == Settles::Yes)
                 _record->gate->settle(
                     _record->lent,
@@ -101,7 +102,7 @@ namespace
         /// Polls at @p site through the gate, the budget settled: the store's own order, observer included.
         [[nodiscard]] std::expected<void, runtime::Trap> poll(runtime::PollSite site) const noexcept
         {
-            Require(_settles == Settles::Yes);
+            ISOLINE_PRECONDITION(_settles == Settles::Yes);
             auto& gate = *_record->gate;
             auto steps = gate.reload();
             auto polled = gate.poll(site, steps);
@@ -214,7 +215,7 @@ namespace
     template <typename Items>
     [[nodiscard]] auto& itemAt(Items& items, uint64_t index) noexcept
     {
-        Require(index < items.size());
+        ISOLINE_PRECONDITION(index < items.size());
         return items[static_cast<std::size_t>(index)];
     }
 
@@ -464,7 +465,7 @@ StubResult callHost(ExecutionState* state, InstanceContext const* context, uint6
         return call.pending(runtime::Abrupt { polled.error() });
     auto const& host = store.function(static_cast<runtime::FuncAddr>(function));
     auto const& type = store.type(host.typeId);
-    Require(std::max(type.params.size(), type.results.size()) <= state->hostScratchCapacity);
+    ISOLINE_INVARIANT(std::max(type.params.size(), type.results.size()) <= state->hostScratchCapacity);
     try
     {
         auto values = InlineCells<runtime::Value> { type.params.size() + type.results.size() };
@@ -498,7 +499,7 @@ StubResult floatRound(ExecutionState* state,
                       uint64_t bits) noexcept
 {
     auto const call = StubCall { *state, RuntimeStub::FloatRound };
-    Require(operation < FloatRoundTable.size());
+    ISOLINE_INVARIANT(operation < FloatRoundTable.size());
     auto const& row = FloatRoundTable[static_cast<std::size_t>(operation)];
     if (row.width == RoundedFloat::F32)
         return StubCall::done(

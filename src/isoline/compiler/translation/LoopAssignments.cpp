@@ -13,6 +13,7 @@
 #include <utility>
 
 #include <isoline/binary/Opcode.hpp>
+#include <isoline/meta/Check.hpp>
 
 namespace isoline::compiler::translation
 {
@@ -32,7 +33,7 @@ namespace
     /// @p size as a 32-bit index, which every list here stays below (Require).
     [[nodiscard]] uint32_t narrow(std::size_t size) noexcept
     {
-        Require(size < NoLink);
+        ISOLINE_PRECONDITION(size < NoLink);
         return static_cast<uint32_t>(size);
     }
 
@@ -169,14 +170,14 @@ LoopAssignments::LoopAssignments(std::pmr::memory_resource& memory):
 
 std::span<uint32_t const> LoopAssignments::locals(uint32_t ordinal) const noexcept
 {
-    Require(ordinal < _runs.size());
+    ISOLINE_PRECONDITION(ordinal < _runs.size());
     auto const run = _runs[ordinal];
     return std::span { _locals }.subspan(run.begin, run.count);
 }
 
 uint32_t LoopAssignments::bodyIndex(uint32_t ordinal) const noexcept
 {
-    Require(ordinal < _bodyIndices.size());
+    ISOLINE_PRECONDITION(ordinal < _bodyIndices.size());
     return _bodyIndices[ordinal];
 }
 
