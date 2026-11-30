@@ -3,6 +3,7 @@
 """Self-test of benchmark.py: its statistics, the bar, the A/A gate, the pins and the report, with fake
 runners on a fake clock, so that nothing is timed and nothing is built."""
 
+import argparse
 import hashlib
 import importlib.util
 import json
@@ -84,7 +85,7 @@ class BenchmarkTest(unittest.TestCase):
         recorder = FakeExecutor(clock, {})
         recorder.run = lambda command: calls.append((command[0], int(command[2]))) or json.dumps({"checksum": 1})
         runners = [benchmark.runnerNamed("isoline-reference"), benchmark.runnerNamed("wamr-contour")]
-        benchmark.Timer(fakeCommandOf, recorder, clock).pairs(runners, guest("g.wasm"),
+        benchmark.Timer(fakeCommandOf, recorder, clock).pairs(runners, guest("micro-g.wasm"),
                                                               {"isoline-reference": 7, "wamr-contour": 9}, 2)
         self.assertEqual(calls, [("isoline-reference", 7), ("isoline-reference", 0), ("wamr-contour", 9),
                                  ("wamr-contour", 0), ("isoline-reference", 0), ("isoline-reference", 7),
@@ -136,7 +137,7 @@ class BenchmarkTest(unittest.TestCase):
         noise = lambda name, call: 0.025 if call in (5, 8) else 0.0  # the A/A series' t(N)s
         executor = FakeExecutor(clock, {"wamr-contour": 0.001}, startup=0.0, noise=noise)
         timer = benchmark.Timer(fakeCommandOf, executor, clock)
-        entry = benchmark.measureGuest(timer, [benchmark.runnerNamed("wamr-contour")], guest("g.wasm"), runs=2,
+        entry = benchmark.measureGuest(timer, [benchmark.runnerNamed("wamr-contour")], guest("micro-g.wasm"), runs=2,
                                        iterations=1000, aa=True)
         self.assertGreater(entry["runners"]["wamr-contour"]["aa_spread"], benchmark.AA_SPREAD_LIMIT)
 
@@ -215,6 +216,15 @@ class BenchmarkTest(unittest.TestCase):
         self.assertIn("**Round trip** isoline-interpreter-tailcall over wamr-contour: 0.900 ±2.0 % pass.", report)
         self.assertIn("**Published row** isoline-interpreter-switch-gcc over wamr-contour: geomean 1.3000 over 3 "
                       "shootout guests, worst k0 at 1.3000 (+0.0 % A/A), published.", report)
+        # An information-only group has a table where it was measured, and none where it was not; its guests
+        # never enter the bar.
+        self.assertNotIn("### JavaScript guests", report)
+        kernels["js-richards"] = {**kernels["k0"], "group": "javascript"}
+        withJavaScript = reportOf(verdict)
+        self.assertIn("### JavaScript guests (QuickJS; information only)\n", withJavaScript)
+        self.assertIn("| js-richards |", withJavaScript)
+        self.assertEqual(benchmark.barVerdict(kernels, ran, minimum=3)["rows"], verdict["rows"])
+        del kernels["js-richards"]
         # The shipped dispatch of each build is the blocking row: tail calls under Clang and GCC 16, the threaded
         # dispatch under GCC 14, Switch under MSVC (over the WAMR MSVC builds).
         self.assertEqual({r.name for r in benchmark.RUNNERS if "blocking" in r.roles},
@@ -290,24 +300,78 @@ class BenchmarkTest(unittest.TestCase):
     def test_guest_lock_is_checked(self):
         with tempfile.TemporaryDirectory() as directory:
             directory = pathlib.Path(directory)
-            (directory / "a.wasm").write_bytes(b"\0asm")
+            (directory / "micro-a.wasm").write_bytes(b"\0asm")
             digest = hashlib.sha256(b"\0asm").hexdigest()
             lock = directory / "guests.lock"
-            lock.write_text(f"# pins\na.wasm = {digest}\na.wasm.features = mvp\n")
-            self.assertEqual([g.file for g in benchmark.checkGuests(lock, directory)], ["a.wasm"])
-            (directory / "a.wasm").write_bytes(b"\0asm\1")
+            lock.write_text(f"# pins\nmicro-a.wasm = {digest}\nmicro-a.wasm.features = mvp\n")
+            self.assertEqual([g.file for g in benchmark.checkGuests(lock, directory)], ["micro-a.wasm"])
+            (directory / "micro-a.wasm").write_bytes(b"\0asm\1")
             with self.assertRaisesRegex(benchmark.Refused, "is not the guest"):
                 benchmark.checkGuests(lock, directory)
-            (directory / "a.wasm").write_bytes(b"\0asm")
-            (directory / "b.wasm").write_bytes(b"\0asm")
+            (directory / "micro-a.wasm").write_bytes(b"\0asm")
+            (directory / "micro-b.wasm").write_bytes(b"\0asm")
             with self.assertRaisesRegex(benchmark.Refused, "is not in"):
                 benchmark.checkGuests(lock, directory)
-            (directory / "b.wasm").unlink()
-            lock.write_text(f"a.wasm = {digest}\n")
+            (directory / "micro-b.wasm").unlink()
+            lock.write_text(f"micro-a.wasm = {digest}\n")
             with self.assertRaisesRegex(benchmark.Refused, "no features row"):
                 benchmark.checkGuests(lock, directory)
+            # A guest whose name starts with no group's prefix is refused: it would land in no table.
+            (directory / "a.wasm").write_bytes(b"\0asm")
+            lock.write_text(f"micro-a.wasm = {digest}\nmicro-a.wasm.features = mvp\n"
+                            f"a.wasm = {digest}\na.wasm.features = mvp\n")
+            with self.assertRaisesRegex(benchmark.Refused, "in no guest group"):
+                benchmark.checkGuests(lock, directory)
         # The committed guests hold to their lock.
-        self.assertEqual(len(benchmark.checkGuests()), 25)
+        self.assertEqual(len(benchmark.checkGuests()), 28)
+
+    def test_guest_groups(self):
+        # Every guest is in the group its prefix names; the JavaScript guests are information only: no run takes
+        # them unasked, and --guests takes them by name, file or group.
+        self.assertEqual(guest("shootout-fib2.wasm").group, "shootout")
+        self.assertEqual(guest("micro-loop.wasm").group, "micro")
+        self.assertEqual(guest("js-richards.wasm").group, "javascript")
+        guests = [guest("shootout-fib2.wasm"), guest("micro-loop.wasm"), guest("js-richards.wasm"),
+                  guest("js-json.wasm")]
+
+        def names(selection):
+            arguments = argparse.Namespace(runners="", guests=selection)
+            return [g.name for g in benchmark.selected(arguments, guests)[1]]
+
+        self.assertEqual(names(""), ["shootout-fib2", "micro-loop"])
+        self.assertEqual(names("javascript"), ["js-richards", "js-json"])
+        self.assertEqual(names("js-json.wasm,shootout-fib2"), ["shootout-fib2", "js-json"])
+        committed = {g.group for g in benchmark.checkGuests()}
+        self.assertEqual(committed, {group.name for group in benchmark.GUEST_GROUPS})
+
+    def test_instruction_rows_count_the_round_trip_with_its_guest(self):
+        # Counting the JavaScript guests leaves the round trip alone; a selection with micro-loop counts it.
+        def commandOf(runner, guest, iterations, invocations):
+            return [guest.file, str(iterations), str(invocations)]
+
+        tailcall = [benchmark.runnerNamed("isoline-interpreter-tailcall")]
+        javascript = [guest("js-json.wasm"), guest("js-richards.wasm")]
+        _, rows = benchmark.instructionRows(tailcall, javascript, commandOf)
+        self.assertEqual([row[1] for row in rows], ["js-json", "js-richards"])
+        self.assertIs(rows[0][3], benchmark.INSTRUCTION_COUNTERS["cachegrind"])
+        _, rows = benchmark.instructionRows(tailcall, [guest(benchmark.CALLS_GUEST)], commandOf)
+        self.assertEqual([row[1] for row in rows], ["micro-loop", benchmark.CALL_INSTRUCTION_ROW])
+        self.assertEqual(rows[1][4][0][1], [benchmark.CALLS_GUEST, "0", str(benchmark.CALL_INSTRUCTION_INVOCATIONS + 1)])
+
+    def test_counter_follows_the_guest_group(self):
+        # A valgrind-counted build counts the JavaScript guests with cachegrind, whose out file's summary line the
+        # same reader takes; a perf-counted build (MSVC under wine) keeps perf for every guest.
+        clang = benchmark.buildNamed("clang")
+        msvc = benchmark.buildNamed("msvc")
+        cachegrind = benchmark.INSTRUCTION_COUNTERS["cachegrind"]
+        self.assertIs(benchmark.counterFor(clang, guest("shootout-fib2.wasm")),
+                      benchmark.INSTRUCTION_COUNTERS["callgrind"])
+        self.assertIs(benchmark.counterFor(clang, guest("js-splay.wasm")), cachegrind)
+        self.assertIs(benchmark.counterFor(msvc, guest("js-splay.wasm")), benchmark.INSTRUCTION_COUNTERS["perf"])
+        self.assertIn("--tool=cachegrind", cachegrind.command)
+        self.assertEqual(cachegrind.read("desc: I1 cache:\ncmd: x\nevents: Ir\nsummary: 4321\n"), 4321)
+        for group in benchmark.GUEST_GROUPS:
+            self.assertIn(group.valgrindTool, benchmark.INSTRUCTION_COUNTERS)
 
     def test_wamr_patches_are_pinned(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -358,7 +422,7 @@ class BenchmarkTest(unittest.TestCase):
                          ["/guard:cf", "/OPT:REF", "/OPT:ICF", "/CETCOMPAT"])
         self.assertIn("wasi-sdk", recorded["guest_compiler"])
         self.assertEqual(recorded["wamr"]["commit"], "25bd7eb63e828e4bd242cc9b38d260b4b31c6605")
-        self.assertEqual(len(recorded["guests"]), 25)
+        self.assertEqual(len(recorded["guests"]), 28)
 
     def test_checksums_must_agree(self):
         clock = FakeClock()
@@ -375,7 +439,7 @@ class BenchmarkTest(unittest.TestCase):
         timer = benchmark.Timer(fakeCommandOf, executor, clock)
         runners = [benchmark.runnerNamed("isoline-reference"), benchmark.runnerNamed("wamr-contour")]
         with self.assertRaisesRegex(benchmark.Refused, "disagree"):
-            benchmark.measureGuest(timer, runners, guest("g.wasm"), runs=1, iterations=1, aa=False)
+            benchmark.measureGuest(timer, runners, guest("micro-g.wasm"), runs=1, iterations=1, aa=False)
 
     def test_wasmtime_checksum_is_unsigned(self):
         runner = benchmark.runnerNamed("wasmtime")
@@ -514,9 +578,14 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(misses, [("isoline-interpreter-tailcall", benchmark.CALL_INSTRUCTION_ROW, 1.5),
                                   ("isoline-interpreter-tailcall", "shootout-b", 0.96)])
         self.assertEqual(benchmark.INSTRUCTION_TARGET, 0.95)
-        # --update merges the runners it measured into the baseline, keeping the others.
-        self.assertEqual(benchmark.mergedInstructions({"a": {"x": 1}, "b": {"x": 2}}, {"b": {"x": 3}}),
-                         {"a": {"x": 1}, "b": {"x": 3}})
+        # --update merges the guests it measured into the baseline, keeping the other runners and guests.
+        known = {"x", "y", "z"}
+        self.assertEqual(benchmark.mergedInstructions({"a": {"x": 1}, "b": {"x": 2, "y": 5}},
+                                                      {"b": {"x": 3}, "c": {"z": 4}}, known),
+                         {"a": {"x": 1}, "b": {"x": 3, "y": 5}, "c": {"z": 4}})
+        # A guest the lock no longer has leaves the baseline, measured or not.
+        self.assertEqual(benchmark.mergedInstructions({"a": {"x": 1, "gone": 7}}, {"b": {"gone": 8}}, known),
+                         {"a": {"x": 1}, "b": {}})
 
     def test_runner_commands(self):
         commandOf = benchmark.commandFactory({"clang": pathlib.Path("/c"), "gcc": pathlib.Path("/g")},
@@ -671,6 +740,9 @@ class BenchmarkTest(unittest.TestCase):
         combined = benchmark.combineLanes(lanes)
         self.assertFalse(combined["met"])
         self.assertEqual(combined["problems"], ["clang: k1 failed: OSError: crashed"])
+        # A JavaScript guest's failure is information: the bar is met without it.
+        lanes["clang"]["failed"] = {"js-splay": "OSError: crashed"}
+        self.assertTrue(benchmark.combineLanes(lanes)["met"])
 
     def test_a_repeat_whose_median_is_not_positive_is_invalid(self):
         # A first median of 0.9 ms and a repeat of -1.5 ms is no A/A spread of 0 but a measurement error: the cell is
@@ -699,6 +771,16 @@ class BenchmarkTest(unittest.TestCase):
         self.assertFalse(cell["met"])
         self.assertEqual(benchmark.formatCell(cell), "invalid")
         # The A/A verdict of such a runner asks for a repeat.
+        # An information-only guest's spread asks for no repeat; a verdict-standing one's does.
+        noisy = {"wamr-contour": {"aa_spread": 0.5}}
+        runner = [benchmark.runnerNamed("wamr-contour")]
+        self.assertEqual(benchmark.spreadsOf({"js-json": {"group": "javascript", "runners": noisy}}, runner),
+                         {"wamr-contour": []})
+        self.assertEqual(benchmark.spreadsOf({"micro-loop": {"group": "micro", "runners": noisy}}, runner),
+                         {"wamr-contour": [0.5]})
+        self.assertFalse(benchmark.hasVerdictStanding("js-splay"))
+        self.assertTrue(benchmark.hasVerdictStanding("shootout-fib2"))
+        self.assertTrue(benchmark.hasVerdictStanding("broken"))
         self.assertEqual(benchmark.aaVerdict({"wamr-contour": [0.001, float("inf")]})["wamr-contour"][1],
                          benchmark.AA_VERDICT_REPEAT)
 

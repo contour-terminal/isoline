@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# Builds the benchmark guests (benchmarks/sources/*.c) into benchmarks/guests/*.wasm and pins them in
-# benchmarks/guests.lock, which scripts/benchmark.py checks before it times one. Maintainer tooling: the
+# Builds the benchmark guests (benchmarks/sources/*.c, and the QuickJS ones) into benchmarks/guests/*.wasm and
+# pins them in benchmarks/guests.lock, which scripts/benchmark.py checks before it times one. Maintainer tooling: the
 # guests are committed, so neither a build nor a test runs this.
 #
 # Each guest is one kernel and the shim (benchmarks/shim/), compiled freestanding for wasm32 by the
 # pinned wasi-sdk's clang and linked without libc: it imports nothing and exports run(i32) -> i64 and its
 # memory. The feature list is pinned, and so is what it must stay within: every guest but the SIMD one
 # validates under the features of Contour's WAMR build (benchmarks/wamr/ContourOptions.cmake), which
-# BenchmarkGuests.validateUnderContoursWamrFeatures checks again on Isoline's validator.
+# BenchmarkGuests.validateUnderContoursWamrFeatures checks again on Isoline's validator. The QuickJS guests
+# (js-*.wasm) take libc.a's members and the features they bring (tests/guests/quickjs/build-guest.sh).
 #
 # Usage: benchmarks/build-guests.sh [<wasi-sdk directory>]
 #        (default: $WASI_SDK_PATH, else ~/usr/opt/wasi-sdk-34.0-x86_64-linux)
@@ -85,6 +86,16 @@ for source in "${here}"/sources/*.c; do
     install -m 644 "${scratch}/${name}.wasm" "${here}/guests/${name}.wasm"
     echo "${name}.wasm = $(sha256sum "${here}/guests/${name}.wasm" | cut -d ' ' -f 1)" >>"${scratch}/guests.lock"
     echo "${name}.wasm.features = ${guestValidate}" >>"${scratch}/guests.lock"
+done
+# The QuickJS guests (js-*.wasm): QuickJS-ng and one benchmark script each, built by the conformance guest's
+# script (tests/guests/quickjs/build-guest.sh), which validates them and checks that they import nothing.
+mkdir "${scratch}/quickjs"
+"${root}/tests/guests/quickjs/build-guest.sh" --benchmarks "${scratch}/quickjs" "${wasiSdk}"
+for guest in "${scratch}"/quickjs/js-*.wasm; do
+    name="$(basename "${guest}")"
+    install -m 644 "${guest}" "${here}/guests/${name}"
+    echo "${name} = $(sha256sum "${here}/guests/${name}" | cut -d ' ' -f 1)" >>"${scratch}/guests.lock"
+    echo "${name}.features = $(cat "${scratch}/quickjs/features.txt")" >>"${scratch}/guests.lock"
 done
 cp "${scratch}/guests.lock" "${lock}"
 echo "built $(ls "${here}"/guests/*.wasm | wc -l) guests; pinned in ${lock}"

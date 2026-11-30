@@ -5,6 +5,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_adapters.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
 #include <algorithm>
@@ -53,6 +54,46 @@ std::filesystem::path benchmarksDirectory()
 /// The iterations every guest runs in the checksum case: few, so that it stays a unit test under a sanitizer,
 /// and more than one, so that a guest whose state carries from one iteration to the next is compared too.
 constexpr auto ChecksumIterations = uint32_t { 3 };
+
+/// How the JavaScript case runs a QuickJS guest (js-*): one Octane iteration takes the reference interpreter
+/// minutes under a sanitizer, so the guests run on the fast engines alone, at one iteration. The conformance
+/// suite runs the same scripts (tests/guests/quickjs/, docs/javascript-guests.md).
+struct JavaScriptChecksumRow
+{
+    std::string_view file;   ///< The guest's file in benchmarks/guests.
+    uint32_t iterations = 1; ///< run()'s argument.
+    /// What run(iterations) returns: the FNV-1a hash of the lines the script prints, which the conformance
+    /// guest's expected output for the same script holds (tests/guests/quickjs/expected/<script>.txt).
+    uint64_t checksum = 0;
+    std::string_view expectedOutput; ///< That file's name.
+};
+
+/// The QuickJS guests, which the [benchmark] checksum case leaves to the [javascript] one.
+constexpr auto JavaScriptChecksumRows = std::to_array<JavaScriptChecksumRow>({
+    { .file = "js-splay.wasm", .checksum = 4154668637633565461U, .expectedOutput = "09-splay.txt" },
+    { .file = "js-richards.wasm", .checksum = 4884131829979322604U, .expectedOutput = "10-richards.txt" },
+    { .file = "js-json.wasm", .checksum = 6685542900222376855U, .expectedOutput = "11-json-roundtrip.txt" },
+});
+
+/// The hash a QuickJS guest folds its printed lines into (tests/guests/quickjs/src/runtime.c): 64-bit FNV-1a
+/// over @p text, as a non-negative i64.
+/// @param text The lines, each ending in a newline.
+/// @return The hash.
+uint64_t outputHash(std::string_view text)
+{
+    auto hash = uint64_t { 0xcbf29ce484222325U };
+    for (auto const c: text)
+        hash = (hash ^ static_cast<uint8_t>(c)) * uint64_t { 0x100000001b3U };
+    return hash & uint64_t { 0x7fffffffffffffffU };
+}
+
+/// Whether @p guest is one of JavaScriptChecksumRows.
+bool isJavaScriptGuest(GuestRow const& guest)
+{
+    return std::ranges::find(
+               JavaScriptChecksumRows, std::string_view { guest.file }, &JavaScriptChecksumRow::file)
+           != JavaScriptChecksumRows.end();
+}
 
 /// A feature of Contour's extension engines (src/vtextension/wasm/EngineFeatures.hpp, at the Contour commit
 /// benchmarks/wamr/patches.lock names) that is On there, and the Isoline feature that is it.
@@ -184,7 +225,7 @@ TEST_CASE("BenchmarkGuests.lockPinsEveryCommittedGuest", "[benchmark]")
 {
     // Every guest of the lock is committed with the bytes it pins, and every committed guest is in the lock.
     auto const& guests = committedGuests();
-    REQUIRE(guests.size() == 25);
+    REQUIRE(guests.size() == 28);
     for (auto const& guest: guests)
     {
         CAPTURE(guest.file);
@@ -207,8 +248,10 @@ TEST_CASE("BenchmarkGuests.lockPinsEveryCommittedGuest", "[benchmark]")
 
 TEST_CASE("BenchmarkGuests.checksumsAgreeAcrossEngines", "[benchmark]")
 {
-    // Every guest's run(3) returns the same checksum on every engine of the build as on the reference.
-    auto const guest = GENERATE(from_range(committedGuests()));
+    // Every guest's run(3) returns the same checksum on every engine of the build as on the reference; the
+    // QuickJS guests are the [javascript] case's.
+    auto const guest = GENERATE(
+        filter([](GuestRow const& row) { return !isJavaScriptGuest(row); }, from_range(committedGuests())));
     CAPTURE(guest.file);
     auto const bytes = guestBytes(guest);
     auto const clock = core::SteadyClock {};
@@ -221,6 +264,35 @@ TEST_CASE("BenchmarkGuests.checksumsAgreeAcrossEngines", "[benchmark]")
         auto const outcome = runGuest(configOf(row), request, clock);
         REQUIRE(outcome.has_value());
         CHECK(outcome->checksum == reference->checksum);
+    }
+}
+
+TEST_CASE("BenchmarkGuests.javaScriptChecksumsAreExpected", "[javascript]")
+{
+    // Every QuickJS guest's run(1) returns its row's checksum on every fast engine of the build, each engine
+    // held to the row rather than to another engine, so a build with one fast engine checks it too; and the
+    // row's checksum is the hash of the conformance suite's expected output of the same script.
+    auto const javaScript = GENERATE(from_range(JavaScriptChecksumRows));
+    CAPTURE(javaScript.file);
+    CHECK(outputHash(readText(std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "guests" / "quickjs"
+                              / "expected" / javaScript.expectedOutput))
+          == javaScript.checksum);
+    auto const guest = std::ranges::find(committedGuests(), javaScript.file, &GuestRow::file);
+    REQUIRE(guest != committedGuests().end());
+    auto const bytes = guestBytes(*guest);
+    auto const clock = core::SteadyClock {};
+    auto const request = GuestRunRequest { .module = bytes, .iterations = javaScript.iterations };
+    auto fastEngines = std::vector<isoline::api::testing::EngineRow> {};
+    std::ranges::copy_if(engineRows(), std::back_inserter(fastEngines), [](auto const& row) {
+        return row.cost == isoline::api::testing::EngineCost::Fast;
+    });
+    REQUIRE_FALSE(fastEngines.empty());
+    for (auto const& row: fastEngines)
+    {
+        CAPTURE(row);
+        auto const outcome = runGuest(configOf(row), request, clock);
+        REQUIRE(outcome.has_value());
+        CHECK(outcome->checksum == javaScript.checksum);
     }
 }
 

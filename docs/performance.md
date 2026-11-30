@@ -23,18 +23,21 @@ above Wasmtime is the compiler's bar, from P5.
 
 ## The guests
 
-`benchmarks/guests/` holds 25 guests, each a kernel exporting `run(i32 iterations) -> i64 checksum` and
-importing nothing: the 19 Sightglass `shootout-*` kernels and 6 micro-kernels (`loop`, `call`,
-`call_indirect`, `memory`, `float`, `simd`). Their sources are in `benchmarks/sources/`
-(`PROVENANCE.md` there has each one's licence chain), rebuilt
-freestanding against `benchmarks/shim/benchmark.h`: a bump allocator over a static arena, the `mem*` and
-`str*` functions, no output, and a defined checksum. `run()` repeats its kernel `iterations` times; `run(0)`
-does its setup alone. `benchmarks/build-guests.sh` builds them with the pinned wasi-sdk and a pinned feature
-list (the MVP, mutable globals, sign extension, saturating conversions and bulk memory; SIMD for the SIMD
-guest alone), validates each with wasm-tools and pins its SHA-256 in `benchmarks/guests.lock`, which
-`benchmark.py` and the `isoline_benchmark_test` suite check. That suite also runs every guest on every engine
-of the build and compares the checksums, and loads every non-SIMD guest under the features of Contour's WAMR
-build.
+`benchmarks/guests/` holds 28 guests, each exporting `run(i32 iterations) -> i64 checksum` and importing
+nothing: the 19 Sightglass `shootout-*` kernels, 6 micro-kernels (`loop`, `call`, `call_indirect`, `memory`,
+`float`, `simd`) and 3 JavaScript guests (`js-*`). The kernels' sources are in `benchmarks/sources/`
+(`PROVENANCE.md` there has each one's licence chain), rebuilt freestanding against
+`benchmarks/shim/benchmark.h`: a bump allocator over a static arena, the `mem*` and `str*` functions, no
+output, and a defined checksum. The JavaScript guests are not: they are QuickJS-ng with one benchmark each,
+built by `tests/guests/quickjs/build-guest.sh` from pinned third-party code, with dlmalloc, libm and `snprintf`
+from wasi-sdk's `libc.a` (`PROVENANCE.md` lists them; [below](#javascript-guests)). `run()` repeats its kernel
+`iterations` times; `run(0)` does its setup alone. `benchmarks/build-guests.sh` builds them all with the pinned
+wasi-sdk and a pinned feature list (the MVP, mutable globals, sign extension, saturating conversions and bulk
+memory; SIMD for the SIMD guest alone; reference types for the JavaScript guests, whose `libc.a` members encode
+`call_indirect`'s table index in that form), validates each with wasm-tools and pins its SHA-256 in
+`benchmarks/guests.lock`, which `benchmark.py` and the `isoline_benchmark_test` suite check. That suite also
+runs every guest on every engine of the build and compares the checksums, and loads every non-SIMD guest under
+the features of Contour's WAMR build.
 
 ## The runners
 
@@ -93,7 +96,9 @@ not pass on), at 1 iteration less at 0 (so the count is the kernel's, without th
 kept in `benchmarks/baseline-instructions.json` and compared before a merge, with a tolerance of 1 % per
 kernel: counters, not hosted CI. Its `host-to-guest-call` row is the round trip itself: `run(0)` of
 `micro-loop` 1'001 calls less one, per call, so a cost every call pays fails the comparison.
-`isoline-benchmark-simd-lanes` counts the reference interpreter's SIMD lane kernels alone
+The JavaScript guests are counted by cachegrind instead (`--cache-sim=no`, the same instruction count
+without the call graph): callgrind's shadow call stack grew by ~700 MB/s running QuickJS's interpreter loop on
+the tail-call dispatch, 5.7 GB in 7 s. `isoline-benchmark-simd-lanes` counts the reference interpreter's SIMD lane kernels alone
 (`--toggle-collect='*applySimd*'`).
 
 ## The numbers
@@ -305,11 +310,14 @@ t(0): process start, load, lowering and instantiation, the median over every gue
 
 ### Instructions
 
-callgrind's instruction count of one run() iteration (1 iteration less 0), and its ratio over wamr-contour's: deterministic, whatever the machine's load (`benchmark.py instructions`).
+callgrind's (cachegrind for the javascript guests) instruction count of one run() iteration (1 iteration less 0), and its ratio over wamr-contour's: deterministic, whatever the machine's load (`benchmark.py instructions`).
 
 | guest | isoline-interpreter-switch | isoline-interpreter-switch-gcc | isoline-interpreter-switch-msvc | isoline-interpreter-tailcall | isoline-interpreter-tailcall-gcc | isoline-interpreter-threaded | isoline-interpreter-threaded-gcc | isoline-interpreter-threaded-gcc14 | isoline-reference | wamr-classic | wamr-contour | wamr-contour-msvc |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | host-to-guest-call | 1'596 (0.81×) | 1'576 (0.80×) | 2'273 (1.16×) | 1'491 (0.76×) | 1'535 (0.78×) | 1'536 (0.78×) | 1'520 (0.77×) | 1'533 (0.78×) | 6'855 (3.49×) | 2'830 (1.44×) | 1'962 | 8'751 (4.46×) |
+| js-json | 408'454'740 (0.59×) | – | – | 336'752'349 (0.49×) | – | 358'915'158 (0.52×) | – | – | – | 4'946'815'847 (7.16×) | 690'986'673 | – |
+| js-richards | 759'019'953 (0.58×) | – | – | 596'436'625 (0.46×) | – | 640'167'533 (0.49×) | – | – | – | 225'884'108'477 (172.41×) | 1'310'170'439 | – |
+| js-splay | 355'620'882 (0.62×) | – | – | 286'613'966 (0.50×) | – | 307'212'499 (0.53×) | – | – | – | 41'870'069'608 (72.90×) | 574'370'438 | – |
 | micro-call | 43'000'400 (0.72×) | 40'800'377 (0.68×) | 57'500'487 (0.96×) | 39'900'360 (0.66×) | 39'100'358 (0.65×) | 39'600'392 (0.66×) | 36'500'346 (0.61×) | 37'100'332 (0.62×) | 266'203'475 (4.43×) | 93'799'701 (1.56×) | 60'100'536 | 295'103'299 (4.91×) |
 | micro-call_indirect | 59'476'558 (1.01×) | 55'924'215 (0.95×) | 79'380'193 (1.34×) | 55'128'747 (0.93×) | 53'552'617 (0.90×) | 55'526'469 (0.94×) | 51'124'158 (0.86×) | 51'174'173 (0.86×) | 302'179'647 (5.11×) | 91'368'130 (1.54×) | 59'176'663 | 261'205'480 (4.41×) |
 | micro-float | 11'175'476 (1.61×) | 10'650'453 (1.54×) | 18'301'886 (2.64×) | 8'700'461 (1.26×) | 9'075'457 (1.31×) | 9'150'481 (1.32×) | 8'350'402 (1.21×) | 8'250'365 (1.19×) | 97'880'145 (14.13×) | 14'899'349 (2.15×) | 6'925'579 | 35'478'208 (5.12×) |
@@ -340,3 +348,37 @@ callgrind's instruction count of one run() iteration (1 iteration less 0), and i
 The flag table of every C and C++ build: `-O2` `-DNDEBUG` `-fno-lto` `-fPIE` `-U_FORTIFY_SOURCE` `-D_FORTIFY_SOURCE=3` `-fstack-protector-strong` `-fstack-clash-protection` `-fcf-protection` `-pie` `-Wl,-z,relro` `-Wl,-z,now`.
 
 <!-- benchmark:end -->
+
+## JavaScript guests
+
+`js-splay`, `js-richards` and `js-json` are QuickJS-ng 0.18.0 compiled to WebAssembly with one benchmark
+each: Octane's Splay (at 2000 nodes, a quarter of its tree) and Richards, and a JSON round trip of 400 rows
+([javascript-guests.md](javascript-guests.md)). A heavier and branchier workload than the shootout kernels: a
+bytecode interpreter's dispatch loop and a garbage collector, running inside Isoline's. They are **information
+only**: the `javascript` group of `GUEST_GROUPS` in `scripts/benchmark.py`, never in the bar, which stays the
+shootout's, and run only where `--guests` names them, so a default or `--pinned-n` run is unchanged:
+
+```sh
+python3 -I scripts/benchmark.py instructions --update --guests javascript \
+    --runners isoline-interpreter-tailcall,isoline-interpreter-threaded,isoline-interpreter-switch,wamr-contour,wamr-classic
+python3 -I scripts/benchmark.py run --guests javascript --runners isoline-interpreter-tailcall,wamr-contour
+```
+
+Their instructions per `run()` iteration (1 iteration less 0, so that QuickJS's runtime, the parse and the
+setup cancel out) are the `js-*` rows of the generated [Instructions](#instructions) table above, counted by
+cachegrind on `out/benchmark-clang` (2026-11-30) for `isoline-interpreter-tailcall`, `-threaded`, `-switch`,
+`wamr-contour` and `wamr-classic`: Isoline's interpreter at 0.46–0.62× `wamr-contour`'s instructions.
+
+The reference interpreter has no row: one Richards iteration is ~37 G instructions on it, most of an hour under
+valgrind, and it is the oracle, not a production path.
+
+`wamr-classic`'s rows are its block-address cache thrashing. The classic interpreter finds a branch's target by
+scanning the bytecode for the block's end (`wasm_loader_find_block_addr`), and caches the result in a table
+of 64 sets of 2 entries (`BLOCK_ADDR_CACHE_SIZE`, `BLOCK_ADDR_CONFLICT_SIZE`); QuickJS's interpreter loop is
+one function whose opcode dispatch is a `br_table` over hundreds of blocks, so the cache keeps missing and every
+dispatch rescans. One callgrind run of `wamr-classic` on `js-json` at 1 iteration (10.57 G instructions in all,
+setup included) puts 8.58 G of them, 81 %, inclusively in `wasm_loader_find_block_addr`. The fast interpreter
+resolves every target at load time and has no such cache. `shootout-switch`, a `br_table` kernel too, shows the
+same effect in the instruction table above: `wamr-classic` at 905× `wamr-contour`.
+
+No timed run of these guests is published yet.
