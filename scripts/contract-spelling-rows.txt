@@ -26,7 +26,8 @@ binary/Encoder.cpp | encodeModule | 1 | allocates (std::bad_alloc reaches the P1
 binary/NameSection.cpp | byIndex | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/NameSection.cpp | writeValidName | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/NameSection.cpp | encodeNameSection | 2 | allocates (std::bad_alloc reaches the P17 boundary)
-binary/TypeCanon.cpp | canonicalTypeIds | 3 | a throwing interface
+binary/TypeCanon.cpp | resolveGroupForm | 1 | a throwing interface
+binary/TypeCanon.cpp | jointCanonicalTypeIds | 2 | a throwing interface
 component/api/Component.cpp | loadCoreModules | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/api/ComponentStore.cpp | exportedFunctionType | 2 | a throwing interface
 component/api/ComponentStore.cpp | callError | 1 | a throwing interface
@@ -121,7 +122,8 @@ component/runtime/Resources.cpp | ResourceOperations::liftBorrow | 1 | a throwin
 component/runtime/Resources.cpp | ResourceOperations::lowerBorrow | 2 | a throwing interface
 component/text/ComponentReader.cpp | Reading::resolve | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 component/text/ComponentReader.cpp | Reading::emit | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-component/types/TypeArena.cpp | TypeArena::intern | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+component/types/TypeArena.cpp | TypeArena::intern | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+component/types/TypeArena.cpp | TypeArena::internGroup | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 component/types/TypeArena.cpp | TypeArena::add | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/types/TypeArena.cpp | TypeArena::substituteNamed | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/validate/CoreTypes.cpp | ModuleTypeReader::rewrite | 1 | a throwing interface
@@ -300,7 +302,7 @@ runtime/ConstantExpression.cpp | bitsOf | 2 | a throwing interface
 runtime/ConstantExpression.cpp | applyArithmetic | 1 | a throwing interface
 runtime/ConstantExpression.cpp | evaluateConstantExpression | 2 | a throwing interface
 runtime/Instantiate.cpp | Instantiation::Instantiation | 1 | calls a function that may throw
-runtime/Instantiate.cpp | Instantiation::internTypes | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+runtime/Instantiate.cpp | Instantiation::internTypes | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Instantiate.cpp | Instantiation::allocateTags | 1 | calls a function that may throw
 runtime/Instantiate.cpp | Instantiation::fillInitializedTables | 1 | calls a function that may throw
 runtime/Instantiate.cpp | Instantiation::referencesOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -309,7 +311,8 @@ runtime/Instantiate.cpp | instantiateReporting | 2 | a throwing interface
 runtime/Store.cpp | at | 1 | a throwing interface
 runtime/Store.cpp | append | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::Store | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-runtime/Store.cpp | Store::internType | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+runtime/Store.cpp | Store::internRecursionGroup | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+runtime/Store.cpp | Store::internType | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addHostFunction | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addModuleFunction | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addMemory | 3 | allocates (std::bad_alloc reaches the P17 boundary)

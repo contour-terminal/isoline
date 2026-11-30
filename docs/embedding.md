@@ -723,7 +723,7 @@ against no definition needs none: a type that is no resource, a resource `eq` to
 bound, or an instance of only such exports and of instances of them, however deep (WIT's `use
 types.{…}`). A defined core module satisfies an import of a module type only as a subtype of it, checked
 when the import links, as Wasmtime checks one: its type is read from the module's descriptions and its
-type section (`api::Module::types()`). Types match by subtyping as
+type section (`api::Module::types()`, `recursionGroups()`). Types match by subtyping as
 wasm-tools decides it, and a mismatch names the import and says why in wasm-tools' words
 (`ImportTypeMismatch`); `Linker::resolve` reports every import's outcome without a store. A function's
 parameter names are part of its type, as the Explainer compares them, so a host function is matched under

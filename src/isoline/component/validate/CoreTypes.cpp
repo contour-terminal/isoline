@@ -11,6 +11,7 @@
 #include <expected>
 #include <format>
 #include <functional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -20,6 +21,7 @@
 
 #include <isoline/api/Module.hpp>
 #include <isoline/binary/Module.hpp>
+#include <isoline/binary/TypeCanon.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/meta/Check.hpp>
@@ -126,15 +128,17 @@ namespace
     class ModuleTypeReader
     {
       public:
-        ModuleTypeReader(types::TypeArena& arena, std::span<isoline::binary::SubType const> section):
-            _arena { arena }
+        ModuleTypeReader(types::TypeArena& arena, isoline::binary::TypeSection section): _arena { arena }
         {
-            _scope.reserve(section.size());
-            for (auto const& type: section)
-                _scope.push_back(_arena.intern(isoline::binary::mapTypeIndices(type, [this](uint32_t index) {
-                    Require(index < _scope.size()); // a validated module names its own types
-                    return _scope[index].value;
-                })));
+            _scope.reserve(section.types.size());
+            for (auto const& group: section.groups)
+            {
+                // A validated module names only its own group and the groups before it.
+                auto const first = _arena.internGroup(isoline::binary::groupForm(
+                    section.types, group, [this](uint32_t index) { return _scope[index].value; }));
+                for (auto const position: std::views::iota(uint32_t { 0 }, group.count))
+                    _scope.push_back(types::CoreFunctionTypeId { .value = first.value + position });
+            }
         }
 
         /// @p value with a concrete reference to the section rewritten to the arena's canonical id.
@@ -230,7 +234,9 @@ std::expected<types::CoreModuleTypeInfo, isoline::validate::ValidationError> cor
 {
     using isoline::binary::ExternKind;
     using isoline::validate::CoreExternType;
-    auto const reader = ModuleTypeReader { arena, module.types };
+    auto const reader = ModuleTypeReader {
+        arena, isoline::binary::TypeSection { .types = module.types, .groups = module.recursionGroups }
+    };
     auto info = types::CoreModuleTypeInfo {};
     info.imports.reserve(module.imports.size());
     // Each index space, by kind: the imports of its kind first, then the module's own definitions.
@@ -281,7 +287,9 @@ std::expected<types::CoreModuleTypeInfo, isoline::validate::ValidationError> cor
 types::CoreModuleTypeInfo coreModuleTypeOf(types::TypeArena& arena, isoline::api::Module const& module)
 {
     auto const section = module.types();
-    auto const reader = ModuleTypeReader { arena, section };
+    auto const reader = ModuleTypeReader {
+        arena, isoline::binary::TypeSection { .types = section, .groups = module.recursionGroups() }
+    };
     auto info = types::CoreModuleTypeInfo {};
     info.imports.reserve(module.imports().size());
     for (auto const& import: module.imports())

@@ -348,6 +348,14 @@ class Module
     /// Deleted: the types of a temporary module would dangle at the end of the expression.
     [[nodiscard]] std::span<SubType const> types() const&& = delete;
 
+    /// The recursion groups of its type section, which partition types(): what canonicalizing its types
+    /// across modules needs.
+    /// @return The groups, in section order, valid while any copy of this module lives.
+    [[nodiscard]] std::span<binary::RecursionGroup const> recursionGroups() const& noexcept;
+
+    /// Deleted: the groups of a temporary module would dangle at the end of the expression.
+    [[nodiscard]] std::span<binary::RecursionGroup const> recursionGroups() const&& = delete;
+
     /// The features it was decoded and validated with: those of the engine that loaded it.
     /// @return The feature set.
     [[nodiscard]] FeatureSet features() const noexcept;

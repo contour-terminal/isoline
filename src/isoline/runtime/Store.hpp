@@ -3,6 +3,7 @@
 
 #include <core/Assert.hpp>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -424,19 +425,39 @@ class Store
     /// Precondition (checked): no invocation is held (SharedInvocationScope, abandonHeldInvocations()).
     ~Store();
 
-    /// Interns a function type: the TypeId of the type equal to it, added if there is none. A type
-    /// added gets the next TypeId, typeCount() before the call, so that instantiation can tell the
-    /// TypeIds a module's types will get before it interns them, and charges its typeUnits() against
-    /// StoreLimits::maxTypes.
+    /// Interns a recursion group: the TypeId of the first type of the group equal to it, added if there
+    /// is none, the group's other types at the TypeIds that follow. Groups are equal iso-recursively,
+    /// type by type in group form (binary::groupForm()), so equal groups of two modules share their
+    /// TypeIds position by position, and a type equal in shape to one of another group, or of another
+    /// position, does not share it. A group added gets the next TypeIds, typeCount() before the call
+    /// onwards, so that instantiation can tell the TypeIds a module's types will get before it interns
+    /// them, and charges its typeUnits() against StoreLimits::maxTypes.
+    ///
+    /// Precondition (checked): @p group is in group form: every reference out of it a TypeId of this
+    /// store, every reference into it binary::intraGroupReference() of a position within it, as
+    /// interning a module's groups in order makes them.
+    /// @param group The group's types, in order, in group form.
+    /// @return The TypeId of its first type; LimitExceeded of Types when the group is new and its type
+    ///         units exceed those left.
+    [[nodiscard]] std::expected<TypeId, LimitExceeded> internRecursionGroup(
+        std::span<binary::SubType const> group);
+
+    /// Looks a recursion group up without interning it.
+    /// @param group The group's types, in order, in group form (internRecursionGroup()).
+    /// @return The TypeId of its first type, or nullopt when no equal group is interned.
+    [[nodiscard]] std::optional<TypeId> findRecursionGroup(std::span<binary::SubType const> group) const;
+
+    /// Interns a function type as a recursion group of its own, final and with no supertype: what a host
+    /// function's type and every type of a module without GC is, so such types share their TypeId
+    /// across modules and the host exactly when they are equal.
     ///
     /// Precondition (checked): @p type is in store form, every concrete type index in it a TypeId of
-    /// this store, as interning a module's types in type order makes them; and a new type fits the
-    /// type budget, as instantiation checks (checkInstanceDemand()) and addHostFunction() does.
+    /// this store; and a new type fits the type budget, as addHostFunction() checks.
     /// @param type The type, in store form.
     /// @return Its TypeId: equal for equal types.
     [[nodiscard]] TypeId internType(binary::FuncType type);
 
-    /// Looks a function type up without interning it.
+    /// Looks a function type up as a recursion group of its own (internType()) without interning it.
     /// @param type The type, in store form.
     /// @return Its TypeId, or nullopt when no equal type is interned.
     [[nodiscard]] std::optional<TypeId> findType(binary::FuncType const& type) const;
@@ -447,17 +468,34 @@ class Store
 
     /// What interning @p type anew charges against StoreLimits::maxTypes.
     /// @param type The type.
-    /// @return 1 + its params + its results.
-    [[nodiscard]] static uint64_t typeUnits(binary::FuncType const& type) noexcept;
+    /// @return 1 + its params + its results for a function type, 1 + its fields for a struct type, and
+    ///         2 for an array type, its one element type counted as a field.
+    [[nodiscard]] static uint64_t typeUnits(binary::SubType const& type) noexcept;
 
-    /// The type with TypeId @p id. Precondition (checked): it exists. Defined inline, as the lookups every
-    /// call from the host or between guests makes are (function(), functionType(), moduleInstance()).
+    /// What interning recursion group @p group anew charges against StoreLimits::maxTypes.
+    /// @param group The group's types.
+    /// @return The sum of their typeUnits().
+    [[nodiscard]] static uint64_t typeUnits(std::span<binary::SubType const> group) noexcept;
+
+    /// The type with TypeId @p id. Precondition (checked): it exists.
+    /// @param id The type's identity.
+    /// @return The type, every reference a TypeId; the reference stays valid as long as the store.
+    [[nodiscard]] binary::SubType const& subType(TypeId id) const
+    {
+        Require(id < _types.size());
+        return *_types[id];
+    }
+
+    /// The function type with TypeId @p id. Precondition (checked): it exists and is a function type, as
+    /// a function's and a tag's are. Defined inline, as the lookups every call from the host or between
+    /// guests makes are (function(), functionType(), moduleInstance()).
     /// @param id The type's identity.
     /// @return The type, in store form; the reference stays valid as long as the store.
     [[nodiscard]] binary::FuncType const& type(TypeId id) const
     {
-        Require(id < _types.size());
-        return *_types[id];
+        auto const* const function = binary::asFuncType(subType(id));
+        Require(function != nullptr);
+        return *function;
     }
 
     /// Adds a host function, interning its type (internType()).
@@ -1021,11 +1059,31 @@ class Store
     std::vector<ExnAddr> _exceptionWorklist; ///< A sweep's mark stack, kept to reuse its capacity.
     StableVector<ModuleInstance> _moduleInstances;
 
-    /// Every interned type and its TypeId. An ordered map, not a hash table: types are the guest's
-    /// to choose, and a lookup costs O(log n) comparisons whatever they are.
-    std::map<binary::FuncType, TypeId> _typeIds;
-    /// The interned types by TypeId, pointing at _typeIds' keys, which never move.
-    std::vector<binary::FuncType const*> _types;
+    /// An interned recursion group: where its types start, and its types resolved.
+    struct InternedGroup
+    {
+        TypeId first;                       ///< The TypeId of its first type.
+        std::vector<binary::SubType> types; ///< Its types, every reference a TypeId (resolveGroupForm()).
+    };
+
+    /// Orders recursion groups lexicographically, type by type; transparent, so a group is looked up
+    /// from a span without copying it.
+    struct GroupOrder
+    {
+        using is_transparent = void; // NOLINT(readability-identifier-naming): std::map looks it up so.
+
+        [[nodiscard]] bool operator()(std::span<binary::SubType const> left,
+                                      std::span<binary::SubType const> right) const
+        {
+            return std::ranges::lexicographical_compare(left, right);
+        }
+    };
+
+    /// Every interned recursion group, in group form, and its types. An ordered map, not a hash table:
+    /// types are the guest's to choose, and a lookup costs O(log n) comparisons whatever they are.
+    std::map<std::vector<binary::SubType>, InternedGroup, GroupOrder> _groups;
+    /// The interned types by TypeId, pointing into _groups' resolved types, which never move.
+    std::vector<binary::SubType const*> _types;
 };
 
 /// Scopes the store's growth record to one invocation: it saves the record, starts an empty one, and

@@ -218,6 +218,11 @@ std::span<SubType const> Module::types() const& noexcept
     return _contents->validated->module().types;
 }
 
+std::span<binary::RecursionGroup const> Module::recursionGroups() const& noexcept
+{
+    return _contents->validated->module().recursionGroups;
+}
+
 FeatureSet Module::features() const noexcept
 {
     return _contents->validated->features();

@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <ranges>
@@ -22,6 +23,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/binary/TypeCanon.hpp>
 #include <isoline/meta/Check.hpp>
 
 namespace isoline::component::types
@@ -324,21 +326,31 @@ std::expected<ResourceTypeId, TypeLimitError> TypeArena::newResource(ResourceTyp
 
 CoreFunctionTypeId TypeArena::intern(isoline::binary::FuncType type)
 {
-    return intern(isoline::binary::SubType { .composite = std::move(type) });
+    auto form = std::vector<isoline::binary::SubType> {};
+    form.push_back(isoline::binary::SubType { .composite = std::move(type) });
+    return internGroup(std::move(form));
 }
 
-CoreFunctionTypeId TypeArena::intern(isoline::binary::SubType type)
+CoreFunctionTypeId TypeArena::internGroup(std::vector<isoline::binary::SubType> form)
 {
     auto const next = static_cast<uint32_t>(_coreFunctions.size());
-    std::ignore = isoline::binary::mapTypeIndices(type, [next](uint32_t referenced) {
-        Require(referenced < next);
-        return referenced;
-    });
-    auto const [entry, inserted] = _coreFunctionIndex.try_emplace(type, next);
+    Require(form.size() < isoline::binary::IntraGroupReferenceMark - next);
+    for (auto const& type: form)
+        std::ignore = isoline::binary::mapTypeIndices(type, [&](uint32_t referenced) {
+            Require(referenced < next
+                    || (referenced >= isoline::binary::IntraGroupReferenceMark
+                        && referenced - isoline::binary::IntraGroupReferenceMark < form.size()));
+            return referenced;
+        });
+    auto const [entry, inserted] = _coreGroupIndex.try_emplace(form, next);
     if (inserted)
     {
-        _coreFunctions.push_back(std::move(type));
-        _coreGroups.push_back(isoline::binary::RecursionGroup { .first = next, .count = 1 });
+        auto resolved = isoline::binary::resolveGroupForm(form, next);
+        _coreGroups.push_back(isoline::binary::RecursionGroup {
+            .first = next, .count = static_cast<uint32_t>(resolved.size()) });
+        _coreFunctions.insert(_coreFunctions.end(),
+                              std::make_move_iterator(resolved.begin()),
+                              std::make_move_iterator(resolved.end()));
     }
     return CoreFunctionTypeId { .value = entry->second };
 }

@@ -1588,12 +1588,10 @@ TEST_CASE("Validator.functionTypeSelfReference")
 {
     auto const wasm3 = FeatureSet::wasm3();
     // With GC a type names the types of its own recursion group and those before it: a type names
-    // itself, and the store cannot intern that function type yet (P20 Task 3).
+    // itself.
     auto self = ModuleBuilder {};
     self.type(FuncType { .params = { refNullTo(0) }, .results = {} });
-    auto const result = validated(self, wasm3);
-    REQUIRE_FALSE(result.has_value());
-    CHECK(result.error() == ValidationError { ValidationErrorCode::UnsupportedGarbageCollection });
+    CHECK(errorOf(self, wasm3) == std::nullopt);
     // Without GC a type names only the types before it: itself is an unknown type, as valid.ml says.
     auto const withoutGc = validated(self, wasm3.without(Feature::GarbageCollection));
     REQUIRE_FALSE(withoutGc.has_value());
@@ -2579,10 +2577,11 @@ TEST_CASE("Validator.recursionGroupReferencesValidate")
     CHECK(refusal(furtherSupertype) == 5);
 }
 
-TEST_CASE("Validator.functionTypesTheStoreCannotInternAreRefused")
+TEST_CASE("Validator.functionTypesNamingStructsAreRefused")
 {
-    // Until the store interns recursion groups (P20 Task 3), a function type may name only the function
-    // types of the groups before its own; any other is refused, never left for instantiation to trip on.
+    // Until concrete types have their hierarchy by composite kind (P20 Task 4), a function type may name
+    // only function types, of its own recursion group or of those before it; one naming a struct or
+    // array type is refused, never accepted where the spec would reject what it is used for.
     auto const features = FeatureSet::wasm3();
     auto const outcome = [&](ModuleBuilder const& builder) -> std::optional<ValidationErrorCode> {
         auto const result = validated(builder, features);
@@ -2595,14 +2594,18 @@ TEST_CASE("Validator.functionTypesTheStoreCannotInternAreRefused")
     auto namesStruct = ModuleBuilder {};
     namesStruct.typeEntry({ 0x5F, 0x00 }).typeEntry({ 0x60, 0x01, 0x63, 0x00, 0x00 });
     CHECK(outcome(namesStruct) == ValidationErrorCode::UnsupportedGarbageCollection);
-    // (type $f (func (param (ref null $f)))): itself.
+    // (rec (type (func (result (ref 1)))) (type (array i32))): an array type of its own group.
+    auto namesArraySibling = ModuleBuilder {};
+    namesArraySibling.typeEntry({ 0x4E, 0x02, 0x60, 0x00, 0x01, 0x64, 0x01, 0x5E, 0x7F, 0x00 });
+    CHECK(outcome(namesArraySibling) == ValidationErrorCode::UnsupportedGarbageCollection);
+    // (type $f (func (param (ref null $f)))): itself, which the store interns with its group.
     auto namesItself = ModuleBuilder {};
     namesItself.typeEntry({ 0x60, 0x01, 0x63, 0x00, 0x00 });
-    CHECK(outcome(namesItself) == ValidationErrorCode::UnsupportedGarbageCollection);
+    CHECK_FALSE(outcome(namesItself).has_value());
     // (rec (type (func (result (ref 1)))) (type (func))): a later type of its group.
     auto namesSibling = ModuleBuilder {};
     namesSibling.typeEntry({ 0x4E, 0x02, 0x60, 0x00, 0x01, 0x64, 0x01, 0x60, 0x00, 0x00 });
-    CHECK(outcome(namesSibling) == ValidationErrorCode::UnsupportedGarbageCollection);
+    CHECK_FALSE(outcome(namesSibling).has_value());
     // (type $g (func)) (type (func (param (ref $g)))) (type (struct (field (ref null $g)))): valid.
     auto namesEarlierFunction = ModuleBuilder {};
     namesEarlierFunction.type(FuncType {})

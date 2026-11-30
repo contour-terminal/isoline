@@ -236,11 +236,9 @@ inline constexpr auto ValidationErrorTable = std::to_array<ValidationErrorRow>({
       .specMessage = "non-function type",
       .detail = MessageDetail::Index },
     // GC, Isoline's own and temporary: an instruction the validator has no typing rule for yet (until
-    // P20 Task 5), a function type naming a struct or array type or a type of its own recursion group,
-    // which the store cannot intern before it interns recursion groups (until P20 Task 3), or a value
-    // type outside the type section naming a struct or array type, which would count as a subtype of
-    // func until concrete types have their hierarchy by composite kind (until P20 Task 4). Those three
-    // tasks retire the row.
+    // P20 Task 5), or a function type, or a value type outside the type section, naming a struct or
+    // array type, which would count as a subtype of func until concrete types have their hierarchy by
+    // composite kind (until P20 Task 4). Those two tasks retire the row.
     { .code = ValidationErrorCode::UnsupportedGarbageCollection, .specMessage = "unsupported GC construct" },
 });
 

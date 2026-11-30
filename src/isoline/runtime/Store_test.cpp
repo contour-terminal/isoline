@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -1656,6 +1657,21 @@ TEST_CASE("Contract.Store.addGlobalOfItsOwnKind", "[.contract]")
     FAIL("SURVIVED: an i32 global added with an i64 value");
 }
 
+TEST_CASE("Contract.Store.internRecursionGroupInGroupForm", "[.contract]")
+{
+    // A group naming a TypeId the store does not hold yet is not in group form: a reference into the
+    // group must be marked with its position (binary::intraGroupReference()), or it would name whatever
+    // type comes to have that TypeId.
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto const group = std::array { isoline::binary::SubType {
+        .composite = FuncType { .params = { isoline::binary::concreteRef(0, isoline::binary::Nullable::Yes) },
+                                .results = {} } } };
+    std::ignore = store.internRecursionGroup(group);
+    FAIL("SURVIVED: a group naming a type the store does not hold");
+}
+
 TEST_CASE("Contract.Store.grownMemoryKeepsItsTail", "[.contract]")
 {
     // An embedder's memory that drops its tail when it grows breaks ILinearMemory's contract, which the store
@@ -1807,4 +1823,158 @@ TEST_CASE("Contract.Store.bindOnlyWhereRowsAreKept", "[.contract]")
     auto const code = 1;
     store.bindDispatch(function, 0, &code, nullptr);
     FAIL("SURVIVED: a dispatch row bound on a store that omits them");
+}
+
+namespace
+{
+
+/// (rec (type (func (param (ref null $b)))) (type $b (func (result (ref null $a))))) at type index
+/// @p first: two function types naming each other, by their indices in the module.
+constexpr std::array<uint8_t, 12> mutualFunctionsAt(uint8_t first)
+{
+    return { 0x4E, 0x02, 0x60, 0x01, 0x63, static_cast<uint8_t>(first + 1),
+             0x00, 0x60, 0x00, 0x01, 0x63, first };
+}
+
+/// The same two types at each other's positions: (rec (type (func (result (ref null 1))))
+/// (type (func (param (ref null 0))))).
+constexpr auto SwappedMutualFunctions =
+    std::to_array<uint8_t>({ 0x4E, 0x02, 0x60, 0x00, 0x01, 0x63, 0x01, 0x60, 0x01, 0x63, 0x00, 0x00 });
+
+/// (rec (type (func)) (type (func))): two types equal in shape to a bare (func).
+constexpr auto TwoEmptyFunctions = std::to_array<uint8_t>({ 0x4E, 0x02, 0x60, 0x00, 0x00, 0x60, 0x00, 0x00 });
+
+/// (type (func)), without a rec: a recursion group of one.
+constexpr auto EmptyFunction = std::to_array<uint8_t>({ 0x60, 0x00, 0x00 });
+
+/// A module of the type section entries @p entries, in order.
+ModuleBuilder moduleOfTypes(std::initializer_list<std::span<uint8_t const>> entries)
+{
+    auto builder = ModuleBuilder {};
+    for (auto const entry: entries)
+        builder.typeEntry(std::vector(entry.begin(), entry.end()));
+    return builder;
+}
+
+} // namespace
+
+TEST_CASE("Store.twoModulesShareGroupTypeIds")
+{
+    auto limited = LimitedStore { StoreLimits {} };
+    auto& store = limited.store();
+    auto const typesOf = [&](ModuleBuilder const& builder) {
+        auto const instance = limited.instantiate(builder);
+        REQUIRE(instance.has_value());
+        return store.moduleInstance(*instance).types;
+    };
+    // One module declares the group, then (func); another (func), then the group: equal TypeIds position
+    // by position, whatever the type indices.
+    auto const first = typesOf(moduleOfTypes({ mutualFunctionsAt(0), EmptyFunction }));
+    REQUIRE(first.size() == 3);
+    CHECK(first == std::vector<isoline::runtime::TypeId> { 0, 1, 2 });
+    auto const second = typesOf(moduleOfTypes({ EmptyFunction, mutualFunctionsAt(1) }));
+    CHECK(second == std::vector<isoline::runtime::TypeId> { 2, 0, 1 });
+    CHECK(store.typeCount() == 3);
+    // The interned group names its own types by TypeId.
+    auto const& takes = store.type(first[0]);
+    REQUIRE(takes.params.size() == 1);
+    CHECK(takes.params.front().heap.typeIndex == first[1]);
+    auto const& returns = store.type(first[1]);
+    REQUIRE(returns.results.size() == 1);
+    CHECK(returns.results.front().heap.typeIndex == first[0]);
+    // The same types at each other's positions are another group, and so are two types shaped like (func)
+    // in one group: neither shares a TypeId with what came before.
+    CHECK(typesOf(moduleOfTypes({ SwappedMutualFunctions }))
+          == std::vector<isoline::runtime::TypeId> { 3, 4 });
+    CHECK(typesOf(moduleOfTypes({ TwoEmptyFunctions, TwoEmptyFunctions }))
+          == std::vector<isoline::runtime::TypeId> { 5, 6, 5, 6 });
+    CHECK(store.typeCount() == 7);
+}
+
+TEST_CASE("Store.functionTypesWithoutGarbageCollectionKeepTheirIdentity")
+{
+    // Without GC every type is a final function type in a group of its own: equal types share their
+    // TypeId across modules and the host, exactly as call_indirect and import matching compare them.
+    auto limited = LimitedStore { StoreLimits {} };
+    auto& store = limited.store();
+    auto const typeOf = [&](ModuleBuilder const& builder, uint32_t index) {
+        auto validated = isoline::validate::ValidatedModule::load(
+            builder.build(), isoline::FeatureSet::wasm2(), isoline::binary::DecodeLimits {});
+        REQUIRE(validated.has_value());
+        auto executor = isoline::reference::ReferenceInterpreter {};
+        auto const instance = isoline::runtime::instantiate(store, executor, std::move(*validated), {});
+        REQUIRE(instance.has_value());
+        return store.moduleInstance(*instance).types.at(index);
+    };
+    auto const takesI32 = FuncType { .params = { isoline::binary::I32 }, .results = {} };
+    auto one = ModuleBuilder {};
+    one.type(takesI32);
+    auto other = ModuleBuilder {};
+    other.type(FuncType {})
+        .type(FuncType { .params = {}, .results = { isoline::binary::I64 } })
+        .type(takesI32);
+    auto const id = typeOf(one, 0);
+    CHECK(typeOf(other, 2) == id);
+    CHECK(typeOf(other, 0) != id);
+    CHECK(store.findType(takesI32) == id);
+    auto const host = store.addHostFunction(takesI32, isoline::runtime::makeHostFunction(NoHost));
+    REQUIRE(host.has_value());
+    CHECK(store.function(*host).typeId == id);
+    CHECK(store.internType(FuncType {}) == typeOf(other, 0));
+    // A type one module names by its TypeId is the same type in every module.
+    auto const& subType = store.subType(id);
+    CHECK(subType.finality == isoline::binary::Finality::Final);
+    CHECK_FALSE(subType.supertype.has_value());
+}
+
+TEST_CASE("Store.groupChargesTypeUnits")
+{
+    using isoline::binary::ArrayType;
+    using isoline::binary::FieldType;
+    using isoline::binary::StructType;
+    using isoline::binary::SubType;
+    // A struct type costs 1 + its fields, an array type 2, a function type 1 + its params and results.
+    auto const structure = SubType { .composite = StructType { .fields = std::vector(3, FieldType {}) } };
+    auto const array = SubType { .composite = ArrayType {} };
+    auto const function = SubType { .composite = FuncType { .params = { isoline::binary::I32 },
+                                                            .results = { isoline::binary::I32 } } };
+    CHECK(Store::typeUnits(structure) == 4);
+    CHECK(Store::typeUnits(array) == 2);
+    CHECK(Store::typeUnits(function) == 3);
+    auto const group = std::vector { structure, array, function };
+    CHECK(Store::typeUnits(group) == 9);
+
+    // A new group charges all its types at once; a group the store holds already charges nothing.
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits { .maxTypes = 10 }, StoreServices { .allocator = allocator } };
+    auto const interned = store.internRecursionGroup(group);
+    REQUIRE(interned.has_value());
+    CHECK(*interned == 0);
+    CHECK(store.typeCount() == 3);
+    CHECK(store.used(Limit::Types) == 9);
+    CHECK(store.internRecursionGroup(group) == interned);
+    CHECK(store.findRecursionGroup(group) == interned);
+    CHECK(store.used(Limit::Types) == 9);
+    // What fits is added; a group past what is left is refused whole, the store's types as they were.
+    auto const empty = std::vector { SubType { .composite = StructType {} } };
+    CHECK(store.internRecursionGroup(empty) == 3U);
+    CHECK(store.used(Limit::Types) == 10);
+    auto const pair = std::vector { array, array };
+    CHECK(store.internRecursionGroup(pair) == std::unexpected { LimitExceeded { Limit::Types } });
+    CHECK(store.findRecursionGroup(pair) == std::nullopt);
+    CHECK(store.typeCount() == 4);
+    CHECK(store.used(Limit::Types) == 10);
+
+    // Instantiation charges a module's groups the same way, before it interns any.
+    auto limited = LimitedStore { StoreLimits { .maxTypes = 5 } };
+    // (rec (type (struct (field i32) (field i32) (field i32))) (type (array i32))): 4 + 2 units.
+    constexpr auto Aggregates = std::to_array<uint8_t>(
+        { 0x4E, 0x02, 0x5F, 0x03, 0x7F, 0x00, 0x7F, 0x00, 0x7F, 0x00, 0x5E, 0x7F, 0x00 });
+    auto const builder = moduleOfTypes({ Aggregates });
+    CHECK(limitOf(limited.instantiate(builder)) == LimitExceeded { Limit::Types });
+    CHECK(limited.store().typeCount() == 0);
+    auto roomy = LimitedStore { StoreLimits { .maxTypes = 6 } };
+    REQUIRE(roomy.instantiate(builder).has_value());
+    CHECK(roomy.store().used(Limit::Types) == 6);
+    CHECK(roomy.store().typeCount() == 2);
 }

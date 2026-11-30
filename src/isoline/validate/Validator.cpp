@@ -1492,7 +1492,7 @@ namespace
                     binary::forEachCompositeTypeIndex(type,
                                                       [&](uint32_t named) { checkNamed(named, visible); });
                     if (result && binary::asFuncType(type) != nullptr)
-                        result = checkInternable(type, group);
+                        result = checkNamesFunctionTypesOnly(type);
                     if (!result)
                         return moduleError(result.error());
                 }
@@ -1501,18 +1501,19 @@ namespace
             return {};
         }
 
-        /// Checks that the store can intern function type @p type of @p group: until it interns
-        /// recursion groups (P20 Task 3), it interns function types one by one, each naming only the
-        /// function types before its group.
-        [[nodiscard]] Check checkInternable(binary::SubType const& type,
-                                            binary::RecursionGroup const& group) const
+        /// Checks that function type @p type names function types only: until concrete types have their
+        /// hierarchy by composite kind (P20 Task 4), a struct or array type would count as a subtype of
+        /// func, so a function type naming one is refused as unsupported, never accepted where the spec
+        /// rejects it. It may name any type of its own group and of the groups before it, as the store
+        /// interns whole recursion groups.
+        [[nodiscard]] Check checkNamesFunctionTypesOnly(binary::SubType const& type) const
         {
-            auto internable = true;
+            auto namesFunctionsOnly = true;
             binary::forEachCompositeTypeIndex(type, [&](uint32_t named) {
-                internable =
-                    internable && named < group.first && binary::asFuncType(module().types[named]) != nullptr;
+                namesFunctionsOnly =
+                    namesFunctionsOnly && binary::asFuncType(module().types[named]) != nullptr;
             });
-            return check(internable, ValidationErrorCode::UnsupportedGarbageCollection);
+            return check(namesFunctionsOnly, ValidationErrorCode::UnsupportedGarbageCollection);
         }
 
         [[nodiscard]] std::expected<void, ValidationError> checkImports()

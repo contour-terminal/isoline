@@ -781,18 +781,19 @@ class TypeArena
     [[nodiscard]] std::expected<InstanceTypeId, TypeLimitError> substitutedInstance(
         std::vector<NamedExtern> exports, ResourceSubstitution const& substitution);
 
-    /// Interns a core type of the arena's canonical space: a structurally equal one already held is
-    /// returned instead of a new one, so equal ids are exactly equivalent types.
+    /// Interns a recursion group of core types in the arena's canonical space, iso-recursively: an equal
+    /// group already held is returned instead of a new one, so equal ids are exactly equivalent types.
     ///
-    /// Precondition (checked): every concrete type index in @p type is a CoreFunctionTypeId value the
-    /// arena returned, as a section's types rewritten in order are.
-    /// @param type The type, its concrete references in the arena's ids.
-    /// @return Its id.
-    /// @throws std::bad_alloc When the type cannot be stored.
-    [[nodiscard]] CoreFunctionTypeId intern(isoline::binary::SubType type);
+    /// Precondition (checked): every concrete type index in @p form is a CoreFunctionTypeId value the
+    /// arena returned, or a reference into the group (binary::intraGroupReference()) to a position
+    /// within it, as binary::groupForm() writes a section's group once its earlier types are interned.
+    /// @param form The group's types, in order, in group form.
+    /// @return The id of its first type; the group's other types follow it in order.
+    /// @throws std::bad_alloc When the group cannot be stored.
+    [[nodiscard]] CoreFunctionTypeId internGroup(std::vector<isoline::binary::SubType> form);
 
     /// Interns a core function type as a final one with no supertype, alone in its recursion group, as
-    /// intern(SubType) does.
+    /// internGroup() does.
     /// @param type The function type, its concrete references in the arena's ids.
     /// @return Its id.
     /// @throws std::bad_alloc When the type cannot be stored.
@@ -807,8 +808,8 @@ class TypeArena
     /// @return The count.
     [[nodiscard]] std::size_t coreFunctionTypeCount() const noexcept { return _coreFunctions.size(); }
 
-    /// The core types the arena holds, by id: a type section, each type alone in its recursion group and
-    /// each concrete reference to an earlier type, as binary::jointCanonicalTypeIds() reads one.
+    /// The core types the arena holds, by id, and their recursion groups: a type section, each concrete
+    /// reference below its group's end, as binary::jointCanonicalTypeIds() reads one.
     /// @return The section, valid until the arena interns another type.
     [[nodiscard]] isoline::binary::TypeSection coreTypeSection() const noexcept
     {
@@ -948,9 +949,10 @@ class TypeArena
     std::vector<ComponentTypeInfo> _components;
     std::vector<InstanceTypeInfo> _instances;
     std::vector<ResourceTypeInfo> _resources;
-    std::vector<isoline::binary::SubType> _coreFunctions;            ///< By CoreFunctionTypeId.
-    std::map<isoline::binary::SubType, uint32_t> _coreFunctionIndex; ///< Each core type's id.
-    std::vector<isoline::binary::RecursionGroup> _coreGroups;        ///< One group per core type.
+    std::vector<isoline::binary::SubType> _coreFunctions;     ///< By CoreFunctionTypeId.
+    std::vector<isoline::binary::RecursionGroup> _coreGroups; ///< The groups of the types.
+    std::map<std::vector<isoline::binary::SubType>, uint32_t>
+        _coreGroupIndex; ///< Each group form's first id.
     std::vector<CoreModuleTypeInfo> _coreModules;
     std::vector<CoreInstanceTypeInfo> _coreInstances;
 };

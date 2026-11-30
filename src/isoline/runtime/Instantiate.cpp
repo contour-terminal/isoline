@@ -18,6 +18,7 @@
 #include <vector>
 
 #include <isoline/binary/Module.hpp>
+#include <isoline/binary/TypeCanon.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Abrupt.hpp>
@@ -47,10 +48,6 @@ namespace
 
     /// The outcome of one step of instantiation.
     using Step = std::expected<void, InstantiationError>;
-
-    /// The TypeId of a struct or array type, which the store does not intern until it interns
-    /// recursion groups: no function, table or global of the store has it, so nothing matches it.
-    constexpr auto NotInterned = std::numeric_limits<TypeId>::max();
 
     /// The limits of an entity of declared limits @p declared whose current size is @p currentSize: the
     /// limits of its type in the store, which matches imports by validate::limitsMatch().
@@ -172,67 +169,62 @@ namespace
 
         /// Finds the TypeId each of the module's types has in the store, or will get once
         /// internTypes() interns it, without interning any: a failed instantiation leaves the store's
-        /// types as they were. A type not interned yet gets the next free TypeId, as internType()
-        /// will hand them out in type order; types equal in store form share one, as the store interns
-        /// function types by structure until it interns recursion groups (P20 Task 3). Such an id
-        /// names no function, table or global of the store yet, so nothing an import binds to
-        /// matches it, as nothing in the store has that type. Validation lets a function type name only
-        /// the function types before its group, so each one's store form is known when it is reached.
+        /// types as they were. The store interns whole recursion groups (Store::internRecursionGroup()),
+        /// so a group not interned yet gets the next free TypeIds, as the store will hand them out in
+        /// group order, and equal groups of the module share them. Such an id names no function, table
+        /// or global of the store yet, so nothing an import binds to matches it, as nothing in the store
+        /// has that type. Validation lets a type name only its own group and the groups before it, so
+        /// each group's form is known when it is reached.
         void resolveTypes()
         {
             auto next = _store.typeCount();
-            // The function types the module adds to the store, in store form, each with its TypeId.
-            auto added = std::map<binary::FuncType, TypeId> {};
+            // The groups the module adds to the store, in group form, each with its first TypeId.
+            auto added = std::map<std::vector<binary::SubType>, TypeId> {};
             _types.reserve(module().types.size());
-            for (auto const& type: module().types)
+            for (auto const& group: module().recursionGroups)
             {
-                auto const* const function = binary::asFuncType(type);
-                if (function == nullptr)
+                auto form = groupForm(group);
+                auto first = _store.findRecursionGroup(form);
+                if (!first)
                 {
-                    _types.push_back(NotInterned);
-                    continue;
+                    auto const [entry, isNew] = added.try_emplace(std::move(form), next);
+                    if (isNew)
+                    {
+                        next += group.count;
+                        _newTypeUnits += Store::typeUnits(entry->first);
+                    }
+                    first = entry->second;
                 }
-                auto stored = storeForm(*function);
-                if (auto const found = _store.findType(stored))
-                {
-                    _types.push_back(*found);
-                    continue;
-                }
-                auto const [entry, isNew] = added.try_emplace(std::move(stored), next);
-                if (isNew)
-                {
-                    ++next;
-                    _newTypeUnits += Store::typeUnits(entry->first);
-                }
-                _types.push_back(entry->second);
+                for (auto const position: std::views::iota(uint32_t { 0 }, group.count))
+                    _types.push_back(*first + position);
             }
         }
 
-        /// Interns the module's types, once linking and allocation have succeeded; each gets the
-        /// TypeId resolveTypes() found for it.
+        /// Interns the module's recursion groups, once linking and allocation have succeeded; each gets
+        /// the TypeIds resolveTypes() found for it.
         void internTypes()
         {
-            for (auto const index:
-                 std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(module().types.size())))
+            for (auto const& group: module().recursionGroups)
             {
-                auto const* const function = binary::asFuncType(module().types[index]);
-                if (function == nullptr)
-                    continue;
                 // Interned outside the check: a check only reads.
-                auto const interned = _store.internType(storeForm(*function));
-                Require(interned == _types[index]);
+                auto const interned = _store.internRecursionGroup(groupForm(group));
+                Require(interned.has_value());
+                Require(group.count == 0 || *interned == _types.at(group.first));
             }
+        }
+
+        /// Recursion group @p group of the module in group form (binary::groupForm()), every reference
+        /// before it rewritten to its TypeId.
+        [[nodiscard]] std::vector<binary::SubType> groupForm(binary::RecursionGroup const& group) const
+        {
+            return binary::groupForm(
+                module().types, group, [this](uint32_t index) { return _types.at(index); });
         }
 
         /// @p type with a concrete type index rewritten to its TypeId.
         [[nodiscard]] binary::ValueType storeForm(binary::ValueType const& type) const
         {
             return binary::mapTypeIndex(type, [this](uint32_t index) { return _types.at(index); });
-        }
-
-        [[nodiscard]] binary::FuncType storeForm(binary::FuncType const& type) const
-        {
-            return binary::mapTypeIndices(type, [this](uint32_t index) { return _types.at(index); });
         }
 
         [[nodiscard]] binary::TableType storeForm(binary::TableType type) const

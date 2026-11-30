@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/binary/TypeCanon.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/meta/EnumRows.hpp>
@@ -246,36 +247,80 @@ Store::Store(StoreLimits limits, StoreServices services):
     Require(_roundingMode != nullptr);
 }
 
-TypeId Store::internType(binary::FuncType type)
+std::expected<TypeId, LimitExceeded> Store::internRecursionGroup(std::span<binary::SubType const> group)
 {
     requireUnobserved();
-    auto const named = [this](binary::ValueType const& value) {
-        return !binary::isConcreteRef(value) || value.heap.typeIndex < _types.size();
-    };
-    Require(std::ranges::all_of(type.params, named) && std::ranges::all_of(type.results, named));
-    if (auto const found = findType(type))
-        return *found;
     auto const next = typeCount();
-    Require(next < std::numeric_limits<TypeId>::max());
-    auto const units = typeUnits(type);
-    Require(units <= _limits.maxTypes - _typeUnits);
-    auto const entry = _typeIds.emplace(std::move(type), next).first;
-    _types.push_back(&entry->first);
+    auto const count = static_cast<uint64_t>(group.size());
+    auto const inGroupForm = [&](binary::SubType const& type) {
+        auto named = true;
+        binary::forEachTypeIndex(type, [&](uint32_t reference) {
+            named = named
+                    && (reference < binary::IntraGroupReferenceMark
+                            ? reference < next
+                            : (reference & ~binary::IntraGroupReferenceMark) < count);
+        });
+        return named;
+    };
+    Require(std::ranges::all_of(group, inGroupForm));
+    if (auto const found = _groups.find(group); found != _groups.end())
+        return found->second.first;
+    auto const units = typeUnits(group);
+    if (units > _limits.maxTypes - used(Limit::Types))
+        return std::unexpected { LimitExceeded { .limit = Limit::Types } };
+    // TypeIds stay below the mark, so a reference in group form is a TypeId or a position, never both.
+    Require(count < binary::IntraGroupReferenceMark - next);
+    auto const entry =
+        _groups
+            .emplace(std::vector(group.begin(), group.end()),
+                     InternedGroup { .first = next, .types = binary::resolveGroupForm(group, next) })
+            .first;
+    for (auto const& type: entry->second.types)
+        _types.push_back(&type);
     _typeUnits += units;
     return next;
 }
 
-uint64_t Store::typeUnits(binary::FuncType const& type) noexcept
+std::optional<TypeId> Store::findRecursionGroup(std::span<binary::SubType const> group) const
 {
-    return 1 + uint64_t { type.params.size() } + uint64_t { type.results.size() };
+    auto const found = _groups.find(group);
+    if (found == _groups.end())
+        return std::nullopt;
+    return found->second.first;
+}
+
+TypeId Store::internType(binary::FuncType type)
+{
+    auto const function = binary::SubType { .composite = std::move(type) };
+    auto const interned = internRecursionGroup(std::span(&function, 1));
+    Require(interned.has_value());
+    return *interned;
 }
 
 std::optional<TypeId> Store::findType(binary::FuncType const& type) const
 {
-    auto const entry = _typeIds.find(type);
-    if (entry == _typeIds.end())
-        return std::nullopt;
-    return entry->second;
+    auto const function = binary::SubType { .composite = type };
+    return findRecursionGroup(std::span(&function, 1));
+}
+
+uint64_t Store::typeUnits(binary::SubType const& type) noexcept
+{
+    auto const slots = [](binary::CompositeType const& composite) -> uint64_t {
+        if (auto const* const function = std::get_if<binary::FuncType>(&composite))
+            return uint64_t { function->params.size() } + uint64_t { function->results.size() };
+        if (auto const* const structure = std::get_if<binary::StructType>(&composite))
+            return uint64_t { structure->fields.size() };
+        return 1; // An array type's element type.
+    };
+    return 1 + slots(type.composite);
+}
+
+uint64_t Store::typeUnits(std::span<binary::SubType const> group) noexcept
+{
+    auto units = uint64_t { 0 };
+    for (auto const& type: group)
+        units += typeUnits(type);
+    return units;
 }
 
 TypeId Store::typeCount() const noexcept
@@ -288,11 +333,12 @@ std::expected<FuncAddr, LimitExceeded> Store::addHostFunction(binary::FuncType t
 {
     requireUnobserved();
     Require(function != nullptr);
-    if (!findType(type) && typeUnits(type) > _limits.maxTypes - used(Limit::Types))
-        return std::unexpected { LimitExceeded { .limit = Limit::Types } };
-    auto const typeId = internType(std::move(type));
+    auto const ofItsOwn = binary::SubType { .composite = std::move(type) };
+    auto const typeId = internRecursionGroup(std::span(&ofItsOwn, 1));
+    if (!typeId)
+        return std::unexpected { typeId.error() };
     return addFunction(FunctionInstance {
-        .typeId = typeId, .moduleInstance = 0, .codeIndex = 0, .host = std::move(function) });
+        .typeId = *typeId, .moduleInstance = 0, .codeIndex = 0, .host = std::move(function) });
 }
 
 FuncAddr Store::addModuleFunction(TypeId typeId, uint32_t moduleInstance, uint32_t codeIndex)

@@ -38,6 +38,7 @@ using isoline::binary::I64;
 using isoline::binary::Limits;
 using isoline::binary::MemoryType;
 using isoline::binary::Mutability;
+using isoline::binary::RecursionGroup;
 using isoline::binary::SubType;
 using isoline::binary::TableType;
 using isoline::binary::testing::ModuleBuilder;
@@ -72,6 +73,10 @@ concept DescribesWhenTemporary = requires(T&& module) {
 /// Whether a module of reference type @p T reads its type section.
 template <typename T>
 concept ReadsTypes = requires(T&& module) { std::forward<T>(module).types(); };
+
+/// Whether a module of reference type @p T reads its recursion groups.
+template <typename T>
+concept ReadsRecursionGroups = requires(T&& module) { std::forward<T>(module).recursionGroups(); };
 
 /// A copy of @p module, as an embedder hands a module to another owner.
 Module copyOf(Module const& module)
@@ -291,7 +296,13 @@ TEST_CASE("Module.typesAreItsTypeSection")
     CHECK(types[1] == SubType { .composite = FuncType { .params = {}, .results = { I64 } } });
     REQUIRE(module.imports().size() == 1);
     CHECK(typeAs<FuncType const*>(module.imports()[0].type) == isoline::binary::asFuncType(types[1]));
+    // Without GC every type is a recursion group of its own.
+    CHECK(std::ranges::equal(module.recursionGroups(),
+                             std::vector { RecursionGroup { .first = 0, .count = 1 },
+                                           RecursionGroup { .first = 1, .count = 1 } }));
     // A temporary's span would dangle, so only an lvalue reads it.
     STATIC_CHECK(ReadsTypes<Module const&>);
     STATIC_CHECK_FALSE(ReadsTypes<Module>);
+    STATIC_CHECK(ReadsRecursionGroups<Module const&>);
+    STATIC_CHECK_FALSE(ReadsRecursionGroups<Module>);
 }
