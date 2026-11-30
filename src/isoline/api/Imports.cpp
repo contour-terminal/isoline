@@ -47,9 +47,10 @@ namespace
 
     /// Whether a value of @p actual type may be a subtype of @p required, one of them or both naming a
     /// concrete type, as far as it shows without a store: both references, no null where none is allowed,
-    /// and an abstract side of a hierarchy concrete types live in (CompositeTopTable's tops), above them
-    /// when required, below them (its bottom) when given. On concrete types on both sides, and on a
-    /// concrete type's composite kind, only a store decides.
+    /// and an abstract side that some composite kind's concrete types lie below when required (on the walk
+    /// up from a CompositeTopTable heap: func; struct, array, eq or any; never i31), or the bottom of a
+    /// hierarchy they live in when given. On concrete types on both sides, and on a concrete type's
+    /// composite kind, only a store decides.
     [[nodiscard]] bool concreteMayFit(binary::ValueType const& actual,
                                       binary::ValueType const& required) noexcept
     {
@@ -60,11 +61,18 @@ namespace
         auto const actualConcrete = binary::isConcreteRef(actual);
         if (actualConcrete && binary::isConcreteRef(required))
             return true;
-        auto const& abstract = validate::heapRow((actualConcrete ? required : actual).heap.kind);
-        auto const holdsConcreteTypes = std::ranges::any_of(
-            validate::CompositeTopTable, [&](auto const& row) { return row.top == abstract.top; });
-        auto const isBottom = abstract.rank == validate::HeapRank::Bottom;
-        return holdsConcreteTypes && (actualConcrete ? !isBottom : isBottom);
+        auto const reference = [](binary::AbstractHeapType kind) {
+            return binary::ValueType { .kind = binary::ValueKind::Ref,
+                                       .nullable = binary::Nullable::No,
+                                       .heap = { .kind = kind } };
+        };
+        auto const abstract = (actualConcrete ? required : actual).heap.kind;
+        return std::ranges::any_of(validate::CompositeTopTable, [&](validate::CompositeTopRow const& row) {
+            if (actualConcrete)
+                return validate::isAbstractSubtype(reference(row.heap), reference(abstract));
+            auto const& given = validate::heapRow(abstract);
+            return given.rank == validate::HeapRank::Bottom && given.top == row.top;
+        });
     }
 
     /// Whether a global of @p actual type fits an import requiring @p required: the same mutability, and

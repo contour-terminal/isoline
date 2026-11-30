@@ -396,6 +396,13 @@ TEST_CASE("Imports.concreteGlobalOnOneSideChecksWhatShows")
         { .name = "struct",
           .required = abstract(AbstractHeapType::None, Nullable::Yes),
           .linkage = Linkage::Unsatisfied },
+        // eq lies above struct and array types; no concrete type lies below i31.
+        { .name = "struct",
+          .required = abstract(AbstractHeapType::Eq, Nullable::Yes),
+          .linkage = Linkage::Satisfied },
+        { .name = "struct",
+          .required = abstract(AbstractHeapType::I31, Nullable::Yes),
+          .linkage = Linkage::Unsatisfied },
         { .name = "struct",
           .required = abstract(AbstractHeapType::Any, Nullable::No),
           .linkage = Linkage::Unsatisfied },
