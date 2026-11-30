@@ -3,10 +3,13 @@
 
 #include <cstdint>
 #include <expected>
+#include <memory_resource>
+#include <vector>
 
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/intermediate/Interruption.hpp>
+#include <isoline/compiler/intermediate/PolledGrowth.hpp>
 
 namespace isoline::compiler
 {
@@ -60,6 +63,17 @@ class CancellationPoll
     [[nodiscard]] std::expected<void, CompileError> step(uint64_t units) noexcept
     {
         if (_poll.take(units) == intermediate::WalkControl::Continue)
+            return {};
+        return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
+    }
+
+    /// Grows each of @p pools ahead of its appends, the copies and frees counted (intermediate::growAhead()).
+    /// @param pools What a phase appends to as it works.
+    /// @return Nothing; or Cancelled, once a question asked during a growth was answered so.
+    template <typename... Elements>
+    [[nodiscard]] std::expected<void, CompileError> growAhead(std::pmr::vector<Elements>&... pools)
+    {
+        if ((... && (intermediate::growAhead(pools, _poll) == intermediate::WalkControl::Continue)))
             return {};
         return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
     }

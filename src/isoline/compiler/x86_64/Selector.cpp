@@ -243,6 +243,7 @@ namespace
             _memory { context.memory },
             _machine { context.memory },
             _writer { _machine, machine::BlockId { 0 } },
+            _growth { &context.interruption },
             _definition(function.valueCount(), intermediate::Unnumbered, &_memory),
             _uses(function.valueCount(), 0, &_memory),
             _addressUses(function.valueCount(), 0, &_memory),
@@ -750,6 +751,8 @@ namespace
                         return polled;
                     if (_coverage[index] == Coverage::Folded || isFoldedConstant(index))
                         continue;
+                    if (_machine.growAhead(_writer.block(), _growth) == intermediate::WalkControl::Stop)
+                        return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
                     auto const& row = _table[_rows[index]];
                     ++_statistics.hits[static_cast<std::size_t>(row.row)];
                     emitRow(row, index);
@@ -1147,6 +1150,9 @@ namespace
         std::pmr::memory_resource& _memory;
         machine::MachineFunction _machine;
         Writer _writer;
+        /// The machine function's growth, polled ahead of each instruction's emission
+        /// (MachineFunction::growAhead()).
+        intermediate::InterruptionPoll _growth;
         std::pmr::vector<uint32_t> _definition;  ///< Per value, its defining instruction, or Unnumbered.
         std::pmr::vector<uint32_t> _uses;        ///< Per value, its operand uses.
         std::pmr::vector<uint32_t> _addressUses; ///< Per value, its uses read only as an address.

@@ -10,6 +10,7 @@
 #include <utility>
 #include <variant>
 
+#include <isoline/compiler/intermediate/PolledGrowth.hpp>
 #include <isoline/meta/Check.hpp>
 
 namespace isoline::compiler::machine
@@ -124,6 +125,15 @@ uint32_t MachineFunction::append(BlockId block, uint16_t opcode, std::span<Machi
         .opcode = opcode, .operands = PoolRange { .begin = begin, .count = narrow(operands.size()) } });
     _blocks[std::to_underlying(block)].instructions.push_back(index);
     return index;
+}
+
+intermediate::WalkControl MachineFunction::growAhead(BlockId block, intermediate::InterruptionPoll& poll)
+{
+    using intermediate::WalkControl;
+    if (intermediate::growAhead(_instructions, poll) == WalkControl::Stop
+        || intermediate::growAhead(_operands, poll) == WalkControl::Stop)
+        return WalkControl::Stop;
+    return intermediate::growAhead(_blocks[std::to_underlying(block)].instructions, poll);
 }
 
 std::span<uint32_t const> MachineFunction::instructions(BlockId block) const noexcept

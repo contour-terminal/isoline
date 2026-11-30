@@ -19,6 +19,7 @@
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
+#include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
 #include <isoline/compiler/translation/NumericRules.hpp>
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
 #include <isoline/compiler/x86_64/Selector.hpp>
@@ -1193,6 +1194,55 @@ TEST_CASE("Selector.stopsWhenCancelled")
         auto const selected = selector.select(*translated->function, context);
         REQUIRE_FALSE(selected.has_value());
         CHECK(selected.error().code == isoline::compiler::CompileErrorCode::Cancelled);
+    }
+}
+
+TEST_CASE("Selector.pollsWhileItsMachineFunctionGrows")
+{
+    // A function of 64 loads: far too little work for selection's own count to ask anything (an interval of
+    // 65'536 units), yet its machine function's pools grow as it is emitted. Each growth is polled
+    // (MachineFunction::growAhead()): under an interruption that asks at every step, the first one stops the
+    // selection. Unpolled, as std::vector grows, the selection would finish.
+    auto body = Bytes {};
+    for ([[maybe_unused]] auto const load: std::views::iota(0, 64))
+    {
+        auto const access = code({ localGet(2), memoryAccess(0x28, 2, 0), { 0x1A } });
+        body.insert(body.end(), access.begin(), access.end());
+    }
+    auto const translated = isoline::compiler::translation::testing::translateOf(
+        moduleOf(isoline::binary::I32, isoline::binary::I32, body));
+    REQUIRE(translated->function.has_value());
+    auto const options = SelectionOptions {};
+    auto const target = isoline::compiler::x86_64::X64Target::create(
+        isoline::compiler::x86_64::testing::descriptionOf(options));
+    REQUIRE(target.has_value());
+    auto const config =
+        isoline::compiler::CompileConfig { isoline::compiler::x86_64::testing::descriptionOf(options),
+                                           isoline::runtime::ExecutionMode::Production,
+                                           SpectreGuard::Enabled };
+    for (auto const& [continues, finished]:
+         { std::pair { uint64_t { 1'000'000 }, true }, std::pair { uint64_t { 0 }, false } })
+    {
+        INFO("Stop after " << continues << " questions");
+        auto const interruption =
+            isoline::compiler::intermediate::testing::StoppingInterruption { continues, 1 };
+        auto const context = isoline::compiler::machine::SelectionContext { .config = config,
+                                                                            .module = *translated->module,
+                                                                            .codeIndex = 0,
+                                                                            .importedFunctions = 0,
+                                                                            .interruption = interruption,
+                                                                            .memory = translated->memory };
+        auto selector =
+            isoline::compiler::x86_64::Selector { options.features, target->conventions(), SelectionTable };
+        auto const selected = selector.select(*translated->function, context);
+        CHECK(interruption.questions() > 0);
+        CHECK(selected.has_value() == finished);
+        if (!finished)
+        {
+            REQUIRE_FALSE(selected.has_value());
+            CHECK(selected.error().code == isoline::compiler::CompileErrorCode::Cancelled);
+            CHECK(interruption.questions() == 1);
+        }
     }
 }
 

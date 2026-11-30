@@ -20,6 +20,7 @@
 #include <isoline/binary/BodyUnits.hpp>
 #include <isoline/binary/BranchHints.hpp>
 #include <isoline/binary/Opcode.hpp>
+#include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
@@ -390,6 +391,9 @@ namespace
         uint64_t _frameCost;
         std::pmr::memory_resource& _memory;
         Function _function;
+        /// The cancellation, as the function's growth polls it (Function::growAhead()).
+        CancellationInterruption _interruption;
+        intermediate::InterruptionPoll _growth; ///< The function's growth, polled every instruction read.
         Builder _builder;
         std::pmr::vector<ValueId> _stack;
         std::pmr::vector<ValueId> _locals;
@@ -447,6 +451,8 @@ namespace
         _frameCost { input.module.frameCost(input.codeIndex) },
         _memory { memory },
         _function { memory },
+        _interruption { input.cancellation },
+        _growth { &_interruption },
         _builder { _function },
         _stack(&memory),
         _locals(&memory),
@@ -500,6 +506,8 @@ namespace
                     return refusal(CompileErrorCode::Cancelled, _input.codeIndex);
                 _nextCancellationPoll = work + CancellationInterval;
             }
+            if (_function.growAhead(_growth) == intermediate::WalkControl::Stop)
+                return refusal(CompileErrorCode::Cancelled, _input.codeIndex);
             if (_reach == Reach::Unreachable)
                 index = skipDeadCode(index);
             auto const& instruction = _body[index];

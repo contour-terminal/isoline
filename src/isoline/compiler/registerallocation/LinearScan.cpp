@@ -420,7 +420,10 @@ namespace
                 _blockStart = _layout.start(slot);
                 for (auto const instruction: _function.instructions(_layout.block(slot)))
                 {
-                    if (auto polled = _poll.step(1); !polled)
+                    if (auto polled = _poll.step(1).and_then([&] {
+                            return _poll.growAhead(_uses, _fixed, _trims, _facts.copiesIn, _facts.copiesOut);
+                        });
+                        !polled)
                         return std::unexpected { polled.error() };
                     if (!readInstruction(instruction))
                         return refused();
@@ -844,8 +847,8 @@ namespace
                 (*_holdings).emplace_back();
         }
 
-        /// Leaves what the registers hold to the function arena instead of freeing it node by node: for a
-        /// scan whose compile was cancelled, whose arena gives it back whole.
+        /// Leaves what the registers hold to the function arena instead of freeing it node by node: the arena
+        /// gives it back whole once the function's compile ends, however it ends.
         void abandonHoldings() noexcept { _holdings.abandon(); }
 
         /// Runs the scan to its end: queues each register's first child, each counted on a poll (a push onto
@@ -1352,7 +1355,7 @@ namespace
         intermediate::IInterruption const& _interruption;
         std::pmr::vector<Child> _children;
         std::pmr::vector<std::pair<uint32_t, uint32_t>> _queue; ///< (first live position, child), a min-heap.
-        /// Per register index; abandoned by a cancelled allocation (abandonHoldings()).
+        /// Per register index; abandoned by every allocation (abandonHoldings()).
         Abandonable<std::pmr::vector<Holding>> _holdings;
         std::pmr::vector<uint32_t> _hints; ///< Per virtual register, the register index it last took.
         std::size_t _childBound = 0;
@@ -2030,18 +2033,24 @@ std::expected<FrameLayout, CompileError> LinearScanAllocator::allocate(
     if (!order)
         return std::unexpected { order.error() };
     auto none = NoLiveInCharge {};
-    auto const live = machine::computeLiveIntervals(
-        function, *order, *loops, _limits, interruption, memory, _charge != nullptr ? *_charge : none);
-    if (!live)
-        return std::unexpected { live.error() };
-    auto const layout = Layout { *order, *live, *loops, memory };
-    auto const facts = FactsReader { function, target, *live, layout, interruption, memory }.read();
+    // The intervals go back with the function arena's chunks, as the scan's holdings do: destroyed interval
+    // by interval at the cap, they took tens of milliseconds with no poll before the encoder's first (P5 Task
+    // 19).
+    auto liveOrRefusal =
+        Abandonable<std::expected<LiveIntervals, CompileError>> { machine::computeLiveIntervals(
+            function, *order, *loops, _limits, interruption, memory, _charge != nullptr ? *_charge : none) };
+    liveOrRefusal.abandon();
+    if (!*liveOrRefusal)
+        return std::unexpected { (*liveOrRefusal).error() };
+    auto const& live = **liveOrRefusal;
+    auto const layout = Layout { *order, live, *loops, memory };
+    auto const facts = FactsReader { function, target, live, layout, interruption, memory }.read();
     if (!facts)
         return std::unexpected { facts.error() };
 
     auto scan = Scan { function, target, *facts, layout, interruption, memory };
-    // Everything from the scan on, so that one place sees every way it ends: a cancelled allocation, from
-    // the scan's own polls or any after it, abandons what the registers hold to the function arena.
+    // Everything from the scan on, so that one place sees every way it ends: the allocation, from the scan's
+    // own polls or any after it, abandons what the registers hold to the function arena.
     auto const allocated = [&]() -> std::expected<FrameLayout, CompileError> {
         enterPhase(_work, AllocationPhase::Scan);
         auto ran = scan.run();
@@ -2056,14 +2065,16 @@ std::expected<FrameLayout, CompileError> LinearScanAllocator::allocate(
                                            .frameCost = frameCost,
                                            .facts = *facts,
                                            .layout = layout,
-                                           .live = *live,
+                                           .live = live,
                                            .order = *order,
                                            .poll = poll,
                                            .memory = memory,
                                            .work = _work });
     }();
-    if (!allocated && allocated.error().code == CompileErrorCode::Cancelled)
-        scan.abandonHoldings();
+    // However it ends, the registers' trees of held ranges go back with the function arena's chunks:
+    // destroyed node by node, millions of them at the cap, they would take over 100 ms with no poll between
+    // the allocation's last question and the encoder's first (P5 Task 19), or past a cancellation.
+    scan.abandonHoldings();
     return allocated;
 }
 

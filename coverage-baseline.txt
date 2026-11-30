@@ -650,6 +650,7 @@ src/isoline/compiler/intermediate/Interruption.hpp        100.00 100.00
 src/isoline/compiler/intermediate/MemoryStretches.cpp     100.00 100.00
 src/isoline/compiler/intermediate/MemoryStretches.hpp     100.00 -
 src/isoline/compiler/intermediate/Operation.hpp           97.26 93.75
+src/isoline/compiler/intermediate/PolledGrowth.hpp        100.00 90.00
 src/isoline/compiler/intermediate/Printer.cpp             100.00 95.23
 src/isoline/compiler/intermediate/Verifier.cpp            99.74 96.18
 src/isoline/compiler/intermediate/Verifier.hpp            100.00 100.00

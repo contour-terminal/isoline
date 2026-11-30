@@ -63,14 +63,17 @@ namespace
             for (auto const blockIndex: std::views::iota(uint32_t { 0 }, _function.blockCount()))
             {
                 auto const& block = _function.block(BlockId { blockIndex });
+                // Counted per instruction, not per block: one block may hold millions (P5 Task 19).
                 for (auto const index: block.instructions)
                 {
+                    if (auto polled = poll.step(1); !polled)
+                        return polled;
                     auto const& instruction = _function.instruction(index);
                     if (instruction.operation != Operation::Removed
                         && !isRemovableWhenUnused(instruction.operation))
                         keep(index);
                 }
-                if (auto polled = poll.step(block.instructions.size() + 1); !polled)
+                if (auto polled = poll.step(1); !polled)
                     return polled;
             }
             while (!_worklist.empty())
@@ -81,8 +84,7 @@ namespace
                 if (auto polled = poll.step(1); !polled)
                     return polled;
             }
-            sweep();
-            return {};
+            return sweep(poll);
         }
 
       private:
@@ -133,8 +135,10 @@ namespace
                     intermediate::OperandRange { .begin = edge.arguments + position, .count = 1 })[0]);
         }
 
-        /// Removes every removable instruction not kept, and every parameter not needed but the entry's.
-        void sweep()
+        /// Removes every removable instruction not kept, and every parameter not needed but the entry's, each
+        /// instruction and parameter counted on @p poll.
+        /// @return Nothing; or Cancelled.
+        [[nodiscard]] PassOutcome sweep(CancellationPoll& poll)
         {
             auto fates = std::pmr::vector<ParameterFate>(
                 _function.valueCount(), ParameterFate::Kept, &_context.memory);
@@ -143,9 +147,15 @@ namespace
             {
                 auto const& block = _function.block(BlockId { blockIndex });
                 for (auto const index: block.instructions)
+                {
+                    if (auto polled = poll.step(1); !polled)
+                        return polled;
                     if (_function.instruction(index).operation != Operation::Removed
                         && _instructions[index] == Liveness::Dead)
                         _function.remove(index);
+                }
+                if (auto polled = poll.step(1 + block.parameters.count); !polled)
+                    return polled;
                 if (blockIndex == 0)
                     continue;
                 for (auto const parameter: _function.operands(block.parameters))
@@ -157,6 +167,7 @@ namespace
             }
             if (dropped != 0)
                 dropParameters(_function, fates);
+            return {};
         }
 
         Function& _function;

@@ -470,9 +470,17 @@ std::expected<machine::MachineFunction, CompileError> selectFunction(FunctionInp
                                                   .verification = input.verification,
                                                   .codeIndex = input.codeIndex,
                                                   .memoryMinimumBytes = input.memoryMinimumBytes };
-        return optimization::runPasses(function, passes, optimization::PassTable).and_then([&] {
-            return input.target.select(function, selection);
-        });
+        return optimization::runPasses(function, passes, optimization::PassTable)
+            .and_then([&] { return input.target.select(function, selection); })
+            .and_then([&](machine::MachineFunction&& selected)
+                          -> std::expected<machine::MachineFunction, CompileError> {
+                // The IR is done with: given back pool by pool, polled, before the allocation's first
+                // question.
+                auto poll = intermediate::InterruptionPoll { &interruption };
+                if (function.release(poll) == intermediate::WalkControl::Stop)
+                    return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
+                return std::move(selected);
+            });
     });
 }
 

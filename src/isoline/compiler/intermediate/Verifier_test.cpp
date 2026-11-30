@@ -173,6 +173,47 @@ TEST_CASE("Verifier.acceptsAWellFormedFunction")
     CHECK(verify(fixture.function).has_value());
 }
 
+TEST_CASE("Verifier.asksPerInstructionInEveryWalkOfABlock")
+{
+    // One block of 1'000 instructions, its interruption asked at every step: each of the verifier's seven
+    // walks over the block (three of the structure's, the rows', two of the countdown's and one more) asks
+    // once per instruction, and so does each of compact()'s two, so that one block of millions is no unpolled
+    // stretch (P5 Task 19: they asked once per block).
+    constexpr auto Count = 1'000U;
+    auto fixture = Fixture {};
+    auto last = fixture.i32(0);
+    for ([[maybe_unused]] auto const index: std::views::iota(1U, Count))
+        last = fixture.i32(index);
+    fixture.builder.ret(std::array { last });
+    auto const verifying = StoppingInterruption { std::numeric_limits<uint64_t>::max(), 1 };
+    auto const verified = verify(fixture.function, {}, verifying);
+    REQUIRE(verified.has_value());
+    CHECK(*verified == WalkControl::Continue);
+    CHECK(verifying.questions() >= 7 * uint64_t { Count });
+    auto const compacting = StoppingInterruption { std::numeric_limits<uint64_t>::max(), 1 };
+    CHECK(fixture.function.compact(compacting) == WalkControl::Continue);
+    CHECK(compacting.questions() >= 2 * uint64_t { Count });
+}
+
+TEST_CASE("Function.releaseGivesEveryPoolBackPolled")
+{
+    // release() frees the function's six pools one at a time, asking after each (every step asked here):
+    // six questions, the function empty after; and empty too when the first answer is Stop.
+    for (auto const& [continues, answer]:
+         { std::pair { std::numeric_limits<uint64_t>::max(), WalkControl::Continue },
+           std::pair { uint64_t { 0 }, WalkControl::Stop } })
+    {
+        auto fixture = Fixture {};
+        fixture.builder.ret(std::array { fixture.i32(7) });
+        auto const interruption = StoppingInterruption { continues, 1 };
+        auto poll = isoline::compiler::intermediate::InterruptionPoll { &interruption };
+        CHECK(fixture.function.release(poll) == answer);
+        CHECK(interruption.questions() == (answer == WalkControl::Continue ? 6U : 1U));
+        CHECK(fixture.function.instructionCount() == 0);
+        CHECK(fixture.function.blockCount() == 0);
+    }
+}
+
 TEST_CASE("Verifier.stopsWhenInterrupted")
 {
     // verify(function, minimums, interruption) asks every 65'536 units of work (an instruction, its operands

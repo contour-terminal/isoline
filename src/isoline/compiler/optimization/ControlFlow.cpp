@@ -122,13 +122,17 @@ namespace
             auto uses = std::pmr::vector<uint32_t>(_function.valueCount(), 0, &_context.memory);
             for (auto const blockIndex: std::views::iota(uint32_t { 0 }, _function.blockCount()))
             {
-                auto const& instructions = _function.block(BlockId { blockIndex }).instructions;
-                for (auto const index: instructions)
+                // Counted per instruction, not per block: one block may hold millions (P5 Task 19).
+                for (auto const index: _function.block(BlockId { blockIndex }).instructions)
+                {
+                    if (auto polled = _poll.step(1); !polled)
+                        return polled;
                     if (auto const& instruction = _function.instruction(index);
                         instruction.operation != Operation::Removed)
                         for (auto const operand: _function.operands(instruction.operands))
                             ++uses[std::to_underlying(operand)];
-                if (auto polled = _poll.step(instructions.size() + 1); !polled)
+                }
+                if (auto polled = _poll.step(1); !polled)
                     return polled;
             }
             for (auto const blockIndex: std::views::iota(uint32_t { 1 }, _function.blockCount()))

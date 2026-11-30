@@ -1686,7 +1686,7 @@ TEST_CASE("Hostile.cancelsAfterTheScanPromptly", "[.perf]")
     // halfway through each phase after the scan (its placements, its gap moves, their sequentialization and
     // the rewrite), where the scan's per-register trees of held ranges are complete: the allocation returns
     // Cancelled, and its return less the frees passed upstream is within 100 ms, as the cap row's of
-    // Hostile.cancelsALargeFunctionPromptly. Every Cancelled exit of the allocation abandons those trees to
+    // Hostile.cancelsALargeFunctionPromptly. Every exit of the allocation abandons those trees to
     // the function arena (LinearScanAllocator::allocate()); destroying them node by node takes about 115 ms
     // there.
     using isoline::compiler::registerallocation::AllocationPhase;

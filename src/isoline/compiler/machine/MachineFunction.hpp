@@ -19,6 +19,7 @@
 
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
+#include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/Registers.hpp>
 
@@ -373,6 +374,14 @@ class MachineFunction
     /// @param operands Its operands; each register one of the function's, of its class (Require).
     /// @return Its index.
     uint32_t append(BlockId block, uint16_t opcode, std::span<MachineOperand const> operands);
+
+    /// Grows the pools append() fills, and @p block's instruction list, ahead of their appends, polled
+    /// (intermediate::growAhead()): so that a selection of millions of instructions never copies them, or
+    /// frees what they outgrew, in one unpolled stretch.
+    /// @param block The block appended to next.
+    /// @param poll Counts the growths' copies and frees.
+    /// @return Continue; or Stop once a question asked during a growth was answered so.
+    [[nodiscard]] intermediate::WalkControl growAhead(BlockId block, intermediate::InterruptionPoll& poll);
 
     /// The instructions of @p block, in order, as indices.
     [[nodiscard]] std::span<uint32_t const> instructions(BlockId block) const noexcept;

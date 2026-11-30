@@ -14,6 +14,7 @@
 #include <tuple>
 #include <utility>
 
+#include <isoline/compiler/intermediate/PolledGrowth.hpp>
 #include <isoline/meta/Check.hpp>
 
 namespace isoline::compiler::intermediate
@@ -246,11 +247,16 @@ WalkControl Function::compact(IInterruption const* interruption)
     {
         for (auto const value: operands(block.parameters))
             number(value);
+        // Counted per instruction, not per block: one block may hold millions (P5 Task 19).
         for (auto const index: block.instructions)
+        {
+            if (poll.take(1) == WalkControl::Stop)
+                return WalkControl::Stop;
             if (auto const& kept = instruction(index); kept.operation != Operation::Removed)
                 for (auto const value: operands(kept.results))
                     number(value);
-        if (poll.take(block.instructions.size() + 1) == WalkControl::Stop)
+        }
+        if (poll.take(1) == WalkControl::Stop)
             return WalkControl::Stop;
     }
     auto const renumber = [&renumbered](ValueId value) {
@@ -463,6 +469,29 @@ ValueId Builder::createValue(Type type)
     auto const value = ValueId { poolIndex(_function->_valueTypes.size()) };
     _function->_valueTypes.push_back(type);
     return value;
+}
+
+WalkControl Function::growAhead(InterruptionPoll& poll)
+{
+    if (intermediate::growAhead(_instructions, poll) == WalkControl::Stop
+        || intermediate::growAhead(_operands, poll) == WalkControl::Stop
+        || intermediate::growAhead(_immediates, poll) == WalkControl::Stop)
+        return WalkControl::Stop;
+    return intermediate::growAhead(_valueTypes, poll);
+}
+
+WalkControl Function::release(InterruptionPoll& poll)
+{
+    auto answer = WalkControl::Continue;
+    for (auto const answered: { giveBack(_instructions, poll),
+                                giveBack(_operands, poll),
+                                giveBack(_immediates, poll),
+                                giveBack(_valueTypes, poll),
+                                giveBack(_parameterCapacity, poll),
+                                giveBack(_blocks, poll) })
+        if (answered == WalkControl::Stop)
+            answer = WalkControl::Stop;
+    return answer;
 }
 
 } // namespace isoline::compiler::intermediate

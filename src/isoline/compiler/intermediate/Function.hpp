@@ -139,6 +139,20 @@ class Function
     /// @param block A block of the function.
     [[nodiscard]] Block& block(BlockId block) noexcept;
 
+    /// Grows the pools a translation appends to ahead of its appends, polled (growAhead()): so that a
+    /// function of millions of instructions never copies them, or frees what they outgrew, in one unpolled
+    /// stretch.
+    /// @param poll Counts the growths' copies and frees.
+    /// @return Continue; or Stop once a question asked during a growth was answered so.
+    [[nodiscard]] WalkControl growAhead(InterruptionPoll& poll);
+
+    /// Gives every pool back, one at a time, polled (intermediate::giveBack()): for a caller done with a
+    /// function of millions of instructions, so that freeing it is no unpolled stretch. The function is empty
+    /// after, whatever the answer.
+    /// @param poll Counts the frees.
+    /// @return Continue; or Stop once a question asked between two frees was answered so.
+    [[nodiscard]] WalkControl release(InterruptionPoll& poll);
+
     /// How many instructions there are, removed ones included until compact().
     [[nodiscard]] uint32_t instructionCount() const noexcept
     {

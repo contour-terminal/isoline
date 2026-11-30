@@ -155,7 +155,7 @@ namespace
             {
                 if (auto checked = checkStructure(block); !checked)
                     return checked;
-                if (_poll.take(_function.block(block).instructions.size() + 1) == WalkControl::Stop)
+                if (_poll.control() == WalkControl::Stop || _poll.take(1) == WalkControl::Stop)
                     return {};
             }
             for (auto const block: blocksOf(_function))
@@ -228,8 +228,12 @@ namespace
                     return fault(defined.error(), blockId, std::nullopt);
 
             // Every index within the function and listed once, before anything is read through one.
+            // Each walk of the block counted per instruction, not per block: one block may hold millions (P5
+            // Task 19). A Stop ends the check early; the caller sees it in _poll.control().
             for (auto const index: block.instructions)
             {
+                if (_poll.take(1) == WalkControl::Stop)
+                    return {};
                 if (index >= _function.instructionCount())
                     return fault(VerifierErrorCode::InstructionOutOfBounds, blockId, index);
                 if (_isListed[index])
@@ -240,11 +244,17 @@ namespace
             // The last instruction that is not removed, which must be the one terminator.
             auto lastLive = std::optional<std::size_t> {};
             for (auto const [position, index]: core::views::enumerate(block.instructions))
+            {
+                if (_poll.take(1) == WalkControl::Stop)
+                    return {};
                 if (_function.instruction(index).operation != Operation::Removed)
                     lastLive = position;
+            }
 
             for (auto const [position, index]: core::views::enumerate(block.instructions))
             {
+                if (_poll.take(1) == WalkControl::Stop)
+                    return {};
                 auto const& instruction = _function.instruction(index);
                 if (instruction.operation == Operation::Removed)
                     continue;
@@ -748,6 +758,10 @@ namespace
             };
             for (auto const index: _function.block(block).instructions)
             {
+                // Counted per instruction (P5 Task 19); a Stop ends the walk, its caller sees it in
+                // _poll.control().
+                if (_poll.take(1) == WalkControl::Stop)
+                    return state;
                 auto const& instruction = _function.instruction(index);
                 if (instruction.operation == Operation::Removed)
                     continue;
@@ -838,9 +852,11 @@ namespace
             {
                 auto const block = worklist.back();
                 worklist.pop_back();
-                if (_poll.take(1 + _function.block(block).instructions.size()) == WalkControl::Stop)
+                if (_poll.take(1) == WalkControl::Stop)
                     return {};
                 auto const exit = *countdownThrough(block, entries[std::to_underlying(block)], Report::No);
+                if (_poll.control() == WalkControl::Stop)
+                    return {};
                 // The structure was checked first: every block ends in a terminator, and none targets the
                 // entry.
                 auto const terminator = _function.terminator(block);
@@ -861,11 +877,13 @@ namespace
             }
             for (auto const block: blocksOf(_function))
             {
-                if (_poll.take(1 + _function.block(block).instructions.size()) == WalkControl::Stop)
+                if (_poll.take(1) == WalkControl::Stop)
                     return {};
                 if (auto walked = countdownThrough(block, entries[std::to_underlying(block)], Report::Yes);
                     !walked)
                     return std::unexpected { walked.error() };
+                if (_poll.control() == WalkControl::Stop)
+                    return {};
             }
             return {};
         }
