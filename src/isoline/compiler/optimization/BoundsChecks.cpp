@@ -18,8 +18,9 @@
 // nothing observable between: the window holds no write and no other trap.
 //
 // Rule (b)'s "no motion between" is intermediate/MemoryStretches.hpp's numbering, which the verifier holds
-// every use of a guarded pointer to as well: the dominator-tree walk keeps, per index value, the widest
-// checks of the current stretch in scope.
+// every use of a guarded pointer to as well: the dominator-tree walk keeps, per index value, every check of
+// the current stretch in scope that no earlier one covers, and a check reads the newest FactsReadPerIndex of
+// them for one that covers it.
 
 #include <array>
 #include <cstddef>
@@ -208,30 +209,23 @@ namespace
                 _context.statistics.add(PassStatistic::ChecksProvedByMinimum);
                 return;
             }
-            auto const fact = factOf(checked, memory, stretch);
-            if (fact)
-                if (auto const delta = intermediate::guardCovers(fact->offset, fact->size, offset, size))
+            if (auto const covering = coveringFactOf(checked, memory, stretch, offset, size))
+            {
+                auto const& [fact, delta] = *covering;
+                if (delta == 0)
                 {
-                    if (*delta == 0)
-                    {
-                        _substitution.replace(address, fact->address);
-                        _function.remove(index);
-                        _context.statistics.add(PassStatistic::ChecksSharingDominatingAddress);
-                        return;
-                    }
-                    rewrite(
-                        index, Operation::GuardAddress, std::array { fact->address }, std::array { *delta });
-                    _context.statistics.add(PassStatistic::ChecksMovedFromDominatingAddress);
+                    _substitution.replace(address, fact.address);
+                    _function.remove(index);
+                    _context.statistics.add(PassStatistic::ChecksSharingDominatingAddress);
                     return;
                 }
-            // Kept: a fact for what it dominates when it reaches further than the one in scope, or starts
-            // earlier at the same end. Translation never emits an end past 2^64 - 1 (staticEndOverflows()).
-            if (intermediate::staticEndOverflows(offset, size))
+                rewrite(index, Operation::GuardAddress, std::array { fact.address }, std::array { delta });
+                _context.statistics.add(PassStatistic::ChecksMovedFromDominatingAddress);
                 return;
-            auto const end = offset + size;
-            if (fact
-                && (end < fact->offset + fact->size
-                    || (end == fact->offset + fact->size && offset >= fact->offset)))
+            }
+            // Kept: a fact for what it dominates, as no fact in scope covers it, whatever their reach.
+            // Translation never emits an end past 2^64 - 1 (staticEndOverflows()).
+            if (intermediate::staticEndOverflows(offset, size))
                 return;
             record(checked,
                    Fact { .memory = memory,
@@ -258,20 +252,22 @@ namespace
                 _function.typeOf(checked), *bits, offset, size, minimums[static_cast<std::size_t>(memory)]);
         }
 
-        /// The newest fact of @p checked for @p memory in @p stretch, among the first FactsReadPerIndex; the
+        /// A fact of @p checked for @p memory in @p stretch that covers the access of @p offset and @p size,
+        /// the newest among the first FactsReadPerIndex, and how far into its address the access lies; the
         /// facts of a stretch are always the newest, so the first of another stretch ends the search.
-        [[nodiscard]] std::optional<Fact> factOf(ValueId checked,
-                                                 uint64_t memory,
-                                                 Stretch stretch) const noexcept
+        [[nodiscard]] std::optional<std::pair<Fact, uint64_t>> coveringFactOf(
+            ValueId checked, uint64_t memory, Stretch stretch, uint64_t offset, uint64_t size) const noexcept
         {
             auto position = _heads[std::to_underlying(checked)];
             for ([[maybe_unused]] auto const read: std::views::iota(0U, FactsReadPerIndex))
             {
                 if (position == Unnumbered || _facts[position].stretch != stretch)
                     return std::nullopt;
-                if (_facts[position].memory == memory)
-                    return _facts[position];
-                position = _facts[position].next;
+                auto const& fact = _facts[position];
+                if (fact.memory == memory)
+                    if (auto const delta = intermediate::guardCovers(fact.offset, fact.size, offset, size))
+                        return std::pair { fact, *delta };
+                position = fact.next;
             }
             return std::nullopt;
         }

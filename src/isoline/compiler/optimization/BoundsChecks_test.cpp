@@ -13,6 +13,7 @@
 #include <ranges>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -917,6 +918,38 @@ TEST_CASE("BoundsChecks.narrowerDominatorDoesNotElide")
         auto const totals = differential(program);
         CHECK(totals.count(PassStatistic::ChecksMovedFromDominatingAddress) == 0);
         CHECK(totals.count(PassStatistic::ChecksSharingDominatingAddress) == 0);
+    }
+}
+
+TEST_CASE("BoundsChecks.everyUncoveredCheckIsAFact")
+{
+    // A kept check proves its own bytes for what it dominates, whether or not it reaches as far as the checks
+    // before it, and a check is elided by any fact in scope that covers it, not only the newest: an access
+    // under a wider one that ends further (a load, then a store to the same field of a struct past it), and
+    // one under an older fact than the newest. Trap sites between them (Divide) keep the windows apart.
+    auto const divide = Step { .kind = StepKind::Divide };
+    struct Row
+    {
+        std::string_view name;   ///< What it pins.
+        std::vector<Step> steps; ///< The accesses.
+        uint32_t shared = 0;     ///< The checks that share a dominating address.
+        uint32_t moved = 0;      ///< The checks moved from one.
+    };
+    for (auto const& row: { Row { .name = "a check ending before the one in scope",
+                                  .steps = { loadOf(16, 8), divide, loadOf(8, 4), divide, loadOf(8, 4) },
+                                  .shared = 1 },
+                            Row { .name = "an older fact under a newer one",
+                                  .steps = { loadOf(0, 8), divide, loadOf(16, 4), divide, loadOf(4, 4) },
+                                  .moved = 1 } })
+    {
+        INFO(row.name);
+        auto const program = Program { .memories = { memoryOf(1) }, .steps = row.steps };
+        auto const optimized = optimize(program.module(), SpectreGuard::Enabled);
+        CHECK(optimized.countOf(Operation::CheckMemory) == 2);
+        CHECK(optimized.counted(PassStatistic::ChecksWidened) == 0);
+        CHECK(optimized.counted(PassStatistic::ChecksSharingDominatingAddress) == row.shared);
+        CHECK(optimized.counted(PassStatistic::ChecksMovedFromDominatingAddress) == row.moved);
+        std::ignore = differential(program);
     }
 }
 
