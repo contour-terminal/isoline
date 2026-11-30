@@ -167,11 +167,11 @@ Engine::Engine(EngineConfig config) noexcept:
     {
         auto const& mode = *_config.guardPages;
         auto const pageSize = _virtualMemory->pageSize();
-        Require(_config.engine == ExecutionEngine::Compiled);
-        Require(mode.faultHandler != nullptr);
-        Require(mode.layout.guardBytes != 0 && mode.layout.guardBytes % pageSize == 0);
-        Require(mode.layout.guardBytes <= runtime::MaximumGuardBytes);
-        Require(mode.layout.reservationBytes % pageSize == 0);
+        ISOLINE_INVARIANT(_config.engine == ExecutionEngine::Compiled);
+        ISOLINE_INVARIANT(mode.faultHandler != nullptr);
+        ISOLINE_INVARIANT(mode.layout.guardBytes != 0 && mode.layout.guardBytes % pageSize == 0);
+        ISOLINE_INVARIANT(mode.layout.guardBytes <= runtime::MaximumGuardBytes);
+        ISOLINE_INVARIANT(mode.layout.reservationBytes % pageSize == 0);
     }
 }
 

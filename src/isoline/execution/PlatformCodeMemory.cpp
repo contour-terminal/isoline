@@ -61,14 +61,14 @@ namespace
         /// @param mapper Who mapped them, and so releases them.
         void adopt(platform::Region region, Mapper mapper) noexcept
         {
-            Require(!_mapping.has_value());
+            ISOLINE_PRECONDITION(!_mapping.has_value());
             _mapping = Mapping { .region = region, .mapper = mapper };
         }
 
         /// The pages (Require: adopted; a step before the mapping would write through no pages).
         [[nodiscard]] platform::Region region() const noexcept
         {
-            Require(_mapping.has_value());
+            ISOLINE_PRECONDITION(_mapping.has_value());
             return _mapping->region;
         }
 
