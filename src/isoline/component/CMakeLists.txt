@@ -109,8 +109,10 @@ if(ISOLINE_TESTING)
     endif()
     # The [memory] cases (a hostile guest's lying lengths) run apart, under a hard memory cap, so that a
     # broken bound fails small instead of starving a shared machine.
-    add_test(NAME isoline_component_test COMMAND isoline_component_test "~[memory]")
-    set_tests_properties(isoline_component_test PROPERTIES LABELS unit TIMEOUT 600)
+    # The cases in shards, each its own CTest entry, so that a slow host (s390x under qemu-user takes some
+    # 600 s for the whole) runs them in parallel and no one entry nears its timeout (cmake/IsolineShardedTest.cmake).
+    isoline_add_sharded_test(NAME isoline_component_test TARGET isoline_component_test SHARDS 4 ARGS "~[memory]"
+                             LABELS unit)
     isoline_add_capped_test(NAME isoline_component_test_memory TARGET isoline_component_test LABELS unit
                             ARGS "[memory]")
     # The guide's generated blocks are checked against their tables (CallError.docsMatchTable).
