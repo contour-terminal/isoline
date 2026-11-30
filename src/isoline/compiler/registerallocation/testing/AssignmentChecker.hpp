@@ -14,7 +14,9 @@
 // parameter. Every definition is a value, a definition in a loop the same value on every iteration: it is
 // removed from every place before it is written again. A physical register read with no definition before it
 // in its block reads what it held at the function's entry (in the entry block) and is not checked elsewhere,
-// but for a register the target never allocates, which holds its entry value in every block.
+// but for a register the target never allocates, which is expected to hold its entry value in every block:
+// a write to it is a value like any other (so a pinned register written in one block reads wrong in the
+// next), except where the target discards the write (its zero register).
 // Test support (reused by Task 15 on whole modules), linked into no shipped binary.
 
 #include <algorithm>
@@ -184,6 +186,8 @@ namespace detail
             _target { target },
             _frame { frame },
             _allocatable { allocatable },
+            _discarded { target.discardedRegisters() },
+            _unallocatedClobbers { target.unallocatedClobbers() },
             _memory { memory },
             _slots { static_cast<uint32_t>(frame.spillBytes / 8) },
             _parameterBase(before.blockCount(), NoValue, &memory),
@@ -394,13 +398,28 @@ namespace detail
             return state;
         }
 
-        /// How many registers @p clobber writes: one value each.
+        /// How many registers @p clobber writes: one value each, the target's unallocated clobbers among
+        /// them.
         [[nodiscard]] uint32_t clobberCount(machine::ClobberOperand const& clobber) const
         {
             auto count = uint32_t { 0 };
-            machine::forEachClobbered(
-                _target, clobber.convention, [&](machine::PhysicalRegister) { ++count; });
+            forEachWritten(clobber, [&](machine::PhysicalRegister) { ++count; });
             return count;
+        }
+
+        /// Visits every register @p clobber writes: its set (forEachClobbered()), then the registers the
+        /// allocator never assigns that a call writes too (ITarget::unallocatedClobbers()), so that a value
+        /// carried in one of those across the call reads wrong.
+        template <typename Visit>
+        void forEachWritten(machine::ClobberOperand const& clobber, Visit const& visit) const
+        {
+            machine::forEachClobbered(_target, clobber.convention, visit);
+            for (auto const registerClass: { machine::RegisterClass::General, machine::RegisterClass::Float })
+                for (auto const number: std::views::iota(uint8_t { 0 }, machine::MaximumRegistersPerClass))
+                    if (auto const reg =
+                            machine::PhysicalRegister { .registerClass = registerClass, .number = number };
+                        _unallocatedClobbers.contains(reg))
+                        visit(reg);
         }
 
         /// Checks a read of @p was, allocated to @p now, by operand @p operand of @p instruction.
@@ -422,16 +441,17 @@ namespace detail
             return {};
         }
 
-        /// Writes @p value, the definition of @p was, to @p now. A register the target never allocates keeps
-        /// its entry value (expected()): what a selection writes there is discarded, as arm64's compare
-        /// writes the zero register, and the allocator cannot have moved it.
+        /// Writes @p value, the definition of @p was, to @p now. A register whose writes the target discards
+        /// (ITarget::discardedRegisters(): arm64's zero register, which a compare names as its destination)
+        /// keeps its entry value; a write to any other register, a pinned or scratch one among them, changes
+        /// what it holds.
         void write(State& state,
                    machine::RegisterName const& was,
                    machine::RegisterName const& now,
                    uint32_t value)
         {
             if (was.kind == machine::RegisterKind::Physical && was == now
-                && !_allocatable.contains(was.physicalRegister()))
+                && _discarded.contains(was.physicalRegister()))
                 return;
             state.kill(value);
             state.set(placeOf(now), value);
@@ -536,7 +556,7 @@ namespace detail
             }
             // The clobber set is written first, then the definitions, a result's register among them.
             if (clobber != nullptr)
-                machine::forEachClobbered(_target, clobber->convention, [&](machine::PhysicalRegister reg) {
+                forEachWritten(*clobber, [&](machine::PhysicalRegister reg) {
                     auto const name = machine::RegisterName::of(reg);
                     write(state, name, name, clobberValue++);
                 });
@@ -547,7 +567,9 @@ namespace detail
         machine::MachineFunction const& _after;
         machine::ITarget const& _target;
         machine::FrameLayout const& _frame;
-        machine::RegisterSet _allocatable; ///< The registers the target allocates.
+        machine::RegisterSet _allocatable;         ///< The registers the target allocates.
+        machine::RegisterSet _discarded;           ///< The registers whose writes the target discards.
+        machine::RegisterSet _unallocatedClobbers; ///< The unallocated registers a call writes.
         std::pmr::memory_resource& _memory;
         uint32_t _slots = 0;
         uint32_t _epoch = 0; ///< Counts transfers: a local value is of the transfer that wrote it.

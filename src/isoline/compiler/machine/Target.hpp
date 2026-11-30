@@ -102,6 +102,19 @@ class ITarget
     [[nodiscard]] virtual std::span<PhysicalRegister const> allocatable(
         RegisterClass registerClass) const noexcept = 0;
 
+    /// The registers whose writes the target discards: what an instruction writes to one is never read back,
+    /// so it holds the same value before and after (arm64's zero register, which a flag-setting compare
+    /// names as its destination). None on x86-64. A write to any other register, allocatable or not, changes
+    /// what it holds.
+    [[nodiscard]] virtual RegisterSet discardedRegisters() const noexcept = 0;
+
+    /// The registers the allocator never assigns that a call, under either of the target's conventions, may
+    /// write: arm64's x16 and x17 (IP0 and IP1, which a veneer or the callee may use) and x30 (the link
+    /// register its bl writes). None on x86-64, whose unallocated registers (rsp, rbp, r14, r15) every call
+    /// preserves. A ClobberOperand's set (forEachClobbered()) names the allocatable registers only; these are
+    /// the rest of what the call writes, which no value of the allocator's may live in across it.
+    [[nodiscard]] virtual RegisterSet unallocatedClobbers() const noexcept = 0;
+
     /// What @p machineOpcode asks of each of its operands, by position: their roles, classes, fixed
     /// registers and whether a memory operand will do. An instruction with more operands than rows (a
     /// variadic tail) takes the last row for the rest. A row at an immediate, label, stub or constant

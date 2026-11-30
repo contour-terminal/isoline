@@ -131,6 +131,15 @@ namespace
     /// encoded. Mov32RR is not one: it clears the upper half, which a 32-bit value may rely on.
     constexpr auto WholeRegisterCopies = std::to_array<Mnemonic>({ Mnemonic::Mov64RR, Mnemonic::MovapsRR });
 } // namespace
+machine::RegisterSet X64Target::discardedRegisters() const noexcept
+{
+    return {};
+}
+
+machine::RegisterSet X64Target::unallocatedClobbers() const noexcept
+{
+    return {};
+}
 
 std::span<machine::OperandConstraint const> X64Target::constraints(uint16_t machineOpcode) const
 {

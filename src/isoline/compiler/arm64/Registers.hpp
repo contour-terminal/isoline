@@ -445,6 +445,24 @@ static_assert(
     }(),
     "x27, x28 and x29 hold the pinned context P7's fault handler reads: never allocatable");
 
+/// The registers the allocator never assigns that a call may write: every GeneralRegisterTable row that is
+/// neither Allocatable nor callee-saved, but the stack pointer (which a call returns as it found it) and the
+/// platform register (never read or written): x16, x17 and the link register x30.
+inline constexpr auto UnallocatedCallerSaved = [] {
+    auto set = machine::RegisterSet {};
+    for (auto const& row: GeneralRegisterTable)
+        if (row.role != RegisterRole::Allocatable && row.calleeSaved == CalleeSaved::No
+            && row.role != RegisterRole::StackPointer && row.role != RegisterRole::Reserved)
+            set = set.with(physical(row.reg));
+    return set;
+}();
+
+static_assert(UnallocatedCallerSaved
+                  == machine::RegisterSet::of({ physical(GeneralRegister::X16),
+                                                physical(GeneralRegister::X17),
+                                                physical(GeneralRegister::LinkRegister) }),
+              "a call writes x16, x17 and x30 beyond the allocatable registers it clobbers");
+
 /// What AAPCS64 preserves across a call: x19–x28, the frame pointer x29, and the low 64 bits of v8–v15.
 /// Derived from both tables' CalleeSaved column.
 inline constexpr auto Aapcs64CalleeSaved =

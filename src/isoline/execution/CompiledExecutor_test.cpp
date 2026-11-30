@@ -20,11 +20,13 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/registerallocation/testing/AssignmentChecker.hpp>
 #include <isoline/compiler/testing/AllocationArena.hpp>
+#include <isoline/compiler/x86_64/Instructions.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/StackBounds.hpp>
@@ -916,6 +918,172 @@ TEST_CASE("Contract.assignmentsCheckOnWholeModules")
         }
     }
     CHECK(checked > 10);
+}
+
+namespace
+{
+
+namespace machine = isoline::compiler::machine;
+
+/// One backend's instructions and registers for the checker's cases on registers the allocator never assigns:
+/// a General definition that reads nothing (LoadIncomingGeneral), a General read that writes nothing
+/// (RestoreInstanceContext), and the stub call that clobbers the host convention's registers.
+struct UnallocatedRegisterRow
+{
+    machine::Architecture architecture; ///< The backend.
+    uint16_t define;                    ///< Its LoadIncomingGeneral.
+    uint16_t read;                      ///< Its RestoreInstanceContext.
+    uint16_t hostCall;                  ///< Its CallStub.
+    machine::PhysicalRegister pinned;   ///< Its ExecutionState register (x28, r15).
+    /// A register the allocator never assigns that a host call clobbers: arm64's x16; none on x86-64.
+    std::optional<machine::PhysicalRegister> hostScratch;
+    /// A register whose writes the target discards: arm64's zero register; none on x86-64.
+    std::optional<machine::PhysicalRegister> discarded;
+};
+
+/// Every backend's row.
+constexpr auto UnallocatedRegisterTable = std::to_array<UnallocatedRegisterRow>({
+    { .architecture = machine::Architecture::X64,
+      .define = isoline::compiler::x86_64::opcodeOf(isoline::compiler::x86_64::Pseudo::LoadIncomingGeneral),
+      .read = isoline::compiler::x86_64::opcodeOf(isoline::compiler::x86_64::Pseudo::RestoreInstanceContext),
+      .hostCall = isoline::compiler::x86_64::opcodeOf(isoline::compiler::x86_64::Pseudo::CallStub),
+      .pinned = isoline::compiler::x86_64::physical(isoline::compiler::x86_64::Gpr::R15),
+      .hostScratch = std::nullopt,
+      .discarded = std::nullopt },
+    { .architecture = machine::Architecture::Arm64,
+      .define = isoline::compiler::arm64::opcodeOf(isoline::compiler::arm64::Pseudo::LoadIncomingGeneral),
+      .read = isoline::compiler::arm64::opcodeOf(isoline::compiler::arm64::Pseudo::RestoreInstanceContext),
+      .hostCall = isoline::compiler::arm64::opcodeOf(isoline::compiler::arm64::Pseudo::CallStub),
+      .pinned = isoline::compiler::arm64::physical(isoline::compiler::arm64::GeneralRegister::X28),
+      .hostScratch = isoline::compiler::arm64::physical(isoline::compiler::arm64::GeneralRegister::X16),
+      .discarded = isoline::compiler::arm64::physical(isoline::compiler::arm64::GeneralRegister::Zero) },
+});
+
+/// @p reg as an operand of @p role.
+machine::MachineOperand registerOperand(machine::RegisterName reg, machine::OperandRole role)
+{
+    return machine::RegisterOperand { .name = reg, .role = role };
+}
+
+/// The function one of the checker's cases builds: its blocks and instructions, every register named by the
+/// case (physical in the allocation, virtual or physical as selected).
+using CheckerCase = std::function<void(machine::MachineFunction&, machine::ITarget const&)>;
+
+/// A stub call's operands on @p target: the stub (an Immediate), then by its rows the host's argument and
+/// result registers, all fixed, and its clobber set.
+std::vector<machine::MachineOperand> hostCallOperands(machine::ITarget const& target, uint16_t opcode)
+{
+    auto operands = std::vector<machine::MachineOperand> { machine::Immediate {} };
+    for (auto const& row: target.constraints(opcode).subspan(1))
+    {
+        if (row.role == machine::OperandRole::Clobber)
+        {
+            operands.emplace_back(machine::ClobberOperand { machine::hostConvention(target.description()) });
+            continue;
+        }
+        REQUIRE(row.fixed.has_value());
+        operands.push_back(registerOperand(machine::RegisterName::of(machine::PhysicalRegister {
+                                               .registerClass = row.registerClass, .number = *row.fixed }),
+                                           row.role));
+    }
+    return operands;
+}
+
+/// The checker's verdict on @p allocated as an allocation of @p selected on @p target, with the frame the
+/// allocator lays out for @p selected.
+std::expected<void, isoline::compiler::registerallocation::testing::AssignmentFault> checkCase(
+    machine::ITarget const& target, CheckerCase const& selected, CheckerCase const& allocated)
+{
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto before = machine::MachineFunction { memory };
+    auto framed = machine::MachineFunction { memory };
+    auto after = machine::MachineFunction { memory };
+    selected(before, target);
+    selected(framed, target);
+    allocated(after, target);
+    auto const cancellation = isoline::compiler::CompileCancellation {};
+    auto const allocator =
+        isoline::compiler::registerallocation::LinearScanAllocator { isoline::compiler::CompileLimits {} };
+    auto const frame = allocator.allocate(
+        framed, target, 0, isoline::compiler::CancellationInterruption { cancellation }, memory);
+    REQUIRE(frame.has_value());
+    return isoline::compiler::registerallocation::testing::checkAssignment(
+        before, after, target, *frame, 0, memory);
+}
+
+} // namespace
+
+TEST_CASE("Contract.checkerSeesWritesToRegistersItNeverAllocates")
+{
+    // A register the allocator never assigns holds its entry value only until something writes it: a write
+    // to the pinned ExecutionState register in one block is what a read in the next finds, and a host call's
+    // clobber of a scratch register is what a read after it finds. Only a register whose writes the target
+    // discards (arm64's zero register) keeps its value across a write.
+    using isoline::compiler::intermediate::Hotness;
+    using isoline::compiler::registerallocation::testing::AssignmentFaultKind;
+    auto const& row = GENERATE(from_range(UnallocatedRegisterTable));
+    CAPTURE(row.architecture);
+    auto const target = machine::createTarget(
+        isoline::execution::testing::configFor(row.architecture, Deterministic, {}).target);
+    REQUIRE(target.has_value());
+    // Block 0 writes the register, block 1 reads it; both name it physically.
+    auto const writtenThenReadAcross = [&row](machine::PhysicalRegister reg) {
+        return CheckerCase { [&row, reg](machine::MachineFunction& f, machine::ITarget const&) {
+            auto const name = machine::RegisterName::of(reg);
+            auto const entry = f.createBlock(Hotness::Normal);
+            auto const next = f.createBlock(Hotness::Normal);
+            auto const define = std::to_array({ registerOperand(name, machine::OperandRole::Def),
+                                                machine::MachineOperand { machine::Immediate {} } });
+            f.append(entry, row.define, define);
+            auto const edges = std::to_array({ machine::EdgeTo { .target = next } });
+            f.setEdges(entry, edges);
+            auto const read = std::to_array({ registerOperand(name, machine::OperandRole::Use) });
+            f.append(next, row.read, read);
+        } };
+    };
+
+    SECTION("the pinned register written in one block, read in another")
+    {
+        auto const written = writtenThenReadAcross(row.pinned);
+        auto const checked = checkCase(**target, written, written);
+        REQUIRE_FALSE(checked.has_value());
+        CHECK(checked.error().kind == AssignmentFaultKind::WrongValue);
+    }
+
+    // A backend without the register has nothing to check in its section (x86-64: every call preserves its
+    // unallocated registers, and it discards no write); a SKIP would mark the whole case skipped.
+    SECTION("a host call clobbers a scratch register between a write and a read")
+    {
+        if (!row.hostScratch)
+            return;
+        // A value defined, a host call, the value read: allocated in the scratch register, the read finds
+        // the call's clobber instead.
+        auto const carried = [&row](std::optional<machine::PhysicalRegister> in) {
+            return CheckerCase { [&row, in](machine::MachineFunction& f, machine::ITarget const& isa) {
+                auto const virtualRegister = f.createVirtualRegister(machine::RegisterClass::General);
+                auto const name = in ? machine::RegisterName::of(*in) : f.name(virtualRegister);
+                auto const entry = f.createBlock(Hotness::Normal);
+                auto const define = std::to_array({ registerOperand(name, machine::OperandRole::Def),
+                                                    machine::MachineOperand { machine::Immediate {} } });
+                f.append(entry, row.define, define);
+                auto const call = hostCallOperands(isa, row.hostCall);
+                f.append(entry, row.hostCall, call);
+                auto const read = std::to_array({ registerOperand(name, machine::OperandRole::Use) });
+                f.append(entry, row.read, read);
+            } };
+        };
+        auto const checked = checkCase(**target, carried(std::nullopt), carried(row.hostScratch));
+        REQUIRE_FALSE(checked.has_value());
+        CHECK(checked.error().kind == AssignmentFaultKind::WrongValue);
+    }
+
+    SECTION("a register whose writes the target discards keeps its value")
+    {
+        if (!row.discarded)
+            return;
+        auto const written = writtenThenReadAcross(*row.discarded);
+        CHECK(checkCase(**target, written, written).has_value());
+    }
 }
 
 TEST_CASE("Contract.executorDescribesItself")

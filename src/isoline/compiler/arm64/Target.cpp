@@ -66,6 +66,16 @@ std::span<machine::PhysicalRegister const> Arm64Target::allocatable(
     return AllocatableGeneral;
 }
 
+machine::RegisterSet Arm64Target::discardedRegisters() const noexcept
+{
+    return machine::RegisterSet::of({ physical(GeneralRegister::Zero) });
+}
+
+machine::RegisterSet Arm64Target::unallocatedClobbers() const noexcept
+{
+    return UnallocatedCallerSaved;
+}
+
 std::span<machine::OperandConstraint const> Arm64Target::constraints(uint16_t machineOpcode) const
 {
     Require(machineOpcode < MachineOpcodeCount);

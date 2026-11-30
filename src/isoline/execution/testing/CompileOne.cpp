@@ -81,6 +81,14 @@ namespace
         {
             return _inner->allocatable(registerClass);
         }
+        [[nodiscard]] compiler::machine::RegisterSet discardedRegisters() const noexcept override
+        {
+            return _inner->discardedRegisters();
+        }
+        [[nodiscard]] compiler::machine::RegisterSet unallocatedClobbers() const noexcept override
+        {
+            return _inner->unallocatedClobbers();
+        }
         [[nodiscard]] std::span<compiler::machine::OperandConstraint const> constraints(
             uint16_t machineOpcode) const override
         {
