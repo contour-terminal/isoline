@@ -1,7 +1,8 @@
 # OpenSSF Scorecard (https://scorecard.dev): the supply-chain checks behind the README's Scorecard badge.
 # publish_results sends the results to the Scorecard API the badge reads. The publishing job may only
 # use the actions this file uses, and no top-level env or defaults (ossf/scorecard-action's README); the
-# action supports the push and schedule triggers.
+# action supports the push and schedule triggers, and workflow_dispatch experimentally: a manual run on the
+# default branch refreshes the score without waiting for the next push or the weekly run.
 name: Scorecard
 
 on:
@@ -10,6 +11,7 @@ on:
     - cron: "17 4 * * 1"
   push:
     branches: [master]
+  workflow_dispatch:
 
 permissions: read-all
 

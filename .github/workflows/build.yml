@@ -224,7 +224,7 @@ jobs:
       # registration or probe change cannot shrink the big-endian run unnoticed.
       MIN_SPEC_INTERPRETER_TESTS: 496
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install the s390x cross GCC ${{ env.GCC_VERSION }}, qemu-user and Ninja
         run: |
           sudo apt-get update -q
@@ -299,11 +299,10 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install LLVM ${{ env.LLVM_VERSION }}, its libc++ and Ninja
-        run: |
-          wget -q https://apt.llvm.org/llvm.sh
-          chmod +x llvm.sh
-          sudo ./llvm.sh "$LLVM_VERSION"
-          sudo apt-get install -qy "libc++-$LLVM_VERSION-dev" "libc++abi-$LLVM_VERSION-dev" ninja-build
+        uses: ./.github/actions/install-llvm
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          packages: libc++-${{ env.LLVM_VERSION }}-dev libc++abi-${{ env.LLVM_VERSION }}-dev ninja-build
       - name: Configure
         run: >
           cmake --preset clang-libcxx-hardened
@@ -356,13 +355,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
-        run: |
-          wget -q https://apt.llvm.org/llvm.sh
-          chmod +x llvm.sh
-          sudo ./llvm.sh "$LLVM_VERSION"
-          sudo apt-get install -qy ninja-build
+        uses: ./.github/actions/install-llvm
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          packages: ninja-build
       - name: Configure
         run: >
           cmake --preset clang-fuzz-asan
@@ -421,7 +419,7 @@ jobs:
           exit "$status"
       - name: Upload the findings
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fuzz-findings
           path: |

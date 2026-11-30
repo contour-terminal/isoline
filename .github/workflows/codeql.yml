@@ -1,0 +1,77 @@
+# CodeQL static analysis (the Scorecard's SAST check): the C++ libraries and their tests, built by the GCC
+# Release lane's preset without sanitizers (the fastest build that compiles every source), and the workflows.
+# Results go to the repository's code scanning alerts.
+name: CodeQL
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  schedule:
+    - cron: "41 3 * * 2"
+  workflow_dispatch:
+
+concurrency:
+  # One run per ref: a newer push cancels the older run, so CodeQL never queues beside the Build workflow.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: read-all
+
+env:
+  GCC_VERSION: "14"
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    # A standard GitHub-hosted runner, free on the Team plan; no larger runners.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      # Uploading the results to code scanning.
+      security-events: write
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: c-cpp
+            build-mode: manual
+          - language: actions
+            build-mode: none
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install GCC ${{ env.GCC_VERSION }} and Ninja
+        if: matrix.build-mode == 'manual'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy "g++-$GCC_VERSION" ninja-build
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          # Isoline's own code: the build tree's fetched dependencies and the verbatim core-cpp copy (checked
+          # in core-cpp's own repository) raise no alerts here.
+          config: |
+            paths-ignore:
+              - out
+              - vendor
+      - name: Configure
+        if: matrix.build-mode == 'manual'
+        run: >
+          cmake --preset gcc-release
+          -DCMAKE_C_COMPILER="gcc-$GCC_VERSION"
+          -DCMAKE_CXX_COMPILER="g++-$GCC_VERSION"
+          -DISOLINE_EXPECT_LANGUAGE_FEATURES=fallback
+          -DISOLINE_FETCH_DEPS=ON
+      - name: Build
+        if: matrix.build-mode == 'manual'
+        run: cmake --build --preset gcc-release
+      - name: Analyze
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}
