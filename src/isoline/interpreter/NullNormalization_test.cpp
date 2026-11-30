@@ -17,6 +17,7 @@
 #include <isoline/interpreter/testing/Engines.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/HostFunction.hpp>
+#include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
 
@@ -45,6 +46,7 @@ using isoline::runtime::Abrupt;
 using isoline::runtime::ExternValue;
 using isoline::runtime::HostContext;
 using isoline::runtime::makeHostFunction;
+using isoline::runtime::RawValue;
 using isoline::runtime::Ref;
 using isoline::runtime::RefKind;
 using isoline::runtime::Store;
@@ -114,6 +116,8 @@ enum class FunctionIndex : uint8_t
     GlobalRoundTrip,
     HostArgument,
     ThrowsUncaught,
+    ElementSegment,
+    TableInitializer,
 };
 
 /// The index of @p type in the module's type section.
@@ -136,7 +140,9 @@ enum class FunctionIndex : uint8_t
 
 /// The module whose functions, by FunctionIndex, each return a null made or carried one way.
 ///
-/// Table 0 is of (ref null $0), two elements of up to ten; table 1 of externref, one element. Global 0 is a
+/// Table 0 is of (ref null $0), two elements of up to ten; table 1 of externref, one element; table 2 of
+/// (ref null $0), one element its initializer ref.null $0 fills. Element segment 0 is passive: two
+/// ref.null $0 items. Global 0 is a
 /// mutable (ref null $0), global 1 an immutable externref, both null. Tag 0 takes a (ref null $0). The host
 /// import returns HostNull.
 [[nodiscard]] ModuleBuilder nullModule()
@@ -153,6 +159,15 @@ enum class FunctionIndex : uint8_t
     module.importFunction("env", "host", indexOf(TypeIndex::ReturnsFuncRef));
     module.table(TableType { .element = NullableType0, .limits = { .min = 2, .max = 10 } });
     module.table(TableType { .element = binary::ExternRef, .limits = { .min = 1, .max = 1 } });
+    module.table(TableType { .element = NullableType0, .limits = { .min = 1, .max = 1 } }, refNullType0());
+    // A passive segment of (ref null $0), its two items ref.null $0 expressions.
+    module.element(code({ { 0x05 },
+                          encodeValueType(NullableType0),
+                          { 0x02 },
+                          refNullType0(),
+                          { 0x0B },
+                          refNullType0(),
+                          { 0x0B } }));
     module.global(GlobalType { .type = NullableType0, .mutability = Mutability::Var }, refNullType0());
     module.global(GlobalType { .type = binary::ExternRef, .mutability = Mutability::Const }, { 0xD0, 0x6F });
     module.tag(indexOf(TypeIndex::TakesType0));
@@ -207,6 +222,16 @@ enum class FunctionIndex : uint8_t
         indexOf(TypeIndex::ReturnsType0), {}, code({ refNullType0(), { 0x24, 0x00, 0x23, 0x00 } }));
     module.function(indexOf(TypeIndex::FuncRefToFuncRef), {}, localGet(0));
     module.function(indexOf(TypeIndex::Nullary), {}, code({ refNullType0(), { 0x08, 0x00 } }));
+    // table.init of table 0's both slots from segment 0, then table.get of slot 1.
+    module.function(indexOf(TypeIndex::ReturnsType0),
+                    {},
+                    code({ i32Const(0),
+                           i32Const(0),
+                           i32Const(2),
+                           { 0xFC, 12, 0x00, 0x00 },
+                           i32Const(1),
+                           { 0x25, 0x00 } }));
+    module.function(indexOf(TypeIndex::ReturnsType0), {}, code({ i32Const(0), { 0x25, 0x02 } }));
     return module;
 }
 
@@ -230,6 +255,13 @@ enum class FunctionIndex : uint8_t
 {
     return value
            == Value { Ref { .kind = RefKind::Null, .heap = HeapType { .kind = bottom }, .address = 0 } };
+}
+
+/// The raw cell of the null of @p bottom, written out: its tag word, RefKind::Null (0) in bits 0 to 7 and the
+/// bottom's kind in bits 8 to 15, type index 0, then address 0.
+[[nodiscard]] RawValue bottomCell(AbstractHeapType bottom)
+{
+    return RawValue { .words = { uint64_t { std::to_underlying(bottom) } << 8U, 0 } };
 }
 
 } // namespace
@@ -328,6 +360,14 @@ TEST_CASE("NullNormalization.everyEngineStoresTheBottom")
           .function = indexOf(FunctionIndex::HostArgument),
           .args = { funcNull },
           .bottom = AbstractHeapType::NoFunc },
+        { .name = "an element segment's ref.null $t item, by table.init",
+          .function = indexOf(FunctionIndex::ElementSegment),
+          .args = {},
+          .bottom = AbstractHeapType::NoFunc },
+        { .name = "a table initializer's ref.null $t",
+          .function = indexOf(FunctionIndex::TableInitializer),
+          .args = {},
+          .bottom = AbstractHeapType::NoFunc },
     };
     auto harness = Harness { nullModule(), engine, hostImports };
     for (auto const& row: rows)
@@ -347,8 +387,9 @@ TEST_CASE("NullNormalization.everyEngineStoresTheBottom")
                     : AbstractHeapType::NoFunc;
             CHECK(isBottomNull(element, bottom));
         }
-    CHECK(isBottomNull(harness.store().global(instance.globals.at(0)).value(), AbstractHeapType::NoFunc));
-    CHECK(isBottomNull(harness.store().global(instance.globals.at(1)).value(), AbstractHeapType::NoExtern));
+    // A global's raw cell, not only its decoded value: the words every engine (and compiled code) reads.
+    CHECK(harness.store().global(instance.globals.at(0)).cell == bottomCell(AbstractHeapType::NoFunc));
+    CHECK(harness.store().global(instance.globals.at(1)).cell == bottomCell(AbstractHeapType::NoExtern));
     auto const uncaught = harness.outcome(indexOf(FunctionIndex::ThrowsUncaught));
     REQUIRE_FALSE(uncaught.has_value());
     REQUIRE(std::holds_alternative<Thrown>(uncaught.error()));
@@ -383,4 +424,35 @@ TEST_CASE("HostBoundary.hostNullIsNormalized")
     auto const exception = store.addException(harness.instance().tags.at(0), { HostNull });
     REQUIRE(exception.has_value());
     CHECK(isBottomNull(store.exception(*exception).payload.front(), AbstractHeapType::NoFunc));
+}
+
+TEST_CASE("HostBoundary.hostCalleeSeesTheBottom")
+{
+    // A host function's arguments are stored values too: called by the guest with ref.null $0, or invoked by
+    // a host with a null that names a store type, it sees nofunc.
+    auto const engine = referenceAndInterpreterOfEachDispatch();
+    auto seen = std::vector<Value> {};
+    auto module = ModuleBuilder {};
+    module.type(FuncType {});
+    module.type(FuncType { .params = { binary::FuncRef }, .results = {} });
+    module.importFunction("env", "sink", 1);
+    module.function(0, {}, code({ refNullType0(), { 0x10, 0x00 } }));
+    auto const imports = [&seen](Store& store) {
+        auto const address = store.addHostFunction(
+            FuncType { .params = { binary::FuncRef }, .results = {} },
+            makeHostFunction([&seen](HostContext&,
+                                     std::span<Value const> args,
+                                     std::span<Value>) noexcept -> std::expected<void, Abrupt> {
+                seen.push_back(args.front());
+                return {};
+            }));
+        REQUIRE(address.has_value());
+        return std::vector { ExternValue { .kind = binary::ExternKind::Func, .address = *address } };
+    };
+    auto harness = Harness { module, engine, imports };
+    REQUIRE(harness.outcome(1).has_value());
+    REQUIRE(harness.outcome(0, { HostNull }).has_value());
+    REQUIRE(seen.size() == 2);
+    for (auto const& value: seen)
+        CHECK(isBottomNull(value, AbstractHeapType::NoFunc));
 }

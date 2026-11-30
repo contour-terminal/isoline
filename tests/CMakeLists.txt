@@ -739,6 +739,7 @@ set(isolineContractRows
     "Contract.PollGate.commitWithinTheBudget|stepsLeft <= _maxSteps"
     "Contract.SlotCodec.storeIntoItsWidth|slots\\.size\\(\\) == width"
     "Contract.SlotCodec.loadFromItsWidth|slots\\.size\\(\\) == width"
+    "Contract.ValueWords.decodeRefusesATypedNull|isStoredForm\\(reference\\)"
     "Contract.Code.everyContainerUsesTheArena|allocateFrom\\(_arena\\.get\\(\\), _functions\\)"
     "Contract.CountingArena.releaseOnlyWhatIsReserved|bytes <= _reserved"
     "Contract.HostCall.onlyHostFunctions|function\\.host != nullptr"
