@@ -27,7 +27,7 @@ chunk by chunk; once the compile is cancelled, nothing is freed one by one.
 The published constants (checked against the code by `PublishedLimits.compilerConstantsMatchDocs`):
 
 <!-- compiler-constants:begin -->
-- `CompileWeights plain`: 948 bytes per unit, the compile memory a unit of the class reserves, measured on chains of arithmetic, branches, ifs, loops, selects, global accesses, unsigned conversions to floats, memory.size, table.size and ref.func.
+- `CompileWeights plain`: 992 bytes per unit, the compile memory a unit of the class reserves, measured on chains of arithmetic, branches, ifs, loops, selects, global accesses, memory.size, table.size and ref.func.
 - `CompileWeights br_table label`: 192 bytes per unit, the compile memory a unit of the class reserves, measured on br_tables of 1'000 labels.
 - `CompileWeights declared local`: 24 bytes per unit, the compile memory a unit of the class reserves, measured on 49'000 declared locals.
 - `CompileWeights memory access`: 3585 bytes per unit, the compile memory a unit of the class reserves, measured on loads and stores of a 32-bit, a 64-bit and another memory, and chained loads.
@@ -36,8 +36,8 @@ The published constants (checked against the code by `PublishedLimits.compilerCo
 - `CompileWeights call`: 4707 bytes per unit, the compile memory a unit of the class reserves, measured on calls of none, two and twenty arguments.
 - `CompileWeights call_indirect`: 32391 bytes per unit, the compile memory a unit of the class reserves, measured on call_indirects of none and two arguments.
 - `CompileWeights bit count`: 1640 bytes per unit, the compile memory a unit of the class reserves, measured on popcnt, clz and ctz without POPCNT, LZCNT and BMI1.
-- `CompileWeights float operation`: 2681 bytes per unit, the compile memory a unit of the class reserves, measured on f32 and f64 arithmetic, minima, maxima and signs.
-- `CompileWeights float rounding`: 7214 bytes per unit, the compile memory a unit of the class reserves, measured on f32 and f64 ceil, floor, trunc and nearest without SSE4.1.
+- `CompileWeights float operation`: 3774 bytes per unit, the compile memory a unit of the class reserves, measured on f32 and f64 arithmetic, minima, maxima and signs, and unsigned conversions to floats.
+- `CompileWeights float rounding`: 8712 bytes per unit, the compile memory a unit of the class reserves, measured on f32 and f64 ceil, floor, trunc and nearest without SSE4.1.
 - `CompileFunctionOverheadBytes`: 187854 bytes, what every function reserves besides, however small its body.
 - `CompileLiveInEntryBytes`: 21 bytes per live-in entry, what each value live into a block reserves past its function's bound, as liveness finds it.
 - `artifactBytesPerModuleByte`: 4 bytes per module byte, the artifact cap's share of the module's size.
@@ -60,7 +60,7 @@ and Deterministic alike, Spectre guard on (2026-11-29):
 
 | Class | Probes | Largest share (bytes per unit) | Weight |
 |---|---|---:|---:|
-| plain | arithmetic, branches, ifs, empty and countdown loops, selects, globals, unsigned conversions to floats, `memory.size`, `table.size` and `ref.func` | 632 (globals) | 948 |
+| plain | arithmetic, branches, ifs, empty and countdown loops, selects, globals, `memory.size`, `table.size`, `ref.func` | 661 (`ref.func`) | 992 |
 | br_table label | `br_table`s of 1'000 labels | 128 | 192 |
 | declared local | 49'000 unused `i64` locals | 16 | 24 |
 | memory access | loads and stores of a 32-bit, a 64-bit and another memory; chained loads | 2'390 (chained loads) | 3'585 |
@@ -69,8 +69,8 @@ and Deterministic alike, Spectre guard on (2026-11-29):
 | call | calls of none, two and twenty arguments | 3'138 (none) | 4'707 |
 | call_indirect | `call_indirect`s of none and two arguments | 21'594 (none) | 32'391 |
 | bit count | `popcnt`, `clz` and `ctz` without POPCNT, LZCNT and BMI1 | 1'093 | 1'640 |
-| float operation | `f32` and `f64` arithmetic and square roots, minima, maxima and signs; `f32.demote_f64`, `f64.promote_f32` | 1'787 (`f64` minima, Deterministic) | 2'681 |
-| float rounding | `f32` and `f64` `ceil`, `floor`, `trunc` and `nearest` without SSE4.1 | 4'809 (`f64`, Deterministic) | 7'214 |
+| float operation | `f32` and `f64` arithmetic and square roots, minima, maxima and signs; `f32.demote_f64`, `f64.promote_f32`; unsigned conversions to floats | 2'516 (unsigned conversions, Deterministic) | 3'774 |
+| float rounding | `f32` and `f64` `ceil`, `floor`, `trunc` and `nearest` without SSE4.1 | 5'808 (`f32`, Deterministic) | 8'712 |
 
 A loop measured nothing past its units' plain weights, so it is a plain unit. Every probe's result reads the
 values its pieces write, so that no chain of them is dead code the passes remove before it is measured: until
@@ -105,7 +105,7 @@ Not every large function compiles under the default budget. A `call_indirect` is
 of compile memory each (its bounds and signature checks, the dispatch row and the host-call path), so it reserves
 32'391 bytes, and a function of more than about 8'300 of them is refused `BudgetExceeded`. A load or a store
 reserves 3'585 bytes, so a function of more than about 75'000 loads and stores is refused `BudgetExceeded` too,
-and so is one of more than about 37'000 float roundings. A module that needs more raises `maxCompileBytes`.
+and so is one of more than about 31'000 float roundings (8'712 bytes each). A module that needs more raises `maxCompileBytes`.
 
 A call costs one operand for its clobbers, `machine::ClobberOperand`, which names its convention's row: the
 registers the row does not preserve, written at the call, as the allocator, the verifier and the assignment
@@ -154,12 +154,14 @@ sweeps stop each phase at every question it asks, one run per question, over sha
 its walks. A phase's sorts are counting sorts by their keys (`compiler::countingSort()`), polled like any walk, so
 no sort of millions runs unpolled. `Hostile.cancelsALargeFunctionPromptly` (release only, `ctest -L perf`)
 compiles a function of 600'000 blocks, one of `i32.load`s at `CompileLimits::maxFunctionInstructions` (1'999'996
-loads) and one of 8 M live-in entries (2'048 values across 4'096 blocks), and cancels each from another thread at
-each eighth of its compile's time. Its work stops at the first poll that sees the cancellation
-(`CompileCancellation::hasStopped()`, which tells compute that allocates nothing from the unwinding), within
-100 ms in every case; the 600'000 blocks also return `Cancelled` within 100 ms. The function at the cap holds 4 to
-5 GB by then, which the system takes back at its own pace (unmapping 4 GiB takes 318 ms on Linux 7.2, 80 ms per
-GiB): its return's bound, and the live-ins', is therefore 100 ms plus 120 ms per GiB held at the moment of the
-cancellation (80 with half again of headroom). A return within 100 ms at that size would take giving the memory
-back after the compile returns, which the compile does not do: what it charged is all given back before it
-returns.
+loads) and one of 12.6 M live-in entries (2'048 values across the 6'150 blocks of 2'048 `if`s), and cancels
+each from another thread at each eighth of its compile's time. Its work stops at the first poll that sees the
+cancellation (`CompileCancellation::hasStopped()`, which tells compute that allocates nothing from the
+unwinding), within 100 ms in every case; the 600'000 blocks and the live-ins also return `Cancelled` within
+100 ms. The function at the cap holds 4 to 5 GB by then, which the heap and the system take back at their own pace
+(unmapping 4 GiB takes 318 ms on Linux 7.2), one that the machine's load scales and the compiler does not own. Its
+return is therefore bounded in two parts: the frees passed upstream after the cancellation are timed,
+and the rest of the return, the compiler's own unwinding, is within 100 ms; those frees take no more than twice
+what freeing the same pieces again takes, every page of each touched, measured right after the case on the same
+machine. A return within 100 ms at that size would take giving the memory back after the compile returns, which
+the compile does not do: what it charged is all given back before it returns.

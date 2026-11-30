@@ -69,10 +69,10 @@ struct CompileWeightRow
 inline constexpr auto CompileWeights = std::to_array<CompileWeightRow>({
     { .weightClass = CompileWeightClass::Plain,
       .name = "plain",
-      .bytesPerUnit = 948,
+      .bytesPerUnit = 992,
       .measuredBy =
-          "chains of arithmetic, branches, ifs, loops, selects, global accesses, unsigned conversions "
-          "to floats, memory.size, table.size and ref.func" },
+          "chains of arithmetic, branches, ifs, loops, selects, global accesses, memory.size, table.size and "
+          "ref.func" },
     { .weightClass = CompileWeightClass::SwitchLabel,
       .name = "br_table label",
       .bytesPerUnit = 192,
@@ -109,11 +109,11 @@ inline constexpr auto CompileWeights = std::to_array<CompileWeightRow>({
       .measuredBy = "popcnt, clz and ctz without POPCNT, LZCNT and BMI1" },
     { .weightClass = CompileWeightClass::FloatOperation,
       .name = "float operation",
-      .bytesPerUnit = 2'681,
-      .measuredBy = "f32 and f64 arithmetic, minima, maxima and signs" },
+      .bytesPerUnit = 3'774,
+      .measuredBy = "f32 and f64 arithmetic, minima, maxima and signs, and unsigned conversions to floats" },
     { .weightClass = CompileWeightClass::FloatRounding,
       .name = "float rounding",
-      .bytesPerUnit = 7'214,
+      .bytesPerUnit = 8'712,
       .measuredBy = "f32 and f64 ceil, floor, trunc and nearest without SSE4.1" },
 });
 
@@ -215,6 +215,10 @@ inline constexpr auto CompileWeightOpcodes = std::to_array<CompileWeightOpcode>(
     { .opcode = binary::Opcode::F64Copysign, .weightClass = CompileWeightClass::FloatOperation },
     { .opcode = binary::Opcode::F32DemoteF64, .weightClass = CompileWeightClass::FloatOperation },
     { .opcode = binary::Opcode::F64PromoteF32, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F32ConvertI32U, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F32ConvertI64U, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F64ConvertI32U, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F64ConvertI64U, .weightClass = CompileWeightClass::FloatOperation },
     { .opcode = binary::Opcode::F32Ceil, .weightClass = CompileWeightClass::FloatRounding },
     { .opcode = binary::Opcode::F32Floor, .weightClass = CompileWeightClass::FloatRounding },
     { .opcode = binary::Opcode::F32Trunc, .weightClass = CompileWeightClass::FloatRounding },
