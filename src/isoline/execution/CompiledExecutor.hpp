@@ -10,11 +10,13 @@
 
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/RuntimeStubs.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
@@ -72,7 +74,15 @@ enum class ExecutorError : uint8_t
     NoBackendForHost,
 };
 
-/// The frame rule of the compiled backend of @p architecture.
+/// The frame rule of the backend @p rows offer for @p architecture.
+/// @param rows The rows: compiler::machine::targetRows(), or a table a test makes.
+/// @param architecture The architecture.
+/// @return The rule; nullopt where @p rows offer no backend for it (compiler::machine::offeredTargetRowOf()).
+[[nodiscard]] std::optional<compiler::machine::FrameRule> frameRuleOf(
+    std::span<compiler::machine::TargetRow const> rows,
+    compiler::machine::Architecture architecture) noexcept;
+
+/// The frame rule of the compiled backend of @p architecture: frameRuleOf() of targetRows().
 /// @param architecture The architecture.
 /// @return The rule; nullopt where the compiled engine offers no backend
 /// (compiler::machine::offeredTargetRowOf()).
@@ -89,6 +99,14 @@ enum class ExecutorError : uint8_t
 /// (api's EngineUnavailable), and no suite executes compiled code through the engine.
 /// @return Whether both hold.
 [[nodiscard]] bool hostRunsCompiledCode() noexcept;
+
+/// Whether compiled code runs on a host whose backend's frame rule is @p rule and whose float row is
+/// @p pinning: hostRunsCompiledCode()'s decision, of any host.
+/// @param rule The frame rule of the backend offered for the host's architecture; nullopt where none is.
+/// @param pinning Whether the host's float row pins the control register.
+/// @return Whether a backend is offered and the row pins the register.
+[[nodiscard]] bool runsCompiledCode(std::optional<compiler::machine::FrameRule> rule,
+                                    runtime::FloatEnvironmentPinning pinning) noexcept;
 
 /// Runs compiled code (CompiledModuleCode) behind runtime::ICodeExecutor, with the published contract of
 /// every engine: polls at every PollSiteTable site in row order, the callee's entry as FunctionEntry poll →

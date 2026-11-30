@@ -68,24 +68,36 @@ namespace
     }
 } // namespace
 
+std::optional<compiler::machine::FrameRule> frameRuleOf(std::span<compiler::machine::TargetRow const> rows,
+                                                        compiler::machine::Architecture architecture) noexcept
+{
+    auto const* const row = compiler::machine::offeredTargetRowOf(rows, architecture);
+    if (row == nullptr)
+        return std::nullopt;
+    return row->frameRule;
+}
+
 std::optional<compiler::machine::FrameRule> frameRuleOf(compiler::machine::Architecture architecture) noexcept
 {
-    auto const* const row = compiler::machine::offeredTargetRowOf(architecture);
-    if (row == nullptr)
-        return std::nullopt; // uncovered(every-architecture-offered)
-    return row->frameRule;
+    return frameRuleOf(compiler::machine::targetRows(), architecture);
 }
 
 std::optional<compiler::machine::FrameRule> hostFrameRule() noexcept
 {
     // A host of an architecture the compiler does not describe has no backend either.
-    return HostArchitecture.and_then(frameRuleOf);
+    return HostArchitecture.and_then(
+        [](compiler::machine::Architecture architecture) { return frameRuleOf(architecture); });
+}
+
+bool runsCompiledCode(std::optional<compiler::machine::FrameRule> rule,
+                      runtime::FloatEnvironmentPinning pinning) noexcept
+{
+    return rule.has_value() && pinning == runtime::FloatEnvironmentPinning::Pinned;
 }
 
 bool hostRunsCompiledCode() noexcept
 {
-    return hostFrameRule().has_value()
-           && HostFloatEnvironmentPinning == runtime::FloatEnvironmentPinning::Pinned;
+    return runsCompiledCode(hostFrameRule(), HostFloatEnvironmentPinning);
 }
 
 CompiledExecutor::StoreBinding::StoreBinding(runtime::Store& store, CompiledExecutor& executor):

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cstddef>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -16,6 +18,7 @@
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
+#include <isoline/runtime/FloatEnvironment.hpp>
 
 using isoline::compiler::CompileErrorCode;
 using isoline::compiler::machine::Architecture;
@@ -82,6 +85,47 @@ TEST_CASE("TargetTable.oneRowPerArchitecture")
     // The host has a backend exactly when its architecture's row is offered.
     CHECK(isoline::execution::hostFrameRule().has_value()
           == (offeredTargetRowOf(isoline::HostArchitecture) != nullptr));
+}
+
+TEST_CASE("TargetTable.withheldAndMissingRowsOfferNothing")
+{
+    // A table of a test's own: x86-64's row offered, arm64's withheld, as P6's was until Task 13. A withheld
+    // backend still has its row but runs no engine, and its executor names no frame rule; an architecture a
+    // table leaves out has neither.
+    auto const& x64 = targetRows()[0];
+    REQUIRE(x64.architecture == Architecture::X64);
+    auto const withheld = std::to_array<isoline::compiler::machine::TargetRow>({
+        x64,
+        { .architecture = Architecture::Arm64,
+          .engine = EngineOffer::Withheld,
+          .frameRule = x64.frameRule,
+          .create = x64.create },
+    });
+    CHECK(targetRowOf(withheld, Architecture::Arm64) == &withheld[1]);
+    CHECK(offeredTargetRowOf(withheld, Architecture::Arm64) == nullptr);
+    CHECK(offeredTargetRowOf(withheld, Architecture::X64) == withheld.data());
+    CHECK_FALSE(isoline::execution::frameRuleOf(withheld, Architecture::Arm64).has_value());
+    CHECK(isoline::execution::frameRuleOf(withheld, Architecture::X64) == std::optional { x64.frameRule });
+    auto const x64Only = std::span { withheld }.first(1);
+    CHECK(targetRowOf(x64Only, Architecture::Arm64) == nullptr);
+    CHECK(offeredTargetRowOf(x64Only, Architecture::Arm64) == nullptr);
+    CHECK_FALSE(isoline::execution::frameRuleOf(x64Only, Architecture::Arm64).has_value());
+    CHECK(targetRowOf(x64Only, std::nullopt) == nullptr);
+}
+
+TEST_CASE("TargetTable.compiledCodeRunsWhereABackendIsOfferedAndTheFloatRowPins")
+{
+    // hostRunsCompiledCode()'s decision, of every host: a backend offered for its architecture, and a float
+    // row that pins the control register; either missing, and the compiled engine runs nothing there.
+    using isoline::runtime::FloatEnvironmentPinning;
+    auto const rule = std::optional { targetRows()[0].frameRule };
+    CHECK(isoline::execution::runsCompiledCode(rule, FloatEnvironmentPinning::Pinned));
+    CHECK_FALSE(isoline::execution::runsCompiledCode(rule, FloatEnvironmentPinning::Portable));
+    CHECK_FALSE(isoline::execution::runsCompiledCode(std::nullopt, FloatEnvironmentPinning::Pinned));
+    CHECK_FALSE(isoline::execution::runsCompiledCode(std::nullopt, FloatEnvironmentPinning::Portable));
+    CHECK(isoline::execution::hostRunsCompiledCode()
+          == isoline::execution::runsCompiledCode(isoline::execution::hostFrameRule(),
+                                                  isoline::HostFloatEnvironmentPinning));
 }
 
 TEST_CASE("TargetTable.rowsAreTheBuildsBackends")

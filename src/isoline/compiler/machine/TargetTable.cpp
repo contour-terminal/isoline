@@ -58,18 +58,30 @@ std::span<TargetRow const> targetRows() noexcept
     return TargetTable;
 }
 
-TargetRow const* targetRowOf(std::optional<Architecture> architecture) noexcept
+TargetRow const* targetRowOf(std::span<TargetRow const> rows,
+                             std::optional<Architecture> architecture) noexcept
 {
     if (!architecture)
         return nullptr;
-    auto const row = std::ranges::find(TargetTable, *architecture, &TargetRow::architecture);
-    return row == TargetTable.end() ? nullptr : &*row;
+    auto const row = std::ranges::find(rows, *architecture, &TargetRow::architecture);
+    return row == rows.end() ? nullptr : &*row;
+}
+
+TargetRow const* targetRowOf(std::optional<Architecture> architecture) noexcept
+{
+    return targetRowOf(TargetTable, architecture);
+}
+
+TargetRow const* offeredTargetRowOf(std::span<TargetRow const> rows,
+                                    std::optional<Architecture> architecture) noexcept
+{
+    auto const* const row = targetRowOf(rows, architecture);
+    return row != nullptr && row->engine == EngineOffer::Offered ? row : nullptr;
 }
 
 TargetRow const* offeredTargetRowOf(std::optional<Architecture> architecture) noexcept
 {
-    auto const* const row = targetRowOf(architecture);
-    return row != nullptr && row->engine == EngineOffer::Offered ? row : nullptr;
+    return offeredTargetRowOf(TargetTable, architecture);
 }
 
 TargetOutcome createTarget(TargetDescription const& description)
