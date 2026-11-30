@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <memory>
@@ -24,10 +25,24 @@ namespace isoline::execution
 /// @return Whether CompiledModuleCode::create() registers it.
 [[nodiscard]] bool needsRegistration(compiler::CompiledCode const& code) noexcept;
 
+/// The unwind table of @p code, the bytes of @p compiled, the system's unwinder registers when it is sealed
+/// on a host of @p host: all of it where the host runs code of its architecture, none elsewhere. Another
+/// architecture's table is in that architecture's layout (an x64 RUNTIME_FUNCTION is not arm64's), and its
+/// code never runs here: a test compiling x86-64 code on Windows arm64 seals it without a table.
+/// @param compiled Compiled code's metadata.
+/// @param code Its bytes.
+/// @param host The host's architecture; none where no backend targets it.
+/// @return The table, a span of code; empty for none.
+[[nodiscard]] std::span<std::byte const> registeredUnwindTableOf(
+    compiler::CompiledCode const& compiled,
+    std::span<std::byte const> code,
+    std::optional<compiler::machine::Architecture> host) noexcept;
+
 /// What sealing @p code, the bytes of @p compiled, asks of the platform: its call targets (the entry
-/// trampoline), its unwind table and the landing pads it carries.
-/// Preconditions (checked): @p code holds compiled's codeBytes, its call targets are the trampoline alone, and
-/// its unwind table lies within it.
+/// trampoline), its unwind table where this host registers it (registeredUnwindTableOf()) and the landing
+/// pads it carries.
+/// Preconditions (checked): @p code holds compiled's codeBytes, its call targets are the trampoline alone,
+/// and its unwind table lies within it.
 /// @param compiled The code's metadata.
 /// @param code Its bytes: compiled's own, or the compile's code buffer (compiler::ICodeSealer).
 /// @return The request, which refers into both.
@@ -40,13 +55,13 @@ namespace isoline::execution
 ///
 /// It keeps the CompiledCode it was sealed from, for the metadata the executor reads (offsets, adapter
 /// areas), and the sealed bytes, unmapped when the last instance lets go of it. The engine seals straight
-/// from the compile's code buffer, so its CompiledCode holds no copy of the code past sealing. Guard-page code
-/// (BoundsMode::GuardPages) with fault sites is registered with the process's fault handler as well (code
-/// without any has no fault to turn into a trap, so takes no slot: needsRegistration()), before create()
-/// returns it, so before any executor can run it, and unregistered only when the last instance lets go of it,
-/// so once no thread runs it: a fault at one of its sites becomes the site's trap from its first instruction
-/// on. Its members go in reverse order: the registration first, then the sealed bytes (with whatever the
-/// system registered for them), then the metadata the registration read its sites from.
+/// from the compile's code buffer, so its CompiledCode holds no copy of the code past sealing. Guard-page
+/// code (BoundsMode::GuardPages) with fault sites is registered with the process's fault handler as well
+/// (code without any has no fault to turn into a trap, so takes no slot: needsRegistration()), before
+/// create() returns it, so before any executor can run it, and unregistered only when the last instance lets
+/// go of it, so once no thread runs it: a fault at one of its sites becomes the site's trap from its first
+/// instruction on. Its members go in reverse order: the registration first, then the sealed bytes (with
+/// whatever the system registered for them), then the metadata the registration read its sites from.
 class CompiledModuleCode final: public runtime::ModuleCode
 {
   public:

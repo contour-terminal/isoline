@@ -18,7 +18,9 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/HostTarget.hpp>
 #include <isoline/execution/CodeMemory.hpp>
+#include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/PlatformCodeMemory.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/PageProtection.hpp>
@@ -1046,8 +1048,12 @@ TEST_CASE("ControlFlowGuard.onlyEntriesAreCallTargets")
             CHECK(rig.controlFlowGuard.marked == std::vector<uint32_t> { compiled.trampolineOffset });
             CHECK(compiled.callTargets == rig.controlFlowGuard.marked);
             CHECK(rig.virtualMemory.protections.back() == Protection::ReadExecuteMarkedCallTargets);
-            CHECK(rig.unwindRegistration.tableOffset == compiled.unwindTableOffset);
-            CHECK(rig.unwindRegistration.tableBytes == compiled.unwindTableBytes);
+            // Registered only on a host that runs x86-64 code (registeredUnwindTableOf()).
+            auto const registered = isoline::execution::registeredUnwindTableOf(
+                compiled, compiled.code, isoline::HostArchitecture);
+            CHECK(rig.unwindRegistration.tableBytes == registered.size());
+            if (!registered.empty())
+                CHECK(rig.unwindRegistration.tableOffset == compiled.unwindTableOffset);
             CHECK((compiled.unwindTableBytes != 0)
                   == (abi == isoline::compiler::machine::OperatingSystemAbi::Windows));
         }
