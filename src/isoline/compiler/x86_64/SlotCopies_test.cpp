@@ -12,6 +12,7 @@
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/compiler/x86_64/SlotCopies.hpp>
 
+using isoline::compiler::machine::ClobberOperand;
 using isoline::compiler::machine::Location;
 using isoline::compiler::machine::MachineOperand;
 using isoline::compiler::machine::MemoryOperand;
@@ -93,6 +94,12 @@ TEST_CASE("SlotCopies.reloadsASlotOnlyWhereItsRegisterLostIt")
           .mnemonic = Mnemonic::Mov64MR,
           .operands = { slotOperand(24), registerOf(Gpr::Rcx, OperandRole::Use) },
           .isRedundant = true },
+        { .name = "an instruction writing rsp explicitly",
+          .mnemonic = Mnemonic::Mov64RR,
+          .operands = { registerOf(Gpr::Rsp, OperandRole::Def), registerOf(Gpr::Rcx, OperandRole::Use) } },
+        { .name = "a call's clobber set",
+          .mnemonic = Mnemonic::Call64R,
+          .operands = { registerOf(Gpr::R11, OperandRole::Use), ClobberOperand {} } },
         { .name = "an instruction writing rsp implicitly",
           .mnemonic = Mnemonic::Push64M,
           .operands = { slotOperand(24) } },
