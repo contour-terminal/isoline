@@ -1111,15 +1111,21 @@ TEST_CASE("Hostile.everyLoweringSequenceHasAWeightProbe")
     }
 }
 
-TEST_CASE("Hostile.eachWeightClassStaysWithinItsWeight", "[.hostile]")
+namespace
 {
-    // The weight column (CompileWeights), measured: each probe's function allocates, from its reservation on
-    // and its code included, no more than its class's weight per unit of the class, the whole allocation
-    // counted against those units alone; and so within its reservation. It prints what it measured, which
-    // docs/compiler.md's table records; a weight is the most of its class's probes with half again of
-    // headroom. Both modes: Deterministic adds a countdown to every poll.
+/// The weight column (CompileWeights), measured for @p weightClass: each of its probes' functions
+/// allocates, from its reservation on and its code included, no more than the class's weight per unit of
+/// the class, the whole allocation counted against those units alone; and so within its reservation. It
+/// prints what it measured, which docs/compiler.md's table records; a weight is the most of its class's
+/// probes with half again of headroom. Both modes: Deterministic adds a countdown to every poll.
+void checkWeightClass(isoline::compiler::CompileWeightClass weightClass)
+{
+    REQUIRE(std::ranges::any_of(weightProbes(),
+                                [&](WeightProbe const& probe) { return probe.weightClass == weightClass; }));
     for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
-        for (auto const& probe: weightProbes())
+        for (auto const& probe: weightProbes() | std::views::filter([&](WeightProbe const& candidate) {
+                                    return candidate.weightClass == weightClass;
+                                }))
         {
             auto const module = moduleOf(probe);
             auto const& function = module->module().code.front();
@@ -1154,6 +1160,42 @@ TEST_CASE("Hostile.eachWeightClassStaysWithinItsWeight", "[.hostile]")
             CHECK(allocated <= reservation);
         }
 }
+
+/// The case of the weight class at @p Index of CompileWeights.
+template <std::size_t Index>
+void weightClassCase()
+{
+    checkWeightClass(isoline::compiler::CompileWeights[Index].weightClass);
+}
+
+/// The case name of weight class @p row: Hostile.eachWeightClassStaysWithinItsWeight.<its name>, spaces as
+/// underscores (tests/CMakeLists.txt registers each as its own ctest entry, so that they run side by side).
+[[nodiscard]] std::string weightClassCaseName(isoline::compiler::CompileWeightRow const& row)
+{
+    auto name = std::string { "Hostile.eachWeightClassStaysWithinItsWeight." } + std::string { row.name };
+    std::ranges::replace(name, ' ', '_');
+    return name;
+}
+
+/// Registers one [.hostile] case per row of CompileWeights, in its order; noexcept as TEST_CASE's own
+/// registration is: a failure at static initialization ends the binary.
+template <std::size_t... Index>
+bool registerWeightClassCases(std::index_sequence<Index...> /*rows*/) noexcept
+{
+    static auto const names = std::array { weightClassCaseName(isoline::compiler::CompileWeights[Index])... };
+    (Catch::AutoReg { Catch::makeTestInvoker(&weightClassCase<Index>),
+                      CATCH_INTERNAL_LINEINFO,
+                      Catch::StringRef {},
+                      Catch::NameAndTags { names[Index], "[.hostile]" } },
+     ...);
+    return true;
+}
+
+// One case per weight class, each its own ctest entry: together they took longer than one entry's limit
+// under a sanitizer on a busy host.
+[[maybe_unused]] auto const weightClassCasesRegistered =
+    registerWeightClassCases(std::make_index_sequence<isoline::compiler::CompileWeights.size()> {});
+} // namespace
 
 TEST_CASE("Hostile.compilesLargeOrdinaryFunctionsUnderTheDefaultBudget", "[.hostile]")
 {
