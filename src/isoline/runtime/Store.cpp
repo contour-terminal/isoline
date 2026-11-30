@@ -745,24 +745,6 @@ InvocationScope::InvocationScope(Store& store) noexcept:
     ++_store->_invocationDepth;
 }
 
-SharedInvocationScope::SharedInvocationScope(Store& store) noexcept:
-    _store { &store },
-    _role { store._heldDepth == store._invocationDepth ? Role::Joins : Role::Holds },
-    _depth { store._invocationDepth },
-    _outerDepth { store._heldDepth },
-    _outer { _role == Role::Holds ? std::exchange(store._growthRecord, GrowthRecord {}) : GrowthRecord {} }
-{
-    if (_role == Role::Joins)
-        return;
-    store._heldDepth = _depth;
-    // Only a scope opened outside every call holds the budget; within one, the call's budget goes on.
-    if (_depth == 0)
-    {
-        store._steps = 0;
-        store._stepsHeld = Store::StepsHeld::Yes;
-    }
-}
-
 SharedInvocationScope::SharedInvocationScope(SharedInvocationScope&& other) noexcept:
     _store { other._store },
     _role { std::exchange(other._role, Role::Joins) },
@@ -770,17 +752,6 @@ SharedInvocationScope::SharedInvocationScope(SharedInvocationScope&& other) noex
     _outerDepth { other._outerDepth },
     _outer { other._outer }
 {
-}
-
-SharedInvocationScope::~SharedInvocationScope()
-{
-    if (_role == Role::Joins)
-        return;
-    ISOLINE_PRECONDITION(_store->_invocationDepth == _depth && _store->_heldDepth == _depth);
-    _store->_growthRecord = _outer;
-    _store->_heldDepth = _outerDepth;
-    if (_depth == 0)
-        _store->_stepsHeld = Store::StepsHeld::No;
 }
 
 void SharedInvocationScope::abandon() noexcept

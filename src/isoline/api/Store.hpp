@@ -757,6 +757,12 @@ class Store
     std::shared_ptr<void> _alive;
 };
 
+// Inline: every direct component call opens one (Task 23b).
+inline BoundInvocationScope Store::openBoundInvocation([[maybe_unused]] BoundInvocationKey key) noexcept
+{
+    return BoundInvocationScope { _runtime };
+}
+
 /// An instance of a module in a store: a handle, cheap to copy.
 ///
 /// It keeps its store's alive-token: once the store is destroyed, every operation of the instance

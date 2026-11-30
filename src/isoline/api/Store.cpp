@@ -600,11 +600,6 @@ InvocationScope Store::openInvocation() noexcept
     return InvocationScope { _runtime, _alive };
 }
 
-BoundInvocationScope Store::openBoundInvocation([[maybe_unused]] BoundInvocationKey key) noexcept
-{
-    return BoundInvocationScope { _runtime };
-}
-
 Store const& Store::ownerOf(Extern const& value) noexcept
 {
     return std::visit([](auto const& handle) -> Store const& { return handle._link.owner(); }, value);

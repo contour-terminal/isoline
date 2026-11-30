@@ -926,11 +926,38 @@ class SharedInvocationScope
   public:
     /// Holds an invocation open on @p store at its current depth, or joins the scope holding one there.
     /// @param store The store; must outlive the scope, or let go of it first (abandon()).
-    explicit SharedInvocationScope(Store& store) noexcept;
+    /// Inline, as every direct component call opens one (Task 23b).
+    explicit SharedInvocationScope(Store& store) noexcept:
+        _store { &store },
+        _role { store._heldDepth == store._invocationDepth ? Role::Joins : Role::Holds },
+        _depth { store._invocationDepth },
+        _outerDepth { store._heldDepth },
+        _outer { _role == Role::Holds ? std::exchange(store._growthRecord, GrowthRecord {})
+                                      : GrowthRecord {} }
+    {
+        if (_role == Role::Joins)
+            return;
+        store._heldDepth = _depth;
+        // Only a scope opened outside every call holds the budget; within one, the call's budget goes on.
+        if (_depth == 0)
+        {
+            store._steps = 0;
+            store._stepsHeld = Store::StepsHeld::Yes;
+        }
+    }
 
     /// Ends the invocation it holds, restoring the record saved when it began; a joined one ends nothing.
     /// Precondition (checked): no call made in it is still running (the depth is the one it was opened at).
-    ~SharedInvocationScope();
+    ~SharedInvocationScope()
+    {
+        if (_role == Role::Joins)
+            return;
+        Require(_store->_invocationDepth == _depth && _store->_heldDepth == _depth);
+        _store->_growthRecord = _outer;
+        _store->_heldDepth = _outerDepth;
+        if (_depth == 0)
+            _store->_stepsHeld = Store::StepsHeld::No;
+    }
 
     /// Takes over @p other's invocation; @p other is left holding none.
     SharedInvocationScope(SharedInvocationScope&& other) noexcept;
