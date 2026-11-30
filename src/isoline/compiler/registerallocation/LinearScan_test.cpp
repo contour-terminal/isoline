@@ -1887,6 +1887,64 @@ TEST_CASE("LinearScan.keepsPhysicalRegistersFromEntryToRead")
     CHECK(std::ranges::any_of(moves, [](Move const& move) { return move.to.kind == LocationKind::Slot; }));
 }
 
+TEST_CASE("LinearScan.storesAValueToItsSlotOnlyWhenItChanged")
+{
+    // A value live across calls, which clobber every register, waits in its slot and is reloaded around each
+    // use: stored once, after its definition. Going back to the slot after a use writes what the slot holds
+    // already, so it is not stored again; nor across a block entry, nor after a tied operand rewrote it (each
+    // a store more), and the assignment checker sees the slot hold the value wherever it is read from it.
+    struct Row
+    {
+        std::string_view name;
+        bool rewrites; ///< Whether a tied add rewrites the value after its second use.
+        bool jumps;    ///< Whether a block boundary lies between its second use and the next call.
+        std::ptrdiff_t stores;
+    };
+    auto const rows = std::to_array<Row>({
+        { "used between calls", false, false, 1 },
+        { "rewritten in place", true, false, 2 },
+        { "reloaded in another block", false, true, 2 },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const allocation = allocateAndCheck(
+            [&](Builder& b) {
+                auto& f = b.function();
+                auto block = f.createBlock(Hotness::Normal);
+                auto const value = b.general();
+                b.constant(block, value, 5);
+                for (auto const round: std::views::iota(0, 4))
+                {
+                    b.call(block);
+                    auto const sum = b.general();
+                    b.add(block, sum, value, value);
+                    b.store(block, sum);
+                    if (round == 1 && row.rewrites)
+                        b.append(block, FakeOpcode::AddTied, { useDef(f, value), use(f, value) });
+                    if (round == 1 && row.jumps)
+                    {
+                        auto const next = f.createBlock(Hotness::Normal);
+                        b.jump(block, next, {});
+                        block = next;
+                        auto const again = b.general();
+                        b.add(block, again, value, value);
+                        b.store(block, again);
+                    }
+                }
+                b.ret(block, value);
+            },
+            memory);
+        // Every store is the value's: no other value lives across a call.
+        auto const moves = allMoves(allocation.after);
+        auto const stores = std::ranges::count_if(moves, [](Move const& move) {
+            return move.to.kind == LocationKind::Slot && move.from.kind != LocationKind::Slot;
+        });
+        CHECK(stores == row.stores);
+    }
+}
+
 TEST_CASE("LinearScan.readsAnIndirectCallsTargetFromARegister")
 {
     auto memory = std::pmr::monotonic_buffer_resource {};

@@ -1542,26 +1542,72 @@ namespace
                 {
                     auto const& before = parts[index - 1];
                     auto const& after = parts[index];
-                    auto const boundary = after.from;
-                    // A value an instruction only reads may leave its register at the read (Scan::evict()):
-                    // it is stored in the gap before, and the instruction reads the register still.
-                    auto const atRead = _layout.isInstruction(boundary);
-                    auto const gap = atRead ? boundary - 1 : boundary;
-                    // That store runs after the gap's splits and copies out, which may write the register.
-                    auto const isCopiedOut =
-                        !atRead && std::ranges::any_of(copied, [&](FixedCopy const& copy) {
-                            return copy.gap == gap;
-                        });
-                    if (before.to == boundary && (atRead || _layout.isGap(boundary))
-                        && isLiveAt(_facts, reg, boundary - 1) && isLiveAt(_facts, reg, boundary)
-                        && !isCopiedOut)
-                        add(gap,
-                            atRead ? Phase::Reads : Phase::Split,
+                    auto const handover = handoverOf(reg, copied, before, after);
+                    if (handover && !refillsItsSlot(reg, copied, parts, index))
+                        add(handover->gap,
+                            handover->phase,
                             _placements.locationOf(before),
                             _placements.locationOf(after));
                 }
             }
             return {};
+        }
+
+        /// Where one child of a register hands its value to the next within a block.
+        struct Handover
+        {
+            uint32_t gap = 0;           ///< The gap the move runs in.
+            Phase phase = Phase::Split; ///< Its phase there.
+        };
+
+        /// The move from @p before to @p after, the next child of @p reg: none unless they meet at a gap
+        /// within a block (or at a read the value leaves its register at), the value live on both sides and
+        /// no copy out of a fixed register (in @p copied) writing it there.
+        [[nodiscard]] std::optional<Handover> handoverOf(uint32_t reg,
+                                                         std::span<FixedCopy const> copied,
+                                                         Child const& before,
+                                                         Child const& after) const
+        {
+            auto const boundary = after.from;
+            // A value an instruction only reads may leave its register at the read (Scan::evict()): it is
+            // stored in the gap before, and the instruction reads the register still.
+            auto const atRead = _layout.isInstruction(boundary);
+            auto const gap = atRead ? boundary - 1 : boundary;
+            // That store runs after the gap's splits and copies out, which may write the register.
+            auto const isCopiedOut =
+                !atRead
+                && std::ranges::any_of(copied, [&](FixedCopy const& copy) { return copy.gap == gap; });
+            if (before.to != boundary || !(atRead || _layout.isGap(boundary))
+                || !isLiveAt(_facts, reg, boundary - 1) || !isLiveAt(_facts, reg, boundary) || isCopiedOut)
+                return std::nullopt;
+            return Handover { .gap = gap, .phase = atRead ? Phase::Reads : Phase::Split };
+        }
+
+        /// Whether the store of @p reg from its register child parts[@p index − 1] into its slot child
+        /// parts[@p index] would write what the slot holds already: the child before the register one was in
+        /// the same slot and was reloaded from it in the same block (a window around a use, typically), and
+        /// nothing from that reload up to the store writes the value. The slot is the value's alone over its
+        /// lifetime (Placements), so it still holds the value.
+        [[nodiscard]] bool refillsItsSlot(uint32_t reg,
+                                          std::span<FixedCopy const> copied,
+                                          std::span<Child const> parts,
+                                          std::size_t index) const
+        {
+            if (index < 2)
+                return false;
+            auto const& earlier = parts[index - 2];
+            auto const& held = parts[index - 1];
+            auto const& after = parts[index];
+            if (earlier.placement != Placement::Slot || held.placement != Placement::Register
+                || after.placement != Placement::Slot || !handoverOf(reg, copied, earlier, held))
+                return false;
+            if (_layout.slotOf(held.from) != _layout.slotOf(after.from))
+                return false;
+            auto const uses = _facts.uses.of(reg);
+            auto const first = std::ranges::lower_bound(uses, held.from - 1, {}, &UseSite::position);
+            return std::ranges::none_of(first, uses.end(), [&](UseSite const& use) {
+                return use.position <= after.from && use.kind == UseKind::Write;
+            });
         }
 
         /// Per laid-out block, the values live into it, its parameters left out: counted by block, then
