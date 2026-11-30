@@ -6,6 +6,11 @@
 namespace isoline::binary
 {
 
+/// The ceiling of DecodeLimits::maxSubtypeDepth (D10): a deeper setting counts as this. A type's supertype
+/// display holds depth + 1 TypeIds, each charged to the store (runtime::Store::typeUnits()), so the ceiling
+/// bounds what one type's display may cost; it is wasm-tools' depth limit.
+inline constexpr uint32_t MaxSubtypeDepth = 63;
+
 /// The implementation limits the decoder and the validator enforce (spec §9, Robustness), published so
 /// embedders know them; exceeding one is ImplementationLimitExceeded, or TooManyLocals for maxLocals,
 /// or the validator's OperandStackLimitExceeded for maxOperandsPerInstruction. Each of those codes
@@ -40,7 +45,9 @@ struct DecodeLimits
     /// Declared supertypes above one type (GC), its subtyping depth: a type without a supertype is at
     /// depth 0, a sub type one deeper than its supertype, and one deeper than this is refused by the
     /// validator (SubtypeHierarchyTooDeep), so a chain of 64 types is valid, as wasm-tools has it.
-    uint32_t maxSubtypeDepth = 63;
+    /// An embedder may lower it, never raise it: the validator reads it clamped to MaxSubtypeDepth, which
+    /// bounds every supertype display (D10, D11).
+    uint32_t maxSubtypeDepth = MaxSubtypeDepth;
     uint32_t maxFunctionBodySize = 7'654'321; ///< Bytes of one function body, its locals included.
     uint32_t maxBrTableSize = 65'520;         ///< Labels of one br_table.
     /// Catch clauses of one try_table: as many as br_table may name labels, as each clause names one.

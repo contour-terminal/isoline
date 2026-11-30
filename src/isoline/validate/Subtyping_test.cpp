@@ -4,12 +4,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <map>
 #include <optional>
 #include <ranges>
 #include <set>
 #include <utility>
 #include <vector>
 
+#include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/TypeCanon.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/validate/Subtyping.hpp>
@@ -457,9 +459,10 @@ TEST_CASE("Subtyping.depth63AcceptedDepth64Refused")
     CHECK(isoline::validate::isImplementationLimit(ValidationErrorCode::SubtypeHierarchyTooDeep));
     // The deepest type of the chain lies below the root, by a walk of 63 supertypes.
     CHECK(isSubtype(concreteRef(63, Nullable::No), concreteRef(0, Nullable::No), section.context()));
-    // A raised limit admits the deeper chain; a lowered one refuses less.
+    // A lowered limit refuses less deep chains; a raised one counts as the ceiling, 63 (D10).
     auto const raised = TypeSection { chain, 64 };
-    CHECK(raised.declarationError(64) == std::nullopt);
+    CHECK(raised.declarationError(64) == ValidationErrorCode::SubtypeHierarchyTooDeep);
+    CHECK(raised.context().maxSubtypeDepth() == isoline::binary::MaxSubtypeDepth);
     auto const lowered = TypeSection { chain, 2 };
     CHECK(lowered.declarationError(2) == std::nullopt);
     CHECK(lowered.declarationError(3) == ValidationErrorCode::SubtypeHierarchyTooDeep);
@@ -491,8 +494,20 @@ TEST_CASE("Subtyping.everyHeapRowExercised")
             CHECK(isAbstractSubtype(nonNull(subRow.kind), nullable(superRow.kind)) == expected);
         }
     }
-    // The Concrete row and every CompositeTopTable row: a concrete type of each kind lies below its
-    // kind's heap and that heap's ancestors, and below nothing else abstract.
+    // The Concrete row and every CompositeTopTable row, against the spec's drawing too, written out apart
+    // from CompositeTopTable: the abstract heaps a concrete type of each kind lies below, and the bottom
+    // below it; nothing else abstract is on either side of it.
+    using isoline::binary::CompositeKind;
+    struct ConcreteRelation
+    {
+        std::set<AbstractHeapType> above;
+        AbstractHeapType bottom;
+    };
+    auto const concreteRelations = std::map<CompositeKind, ConcreteRelation> {
+        { CompositeKind::Func, { .above = { Func }, .bottom = NoFunc } },
+        { CompositeKind::Struct, { .above = { Struct, Eq, Any }, .bottom = None } },
+        { CompositeKind::Array, { .above = { Array, Eq, Any }, .bottom = None } },
+    };
     auto const section = TypeSection {
         { SubType {}, SubType { .composite = StructType {} }, SubType { .composite = ArrayType {} } }
     };
@@ -501,17 +516,20 @@ TEST_CASE("Subtyping.everyHeapRowExercised")
         auto const index = static_cast<uint32_t>(composite.kind);
         CAPTURE(composite.kind);
         REQUIRE(section.context().compositeKind(index) == composite.kind);
+        auto const& relation = concreteRelations.at(composite.kind);
         ++rows;
-        for (auto const& superRow: HeapTable)
+        for (auto const& otherRow: HeapTable)
         {
-            if (superRow.kind == Concrete)
+            if (otherRow.kind == Concrete)
                 continue;
-            CAPTURE(superRow.kind);
-            auto const expected =
-                superRow.kind == composite.heap || strictlyBelow.contains({ composite.heap, superRow.kind });
-            CHECK(isSubtype(concreteRef(index, Nullable::No), nullable(superRow.kind), section.context())
-                  == expected);
+            CAPTURE(otherRow.kind);
+            CHECK(isSubtype(concreteRef(index, Nullable::No), nullable(otherRow.kind), section.context())
+                  == relation.above.contains(otherRow.kind));
+            auto const isBelow = otherRow.kind == relation.bottom || otherRow.kind == Bot;
+            CHECK(isSubtype(nonNull(otherRow.kind), concreteRef(index, Nullable::Yes), section.context())
+                  == isBelow);
         }
     }
+    CHECK(concreteRelations.size() == CompositeTopTable.size());
     CHECK(rows == HeapTable.size() - 1 + CompositeTopTable.size());
 }

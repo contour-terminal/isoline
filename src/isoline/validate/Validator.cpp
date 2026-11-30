@@ -1488,8 +1488,15 @@ namespace
             }
             _context.canonical = binary::canonicalTypeIds(module().types, module().recursionGroups);
             auto const types = _context.typeContext();
-            for (auto const index:
-                 std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(module().types.size())))
+            auto const indices =
+                std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(module().types.size()));
+            // Every depth first: a comparison walks a chain at most maxSubtypeDepth steps, so a too-deep
+            // chain a declaration's fields name would otherwise read as a mismatch, not as the limit it
+            // exceeds.
+            for (auto const index: indices)
+                if (auto const depth = checkSubtypeDepth(index, types); !depth)
+                    return std::unexpected { depth.error() };
+            for (auto const index: indices)
                 if (auto const declared = checkSubtypeDeclaration(index, types); !declared)
                     return std::unexpected { declared.error() };
             return {};

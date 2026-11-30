@@ -264,7 +264,8 @@ class ModuleTypeContext final: public ITypeContext
     /// @param types The type section.
     /// @param canonical Its canonical ids (binary::canonicalTypeIds()).
     /// @param maxSubtypeDepth The deepest supertype chain the module may declare
-    ///                        (binary::DecodeLimits::maxSubtypeDepth).
+    ///                        (binary::DecodeLimits::maxSubtypeDepth); read clamped to
+    ///                        binary::MaxSubtypeDepth, as a limit may be lowered, never raised.
     ModuleTypeContext(std::span<binary::SubType const> types,
                       std::span<uint32_t const> canonical,
                       uint32_t maxSubtypeDepth) noexcept;
@@ -342,7 +343,9 @@ class ModuleTypeContext final: public ITypeContext
 /// supertype's, where a field matches when the mutabilities are equal and the storage types match, both
 /// ways for a mutable field (invariant), one way for an immutable one (covariant); a function type's
 /// params are contravariant and its results covariant, as many of each as the supertype's; and the
-/// supertype chain is at most @p context's maxSubtypeDepth deep. A type without a supertype passes.
+/// supertype chain is at most @p context's maxSubtypeDepth deep (checkSubtypeDepth(), checked first). A
+/// type without a supertype passes. The validator checks every type's depth before any declaration, as a
+/// comparison meeting a too-deep chain reads it as a mismatch.
 ///
 /// Preconditions (checked): @p typeIndex is a type of @p context; it lists at most one supertype, and
 /// that one before it (MultipleSupertypes and ForwardSupertype are checked first).
@@ -351,6 +354,17 @@ class ModuleTypeContext final: public ITypeContext
 /// @return Nothing; or FinalSupertype, SubtypeMismatch (both naming the supertype), or
 ///         SubtypeHierarchyTooDeep.
 [[nodiscard]] std::expected<void, ValidationError> checkSubtypeDeclaration(
+    uint32_t typeIndex, ModuleTypeContext const& context) noexcept;
+
+/// Checks that the supertype chain above one type is at most @p context's maxSubtypeDepth deep: a type
+/// without a supertype is at depth 0, a sub type one deeper than its supertype. O(depth): the walk stops
+/// one step past the limit.
+///
+/// Preconditions (checked): @p typeIndex is a type of @p context; every supertype lies before its sub type.
+/// @param typeIndex The type's index.
+/// @param context The module's types.
+/// @return Nothing, or SubtypeHierarchyTooDeep.
+[[nodiscard]] std::expected<void, ValidationError> checkSubtypeDepth(
     uint32_t typeIndex, ModuleTypeContext const& context) noexcept;
 
 } // namespace isoline::validate

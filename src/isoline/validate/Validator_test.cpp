@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <expected>
 #include <initializer_list>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -2635,10 +2636,30 @@ TEST_CASE("Validator.subtypeDeclarationsAreChecked")
     CHECK(tooDeep.code == ValidationErrorCode::SubtypeHierarchyTooDeep);
     CHECK(specMessage(tooDeep) == "sub type hierarchy too deep");
     CHECK(isImplementationLimit(tooDeep.code));
-    // The limit is DecodeLimits::maxSubtypeDepth's.
+    // The limit is DecodeLimits::maxSubtypeDepth's, which an embedder may lower, never raise: past the
+    // ceiling it counts as 63 (D10).
+    auto lowered = DecodeLimits {};
+    lowered.maxSubtypeDepth = 10;
+    CHECK(validated(chainOf(11), features, lowered).has_value());
+    CHECK(refusal(chainOf(12), lowered).code == ValidationErrorCode::SubtypeHierarchyTooDeep);
     auto raised = DecodeLimits {};
     raised.maxSubtypeDepth = 64;
-    CHECK(validated(chainOf(65), features, raised).has_value());
+    CHECK(refusal(chainOf(65), raised).code == ValidationErrorCode::SubtypeHierarchyTooDeep);
+    raised.maxSubtypeDepth = std::numeric_limits<uint32_t>::max();
+    CHECK(refusal(chainOf(65), raised).code == ValidationErrorCode::SubtypeHierarchyTooDeep);
+    CHECK(validated(chainOf(64), features, raised).has_value());
+
+    // Every depth is checked before any declaration: in (rec A B t0 … t64), with A (sub (struct (field (ref
+    // t0)))) and B (sub A (struct (field (ref t64)))), B's field compares t64 with t0 by a walk that stops at
+    // the limit, so it would read as a mismatch; t64's depth is the fault.
+    auto entry = std::vector<uint8_t> { 0x4E, 67, 0x50, 0x00, 0x5F, 0x01, 0x64, 0x02, 0x00 };
+    entry.insert(entry.end(), { 0x50, 0x01, 0x00, 0x5F, 0x01, 0x64, 0xC2, 0x00, 0x00 });
+    entry.insert(entry.end(), { 0x50, 0x00, 0x5F, 0x00 });
+    for (auto const index: std::views::iota(uint8_t { 3 }, uint8_t { 67 }))
+        entry.insert(entry.end(), { 0x50, 0x01, static_cast<uint8_t>(index - 1), 0x5F, 0x00 });
+    auto deepField = ModuleBuilder {};
+    deepField.typeEntry(entry);
+    CHECK(refusal(deepField).code == ValidationErrorCode::SubtypeHierarchyTooDeep);
 }
 
 TEST_CASE("Validator.functionTypesNameEveryCompositeKind")

@@ -11,6 +11,7 @@
 #include <span>
 #include <variant>
 
+#include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/validate/ValidationError.hpp>
@@ -155,7 +156,9 @@ ITypeContext::~ITypeContext() = default;
 ModuleTypeContext::ModuleTypeContext(std::span<binary::SubType const> types,
                                      std::span<uint32_t const> canonical,
                                      uint32_t maxSubtypeDepth) noexcept:
-    _types { types }, _canonical { canonical }, _maxSubtypeDepth { maxSubtypeDepth }
+    _types { types },
+    _canonical { canonical },
+    _maxSubtypeDepth { std::min(maxSubtypeDepth, binary::MaxSubtypeDepth) }
 {
     ISOLINE_PRECONDITION(canonical.size() == types.size());
 }
@@ -217,6 +220,25 @@ bool isAbstractSubtype(ValueType sub, ValueType super) noexcept
     return isValueSubtype(sub, super, nullptr);
 }
 
+std::expected<void, ValidationError> checkSubtypeDepth(uint32_t typeIndex,
+                                                       ModuleTypeContext const& context) noexcept
+{
+    auto const types = context.types();
+    ISOLINE_PRECONDITION(typeIndex < types.size());
+    // Walk the chain above it, at most one step past the limit.
+    auto depth = uint64_t { 0 };
+    auto current = typeIndex;
+    while (types[current].supertype && depth <= context.maxSubtypeDepth())
+    {
+        ISOLINE_INVARIANT(*types[current].supertype < current);
+        current = *types[current].supertype;
+        ++depth;
+    }
+    if (depth > context.maxSubtypeDepth())
+        return typeError(ValidationErrorCode::SubtypeHierarchyTooDeep, std::nullopt);
+    return {};
+}
+
 std::expected<void, ValidationError> checkSubtypeDeclaration(uint32_t typeIndex,
                                                              ModuleTypeContext const& context) noexcept
 {
@@ -228,22 +250,13 @@ std::expected<void, ValidationError> checkSubtypeDeclaration(uint32_t typeIndex,
         return {};
     auto const supertypeIndex = *type.supertype;
     ISOLINE_PRECONDITION(supertypeIndex < typeIndex);
+    if (auto const depth = checkSubtypeDepth(typeIndex, context); !depth)
+        return depth;
     auto const& supertype = types[supertypeIndex];
     if (supertype.finality == binary::Finality::Final)
         return typeError(ValidationErrorCode::FinalSupertype, supertypeIndex);
     if (!compositeMatches(type.composite, supertype.composite, context))
         return typeError(ValidationErrorCode::SubtypeMismatch, supertypeIndex);
-    // Its depth is its supertype's plus one: walk the chain above it, at most one step past the limit.
-    auto depth = uint64_t { 1 };
-    auto current = supertypeIndex;
-    while (types[current].supertype && depth <= context.maxSubtypeDepth())
-    {
-        ISOLINE_INVARIANT(*types[current].supertype < current);
-        current = *types[current].supertype;
-        ++depth;
-    }
-    if (depth > context.maxSubtypeDepth())
-        return typeError(ValidationErrorCode::SubtypeHierarchyTooDeep, std::nullopt);
     return {};
 }
 
