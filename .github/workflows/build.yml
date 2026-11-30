@@ -1203,7 +1203,9 @@ jobs:
   # Windows x64 hardened: every target compiled and linked /guard:cf (ISOLINE_CONTROL_FLOW_GUARD), so the process
   # enforces Control Flow Guard (P7 Task 4); /CETCOMPAT follows with Task 6's shadow-stack unwind. Probe first,
   # then require: the enforcement probe exits ControlFlowGuardNotEnforced (8), a failure, where the build does
-  # not enforce it; where it does, an indirect call into the middle of compiled code must fail fast. UnwindExecuted.* runs here natively too: wine's
+  # not enforce it; where it does, an indirect call into the middle of compiled code must fail fast. The probe
+  # runs from a release build too, where the optimizer could otherwise fold the one unchecked call
+  # (SetProcessValidCallTargets) into a checked caller. UnwindExecuted.* runs here natively: wine's
   # RtlVirtualUnwind is a reimplementation, this is the system's own.
   windows-cfg-cet:
     name: Windows MSVC /guard:cf
@@ -1235,6 +1237,11 @@ jobs:
           done
       - name: Control Flow Guard rejects a mid-function call
         run: ctest --preset msvc-debug --output-on-failure --no-tests=error -L windows-enforcement
+      - name: Control Flow Guard rejects a mid-function call, optimized
+        run: |
+          cmake --preset msvc-debug -B out/msvc-cfg-release -DCMAKE_BUILD_TYPE=Release -DISOLINE_CONTROL_FLOW_GUARD=ON
+          cmake --build out/msvc-cfg-release --target isoline_fault_probe
+          ctest --test-dir out/msvc-cfg-release --output-on-failure --no-tests=error -L windows-enforcement
       - name: The system's unwinder through compiled frames, and only entries as call targets
         run: >
           out/msvc-debug/src/isoline/isoline_test
