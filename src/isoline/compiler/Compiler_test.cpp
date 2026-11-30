@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <array>
 #include <cfenv>
 #include <cstddef>
 #include <cstdint>
@@ -13,16 +15,23 @@
 #include <ranges>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include <isoline/Features.hpp>
 #include <isoline/binary/BodyUnits.hpp>
+#include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/LiveInCharge.hpp>
+#include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/machine/testing/ForwardingTarget.hpp>
+#include <isoline/compiler/optimization/PassTable.hpp>
 #include <isoline/compiler/testing/CodeDigest.hpp>
+#include <isoline/compiler/translation/Translator.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/CountingArena.hpp>
@@ -137,6 +146,31 @@ class CancellingArena final: public isoline::runtime::ICountingArena
     CompileCancellation* _cancellation;
     uint64_t _at;
     uint64_t _allocations = 0;
+};
+
+/// A target that selects as another, then cancels the compile: what selectFunction() does after selection is
+/// give the IR back.
+class CancellingAfterSelection final: public isoline::compiler::machine::testing::ForwardingTarget
+{
+  public:
+    /// Selects as @p target, then cancels @p cancellation; both must outlive it.
+    CancellingAfterSelection(isoline::compiler::machine::ITarget const& target,
+                             CompileCancellation& cancellation) noexcept:
+        ForwardingTarget { target }, _cancellation { &cancellation }
+    {
+    }
+
+    [[nodiscard]] std::expected<isoline::compiler::machine::MachineFunction, CompileError> select(
+        isoline::compiler::intermediate::Function const& function,
+        isoline::compiler::machine::SelectionContext const& context) const override
+    {
+        auto selected = ForwardingTarget::select(function, context);
+        _cancellation->cancel();
+        return selected;
+    }
+
+  private:
+    CompileCancellation* _cancellation;
 };
 
 /// The text of @p count copies of @p text.
@@ -565,4 +599,92 @@ TEST_CASE("Compiler.namesTheFunctionAllocationRefused")
     REQUIRE_FALSE(compiled.has_value());
     CHECK(compiled.error().code == CompileErrorCode::LiveSetTooLarge);
     CHECK(compiled.error().function == 1);
+}
+
+TEST_CASE("Compiler.selectionStopsInTheReleaseOfTheIr")
+{
+    // Cancelled once its selection is done, a function's selection ends Cancelled where the release of its IR
+    // asks, a poll interval of instructions in, and ends selected where the IR is too small for the release
+    // to ask: nothing but the release asks after selection.
+    struct Row
+    {
+        uint32_t additions = 0;                   ///< The function's additions.
+        std::optional<CompileErrorCode> expected; ///< How the selection ends; selected for none.
+    };
+    for (auto const& row: { Row { .additions = 24'000, .expected = CompileErrorCode::Cancelled },
+                            Row { .additions = 1, .expected = std::nullopt } })
+    {
+        INFO(row.additions << " additions");
+        auto wat = std::string { "(module (func (param i32) (result i32)" };
+        for ([[maybe_unused]] auto const addition: std::views::iota(uint32_t { 0 }, row.additions))
+            wat += " (local.set 0 (i32.add (local.get 0) (local.get 0)))";
+        wat += " (local.get 0)))"; // the sum returned, so that no pass removes the additions
+        auto const module = moduleOf(wat);
+        auto const config = hostConfig(ExecutionMode::Production, {});
+        auto const x64 = isoline::compiler::x86_64::X64Target::create(config.target);
+        REQUIRE(x64.has_value());
+        auto cancellation = CompileCancellation {};
+        auto const target = CancellingAfterSelection { *x64, cancellation };
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const index = isoline::compiler::translation::ModuleIndex { module->module(), memory };
+        auto const minimums = isoline::compiler::optimization::memoryMinimumBytesOf(*module, memory);
+        auto const input =
+            isoline::compiler::FunctionInput { .module = *module,
+                                               .index = index,
+                                               .config = config,
+                                               .target = target,
+                                               .cancellation = cancellation,
+                                               .memoryMinimumBytes = minimums,
+                                               .verification =
+                                                   isoline::compiler::optimization::Verification::AtEnd,
+                                               .importedFunctions = 0,
+                                               .codeIndex = 0 };
+        auto const selected = isoline::compiler::selectFunction(input, memory);
+        CHECK(selected.has_value() == !row.expected.has_value());
+        if (row.expected)
+        {
+            REQUIRE_FALSE(selected.has_value());
+            CHECK(selected.error().code == *row.expected);
+        }
+    }
+}
+
+TEST_CASE("CompileCancellation.growAheadStopsInWhicheverPoolAsks")
+{
+    // Five full pools, each grown in turn, asking once for its copy and once for its free: a Stop at either
+    // of a pool's questions ends the growth Cancelled there, the pools before it grown, it and those after it
+    // as they were; no Stop grows them all.
+    constexpr auto Pools = std::size_t { 5 };
+    constexpr auto Elements = std::size_t { 16 };
+    for (auto const continues: std::views::iota(uint64_t { 0 }, uint64_t { (2 * Pools) + 1 }))
+    {
+        INFO(continues << " questions answered Continue");
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto pools = std::array<std::pmr::vector<uint32_t>, Pools> {};
+        for (auto& pool: pools)
+        {
+            pool = std::pmr::vector<uint32_t> { &memory };
+            pool.reserve(Elements);
+            pool.assign(pool.capacity(), 7);
+        }
+        auto capacities = std::array<std::size_t, Pools> {};
+        for (auto const index: std::views::iota(std::size_t { 0 }, Pools))
+            capacities[index] = pools[index].capacity();
+        auto const interruption =
+            isoline::compiler::intermediate::testing::StoppingInterruption { continues, 1 };
+        auto poll = isoline::compiler::CancellationPoll { interruption };
+        auto const grown = std::apply([&](auto&... each) { return poll.growAhead(each...); }, pools);
+        // The pool the Stop lands in; Pools when none does.
+        auto const stopped = std::min(static_cast<std::size_t>(continues / 2), Pools);
+        CHECK(grown.has_value() == (stopped == Pools));
+        if (!grown)
+            CHECK(grown.error().code == CompileErrorCode::Cancelled);
+        for (auto const index: std::views::iota(std::size_t { 0 }, Pools))
+        {
+            INFO("pool " << index);
+            CHECK((pools[index].capacity() > capacities[index])
+                  == (index < stopped || (index == stopped && continues % 2 == 1)));
+            CHECK(pools[index].size() == capacities[index]);
+        }
+    }
 }

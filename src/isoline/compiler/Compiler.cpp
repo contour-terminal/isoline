@@ -359,23 +359,20 @@ namespace
         }(),
         "CompileWeightImmediates must hold one row per ImmediateKind, at the index of its enumerator");
 
-    /// Whether CompileWeightOpcodes has a row for @p opcode. constexpr, not consteval: MSVC refuses an
-    /// immediate call inside the static_assert's lambda as not a constant expression (C7595).
-    [[nodiscard]] constexpr bool hasWeightRow(binary::Opcode opcode) noexcept
-    {
-        return std::ranges::any_of(CompileWeightOpcodes,
-                                   [&](CompileWeightOpcode const& row) { return row.opcode == opcode; });
-    }
-
     // No opcode the compiler compiles reserves as Plain by omission: one whose immediate does not decide its
-    // class has a row.
+    // class has a row. The row lookup is a lambda of the check, not a function: MSVC refuses a consteval call
+    // inside the lambda as not a constant expression (C7595), and a constexpr function no code calls at run
+    // time is a function no test covers.
     static_assert(
         std::ranges::all_of(binary::OpcodeTable,
                             [](binary::OpcodeInfo const& info) {
                                 return !compiledFeatures().includes(info.required)
                                        || CompileWeightImmediates[std::to_underlying(info.immediate)].weight
                                               != ImmediateWeight::NeedsRow
-                                       || hasWeightRow(info.opcode);
+                                       || std::ranges::any_of(CompileWeightOpcodes,
+                                                              [&](CompileWeightOpcode const& row) {
+                                                                  return row.opcode == info.opcode;
+                                                              });
                             }),
         "an opcode the compiler compiles whose immediate names a function, a table, a segment, a memory, a "
         "type or a tag needs a CompileWeightOpcodes row (and a weight probe, Hostile_test.cpp)");
@@ -465,7 +462,7 @@ std::expected<machine::MachineFunction, CompileError> selectFunction(FunctionInp
     return translated.and_then([&](intermediate::Function& function) {
         auto passes = optimization::PassContext { .module = input.module,
                                                   .config = input.config,
-                                                  .cancellation = input.cancellation,
+                                                  .interruption = interruption,
                                                   .memory = memory,
                                                   .verification = input.verification,
                                                   .codeIndex = input.codeIndex,

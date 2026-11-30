@@ -14,28 +14,26 @@
 #include <vector>
 
 #include <isoline/compiler/intermediate/Function.hpp>
+#include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/optimization/PassTable.hpp>
 
 namespace isoline::compiler::optimization
 {
 
-/// How much work a pass does between two looks at the compile's cancellation.
-inline constexpr auto CancellationInterval = uint64_t { 65'536 };
-
-/// Looks at the compile's cancellation every CancellationInterval units of a pass's work.
+/// Asks the compile's cancellation (PassContext::interruption) once every interval of a pass's work.
 class CancellationPoll
 {
   public:
-    /// A poll of @p context's cancellation, naming its function when it fails.
+    /// A poll of @p context's interruption, naming its function when it fails.
     explicit CancellationPoll(PassContext const& context) noexcept;
 
     /// Counts @p units of work done.
-    /// @return Nothing; or Cancelled, once an interval is complete and the compile was cancelled.
+    /// @return Nothing; or Cancelled, once a question asked past an interval was answered Stop.
     [[nodiscard]] PassOutcome step(uint64_t units) noexcept;
 
   private:
-    PassContext const* _context;
-    uint64_t _sinceLastLook = 0;
+    uint32_t _codeIndex;
+    intermediate::InterruptionPoll _poll;
 };
 
 /// Values to replace by others, each at most once; a replacement may itself be replaced, so a use resolves

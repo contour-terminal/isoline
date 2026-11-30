@@ -14,6 +14,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
@@ -28,6 +29,7 @@ using isoline::binary::testing::code;
 using isoline::binary::testing::localGet;
 using isoline::binary::testing::memoryAccess;
 using isoline::binary::testing::ModuleBuilder;
+using isoline::compiler::CancellationInterruption;
 using isoline::compiler::CompileCancellation;
 using isoline::compiler::CompileConfig;
 using isoline::compiler::SpectreGuard;
@@ -93,9 +95,10 @@ Forwarded forwardedOf(Bytes const& body)
     auto const config =
         CompileConfig { TargetDescription {}, ExecutionMode::Production, SpectreGuard::Enabled };
     auto const cancellation = CompileCancellation {};
+    auto const interruption = CancellationInterruption { cancellation };
     auto context = PassContext { .module = *translated->module,
                                  .config = config,
-                                 .cancellation = cancellation,
+                                 .interruption = interruption,
                                  .memory = memory,
                                  .verification = Verification::AfterEachPass,
                                  .codeIndex = 0,
@@ -276,8 +279,9 @@ TEST_CASE("StoreForwarding.forgetsWhereTheHostMayRun")
         builder.ret(std::array { loaded });
         auto const config = CompileConfig { TargetDescription {}, ExecutionMode::Production };
         auto const cancellation = CompileCancellation {};
+        auto const interruption = CancellationInterruption { cancellation };
         auto context = PassContext {
-            .module = *anyModule->module, .config = config, .cancellation = cancellation, .memory = memory
+            .module = *anyModule->module, .config = config, .interruption = interruption, .memory = memory
         };
         REQUIRE(isoline::compiler::optimization::forwardStoredValues(function, context).has_value());
         CHECK(context.statistics.count(PassStatistic::LoadsForwarded) == row.forwarded);

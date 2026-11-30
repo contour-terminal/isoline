@@ -1029,6 +1029,45 @@ TEST_CASE("Verifier.countdownIsStoredAtEveryTrapSite")
                 CHECK(refusal(fixture.function).code == VerifierErrorCode::CountdownNotStored);
         }
     }
+    SECTION("trapCountdown names the live countdown to the trap sites after it; a stale one is refused")
+    {
+        for (auto const named: { 0, 1 })
+        {
+            INFO((named == 0 ? "the poll's result" : "the countdown it replaced"));
+            auto fixture = Fixture {};
+            auto const countdown = fixture.builder.addParameter(fixture.entry, Type::I64);
+            auto const next = poll(fixture, countdown);
+            std::ignore = fixture.builder.emit(
+                Operation::TrapCountdown, {}, std::array { named == 0 ? next : countdown });
+            trapIf(fixture);
+            if (named == 0)
+                CHECK(verify(fixture.function).has_value());
+            else
+                CHECK(refusal(fixture.function).code == VerifierErrorCode::CountdownNotStored);
+        }
+    }
+    SECTION("pollStored reads the stored countdown: after a poll, only once its result is stored")
+    {
+        for (auto const stored: { false, true })
+        {
+            INFO("stored " << stored);
+            auto fixture = Fixture {};
+            auto const countdown = fixture.builder.addParameter(fixture.entry, Type::I64);
+            auto const next = poll(fixture, countdown);
+            if (stored)
+                storeCountdown(fixture, next);
+            std::ignore =
+                fixture.builder.emit(Operation::PollStored,
+                                     {},
+                                     {},
+                                     std::array { uint64_t { std::to_underlying(PollSite::FunctionEntry) } });
+            fixture.builder.ret({});
+            if (stored)
+                CHECK(verify(fixture.function).has_value());
+            else
+                CHECK(refusal(fixture.function).code == VerifierErrorCode::CountdownNotStored);
+        }
+    }
     SECTION("a call leaves the callee's countdown stored; storing the one from before the call is refused")
     {
         for (auto const storeStale: { false, true })

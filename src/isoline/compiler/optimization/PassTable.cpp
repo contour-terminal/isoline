@@ -7,7 +7,6 @@
 #include <span>
 #include <string_view>
 
-#include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
@@ -34,8 +33,7 @@ namespace
                                        PassContext const& context,
                                        std::string_view pass)
     {
-        auto const interruption = CancellationInterruption { context.cancellation };
-        auto const checked = intermediate::verify(function, context.memoryMinimumBytes, interruption);
+        auto const checked = intermediate::verify(function, context.memoryMinimumBytes, context.interruption);
         if (!checked)
             return std::unexpected { CompileError { .code = CompileErrorCode::InternalVerificationFailed,
                                                     .function = context.codeIndex,
@@ -51,7 +49,7 @@ PassOutcome runPasses(intermediate::Function& function, PassContext& context, st
 {
     for (auto const& row: passes)
     {
-        if (context.cancellation.poll() == CancellationState::Cancelled)
+        if (context.interruption.control() == intermediate::WalkControl::Stop)
             return cancelled(context);
         if (auto ran = row.run(function, context); !ran)
             return ran;
@@ -62,8 +60,7 @@ PassOutcome runPasses(intermediate::Function& function, PassContext& context, st
     if (context.verification == Verification::AtEnd)
         if (auto checked = verified(function, context, "end"); !checked)
             return checked;
-    if (function.compact(CancellationInterruption { context.cancellation })
-        == intermediate::WalkControl::Stop)
+    if (function.compact(context.interruption) == intermediate::WalkControl::Stop)
         return cancelled(context);
     return {};
 }

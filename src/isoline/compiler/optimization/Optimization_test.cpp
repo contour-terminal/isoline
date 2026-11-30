@@ -30,6 +30,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
@@ -53,6 +54,7 @@ using isoline::binary::FuncType;
 using isoline::binary::Opcode;
 using isoline::binary::testing::Bytes;
 using isoline::binary::testing::ModuleBuilder;
+using isoline::compiler::CancellationInterruption;
 using isoline::compiler::CompileCancellation;
 using isoline::compiler::CompileConfig;
 using isoline::compiler::CompileErrorCode;
@@ -116,6 +118,15 @@ struct Passes
     std::shared_ptr<ValidatedModule const> module = anyModule();
     CompileConfig config { TargetDescription {}, ExecutionMode::Production };
     CompileCancellation cancellation {};
+    /// How the passes ask cancellation; it points at cancellation, so a Passes is neither copied nor moved.
+    CancellationInterruption interruption { cancellation };
+
+    Passes() = default;
+    Passes(Passes const&) = delete;
+    Passes(Passes&&) = delete;
+    Passes& operator=(Passes const&) = delete;
+    Passes& operator=(Passes&&) = delete;
+    ~Passes() = default;
 
     /// The context of a run over a function allocating from @p memory.
     PassContext contextFor(std::pmr::memory_resource& memory,
@@ -123,7 +134,7 @@ struct Passes
     {
         return PassContext { .module = *module,
                              .config = config,
-                             .cancellation = cancellation,
+                             .interruption = interruption,
                              .memory = memory,
                              .verification = verification,
                              .codeIndex = 0 };

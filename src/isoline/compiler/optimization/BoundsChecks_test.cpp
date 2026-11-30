@@ -23,6 +23,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
@@ -52,6 +53,7 @@ using isoline::binary::testing::Bytes;
 using isoline::binary::testing::code;
 using isoline::binary::testing::encodeU64;
 using isoline::binary::testing::ModuleBuilder;
+using isoline::compiler::CancellationInterruption;
 using isoline::compiler::CompileCancellation;
 using isoline::compiler::CompileConfig;
 using isoline::compiler::RuntimeStub;
@@ -271,9 +273,10 @@ Optimized optimize(ModuleBuilder const& builder,
     result.minimums.assign(minimums.begin(), minimums.end());
     auto const config = CompileConfig { TargetDescription {}, ExecutionMode::Production, spectre };
     auto const cancellation = CompileCancellation {};
+    auto const interruption = CancellationInterruption { cancellation };
     auto context = PassContext { .module = *result.translated->module,
                                  .config = config,
-                                 .cancellation = cancellation,
+                                 .interruption = interruption,
                                  .memory = memory,
                                  .verification = Verification::AfterEachPass,
                                  .codeIndex = 0,
@@ -1309,9 +1312,10 @@ TEST_CASE("BoundsChecks.deepDominatorTreeUnderTheDefaultStack")
     auto const anyModule = translateOf(Program { .memories = { memoryOf(1) }, .steps = {} }.module());
     auto const config = CompileConfig { TargetDescription {}, ExecutionMode::Production };
     auto const cancellation = CompileCancellation {};
+    auto const interruption = CancellationInterruption { cancellation };
     auto context = PassContext { .module = *anyModule->module,
                                  .config = config,
-                                 .cancellation = cancellation,
+                                 .interruption = interruption,
                                  .memory = memory,
                                  .verification = Verification::AtEnd };
     auto const row = rowOf(Pass::EliminateBoundsChecks);
@@ -1357,9 +1361,10 @@ TEST_CASE("BoundsChecks.pollsTheCancellation")
         auto const config = CompileConfig { TargetDescription {}, ExecutionMode::Production };
         auto cancellation = CompileCancellation {};
         cancellation.cancel();
+        auto const interruption = CancellationInterruption { cancellation };
         auto context = PassContext { .module = *anyModule->module,
                                      .config = config,
-                                     .cancellation = cancellation,
+                                     .interruption = interruption,
                                      .memory = memory,
                                      .verification = Verification::AtEnd,
                                      .codeIndex = 9 };
@@ -1402,9 +1407,10 @@ TEST_CASE("BoundsChecks.linearOnLongChains", "[.perf]")
         auto const anyModule = translateOf(Program { .memories = { memoryOf(1) }, .steps = {} }.module());
         auto const config = CompileConfig { TargetDescription {}, ExecutionMode::Production };
         auto const cancellation = CompileCancellation {};
+        auto const interruption = CancellationInterruption { cancellation };
         auto context = PassContext { .module = *anyModule->module,
                                      .config = config,
-                                     .cancellation = cancellation,
+                                     .interruption = interruption,
                                      .memory = memory,
                                      .verification = Verification::AtEnd };
         auto const row = rowOf(Pass::EliminateBoundsChecks);

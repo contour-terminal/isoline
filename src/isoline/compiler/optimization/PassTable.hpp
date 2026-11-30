@@ -32,6 +32,7 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
+#include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 namespace isoline::compiler::optimization
@@ -135,12 +136,14 @@ class PassStatistics
 };
 
 /// What every pass reads: the module, the configuration, the cancellation, the arena; and what they count.
+/// The cancellation reaches the passes as the IR's walks ask it (the compile's CancellationInterruption), so
+/// that a test can stop them at any one of their questions.
 struct PassContext
 {
-    validate::ValidatedModule const& module; ///< The module the function is of.
-    CompileConfig const& config;             ///< How it is compiled.
-    CompileCancellation const& cancellation; ///< Polled every CancellationInterval units of work.
-    std::pmr::memory_resource& memory;       ///< The compile's arena: every temporary allocates from it.
+    validate::ValidatedModule const& module;         ///< The module the function is of.
+    CompileConfig const& config;                     ///< How it is compiled.
+    intermediate::IInterruption const& interruption; ///< Asked every interval() units of a pass's work.
+    std::pmr::memory_resource& memory; ///< The compile's arena: every temporary allocates from it.
     Verification verification = Verification::AtEnd; ///< When runPasses() verifies.
     uint32_t codeIndex = 0; ///< The function's index in the code section, for errors.
     /// Per memory of the module's index space, imports first, its declared minimum in bytes

@@ -592,10 +592,11 @@ if(ISOLINE_TESTING)
     # The cases of an area that run an entry each, side by side, as the compiler's hostile cases do: a row is
     # the area, the case's name past the area's dot, and the entry's TIMEOUT in seconds. Each runs as
     # isoline_test.<area>.<case>; the area's own entry runs its other cases. The cancellation sweeps, one per
-    # phase, each compile a shape again for every question it stops at: under ASan on a loaded 32-core host the
-    # verifier's took 30 s, selection's 15 s, encoding's 200 s and allocation's 696 s, whose bound alone stays
-    # above the usual 600.
+    # phase, the passes' included, each compile a shape again for every question it stops at: under ASan on a
+    # loaded 32-core host the verifier's took 30 s, selection's 15 s, encoding's 200 s and allocation's 696 s,
+    # whose bound alone stays above the usual 600.
     set(isolineTestAreaCases
+        "CompileCancellation|stopsThePassesAtEveryQuestion|600"
         "CompileCancellation|stopsTheVerifierAtEveryQuestion|300"
         "CompileCancellation|stopsSelectionAtEveryQuestion|300"
         "CompileCancellation|stopsAllocationAtEveryQuestion|1200"
