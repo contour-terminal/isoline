@@ -437,6 +437,12 @@ class BasicFakeTarget final: public ITarget
         return registerClass == RegisterClass::General ? File.general : File.floats;
     }
 
+    /// The fake's instructions write every register they name.
+    [[nodiscard]] RegisterSet discardedRegisters() const noexcept override { return {}; }
+
+    /// The fake's calls write only the allocatable registers their convention does not preserve.
+    [[nodiscard]] RegisterSet unallocatedClobbers() const noexcept override { return {}; }
+
     [[nodiscard]] std::span<OperandConstraint const> constraints(uint16_t machineOpcode) const override
     {
         Require(machineOpcode < FakeConstraints<File>::Table.size());

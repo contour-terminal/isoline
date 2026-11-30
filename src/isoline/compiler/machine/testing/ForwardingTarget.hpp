@@ -42,6 +42,14 @@ class ForwardingTarget: public ITarget
     {
         return _target->allocatable(registerClass);
     }
+    [[nodiscard]] RegisterSet discardedRegisters() const noexcept override
+    {
+        return _target->discardedRegisters();
+    }
+    [[nodiscard]] RegisterSet unallocatedClobbers() const noexcept override
+    {
+        return _target->unallocatedClobbers();
+    }
     [[nodiscard]] std::span<OperandConstraint const> constraints(uint16_t machineOpcode) const override
     {
         return _target->constraints(machineOpcode);
