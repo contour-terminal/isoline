@@ -34,7 +34,8 @@ bool limitsMatch(binary::Limits const& sub, binary::Limits const& super) noexcep
 
 bool memoryTypeMatches(binary::MemoryType const& sub, binary::MemoryType const& super) noexcept
 {
-    return sub.pageSizeLog2 == super.pageSizeLog2 && limitsMatch(sub.limits, super.limits);
+    return sub.pageSizeLog2 == super.pageSizeLog2 && sub.sharing == super.sharing
+           && limitsMatch(sub.limits, super.limits);
 }
 
 TypeMatcher::TypeMatcher(std::span<binary::FuncType const> sub, std::span<binary::FuncType const> super):

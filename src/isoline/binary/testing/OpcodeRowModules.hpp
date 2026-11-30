@@ -289,20 +289,16 @@ inline std::vector<OpcodeRowFixture> const& fixtures()
 /// alignment and offset 0.
 [[nodiscard]] inline OpcodeRowFixture fixtureOfAtomic(OpcodeInfo const& row, AtomicAccessRow const& atomic)
 {
-    auto operandCount = 1U; // A store's value, or a read-modify-write's operand.
-    if (atomic.operation == AtomicOperation::Load)
-        operandCount = 0U;
-    else if (atomic.operation == AtomicOperation::CompareExchange)
-        operandCount = 2U;
+    auto const& operation = atomicOperationRow(atomic.operation);
     auto fixture =
         OpcodeRowFixture { .opcode = row.opcode, .params = { I32 }, .results = {}, .body = { 0x20, 0x00 } };
-    for ([[maybe_unused]] auto const operand: std::views::iota(0U, operandCount))
+    for ([[maybe_unused]] auto const operand: std::views::iota(0U, unsigned { operation.valueOperands }))
     {
         fixture.body.push_back(0x20);
         fixture.body.push_back(static_cast<uint8_t>(fixture.params.size()));
         fixture.params.push_back(atomic.value);
     }
-    if (atomic.operation != AtomicOperation::Store)
+    if (operation.valueResults != 0)
         fixture.results.push_back(atomic.value);
     std::ranges::copy(opcodeBytes(row), std::back_inserter(fixture.body));
     std::ranges::copy(encodeU32(atomic.naturalAlignment()), std::back_inserter(fixture.body));

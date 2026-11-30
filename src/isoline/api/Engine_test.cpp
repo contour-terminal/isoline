@@ -1059,7 +1059,8 @@ TEST_CASE("Engine.threadsInstructionsAreRefusedNotRun")
             REQUIRE_FALSE(loaded.has_value());
             auto const* invalid = std::get_if<isoline::validate::ValidationError>(&loaded.error());
             REQUIRE(invalid != nullptr);
-            CHECK(invalid->code == isoline::validate::ValidationErrorCode::UnsupportedInstruction);
+            CHECK(invalid->code == isoline::validate::ValidationErrorCode::UnsupportedProposal);
+            CHECK(isoline::api::isUnsupported(loaded.error()));
         }
     }
 }
@@ -1086,7 +1087,20 @@ TEST_CASE("Engine.sharedMemoryIsRefusedNotInstantiated")
             REQUIRE_FALSE(loaded.has_value());
             auto const* invalid = std::get_if<isoline::validate::ValidationError>(&loaded.error());
             REQUIRE(invalid != nullptr);
-            CHECK(invalid->code == isoline::validate::ValidationErrorCode::UnsupportedSharedMemory);
+            CHECK(invalid->code == isoline::validate::ValidationErrorCode::UnsupportedProposal);
+            CHECK(isoline::api::isUnsupported(loaded.error()));
             CHECK_FALSE(isoline::api::isImplementationLimit(loaded.error()));
         }
+    // An invalid module, a malformed one and one past a limit are not unsupported.
+    auto const engine = Engine { EngineConfig { .features = FeatureSet::all() } };
+    auto unbounded = ModuleBuilder {};
+    unbounded.memory(MemoryType { .limits = { .min = 1, .max = std::nullopt }, .sharing = Sharing::Shared });
+    auto const invalid = engine.load(unbounded.build());
+    REQUIRE_FALSE(invalid.has_value());
+    CHECK_FALSE(isoline::api::isUnsupported(invalid.error()));
+    auto const malformed = engine.load(std::vector<std::byte> { std::byte { 0x00 } });
+    REQUIRE_FALSE(malformed.has_value());
+    CHECK_FALSE(isoline::api::isUnsupported(malformed.error()));
+    CHECK_FALSE(isoline::api::isUnsupported(
+        isoline::api::LoadError { isoline::api::ModuleTooLarge { .bytes = 2, .limit = 1 } }));
 }

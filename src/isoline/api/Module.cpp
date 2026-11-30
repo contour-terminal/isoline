@@ -147,6 +147,12 @@ bool isImplementationLimit(LoadError const& error) noexcept
     return std::visit(Visitor {}, error);
 }
 
+bool isUnsupported(LoadError const& error) noexcept
+{
+    auto const* validation = std::get_if<validate::ValidationError>(&error);
+    return validation != nullptr && validate::isUnsupported(validation->code);
+}
+
 std::optional<Feature> requiredFeature(LoadError const& error) noexcept
 {
     return std::visit(core::Overloaded {
