@@ -652,6 +652,9 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/intermediate/Verifier.cpp`: `OperandTypeTable`, indexed by OperandType; its rows hold the type masks only the verifier reads
 - `compiler/machine/TargetTable.cpp`: `TargetTable`, keyed by Architecture, in its order; read through the file's targetRowOf(), which TargetTable.hpp declares
 - `compiler/x86_64/Lowering.cpp`: `CounterFormTable`, keyed by IntegerWidth and CounterAdjustment together; its rows name the in-place forms only the file's counterStepOf() picks
+- `compiler/optimization/StoreForwarding.cpp`: `KnownBytesTable`, indexed by Effect; its rows say what an instruction does to the bytes only the file's pass knows
+- `compiler/optimization/StoreForwarding.cpp`: `KnownBytesExceptions`, keyed by Operation, a few Poll rows and a global's store; read by the file's knownBytesAfter() alone
+- `compiler/x86_64/Selector.cpp`: `UpperBoundTable`, keyed by Operation, the I32 operations a constant operand bounds; read by the selector's upperBoundOf() alone
 - `compiler/x86_64/Selector.cpp`: `LoadFormTable`, keyed by the IR Type of a load's result, with its width and extension; its rows name the instruction only the selector emits
 - `compiler/x86_64/Selector.cpp`: `StoreFormTable`, keyed by the IR Type of a stored value, with its width; its rows name the instruction only the selector emits
 - `compiler/x86_64/Target.cpp`: `PseudoNameTable`, indexed by Pseudo; its rows hold the names only the file's nameOf() reports
