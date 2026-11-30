@@ -788,23 +788,29 @@ namespace detail
         return std::apply([](auto&... value) { return std::tuple<Ts...> { std::move(*value)... }; }, values);
     }
 
-    /// Runs @p step for each of @p Ts's indices in order, and stops at the first trap.
+    /// Runs @p step for each index from @p First to @p Count in order, and stops at the first trap: a chain
+    /// of calls, as CasesRow::withCase(), with no trap held aside and moved (Task 23b: a single step is the
+    /// step itself).
+    template <std::size_t First, std::size_t Count, typename Step>
+    [[nodiscard]] std::expected<void, Trap> forEachIndexFrom(Step const& step)
+    {
+        if constexpr (First == Count)
+            return {};
+        else if constexpr (First + 1 == Count)
+            return step.template operator()<First>();
+        else
+        {
+            if (auto done = step.template operator()<First>(); !done)
+                return done;
+            return forEachIndexFrom<First + 1, Count>(step);
+        }
+    }
+
+    /// Runs @p step for each of @p Count indices in order, and stops at the first trap.
     template <std::size_t Count, typename Step>
     [[nodiscard]] std::expected<void, Trap> forEachIndex(Step const& step)
     {
-        auto failure = std::optional<Trap> {};
-        [&]<std::size_t... Index>(std::index_sequence<Index...>) {
-            [[maybe_unused]] auto const one = [&]<std::size_t I>() {
-                if (failure)
-                    return;
-                if (auto done = step.template operator()<I>(); !done)
-                    failure = std::move(done.error());
-            };
-            (one.template operator()<Index>(), ...);
-        }(std::make_index_sequence<Count> {});
-        if (failure)
-            return std::unexpected { std::move(*failure) };
-        return {};
+        return forEachIndexFrom<0, Count>(step);
     }
 
     /// Lowers a list's @p count elements into a block the side's `realloc` allocates (store_list_into_range),
