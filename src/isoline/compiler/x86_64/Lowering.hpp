@@ -936,19 +936,27 @@ class Assembler
     /// @param buffer The module's code buffer.
     /// @param blockLabels Per block, its label.
     /// @param trace Where each emitted row is recorded; null for none.
+    /// @param constants Per constant of the function (MachineFunction::addConstant()), its label; none
+    /// outside
+    ///        a function.
     Assembler(machine::CodeBuffer& buffer,
               std::span<machine::CodeLabel const> blockLabels,
-              std::pmr::vector<TraceEntry>* trace) noexcept:
-        _buffer { &buffer }, _blockLabels { blockLabels }, _trace { trace }
+              std::pmr::vector<TraceEntry>* trace,
+              std::span<machine::CodeLabel const> constants = {}) noexcept:
+        _buffer { &buffer }, _blockLabels { blockLabels }, _constants { constants }, _trace { trace }
     {
     }
 
-    /// Emits @p mnemonic with its explicit @p operands; a ConstantOperand names @p constants' labels.
+    /// Emits @p mnemonic with its explicit @p operands; a ConstantOperand names its constant's label.
+    void emit(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands);
+
+    /// Emits @p mnemonic with its explicit @p operands; a ConstantOperand names @p constants' labels in place
+    /// of the function's (a jump table's own label).
     void emit(Mnemonic mnemonic,
               std::span<machine::MachineOperand const> operands,
-              std::span<machine::CodeLabel const> constants = {});
+              std::span<machine::CodeLabel const> constants);
 
-    /// @copydoc emit(Mnemonic, std::span<machine::MachineOperand const>, std::span<machine::CodeLabel const>)
+    /// @copydoc emit(Mnemonic, std::span<machine::MachineOperand const>)
     void emit(Mnemonic mnemonic, std::initializer_list<machine::MachineOperand> operands);
 
     /// A jump of @p mnemonic (Jmp or Jcc with @p condition) to @p label, which need be no block's.
@@ -979,6 +987,7 @@ class Assembler
 
     machine::CodeBuffer* _buffer;
     std::span<machine::CodeLabel const> _blockLabels;
+    std::span<machine::CodeLabel const> _constants; ///< Per constant of the function, its label.
     std::pmr::vector<TraceEntry>* _trace;
     std::optional<EncodeError> _failure {};
 };

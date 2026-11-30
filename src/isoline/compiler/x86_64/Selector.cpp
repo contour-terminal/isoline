@@ -1077,7 +1077,8 @@ namespace
             auto const copy = std::array {
                 immediate(static_cast<int64_t>(*constantOf(operands[0]))),
                 immediate(static_cast<int64_t>(*constantOf(operands[1]))),
-                immediate(static_cast<int64_t>(std::to_underlying(_context.config.spectre))),
+                _context.config.spectre == SpectreGuard::Enabled ? MachineOperand { _writer.clampZero() }
+                                                                 : immediate(0),
                 _writer.use(copyOf(*narrowOf(operands[2]), Type::I32)),
                 _writer.use(copyOf(*narrowOf(operands[3]), Type::I32)),
                 _writer.use(copyOf(*narrowOf(operands[4]), Type::I32)),

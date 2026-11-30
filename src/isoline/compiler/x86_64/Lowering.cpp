@@ -1533,6 +1533,11 @@ CodeLabel Assembler::blockLabel(machine::BlockId block) const noexcept
     return _blockLabels[index];
 }
 
+void Assembler::emit(Mnemonic mnemonic, std::span<MachineOperand const> operands)
+{
+    emit(mnemonic, operands, _constants);
+}
+
 void Assembler::emit(Mnemonic mnemonic,
                      std::span<MachineOperand const> operands,
                      std::span<CodeLabel const> constants)
@@ -2105,12 +2110,14 @@ void copyMemory(FunctionEmitter& emitter, uint32_t instruction)
     auto const operands = emitter.function().operands(instruction);
     auto const destinationMemory = static_cast<uint64_t>(immediateOf(operands[0]));
     auto const sourceMemory = static_cast<uint64_t>(immediateOf(operands[1]));
-    auto const spectre = static_cast<SpectreGuard>(immediateOf(operands[2]));
+    // Under the Spectre guard, the clamps' zero is the function's constant.
+    auto const spectre = std::holds_alternative<machine::ConstantOperand>(operands[2])
+                             ? SpectreGuard::Enabled
+                             : SpectreGuard::Disabled;
     auto const slow = assembler.label();
     auto const resume = assembler.label();
     auto const exhausted = assembler.label();
     auto const scratch = hostArgument(emitter, 0);
-    auto const zero = hostArgument(emitter, 1);
     auto const sourceView = hostArgument(emitter, 2);
     auto const destinationView = hostArgument(emitter, 3);
     // One granule: count - 1 below BulkPollBytes (a count of 0 wraps past it).
@@ -2129,8 +2136,6 @@ void copyMemory(FunctionEmitter& emitter, uint32_t instruction)
     if (!isWithinOne)
         loadMemoryView(assembler, sourceMemory, sourceView);
     auto const fromView = isWithinOne ? destinationView : sourceView;
-    if (spectre == SpectreGuard::Enabled)
-        assembler.emit(Mnemonic::Mov32RI, { gpr(zero), immediate(0) });
     for (auto const& [offset, view]:
          { std::pair { CopyDestination, destinationView }, std::pair { CopySource, fromView } })
     {
@@ -2138,8 +2143,8 @@ void copyMemory(FunctionEmitter& emitter, uint32_t instruction)
         assembler.emit(Mnemonic::Cmp64RM, { gpr(scratch), at(view, offsetOf(MemoryViewField::Bytes)) });
         assembler.jumpTo(slow, ConditionCode::Above);
         if (spectre == SpectreGuard::Enabled)
-            assembler.emit(Mnemonic::Cmovcc64RR,
-                           { conditionOperand(ConditionCode::Above), gpr(CopyCount), gpr(zero) });
+            assembler.emit(Mnemonic::Cmovcc64RM,
+                           { conditionOperand(ConditionCode::Above), gpr(CopyCount), operands[2] });
     }
     // The granule's step, last: a countdown of 0 borrows, and the out-of-line path undoes the borrow.
     chargeStoredCountdown(assembler, exhausted);

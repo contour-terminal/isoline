@@ -360,3 +360,37 @@ TEST_CASE("Target.constraintTablesRebuildAtRuntime")
     CHECK(x64::detail::general(isoline::compiler::machine::OperandRole::Use).registerClass
           == RegisterClass::General);
 }
+
+TEST_CASE("Target.copiesClampFromTheFunctionsZero")
+{
+    // memory.copy's inline range checks clamp the count under the Spectre guard from the function's constant
+    // 0, rip-relative, as every other clamp does: two cmova, one per range, that read past the code.
+    auto const decoded = decodedOf(oneFunctionOf({ 0x20,
+                                                   0x00, // p
+                                                   0x41,
+                                                   0x00, // 0
+                                                   0x20,
+                                                   0x00, // p
+                                                   0xFC,
+                                                   0x0A,
+                                                   0x00,
+                                                   0x00,     // memory.copy 0 0
+                                                   0x01 })); // nop
+    REQUIRE_FALSE(decoded.empty());
+    auto const codeEnd = static_cast<int64_t>(decoded.back().offset + decoded.back().instruction.length);
+    auto clamps = 0;
+    for (auto const& entry: decoded)
+    {
+        auto const& instruction = entry.instruction;
+        if (instruction.mnemonic != isoline::compiler::x86_64::Mnemonic::Cmovcc64RM)
+            continue;
+        auto const* condition =
+            std::get_if<isoline::compiler::machine::Immediate>(instruction.operands.data());
+        REQUIRE(condition != nullptr);
+        INFO("cmov at " << entry.offset);
+        CHECK(condition->value == static_cast<int64_t>(isoline::compiler::x86_64::ConditionCode::Above));
+        CHECK(entry.target() >= codeEnd);
+        ++clamps;
+    }
+    CHECK(clamps == 2);
+}

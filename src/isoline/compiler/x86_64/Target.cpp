@@ -366,7 +366,7 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
     constantLabels.reserve(function.constants().size());
     for ([[maybe_unused]] auto const constant: function.constants())
         constantLabels.push_back(buffer.createLabel());
-    auto assembler = Assembler { buffer, blockLabels, trace };
+    auto assembler = Assembler { buffer, blockLabels, trace, constantLabels };
     auto emitter = FunctionEmitter { assembler, function, frame, conventions, labels, memory };
     emitter.prologue();
     auto const blocks = latchesBeforeHeaders(function, graph, order->blocks(), memory);
@@ -410,8 +410,7 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
             if (isSelfCopy(*mnemonic, operands))
                 continue;
             copies.observe(*mnemonic, operands);
-            assembler.emit(
-                *mnemonic, operands.first(formRow(encodingRow(*mnemonic).form).count), constantLabels);
+            assembler.emit(*mnemonic, operands.first(formRow(encodingRow(*mnemonic).form).count));
         }
     }
     if (auto finished = emitter.finish(poll); !finished)

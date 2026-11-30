@@ -61,10 +61,11 @@ enum class Pseudo : uint8_t
     CallStub,            ///< A call of a runtime stub, by its row (an Immediate), under the host
                          ///< convention.
     RestoreInstanceContext, ///< r14 from its Use, after a call that may have set another instance's.
-    /// memory.copy of 32-bit memories: its destination and source memory and its SpectreGuard (Immediates),
-    /// then its destination (r10), source (r11) and count (rax), the host convention's clobbers. A copy of
-    /// one granule within both memories, a step left and no interrupt raised copies through
-    /// ExecutionState::copyBytes inline; every other goes out of line, through copyStored.
+    /// memory.copy of 32-bit memories: its destination and source memory (Immediates), the function's
+    /// constant 0 its clamps read (a ConstantOperand; an Immediate without the Spectre guard), then its
+    /// destination (r10), source (r11) and count (rax), the host convention's clobbers. A copy of one granule
+    /// within both memories, a step left and no interrupt raised copies through ExecutionState::copyBytes
+    /// inline; every other goes out of line, through copyStored.
     CopyMemory,
     /// The function's entry, first in its entry block, read by the prologue (enterFrame()), which expands it
     /// before the frame is allocated: whether the FunctionEntry poll runs (an Immediate, 0 or 1), whether the
