@@ -44,6 +44,11 @@ class RecordingJitMemory final: public IJitMemory
 
     void setThreadAccess(JitAccess access) noexcept override { accesses.push_back(access); }
 
+    [[nodiscard]] isoline::platform::CapabilityState threadWriteProtection() const noexcept override
+    {
+        return isoline::platform::CapabilityState::Supported;
+    }
+
     [[nodiscard]] std::expected<void, VirtualMemoryFailure> release(Region /*region*/) noexcept override
     {
         return std::unexpected { VirtualMemoryFailure { .error = VirtualMemoryError::ReleaseRefused } };
@@ -129,12 +134,26 @@ TEST_CASE("JitMemory.pageSizeIsTheSystems")
     CHECK(SystemJitMemory {}.pageSize() == expected);
 }
 
+TEST_CASE("JitMemory.threadWriteProtectionByThePlatformRow")
+{
+    // Only the toggling row can have it; whether the system does (a macOS virtual machine may not) is probed,
+    // and the code memory seals by page protection where it does not (PlatformCodeMemory).
+    auto const state = SystemJitMemory {}.threadWriteProtection();
+    if (togglesJitPerThread(ThisPlatform.codeMemory))
+        SKIP("this system's toggle is probed: " << (state == CapabilityState::Supported ? "present"
+                                                                                        : "absent"));
+    CHECK(state == CapabilityState::Unsupported);
+}
+
 TEST_CASE("JitMemory.macOSTogglesPerThread", "[macos-arm64][threading]")
 {
     // While this thread writes, another that never toggles keeps executing the same region: its view
     // stays executable, never writable. Were the toggle the process's, it would fault mid-run.
     if (!togglesJitPerThread(ThisPlatform.codeMemory))
         SKIP("this platform has no per-thread MAP_JIT toggle");
+    if (SystemJitMemory {}.threadWriteProtection() == CapabilityState::Unsupported)
+        SKIP("this system lacks the per-thread MAP_JIT toggle (a virtual machine): its MAP_JIT pages are "
+             "writable and executable at once");
     auto virtualMemory = SystemVirtualMemory {};
     auto jitMemory = SystemJitMemory {};
     auto const membarrier = makeSystemMembarrier();

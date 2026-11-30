@@ -31,7 +31,11 @@ namespace
     /// @return Its page protection.
     [[nodiscard]] constexpr DWORD pageProtectionOf(ProtectionRow const& row) noexcept
     {
-        // PAGE_TARGETS_NO_UPDATE keeps Control Flow Guard from marking every address a valid call target.
+        // One bit, two meanings: VirtualProtect takes it as PAGE_TARGETS_NO_UPDATE (the change keeps the
+        // pages' Control Flow Guard bitmap as it is), VirtualAlloc's commit as PAGE_TARGETS_INVALID (every
+        // address of the pages an invalid call target). Either keeps Control Flow Guard from marking every
+        // address valid, as an executable protection otherwise does.
+        static_assert(PAGE_TARGETS_NO_UPDATE == PAGE_TARGETS_INVALID);
         auto const callTargets = row.callTargets == IndirectCallTargets::MarkedOnly
                                      ? DWORD { PAGE_TARGETS_NO_UPDATE }
                                      : DWORD { 0 };

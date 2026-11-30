@@ -17,6 +17,12 @@ static_assert(!mapsJit(ThisPlatform.codeMemory), "JitMemoryNone.cpp is the row o
 
 SystemJitMemory::SystemJitMemory() noexcept = default;
 
+CapabilityState SystemJitMemory::threadWriteProtection() const noexcept
+{
+    // No MAP_JIT, so no toggle of it.
+    return CapabilityState::Unsupported;
+}
+
 // uncovered-begin(jit-memory-none-violated)
 std::expected<Region, VirtualMemoryFailure> SystemJitMemory::mapJit(uint64_t /*bytes*/,
                                                                     JitMapping mapping) noexcept

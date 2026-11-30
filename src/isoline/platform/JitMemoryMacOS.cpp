@@ -72,6 +72,14 @@ void SystemJitMemory::setThreadAccess(JitAccess access) noexcept
     pthread_jit_write_protect_np(access == JitAccess::Execute ? 1 : 0);
 }
 
+CapabilityState SystemJitMemory::threadWriteProtection() const noexcept
+{
+    // A virtual machine on Apple silicon may lack it: then MAP_JIT's executable pages are writable too.
+    return togglesJitPerThread(ThisPlatform.codeMemory) && pthread_jit_write_protect_supported_np() != 0
+               ? CapabilityState::Supported
+               : CapabilityState::Unsupported;
+}
+
 std::expected<void, VirtualMemoryFailure> SystemJitMemory::release(Region region) noexcept
 {
     detail::requirePageRange(region, _pageSize);

@@ -31,10 +31,15 @@ enum class Protection : uint8_t
     /// Readable and executable, with no address in it a valid indirect-call target of Windows Control Flow
     /// Guard until one is marked (IControlFlowGuard::markCallTargets()): PAGE_TARGETS_NO_UPDATE.
     ReadExecuteMarkedCallTargets,
+    /// Readable and executable, committed (zeroed when first committed), with no address in it a valid
+    /// indirect-call target: PAGE_TARGETS_INVALID. Windows creates the Control Flow Guard bitmap of pages
+    /// only when they are committed executable, and SetProcessValidCallTargets marks only such pages, so
+    /// code memory commits its pages so before it makes them writable (execution::ControlFlowGuardSealTable).
+    CommitReadExecuteNoCallTargets,
 };
 
 /// The last Protection enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastProtection = Protection::ReadExecuteMarkedCallTargets;
+inline constexpr auto LastProtection = Protection::CommitReadExecuteNoCallTargets;
 
 /// Whether a protection allows one kind of access.
 enum class PageAccess : uint8_t
@@ -107,6 +112,11 @@ inline constexpr auto ProtectionTable = std::to_array<ProtectionRow>({
     { .protection = Protection::ReadExecuteMarkedCallTargets,
       .read = PageAccess::Allowed,
       .execute = PageAccess::Allowed,
+      .callTargets = IndirectCallTargets::MarkedOnly },
+    { .protection = Protection::CommitReadExecuteNoCallTargets,
+      .read = PageAccess::Allowed,
+      .execute = PageAccess::Allowed,
+      .commitment = Commitment::Commit,
       .callTargets = IndirectCallTargets::MarkedOnly },
 });
 
@@ -204,7 +214,7 @@ enum class VirtualMemoryError : uint8_t
     ProtectRefused,           ///< The system refused to change the protection (or to commit).
     ReleaseRefused,           ///< The system refused to release the reservation.
     BranchTargetsUnsupported, ///< ReadExecuteBranchTargets on a platform or kernel without it.
-    CallTargetsUnsupported,   ///< ReadExecuteMarkedCallTargets on a platform without Control Flow Guard.
+    CallTargetsUnsupported,   ///< A MarkedOnly protection on a platform without Control Flow Guard.
 };
 
 /// The last VirtualMemoryError enumerator; it must name whichever enumerator is listed last above.
@@ -248,15 +258,16 @@ class IVirtualMemory
     ///         @p bytes does not fit the system's size type.
     [[nodiscard]] virtual std::expected<Region, VirtualMemoryFailure> reserve(uint64_t bytes) noexcept = 0;
 
-    /// Gives the pages of @p region @p protection, with the protection's Commitment: ReadWrite commits
-    /// them (zeroed when first committed), None decommits them, discarding their contents, and every
-    /// other protection applies to pages already committed.
+    /// Gives the pages of @p region @p protection, with the protection's Commitment: ReadWrite and
+    /// CommitReadExecuteNoCallTargets commit them (zeroed when first committed), None decommits them,
+    /// discarding their contents, and every other protection applies to pages already committed.
     /// @param region Pages of a reservation: its base and size multiples of pageSize(), not empty (checked).
     /// @param protection The protection.
     /// @return Nothing; or ProtectRefused with the system's code (0 when the size does not fit the
     ///         system's size type), or BranchTargetsUnsupported when @p protection is
     ///         ReadExecuteBranchTargets and the platform or its kernel lacks it, or CallTargetsUnsupported
-    ///         when it is ReadExecuteMarkedCallTargets and the platform has no Control Flow Guard.
+    ///         when it leaves only marked call targets valid (IndirectCallTargets::MarkedOnly) and the
+    ///         platform has no Control Flow Guard.
     [[nodiscard]] virtual std::expected<void, VirtualMemoryFailure> protect(
         Region region, Protection protection) noexcept = 0;
 
@@ -308,8 +319,9 @@ namespace detail
 /// VirtualProtect/VirtualFree on Windows (the CMake-selected VirtualMemory{Posix,Windows}.cpp).
 /// ReadExecuteBranchTargets is PROT_BTI where this build's platform row has it (Linux arm64) and
 /// BranchTargetsUnsupported, without a system call, everywhere else; ReadExecuteMarkedCallTargets is
-/// PAGE_EXECUTE_READ | PAGE_TARGETS_NO_UPDATE on Windows and CallTargetsUnsupported, without a system call,
-/// everywhere else. Protection::None decommits by the row's DecommitKind.
+/// PAGE_EXECUTE_READ | PAGE_TARGETS_NO_UPDATE on Windows (VirtualProtect), CommitReadExecuteNoCallTargets
+/// PAGE_EXECUTE_READ | PAGE_TARGETS_INVALID (VirtualAlloc's commit), and both CallTargetsUnsupported, without
+/// a system call, everywhere else. Protection::None decommits by the row's DecommitKind.
 class SystemVirtualMemory final: public IVirtualMemory
 {
   public:

@@ -10,6 +10,7 @@
 #include <utility>
 
 #include <isoline/meta/EnumRows.hpp>
+#include <isoline/platform/HardwareCapabilities.hpp>
 #include <isoline/platform/Platform.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 
@@ -179,6 +180,13 @@ class IJitMemory
     /// @param access What the calling thread may do from now on.
     virtual void setThreadAccess(JitAccess access) noexcept = 0;
 
+    /// Whether the per-thread toggle protects MAP_JIT regions (pthread_jit_write_protect_supported_np):
+    /// Unsupported on a platform without the toggle, and where the system lacks it (a macOS virtual
+    /// machine), where a MAP_JIT region mapped executable is writable and executable at once to every
+    /// thread and setThreadAccess() does nothing.
+    /// @return Its state, probed now.
+    [[nodiscard]] virtual CapabilityState threadWriteProtection() const noexcept = 0;
+
     /// Releases a region mapJit() returned, whole.
     /// @param region The region, page-aligned and not empty (checked).
     /// @return Nothing; or ReleaseRefused with the system's code.
@@ -218,6 +226,9 @@ class SystemJitMemory final: public IJitMemory
 
     /// @copydoc IJitMemory::setThreadAccess
     void setThreadAccess(JitAccess access) noexcept override;
+
+    /// @copydoc IJitMemory::threadWriteProtection
+    [[nodiscard]] CapabilityState threadWriteProtection() const noexcept override;
 
     /// @copydoc IJitMemory::release
     [[nodiscard]] std::expected<void, VirtualMemoryFailure> release(Region region) noexcept override;

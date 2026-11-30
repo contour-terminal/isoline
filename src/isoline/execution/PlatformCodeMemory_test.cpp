@@ -124,6 +124,16 @@ enum class BranchTargetKernel : uint8_t
     RefusesOtherwise, ///< It refuses for another reason: EACCES, ProtectRefused.
 };
 
+/// The seal step a protect() of @p protection is.
+[[nodiscard]] SealStep stepOf(Protection protection) noexcept
+{
+    if (protection == Protection::ReadWrite)
+        return SealStep::MakeWritable;
+    if (protection == Protection::CommitReadExecuteNoCallTargets)
+        return SealStep::PrepareCallTargets;
+    return SealStep::MakeExecutable;
+}
+
 /// Real pages, recorded: each call to the system's virtual memory logged as its seal step; one protection
 /// refused on request; PROT_BTI and PAGE_TARGETS_NO_UPDATE taken as the fake kernel says.
 class LoggingVirtualMemory final: public isoline::platform::IVirtualMemory
@@ -174,14 +184,14 @@ class LoggingVirtualMemory final: public isoline::platform::IVirtualMemory
                                                                 .systemCode = EACCES } };
             underneath = Protection::ReadExecute;
         }
-        if (protection == Protection::ReadExecuteMarkedCallTargets)
+        if (protection == Protection::ReadExecuteMarkedCallTargets
+            || protection == Protection::CommitReadExecuteNoCallTargets)
             underneath = Protection::ReadExecute;
         auto result = _inner.protect(region, underneath);
         if (result)
         {
             _log.protect(protection);
-            _log.record(protection == Protection::ReadWrite ? SealStep::MakeWritable
-                                                            : SealStep::MakeExecutable);
+            _log.record(stepOf(protection));
         }
         return result;
     }
@@ -236,6 +246,11 @@ class LoggingJitMemory final: public isoline::platform::IJitMemory
         _log.record(access == JitAccess::Write ? SealStep::OpenJitWrite : SealStep::CloseJitWrite);
     }
 
+    [[nodiscard]] isoline::platform::CapabilityState threadWriteProtection() const noexcept override
+    {
+        return threadToggle;
+    }
+
     [[nodiscard]] std::expected<void, VirtualMemoryFailure> release(Region region) noexcept override
     {
         --live;
@@ -243,7 +258,9 @@ class LoggingJitMemory final: public isoline::platform::IJitMemory
         return _system.release(region);
     }
 
-    bool refusesMapping = false;     ///< Whether mapJit() refuses.
+    bool refusesMapping = false; ///< Whether mapJit() refuses.
+    /// What threadWriteProtection() reports: the toggle works, unless a test says the system lacks it.
+    isoline::platform::CapabilityState threadToggle = isoline::platform::CapabilityState::Supported;
     std::vector<JitAccess> accesses; ///< Every setThreadAccess(), in order.
     int live = 0;                    ///< Mappings not yet released.
 
@@ -487,6 +504,7 @@ TEST_CASE("PlatformCodeMemory.sealStepOrderPerKind")
         REQUIRE(sealed.has_value());
         CHECK(rig.log.steps
               == std::vector { Reserve,
+                               PrepareCallTargets,
                                MakeWritable,
                                SynchronizeInstructionCache,
                                MakeExecutable,
@@ -539,6 +557,11 @@ TEST_CASE("PlatformCodeMemory.jitToggleRestoredOnFailure")
         STATIC_CHECK_FALSE(
             isWellFormed(SealStepRow { .kind = CodeMemoryKind::MapJitWithThreadToggle, .steps = Untoggled }));
         STATIC_CHECK(isWellFormed(sealStepRow(CodeMemoryKind::MapJitWithThreadToggle)));
+        // Only reserved pages are committed executable for their call targets: MAP_JIT maps them itself.
+        constexpr auto PreparedJit = std::to_array<SealStep>(
+            { MapJitReadWrite, PrepareCallTargets, Copy, SynchronizeInstructionCache, MakeExecutable });
+        STATIC_CHECK_FALSE(
+            isWellFormed(SealStepRow { .kind = CodeMemoryKind::MapJitWithProtection, .steps = PreparedJit }));
     }
 }
 
@@ -551,6 +574,11 @@ TEST_CASE("PlatformCodeMemory.refusalReleasesTheMapping")
     {
         rig.virtualMemory.refusesReserve = true;
         expected = CodeMemoryError::MapRefused;
+    }
+    SECTION("committing it executable for its call targets")
+    {
+        rig.virtualMemory.refusedProtection = Protection::CommitReadExecuteNoCallTargets;
+        expected = CodeMemoryError::ProtectRefused;
     }
     SECTION("making it writable")
     {
@@ -696,17 +724,28 @@ TEST_CASE("PlatformCodeMemory.targetsNoUpdateOnlyUnderEnforcement")
     {
         rig.controlFlowGuard.enforced = ControlFlowGuardEnforcement::Off;
         REQUIRE(rig.seal().has_value());
-        CHECK(rig.virtualMemory.protections.back() == Protection::ReadExecute);
+        CHECK(rig.virtualMemory.protections
+              == std::vector { Protection::ReadWrite, Protection::ReadExecute });
+        CHECK(std::ranges::find(rig.log.steps, SealStep::PrepareCallTargets) == rig.log.steps.end());
         CHECK(std::ranges::find(rig.log.steps, SealStep::MarkCallTargets) == rig.log.steps.end());
     }
-    SECTION("On: no address valid but the call targets, marked after the seal")
+    SECTION("On: committed executable with no valid call target first, then marked after the seal")
     {
+        // SetProcessValidCallTargets marks only pages allocated executable: the pages are committed so (with
+        // PAGE_TARGETS_INVALID) before they are made writable, and the later changes keep the bitmap.
         rig.controlFlowGuard.enforced = ControlFlowGuardEnforcement::On;
         REQUIRE(rig.seal().has_value());
-        CHECK(rig.virtualMemory.protections.back() == Protection::ReadExecuteMarkedCallTargets);
+        CHECK(rig.virtualMemory.protections
+              == std::vector { Protection::CommitReadExecuteNoCallTargets,
+                               Protection::ReadWrite,
+                               Protection::ReadExecuteMarkedCallTargets });
         CHECK(rig.controlFlowGuard.marked
               == std::vector<uint32_t>(TestCallTargets.begin(), TestCallTargets.end()));
+        auto const prepared = std::ranges::find(rig.log.steps, SealStep::PrepareCallTargets);
+        REQUIRE(prepared != rig.log.steps.end());
+        CHECK(prepared == std::ranges::find(rig.log.steps, SealStep::Reserve) + 1);
     }
+
     SECTION("the variant of each executable protection")
     {
         CHECK(withCallTargets(Protection::ReadExecute, IndirectCallTargets::MarkedOnly)
@@ -1010,5 +1049,38 @@ TEST_CASE("ControlFlowGuard.onlyEntriesAreCallTargets")
             CHECK(rig.controlFlowGuard.marked.empty());
             CHECK(rig.virtualMemory.protections.back() == Protection::ReadExecute);
         }
+    }
+}
+
+TEST_CASE("PlatformCodeMemory.withoutTheThreadToggleSealsByPageProtection")
+{
+    // A macOS virtual machine lacks the per-thread MAP_JIT toggle: a region mapped executable would be
+    // writable and executable to every thread, and toggling does nothing. The toggling row seals as the
+    // page-protected one then: mapped read-write, made read-execute for every thread, no toggle touched.
+    using enum SealStep;
+    auto rig = Rig { CodeMemoryKind::MapJitWithThreadToggle };
+    SECTION("the toggle present: the toggling row's steps")
+    {
+        REQUIRE(rig.seal().has_value());
+        CHECK(rig.log.steps
+              == std::vector {
+                  MapJitReadWriteExecute, OpenJitWrite, CloseJitWrite, SynchronizeInstructionCache });
+    }
+    SECTION("the toggle absent: page protection")
+    {
+        rig.jitMemory.threadToggle = isoline::platform::CapabilityState::Unsupported;
+        REQUIRE(rig.seal().has_value());
+        CHECK(rig.log.steps == std::vector { MapJitReadWrite, SynchronizeInstructionCache, MakeExecutable });
+        CHECK(rig.jitMemory.accesses.empty());
+        CHECK(rig.virtualMemory.protections == std::vector { Protection::ReadExecute });
+    }
+    SECTION("every other row keeps its own steps")
+    {
+        STATIC_CHECK(sealStepRow(CodeMemoryKind::ReserveWriteThenExecute).withoutThreadToggle
+                     == CodeMemoryKind::ReserveWriteThenExecute);
+        STATIC_CHECK(sealStepRow(CodeMemoryKind::MapJitWithProtection).withoutThreadToggle
+                     == CodeMemoryKind::MapJitWithProtection);
+        STATIC_CHECK(sealStepRow(CodeMemoryKind::MapJitWithThreadToggle).withoutThreadToggle
+                     == CodeMemoryKind::MapJitWithProtection);
     }
 }
