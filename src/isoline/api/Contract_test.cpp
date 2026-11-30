@@ -1085,12 +1085,12 @@ struct FeatureCase
 };
 
 /// A module of one function of @p type with @p body.
-std::vector<std::byte> functionModule(FuncType type,
+std::vector<std::byte> functionModule(FuncType const& type,
                                       Bytes body,
                                       std::vector<isoline::binary::ValueType> locals = {})
 {
     auto builder = ModuleBuilder {};
-    builder.type(std::move(type)).function(0, std::move(locals), std::move(body));
+    builder.type(type).function(0, std::move(locals), std::move(body));
     return builder.build();
 }
 
@@ -1208,8 +1208,8 @@ std::vector<FeatureCase> const& featureCases()
         // (module (type (struct)))
         { "gc",
           ExtensionUse::Refused,
-          Implementation::Missing,
-          std::nullopt,
+          Implementation::Implemented,
+          Feature::GarbageCollection,
           [] { return rawModule({ 0x01, 0x03, 0x01, 0x5F, 0x00 }); } },
         // (module (tag))
         { "exceptions",

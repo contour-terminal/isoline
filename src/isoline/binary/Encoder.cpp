@@ -197,9 +197,11 @@ namespace
         if (type.finality != Finality::Final || type.supertype)
         {
             writeByte(out, type.finality == Finality::Final ? FinalSubTypeForm : OpenSubTypeForm);
-            writeLength(out, type.supertype ? 1 : 0);
-            if (type.supertype)
-                writeUnsigned(out, *type.supertype);
+            auto supertypes = std::vector<uint32_t> {};
+            forEachSupertype(type, [&](uint32_t supertype) { supertypes.push_back(supertype); });
+            writeVector(out, std::span<uint32_t const> { supertypes }, [&](uint32_t supertype) {
+                writeUnsigned(out, supertype);
+            });
         }
         if (auto const* const function = std::get_if<FuncType>(&type.composite))
         {
@@ -284,6 +286,8 @@ namespace
         void writeInstruction(Bytes& out, Instruction const& instruction, Function const* function) const;
         void writeImmediates(Bytes& out, Instruction const& instruction, Function const* function) const;
         void writeBlockType(Bytes& out, Instruction const& instruction) const;
+        /// Writes br_on_cast's or br_on_cast_fail's flags byte, label and heap types.
+        void writeCastBranch(Bytes& out, Instruction const& instruction) const;
         void writeMemArg(Bytes& out, Instruction const& instruction) const;
         void writeImport(Bytes& out, Import const& import) const;
         void writeElementSegment(Bytes& out, ElementSegment const& segment) const;
@@ -624,8 +628,32 @@ namespace
             case ImmediateKind::I64Const: writeSigned(out, static_cast<int64_t>(instruction.c)); return;
             case ImmediateKind::F32Const: writeFixed(out, instruction.c, sizeof(uint32_t)); return;
             case ImmediateKind::F64Const: writeFixed(out, instruction.c, sizeof(uint64_t)); return;
-            case ImmediateKind::HeapType: writeHeapType(out, instruction.type.heap); return;
+            case ImmediateKind::TypeField:
+            case ImmediateKind::TypeLength:
+            case ImmediateKind::TypeData:
+            case ImmediateKind::TypeElement:
+            case ImmediateKind::TypeType:
+                writeUnsigned(out, instruction.a);
+                writeUnsigned(out, instruction.b);
+                return;
+            case ImmediateKind::CastBranch: writeCastBranch(out, instruction); return;
+            case ImmediateKind::HeapType:
+            case ImmediateKind::HeapTypeNullable:
+            case ImmediateKind::HeapTypeNonNull: writeHeapType(out, instruction.type.heap); return;
         }
+    }
+
+    void ModuleEncoder::writeCastBranch(Bytes& out, Instruction const& instruction) const
+    {
+        auto const source = instruction.castSource();
+        auto const row = std::ranges::find_if(CastFlagsEncodings, [&](CastFlagsEncoding const& candidate) {
+            return candidate.source == source.nullable && candidate.target == instruction.type.nullable;
+        });
+        Require(row != CastFlagsEncodings.end()); // Every pair of Nullable enumerators has a row.
+        writeByte(out, row->flags);
+        writeUnsigned(out, instruction.a);
+        writeHeapType(out, source.heap);
+        writeHeapType(out, instruction.type.heap);
     }
 
     void ModuleEncoder::writeBlockType(Bytes& out, Instruction const& instruction) const
@@ -710,15 +738,9 @@ namespace
 
     void ModuleEncoder::typeSection(Bytes& out) const
     {
-        // One entry per recursion group, a group of one in the short form; a module that names no groups
-        // has every type in a group of its own.
-        auto groups = _module.recursionGroups;
-        if (groups.empty())
-            for (auto const index:
-                 std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(_module.types.size())))
-                groups.push_back(RecursionGroup { .first = index, .count = 1 });
-        writeVector(out, std::span<RecursionGroup const> { groups }, [&](RecursionGroup const& group) {
-            Require(uint64_t { group.first } + group.count <= _module.types.size());
+        // One entry per recursion group, a group of one in the short form.
+        Require(partitionsTypes(_module.recursionGroups, _module.types.size()));
+        writeVector(out, std::span { _module.recursionGroups }, [&](RecursionGroup const& group) {
             if (group.count != 1)
             {
                 writeByte(out, RecursionGroupForm);

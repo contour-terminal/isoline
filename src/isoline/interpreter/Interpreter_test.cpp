@@ -1010,13 +1010,13 @@ class Agreement
 };
 
 /// The loop label's type of one i32 param, as type index 1 after a function's type 0.
-[[nodiscard]] ModuleBuilder withLoopParam(FuncType function,
+[[nodiscard]] ModuleBuilder withLoopParam(FuncType const& function,
                                           ValueType param,
                                           std::vector<ValueType> locals,
                                           Bytes body)
 {
     auto module = ModuleBuilder {};
-    module.type(std::move(function));
+    module.type(function);
     module.type(FuncType { .params = { param }, .results = {} });
     module.function(0, std::move(locals), std::move(body));
     return module;

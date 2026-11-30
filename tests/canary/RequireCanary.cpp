@@ -301,6 +301,16 @@ void moduleFuncTypeOfStruct()
     std::println("binary::Module::funcType() of a struct type returned ({} params)", type.params.size());
 }
 
+/// A module whose recursion groups leave a type out: encodeModule() requires the groups to partition
+/// the types, or it would write a type section without it.
+void encoderOfUngroupedType()
+{
+    auto module = isoline::binary::Module {};
+    module.types.push_back(isoline::binary::SubType {});
+    auto const bytes = isoline::binary::encodeModule(module);
+    std::println("binary::encodeModule() of a type in no recursion group returned ({} bytes)", bytes.size());
+}
+
 /// Store::define() of no host function (api/Store.cpp).
 void storeDefineNullFunction()
 {

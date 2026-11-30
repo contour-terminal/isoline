@@ -764,17 +764,17 @@ TEST_CASE("Validator.coreInstantiateRecGroups")
     // (Wasmtime v51 misc_testsuite), transcribed without GC (R7): Isoline's core has no rec groups or
     // declared supertypes, so their forms are refused at decode, and what remains is matching by
     // canonical structure, typed references included, across modules.
-    auto const provider = [](std::vector<FuncType> types, uint32_t exported) {
+    auto const provider = [](std::vector<FuncType> const& types, uint32_t exported) {
         auto builder = ModuleBuilder {};
-        for (auto& type: types)
-            builder.type(std::move(type));
+        for (auto const& type: types)
+            builder.type(type);
         builder.function(exported, {}, {}).exportFunction("f", 0);
         return moduleBytes(builder);
     };
-    auto const consumer = [](std::vector<FuncType> types, uint32_t imported) {
+    auto const consumer = [](std::vector<FuncType> const& types, uint32_t imported) {
         auto builder = ModuleBuilder {};
-        for (auto& type: types)
-            builder.type(std::move(type));
+        for (auto const& type: types)
+            builder.type(type);
         builder.importFunction("a", "f", imported);
         return moduleBytes(builder);
     };

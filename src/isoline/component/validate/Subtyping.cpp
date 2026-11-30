@@ -661,7 +661,7 @@ TypeRelation::Outcome<void> TypeRelation::buildJointCoreIds()
         return {};
     if (auto stepped = step(count); !stepped)
         return stepped;
-    auto const sections = std::array { _sub.coreFunctionTypes(), _super.coreFunctionTypes() };
+    auto const sections = std::array { _sub.coreTypeSection(), _super.coreTypeSection() };
     _jointCoreIds = isoline::binary::jointCanonicalTypeIds(sections);
     return {};
 }

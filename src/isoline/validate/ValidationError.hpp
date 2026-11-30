@@ -55,10 +55,11 @@ enum class ValidationErrorCode : uint8_t
     NonEmptyTagResultType,
     OperandStackLimitExceeded,
     NonFunctionType,
+    UnsupportedGarbageCollection,
 };
 
 /// The last ValidationErrorCode enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastValidationErrorCode = ValidationErrorCode::NonFunctionType;
+inline constexpr auto LastValidationErrorCode = ValidationErrorCode::UnsupportedGarbageCollection;
 
 /// What the reference interpreter appends to an error's message.
 enum class MessageDetail : uint8_t
@@ -234,6 +235,11 @@ inline constexpr auto ValidationErrorTable = std::to_array<ValidationErrorRow>({
     { .code = ValidationErrorCode::NonFunctionType,
       .specMessage = "non-function type",
       .detail = MessageDetail::Index },
+    // GC, Isoline's own and temporary: an instruction the validator has no typing rule for yet (until
+    // P20 Task 5), or a function type naming a struct or array type or a type of its own recursion group,
+    // which the store cannot intern before it interns recursion groups (until P20 Task 3). Those two
+    // tasks retire the row.
+    { .code = ValidationErrorCode::UnsupportedGarbageCollection, .specMessage = "unsupported GC construct" },
 });
 
 static_assert(

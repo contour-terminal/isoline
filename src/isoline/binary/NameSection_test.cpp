@@ -185,13 +185,47 @@ TEST_CASE("NameSection.encodesCanonically", "[NameSection]")
     CHECK(*empty == NameSection {});
 }
 
+TEST_CASE("NameSection.fieldNamesRead", "[NameSection]")
+{
+    // The payload wasm-tools 1.263.0 writes for (module (type $p (struct (field $x i32) (field $y (mut
+    // f64))))): the type's name, then subsection 10, an indirect map from type 0 to its fields' names.
+    auto const payload = bytesOf({ 0x04,
+                                   0x04,
+                                   0x01,
+                                   0x00,
+                                   0x01,
+                                   0x70,
+                                   0x0A,
+                                   0x09,
+                                   0x01,
+                                   0x00,
+                                   0x02,
+                                   0x00,
+                                   0x01,
+                                   0x78,
+                                   0x01,
+                                   0x01,
+                                   0x79 });
+    auto const names = decodeNameSection(payload);
+    REQUIRE(names.has_value());
+    CHECK(directName(*names, NameKind::Type, 0) == "p");
+    CHECK(names->indirect[static_cast<std::size_t>(NameKind::Field)]
+          == std::vector { IndirectNameMap {
+              .index = 0,
+              .names = { NameAssoc { .index = 0, .name = "x" }, NameAssoc { .index = 1, .name = "y" } } } });
+    CHECK(encodeNameSection(*names) == payload);
+
+    // Read as every subsection is: junk in it makes the whole section invalid.
+    auto const junk = decodeNameSection(payloadOf({ subsection(10, { 0xFF, 0xFF }) }));
+    REQUIRE_FALSE(junk.has_value());
+}
+
 TEST_CASE("NameSection.unknownSubsectionSkipped", "[NameSection]")
 {
-    // Id 10 (GC field names) and id 14 (unknown) are skipped unread, though their contents are junk.
+    // Id 14 (unknown) is skipped unread, though its contents are junk.
     auto const payload = payloadOf({ subsection(1, nameMap({ { 0, "f" } })),
-                                     subsection(10, { 0xFF, 0xFF }),
                                      subsection(11, nameMap({ { 0, "e" } })),
-                                     subsection(14, { 0x01 }) });
+                                     subsection(14, { 0xFF, 0xFF }) });
     auto const names = decodeNameSection(payload);
     REQUIRE(names.has_value());
     CHECK(directName(*names, NameKind::Function, 0) == "f");

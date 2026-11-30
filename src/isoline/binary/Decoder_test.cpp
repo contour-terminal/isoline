@@ -1839,6 +1839,16 @@ std::vector<uint8_t> instructionOf(isoline::binary::OpcodeInfo const& row)
         case ImmediateKind::Shuffle: bytes.insert(bytes.end(), 16, 0x00); break;
         case ImmediateKind::LaneIndex: bytes.push_back(0x00); break;
         case ImmediateKind::MemArgLane: bytes.insert(bytes.end(), { 0x00, 0x00, 0x00 }); break;
+        // GC's: distinct immediates, so that each lands where the decoder puts it (a type index of 5, a
+        // second index of 7; the heap any, 0x6E, and struct, 0x6B; flags 0b01: a nullable source).
+        case ImmediateKind::TypeField:
+        case ImmediateKind::TypeLength:
+        case ImmediateKind::TypeData:
+        case ImmediateKind::TypeElement:
+        case ImmediateKind::TypeType: bytes.insert(bytes.end(), { 0x05, 0x07 }); break;
+        case ImmediateKind::HeapTypeNullable:
+        case ImmediateKind::HeapTypeNonNull: bytes.push_back(0x6E); break;
+        case ImmediateKind::CastBranch: bytes.insert(bytes.end(), { 0x01, 0x00, 0x6E, 0x6B }); break;
     }
     return bytes;
 }
@@ -1903,8 +1913,8 @@ TEST_CASE("Decoder.everyOpcodeGatedByItsProposal")
         CHECK(row.required.has(*named));
         // Accepted with its proposal: code naming a data segment then gets as far as wanting the
         // data count section, which this module lacks.
-        auto const namesDataSegment =
-            row.immediate == ImmediateKind::DataIndex || row.immediate == ImmediateKind::MemoryInit;
+        auto const namesDataSegment = std::ranges::find(isoline::binary::DataSegmentImmediates, row.immediate)
+                                      != isoline::binary::DataSegmentImmediates.end();
         auto const accepted = namesDataSegment ? std::optional { DecodeErrorCode::DataCountSectionRequired }
                                                : std::optional<DecodeErrorCode> {};
         auto const enabled = row.required.withPrerequisites();
@@ -2065,28 +2075,357 @@ TEST_CASE("Decoder.typedReferenceTypes")
     CHECK(typed.code.at(0).body.at(0).blockType().value == concreteRef(0, Nullable::No));
 }
 
-TEST_CASE("Decoder.rejectsGcHeapTypes")
+TEST_CASE("Decoder.gcHeapShorthands")
 {
-    // The GC heaps are no heap type without GC, after 0x63 or 0x64 or as a shorthand: any, eq, i31,
-    // struct, array, none, nofunc, noextern.
-    for (auto const code: { 0x6E, 0x6D, 0x6C, 0x6B, 0x6A, 0x71, 0x73, 0x72 })
+    using isoline::binary::AbstractHeapType;
+    using isoline::binary::HeapType;
+    using isoline::binary::Nullable;
+    using isoline::binary::ValueKind;
+    using isoline::binary::ValueType;
+    auto const withoutGarbageCollection = FeatureSet::wasm3().without(Feature::GarbageCollection);
+    // Each GC heap's code, as a heap type after 0x63 or 0x64 and as the shorthand for its nullable reference:
+    // any, eq, i31, struct, array, none, noextern, nofunc.
+    struct Row
     {
-        auto const heap = static_cast<uint8_t>(code);
-        auto const nullable =
-            decodeModule(moduleOf({ 0x01, 0x06, 0x01, 0x60, 0x01, 0x63, heap, 0x00 }), FeatureSet::wasm3());
-        REQUIRE_FALSE(nullable.has_value());
-        CHECK(nullable.error().code == DecodeErrorCode::MalformedReferenceType);
-        CHECK(nullable.error().offset == Preamble.size() + 6); // the heap type
-        CHECK(errorOf(moduleOf({ 0x01, 0x06, 0x01, 0x60, 0x01, 0x64, heap, 0x00 }), FeatureSet::wasm3())
-              == DecodeErrorCode::MalformedReferenceType);
-        CHECK(errorOf(moduleOf({ 0x01, 0x05, 0x01, 0x60, 0x01, heap, 0x00 }), FeatureSet::all())
+        uint8_t code;
+        AbstractHeapType heap;
+    };
+    for (auto const row: std::to_array<Row>({ { 0x6E, AbstractHeapType::Any },
+                                              { 0x6D, AbstractHeapType::Eq },
+                                              { 0x6C, AbstractHeapType::I31 },
+                                              { 0x6B, AbstractHeapType::Struct },
+                                              { 0x6A, AbstractHeapType::Array },
+                                              { 0x71, AbstractHeapType::None },
+                                              { 0x72, AbstractHeapType::NoExtern },
+                                              { 0x73, AbstractHeapType::NoFunc } }))
+    {
+        CAPTURE(row.code);
+        // (func (param (ref null ht) (ref ht) htref))
+        auto const bytes =
+            moduleOf({ 0x01, 0x09, 0x01, 0x60, 0x03, 0x63, row.code, 0x64, row.code, row.code, 0x00 });
+        auto const reference = [&](Nullable nullable) {
+            return ValueType { .kind = ValueKind::Ref,
+                               .nullable = nullable,
+                               .heap = HeapType { .kind = row.heap } };
+        };
+        CHECK(decoded(bytes, FeatureSet::wasm3()).funcType(0).params
+              == std::vector { reference(Nullable::Yes), reference(Nullable::No), reference(Nullable::Yes) });
+
+        // Malformed without GC, at the heap type after 0x63, naming the proposal.
+        auto const refused = decodeModule(bytes, withoutGarbageCollection);
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().code == DecodeErrorCode::MalformedReferenceType);
+        CHECK(refused.error().offset == Preamble.size() + 6);
+        CHECK(refused.error().disabled == Feature::GarbageCollection);
+        CHECK(errorOf(moduleOf({ 0x01, 0x05, 0x01, 0x60, 0x01, row.code, 0x00 }), withoutGarbageCollection)
               == DecodeErrorCode::MalformedReferenceType);
     }
-    // rec, sub and the struct and array forms are GC's definitions: no function type.
+    // rec, sub and the struct and array forms are GC's definitions: without it, no function type.
     for (auto const form: { 0x4E, 0x50, 0x4F, 0x5F, 0x5E })
-        CHECK(errorOf(moduleOf({ 0x01, 0x04, 0x01, static_cast<uint8_t>(form), 0x00, 0x00 }),
-                      FeatureSet::wasm3())
-              == DecodeErrorCode::MalformedFunctionType);
+    {
+        auto const bytes = moduleOf({ 0x01, 0x04, 0x01, static_cast<uint8_t>(form), 0x00, 0x00 });
+        CHECK(errorOf(bytes, withoutGarbageCollection) == DecodeErrorCode::MalformedFunctionType);
+        CHECK(disabledOf(bytes, withoutGarbageCollection) == Feature::GarbageCollection);
+    }
+    // Any other byte is no form whatever the features, and names no proposal.
+    CHECK(errorOf(moduleOf({ 0x01, 0x04, 0x01, 0x5D, 0x00, 0x00 }), FeatureSet::wasm3())
+          == DecodeErrorCode::MalformedFunctionType);
+    CHECK_FALSE(
+        disabledOf(moduleOf({ 0x01, 0x04, 0x01, 0x5D, 0x00, 0x00 }), FeatureSet::wasm3()).has_value());
+}
+
+namespace
+{
+
+/// The module of one type section entry @p entry.
+std::vector<std::byte> moduleOfTypeEntry(std::vector<uint8_t> entry)
+{
+    return ModuleBuilder {}.typeEntry(std::move(entry)).build();
+}
+
+} // namespace
+
+TEST_CASE("Decoder.recursionGroupOfThree")
+{
+    using isoline::binary::ArrayType;
+    using isoline::binary::RecursionGroup;
+    using isoline::binary::StructType;
+    // (rec (type (func)) (type (struct)) (type (array i32))) (type (func))
+    auto builder = ModuleBuilder {};
+    builder.typeEntry({ 0x4E, 0x03, 0x60, 0x00, 0x00, 0x5F, 0x00, 0x5E, 0x7F, 0x00 }).type(FuncType {});
+    auto const module = decoded(builder.build(), FeatureSet::wasm3());
+    REQUIRE(module.types.size() == 4);
+    CHECK(module.recursionGroups
+          == std::vector { RecursionGroup { .first = 0, .count = 3 },
+                           RecursionGroup { .first = 3, .count = 1 } });
+    CHECK(module.types[0].composite == isoline::binary::CompositeType { FuncType {} });
+    CHECK(module.types[1].composite == isoline::binary::CompositeType { StructType {} });
+    CHECK(std::get<ArrayType>(module.types[2].composite).element.storage.value == isoline::binary::I32);
+    CHECK(module.funcType(3) == FuncType {});
+
+    // A group of none is a group too, and one that reaches into the next entry's bytes is cut short.
+    auto const empty = decoded(moduleOfTypeEntry({ 0x4E, 0x00 }), FeatureSet::wasm3());
+    CHECK(empty.types.empty());
+    CHECK(empty.recursionGroups == std::vector { RecursionGroup { .first = 0, .count = 0 } });
+    CHECK(errorOf(moduleOfTypeEntry({ 0x4E, 0x02, 0x60, 0x00, 0x00 }), FeatureSet::wasm3())
+          == DecodeErrorCode::UnexpectedEnd);
+}
+
+TEST_CASE("Decoder.subFinalAndOpen")
+{
+    using isoline::binary::Finality;
+    using isoline::binary::StructType;
+    auto builder = ModuleBuilder {};
+    builder
+        .typeEntry({ 0x50, 0x00, 0x5F, 0x00 })                    // (sub (struct))
+        .typeEntry({ 0x4F, 0x01, 0x00, 0x5F, 0x00 })              // (sub final 0 (struct))
+        .typeEntry({ 0x5F, 0x00 })                                // (struct): final, no supertype
+        .typeEntry({ 0x50, 0x02, 0x00, 0x01, 0x60, 0x00, 0x00 }); // (sub 0 1 (func)): invalid, but decodes
+    auto const module = decoded(builder.build(), FeatureSet::wasm3());
+    REQUIRE(module.types.size() == 4);
+    CHECK(module.types[0].finality == Finality::Open);
+    CHECK_FALSE(module.types[0].supertype.has_value());
+    CHECK(module.types[1].finality == Finality::Final);
+    CHECK(module.types[1].supertype == 0U);
+    CHECK(module.types[1].furtherSupertypes.empty());
+    CHECK(module.types[2].finality == Finality::Final);
+    CHECK_FALSE(module.types[2].supertype.has_value());
+    CHECK(module.types[2].composite == isoline::binary::CompositeType { StructType {} });
+    CHECK(module.types[3].finality == Finality::Open);
+    CHECK(module.types[3].supertype == 0U);
+    CHECK(module.types[3].furtherSupertypes == std::vector<uint32_t> { 1 });
+    CHECK(module.funcType(3) == FuncType {});
+
+    // At most DecodeLimits::maxSupertypes supertypes are read, as wasm-tools reads five.
+    auto const supertypes = [](uint8_t count) {
+        auto entry = std::vector<uint8_t> { 0x50, count };
+        entry.insert(entry.end(), count, 0x00);
+        entry.insert(entry.end(), { 0x5F, 0x00 });
+        return moduleOfTypeEntry(entry);
+    };
+    CHECK_FALSE(errorOf(supertypes(5), FeatureSet::wasm3()).has_value());
+    CHECK(errorOf(supertypes(6), FeatureSet::wasm3()) == DecodeErrorCode::ImplementationLimitExceeded);
+    // A sub type of no composite type.
+    CHECK(errorOf(moduleOfTypeEntry({ 0x50, 0x00, 0x50, 0x00 }), FeatureSet::wasm3())
+          == DecodeErrorCode::MalformedFunctionType);
+}
+
+TEST_CASE("Decoder.packedFieldTypes")
+{
+    using isoline::binary::ArrayType;
+    using isoline::binary::FieldType;
+    using isoline::binary::PackedType;
+    using isoline::binary::StorageType;
+    using isoline::binary::StructType;
+    // (struct (field i8) (field (mut i16)) (field (mut i32)) (field (ref null 0))) (array (mut i8))
+    auto builder = ModuleBuilder {};
+    builder.typeEntry({ 0x5F, 0x04, 0x78, 0x00, 0x77, 0x01, 0x7F, 0x01, 0x63, 0x00, 0x00 })
+        .typeEntry({ 0x5E, 0x78, 0x01 });
+    auto const module = decoded(builder.build(), FeatureSet::wasm3());
+    REQUIRE(module.types.size() == 2);
+    CHECK(
+        std::get<StructType>(module.types[0].composite).fields
+        == std::vector {
+            FieldType { .storage = StorageType { .packed = PackedType::I8 },
+                        .mutability = Mutability::Const },
+            FieldType { .storage = StorageType { .packed = PackedType::I16 }, .mutability = Mutability::Var },
+            FieldType { .storage = StorageType { .value = isoline::binary::I32 },
+                        .mutability = Mutability::Var },
+            FieldType { .storage = StorageType { .value = isoline::binary::concreteRef(
+                                                     0, isoline::binary::Nullable::Yes) },
+                        .mutability = Mutability::Const },
+        });
+    CHECK(
+        std::get<ArrayType>(module.types[1].composite).element
+        == FieldType { .storage = StorageType { .packed = PackedType::I8 }, .mutability = Mutability::Var });
+
+    // A mutability byte other than 0 and 1 is malformed there, as binary-gc.wast has it.
+    auto const badMutability = decodeModule(moduleOfTypeEntry({ 0x5E, 0x7F, 0x02 }), FeatureSet::wasm3());
+    REQUIRE_FALSE(badMutability.has_value());
+    CHECK(badMutability.error().code == DecodeErrorCode::MalformedMutability);
+    CHECK(badMutability.error().offset == Preamble.size() + 5);
+    // A byte that is no storage type is no reference type either.
+    CHECK(errorOf(moduleOfTypeEntry({ 0x5E, 0x40, 0x00 }), FeatureSet::wasm3())
+          == DecodeErrorCode::MalformedReferenceType);
+}
+
+TEST_CASE("Decoder.everyGcOpcodeRowDecodes")
+{
+    using isoline::binary::AbstractHeapType;
+    using isoline::binary::ImmediateKind;
+    using isoline::binary::Nullable;
+    auto rows = 0;
+    for (auto const& row: isoline::binary::OpcodeTable)
+    {
+        if (row.proposal != Feature::GarbageCollection)
+            continue;
+        INFO(row.text);
+        ++rows;
+        // With a data count section, so that array.new_data and array.init_data get past wanting one.
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType {}).function(0, {}, instructionOf(row)).dataCount(0);
+        auto const module = decoded(builder.build(), FeatureSet::wasm3());
+        // array.new_data and array.init_data name a data segment, which needs the data count section.
+        auto const namesData = row.opcode == Opcode::ArrayNewData || row.opcode == Opcode::ArrayInitData;
+        CHECK(errorOf(moduleWithInstruction(instructionOf(row)), FeatureSet::wasm3())
+              == (namesData ? std::optional { DecodeErrorCode::DataCountSectionRequired } : std::nullopt));
+        auto const& decodedInstruction = module.code.at(0).body.at(0);
+        CHECK(decodedInstruction.opcode == row.opcode);
+        switch (row.immediate)
+        {
+            case ImmediateKind::TypeIndex: CHECK(decodedInstruction.a == 0); break;
+            case ImmediateKind::TypeField:
+            case ImmediateKind::TypeLength:
+            case ImmediateKind::TypeData:
+            case ImmediateKind::TypeElement:
+            case ImmediateKind::TypeType:
+                CHECK(decodedInstruction.a == 5);
+                CHECK(decodedInstruction.b == 7);
+                break;
+            case ImmediateKind::HeapTypeNullable:
+            case ImmediateKind::HeapTypeNonNull:
+                CHECK(decodedInstruction.type.heap.kind == AbstractHeapType::Any);
+                CHECK(decodedInstruction.type.nullable
+                      == (row.immediate == ImmediateKind::HeapTypeNullable ? Nullable::Yes : Nullable::No));
+                break;
+            case ImmediateKind::CastBranch:
+                CHECK(decodedInstruction.a == 0);
+                CHECK(decodedInstruction.castSource().heap.kind == AbstractHeapType::Any);
+                CHECK(decodedInstruction.type.heap.kind == AbstractHeapType::Struct);
+                break;
+            default: CHECK(row.immediate == ImmediateKind::None); break;
+        }
+    }
+    CHECK(rows == 32);
+}
+
+TEST_CASE("Decoder.brOnCastFlags")
+{
+    using isoline::binary::AbstractHeapType;
+    using isoline::binary::Nullable;
+    // br_on_cast 0 (ref null? any) (ref null? struct), bit 0 the source's nullability, bit 1 the target's.
+    auto const brOnCast = [](uint8_t opcode, uint8_t flags) {
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType {}).function(0, {}, { 0xFB, opcode, flags, 0x00, 0x6E, 0x6B });
+        return builder.build();
+    };
+    struct Row
+    {
+        uint8_t flags;
+        Nullable source;
+        Nullable target;
+    };
+    for (auto const opcode: { uint8_t { 0x18 }, uint8_t { 0x19 } })
+    {
+        for (auto const row: std::to_array<Row>({ { 0b00, Nullable::No, Nullable::No },
+                                                  { 0b01, Nullable::Yes, Nullable::No },
+                                                  { 0b10, Nullable::No, Nullable::Yes },
+                                                  { 0b11, Nullable::Yes, Nullable::Yes } }))
+        {
+            CAPTURE(opcode, row.flags);
+            auto const module = decoded(brOnCast(opcode, row.flags), FeatureSet::wasm3());
+            auto const& instruction = module.code.at(0).body.at(0);
+            CHECK(instruction.castSource().nullable == row.source);
+            CHECK(instruction.castSource().heap.kind == AbstractHeapType::Any);
+            CHECK(instruction.type.nullable == row.target);
+            CHECK(instruction.type.heap.kind == AbstractHeapType::Struct);
+        }
+        // Any other byte is malformed at the flags, a byte read as is: no LEB128 of 0 or 1 either.
+        for (auto const flags: { uint8_t { 0x04 }, uint8_t { 0x80 }, uint8_t { 0xFF } })
+        {
+            CAPTURE(opcode, flags);
+            auto const bytes = brOnCast(opcode, flags);
+            auto const instruction = std::ranges::search(bytes, rawBytes({ 0xFB, opcode, flags }));
+            REQUIRE_FALSE(instruction.empty());
+            auto const refused = decodeModule(bytes, FeatureSet::wasm3());
+            REQUIRE_FALSE(refused.has_value());
+            CHECK(refused.error().code == DecodeErrorCode::MalformedCastFlags);
+            CHECK(refused.error().offset
+                  == static_cast<std::size_t>(instruction.begin() - bytes.begin()) + 2);
+        }
+    }
+    // A concrete source and target keep their type indices through the packing.
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {}).function(0, {}, { 0xFB, 0x18, 0x03, 0x00, 0x80, 0x01, 0x07 });
+    auto const module = decoded(builder.build(), FeatureSet::wasm3());
+    auto const& instruction = module.code.at(0).body.at(0);
+    CHECK(instruction.castSource() == isoline::binary::concreteRef(128, Nullable::Yes));
+    CHECK(instruction.type == isoline::binary::concreteRef(7, Nullable::Yes));
+}
+
+TEST_CASE("Decoder.structFieldLimit")
+{
+    // A struct of n i32 fields, at the limit and one past it, as wasm-tools has it.
+    auto const structOf = [](uint32_t fields) {
+        auto entry = std::vector<uint8_t> { 0x5F };
+        append(entry, encodeU32(fields));
+        for ([[maybe_unused]] auto const field: std::views::iota(uint32_t { 0 }, fields))
+            entry.insert(entry.end(), { 0x7F, 0x00 });
+        return moduleOfTypeEntry(std::move(entry));
+    };
+    auto const limits = DecodeLimits {};
+    REQUIRE(limits.maxStructFields == 10'000);
+    auto const atLimit = decoded(structOf(10'000), FeatureSet::wasm3());
+    CHECK(std::get<isoline::binary::StructType>(atLimit.types.at(0).composite).fields.size() == 10'000);
+    auto const bytes = structOf(10'001);
+    auto const pastLimit = decodeModule(bytes, FeatureSet::wasm3());
+    REQUIRE_FALSE(pastLimit.has_value());
+    CHECK(pastLimit.error().code == DecodeErrorCode::ImplementationLimitExceeded);
+    // At the field count, after the form byte (no byte of the section's header is 0x5F).
+    auto const form = std::ranges::find(bytes, std::byte { 0x5F });
+    CHECK(pastLimit.error().offset == static_cast<std::size_t>(form - bytes.begin()) + 1);
+    CHECK(isoline::binary::isImplementationLimit(pastLimit.error().code));
+}
+
+TEST_CASE("Decoder.subtypeChainHostile")
+{
+    // 1,000,000 open struct types, each the subtype of the one before: a chain far past the depth
+    // validation admits (63), which decoding reads in time and memory linear in the bytes, as the cap
+    // that bounds the types bounds the whole section. One type more is past the limit, whether the
+    // extra type stands alone or ends a recursion group.
+    constexpr auto Types = uint32_t { 1'000'000 };
+    auto const chainOf = [](uint32_t count, uint32_t extraInGroup) {
+        auto entries = std::vector<uint8_t> {};
+        for (auto const index: std::views::iota(uint32_t { 0 }, count))
+        {
+            entries.insert(entries.end(), { 0x50, 0x01 });
+            append(entries, encodeU32(index == 0 ? 0 : index - 1));
+            entries.insert(entries.end(), { 0x5F, 0x00 });
+        }
+        auto payload = encodeU32(count + (extraInGroup == 0 ? 0 : 1));
+        append(payload, entries);
+        if (extraInGroup != 0)
+        {
+            payload.insert(payload.end(), { 0x4E });
+            append(payload, encodeU32(extraInGroup));
+            for ([[maybe_unused]] auto const extra: std::views::iota(uint32_t { 0 }, extraInGroup))
+                payload.insert(payload.end(), { 0x5F, 0x00 });
+        }
+        auto bytes = std::vector<uint8_t> { 0x01 };
+        append(bytes, encodeU32(static_cast<uint32_t>(payload.size())));
+        append(bytes, payload);
+        auto module = std::vector<std::byte> {};
+        module.reserve(Preamble.size() + bytes.size());
+        for (auto const byte: Preamble)
+            module.push_back(std::byte { byte });
+        for (auto const byte: bytes)
+            module.push_back(std::byte { byte });
+        return module;
+    };
+    auto const chain = decodeModule(chainOf(Types, 0), FeatureSet::wasm3());
+    REQUIRE(chain.has_value());
+    REQUIRE(chain->types.size() == Types);
+    CHECK(chain->types.back().supertype == Types - 2);
+    CHECK(chain->recursionGroups.size() == Types);
+    CHECK(errorOf(chainOf(Types + 1, 0), FeatureSet::wasm3())
+          == DecodeErrorCode::ImplementationLimitExceeded);
+    CHECK(errorOf(chainOf(Types - 1, 2), FeatureSet::wasm3())
+          == DecodeErrorCode::ImplementationLimitExceeded);
+    // A group of 10,000 decodes whole.
+    auto const group = decodeModule(chainOf(0, 10'000), FeatureSet::wasm3());
+    REQUIRE(group.has_value());
+    CHECK(group->recursionGroups
+          == std::vector { isoline::binary::RecursionGroup { .first = 0, .count = 10'000 } });
 }
 
 TEST_CASE("Decoder.exceptionReferenceShorthands")
@@ -2120,7 +2459,10 @@ TEST_CASE("Decoder.refNullTakesAHeapType")
     CHECK(errorOf(refNull(0x00), FeatureSet::wasm2()) == DecodeErrorCode::MalformedReferenceType);
     CHECK(errorOf(refNull(0x69), FeatureSet::wasm3().without(Feature::ExceptionHandling))
           == DecodeErrorCode::MalformedReferenceType);
-    CHECK(errorOf(refNull(0x73), FeatureSet::wasm3()) == DecodeErrorCode::MalformedReferenceType);
+    CHECK(errorOf(refNull(0x73), FeatureSet::wasm3().without(Feature::GarbageCollection))
+          == DecodeErrorCode::MalformedReferenceType);
+    CHECK(decoded(refNull(0x73), FeatureSet::wasm3()).code.at(0).body.at(0).type.heap.kind
+          == isoline::binary::AbstractHeapType::NoFunc);
 }
 
 TEST_CASE("Decoder.tableInitializer")
@@ -2493,6 +2835,12 @@ TEST_CASE("Decoder.embeddedTypes")
     CHECK(refused.error().code == DecodeErrorCode::MalformedFunctionType);
     CHECK(refused.error().offset == 20);
     CHECK(recReader.offset() == 20);
+    // No form byte at all: the end of the input, where the type was to begin.
+    auto emptyReader = ByteReader { std::span<std::byte const> {}, 7 };
+    auto const empty = decodeEmbeddedFuncType(emptyReader, FeatureSet::all());
+    REQUIRE_FALSE(empty.has_value());
+    CHECK(empty.error().code == DecodeErrorCode::UnexpectedEnd);
+    CHECK(empty.error().offset == 7);
 
     // A memory import's type: (memory 1 2).
     auto const memory = std::to_array<std::byte>(

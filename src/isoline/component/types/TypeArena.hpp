@@ -807,12 +807,12 @@ class TypeArena
     /// @return The count.
     [[nodiscard]] std::size_t coreFunctionTypeCount() const noexcept { return _coreFunctions.size(); }
 
-    /// The core types the arena holds, by id: a type section, each concrete reference to an earlier
-    /// type, as binary::jointCanonicalTypeIds() reads one.
-    /// @return The types.
-    [[nodiscard]] std::span<isoline::binary::SubType const> coreFunctionTypes() const noexcept
+    /// The core types the arena holds, by id: a type section, each type alone in its recursion group and
+    /// each concrete reference to an earlier type, as binary::jointCanonicalTypeIds() reads one.
+    /// @return The section, valid until the arena interns another type.
+    [[nodiscard]] isoline::binary::TypeSection coreTypeSection() const noexcept
     {
-        return _coreFunctions;
+        return isoline::binary::TypeSection { .types = _coreFunctions, .groups = _coreGroups };
     }
 
     /// Adds a core module type; its name indices are computed.
@@ -950,6 +950,7 @@ class TypeArena
     std::vector<ResourceTypeInfo> _resources;
     std::vector<isoline::binary::SubType> _coreFunctions;            ///< By CoreFunctionTypeId.
     std::map<isoline::binary::SubType, uint32_t> _coreFunctionIndex; ///< Each core type's id.
+    std::vector<isoline::binary::RecursionGroup> _coreGroups;        ///< One group per core type.
     std::vector<CoreModuleTypeInfo> _coreModules;
     std::vector<CoreInstanceTypeInfo> _coreInstances;
 };

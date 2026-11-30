@@ -45,6 +45,7 @@ using isoline::binary::OpcodeTable;
 using isoline::binary::testing::fixtureOf;
 using isoline::binary::testing::fixtureOfSignature;
 using isoline::binary::testing::fixtures;
+using isoline::binary::testing::isGarbageCollectionRow;
 using isoline::binary::testing::moduleOf;
 using isoline::validate::ValidatedModule;
 using isoline::validate::validateModule;
@@ -58,6 +59,10 @@ TEST_CASE("Opcode.everyRowDecodes")
         INFO(row.text);
         if (row.signature == OpcodeSignature::Special && memoryAccessOf(row.opcode) == nullptr)
             ++specialRows;
+        // GC's rows are validated from P20 Task 5 on and run from Task 12; the binary format's suites
+        // take them now.
+        if (isGarbageCollectionRow(row.opcode))
+            continue;
         auto const fixture = fixtureOf(row);
         auto validated = ValidatedModule::load(moduleOf(fixture).build(), features, DecodeLimits {});
         REQUIRE(validated.has_value());

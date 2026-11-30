@@ -940,6 +940,9 @@ namespace
         [[nodiscard]] Check step(Body const& body, Instruction const& instruction)
         {
             auto const& info = binary::opcodeInfo(instruction.opcode);
+            // The decoder reads GC's instructions; their typing rules are still to come (P20 Task 5).
+            if (info.proposal == Feature::GarbageCollection)
+                return fail(ValidationErrorCode::UnsupportedGarbageCollection);
             if (info.signature != OpcodeSignature::Special)
                 return checkLanes(instruction).and_then([&] {
                     return applySignature(binary::signatureInfo(info.signature));
@@ -1442,26 +1445,54 @@ namespace
       private:
         [[nodiscard]] Module const& module() const noexcept { return _context.module; }
 
-        /// Checks that each type names only the types before it, as a type section without rec
-        /// groups must, then finds every type's canonical id. A struct or array type is checked as a
-        /// function type is: its fields name types too.
+        /// Checks that each type names only the types it may see, then finds every type's canonical
+        /// id. A type's composite type may name every type of its own recursion group, itself and those
+        /// after it included, and every type before the group; its supertypes only the types before it.
+        /// A struct or array type is checked as a function type is: its fields name types too.
+        ///
+        /// Precondition (checked): the module's recursion groups partition its types, as the decoder
+        /// and the text reader make them.
         [[nodiscard]] std::expected<void, ValidationError> checkTypeSection()
         {
-            for (auto const index:
-                 std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(module().types.size())))
+            Require(binary::partitionsTypes(module().recursionGroups, module().types.size()));
+            for (auto const& group: module().recursionGroups)
             {
-                // The first index it names that is not before it, whatever kind of type it is.
-                auto result = Check {};
-                auto const typesBefore = std::size_t { index };
-                binary::forEachTypeIndex(module().types[index], [&](uint32_t named) {
-                    if (result)
-                        result = checkIndex(named, typesBefore, ValidationErrorCode::UnknownType);
-                });
-                if (!result)
-                    return moduleError(result.error());
+                auto const visible = std::size_t { group.first } + group.count;
+                for (auto const index: std::views::iota(group.first, group.first + group.count))
+                {
+                    // The first index it names that it may not see, whatever kind of type it is.
+                    auto result = Check {};
+                    auto const checkNamed = [&](uint32_t named, std::size_t bound) {
+                        if (result)
+                            result = checkIndex(named, bound, ValidationErrorCode::UnknownType);
+                    };
+                    auto const& type = module().types[index];
+                    binary::forEachSupertype(
+                        type, [&](uint32_t named) { checkNamed(named, std::size_t { index }); });
+                    binary::forEachCompositeTypeIndex(type,
+                                                      [&](uint32_t named) { checkNamed(named, visible); });
+                    if (result && binary::asFuncType(type) != nullptr)
+                        result = checkInternable(type, group);
+                    if (!result)
+                        return moduleError(result.error());
+                }
             }
-            _context.canonical = binary::canonicalTypeIds(module().types);
+            _context.canonical = binary::canonicalTypeIds(module().types, module().recursionGroups);
             return {};
+        }
+
+        /// Checks that the store can intern function type @p type of @p group: until it interns
+        /// recursion groups (P20 Task 3), it interns function types one by one, each naming only the
+        /// function types before its group.
+        [[nodiscard]] Check checkInternable(binary::SubType const& type,
+                                            binary::RecursionGroup const& group) const
+        {
+            auto internable = true;
+            binary::forEachCompositeTypeIndex(type, [&](uint32_t named) {
+                internable =
+                    internable && named < group.first && binary::asFuncType(module().types[named]) != nullptr;
+            });
+            return check(internable, ValidationErrorCode::UnsupportedGarbageCollection);
         }
 
         [[nodiscard]] std::expected<void, ValidationError> checkImports()

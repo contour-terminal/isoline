@@ -73,7 +73,7 @@ namespace isoline::binary::testing
 }
 
 /// The one-byte code of every abstract heap type, as heap types and the reference shorthands
-/// write it; the decoder refuses those of GC (nofunc, noextern), which tests may still encode.
+/// write it; the decoder refuses those of GC without it, which tests may still encode.
 struct AbstractHeapCode
 {
     AbstractHeapType kind; ///< The abstract heap type.
@@ -88,6 +88,12 @@ inline constexpr auto AbstractHeapCodes = std::to_array<AbstractHeapCode>({
     { .kind = AbstractHeapType::NoFunc, .code = 0x73 },
     { .kind = AbstractHeapType::NoExtern, .code = 0x72 },
     { .kind = AbstractHeapType::NoExn, .code = 0x74 },
+    { .kind = AbstractHeapType::Any, .code = 0x6E },
+    { .kind = AbstractHeapType::Eq, .code = 0x6D },
+    { .kind = AbstractHeapType::I31, .code = 0x6C },
+    { .kind = AbstractHeapType::Struct, .code = 0x6B },
+    { .kind = AbstractHeapType::Array, .code = 0x6A },
+    { .kind = AbstractHeapType::None, .code = 0x71 },
 });
 
 /// The encoding of @p heap: a concrete type index as a non-negative s33, an abstract heap by its code.
@@ -177,12 +183,26 @@ inline constexpr auto AbstractHeapCodes = std::to_array<AbstractHeapCode>({
 class ModuleBuilder
 {
   public:
-    /// Appends a function type to the type section.
+    /// Appends a function type to the type section, as an entry of its own.
     /// @param type The function type.
     /// @return This builder.
-    ModuleBuilder& type(FuncType type)
+    ModuleBuilder& type(FuncType const& type)
     {
-        _types.push_back(std::move(type));
+        auto entry = std::vector<uint8_t> { 0x60 };
+        appendValueTypes(entry, type.params);
+        appendValueTypes(entry, type.results);
+        _types.push_back(std::move(entry));
+        return *this;
+    }
+
+    /// Appends an entry to the type section as given: a recursion group (0x4E), a sub type (0x50 or
+    /// 0x4F) or a composite type (0x60, 0x5F or 0x5E), with all it holds (GC). A recursion group is one
+    /// entry, however many types it holds.
+    /// @param entry The entry's bytes.
+    /// @return This builder.
+    ModuleBuilder& typeEntry(std::vector<uint8_t> entry)
+    {
+        _types.push_back(std::move(entry));
         return *this;
     }
 
@@ -550,11 +570,7 @@ class ModuleBuilder
     {
         auto entries = Entries { .count = static_cast<uint32_t>(_types.size()), .bytes = {} };
         for (auto const& type: _types)
-        {
-            entries.bytes.push_back(0x60);
-            appendValueTypes(entries.bytes, type.params);
-            appendValueTypes(entries.bytes, type.results);
-        }
+            append(entries.bytes, type);
         return entries;
     }
 
@@ -613,7 +629,7 @@ class ModuleBuilder
         return entries;
     }
 
-    std::vector<FuncType> _types;
+    std::vector<std::vector<uint8_t>> _types; ///< The type section's entries, encoded.
     std::vector<std::vector<uint8_t>> _imports;
     std::vector<FunctionEntry> _functions;
     std::vector<std::vector<uint8_t>> _tables;

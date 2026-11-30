@@ -21,11 +21,12 @@ binary/Encoder.cpp | ModuleEncoder::writeFunction | 1 | allocates (std::bad_allo
 binary/Encoder.cpp | ModuleEncoder::branchHintsOnly | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/Encoder.cpp | ModuleEncoder::writeElementSegment | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/Encoder.cpp | ModuleEncoder::writeDataSegment | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+binary/Encoder.cpp | ModuleEncoder::writeCastBranch | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/Encoder.cpp | encodeModule | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/NameSection.cpp | byIndex | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/NameSection.cpp | writeValidName | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/NameSection.cpp | encodeNameSection | 2 | allocates (std::bad_alloc reaches the P17 boundary)
-binary/TypeCanon.cpp | canonicalTypeIds | 1 | a throwing interface
+binary/TypeCanon.cpp | canonicalTypeIds | 3 | a throwing interface
 component/api/Component.cpp | loadCoreModules | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/api/ComponentStore.cpp | exportedFunctionType | 2 | a throwing interface
 component/api/ComponentStore.cpp | callError | 1 | a throwing interface
@@ -333,6 +334,7 @@ text/ModuleReader.cpp | acceptedExternRowOf | 1 | a throwing interface
 text/ModuleWriter.cpp | Printer::putHeapType | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 text/ModuleWriter.cpp | Printer::putValueType | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 text/ModuleWriter.cpp | Printer::putMemoryArgument | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+text/ModuleWriter.cpp | Printer::writeTypes | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 validate/Subtyping.cpp | isSubtype | 1 | a throwing interface
 validate/TypeMatching.cpp | TypeMatcher::matches | 1 | a throwing interface
 validate/ValidatedModule.cpp | frameCostsOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -340,3 +342,4 @@ validate/ValidatedModule.cpp | ValidatedModule::frameShape | 1 | a throwing inte
 validate/ValidatedModule.cpp | ValidatedModule::moduleOf | 1 | a throwing interface
 validate/Validator.cpp | BodyValidator::validate | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 validate/Validator.cpp | validateWatched | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+validate/Validator.cpp | ModuleValidator::checkTypeSection | 1 | allocates (std::bad_alloc reaches the P17 boundary)

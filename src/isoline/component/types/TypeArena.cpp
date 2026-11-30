@@ -336,7 +336,10 @@ CoreFunctionTypeId TypeArena::intern(isoline::binary::SubType type)
     });
     auto const [entry, inserted] = _coreFunctionIndex.try_emplace(type, next);
     if (inserted)
+    {
         _coreFunctions.push_back(std::move(type));
+        _coreGroups.push_back(isoline::binary::RecursionGroup { .first = next, .count = 1 });
+    }
     return CoreFunctionTypeId { .value = entry->second };
 }
 

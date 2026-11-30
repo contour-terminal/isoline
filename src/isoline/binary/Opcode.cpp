@@ -18,6 +18,7 @@ namespace
 {
 
     /// The prefix bytes of the prefixed opcodes.
+    constexpr auto GarbageCollectionPrefix = uint8_t { 0xFB };
     constexpr auto MiscPrefix = uint8_t { 0xFC };
     constexpr auto SimdPrefix = uint8_t { 0xFD };
 
@@ -49,6 +50,7 @@ namespace
     }
 
     constexpr auto PlainSlots = buildSlots<NoPrefix>();
+    constexpr auto GarbageCollectionSlots = buildSlots<GarbageCollectionPrefix>();
     constexpr auto MiscSlots = buildSlots<MiscPrefix>();
     constexpr auto SimdSlots = buildSlots<SimdPrefix>();
 
@@ -62,6 +64,7 @@ namespace
     /// Every prefix the opcode table uses; a prefix not listed names no opcode.
     constexpr auto PrefixTable = std::to_array<PrefixRow>({
         { .prefix = NoPrefix, .slots = PlainSlots },
+        { .prefix = GarbageCollectionPrefix, .slots = GarbageCollectionSlots },
         { .prefix = MiscPrefix, .slots = MiscSlots },
         { .prefix = SimdPrefix, .slots = SimdSlots },
     });

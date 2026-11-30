@@ -97,11 +97,11 @@ class TypeMatcher
   public:
     /// The joint space of @p sub's and @p super's types.
     ///
-    /// Precondition (checked): every concrete type index of type i of either section is below i, as
-    /// validation checks.
+    /// Preconditions (checked): each section's groups partition its types, and every concrete type index
+    /// of a type is below its group's end, as validation checks.
     /// @param sub The providing module's type section.
     /// @param super The requiring module's type section.
-    TypeMatcher(std::span<binary::SubType const> sub, std::span<binary::SubType const> super);
+    TypeMatcher(binary::TypeSection sub, binary::TypeSection super);
 
     /// Whether type @p sub of the providing module matches type @p super of the requiring one.
     /// @param sub A type index of the providing module (checked).
@@ -131,10 +131,7 @@ class TypeMatcher
 /// @param b The requiring module's type section.
 /// @param super A type index of @p b (checked).
 /// @return true when an import of a function of type @p super may be satisfied by one of type @p sub.
-[[nodiscard]] bool matches(std::span<binary::SubType const> a,
-                           uint32_t sub,
-                           std::span<binary::SubType const> b,
-                           uint32_t super);
+[[nodiscard]] bool matches(binary::TypeSection a, uint32_t sub, binary::TypeSection b, uint32_t super);
 
 /// The same for whole extern types (func, table, memory, global, tag), limits included.
 /// @param a The providing module's type section.
@@ -142,9 +139,9 @@ class TypeMatcher
 /// @param b The requiring module's type section.
 /// @param super What is required, in @p b's indices.
 /// @return true when an import of @p super may be satisfied by an export of @p sub.
-[[nodiscard]] bool matchesExtern(std::span<binary::SubType const> a,
+[[nodiscard]] bool matchesExtern(binary::TypeSection a,
                                  CoreExternType const& sub,
-                                 std::span<binary::SubType const> b,
+                                 binary::TypeSection b,
                                  CoreExternType const& super);
 
 } // namespace isoline::validate

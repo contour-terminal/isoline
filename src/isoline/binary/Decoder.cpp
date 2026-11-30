@@ -179,8 +179,18 @@ namespace
 
         [[nodiscard]] std::expected<Module, DecodeError> decode();
 
-        /// Reads one function type from where the reader stands, for decodeEmbeddedFuncType().
-        [[nodiscard]] std::expected<FuncType, DecodeError> embeddedFuncType() { return readFuncType(); }
+        /// Reads one function type, its form byte first, from where the reader stands, for
+        /// decodeEmbeddedFuncType(): any other form is a malformed function type.
+        [[nodiscard]] std::expected<FuncType, DecodeError> embeddedFuncType()
+        {
+            auto const formOffset = _reader.offset();
+            auto const form = readTypeByte();
+            if (!form)
+                return std::unexpected { form.error() };
+            if (*form != FuncTypeForm)
+                return std::unexpected { DecodeError { DecodeErrorCode::MalformedFunctionType, formOffset } };
+            return readFuncType();
+        }
 
         /// Reads one extern type from where the reader stands, for decodeEmbeddedExternType().
         [[nodiscard]] std::expected<Import, DecodeError> embeddedExternType() { return readExternType(); }
@@ -264,6 +274,18 @@ namespace
         [[nodiscard]] std::expected<ValueType, DecodeError> readRefType();
         [[nodiscard]] std::expected<std::vector<ValueType>, DecodeError> readResultType(uint32_t limit);
         [[nodiscard]] std::expected<FuncType, DecodeError> readFuncType();
+        /// Reads one entry of the type section, a recursion group or a sub type standing alone, appending
+        /// its types and its group to the module; @p typesLeft bounds the types it may hold, what
+        /// DecodeLimits::maxTypes leaves after the groups before it.
+        [[nodiscard]] std::expected<void, DecodeError> readRecursionGroup(uint32_t typesLeft);
+        /// Reads a sub type: `sub final? x*` before a composite type, or a composite type alone.
+        [[nodiscard]] std::expected<SubType, DecodeError> readSubType();
+        /// Reads a composite type: a function, struct or array type, by its form byte.
+        [[nodiscard]] std::expected<CompositeType, DecodeError> readCompositeType();
+        /// Reads a struct field's or an array element's type: a storage type and its mutability byte.
+        [[nodiscard]] std::expected<FieldType, DecodeError> readFieldType();
+        /// Reads a storage type: a packed type's code, or a value type.
+        [[nodiscard]] std::expected<StorageType, DecodeError> readStorageType();
         /// Reads a table's or memory's limits, in the grammar _limitsGrammar names.
         [[nodiscard]] std::expected<EncodedLimits, DecodeError> readLimits(LimitsOf of);
         /// Reads limits in WebAssembly 3.0's grammar: flags of a LimitsFlagTable row whose
@@ -327,6 +349,9 @@ namespace
         [[nodiscard]] std::expected<void, DecodeError> readImmediates(Instruction& instruction,
                                                                       CodeSink sink);
         [[nodiscard]] std::expected<void, DecodeError> readBlockType(Instruction& instruction);
+        /// Reads br_on_cast's or br_on_cast_fail's flags byte, label and two heap types into @p instruction:
+        /// the label into a, the target type into type and the source type packed into c.
+        [[nodiscard]] std::expected<void, DecodeError> readCastBranch(Instruction& instruction);
         /// Reads a try_table's catch clauses into @p sink and points @p instruction's c and b at them.
         [[nodiscard]] std::expected<void, DecodeError> readCatchClauses(Instruction& instruction,
                                                                         CodeSink sink);
@@ -690,14 +715,119 @@ namespace
         });
     }
 
-    std::expected<FuncType, DecodeError> ModuleDecoder::readFuncType()
+    std::expected<void, DecodeError> ModuleDecoder::readRecursionGroup(uint32_t typesLeft)
     {
+        auto const first = static_cast<uint32_t>(_module.types.size());
+        auto const readOne = [this](uint32_t) {
+            return readSubType();
+        };
+        auto read = std::expected<void, DecodeError> {};
+        if (_features.has(Feature::GarbageCollection) && peekByte() == RecursionGroupForm)
+        {
+            std::ignore = readByte();
+            read = readVector(typesLeft, _module.types, readOne);
+        }
+        else if (typesLeft == 0)
+        {
+            // A sub type standing alone is a group of one: past the limit unless a type is left.
+            return std::unexpected { DecodeError { DecodeErrorCode::ImplementationLimitExceeded,
+                                                   _reader.offset() } };
+        }
+        else
+        {
+            read =
+                readSubType().transform([this](SubType type) { _module.types.push_back(std::move(type)); });
+        }
+        return read.transform([&] {
+            _module.recursionGroups.push_back(RecursionGroup {
+                .first = first, .count = static_cast<uint32_t>(_module.types.size()) - first });
+        });
+    }
+
+    std::expected<SubType, DecodeError> ModuleDecoder::readSubType()
+    {
+        auto const form = peekByte();
+        auto const finality = form == FinalSubTypeForm ? Finality::Final : Finality::Open;
+        if (!_features.has(Feature::GarbageCollection)
+            || (form != OpenSubTypeForm && form != FinalSubTypeForm))
+            return readCompositeType().transform(
+                [](CompositeType composite) { return SubType { .composite = std::move(composite) }; });
+        std::ignore = readByte();
+        auto supertypes = std::vector<uint32_t> {};
+        if (auto read =
+                readVector(_limits.maxSupertypes, supertypes, [this](uint32_t) { return _reader.readU32(); });
+            !read)
+            return std::unexpected { read.error() };
+        return readCompositeType().transform([&](CompositeType composite) {
+            auto type = SubType { .finality = finality, .composite = std::move(composite) };
+            if (!supertypes.empty())
+            {
+                type.supertype = supertypes.front();
+                type.furtherSupertypes.assign(supertypes.begin() + 1, supertypes.end());
+            }
+            return type;
+        });
+    }
+
+    std::expected<CompositeType, DecodeError> ModuleDecoder::readCompositeType()
+    {
+        // Without GC only a function type's form is one; its error is the interpreter's for any other.
         auto const formOffset = _reader.offset();
         auto const form = readTypeByte();
         if (!form)
             return std::unexpected { form.error() };
-        if (*form != FuncTypeForm)
-            return std::unexpected { DecodeError { DecodeErrorCode::MalformedFunctionType, formOffset } };
+        if (*form == FuncTypeForm)
+            return readFuncType();
+        if (!_features.has(Feature::GarbageCollection) || (*form != StructTypeForm && *form != ArrayTypeForm))
+        {
+            auto const isGarbageCollectionForm =
+                std::ranges::find(GarbageCollectionTypeForms, *form) != GarbageCollectionTypeForms.end();
+            return std::unexpected { DecodeError {
+                DecodeErrorCode::MalformedFunctionType,
+                formOffset,
+                std::nullopt,
+                isGarbageCollectionForm ? missingFeature(Feature::GarbageCollection) : std::nullopt } };
+        }
+        if (*form == ArrayTypeForm)
+            return readFieldType().transform(
+                [](FieldType element) -> CompositeType { return ArrayType { .element = element }; });
+        auto structure = StructType {};
+        return readVector(
+                   _limits.maxStructFields, structure.fields, [this](uint32_t) { return readFieldType(); })
+            .transform([&]() -> CompositeType { return std::move(structure); });
+    }
+
+    std::expected<FieldType, DecodeError> ModuleDecoder::readFieldType()
+    {
+        auto const storage = readStorageType();
+        if (!storage)
+            return std::unexpected { storage.error() };
+        auto const mutabilityOffset = _reader.offset();
+        return readByte().and_then([&](uint8_t mutability) -> std::expected<FieldType, DecodeError> {
+            if (mutability != ImmutableGlobal && mutability != MutableGlobal)
+                return std::unexpected { DecodeError { DecodeErrorCode::MalformedMutability,
+                                                       mutabilityOffset } };
+            return FieldType { .storage = *storage,
+                               .mutability =
+                                   mutability == MutableGlobal ? Mutability::Var : Mutability::Const };
+        });
+    }
+
+    std::expected<StorageType, DecodeError> ModuleDecoder::readStorageType()
+    {
+        auto const packed = std::ranges::find(PackedTypeEncodings, peekByte(), &PackedTypeEncoding::byte);
+        if (packed != PackedTypeEncodings.end())
+        {
+            std::ignore = readByte();
+            return StorageType { .packed = packed->packed };
+        }
+        return readValueType().transform(
+            [](ValueType const& value) { return StorageType { .value = value }; });
+    }
+
+    std::expected<FuncType, DecodeError> ModuleDecoder::readFuncType()
+    {
+        // The form byte, FuncTypeForm, is readCompositeType's.
         auto params = readResultType(_limits.maxParams);
         if (!params)
             return std::unexpected { params.error() };
@@ -1094,11 +1224,47 @@ namespace
                 return _reader.readFixedU32().transform([&](uint32_t bits) { instruction.c = bits; });
             case ImmediateKind::F64Const:
                 return _reader.readFixedU64().transform([&](uint64_t bits) { instruction.c = bits; });
-            case ImmediateKind::HeapType: break; // read below the switch
+            case ImmediateKind::TypeField:
+            case ImmediateKind::TypeLength:
+            case ImmediateKind::TypeData:
+            case ImmediateKind::TypeElement:
+            case ImmediateKind::TypeType:
+                return readIndex(instruction.a).and_then([&] { return readIndex(instruction.b); });
+            case ImmediateKind::CastBranch: return readCastBranch(instruction);
+            case ImmediateKind::HeapTypeNonNull:
+                return readHeapType().transform([&](HeapType const& heap) {
+                    instruction.type =
+                        ValueType { .kind = ValueKind::Ref, .nullable = Nullable::No, .heap = heap };
+                });
+            case ImmediateKind::HeapType:
+            case ImmediateKind::HeapTypeNullable: break; // read below the switch
         }
         return readHeapType().transform([&](HeapType const& heap) {
             instruction.type = ValueType { .kind = ValueKind::Ref, .nullable = Nullable::Yes, .heap = heap };
         });
+    }
+
+    std::expected<void, DecodeError> ModuleDecoder::readCastBranch(Instruction& instruction)
+    {
+        // The flags are a byte, as the interpreter and wasm-tools read them, then the label, then the heap
+        // types, each a reference type's with the nullability its flag bit gives.
+        auto const flagsOffset = _reader.offset();
+        auto const flags = readByte();
+        if (!flags)
+            return std::unexpected { flags.error() };
+        if (std::size_t { *flags } >= CastFlagsEncodings.size())
+            return std::unexpected { DecodeError { DecodeErrorCode::MalformedCastFlags, flagsOffset } };
+        auto const& row = CastFlagsEncodings[*flags];
+        auto const referenceTo = [](Nullable nullable, HeapType const& heap) {
+            return ValueType { .kind = ValueKind::Ref, .nullable = nullable, .heap = heap };
+        };
+        return readIndex(instruction.a)
+            .and_then([this] { return readHeapType(); })
+            .and_then([&](HeapType const& source) {
+                instruction.packCastSource(referenceTo(row.source, source));
+                return readHeapType();
+            })
+            .transform([&](HeapType const& target) { instruction.type = referenceTo(row.target, target); });
     }
 
     std::expected<void, DecodeError> ModuleDecoder::readBlockType(Instruction& instruction)
@@ -1371,19 +1537,20 @@ namespace
 
     std::expected<void, DecodeError> ModuleDecoder::typeSection()
     {
-        // Without GC every type is a final function type in a recursion group of its own.
-        return readVector(_limits.maxTypes,
-                          _module.types,
-                          [this](uint32_t) {
-                              return readFuncType().transform(
-                                  [](FuncType type) { return SubType { .composite = std::move(type) }; });
-                          })
-            .transform([this] {
-                _module.recursionGroups.reserve(_module.types.size());
-                for (auto const index:
-                     std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(_module.types.size())))
-                    _module.recursionGroups.push_back(RecursionGroup { .first = index, .count = 1 });
-            });
+        // The count is of entries, each a recursion group; without GC every entry is a final function
+        // type in a group of its own. Every group's types count towards maxTypes, which bounds the
+        // entries too.
+        auto const count = readCount(_limits.maxTypes);
+        if (!count)
+            return std::unexpected { count.error() };
+        _module.recursionGroups.reserve(std::min<std::size_t>(*count, MaxUpFrontReservation));
+        _module.types.reserve(std::min<std::size_t>(*count, MaxUpFrontReservation));
+        for ([[maybe_unused]] auto const entry: std::views::iota(uint32_t { 0 }, *count))
+            if (auto read =
+                    readRecursionGroup(_limits.maxTypes - static_cast<uint32_t>(_module.types.size()));
+                !read)
+                return read;
+        return {};
     }
 
     std::expected<void, DecodeError> ModuleDecoder::importSection()

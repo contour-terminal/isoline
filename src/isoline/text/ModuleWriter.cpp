@@ -290,6 +290,8 @@ namespace
                     return std::nullopt;
                 return labelCountOf(module.code.at(outer - spaces.importedFunctions));
             case NameKind::Parameter: return paramCountOf(module, outer);
+            // The text reader names no field yet (P20 Task 6): a section naming one is written raw.
+            case NameKind::Field: return std::nullopt;
             case NameKind::TagParameter:
                 if (outer < spaces.importedTags || outer >= spaces.tagTypes.size())
                     return std::nullopt;
@@ -863,6 +865,26 @@ namespace
                     put(' ');
                     putHeapType(instruction.type.heap);
                     return;
+                case ImmediateKind::TypeField:
+                case ImmediateKind::TypeLength:
+                case ImmediateKind::TypeData:
+                case ImmediateKind::TypeElement:
+                case ImmediateKind::TypeType:
+                    putNumber(instruction.a);
+                    putNumber(instruction.b);
+                    return;
+                case ImmediateKind::HeapTypeNullable:
+                case ImmediateKind::HeapTypeNonNull:
+                    put(' ');
+                    putValueType(instruction.type);
+                    return;
+                case ImmediateKind::CastBranch:
+                    putNumber(instruction.a);
+                    put(' ');
+                    putValueType(instruction.castSource());
+                    put(' ');
+                    putValueType(instruction.type);
+                    return;
                 case ImmediateKind::V128Const: putVector(binary::v128LiteralOf(_module, instruction)); return;
                 case ImmediateKind::Shuffle:
                     for (auto const lane: binary::v128LiteralOf(_module, instruction))
@@ -924,16 +946,13 @@ namespace
         // -----------------------------------------------------------------------------------------
         // Fields
 
-        /// One `(type …)` per type, a recursion group of several in a `(rec …)` around its types; a module
-        /// that names no groups has every type in a group of its own.
+        /// One `(type …)` per type, a recursion group of other than one type in a `(rec …)` around its types.
+        ///
+        /// Precondition (checked): the module's recursion groups partition its types.
         void writeTypes(uint32_t level)
         {
-            auto groups = _module.recursionGroups;
-            if (groups.empty())
-                for (auto const index:
-                     std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(_module.types.size())))
-                    groups.push_back(binary::RecursionGroup { .first = index, .count = 1 });
-            for (auto const& group: groups)
+            Require(binary::partitionsTypes(_module.recursionGroups, _module.types.size()));
+            for (auto const& group: _module.recursionGroups)
             {
                 auto const isRecursive = group.count != 1;
                 if (isRecursive)
@@ -941,9 +960,8 @@ namespace
                     startLine(level);
                     put("(rec\n");
                 }
-                auto const end =
-                    std::min<uint64_t>(uint64_t { group.first } + group.count, _module.types.size());
-                for (auto const index: std::views::iota(uint64_t { group.first }, end))
+                for (auto const index:
+                     std::views::iota(uint64_t { group.first }, uint64_t { group.first } + group.count))
                 {
                     if (isStopped())
                         return;
@@ -961,7 +979,7 @@ namespace
             }
         }
 
-        /// ` (sub final? x? ct)`, or ` ct` alone for a final type without a supertype.
+        /// ` (sub final? x* ct)`, or ` ct` alone for a final type without a supertype.
         void putSubType(uint32_t index)
         {
             auto const& type = _module.types[index];
@@ -969,8 +987,8 @@ namespace
             if (!isShort)
             {
                 put(type.finality == binary::Finality::Final ? " (sub final" : " (sub");
-                if (type.supertype)
-                    put(std::format(" {}", *type.supertype));
+                binary::forEachSupertype(type,
+                                         [this](uint32_t supertype) { put(std::format(" {}", supertype)); });
             }
             if (auto const* const function = binary::asFuncType(type))
             {

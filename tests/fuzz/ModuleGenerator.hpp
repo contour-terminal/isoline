@@ -49,10 +49,13 @@ struct GeneratorLimits
     NanPolicy nans = NanPolicy::Raw; ///< What the bodies do with the NaNs they make.
 };
 
-/// The features every generated module validates under: WebAssembly 3.0, and the proposals Isoline runs
-/// beyond it whose instructions or types a module states: wide arithmetic and custom page sizes.
-inline constexpr auto GeneratorFeatures =
-    FeatureSet::wasm3().with(Feature::WideArithmetic).with(Feature::CustomPageSizes);
+/// The features every generated module validates under: WebAssembly 3.0 without GC, whose modules the
+/// generator writes from P20 Task 14 on, and the proposals Isoline runs beyond it whose instructions or
+/// types a module states: wide arithmetic and custom page sizes.
+inline constexpr auto GeneratorFeatures = FeatureSet::wasm3()
+                                              .without(Feature::GarbageCollection)
+                                              .with(Feature::WideArithmetic)
+                                              .with(Feature::CustomPageSizes);
 
 /// The features a module of GeneratorMode::Compiled uses: GeneratorFeatures but every feature the compiler
 /// defers (compiler::CompilerFeatureTable), so that the compiled engine compiles what it is given.

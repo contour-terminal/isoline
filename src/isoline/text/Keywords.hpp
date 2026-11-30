@@ -14,9 +14,10 @@ namespace isoline::text
 {
 
 /// Every keyword of the text format that names no instruction, sorted: the reference lexer's keyword
-/// cases (`interpreter/text/lexer.mll`) that are no opcode's text, without the GC proposal's (Isoline
-/// implements no GC: neither its heap types, nofunc and noextern among them, nor their reference
-/// types), with custom-page-sizes' `pagesize`. With opcodeNamed() it is the vocabulary
+/// cases (`interpreter/text/lexer.mll`) that are no opcode's text, without the GC proposal's (the text
+/// format reads no GC yet, P20 Task 6: neither its heap types, nofunc and noextern among them, though
+/// HeapTypeKeywords spells them for the writer, nor their reference types), with custom-page-sizes'
+/// `pagesize`. With opcodeNamed() it is the vocabulary
 /// that tells a misplaced keyword from an unknown one; isKnownKeyword() adds the component model's.
 inline constexpr auto Keywords = std::to_array<std::string_view>({
     "assert_exception",
@@ -143,12 +144,21 @@ struct HeapTypeKeyword
     binary::AbstractHeapType heap; ///< The heap type it spells.
 };
 
-/// Every abstract heap type a keyword spells, without the GC proposal's.
+/// Every abstract heap type a keyword spells: the writer spells every heap the decoder reads with its
+/// row, GC's among them.
 inline constexpr auto HeapTypeKeywords = std::to_array<HeapTypeKeyword>({
     { .keyword = "func", .heap = binary::AbstractHeapType::Func },
     { .keyword = "extern", .heap = binary::AbstractHeapType::Extern },
     { .keyword = "exn", .heap = binary::AbstractHeapType::Exn },
     { .keyword = "noexn", .heap = binary::AbstractHeapType::NoExn },
+    { .keyword = "any", .heap = binary::AbstractHeapType::Any },
+    { .keyword = "eq", .heap = binary::AbstractHeapType::Eq },
+    { .keyword = "i31", .heap = binary::AbstractHeapType::I31 },
+    { .keyword = "struct", .heap = binary::AbstractHeapType::Struct },
+    { .keyword = "array", .heap = binary::AbstractHeapType::Array },
+    { .keyword = "none", .heap = binary::AbstractHeapType::None },
+    { .keyword = "noextern", .heap = binary::AbstractHeapType::NoExtern },
+    { .keyword = "nofunc", .heap = binary::AbstractHeapType::NoFunc },
 });
 
 static_assert(meta::firstRepeatedKey(HeapTypeKeywords, &HeapTypeKeyword::keyword) == meta::NoRepeatedKey,

@@ -5,10 +5,11 @@
 //     ISOLINE_OPCODE(Name, prefix, code, "text", Immediate, Signature, Proposal)
 //
 // Name       the Opcode enumerator.
-// prefix     0x00 for a single-byte opcode, or the prefix byte (0xFC, 0xFD) of a prefixed one.
+// prefix     0x00 for a single-byte opcode, or the prefix byte (0xFB, 0xFC, 0xFD) of a prefixed one.
 // code       the opcode byte, or the u32 sub-opcode that follows the prefix.
 // "text"     the instruction's name in the text format; typed select, which shares "select" there,
-//            is "select_t" after the spec's binary grammar (select t*), so every text is unique.
+//            is "select_t" after the spec's binary grammar (select t*), and the nullable ref.test
+//            and ref.cast are "ref.test_null" and "ref.cast_null", so every text is unique.
 // Immediate  the ImmediateKind enumerator naming what follows the opcode.
 // Signature  the OpcodeSignature enumerator naming its operand and result types, or Special where
 //            typing it takes code: control, parametric, variable, table, memory and reference
@@ -23,8 +24,8 @@
 // are all generated from it. The file has no include guard; each includer defines ISOLINE_OPCODE.
 //
 // It holds every WebAssembly 2.0 instruction, SIMD's 236 included, relaxed SIMD's 20, the
-// wide-arithmetic proposal's four, typed function references' four, tail calls' three and
-// exception handling's three.
+// wide-arithmetic proposal's four, typed function references' four, tail calls' three,
+// exception handling's three and GC's 32.
 
 // Control instructions
 ISOLINE_OPCODE(Unreachable, 0x00, 0x00, "unreachable", None, Special, Mvp)
@@ -540,3 +541,40 @@ ISOLINE_OPCODE(F64x2RelaxedMax, 0xFD, 0x110, "f64x2.relaxed_max", None, V128V128
 ISOLINE_OPCODE(I16x8RelaxedQ15mulrS, 0xFD, 0x111, "i16x8.relaxed_q15mulr_s", None, V128V128ToV128, RelaxedSimd)
 ISOLINE_OPCODE(I16x8RelaxedDotI8x16I7x16S, 0xFD, 0x112, "i16x8.relaxed_dot_i8x16_i7x16_s", None, V128V128ToV128, RelaxedSimd)
 ISOLINE_OPCODE(I32x4RelaxedDotI8x16I7x16AddS, 0xFD, 0x113, "i32x4.relaxed_dot_i8x16_i7x16_add_s", None, V128V128V128ToV128, RelaxedSimd)
+
+// GC: ref.eq, and the 0xFB-prefixed instructions 0-30. ref.test and ref.cast take a heap type each,
+// the opcode giving the reference's nullability; the text format spells both forms `ref.test` and
+// `ref.cast`, with a reference type, so the nullable forms' texts are internal names
+// (text::InternalTextNames), after the binary grammar's `ref.test null ht`.
+ISOLINE_OPCODE(RefEq, 0x00, 0xD3, "ref.eq", None, Special, GarbageCollection)
+ISOLINE_OPCODE(StructNew, 0xFB, 0, "struct.new", TypeIndex, Special, GarbageCollection)
+ISOLINE_OPCODE(StructNewDefault, 0xFB, 1, "struct.new_default", TypeIndex, Special, GarbageCollection)
+ISOLINE_OPCODE(StructGet, 0xFB, 2, "struct.get", TypeField, Special, GarbageCollection)
+ISOLINE_OPCODE(StructGetS, 0xFB, 3, "struct.get_s", TypeField, Special, GarbageCollection)
+ISOLINE_OPCODE(StructGetU, 0xFB, 4, "struct.get_u", TypeField, Special, GarbageCollection)
+ISOLINE_OPCODE(StructSet, 0xFB, 5, "struct.set", TypeField, Special, GarbageCollection)
+ISOLINE_OPCODE(ArrayNew, 0xFB, 6, "array.new", TypeIndex, Special, GarbageCollection)
+ISOLINE_OPCODE(ArrayNewDefault, 0xFB, 7, "array.new_default", TypeIndex, Special, GarbageCollection)
+ISOLINE_OPCODE(ArrayNewFixed, 0xFB, 8, "array.new_fixed", TypeLength, Special, GarbageCollection)
+ISOLINE_OPCODE(ArrayNewData, 0xFB, 9, "array.new_data", TypeData, Special, GarbageCollection)
+ISOLINE_OPCODE(ArrayNewElem, 0xFB, 10, "array.new_elem", TypeElement, Special, GarbageCollection)
+ISOLINE_OPCODE(ArrayGet, 0xFB, 11, "array.get", TypeIndex, Special, GarbageCollection)
+ISOLINE_OPCODE(ArrayGetS, 0xFB, 12, "array.get_s", TypeIndex, Special, GarbageCollection)
+ISOLINE_OPCODE(ArrayGetU, 0xFB, 13, "array.get_u", TypeIndex, Special, GarbageCollection)
+ISOLINE_OPCODE(ArraySet, 0xFB, 14, "array.set", TypeIndex, Special, GarbageCollection)
+ISOLINE_OPCODE(ArrayLen, 0xFB, 15, "array.len", None, Special, GarbageCollection)
+ISOLINE_OPCODE(ArrayFill, 0xFB, 16, "array.fill", TypeIndex, Special, GarbageCollection)
+ISOLINE_OPCODE(ArrayCopy, 0xFB, 17, "array.copy", TypeType, Special, GarbageCollection)
+ISOLINE_OPCODE(ArrayInitData, 0xFB, 18, "array.init_data", TypeData, Special, GarbageCollection)
+ISOLINE_OPCODE(ArrayInitElem, 0xFB, 19, "array.init_elem", TypeElement, Special, GarbageCollection)
+ISOLINE_OPCODE(RefTest, 0xFB, 20, "ref.test", HeapTypeNonNull, Special, GarbageCollection)
+ISOLINE_OPCODE(RefTestNull, 0xFB, 21, "ref.test_null", HeapTypeNullable, Special, GarbageCollection)
+ISOLINE_OPCODE(RefCast, 0xFB, 22, "ref.cast", HeapTypeNonNull, Special, GarbageCollection)
+ISOLINE_OPCODE(RefCastNull, 0xFB, 23, "ref.cast_null", HeapTypeNullable, Special, GarbageCollection)
+ISOLINE_OPCODE(BrOnCast, 0xFB, 24, "br_on_cast", CastBranch, Special, GarbageCollection)
+ISOLINE_OPCODE(BrOnCastFail, 0xFB, 25, "br_on_cast_fail", CastBranch, Special, GarbageCollection)
+ISOLINE_OPCODE(AnyConvertExtern, 0xFB, 26, "any.convert_extern", None, Special, GarbageCollection)
+ISOLINE_OPCODE(ExternConvertAny, 0xFB, 27, "extern.convert_any", None, Special, GarbageCollection)
+ISOLINE_OPCODE(RefI31, 0xFB, 28, "ref.i31", None, Special, GarbageCollection)
+ISOLINE_OPCODE(I31GetS, 0xFB, 29, "i31.get_s", None, Special, GarbageCollection)
+ISOLINE_OPCODE(I31GetU, 0xFB, 30, "i31.get_u", None, Special, GarbageCollection)

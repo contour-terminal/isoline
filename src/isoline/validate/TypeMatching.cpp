@@ -37,8 +37,8 @@ bool memoryTypeMatches(binary::MemoryType const& sub, binary::MemoryType const& 
     return sub.pageSizeLog2 == super.pageSizeLog2 && limitsMatch(sub.limits, super.limits);
 }
 
-TypeMatcher::TypeMatcher(std::span<binary::SubType const> sub, std::span<binary::SubType const> super):
-    _subCount { sub.size() }, _ids { binary::jointCanonicalTypeIds(std::array { sub, super }) }
+TypeMatcher::TypeMatcher(binary::TypeSection sub, binary::TypeSection super):
+    _subCount { sub.types.size() }, _ids { binary::jointCanonicalTypeIds(std::array { sub, super }) }
 {
 }
 
@@ -67,17 +67,14 @@ bool TypeMatcher::matchesExtern(CoreExternType const& sub, CoreExternType const&
     return matches(sub.typeIndex, super.typeIndex);
 }
 
-bool matches(std::span<binary::SubType const> a,
-             uint32_t sub,
-             std::span<binary::SubType const> b,
-             uint32_t super)
+bool matches(binary::TypeSection a, uint32_t sub, binary::TypeSection b, uint32_t super)
 {
     return TypeMatcher { a, b }.matches(sub, super);
 }
 
-bool matchesExtern(std::span<binary::SubType const> a,
+bool matchesExtern(binary::TypeSection a,
                    CoreExternType const& sub,
-                   std::span<binary::SubType const> b,
+                   binary::TypeSection b,
                    CoreExternType const& super)
 {
     return TypeMatcher { a, b }.matchesExtern(sub, super);

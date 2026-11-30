@@ -48,9 +48,9 @@ TEST_CASE("Opcode.knownEncodings")
     CHECK(opcodeInfo(Opcode::I8x16Shuffle).immediate == isoline::binary::ImmediateKind::Shuffle);
     CHECK(opcodeInfo(Opcode::V128Store64Lane).immediate == isoline::binary::ImmediateKind::MemArgLane);
     CHECK(opcodeInfo(Opcode::I16x8ExtractLaneU).immediate == isoline::binary::ImmediateKind::LaneIndex);
-    // 471 opcodes do not fit a byte.
+    // 503 opcodes do not fit a byte.
     STATIC_CHECK(std::is_same_v<std::underlying_type_t<Opcode>, uint16_t>);
-    CHECK(isoline::binary::OpcodeCount == 471);
+    CHECK(isoline::binary::OpcodeCount == 503);
 }
 
 TEST_CASE("Opcode.typedFunctionReferenceEncodings")
@@ -89,8 +89,8 @@ TEST_CASE("Opcode.typedFunctionReferenceEncodings")
         CHECK(opcodeInfo(row.opcode).immediate == row.immediate);
         CHECK(opcodeInfo(row.opcode).signature == isoline::binary::OpcodeSignature::Special);
     }
-    // 0xD3 is GC's ref.eq, which is no row.
-    CHECK(lookupOpcode(0x00, 0xD3) == std::nullopt);
+    // 0xD3, between them, is GC's ref.eq.
+    CHECK(opcodeInfo(*lookupOpcode(0x00, 0xD3)).proposal == isoline::Feature::GarbageCollection);
 }
 
 TEST_CASE("Opcode.tailCallEncodings")
@@ -227,7 +227,22 @@ TEST_CASE("Opcode.unknownEncodings")
     CHECK_FALSE(lookupOpcode(0xFC, 0xFFFF'FFFF).has_value());
     CHECK_FALSE(lookupOpcode(0xFD, 0x9A).has_value());  // a gap in the SIMD encodings
     CHECK_FALSE(lookupOpcode(0xFD, 0x114).has_value()); // past the last relaxed SIMD encoding
-    CHECK_FALSE(lookupOpcode(0xFB, 0).has_value());     // not a prefix
+    CHECK_FALSE(lookupOpcode(0x00, 0xFB).has_value());  // GC's prefix is not an opcode of its own
+    CHECK_FALSE(lookupOpcode(0xFB, 31).has_value());    // past the last GC encoding
+    CHECK_FALSE(lookupOpcode(0xFA, 0).has_value());     // not a prefix
+}
+
+TEST_CASE("Opcode.garbageCollectionEncodings")
+{
+    CHECK(lookupOpcode(0x00, 0xD3) == Opcode::RefEq);
+    CHECK(lookupOpcode(0xFB, 0) == Opcode::StructNew);
+    CHECK(lookupOpcode(0xFB, 21) == Opcode::RefTestNull);
+    CHECK(lookupOpcode(0xFB, 24) == Opcode::BrOnCast);
+    CHECK(lookupOpcode(0xFB, 30) == Opcode::I31GetU);
+    auto const rows = std::ranges::count(OpcodeTable,
+                                         std::optional { isoline::Feature::GarbageCollection },
+                                         &isoline::binary::OpcodeInfo::proposal);
+    CHECK(rows == 32);
 }
 
 TEST_CASE("Opcode.tableHasNoDuplicates")
@@ -430,8 +445,8 @@ TEST_CASE("Opcode.encodingRanges")
         { .prefix = 0x00, .first = 0x20, .last = 0x26 }, // local.get .. table.set
         { .prefix = 0x00, .first = 0x28, .last = 0x40 }, // loads, stores, memory.size, memory.grow
         { .prefix = 0x00, .first = 0x41, .last = 0xC4 }, // constants and numeric instructions
-        { .prefix = 0x00, .first = 0xD0, .last = 0xD2 }, // ref.null, ref.is_null, ref.func
-        { .prefix = 0x00, .first = 0xD4, .last = 0xD6 }, // ref.as_non_null, br_on_null, br_on_non_null
+        { .prefix = 0x00, .first = 0xD0, .last = 0xD6 }, // ref.null .. ref.eq .. br_on_non_null
+        { .prefix = 0xFB, .first = 0, .last = 30 },      // GC: struct.new .. i31.get_u
         { .prefix = 0xFC, .first = 0, .last = 17 },      // saturating truncation, bulk memory, tables
         { .prefix = 0xFC, .first = 19, .last = 22 },     // wide arithmetic
         // SIMD: 0xFD 0x00 .. 0xFF, but for the gaps the proposal left
@@ -462,7 +477,7 @@ TEST_CASE("Opcode.encodingRanges")
     CHECK(expectedCount == isoline::binary::OpcodeCount);
 
     // Every code of each prefix up to one past the largest in use, plus the u32 extreme.
-    for (auto const prefix: { uint8_t { 0x00 }, uint8_t { 0xFC }, uint8_t { 0xFD } })
+    for (auto const prefix: { uint8_t { 0x00 }, uint8_t { 0xFB }, uint8_t { 0xFC }, uint8_t { 0xFD } })
     {
         for (auto const code: std::views::iota(uint32_t { 0 }, uint32_t { 0x115 }))
         {

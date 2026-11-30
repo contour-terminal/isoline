@@ -41,6 +41,7 @@ enum class NameKind : uint8_t
     Global,       ///< Globals.
     Element,      ///< Element segments.
     Data,         ///< Data segments.
+    Field,        ///< Each struct type's fields (GC).
     Tag,          ///< Tags.
     Parameter,    ///< Each function type's parameters, as wasm-tools names them (subsection 12).
     TagParameter, ///< Each tag's parameters, as wasm-tools names them (subsection 13).
@@ -72,9 +73,8 @@ struct NameSubsection
 };
 
 /// Every name subsection Isoline reads, one row per NameKind, in id order: the spec's 0-2, the
-/// extended name section's 3-9 and 11, and the parameter names 12 and 13 the pinned wasm-tools
-/// (1.263.0) writes. Id 10, the GC proposal's field names, is not read: it is skipped as an unknown
-/// id is.
+/// extended name section's 3-9 and 11, GC's field names 10, and the parameter names 12 and 13 the
+/// pinned wasm-tools (1.263.0) writes.
 inline constexpr auto NameSubsections = std::to_array<NameSubsection>({
     { .kind = NameKind::Module, .id = 0, .shape = NameShape::Single },
     { .kind = NameKind::Function, .id = 1, .shape = NameShape::Direct },
@@ -86,6 +86,7 @@ inline constexpr auto NameSubsections = std::to_array<NameSubsection>({
     { .kind = NameKind::Global, .id = 7, .shape = NameShape::Direct },
     { .kind = NameKind::Element, .id = 8, .shape = NameShape::Direct },
     { .kind = NameKind::Data, .id = 9, .shape = NameShape::Direct },
+    { .kind = NameKind::Field, .id = 10, .shape = NameShape::Indirect },
     { .kind = NameKind::Tag, .id = 11, .shape = NameShape::Direct },
     { .kind = NameKind::Parameter, .id = 12, .shape = NameShape::Indirect },
     { .kind = NameKind::TagParameter, .id = 13, .shape = NameShape::Indirect },
@@ -122,7 +123,7 @@ struct NameSection
     /// The name maps of the Direct subsections, indexed by NameKind; the other rows are unused, and
     /// must stay empty.
     std::array<std::vector<NameAssoc>, NameKindCount> direct;
-    /// The indirect name maps of the Indirect subsections (locals, labels and parameters), indexed by
+    /// The indirect name maps of the Indirect subsections (locals, labels, fields and parameters), indexed by
     /// NameKind; the other rows are unused, and must stay empty.
     std::array<std::vector<IndirectNameMap>, NameKindCount> indirect;
 

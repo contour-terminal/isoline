@@ -101,6 +101,7 @@ TEST_CASE("ErrorDetails.DecodeErrorCodeIsPinned", "[c-api]")
                     { 37, binary::DecodeErrorCode::MalformedCatchClause },
                     { 38, binary::DecodeErrorCode::NameSubsectionSizeMismatch },
                     { 39, binary::DecodeErrorCode::NameIndexOutOfOrder },
+                    { 40, binary::DecodeErrorCode::MalformedCastFlags },
                 }));
 }
 
@@ -139,6 +140,7 @@ TEST_CASE("ErrorDetails.ValidationErrorCodeIsPinned", "[c-api]")
                     { 28, validate::ValidationErrorCode::NonEmptyTagResultType },
                     { 29, validate::ValidationErrorCode::OperandStackLimitExceeded },
                     { 30, validate::ValidationErrorCode::NonFunctionType },
+                    { 31, validate::ValidationErrorCode::UnsupportedGarbageCollection },
                 }));
 }
 

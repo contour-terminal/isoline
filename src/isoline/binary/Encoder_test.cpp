@@ -659,3 +659,49 @@ TEST_CASE("Encoder.writesGarbageCollectionTypes", "[Encoder]")
                             0x50, 0x00, 0x60, 0x00, 0x00,       // sub, no supertype, func
                             0x4F, 0x01, 0x00, 0x5F, 0x00 }));   // sub final 0, struct
 }
+
+TEST_CASE("Encoder.roundTripsGcModules", "[Encoder]")
+{
+    // Every GC row's module comes back byte for byte (encodesEveryOpcodeRowExactly takes them all); here,
+    // what no row's module holds: a group of several, sub types of every form, packed and shorthand types,
+    // and casts between concrete types.
+    auto builder = ModuleBuilder {};
+    builder
+        // (rec (type (sub (struct (field (mut i8)) (field anyref)))) (type (sub final 0 (array (mut i16)))))
+        .typeEntry({ 0x4E,
+                     0x02,
+                     0x50,
+                     0x00,
+                     0x5F,
+                     0x02,
+                     0x78,
+                     0x01,
+                     0x6E,
+                     0x00,
+                     0x4F,
+                     0x01,
+                     0x00,
+                     0x5E,
+                     0x77,
+                     0x01 })
+        // (type (sub 0 1 (struct))): two supertypes, invalid but kept
+        .typeEntry({ 0x50, 0x02, 0x00, 0x01, 0x5F, 0x00 })
+        // (type (func (param eqref i31ref structref arrayref nullref nullexternref nullfuncref (ref null 0)))
+        .typeEntry({ 0x60, 0x08, 0x6D, 0x6C, 0x6B, 0x6A, 0x71, 0x72, 0x73, 0x63, 0x00, 0x00 })
+        // (rec): a group of none
+        .typeEntry({ 0x4E, 0x00 })
+        .function(3,
+                  {},
+                  {
+                      0x20, 0x07, 0xFB, 0x18, 0x02, 0x00,
+                      0x00, 0x01, 0x1A,                   // br_on_cast 0 (ref 0) (ref null 1)
+                      0x20, 0x00, 0xFB, 0x15, 0x6C, 0x1A, // ref.test (ref null i31)
+                      0x20, 0x00, 0xFB, 0x16, 0x00, 0x1A, // ref.cast (ref 0)
+                  });
+    auto const bytes = builder.build();
+    auto const module = decoded(bytes);
+    CHECK(module.recursionGroups.size() == 4);
+    CHECK(module.types.at(2).furtherSupertypes == std::vector<uint32_t> { 1 });
+    CHECK(encodeModule(module) == bytes);
+    CHECK(isoline::binary::testing::sameModule(decoded(encodeModule(module)), module));
+}

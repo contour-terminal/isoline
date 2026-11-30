@@ -748,7 +748,7 @@ TEST_CASE("ModuleReader.malformedFields")
         { .source = "(func (param (foo)))", .code = UnknownOperator },
         { .source = "(func (param $x $y))", .code = UnexpectedToken },
         { .source = "(func (param (ref)))", .code = UnexpectedToken },
-        { .source = "(func (param (ref any)))", .code = UnknownOperator },
+        { .source = "(func (param (ref anyfunc)))", .code = UnknownOperator },
         { .source = R"wat((func (param (ref "x"))))wat", .code = UnexpectedToken },
         { .source = "(func (param (ref func func)))", .code = UnexpectedToken },
         { .source = "(func (param $x))", .code = UnexpectedToken },
@@ -1638,7 +1638,7 @@ TEST_CASE("ModuleReader.malformedInstructions")
         // Reference types.
         { .body = "ref.null", .code = UnexpectedToken },
         { .body = "ref.null funcref", .code = UnexpectedToken },
-        { .body = "ref.null any", .code = UnknownOperator },
+        { .body = "ref.null anyfunc", .code = UnknownOperator },
         { .body = "ref.null $x", .code = UnknownIdentifier },
         // Catch clauses.
         { .body = "try_table (catch) end", .code = UnexpectedToken },
@@ -1897,7 +1897,16 @@ std::string_view immediateText(isoline::binary::ImmediateKind kind)
         case MemoryCopy:
         case MemoryInit:
         case DataIndex:
-        case HeapType: break;
+        case HeapType:
+        // GC's, whose rows the text format reads from P20 Task 6 on.
+        case TypeField:
+        case TypeLength:
+        case TypeData:
+        case TypeElement:
+        case TypeType:
+        case HeapTypeNullable:
+        case HeapTypeNonNull:
+        case CastBranch: break;
     }
     FAIL("no zero immediate text for kind " << static_cast<int>(kind));
     return "";
@@ -2000,6 +2009,9 @@ TEST_CASE("ModuleReader.everyOpcodeRowRoundTrips")
     for (auto const index: std::views::iota(std::size_t { 0 }, OpcodeTable.size()))
     {
         auto const& row = OpcodeTable[index];
+        // The text format reads GC's types and immediates from P20 Task 6 on.
+        if (isoline::binary::testing::isGarbageCollectionRow(row.opcode))
+            continue;
         auto const fixture = isoline::binary::testing::fixtureOf(row);
         auto const source = moduleTextOf(fixture, bodyTextOf(row, fixture));
         INFO(source);

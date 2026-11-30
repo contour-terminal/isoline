@@ -26,9 +26,13 @@ struct InternalTextName
 /// opcodeNamed() never finds their table text; textName() gives the text here.
 ///
 /// Typed select's table text is "select_t"; the text format writes it `select (result t)`: `select`
-/// followed by a `(result …)` list reads as typed select.
+/// followed by a `(result …)` list reads as typed select. GC's ref.test and ref.cast of a nullable
+/// reference type, "ref.test_null" and "ref.cast_null", are written `ref.test (ref null ht)` and
+/// `ref.cast (ref null ht)`.
 inline constexpr auto InternalTextNames = std::to_array<InternalTextName>({
     { .opcode = binary::Opcode::SelectTyped, .text = "select" },
+    { .opcode = binary::Opcode::RefTestNull, .text = "ref.test" },
+    { .opcode = binary::Opcode::RefCastNull, .text = "ref.cast" },
 });
 
 /// An index space of the text format: what an identifier binds into, and what an index is looked up in.

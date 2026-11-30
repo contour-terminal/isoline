@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -363,6 +364,11 @@ struct SubType
     std::optional<uint32_t> supertype {}; ///< The type index of its declared supertype, if any.
     CompositeType composite {};           ///< What the type describes.
 
+    /// The supertypes the binary lists after the first, in order: none in a valid module, as the
+    /// validator refuses a second supertype (valid.ml's "multiple supertypes"), but kept, so that what
+    /// the decoder reads is what the encoder writes. Never non-empty without a supertype.
+    std::vector<uint32_t> furtherSupertypes {};
+
     auto operator<=>(SubType const&) const = default;
 };
 
@@ -377,6 +383,32 @@ struct RecursionGroup
     auto operator<=>(RecursionGroup const&) const = default;
 };
 
+/// Whether @p groups partition a type section of @p typeCount types: each group starts where the one
+/// before it ends, the first at 0, and the last ends at @p typeCount, so that every type is in exactly
+/// one group, in order. An empty group (`rec` of nothing) is allowed anywhere.
+/// @param groups The recursion groups, in order.
+/// @param typeCount The number of types.
+/// @return Whether every type lies in exactly one group, the groups in type order.
+[[nodiscard]] constexpr bool partitionsTypes(std::span<RecursionGroup const> groups,
+                                             std::size_t typeCount) noexcept
+{
+    auto next = std::size_t { 0 };
+    for (auto const& group: groups)
+    {
+        if (group.first != next || group.count > typeCount - next)
+            return false;
+        next += group.count;
+    }
+    return next == typeCount;
+}
+
+/// A type section with its recursion groups, as canonicalization and matching across modules read one.
+struct TypeSection
+{
+    std::span<SubType const> types {};         ///< The types, in order.
+    std::span<RecursionGroup const> groups {}; ///< The recursion groups that partition them, in order.
+};
+
 /// The function type @p type describes, if it describes one.
 /// @param type A type of the type section.
 /// @return Its function type, or null for a struct or array type.
@@ -385,15 +417,24 @@ struct RecursionGroup
     return std::get_if<FuncType>(&type.composite);
 }
 
-/// Calls @p visit with every type index @p type names: its declared supertype, then each concrete type
-/// index of its composite type, in declaration order.
+/// Calls @p visitSupertype with every supertype @p type lists, the declared one first.
 /// @param type A type of the type section.
-/// @param visit Called with each type index.
+/// @param visitSupertype Called with each supertype's type index.
 template <typename Visit>
-void forEachTypeIndex(SubType const& type, Visit const& visit)
+void forEachSupertype(SubType const& type, Visit const& visitSupertype)
 {
     if (type.supertype)
-        visit(*type.supertype);
+        visitSupertype(*type.supertype);
+    for (auto const supertype: type.furtherSupertypes)
+        visitSupertype(supertype);
+}
+
+/// Calls @p visit with every type index the composite type of @p type names, in declaration order.
+/// @param type A type of the type section.
+/// @param visit Called with each concrete type index of its params and results, or of its fields.
+template <typename Visit>
+void forEachCompositeTypeIndex(SubType const& type, Visit const& visit)
+{
     auto const visitValue = [&](ValueType const& value) {
         if (isConcreteRef(value))
             visit(value.heap.typeIndex);
@@ -420,7 +461,18 @@ void forEachTypeIndex(SubType const& type, Visit const& visit)
     }
 }
 
-/// @p type with its declared supertype and every concrete type index of its composite type replaced
+/// Calls @p visit with every type index @p type names: its supertypes (forEachSupertype), then each
+/// concrete type index of its composite type, in declaration order.
+/// @param type A type of the type section.
+/// @param visit Called with each type index.
+template <typename Visit>
+void forEachTypeIndex(SubType const& type, Visit const& visit)
+{
+    forEachSupertype(type, visit);
+    forEachCompositeTypeIndex(type, visit);
+}
+
+/// @p type with every supertype it lists and every concrete type index of its composite type replaced
 /// by @p map(index).
 /// @param type A type of the type section.
 /// @param map Maps a type index to the index or id that replaces it.
@@ -430,6 +482,8 @@ template <typename Map>
 {
     if (type.supertype)
         type.supertype = map(*type.supertype);
+    for (auto& supertype: type.furtherSupertypes)
+        supertype = map(supertype);
     auto const mapField = [&](FieldType& field) {
         if (field.storage.packed == PackedType::None)
             field.storage.value = mapTypeIndex(field.storage.value, map);

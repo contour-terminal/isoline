@@ -115,10 +115,10 @@ inline CompileError refusalOf(Translated const& translated)
 }
 
 /// A module of the function type @p type and one function of it with @p locals and @p body.
-inline ModuleBuilder oneFunction(FuncType type, std::vector<ValueType> locals, Bytes body)
+inline ModuleBuilder oneFunction(FuncType const& type, std::vector<ValueType> locals, Bytes body)
 {
     auto builder = ModuleBuilder {};
-    builder.type(std::move(type)).function(0, std::move(locals), std::move(body));
+    builder.type(type).function(0, std::move(locals), std::move(body));
     return builder;
 }
 

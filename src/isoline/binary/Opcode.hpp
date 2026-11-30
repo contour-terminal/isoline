@@ -18,40 +18,50 @@ namespace isoline::binary
 /// What follows an opcode in the binary format, and so how the decoder reads its immediates.
 enum class ImmediateKind : uint8_t
 {
-    None,          ///< Nothing.
-    BlockType,     ///< A block type: empty, a value type, or an s33 type index.
-    LabelIndex,    ///< A u32 label index.
-    LabelTable,    ///< A vector of u32 label indices and a default label (br_table).
-    FunctionIndex, ///< A u32 function index.
-    CallIndirect,  ///< A u32 type index and a u32 table index.
-    TypeIndex,     ///< A u32 type index (call_ref).
-    TagIndex,      ///< A u32 tag index (throw).
-    TryTable,      ///< A block type, then a vector of catch clauses (try_table).
-    LocalIndex,    ///< A u32 local index.
-    GlobalIndex,   ///< A u32 global index.
-    TableIndex,    ///< A u32 table index.
-    TableCopy,     ///< A u32 destination and a u32 source table index.
-    TableInit,     ///< A u32 element segment index and a u32 table index.
-    ElemIndex,     ///< A u32 element segment index.
-    MemArg,        ///< A memory argument: alignment (with memory index flag), optional memory, offset.
-    MemoryIndex,   ///< A memory index (a zero byte before multi-memory).
-    MemoryCopy,    ///< A destination and a source memory index.
-    MemoryInit,    ///< A u32 data segment index and a memory index.
-    DataIndex,     ///< A u32 data segment index.
-    I32Const,      ///< An s32.
-    I64Const,      ///< An s64.
-    F32Const,      ///< A little-endian 32-bit float.
-    F64Const,      ///< A little-endian 64-bit float.
-    HeapType,      ///< A heap type (ref.null).
-    SelectTypes,   ///< A vector of value types (typed select).
-    V128Const,     ///< 16 raw bytes: the vector, lowest lane byte first (v128.const).
-    Shuffle,       ///< 16 lane index bytes, each below 32 (i8x16.shuffle).
-    LaneIndex,     ///< One lane index byte (extract_lane, replace_lane).
-    MemArgLane,    ///< A memory argument as MemArg, then one lane index byte (load and store lane).
+    None,             ///< Nothing.
+    BlockType,        ///< A block type: empty, a value type, or an s33 type index.
+    LabelIndex,       ///< A u32 label index.
+    LabelTable,       ///< A vector of u32 label indices and a default label (br_table).
+    FunctionIndex,    ///< A u32 function index.
+    CallIndirect,     ///< A u32 type index and a u32 table index.
+    TypeIndex,        ///< A u32 type index (call_ref).
+    TagIndex,         ///< A u32 tag index (throw).
+    TryTable,         ///< A block type, then a vector of catch clauses (try_table).
+    LocalIndex,       ///< A u32 local index.
+    GlobalIndex,      ///< A u32 global index.
+    TableIndex,       ///< A u32 table index.
+    TableCopy,        ///< A u32 destination and a u32 source table index.
+    TableInit,        ///< A u32 element segment index and a u32 table index.
+    ElemIndex,        ///< A u32 element segment index.
+    MemArg,           ///< A memory argument: alignment (with memory index flag), optional memory, offset.
+    MemoryIndex,      ///< A memory index (a zero byte before multi-memory).
+    MemoryCopy,       ///< A destination and a source memory index.
+    MemoryInit,       ///< A u32 data segment index and a memory index.
+    DataIndex,        ///< A u32 data segment index.
+    I32Const,         ///< An s32.
+    I64Const,         ///< An s64.
+    F32Const,         ///< A little-endian 32-bit float.
+    F64Const,         ///< A little-endian 64-bit float.
+    HeapType,         ///< A heap type (ref.null).
+    SelectTypes,      ///< A vector of value types (typed select).
+    V128Const,        ///< 16 raw bytes: the vector, lowest lane byte first (v128.const).
+    Shuffle,          ///< 16 lane index bytes, each below 32 (i8x16.shuffle).
+    LaneIndex,        ///< One lane index byte (extract_lane, replace_lane).
+    MemArgLane,       ///< A memory argument as MemArg, then one lane index byte (load and store lane).
+    TypeField,        ///< A u32 struct type index and a u32 field index (struct.get, struct.set).
+    TypeLength,       ///< A u32 array type index and a u32 operand count (array.new_fixed).
+    TypeData,         ///< A u32 array type index and a u32 data segment index (array.new_data, init_data).
+    TypeElement,      ///< A u32 array type index and a u32 element segment index (array.new_elem, init_elem).
+    TypeType,         ///< A u32 destination and a u32 source array type index (array.copy).
+    HeapTypeNullable, ///< A heap type, read as a nullable reference to it (ref.test null, ref.cast null).
+    HeapTypeNonNull,  ///< A heap type, read as a non-null reference to it (ref.test, ref.cast).
+    /// A flags byte, a u32 label index, then the source's and the target's heap types, the flags giving
+    /// each one's nullability (br_on_cast, br_on_cast_fail).
+    CastBranch,
 };
 
 /// The last ImmediateKind enumerator.
-inline constexpr auto LastImmediateKind = ImmediateKind::MemArgLane;
+inline constexpr auto LastImmediateKind = ImmediateKind::CastBranch;
 
 /// The operand and result types of an opcode whose typing is fixed, for the validator.
 ///
@@ -276,7 +286,7 @@ static_assert(meta::firstMisplacedRow<LastOpcodeSignature>(SignatureTable, &Sign
 
 /// Every instruction Isoline decodes, one enumerator per row of Opcodes.def, in its order.
 ///
-/// The 471 rows do not fit a byte, so the base type is uint16_t.
+/// The 503 rows do not fit a byte, so the base type is uint16_t.
 enum class Opcode : uint16_t
 {
 #define ISOLINE_OPCODE(Name, Prefix, Code, Text, Immediate, Signature, Proposal) Name,
@@ -291,7 +301,7 @@ inline constexpr auto NoPrefix = uint8_t { 0x00 };
 struct OpcodeInfo
 {
     Opcode opcode;             ///< The instruction; equal to the row's index in OpcodeTable.
-    uint8_t prefix;            ///< NoPrefix, or the prefix byte (0xFC, 0xFD) it follows.
+    uint8_t prefix;            ///< NoPrefix, or the prefix byte (0xFB, 0xFC, 0xFD) it follows.
     uint32_t code;             ///< The opcode byte, or the u32 sub-opcode after the prefix.
     std::string_view text;     ///< Its name in the text format; typed select's is "select_t", an
                                ///< internal name, as the text format spells both selects "select".
@@ -363,10 +373,10 @@ inline constexpr auto OpcodeCount = OpcodeTable.size();
 /// enumerator, as both come from Opcodes.def; a reflection check compares the two.
 inline constexpr auto LastOpcode = static_cast<Opcode>(OpcodeCount - 1);
 
-static_assert(OpcodeCount == 471,
-              "every WebAssembly 3.0 instruction but GC's, and wide arithmetic's four: 2.0's non-SIMD "
-              "201, SIMD's 236, relaxed SIMD's 20, typed function references' four, tail calls' three "
-              "and exception handling's three");
+static_assert(OpcodeCount == 503,
+              "every WebAssembly 3.0 instruction, and wide arithmetic's four: 2.0's non-SIMD 201, SIMD's "
+              "236, relaxed SIMD's 20, typed function references' four, tail calls' three, exception "
+              "handling's three and GC's 32");
 
 /// What the table knows about @p opcode.
 /// @param opcode The instruction to describe.

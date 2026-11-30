@@ -46,7 +46,7 @@ that do not change a module's meaning:
 - a branch hint section the decoder read whole, which is dropped and written again from the hints at the
   offsets the encoding gives the hinted instructions (one it refused stays verbatim);
 - a name section that decodes, which is written again in subsection order, by ascending index, without
-  what the codec skips (the GC proposal's field names, unknown, out-of-order and repeated subsections)
+  what the codec skips (unknown, out-of-order and repeated subsections)
   and without empty subsections; one that does not decode is compared byte for byte.
 
 Two binaries that do not decode are compared byte for byte; one that decodes and one that does not

@@ -27,6 +27,7 @@ ISOLINE_REQUIRE_CANARY_CASE(hostGlobalStoreAfterDelete, "host-global-store-after
 ISOLINE_REQUIRE_CANARY_CASE(normalizeAnchorOutOfRange, "normalize-anchor-out-of-range", contract, "anchor <= LastSectionAnchor")
 ISOLINE_REQUIRE_CANARY_CASE(moduleFuncTypeOutOfRange, "module-func-type-out-of-range", require, "index < types[.]size[(][)]")
 ISOLINE_REQUIRE_CANARY_CASE(moduleFuncTypeOfStruct, "module-func-type-of-struct", require, "asFuncType[(]types[[]index[]][)] != nullptr")
+ISOLINE_REQUIRE_CANARY_CASE(encoderOfUngroupedType, "encoder-of-ungrouped-type", require, "partitionsTypes[(]_module[.]recursionGroups, _module[.]types[.]size[(][)][)]")
 ISOLINE_REQUIRE_CANARY_CASE(storeDefineNullFunction, "store-define-null-function", contract, "function != nullptr")
 ISOLINE_REQUIRE_CANARY_CASE(threadPreparationOfNothing, "thread-preparation-of-nothing", contract, "_resource != nullptr")
 ISOLINE_REQUIRE_CANARY_CASE(byteReaderOffsetWraps, "byte-reader-offset-wraps", post, "absolute >= _baseOffset")

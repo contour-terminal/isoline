@@ -20,8 +20,10 @@
 #include <isoline/binary/DecodeError.hpp>
 #include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/Module.hpp>
+#include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/binary/testing/OpcodeRowModules.hpp>
 #include <isoline/validate/ValidationError.hpp>
 #include <isoline/validate/Validator.hpp>
 #include <isoline/validate/testing/BranchBodies.hpp>
@@ -93,12 +95,12 @@ std::optional<ValidationErrorCode> errorOf(ModuleBuilder const& builder,
 }
 
 /// A module of one function of type @p type, with @p locals, whose body is @p body.
-ModuleBuilder functionOf(FuncType type,
+ModuleBuilder functionOf(FuncType const& type,
                          std::vector<uint8_t> body,
                          std::vector<isoline::binary::ValueType> locals = {})
 {
     auto builder = ModuleBuilder {};
-    builder.type(std::move(type)).function(0, std::move(locals), std::move(body));
+    builder.type(type).function(0, std::move(locals), std::move(body));
     return builder;
 }
 
@@ -1582,16 +1584,16 @@ constexpr auto NonNullFunc = isoline::binary::ValueType {
 
 } // namespace
 
-TEST_CASE("Validator.selfReferenceIsUnknownType")
+TEST_CASE("Validator.functionTypeSelfReference")
 {
     auto const wasm3 = FeatureSet::wasm3();
-    // Without rec groups a type may only name the types before it.
+    // A type names the types of its own recursion group and those before it: without GC every group
+    // holds one type, which names itself, and the store cannot intern that function type yet (P20 Task 3).
     auto self = ModuleBuilder {};
     self.type(FuncType { .params = { refNullTo(0) }, .results = {} });
     auto const result = validated(self, wasm3);
     REQUIRE_FALSE(result.has_value());
-    CHECK(result.error()
-          == ValidationError { ValidationErrorCode::UnknownType, NoFunction, NoInstruction, 0 });
+    CHECK(result.error() == ValidationError { ValidationErrorCode::UnsupportedGarbageCollection });
     auto forward = ModuleBuilder {};
     forward.type(FuncType { .params = {}, .results = { refTo(1) } }).type(FuncType {});
     CHECK(errorOf(forward, wasm3) == ValidationErrorCode::UnknownType);
@@ -1852,14 +1854,14 @@ namespace
 
 /// A module whose type 0 is [] -> [i32], type 1 [i32] -> [] and type 2 @p type, and whose one
 /// function, of type 2, has @p locals and the body @p body, validated under WebAssembly 3.0.
-std::optional<ValidationErrorCode> typedReferenceCheck(FuncType type,
+std::optional<ValidationErrorCode> typedReferenceCheck(FuncType const& type,
                                                        std::vector<uint8_t> body,
                                                        std::vector<isoline::binary::ValueType> locals = {})
 {
     auto builder = ModuleBuilder {};
     builder.type(FuncType { .params = {}, .results = { I32 } })
         .type(FuncType { .params = { I32 }, .results = {} })
-        .type(std::move(type))
+        .type(type)
         .function(2, std::move(locals), std::move(body));
     return errorOf(builder, FeatureSet::wasm3());
 }
@@ -2460,7 +2462,7 @@ TEST_CASE("Validator.structTypesAreSkippedWhereAnyTypeMay")
         auto const module = withStructType(builder, features);
         CHECK(validateModule(module, features).has_value());
     }
-    // Its fields name types as a function type's params do: only those before it.
+    // Its fields may name the types of its own group and those before it, no type past its group.
     auto builder = ModuleBuilder {};
     builder.type(FuncType {});
     auto module = withStructType(builder, FeatureSet::wasm3());
@@ -2532,4 +2534,106 @@ TEST_CASE("Validator.nonFunctionTypeIsRefused")
             CHECK(error.function == 0);
         }
     }
+}
+
+TEST_CASE("Validator.recursionGroupReferencesValidate")
+{
+    auto const features = FeatureSet::wasm3();
+    // (type $l (struct (field (ref null $l)))): a type naming itself, in its group of one.
+    auto selfNamed = ModuleBuilder {};
+    selfNamed.typeEntry({ 0x5F, 0x01, 0x63, 0x00, 0x00 });
+    CHECK(validated(selfNamed, features).has_value());
+    // (rec (type $a (struct (field (ref $b)))) (type $b (array (ref null $a)))): forward and back.
+    auto group = ModuleBuilder {};
+    group.typeEntry({ 0x4E, 0x02, 0x5F, 0x01, 0x64, 0x01, 0x00, 0x5E, 0x63, 0x00, 0x00 });
+    CHECK(validated(group, features).has_value());
+
+    auto const refusal = [&](ModuleBuilder const& builder) {
+        auto const result = validated(builder, features);
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error().code == ValidationErrorCode::UnknownType);
+        CHECK(result.error().function == NoFunction);
+        return result.error().subject;
+    };
+    // (type (struct (field (ref 1)))) (type (struct)): type 1 lies past the first's group.
+    auto pastGroup = ModuleBuilder {};
+    pastGroup.typeEntry({ 0x5F, 0x01, 0x64, 0x01, 0x00 }).typeEntry({ 0x5F, 0x00 });
+    CHECK(refusal(pastGroup) == 1);
+    // A supertype names only the types before its own: (rec (type (sub 1 (struct))) (type (sub (struct)))),
+    // and (type (sub 0 (struct))).
+    auto forwardSupertype = ModuleBuilder {};
+    forwardSupertype.typeEntry({ 0x4E, 0x02, 0x50, 0x01, 0x01, 0x5F, 0x00, 0x50, 0x00, 0x5F, 0x00 });
+    CHECK(refusal(forwardSupertype) == 1);
+    auto ownSupertype = ModuleBuilder {};
+    ownSupertype.typeEntry({ 0x50, 0x01, 0x00, 0x5F, 0x00 });
+    CHECK(refusal(ownSupertype) == 0);
+    // Every supertype is checked, the ones after the first too: (type (sub (struct))) (type (sub 0 5
+    // (struct))).
+    auto furtherSupertype = ModuleBuilder {};
+    furtherSupertype.typeEntry({ 0x50, 0x00, 0x5F, 0x00 }).typeEntry({ 0x50, 0x02, 0x00, 0x05, 0x5F, 0x00 });
+    CHECK(refusal(furtherSupertype) == 5);
+}
+
+TEST_CASE("Validator.functionTypesTheStoreCannotInternAreRefused")
+{
+    // Until the store interns recursion groups (P20 Task 3), a function type may name only the function
+    // types of the groups before its own; any other is refused, never left for instantiation to trip on.
+    auto const features = FeatureSet::wasm3();
+    auto const outcome = [&](ModuleBuilder const& builder) -> std::optional<ValidationErrorCode> {
+        auto const result = validated(builder, features);
+        if (result)
+            return std::nullopt;
+        CHECK(result.error().function == NoFunction);
+        return result.error().code;
+    };
+    // (type $s (struct)) (type (func (param (ref null $s)))): a struct type.
+    auto namesStruct = ModuleBuilder {};
+    namesStruct.typeEntry({ 0x5F, 0x00 }).typeEntry({ 0x60, 0x01, 0x63, 0x00, 0x00 });
+    CHECK(outcome(namesStruct) == ValidationErrorCode::UnsupportedGarbageCollection);
+    // (type $f (func (param (ref null $f)))): itself.
+    auto namesItself = ModuleBuilder {};
+    namesItself.typeEntry({ 0x60, 0x01, 0x63, 0x00, 0x00 });
+    CHECK(outcome(namesItself) == ValidationErrorCode::UnsupportedGarbageCollection);
+    // (rec (type (func (result (ref 1)))) (type (func))): a later type of its group.
+    auto namesSibling = ModuleBuilder {};
+    namesSibling.typeEntry({ 0x4E, 0x02, 0x60, 0x00, 0x01, 0x64, 0x01, 0x60, 0x00, 0x00 });
+    CHECK(outcome(namesSibling) == ValidationErrorCode::UnsupportedGarbageCollection);
+    // (type $g (func)) (type (func (param (ref $g)))) (type (struct (field (ref null $g)))): valid.
+    auto namesEarlierFunction = ModuleBuilder {};
+    namesEarlierFunction.type(FuncType {})
+        .typeEntry({ 0x60, 0x01, 0x64, 0x00, 0x00 })
+        .typeEntry({ 0x5F, 0x01, 0x63, 0x00, 0x00 });
+    CHECK_FALSE(outcome(namesEarlierFunction).has_value());
+}
+
+TEST_CASE("Validator.garbageCollectionInstructionsRefusedUntilTyped")
+{
+    // Every GC instruction decodes, and is refused where it stands until it has its typing rule (P20 Task 5).
+    using isoline::binary::ImmediateKind;
+    auto const features = FeatureSet::wasm3();
+    auto rows = 0;
+    for (auto const& row: isoline::binary::OpcodeTable)
+    {
+        if (row.proposal != Feature::GarbageCollection)
+            continue;
+        INFO(row.text);
+        ++rows;
+        auto body = isoline::binary::testing::opcodeBytes(row);
+        switch (row.immediate)
+        {
+            case ImmediateKind::None: break;
+            case ImmediateKind::TypeIndex: body.push_back(0x01); break;
+            case ImmediateKind::HeapTypeNullable:
+            case ImmediateKind::HeapTypeNonNull: body.push_back(0x6E); break;
+            case ImmediateKind::CastBranch: body.insert(body.end(), { 0x00, 0x00, 0x6E, 0x6E }); break;
+            default: body.insert(body.end(), { 0x01, 0x00 }); break;
+        }
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType {}).typeEntry({ 0x5F, 0x00 }).function(0, {}, body).dataCount(0);
+        auto const result = validated(builder, features);
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error()
+              == ValidationError { ValidationErrorCode::UnsupportedGarbageCollection, 0, 0, std::nullopt });
+    }
+    CHECK(rows == 32);
 }

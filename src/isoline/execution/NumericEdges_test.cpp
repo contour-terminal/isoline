@@ -162,7 +162,7 @@ constexpr auto F64Edges = std::to_array<uint64_t>(
     body = info.prefix == isoline::binary::NoPrefix ? code({ body, { static_cast<uint8_t>(info.code) } })
                                                     : code({ body, { info.prefix }, encodeU32(info.code) });
     auto builder = ModuleBuilder {};
-    builder.type(std::move(type)).function(0, {}, body);
+    builder.type(type).function(0, {}, body);
     auto loaded = isoline::validate::ValidatedModule::load(
         builder.build(), isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
     REQUIRE(loaded.has_value());

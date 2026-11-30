@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -41,6 +42,16 @@ inline constexpr auto FinalSubTypeForm = uint8_t { 0x4F };
 /// The byte that introduces a recursion group of several types (GC).
 inline constexpr auto RecursionGroupForm = uint8_t { 0x4E };
 
+/// The bytes GC adds where a type section entry, a sub type or a composite type starts: without GC
+/// each is a malformed function type, naming the proposal.
+inline constexpr auto GarbageCollectionTypeForms = std::to_array<uint8_t>({
+    RecursionGroupForm,
+    OpenSubTypeForm,
+    FinalSubTypeForm,
+    StructTypeForm,
+    ArrayTypeForm,
+});
+
 /// One packed storage type's code, in a struct field or an array element (GC).
 struct PackedTypeEncoding
 {
@@ -73,12 +84,42 @@ struct TypeEncoding
     TypeForm form = TypeForm::Complete; ///< Whether a heap type follows.
 };
 
+/// The nullable reference to the abstract heap @p heap: the type a one-byte shorthand stands for.
+[[nodiscard]] consteval ValueType nullableReferenceTo(AbstractHeapType heap) noexcept
+{
+    return ValueType { .kind = ValueKind::Ref, .nullable = Nullable::Yes, .heap = { .kind = heap } };
+}
+
 /// The reference types WebAssembly 3.0 adds beyond funcref and externref, wherever a reference
-/// type may stand: exception handling's shorthands, and typed function references' (ref ht) and
-/// (ref null ht), whose heap type follows. The GC proposal's shorthands are no type here.
+/// type may stand: exception handling's and GC's shorthands, and typed function references' (ref ht)
+/// and (ref null ht), whose heap type follows. Each shorthand's byte is its heap's code.
 inline constexpr auto Wasm3ReferenceEncodings = std::to_array<TypeEncoding>({
     { .byte = 0x69, .type = ExnRef, .required = Feature::ExceptionHandling },
     { .byte = 0x74, .type = NullExnRef, .required = Feature::ExceptionHandling },
+    { .byte = 0x6E,
+      .type = nullableReferenceTo(AbstractHeapType::Any),
+      .required = Feature::GarbageCollection },
+    { .byte = 0x6D,
+      .type = nullableReferenceTo(AbstractHeapType::Eq),
+      .required = Feature::GarbageCollection },
+    { .byte = 0x6C,
+      .type = nullableReferenceTo(AbstractHeapType::I31),
+      .required = Feature::GarbageCollection },
+    { .byte = 0x6B,
+      .type = nullableReferenceTo(AbstractHeapType::Struct),
+      .required = Feature::GarbageCollection },
+    { .byte = 0x6A,
+      .type = nullableReferenceTo(AbstractHeapType::Array),
+      .required = Feature::GarbageCollection },
+    { .byte = 0x71,
+      .type = nullableReferenceTo(AbstractHeapType::None),
+      .required = Feature::GarbageCollection },
+    { .byte = 0x72,
+      .type = nullableReferenceTo(AbstractHeapType::NoExtern),
+      .required = Feature::GarbageCollection },
+    { .byte = 0x73,
+      .type = nullableReferenceTo(AbstractHeapType::NoFunc),
+      .required = Feature::GarbageCollection },
     { .byte = 0x64,
       .type = ValueType { .kind = ValueKind::Ref, .nullable = Nullable::No },
       .required = Feature::TypedFunctionReferences,
@@ -128,15 +169,64 @@ struct HeapEncoding
     std::optional<Feature> required; ///< The proposal that introduced it, unless it is MVP.
 };
 
-/// Every abstract heap type decoded: func and extern, and exception handling's exn and noexn. The
-/// GC heaps (any, eq, i31, struct, array, none, nofunc, noextern) are malformed without GC, as
-/// the pinned wasm-tools has them.
+/// Every abstract heap type decoded: func and extern, exception handling's exn and noexn, and GC's
+/// any, eq, i31, struct, array, none, noextern and nofunc, which are malformed without GC, as the
+/// pinned wasm-tools has them. Bot has no code: only validation produces it.
 inline constexpr auto AbstractHeapEncodings = std::to_array<HeapEncoding>({
     { .byte = 0x70, .kind = AbstractHeapType::Func, .required = std::nullopt },
     { .byte = 0x6F, .kind = AbstractHeapType::Extern, .required = Feature::ReferenceTypes },
     { .byte = 0x69, .kind = AbstractHeapType::Exn, .required = Feature::ExceptionHandling },
     { .byte = 0x74, .kind = AbstractHeapType::NoExn, .required = Feature::ExceptionHandling },
+    { .byte = 0x6E, .kind = AbstractHeapType::Any, .required = Feature::GarbageCollection },
+    { .byte = 0x6D, .kind = AbstractHeapType::Eq, .required = Feature::GarbageCollection },
+    { .byte = 0x6C, .kind = AbstractHeapType::I31, .required = Feature::GarbageCollection },
+    { .byte = 0x6B, .kind = AbstractHeapType::Struct, .required = Feature::GarbageCollection },
+    { .byte = 0x6A, .kind = AbstractHeapType::Array, .required = Feature::GarbageCollection },
+    { .byte = 0x71, .kind = AbstractHeapType::None, .required = Feature::GarbageCollection },
+    { .byte = 0x72, .kind = AbstractHeapType::NoExtern, .required = Feature::GarbageCollection },
+    { .byte = 0x73, .kind = AbstractHeapType::NoFunc, .required = Feature::GarbageCollection },
 });
+
+static_assert(
+    [] {
+        // Every abstract heap but Bot and Concrete has a row, and so a code the encoder can write.
+        auto rows = std::size_t { 0 };
+        for (auto const index: std::views::iota(std::size_t { 0 }, std::to_underlying(LastAbstractHeapType)))
+        {
+            auto const heap = static_cast<AbstractHeapType>(index);
+            auto const count = std::ranges::count(AbstractHeapEncodings, heap, &HeapEncoding::kind);
+            if (count != (heap == AbstractHeapType::Bot ? 0 : 1))
+                return false;
+            rows += static_cast<std::size_t>(count);
+        }
+        return rows == AbstractHeapEncodings.size();
+    }(),
+    "AbstractHeapEncodings must hold one row per abstract heap type but Bot and Concrete");
+
+/// One flags byte of br_on_cast and br_on_cast_fail: the nullability of the source and target
+/// reference types whose heap types follow (bit 0 the source's, bit 1 the target's).
+struct CastFlagsEncoding
+{
+    uint8_t flags;   ///< The byte, read as is and never as LEB128.
+    Nullable source; ///< Whether the operand's type, the source, admits null.
+    Nullable target; ///< Whether the type cast to, the target, admits null.
+};
+
+/// Every cast flags byte, indexed by it; a byte past the last row is MalformedCastFlags.
+inline constexpr auto CastFlagsEncodings = std::to_array<CastFlagsEncoding>({
+    { .flags = 0b00, .source = Nullable::No, .target = Nullable::No },
+    { .flags = 0b01, .source = Nullable::Yes, .target = Nullable::No },
+    { .flags = 0b10, .source = Nullable::No, .target = Nullable::Yes },
+    { .flags = 0b11, .source = Nullable::Yes, .target = Nullable::Yes },
+});
+
+static_assert(
+    [] {
+        auto index = uint8_t { 0 };
+        return std::ranges::all_of(CastFlagsEncodings,
+                                   [&index](CastFlagsEncoding const& row) { return row.flags == index++; });
+    }(),
+    "CastFlagsEncodings must hold its rows at the index of their flags byte");
 
 /// The byte that announces a table with an initializer (typed function references), followed
 /// by a zero byte, the table type and the initializer.
@@ -353,10 +443,10 @@ static_assert(
 /// The block type byte of a block without a result.
 inline constexpr auto EmptyBlockType = uint8_t { 0x40 };
 
-/// The byte that marks a global immutable.
+/// The byte that marks a global immutable, and a struct field or an array element (GC).
 inline constexpr auto ImmutableGlobal = uint8_t { 0x00 };
 
-/// The byte that marks a global mutable.
+/// The byte that marks a global mutable, and a struct field or an array element (GC).
 inline constexpr auto MutableGlobal = uint8_t { 0x01 };
 
 /// The attribute byte of a tag type: an exception, the only attribute there is.

@@ -992,8 +992,8 @@ TEST_CASE("TypeMatching.diagonalChainsLinearMemory")
         auto const sub = typeChain(length, FuncType {});
         auto const super = typeChain(length, FuncType { .params = { I32 }, .results = {} });
         auto const budget = FixedBytes + (BytesPerModuleByte * (moduleBytesOf(sub) + moduleBytesOf(super)));
-        auto const subSection = isoline::binary::testing::typeSectionOf(sub);
-        auto const superSection = isoline::binary::testing::typeSectionOf(super);
+        auto const subSection = isoline::binary::testing::functionSectionOf(sub);
+        auto const superSection = isoline::binary::testing::functionSectionOf(super);
         auto const scope = AllocationScope {};
         {
             auto const limit = AllocationLimit { budget };

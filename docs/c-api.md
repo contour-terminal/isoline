@@ -242,6 +242,7 @@ Reported with `ISOLINE_ERROR_DECODE`.
 | 37 | `MalformedCatchClause` |
 | 38 | `NameSubsectionSizeMismatch` |
 | 39 | `NameIndexOutOfOrder` |
+| 40 | `MalformedCastFlags` |
 
 <a id="details-validationerrorcode"></a>
 ### Details: ValidationErrorCode
@@ -280,6 +281,7 @@ Reported with `ISOLINE_ERROR_VALIDATION`.
 | 28 | `NonEmptyTagResultType` |
 | 29 | `OperandStackLimitExceeded` |
 | 30 | `NonFunctionType` |
+| 31 | `UnsupportedGarbageCollection` |
 
 <a id="details-limit"></a>
 ### Details: Limit

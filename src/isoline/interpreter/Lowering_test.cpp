@@ -843,9 +843,9 @@ namespace
 }
 
 /// @p builder with a second function type, index 1, which a block names.
-[[nodiscard]] ModuleBuilder withBlockType(ModuleBuilder builder, FuncType type)
+[[nodiscard]] ModuleBuilder withBlockType(ModuleBuilder builder, FuncType const& type)
 {
-    builder.type(std::move(type));
+    builder.type(type);
     return builder;
 }
 

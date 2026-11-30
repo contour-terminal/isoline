@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <expected>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -17,7 +18,6 @@
 #include <vector>
 
 #include <isoline/binary/Module.hpp>
-#include <isoline/binary/TypeCanon.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Abrupt.hpp>
@@ -173,29 +173,38 @@ namespace
         /// Finds the TypeId each of the module's types has in the store, or will get once
         /// internTypes() interns it, without interning any: a failed instantiation leaves the store's
         /// types as they were. A type not interned yet gets the next free TypeId, as internType()
-        /// will hand them out in type order; equal types share one (canonicalTypeIds). Such an id
+        /// will hand them out in type order; types equal in store form share one, as the store interns
+        /// function types by structure until it interns recursion groups (P20 Task 3). Such an id
         /// names no function, table or global of the store yet, so nothing an import binds to
-        /// matches it, as nothing in the store has that type.
+        /// matches it, as nothing in the store has that type. Validation lets a function type name only
+        /// the function types before its group, so each one's store form is known when it is reached.
         void resolveTypes()
         {
-            auto const canonical = binary::canonicalTypeIds(module().types);
             auto next = _store.typeCount();
+            // The function types the module adds to the store, in store form, each with its TypeId.
+            auto added = std::map<binary::FuncType, TypeId> {};
             _types.reserve(module().types.size());
-            for (auto const index:
-                 std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(module().types.size())))
+            for (auto const& type: module().types)
             {
-                auto const* const function = binary::asFuncType(module().types[index]);
-                if (canonical[index] != index)
-                    _types.push_back(_types[canonical[index]]);
-                else if (function == nullptr)
-                    _types.push_back(NotInterned);
-                else if (auto const found = _store.findType(storeForm(*function)))
-                    _types.push_back(*found);
-                else
+                auto const* const function = binary::asFuncType(type);
+                if (function == nullptr)
                 {
-                    _types.push_back(next++);
-                    _newTypeUnits += Store::typeUnits(*function);
+                    _types.push_back(NotInterned);
+                    continue;
                 }
+                auto stored = storeForm(*function);
+                if (auto const found = _store.findType(stored))
+                {
+                    _types.push_back(*found);
+                    continue;
+                }
+                auto const [entry, isNew] = added.try_emplace(std::move(stored), next);
+                if (isNew)
+                {
+                    ++next;
+                    _newTypeUnits += Store::typeUnits(entry->first);
+                }
+                _types.push_back(entry->second);
             }
         }
 

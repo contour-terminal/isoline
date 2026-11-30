@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -104,27 +105,33 @@ struct Instruction
     /// for a block type of the TypeIndex form (try_table's included); the destination for TableCopy and
     /// MemoryCopy; the segment for TableInit and MemoryInit; MemArg::align for MemArg and MemArgLane; the
     /// offset of the instruction's run in Function::brTableLabels for LabelTable, or in Function::selectTypes
-    /// for SelectTypes; and the index of its 16 bytes in Module::v128Literals for V128Const and Shuffle.
+    /// for SelectTypes; the index of its 16 bytes in Module::v128Literals for V128Const and Shuffle; the
+    /// type index for TypeIndex, TypeField, TypeLength, TypeData and TypeElement, the destination's for
+    /// TypeType; and the label for CastBranch.
     uint32_t a = 0;
 
     /// The second immediate: the table for CallIndirect and TableInit, the memory for MemoryInit,
-    /// the source for TableCopy and MemoryCopy, MemArg::memory for MemArg and MemArgLane, and the length of
-    /// the instruction's run for LabelTable (the default label included), SelectTypes and TryTable.
+    /// the source for TableCopy and MemoryCopy, MemArg::memory for MemArg and MemArgLane, the length of
+    /// the instruction's run for LabelTable (the default label included), SelectTypes and TryTable; the
+    /// field for TypeField, the operand count for TypeLength, the data segment for TypeData, the element
+    /// segment for TypeElement and the source's type index for TypeType.
     uint32_t b = 0;
 
     /// For block, loop, if, else and try_table: the index in the function body of the matching end.
     uint32_t endIndex = 0;
 
     /// The wide immediate: the raw bits of I32Const, I64Const, F32Const and F64Const (an i32 or f32
-    /// zero-extended), MemArg::offset for MemArg and MemArgLane, and the offset of a try_table's run
-    /// in Function::catchClauses (a holds its block type's index).
+    /// zero-extended), MemArg::offset for MemArg and MemArgLane, the offset of a try_table's run
+    /// in Function::catchClauses (a holds its block type's index), and CastBranch's source type, packed
+    /// (castSource()).
     uint64_t c = 0;
 
     /// For if: the index of the matching else, or endIndex when there is none.
     uint32_t elseIndex = 0;
 
     /// The result type of a block, loop, if or try_table whose block type has the Value form; the
-    /// reference type of ref.null (its heap type, as a nullable reference).
+    /// reference type of ref.null (its heap type, as a nullable reference), of HeapTypeNullable and
+    /// HeapTypeNonNull (ref.test and ref.cast), and the target type of CastBranch.
     ValueType type {};
 
     /// The block type of a block, loop, if or try_table, assembled from blockKind, type and a.
@@ -133,6 +140,34 @@ struct Instruction
     {
         return BlockType { .kind = blockKind, .value = type, .typeIndex = a };
     }
+
+    /// The source type of a br_on_cast or br_on_cast_fail (CastBranch), the reference type its operand
+    /// must have, which c holds packed: the nullability in bits 0-7, the heap's kind in bits 8-15 and
+    /// its type index in bits 32-63.
+    /// @return The source reference type.
+    [[nodiscard]] constexpr ValueType castSource() const noexcept
+    {
+        return ValueType {
+            .kind = ValueKind::Ref,
+            .nullable = static_cast<Nullable>(c & CastSourceFieldMask),
+            .heap = { .kind = static_cast<AbstractHeapType>((c >> CastSourceHeapShift) & CastSourceFieldMask),
+                      .typeIndex = static_cast<uint32_t>(c >> CastSourceTypeIndexShift) },
+        };
+    }
+
+    /// Packs @p source into c, as castSource() reads it back.
+    /// @param source A reference type: the source type of a br_on_cast or br_on_cast_fail.
+    constexpr void packCastSource(ValueType const& source) noexcept
+    {
+        c = uint64_t { std::to_underlying(source.nullable) }
+            | (uint64_t { std::to_underlying(source.heap.kind) } << CastSourceHeapShift)
+            | (uint64_t { source.heap.typeIndex } << CastSourceTypeIndexShift);
+    }
+
+  private:
+    static constexpr auto CastSourceFieldMask = uint64_t { 0xFF };
+    static constexpr auto CastSourceHeapShift = 8U;
+    static constexpr auto CastSourceTypeIndexShift = 32U;
 };
 
 static_assert(std::is_trivially_copyable_v<Instruction>, "an Instruction must own no heap memory");
@@ -446,15 +481,21 @@ struct Module
     return module.importModules[import.moduleIndex];
 }
 
-/// Whether some function body of @p module names a data segment: holds a memory.init or a data.drop,
-/// which need the data count section. Constant expressions do not count, as they are no code.
+/// The immediate kinds that name a data segment: memory.init's, data.drop's, and those of GC's
+/// array.new_data and array.init_data.
+inline constexpr auto DataSegmentImmediates = std::to_array<ImmediateKind>(
+    { ImmediateKind::MemoryInit, ImmediateKind::DataIndex, ImmediateKind::TypeData });
+
+/// Whether some function body of @p module names a data segment: holds an instruction of a
+/// DataSegmentImmediates kind, which needs the data count section. Constant expressions do not count,
+/// as they are no code.
 /// @param module The module whose code to search.
 /// @return Whether any instruction of its code section takes a data segment index.
 [[nodiscard]] inline bool codeNamesDataSegment(Module const& module) noexcept
 {
     auto const namesDataSegment = [](Instruction const& instruction) {
-        auto const immediate = opcodeInfo(instruction.opcode).immediate;
-        return immediate == ImmediateKind::MemoryInit || immediate == ImmediateKind::DataIndex;
+        return std::ranges::find(DataSegmentImmediates, opcodeInfo(instruction.opcode).immediate)
+               != DataSegmentImmediates.end();
     };
     return std::ranges::any_of(module.code, [&](Function const& function) {
         return std::ranges::any_of(function.body, namesDataSegment);

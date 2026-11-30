@@ -278,6 +278,14 @@ inline constexpr auto CompileWeightImmediates = std::to_array<CompileWeightImmed
     { .immediate = binary::ImmediateKind::Shuffle, .weight = ImmediateWeight::Plain },
     { .immediate = binary::ImmediateKind::LaneIndex, .weight = ImmediateWeight::Plain },
     { .immediate = binary::ImmediateKind::MemArgLane, .weight = ImmediateWeight::MemoryAccess },
+    { .immediate = binary::ImmediateKind::TypeField, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::TypeLength, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::TypeData, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::TypeElement, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::TypeType, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::HeapTypeNullable, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::HeapTypeNonNull, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::CastBranch, .weight = ImmediateWeight::NeedsRow },
 });
 
 /// The weight class of @p opcode's instructions: its CompileWeightOpcodes row's; else its immediate's

@@ -30,6 +30,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/binary/testing/OpcodeRowModules.hpp>
+#include <isoline/text/Instructions.hpp>
 #include <isoline/text/Lexer.hpp>
 #include <isoline/text/ModuleWriter.hpp>
 #include <isoline/text/SExpression.hpp>
@@ -61,8 +62,10 @@ using isoline::binary::RecursionGroup;
 using isoline::binary::SectionAnchor;
 using isoline::binary::SegmentMode;
 using isoline::binary::SubType;
+using isoline::binary::testing::fixtureOf;
+using isoline::binary::testing::isGarbageCollectionRow;
 using isoline::binary::testing::ModuleBuilder;
-using isoline::binary::testing::opcodeRowModules;
+using isoline::binary::testing::moduleOf;
 using isoline::text::compileText;
 using isoline::text::CoreForms;
 using isoline::text::ModuleWriter;
@@ -280,6 +283,9 @@ TEST_CASE("ModuleWriter.roundTripsSpecCorpus")
         auto const module = decodeModule(bytes, features());
         if (!module)
             return;
+        // A module of GC's, which decodes only with it: the text format reads those from P20 Task 6 on.
+        if (!decodeModule(bytes, features().without(isoline::Feature::GarbageCollection)))
+            return;
         ++checked;
         countNormalizations(*module, seen);
         checkCanonicalRoundTrip(bytes);
@@ -304,10 +310,16 @@ TEST_CASE("ModuleWriter.roundTripsSpecCorpus")
 
 TEST_CASE("ModuleWriter.roundTripsEveryOpcodeRow")
 {
-    for (auto const& bytes: opcodeRowModules())
+    for (auto const& row: isoline::binary::OpcodeTable)
     {
-        auto const module = decoded(bytes);
-        INFO(isoline::binary::opcodeInfo(module.code.at(1).body.at(0).opcode).text);
+        INFO(row.text);
+        auto const bytes = moduleOf(fixtureOf(row)).build();
+        // The text format reads GC's types and immediates from P20 Task 6 on: written, not read back.
+        if (isGarbageCollectionRow(row.opcode))
+        {
+            CHECK(written(decoded(bytes)).contains(isoline::text::textName(row.opcode)));
+            continue;
+        }
         checkCanonicalRoundTrip(bytes);
     }
 }

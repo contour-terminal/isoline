@@ -473,6 +473,16 @@ Outcome InstructionReader::readImmediates(Cursor& cursor, NodeId node, Instructi
         case ImmediateKind::F64Const: return readConstant(cursor, instruction);
         case ImmediateKind::V128Const: return readVector(cursor, node, instruction);
         case ImmediateKind::Shuffle: return readShuffle(cursor, node, instruction);
+        case ImmediateKind::TypeField:
+        case ImmediateKind::TypeLength:
+        case ImmediateKind::TypeData:
+        case ImmediateKind::TypeElement:
+        case ImmediateKind::TypeType:
+        case ImmediateKind::HeapTypeNullable:
+        case ImmediateKind::HeapTypeNonNull:
+        case ImmediateKind::CastBranch:
+            // GC's immediates, which the text format reads from P20 Task 6 on: refused where they start.
+            return std::unexpected { _fields.unexpected(node) };
         case ImmediateKind::HeapType: break;
     }
     return readHeapType(cursor, instruction);

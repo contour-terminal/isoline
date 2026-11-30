@@ -11,6 +11,7 @@
 #include <optional>
 #include <vector>
 
+#include <isoline/Features.hpp>
 #include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
@@ -36,6 +37,34 @@ struct OpcodeRowFixture
 
 /// (ref null 0): a nullable reference to the context's type 0, [] -> [].
 inline constexpr auto RefNullType0 = concreteRef(0, Nullable::Yes);
+
+/// The types a GC row's context adds after the function under test's, type 1: type 2
+/// `(struct (field (mut i32)) (field (mut i8)))`, type 3 `(array (mut i32))`, type 4 `(array (mut
+/// funcref))` and type 5 `(array (mut i8))`, each a type section entry of its own.
+inline std::vector<std::vector<uint8_t>> const& garbageCollectionContextTypes()
+{
+    static auto const types = std::vector<std::vector<uint8_t>> {
+        { 0x5F, 0x02, 0x7F, 0x01, 0x78, 0x01 },
+        { 0x5E, 0x7F, 0x01 },
+        { 0x5E, 0x70, 0x01 },
+        { 0x5E, 0x78, 0x01 },
+    };
+    return types;
+}
+
+/// Whether @p opcode is GC's, whose fixture names the types garbageCollectionContextTypes() adds.
+/// @param opcode The row's instruction.
+/// @return Whether its proposal is GarbageCollection.
+[[nodiscard]] inline bool isGarbageCollectionRow(Opcode opcode) noexcept
+{
+    return opcodeInfo(opcode).proposal == Feature::GarbageCollection;
+}
+
+/// The nullable reference to the abstract heap @p heap.
+[[nodiscard]] constexpr ValueType nullableReference(AbstractHeapType heap) noexcept
+{
+    return ValueType { .kind = ValueKind::Ref, .nullable = Nullable::Yes, .heap = { .kind = heap } };
+}
 
 /// Every Special row's fixture that is no load or store. Indices name the context: type, function,
 /// table, memory, global, tag, element and data segment 0 each; locals 0, 1 and 2 are the parameters.
@@ -176,6 +205,139 @@ inline std::vector<OpcodeRowFixture> const& fixtures()
           .params = { FuncRef },
           .results = { NonNullFuncRef },
           .body = { 0x20, 0x00, 0xD6, 0x00, 0x00 } },
+        // GC, against garbageCollectionContextTypes(): struct type 2, array types 3 (i32), 4 (funcref)
+        // and 5 (i8).
+        { .opcode = Opcode::RefEq,
+          .params = { nullableReference(AbstractHeapType::Eq), nullableReference(AbstractHeapType::Eq) },
+          .results = { I32 },
+          .body = { 0x20, 0x00, 0x20, 0x01, 0xD3 } },
+        { .opcode = Opcode::StructNew,
+          .params = { I32, I32 },
+          .results = { concreteRef(2, Nullable::No) },
+          .body = { 0x20, 0x00, 0x20, 0x01, 0xFB, 0x00, 0x02 } },
+        { .opcode = Opcode::StructNewDefault,
+          .params = {},
+          .results = { concreteRef(2, Nullable::No) },
+          .body = { 0xFB, 0x01, 0x02 } },
+        { .opcode = Opcode::StructGet,
+          .params = { concreteRef(2, Nullable::Yes) },
+          .results = { I32 },
+          .body = { 0x20, 0x00, 0xFB, 0x02, 0x02, 0x00 } },
+        { .opcode = Opcode::StructGetS,
+          .params = { concreteRef(2, Nullable::Yes) },
+          .results = { I32 },
+          .body = { 0x20, 0x00, 0xFB, 0x03, 0x02, 0x01 } },
+        { .opcode = Opcode::StructGetU,
+          .params = { concreteRef(2, Nullable::Yes) },
+          .results = { I32 },
+          .body = { 0x20, 0x00, 0xFB, 0x04, 0x02, 0x01 } },
+        { .opcode = Opcode::StructSet,
+          .params = { concreteRef(2, Nullable::Yes), I32 },
+          .results = {},
+          .body = { 0x20, 0x00, 0x20, 0x01, 0xFB, 0x05, 0x02, 0x00 } },
+        { .opcode = Opcode::ArrayNew,
+          .params = { I32, I32 },
+          .results = { concreteRef(3, Nullable::No) },
+          .body = { 0x20, 0x00, 0x20, 0x01, 0xFB, 0x06, 0x03 } },
+        { .opcode = Opcode::ArrayNewDefault,
+          .params = { I32 },
+          .results = { concreteRef(3, Nullable::No) },
+          .body = { 0x20, 0x00, 0xFB, 0x07, 0x03 } },
+        { .opcode = Opcode::ArrayNewFixed,
+          .params = { I32, I32 },
+          .results = { concreteRef(3, Nullable::No) },
+          .body = { 0x20, 0x00, 0x20, 0x01, 0xFB, 0x08, 0x03, 0x02 } },
+        { .opcode = Opcode::ArrayNewData,
+          .params = { I32, I32 },
+          .results = { concreteRef(3, Nullable::No) },
+          .body = { 0x20, 0x00, 0x20, 0x01, 0xFB, 0x09, 0x03, 0x00 } },
+        { .opcode = Opcode::ArrayNewElem,
+          .params = { I32, I32 },
+          .results = { concreteRef(4, Nullable::No) },
+          .body = { 0x20, 0x00, 0x20, 0x01, 0xFB, 0x0A, 0x04, 0x00 } },
+        { .opcode = Opcode::ArrayGet,
+          .params = { concreteRef(3, Nullable::Yes), I32 },
+          .results = { I32 },
+          .body = { 0x20, 0x00, 0x20, 0x01, 0xFB, 0x0B, 0x03 } },
+        { .opcode = Opcode::ArrayGetS,
+          .params = { concreteRef(5, Nullable::Yes), I32 },
+          .results = { I32 },
+          .body = { 0x20, 0x00, 0x20, 0x01, 0xFB, 0x0C, 0x05 } },
+        { .opcode = Opcode::ArrayGetU,
+          .params = { concreteRef(5, Nullable::Yes), I32 },
+          .results = { I32 },
+          .body = { 0x20, 0x00, 0x20, 0x01, 0xFB, 0x0D, 0x05 } },
+        { .opcode = Opcode::ArraySet,
+          .params = { concreteRef(3, Nullable::Yes), I32, I32 },
+          .results = {},
+          .body = { 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xFB, 0x0E, 0x03 } },
+        { .opcode = Opcode::ArrayLen,
+          .params = { nullableReference(AbstractHeapType::Array) },
+          .results = { I32 },
+          .body = { 0x20, 0x00, 0xFB, 0x0F } },
+        { .opcode = Opcode::ArrayFill,
+          .params = { concreteRef(3, Nullable::Yes), I32, I32, I32 },
+          .results = {},
+          .body = { 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0x20, 0x03, 0xFB, 0x10, 0x03 } },
+        { .opcode = Opcode::ArrayCopy,
+          .params = { concreteRef(3, Nullable::Yes), I32, concreteRef(3, Nullable::Yes), I32, I32 },
+          .results = {},
+          .body = { 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0x20, 0x03, 0x20, 0x04, 0xFB, 0x11, 0x03, 0x03 } },
+        { .opcode = Opcode::ArrayInitData,
+          .params = { concreteRef(3, Nullable::Yes), I32, I32, I32 },
+          .results = {},
+          .body = { 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0x20, 0x03, 0xFB, 0x12, 0x03, 0x00 } },
+        { .opcode = Opcode::ArrayInitElem,
+          .params = { concreteRef(4, Nullable::Yes), I32, I32, I32 },
+          .results = {},
+          .body = { 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0x20, 0x03, 0xFB, 0x13, 0x04, 0x00 } },
+        { .opcode = Opcode::RefTest,
+          .params = { nullableReference(AbstractHeapType::Any) },
+          .results = { I32 },
+          .body = { 0x20, 0x00, 0xFB, 0x14, 0x02 } },
+        { .opcode = Opcode::RefTestNull,
+          .params = { nullableReference(AbstractHeapType::Any) },
+          .results = { I32 },
+          .body = { 0x20, 0x00, 0xFB, 0x15, 0x02 } },
+        { .opcode = Opcode::RefCast,
+          .params = { nullableReference(AbstractHeapType::Any) },
+          .results = { concreteRef(2, Nullable::No) },
+          .body = { 0x20, 0x00, 0xFB, 0x16, 0x02 } },
+        { .opcode = Opcode::RefCastNull,
+          .params = { nullableReference(AbstractHeapType::Any) },
+          .results = { concreteRef(2, Nullable::Yes) },
+          .body = { 0x20, 0x00, 0xFB, 0x17, 0x02 } },
+        // From anyref to (ref 2), flags 0b01: a struct of type 2 branches out as the function's result,
+        // anything else falls through to it.
+        { .opcode = Opcode::BrOnCast,
+          .params = { nullableReference(AbstractHeapType::Any) },
+          .results = { nullableReference(AbstractHeapType::Any) },
+          .body = { 0x20, 0x00, 0xFB, 0x18, 0x01, 0x00, 0x6E, 0x02 } },
+        { .opcode = Opcode::BrOnCastFail,
+          .params = { nullableReference(AbstractHeapType::Any) },
+          .results = { nullableReference(AbstractHeapType::Any) },
+          .body = { 0x20, 0x00, 0xFB, 0x19, 0x01, 0x00, 0x6E, 0x02 } },
+        { .opcode = Opcode::AnyConvertExtern,
+          .params = { ExternRef },
+          .results = { nullableReference(AbstractHeapType::Any) },
+          .body = { 0x20, 0x00, 0xFB, 0x1A } },
+        { .opcode = Opcode::ExternConvertAny,
+          .params = { nullableReference(AbstractHeapType::Any) },
+          .results = { ExternRef },
+          .body = { 0x20, 0x00, 0xFB, 0x1B } },
+        { .opcode = Opcode::RefI31,
+          .params = { I32 },
+          .results = { ValueType {
+              .kind = ValueKind::Ref, .nullable = Nullable::No, .heap = { .kind = AbstractHeapType::I31 } } },
+          .body = { 0x20, 0x00, 0xFB, 0x1C } },
+        { .opcode = Opcode::I31GetS,
+          .params = { nullableReference(AbstractHeapType::I31) },
+          .results = { I32 },
+          .body = { 0x20, 0x00, 0xFB, 0x1D } },
+        { .opcode = Opcode::I31GetU,
+          .params = { nullableReference(AbstractHeapType::I31) },
+          .results = { I32 },
+          .body = { 0x20, 0x00, 0xFB, 0x1E } },
     };
     return table;
 }
@@ -257,7 +419,7 @@ inline std::vector<OpcodeRowFixture> const& fixtures()
 }
 
 /// The module of @p fixture: the context every fixture may name, index 0 of each kind, and the
-/// function under test, function 1 of type 1.
+/// function under test, function 1 of type 1; a GC row's context adds garbageCollectionContextTypes().
 [[nodiscard]] inline ModuleBuilder moduleOf(OpcodeRowFixture const& fixture)
 {
     constexpr auto PassiveFuncRefsOfFunction0 = std::array<uint8_t, 4> { 0x01, 0x00, 0x01, 0x00 };
@@ -275,6 +437,9 @@ inline std::vector<OpcodeRowFixture> const& fixtures()
         .element({ PassiveFuncRefsOfFunction0.begin(), PassiveFuncRefsOfFunction0.end() })
         .dataCount(1)
         .data({ PassiveEmptyData.begin(), PassiveEmptyData.end() });
+    if (isGarbageCollectionRow(fixture.opcode))
+        for (auto const& type: garbageCollectionContextTypes())
+            builder.typeEntry(type);
     return builder;
 }
 
