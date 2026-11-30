@@ -53,6 +53,10 @@ struct SelectionContext
     intermediate::IInterruption const&
         interruption;                  ///< The compile's cancellation, asked as selection proceeds.
     std::pmr::memory_resource& memory; ///< What the machine function allocates from.
+    /// Per memory of the module's index space, imports first, its declared minimum in bytes
+    /// (optimization::memoryMinimumBytesOf()): what a checkMemory's clamp is chosen by
+    /// (intermediate::memoryClampOf()). Empty where unknown, which no access is clamped by its index for.
+    std::span<uint64_t const> memoryMinimumBytes {};
 };
 
 /// What a function's code reaches beyond itself in the module's code buffer: every function of the module,

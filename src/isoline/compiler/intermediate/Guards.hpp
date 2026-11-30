@@ -26,6 +26,11 @@
 // address after its select, where it would make 0 + offset a guest-chosen absolute address under
 // misspeculation. Only guardAddress adds a variable offset, and it is itself a guard: 0 stays 0.
 //
+// Where an access lies within its memory's declared minimum, a checkMemory may clamp index + offset instead
+// of the pointer (MemoryClampTable): its select then leaves the memory's base, never 0, and the access reads
+// the guest's own first bytes. guardAddress adds only what its dominating check covered (guardCovers()), so
+// it stays within them too.
+//
 // Bounds-check elimination (P5 Task 8) removes a check two ways, and only these, each a row here or a
 // function below that the verifier and the pass share:
 //  - A constant index whose access ends within the memory's declared minimum (guardMemoryAccess() against
@@ -383,6 +388,64 @@ static_assert(
     if (!liesWithin(delta, accessWidth, checkedWidth))
         return std::nullopt;
     return delta;
+}
+
+/// What a checkMemory's Spectre clamp replaces under misspeculation, so that code running ahead of its
+/// mispredicted trap branch never reads through an address the guest chose.
+enum class MemoryClamp : uint8_t
+{
+    Pointer, ///< The effective pointer, by 0: an access through it reads the null page, which faults.
+    /// index + offset, by 0: the access lands at the memory's base, and its size lies within the memory's
+    /// declared minimum, so it reads the guest's own memory. The pointer is then base + (index + offset),
+    /// which an access folds into its address, and the compare is against bound - size, which the minimum
+    /// keeps from wrapping (bound >= minimum >= offset + size).
+    Index,
+};
+
+/// Where a MemoryClamp may be taken.
+enum class ClampReach : uint8_t
+{
+    /// Where the access's offset + size lie within the memory's declared minimum (liesWithin()), which every
+    /// size the memory can have reaches: memories never shrink, and an import's minimum bounds the memory
+    /// bound to it.
+    WithinMinimum,
+    Anywhere, ///< Every access.
+};
+
+/// One way a checkMemory may clamp, and where.
+struct MemoryClampRow
+{
+    MemoryClamp clamp; ///< The clamp.
+    ClampReach reach;  ///< Where it may be taken.
+};
+
+/// The clamps a checkMemory may take, the first whose reach holds taken: the index wherever the minimum
+/// contains the clamped access (one register fewer and no address of its own), the pointer elsewhere.
+inline constexpr auto MemoryClampTable = std::to_array<MemoryClampRow>({
+    { .clamp = MemoryClamp::Index, .reach = ClampReach::WithinMinimum },
+    { .clamp = MemoryClamp::Pointer, .reach = ClampReach::Anywhere },
+});
+
+/// The clamp of a checkMemory of @p offset and @p size: MemoryClampTable's first row whose reach holds.
+/// @param minimumBytes The memory's declared minimum in bytes (minimumBytesOf()); none where unknown, which
+///                     no WithinMinimum row is taken for.
+[[nodiscard]] constexpr MemoryClamp memoryClampOf(uint64_t offset,
+                                                  uint64_t size,
+                                                  std::optional<uint64_t> minimumBytes) noexcept
+{
+    auto const reaches = [&](ClampReach reach) {
+        switch (reach)
+        {
+            case ClampReach::WithinMinimum:
+                return minimumBytes.has_value() && liesWithin(offset, size, *minimumBytes);
+            case ClampReach::Anywhere: return true;
+        }
+        return false;
+    };
+    for (auto const& row: MemoryClampTable)
+        if (reaches(row.reach))
+            return row.clamp;
+    return MemoryClamp::Pointer;
 }
 
 /// Whether an operation may grow or move a memory: what ends the proof a dominating check gives.

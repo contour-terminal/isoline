@@ -89,6 +89,14 @@ struct Scratch
     Writer writer { function, block };
 };
 
+/// The address @p address names after @p evaluation: base + index + displacement.
+uint64_t effectiveOf(isoline::compiler::x86_64::testing::Evaluation const& evaluation,
+                     x64::GuardedAddress const& address)
+{
+    auto const index = address.index ? evaluation.valueOf(*address.index) : 0;
+    return evaluation.valueOf(address.base) + index + static_cast<uint64_t>(address.displacement);
+}
+
 /// The conventions under a System V host.
 CallConventions systemV()
 {
@@ -1100,7 +1108,7 @@ TEST_CASE("Lowering.guardsHoldOnEveryEdgeRow")
                                                       .offset = edge.offset,
                                                       .size = edge.size,
                                                       .spectre = spectre };
-                auto const pointer = edge.indexType == Type::I32 ? x64::checkMemory32(scratch.writer, check)
+                auto const address = edge.indexType == Type::I32 ? x64::checkMemory32(scratch.writer, check)
                                                                  : x64::checkMemory64(scratch.writer, check);
                 auto const evaluation = evaluate(scratch.function,
                                                  scratch.block,
@@ -1112,12 +1120,12 @@ TEST_CASE("Lowering.guardsHoldOnEveryEdgeRow")
                 {
                     CHECK(evaluation.trap == TrapCode::OutOfBoundsMemoryAccess);
                     if (spectre == SpectreGuard::Enabled)
-                        CHECK(evaluation.valueOf(pointer) == 0);
+                        CHECK(effectiveOf(evaluation, address) == 0);
                 }
                 else
                 {
                     CHECK_FALSE(evaluation.trap.has_value());
-                    CHECK(evaluation.valueOf(pointer) == Base + edge.fits);
+                    CHECK(effectiveOf(evaluation, address) == Base + edge.fits);
                 }
             }
     }
@@ -1255,7 +1263,7 @@ TEST_CASE("Lowering.inBoundsAddressTakesWideOffsets")
     auto const index = scratch.writer.general();
     auto const base = scratch.writer.general();
     auto const bound = scratch.writer.general();
-    auto const pointer = x64::checkMemory32(
+    auto const address = x64::checkMemory32(
         scratch.writer,
         x64::MemoryCheck { .index = index, .base = base, .bound = bound, .offset = 0xFFFF'FFF0U, .size = 4 });
     auto const evaluation = evaluate(scratch.function,
@@ -1265,7 +1273,146 @@ TEST_CASE("Lowering.inBoundsAddressTakesWideOffsets")
                                        { std::to_underlying(bound), 0x1'0000'0004U } });
     CHECK(evaluation.misunderstood == 0);
     CHECK_FALSE(evaluation.trap.has_value());
-    CHECK(evaluation.valueOf(pointer) == 0x1000 + 0x1'0000'0000U);
+    CHECK(effectiveOf(evaluation, address) == 0x1000 + 0x1'0000'0000U);
+}
+
+namespace
+{
+/// One access an index-clamped checkMemory guards (intermediate::MemoryClamp::Index).
+struct ClampedShape
+{
+    Type indexType;  ///< The memory's address type.
+    uint64_t offset; ///< The static offset.
+    uint64_t size;   ///< The access's width.
+    uint64_t bound;  ///< The memory's bytes now: its minimum or more.
+};
+
+/// The shapes the index clamp is executed on: every edge row's that a minimum may contain, and the paths of
+/// their own (an offset of 0, past INT32_MAX, past 2^32, a bound past 4 GiB).
+constexpr auto ClampedShapes = std::to_array<ClampedShape>({
+    { Type::I32, 0, 1, 1 },
+    { Type::I32, 0, 4, 65'536 },
+    { Type::I32, 65'532, 4, 65'536 },
+    { Type::I32, 16, 8, 65'536 },
+    { Type::I32, 0x8000'0010U, 4, 0x1'0000'0000U },
+    { Type::I32, 0xFFFF'FFF0U, 4, 0x1'0000'0004U },
+    { Type::I32, 0xFFFF'FFFFU, 8, 0x2'0000'0000U },
+    { Type::I64, 0, 1, 1 },
+    { Type::I64, 0, 8, 8 },
+    { Type::I64, 0, 8, 65'536 },
+    { Type::I64, 12, 4, 0x2'0000 },
+    { Type::I64, 0x9000'0000U, 1, 0x1'0000'0000U },
+    { Type::I64, 0x1'0000'0000U, 8, 0x3'0000'0000U },
+});
+} // namespace
+
+TEST_CASE("Lowering.indexClampStaysWithinTheMinimum")
+{
+    // Every lowering that clamps the index (checkMemory32 and checkMemory64 under MemoryClamp::Index, and
+    // guardAddress moving such an address on, movedOn()), executed past its trap as a mispredicted branch
+    // would run it, on every minimum the clamp may be taken at (offset + size <= minimum <= bound): where the
+    // access fits it reads base + index + offset; where it traps, the access it makes anyway lies within
+    // [base, base + minimum), the guest's own memory.
+    constexpr auto Base = uint64_t { 0x10'0000 };
+    using isoline::compiler::intermediate::MemoryClamp;
+    for (auto const& shape: ClampedShapes)
+    {
+        auto const reach = shape.offset + shape.size;
+        REQUIRE(reach <= shape.bound);
+        auto const indices = std::to_array<uint64_t>({ 0,
+                                                       1,
+                                                       shape.bound - reach,
+                                                       shape.bound - reach + 1,
+                                                       shape.bound,
+                                                       0x7FFF'FFFF,
+                                                       0xFFFF'FFFF,
+                                                       0x1'0000'0000U,
+                                                       0xFFFF'FFFF'0000'0004U,
+                                                       uint64_t { 1 } << 63U,
+                                                       ~uint64_t { 0 } - 3,
+                                                       ~uint64_t { 0 } });
+        for (auto const minimum: { reach, shape.bound })
+        {
+            REQUIRE(isoline::compiler::intermediate::memoryClampOf(shape.offset, shape.size, minimum)
+                    == MemoryClamp::Index);
+            for (auto const indexBits: indices)
+                for (auto const delta: std::views::iota(uint64_t { 0 }, shape.size))
+                {
+                    // The dominated access a guardAddress of delta serves: covered by the check's bytes.
+                    auto const width = shape.size - delta;
+                    INFO("type " << static_cast<int>(shape.indexType) << " offset " << shape.offset
+                                 << " size " << shape.size << " bound " << shape.bound << " minimum "
+                                 << minimum << " index " << indexBits << " delta " << delta);
+                    auto scratch = Scratch {};
+                    auto const index = scratch.writer.general();
+                    auto const base = scratch.writer.general();
+                    auto const bound = scratch.writer.general();
+                    auto const check = x64::MemoryCheck { .index = index,
+                                                          .base = base,
+                                                          .bound = bound,
+                                                          .offset = shape.offset,
+                                                          .size = shape.size,
+                                                          .clamp = MemoryClamp::Index };
+                    auto const checked = shape.indexType == Type::I32
+                                             ? x64::checkMemory32(scratch.writer, check)
+                                             : x64::checkMemory64(scratch.writer, check);
+                    auto const address = delta == 0 ? checked : x64::movedOn(checked, delta);
+                    auto const evaluation = evaluate(scratch.function,
+                                                     scratch.block,
+                                                     { { std::to_underlying(index), indexBits },
+                                                       { std::to_underlying(base), Base },
+                                                       { std::to_underlying(bound), shape.bound } });
+                    CHECK(evaluation.misunderstood == 0);
+                    auto const effective = effectiveOf(evaluation, address);
+                    auto const fits = isoline::compiler::intermediate::guardMemoryAccess(
+                        shape.indexType, indexBits, shape.offset, shape.size, shape.bound);
+                    if (fits)
+                    {
+                        CHECK_FALSE(evaluation.trap.has_value());
+                        CHECK(effective == Base + *fits + delta);
+                    }
+                    else
+                    {
+                        CHECK(evaluation.trap == TrapCode::OutOfBoundsMemoryAccess);
+                        CHECK(effective >= Base);
+                        CHECK(effective - Base <= minimum - width);
+                    }
+                }
+        }
+    }
+}
+
+TEST_CASE("Lowering.indexClampFoldsThePointer")
+{
+    // An index-clamped check makes no pointer of its own: one lea of index + offset, compared against the
+    // bound less the size, which the block makes once per size, and the access reads [base + reach].
+    using isoline::compiler::intermediate::MemoryClamp;
+    auto scratch = Scratch {};
+    auto const index = scratch.writer.general();
+    auto const base = scratch.writer.general();
+    auto const bound = scratch.writer.general();
+    for (auto const offset: { uint64_t { 8 }, uint64_t { 12 } })
+        std::ignore = x64::checkMemory32(scratch.writer,
+                                         x64::MemoryCheck { .index = index,
+                                                            .base = base,
+                                                            .bound = bound,
+                                                            .offset = offset,
+                                                            .size = 4,
+                                                            .clamp = MemoryClamp::Index });
+    auto const names = namesOf(scratch.function, scratch.block);
+    INFO(joined(names));
+    CHECK(names
+          == Names { "Mov32RR",
+                     "Lea64RM",
+                     "Mov32RI",
+                     "Lea64RM",
+                     "Cmp64RR",
+                     "trap-if",
+                     "Cmovcc64RR",
+                     "Lea64RM",
+                     "Cmp64RR",
+                     "trap-if",
+                     "Cmovcc64RR" });
 }
 
 TEST_CASE("Lowering.encodeRefusesWhatTheEncoderRefuses")

@@ -384,6 +384,7 @@ class Writer
     {
         _block = block;
         _clampZero.reset(); // defined in the block left, which need not dominate this one
+        _boundsLess = {};
         _highHalves.clear();
     }
 
@@ -436,6 +437,11 @@ class Writer
     /// the zero is shared; each clamp keeps its own compare and cmov.
     [[nodiscard]] machine::VirtualRegister clampZero() const;
 
+    /// A General register holding @p bound - @p size: what an index-clamped checkMemory compares index +
+    /// offset against (intermediate::MemoryClamp::Index). Made at the block's first such check of @p bound
+    /// and @p size, and shared by the checks after it in the block, as long as its ring holds it.
+    [[nodiscard]] machine::VirtualRegister boundLess(machine::VirtualRegister bound, uint64_t size) const;
+
     /// Names the step countdown the trap sites written from now on store as they trap (trapCountdown); none
     /// once the execution state holds the live one, or the block ends.
     void trapsStore(std::optional<machine::VirtualRegister> countdown) noexcept
@@ -478,6 +484,21 @@ class Writer
     std::optional<machine::VirtualRegister> _trapCountdown {}; ///< What trapsStore() named.
     /// clampZero()'s register in the current block, once materialized: a cache, hence mutable.
     mutable std::optional<machine::VirtualRegister> _clampZero {};
+
+    /// One boundLess() register of the current block.
+    struct BoundLess
+    {
+        machine::VirtualRegister bound {}; ///< The bound it was made from.
+        uint64_t size = 0;                 ///< The size taken off.
+        machine::VirtualRegister reg {};   ///< bound - size.
+    };
+
+    /// How many boundLess() registers a block keeps: one per access width a block's memory accesses mix.
+    static constexpr std::size_t BoundsLessCapacity = 4;
+
+    /// The current block's boundLess() registers, a ring: a cache, hence mutable.
+    mutable std::array<std::optional<BoundLess>, BoundsLessCapacity> _boundsLess {};
+    mutable std::size_t _nextBoundLess = 0; ///< That ring's next slot.
     /// What the block's writes so far left in each register's high half: a record, hence mutable.
     mutable RecentZeroExtensions _highHalves {};
 };
@@ -654,20 +675,50 @@ struct MemoryCheck
     machine::VirtualRegister bound {};            ///< The memory's size in bytes.
     uint64_t offset = 0;                          ///< The access's static offset.
     uint64_t size = 0;                            ///< The access's width in bytes.
-    SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the pointer is clamped.
+    SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the clamp is emitted.
+    /// What the clamp replaces (intermediate::memoryClampOf()); Index only where the access lies within the
+    /// memory's declared minimum, which the caller vouches for.
+    intermediate::MemoryClamp clamp = intermediate::MemoryClamp::Pointer;
+    /// MemoryClamp::Index's bound - size, where the bound's definition made it once for every check of it;
+    /// none for the block's own (Writer::boundLess()).
+    std::optional<machine::VirtualRegister> limit {};
 };
 
-/// checkMemory of a 32-bit memory: the index zero-extended (unless its high half is known Zero), end = index
-/// + offset + size (no overflow in 64 bits), `cmp end, bound; ja trap`, then under SpectreGuard::Enabled
-/// `cmova` replacing the effective pointer base + index + offset by 0. An offset past INT32_MAX takes mov
-/// imm64 + add instead of lea.
-/// @return The guarded pointer.
-[[nodiscard]] machine::VirtualRegister checkMemory32(Writer const& writer, MemoryCheck const& check);
+/// A guarded address as an access reads it: [base + index + displacement], with no index where the guard
+/// left the whole pointer in one register.
+struct GuardedAddress
+{
+    machine::VirtualRegister base {};                 ///< The pointer, or the memory's base.
+    std::optional<machine::VirtualRegister> index {}; ///< MemoryClamp::Index's index + offset, clamped.
+    int64_t displacement = 0;                         ///< What guardAddress moved it on by.
+};
 
-/// checkMemory of a 64-bit memory: end = index + (offset + size) with the carry folded in (cmovb to all
-/// ones), so one `cmp end, bound; ja trap` and one `cmova` cover both the overflow and the bound.
-/// @return The guarded pointer.
-[[nodiscard]] machine::VirtualRegister checkMemory64(Writer const& writer, MemoryCheck const& check);
+/// The memory operand an access of @p address reads.
+[[nodiscard]] machine::MachineOperand addressOperand(Writer const& writer, GuardedAddress const& address);
+
+/// @p address in one register: its base itself where it has no index and no displacement, else a lea.
+[[nodiscard]] machine::VirtualRegister pointerOf(Writer const& writer, GuardedAddress const& address);
+
+/// guardAddress of an index-clamped address (intermediate::MemoryClamp::Index): @p address moved on by
+/// @p delta as a displacement, with no select. The bytes its dominating check covered contain the moved
+/// access (guardCovers()), clamped or not, and so does the minimum that check's clamp was chosen by.
+/// @param delta At most the dominating access's width (guardCovers()).
+[[nodiscard]] GuardedAddress movedOn(GuardedAddress address, uint64_t delta);
+
+/// checkMemory of a 32-bit memory, the index zero-extended (unless its high half is known Zero).
+/// MemoryClamp::Pointer: end = index + offset + size (no overflow in 64 bits), `cmp end, bound; ja trap`,
+/// then under SpectreGuard::Enabled `cmova` replacing the effective pointer base + index + offset by 0; an
+/// offset past INT32_MAX takes mov imm64 + add instead of lea. MemoryClamp::Index: reach = index + offset,
+/// `cmp reach, bound - size; ja trap` (Writer::boundLess()), then under SpectreGuard::Enabled `cmova`
+/// replacing reach by 0, and the address [base + reach].
+/// @return The guarded address.
+[[nodiscard]] GuardedAddress checkMemory32(Writer const& writer, MemoryCheck const& check);
+
+/// checkMemory of a 64-bit memory: the end (MemoryClamp::Pointer: index + offset + size; MemoryClamp::Index:
+/// index + offset, against bound - size) with the carry folded in (cmovb to all ones), so one `cmp; ja
+/// trap` and one `cmova` cover both the overflow and the bound.
+/// @return The guarded address.
+[[nodiscard]] GuardedAddress checkMemory64(Writer const& writer, MemoryCheck const& check);
 
 /// guardAddress: @p address + @p offset, kept 0 when @p address is 0 (test, cmove) under
 /// SpectreGuard::Enabled.

@@ -460,7 +460,8 @@ std::expected<machine::MachineFunction, CompileError> selectFunction(FunctionInp
                                                        .codeIndex = input.codeIndex,
                                                        .importedFunctions = input.importedFunctions,
                                                        .interruption = interruption,
-                                                       .memory = memory };
+                                                       .memory = memory,
+                                                       .memoryMinimumBytes = input.memoryMinimumBytes };
     return translated.and_then([&](intermediate::Function& function) {
         auto passes = optimization::PassContext { .module = input.module,
                                                   .config = input.config,

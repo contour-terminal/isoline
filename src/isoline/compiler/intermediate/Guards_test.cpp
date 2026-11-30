@@ -99,6 +99,41 @@ TEST_CASE("Guards.everyGuardHasItsRow")
     CHECK_FALSE(guardRowOf(Operation::I32Add).has_value());
 }
 
+TEST_CASE("Guards.indexClampOnlyWithinTheMinimum")
+{
+    // The index is clamped exactly where offset + size lie within the memory's minimum, computed without
+    // wrapping, and never where the minimum is unknown; the pointer everywhere else.
+    using isoline::compiler::intermediate::MemoryClamp;
+    using isoline::compiler::intermediate::memoryClampOf;
+    struct Row
+    {
+        uint64_t offset;
+        uint64_t size;
+        std::optional<uint64_t> minimum;
+        MemoryClamp clamp;
+    };
+    constexpr auto All = std::numeric_limits<uint64_t>::max();
+    auto const rows = std::to_array<Row>({
+        { 0, 4, 65'536, MemoryClamp::Index },
+        { 65'532, 4, 65'536, MemoryClamp::Index },
+        { 65'533, 4, 65'536, MemoryClamp::Pointer },
+        { 65'536, 1, 65'536, MemoryClamp::Pointer },
+        { 0, 1, 0, MemoryClamp::Pointer },
+        { 0, 8, 8, MemoryClamp::Index },
+        { 1, 8, 8, MemoryClamp::Pointer },
+        { 0, 4, std::nullopt, MemoryClamp::Pointer },
+        { All - 3, 8, All, MemoryClamp::Pointer },
+        { All - 8, 8, All, MemoryClamp::Index },
+        { All - 7, 8, All, MemoryClamp::Pointer },
+        { 8, All, All, MemoryClamp::Pointer },
+    });
+    for (auto const& row: rows)
+    {
+        INFO("offset " << row.offset << " size " << row.size << " minimum " << row.minimum.value_or(0));
+        CHECK(memoryClampOf(row.offset, row.size, row.minimum) == row.clamp);
+    }
+}
+
 TEST_CASE("Guards.minimumBytesSaturates")
 {
     // At run time, as memoryMinimumBytesOf() calls it per module: an exact product, and a saturated one for a

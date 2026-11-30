@@ -123,16 +123,17 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
     auto const cancellation = CompileCancellation {};
     auto const interruption = CancellationInterruption { cancellation };
     auto const& module = *selected->translated->module;
+    auto const minimums = optimization::memoryMinimumBytesOf(module, selected->translated->memory);
     auto const context =
         machine::SelectionContext { .config = config,
                                     .module = module,
                                     .codeIndex = options.translation.codeIndex,
                                     .importedFunctions = importedFunctionsOf(module.module()),
                                     .interruption = interruption,
-                                    .memory = selected->translated->memory };
+                                    .memory = selected->translated->memory,
+                                    .memoryMinimumBytes = minimums };
     if (options.optimization == Optimization::Passes)
     {
-        auto const minimums = optimization::memoryMinimumBytesOf(module, selected->translated->memory);
         auto passContext =
             optimization::PassContext { .module = module,
                                         .config = config,

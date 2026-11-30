@@ -948,6 +948,67 @@ TEST_CASE("Selector.clampsOfABlockShareOneZero")
     }
 }
 
+TEST_CASE("Selector.indexClampFollowsTheMinimum")
+{
+    // Where an access lies within its memory's declared minimum, its check clamps index + offset and the
+    // access reads [base + reach]: no pointer of its own (intermediate::MemoryClampTable); elsewhere, and in
+    // a memory of minimum 0, the check clamps a pointer the access reads alone. A covered access a dominating
+    // index-clamped check serves moves its address on by a displacement, with no guardAddress select.
+    auto const i32 = isoline::binary::I32;
+    auto const load = [](uint8_t opcode, uint32_t align, uint32_t offset) {
+        return code({ localGet(2), memoryAccess(opcode, align, offset), { 0x1A } });
+    };
+    struct Case
+    {
+        std::string_view name;
+        uint64_t minimumPages; ///< The memory's declared minimum.
+        Bytes body;
+        std::size_t indexed; ///< The accesses read through [base + reach]: each one where MemoryClamp::Index.
+        std::size_t selects; ///< guardAddress's test + cmove pairs.
+    };
+    for (auto const& row: std::to_array<Case>({
+             { "within one page", 1, load(0x28, 2, 8), 1, 0 },
+             { "at the page's end", 1, load(0x28, 2, 65'532), 1, 0 },
+             { "past the page", 1, load(0x28, 2, 65'533), 0, 0 },
+             { "minimum 0", 0, load(0x28, 2, 8), 0, 0 },
+             { "covered, within", 1, code({ load(0x29, 3, 0), load(0x28, 2, 4) }), 2, 0 },
+             { "covered, minimum 0", 0, code({ load(0x29, 3, 0), load(0x28, 2, 4) }), 0, 1 },
+         }))
+    {
+        INFO(row.name);
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType { .params = { i32, i32, i32 }, .results = {} });
+        builder.function(0, {}, row.body);
+        builder.memory(isoline::binary::MemoryType {
+            .limits = isoline::binary::Limits { .min = row.minimumPages,
+                                                .max = std::nullopt,
+                                                .addressType = isoline::binary::AddressType::I32 } });
+        auto const selected = selectOf(
+            builder,
+            SelectionOptions { .optimization = isoline::compiler::x86_64::testing::Optimization::Passes });
+        auto const& function = *selected->function;
+        INFO(joined(namesOf(function)));
+        auto indexed = std::size_t { 0 };
+        auto selects = std::size_t { 0 };
+        for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+            for (auto const instruction: function.instructions(isoline::compiler::machine::BlockId { block }))
+            {
+                auto const opcode = function.instruction(instruction).opcode;
+                if (opcode == isoline::compiler::x86_64::opcodeOf(Mnemonic::Test64RR))
+                    ++selects;
+                if (opcode != isoline::compiler::x86_64::opcodeOf(Mnemonic::Mov32RM)
+                    && opcode != isoline::compiler::x86_64::opcodeOf(Mnemonic::Mov64RM))
+                    continue;
+                auto const& memory =
+                    std::get<isoline::compiler::machine::MemoryOperand>(function.operands(instruction)[1]);
+                if (memory.index.kind == isoline::compiler::machine::RegisterKind::Virtual)
+                    ++indexed;
+            }
+        CHECK(indexed == row.indexed);
+        CHECK(selects == row.selects);
+    }
+}
+
 TEST_CASE("Selector.storesAConstantAsAnImmediate")
 {
     // A store of a constant writes it as the store's immediate (sieve's mov byte ptr [p], 0), so that it

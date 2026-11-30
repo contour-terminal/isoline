@@ -364,6 +364,22 @@ void Writer::emit(Pseudo pseudo, std::initializer_list<MachineOperand> operands)
     emit(pseudo, std::span { operands.begin(), operands.size() });
 }
 
+VirtualRegister Writer::boundLess(VirtualRegister bound, uint64_t size) const
+{
+    auto const found = std::ranges::find_if(_boundsLess, [&](std::optional<BoundLess> const& entry) {
+        return entry && entry->bound == bound && entry->size == size;
+    });
+    if (found != _boundsLess.end())
+        return (*found)->reg;
+    // An access is at most 8 bytes wide (16 with SIMD): its size is a displacement.
+    ISOLINE_INVARIANT(size <= Int32Maximum);
+    auto const reg = general();
+    emit(Mnemonic::Lea64RM, { def(reg), at(bound, -static_cast<int64_t>(size)) });
+    _boundsLess[_nextBoundLess] = BoundLess { .bound = bound, .size = size, .reg = reg };
+    _nextBoundLess = (_nextBoundLess + 1) % BoundsLessCapacity;
+    return reg;
+}
+
 VirtualRegister Writer::clampZero() const
 {
     if (!_clampZero)
@@ -895,10 +911,54 @@ VirtualRegister canonicalizeNan(Writer const& writer, FloatWidth width, VirtualR
     return bitsInFloat(writer, width, bits);
 }
 
-VirtualRegister checkMemory32(Writer const& writer, MemoryCheck const& check)
+MachineOperand addressOperand(Writer const& writer, GuardedAddress const& address)
+{
+    return address.index ? writer.indexed(address.base, *address.index, 1, address.displacement)
+                         : writer.at(address.base, address.displacement);
+}
+
+VirtualRegister pointerOf(Writer const& writer, GuardedAddress const& address)
+{
+    if (!address.index && address.displacement == 0)
+        return address.base;
+    auto const pointer = writer.general();
+    writer.emit(Mnemonic::Lea64RM, { writer.def(pointer), addressOperand(writer, address) });
+    return pointer;
+}
+
+GuardedAddress movedOn(GuardedAddress address, uint64_t delta)
+{
+    ISOLINE_INVARIANT(address.index.has_value());
+    ISOLINE_INVARIANT(delta <= Int32Maximum);
+    address.displacement += static_cast<int64_t>(delta);
+    return address;
+}
+
+namespace
+{
+    /// An index-clamped checkMemory's tail (intermediate::MemoryClamp::Index): `cmp reach, bound - size; ja
+    /// trap`, then under SpectreGuard::Enabled `cmova reach, 0`. The minimum the caller vouched for keeps
+    /// bound - size from wrapping, and a clamped reach leaves the access at the memory's base, size bytes
+    /// the minimum holds.
+    GuardedAddress clampReach(Writer const& writer, MemoryCheck const& check, VirtualRegister reach)
+    {
+        auto const zero =
+            check.spectre == SpectreGuard::Enabled ? std::optional { writer.clampZero() } : std::nullopt;
+        auto const limit = check.limit ? *check.limit : writer.boundLess(check.bound, check.size);
+        writer.emit(Mnemonic::Cmp64RR, { writer.use(reach), writer.use(limit) });
+        trapIf(writer, ConditionCode::Above, TrapCode::OutOfBoundsMemoryAccess);
+        if (zero)
+            conditionalMove(writer, IntegerWidth::Bits64, ConditionCode::Above, reach, *zero);
+        return GuardedAddress { .base = check.base, .index = reach };
+    }
+} // namespace
+
+GuardedAddress checkMemory32(Writer const& writer, MemoryCheck const& check)
 {
     // An I32 index is its low 32 bits, zero-extended (Guards.hpp); index + offset + size < 2^34 never wraps.
     auto const index = zeroExtended(writer, check.index);
+    if (check.clamp == intermediate::MemoryClamp::Index)
+        return clampReach(writer, check, effectiveAddress(writer, index, std::nullopt, check.offset));
     auto const end = effectiveAddress(writer, index, std::nullopt, check.offset + check.size);
     auto const pointer = effectiveAddress(writer, check.base, index, check.offset);
     auto const zero =
@@ -907,11 +967,24 @@ VirtualRegister checkMemory32(Writer const& writer, MemoryCheck const& check)
     trapIf(writer, ConditionCode::Above, TrapCode::OutOfBoundsMemoryAccess);
     if (zero)
         conditionalMove(writer, IntegerWidth::Bits64, ConditionCode::Above, pointer, *zero);
-    return pointer;
+    return GuardedAddress { .base = pointer };
 }
 
-VirtualRegister checkMemory64(Writer const& writer, MemoryCheck const& check)
+GuardedAddress checkMemory64(Writer const& writer, MemoryCheck const& check)
 {
+    if (check.clamp == intermediate::MemoryClamp::Index)
+    {
+        // reach = index + offset, the carry folded in as below: a wrapped reach is all ones, past every
+        // bound - size. An offset within the minimum is below 2^64, so it is never the saturated one.
+        auto const reach = copyInteger(writer, IntegerWidth::Bits64, check.index);
+        if (check.offset != 0)
+        {
+            addConstant(writer, reach, check.offset);
+            auto const allOnes = materializeInteger(writer, IntegerWidth::Bits64, ~uint64_t { 0 });
+            conditionalMove(writer, IntegerWidth::Bits64, ConditionCode::Below, reach, allOnes);
+        }
+        return clampReach(writer, check, reach);
+    }
     auto const pointer = effectiveAddress(writer, check.base, check.index, check.offset);
     // end = index + (offset + size), the carry folded in: a wrapped end becomes all ones, past every bound,
     // so the one compare is the trap's condition and the select's alike (ledger carry to T13 from T6).
@@ -929,7 +1002,7 @@ VirtualRegister checkMemory64(Writer const& writer, MemoryCheck const& check)
     trapIf(writer, ConditionCode::Above, TrapCode::OutOfBoundsMemoryAccess);
     if (zero)
         conditionalMove(writer, IntegerWidth::Bits64, ConditionCode::Above, pointer, *zero);
-    return pointer;
+    return GuardedAddress { .base = pointer };
 }
 
 VirtualRegister guardAddress(Writer const& writer,

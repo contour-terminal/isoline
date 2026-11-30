@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -42,6 +43,43 @@ namespace
     /// How many units of work selection does between polls of its cancellation: each instruction it handles,
     /// and each of its operands and immediates (a switch's targets among them) one more.
     constexpr auto CancellationInterval = uint64_t { 65'536 };
+
+    /// An operand that an operation reads only as an access's address: a guard's address may fold into it,
+    /// [base + index + displacement], without a register of its own (GuardedAddress).
+    struct AddressOperand
+    {
+        Operation operation; ///< The operation.
+        uint8_t operand;     ///< Which of its operands.
+    };
+
+    /// Every operand read only as an address. guardAddress's moves an index-clamped address on by its delta
+    /// (intermediate::MemoryClamp::Index), emitting nothing.
+    constexpr auto AddressOperandTable = std::to_array<AddressOperand>({
+        { .operation = Operation::Load, .operand = 0 },
+        { .operation = Operation::Store, .operand = 0 },
+        { .operation = Operation::GuardAddress, .operand = 0 },
+    });
+
+    /// Whether @p operation reads its operand at @p position only as an address (AddressOperandTable).
+    [[nodiscard]] constexpr bool readsAsAddress(Operation operation, std::size_t position) noexcept
+    {
+        return std::ranges::any_of(AddressOperandTable, [&](AddressOperand const& row) {
+            return row.operation == operation && row.operand == position;
+        });
+    }
+
+    /// The access widths a bound's bound-less registers are made for at its definition (one bit each, by
+    /// log2 of the width): every width a memory access has, SIMD's included.
+    constexpr auto BoundLessWidths = uint8_t { 5 };
+
+    /// The bit of an access of @p size bytes in a bound's widths (FunctionSelection::_boundWidths); 0 for a
+    /// width BoundLessWidths has none for.
+    [[nodiscard]] constexpr uint8_t boundWidthBit(uint64_t size) noexcept
+    {
+        if (!std::has_single_bit(size) || std::countr_zero(size) >= BoundLessWidths)
+            return 0;
+        return static_cast<uint8_t>(1U << static_cast<unsigned>(std::countr_zero(size)));
+    }
 
     /// The width of an integer type.
     [[nodiscard]] constexpr IntegerWidth integerWidthOf(Type type) noexcept
@@ -207,6 +245,12 @@ namespace
             _writer { _machine, machine::BlockId { 0 } },
             _definition(function.valueCount(), intermediate::Unnumbered, &_memory),
             _uses(function.valueCount(), 0, &_memory),
+            _addressUses(function.valueCount(), 0, &_memory),
+            _guardedSlot(function.valueCount(), intermediate::Unnumbered, &_memory),
+            _guarded { &_memory },
+            _boundWidths(function.valueCount(), 0, &_memory),
+            _boundLessSlot(function.valueCount(), intermediate::Unnumbered, &_memory),
+            _boundsLess { &_memory },
             _foldedUses(function.valueCount(), 0, &_memory),
             _registers(function.valueCount(), intermediate::Unnumbered, &_memory),
             _rows(function.instructionCount(), intermediate::Unnumbered, &_memory),
@@ -283,10 +327,17 @@ namespace
                     _barrierBefore[index] = barrier;
                     if (!letsALoadPass(intermediate::effectOf(instruction.operation)))
                         barrier = static_cast<int64_t>(position);
-                    for (auto const value: _function.operands(instruction.operands))
+                    for (auto const [operand, value]:
+                         core::views::enumerate(_function.operands(instruction.operands)))
+                    {
                         ++_uses[std::to_underlying(value)];
+                        if (readsAsAddress(instruction.operation, static_cast<std::size_t>(operand)))
+                            ++_addressUses[std::to_underlying(value)];
+                    }
                     for (auto const result: _function.operands(instruction.results))
                         _definition[std::to_underlying(result)] = index;
+                    if (instruction.operation == Operation::CheckMemory)
+                        noteBoundWidth(index);
                     if (intermediate::isTerminator(instruction.operation))
                     {
                         auto const targets = _function.targets(instruction);
@@ -564,6 +615,95 @@ namespace
             return VirtualRegister { reg };
         }
 
+        /// Defines the result of the guard at @p index as @p address: folded into its accesses, and in a
+        /// register of its own only where a use reads it as more than an address (AddressOperandTable).
+        void defineAddress(uint32_t index, GuardedAddress const& address)
+        {
+            auto const value =
+                std::to_underlying(_function.operands(_function.instruction(index).results)[0]);
+            if (!address.index)
+            {
+                define(index, pointerOf(_writer, address));
+                return;
+            }
+            _guardedSlot[value] = static_cast<uint32_t>(_guarded.size());
+            _guarded.push_back(address);
+            if (_addressUses[value] != _uses[value])
+                define(index, pointerOf(_writer, address));
+        }
+
+        /// Notes the width of the index-clamped checkMemory at @p index on its bound, whose definition then
+        /// makes its bound - size once (BoundLess).
+        void noteBoundWidth(uint32_t index)
+        {
+            auto const operands = operandsOf(index);
+            auto const immediates = immediatesOf(index);
+            if (intermediate::memoryClampOf(immediates[1], immediates[2], memoryMinimumOf(immediates[0]))
+                == intermediate::MemoryClamp::Index)
+                _boundWidths[std::to_underlying(operands[2])] |= boundWidthBit(immediates[2]);
+        }
+
+        /// Makes bound - size in a register of its own for every width _boundWidths notes on @p value, the
+        /// bound @p reg holds, just defined: once per definition rather than once per block that checks it.
+        void makeBoundsLess(ValueId value, VirtualRegister reg)
+        {
+            auto const widths = _boundWidths[std::to_underlying(value)];
+            if (widths == 0)
+                return;
+            auto made = std::array<uint32_t, BoundLessWidths> {};
+            made.fill(intermediate::Unnumbered);
+            for (auto const width: std::views::iota(uint8_t { 0 }, BoundLessWidths))
+            {
+                if ((widths & (1U << width)) == 0)
+                    continue;
+                auto const limit = _writer.general();
+                _writer.emit(Mnemonic::Lea64RM,
+                             { _writer.def(limit), _writer.at(reg, -(int64_t { 1 } << width)) });
+                made[width] = std::to_underlying(limit);
+            }
+            _boundLessSlot[std::to_underlying(value)] = static_cast<uint32_t>(_boundsLess.size());
+            _boundsLess.push_back(made);
+        }
+
+        /// The bound - @p size register @p bound's definition made (makeBoundsLess()), if it made one.
+        [[nodiscard]] std::optional<VirtualRegister> boundLessOf(ValueId bound, uint64_t size) const noexcept
+        {
+            auto const slot = _boundLessSlot[std::to_underlying(bound)];
+            auto const bit = boundWidthBit(size);
+            if (slot == intermediate::Unnumbered || bit == 0)
+                return std::nullopt;
+            auto const reg = _boundsLess[slot][static_cast<std::size_t>(std::countr_zero(bit))];
+            if (reg == intermediate::Unnumbered)
+                return std::nullopt;
+            return VirtualRegister { reg };
+        }
+
+        /// @p memory's declared minimum in bytes, if the context names it.
+        [[nodiscard]] std::optional<uint64_t> memoryMinimumOf(uint64_t memory) const noexcept
+        {
+            auto const minimums = _context.memoryMinimumBytes;
+            if (memory >= minimums.size())
+                return std::nullopt;
+            return minimums[static_cast<std::size_t>(memory)];
+        }
+
+        /// The folded address @p value is, if an index-clamped guard defined it (defineAddress()).
+        [[nodiscard]] std::optional<GuardedAddress> guardedAddressOf(ValueId value) const noexcept
+        {
+            auto const slot = _guardedSlot[std::to_underlying(value)];
+            if (slot == intermediate::Unnumbered)
+                return std::nullopt;
+            return _guarded[slot];
+        }
+
+        /// The memory operand an access through pointer @p value reads.
+        [[nodiscard]] MachineOperand addressOf(ValueId value)
+        {
+            if (auto const address = guardedAddressOf(value))
+                return addressOperand(_writer, *address);
+            return _writer.at(registerOf(value));
+        }
+
         /// Gives @p value the register @p reg, which holds it.
         void bind(ValueId value, VirtualRegister reg)
         {
@@ -572,6 +712,7 @@ namespace
             // its uses, is emitted before every one of them reads it.
             Require(existing == intermediate::Unnumbered);
             existing = std::to_underlying(reg);
+            makeBoundsLess(value, reg);
         }
 
         [[nodiscard]] machine::BlockId blockOf(BlockId block) noexcept
@@ -689,7 +830,7 @@ namespace
         {
             auto const load = definitionOf(operandsOf(index)[position]);
             Require(load.has_value());
-            return _writer.at(registerOf(operandsOf(*load)[0]));
+            return addressOf(operandsOf(*load)[0]);
         }
 
         /// The immediate of a constant operand, as the 32-bit field of an operation on @p type takes it.
@@ -1006,8 +1147,16 @@ namespace
         std::pmr::memory_resource& _memory;
         machine::MachineFunction _machine;
         Writer _writer;
-        std::pmr::vector<uint32_t> _definition;   ///< Per value, its defining instruction, or Unnumbered.
-        std::pmr::vector<uint32_t> _uses;         ///< Per value, its operand uses.
+        std::pmr::vector<uint32_t> _definition;  ///< Per value, its defining instruction, or Unnumbered.
+        std::pmr::vector<uint32_t> _uses;        ///< Per value, its operand uses.
+        std::pmr::vector<uint32_t> _addressUses; ///< Per value, its uses read only as an address.
+        std::pmr::vector<uint32_t>
+            _guardedSlot; ///< Per value, its folded address in _guarded, or Unnumbered.
+        std::pmr::vector<GuardedAddress> _guarded; ///< The folded addresses (defineAddress()).
+        std::pmr::vector<uint8_t> _boundWidths;    ///< Per value, the widths index-clamped checks of it take.
+        std::pmr::vector<uint32_t> _boundLessSlot; ///< Per value, its bound-less registers in _boundsLess.
+        /// The bound-less registers bounds' definitions made, per width (makeBoundsLess()).
+        std::pmr::vector<std::array<uint32_t, BoundLessWidths>> _boundsLess;
         std::pmr::vector<uint32_t> _foldedUses;   ///< Per value, its uses read as immediates.
         std::pmr::vector<uint32_t> _registers;    ///< Per value, its virtual register, or Unnumbered.
         std::pmr::vector<uint32_t> _rows;         ///< Per instruction, its row.
@@ -1280,19 +1429,28 @@ namespace
             }
                 return;
             case EmitterKind::CheckMemory: {
-                auto const check = MemoryCheck { .index = registerOf(operands[0]),
-                                                 .base = registerOf(operands[1]),
-                                                 .bound = registerOf(operands[2]),
-                                                 .offset = immediates[1],
-                                                 .size = immediates[2],
-                                                 .spectre = spectre };
-                define(index,
-                       _function.typeOf(operands[0]) == Type::I32 ? checkMemory32(_writer, check)
-                                                                  : checkMemory64(_writer, check));
+                auto const check =
+                    MemoryCheck { .index = registerOf(operands[0]),
+                                  .base = registerOf(operands[1]),
+                                  .bound = registerOf(operands[2]),
+                                  .offset = immediates[1],
+                                  .size = immediates[2],
+                                  .spectre = spectre,
+                                  .clamp = intermediate::memoryClampOf(
+                                      immediates[1], immediates[2], memoryMinimumOf(immediates[0])),
+                                  .limit = boundLessOf(operands[2], immediates[2]) };
+                defineAddress(index,
+                              _function.typeOf(operands[0]) == Type::I32 ? checkMemory32(_writer, check)
+                                                                         : checkMemory64(_writer, check));
             }
                 return;
             case EmitterKind::GuardAddress:
-                define(index, guardAddress(_writer, registerOf(operands[0]), immediates[0], spectre));
+                // An index-clamped address stays within the bytes its check covered however far guardAddress
+                // moves it (guardCovers()), so it moves on with no select: the delta is a displacement.
+                if (auto const address = guardedAddressOf(operands[0]))
+                    defineAddress(index, movedOn(*address, immediates[0]));
+                else
+                    define(index, guardAddress(_writer, registerOf(operands[0]), immediates[0], spectre));
                 return;
             case EmitterKind::InBoundsAddress:
                 define(index, inBoundsAddress(_writer, registerOf(operands[0]), immediates[1]));
@@ -1308,15 +1466,14 @@ namespace
                 });
                 Require(form != LoadFormTable.end());
                 auto const result = _writer.create(machine::registerClassOf(loaded));
-                _writer.emit(form->form, { _writer.def(result), _writer.at(registerOf(operands[0])) });
+                _writer.emit(form->form, { _writer.def(result), addressOf(operands[0]) });
                 define(index, result);
             }
                 return;
             case EmitterKind::Store: {
                 auto const& form =
                     storeFormOf(_function.typeOf(operands[1]), static_cast<uint8_t>(immediates[1]));
-                _writer.emit(form.form,
-                             { _writer.at(registerOf(operands[0])), _writer.use(registerOf(operands[1])) });
+                _writer.emit(form.form, { addressOf(operands[0]), _writer.use(registerOf(operands[1])) });
             }
                 return;
             case EmitterKind::StoreImmediate: {
@@ -1324,7 +1481,7 @@ namespace
                     storeFormOf(_function.typeOf(operands[1]), static_cast<uint8_t>(immediates[1]));
                 auto const value = storedImmediateOf(form, *constantOf(operands[1]));
                 Require(value.has_value()); // StoredConst matched it
-                _writer.emit(form.immediateForm, { _writer.at(registerOf(operands[0])), immediate(*value) });
+                _writer.emit(form.immediateForm, { addressOf(operands[0]), immediate(*value) });
             }
                 return;
             case EmitterKind::MemoryBase:
