@@ -1717,16 +1717,17 @@ void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<Physical
     auto& assembler = emitter.assembler();
     auto const slow = assembler.label();
     auto const resume = assembler.label();
+    auto const exhausted = assembler.label();
     assembler.emit(Mnemonic::Mov64RM,
                    { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
     assembler.emit(Mnemonic::Cmp8MI, { at(Gpr::Rax), immediate(0) });
     assembler.jumpTo(slow, ConditionCode::NotEqual);
     if (steps)
     {
-        // Tested before it is decremented, so the countdown never wraps.
-        assembler.emit(Mnemonic::Test64RR, { operandOf(*steps), operandOf(*steps) });
-        assembler.jumpTo(slow, ConditionCode::Equal);
-        assembler.emit(Mnemonic::Dec64R, { operandOf(*steps) });
+        // Decremented and tested at once: a countdown of 0 borrows, and its slow path undoes the borrow
+        // before it stores the countdown, so no reader sees it wrap.
+        assembler.emit(Mnemonic::Sub64RI8, { operandOf(*steps), immediate(1) });
+        assembler.jumpTo(exhausted, ConditionCode::Below);
     }
     else
     {
@@ -1741,6 +1742,7 @@ void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<Physical
     emitter.defer(OutOfLinePath { .kind = OutOfLinePath::Kind::PollSlow,
                                   .label = slow,
                                   .resume = resume,
+                                  .exhausted = exhausted,
                                   .instruction = instruction,
                                   .reg = steps });
 }
@@ -1750,6 +1752,11 @@ void pollSlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
     auto& assembler = emitter.assembler();
     auto const operands = emitter.function().operands(path.instruction);
     auto const site = immediateOf(operands[path.reg ? 1 : 0]);
+    if (path.reg)
+    {
+        assembler.bind(path.exhausted);
+        assembler.emit(Mnemonic::Add64RI8, { operandOf(*path.reg), immediate(1) });
+    }
     assembler.bind(path.label);
     auto const stepsLeft = at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft));
     if (path.reg)

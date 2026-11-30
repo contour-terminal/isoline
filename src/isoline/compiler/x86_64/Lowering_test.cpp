@@ -177,13 +177,14 @@ TEST_CASE("Lowering.switchTableClampsTheIndex")
     }
 }
 
-TEST_CASE("Lowering.pollTestsBeforeDecrement")
+TEST_CASE("Lowering.pollCountsDownWithoutWrapping")
 {
     // A loop's back edge polls its countdown in a register: an interrupt (non-zero flag) and an empty
-    // countdown (zero, tested before the decrement) each take the slow path; the entry polls the stored one.
+    // countdown each take the slow path, the empty one found by its decrement's borrow (sub 1, jb), which the
+    // slow path undoes (add 1) before it stores the countdown; the entry polls the stored one.
     auto const names = encodedNamesOf(moduleOf(code({ { 0x03, 0x40 }, localGet(0), { 0x0D, 0x00, 0x0B } })));
     INFO(joined(names));
-    auto const inRegister = Names { "Mov64RM", "Cmp8MI", "Jcc.ne", "Test64RR", "Jcc.e", "Dec64R" };
+    auto const inRegister = Names { "Mov64RM", "Cmp8MI", "Jcc.ne", "Sub64RI8", "Jcc.b" };
     auto const stored =
         Names { "Mov64RM", "Cmp8MI", "Jcc.ne", "Mov64RM", "Test64RR", "Jcc.e", "Dec64R", "Mov64MR" };
     CHECK(findRun(names, inRegister).has_value());
@@ -208,7 +209,8 @@ TEST_CASE("Lowering.pollTestsBeforeDecrement")
     INFO(joined(inBody));
     CHECK(findRun(inBody, stored).has_value());
     CHECK_FALSE(std::ranges::contains(inBody, std::string_view { "Sub32RI8" }));
-    // The slow path stores the countdown, keeps what the host call clobbers but the poll's scratch (System
+    // The slow path undoes an exhausted countdown's borrow (the interrupt's entry is past it), stores the
+    // countdown, keeps what the host call clobbers but the poll's scratch (System
     // V: seven General registers, all sixteen Float ones, those whole), calls PollSlow, leaves on a failed
     // status, restores them and only then reloads the countdown, which may be one of them.
     auto memory = std::pmr::monotonic_buffer_resource {};
@@ -217,7 +219,7 @@ TEST_CASE("Lowering.pollTestsBeforeDecrement")
         kept, isoline::compiler::machine::RegisterClass::Float, &PhysicalRegister::registerClass));
     REQUIRE(kept.size() == 7 + 16);
     REQUIRE(floats == 16);
-    auto slow = Names { "Mov64MR", "Sub64RI" };
+    auto slow = Names { "Add64RI8", "Mov64MR", "Sub64RI" };
     slow.insert(slow.end(), floats, "MovapsMR");
     slow.insert(slow.end(), kept.size() - floats, "Mov64MR");
     slow.insert(slow.end(), { "Mov64RR", "Mov64RR", "Mov64RI", "Mov64RM", "Call64M", "Test64RR", "Jcc.ne" });

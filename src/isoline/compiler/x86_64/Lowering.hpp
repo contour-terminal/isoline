@@ -796,9 +796,11 @@ struct OutOfLinePath
         EntryPoll,   ///< The FunctionEntry poll's slow path, before the frame.
     };
 
-    Kind kind = Kind::TrapSubject;                   ///< Which.
-    machine::CodeLabel label {};                     ///< Where it starts.
-    machine::CodeLabel resume {};                    ///< Where it returns to (PollSlow, HostCall).
+    Kind kind = Kind::TrapSubject; ///< Which.
+    machine::CodeLabel label {};   ///< Where it starts.
+    machine::CodeLabel resume {};  ///< Where it returns to (PollSlow, HostCall).
+    /// PollSlow with a countdown: where an exhausted countdown enters, its borrow undone, before label.
+    machine::CodeLabel exhausted {};
     uint32_t instruction = 0;                        ///< The instruction it belongs to.
     runtime::TrapCode code {};                       ///< TrapSubject: its trap.
     std::optional<machine::PhysicalRegister> reg {}; ///< TrapSubject: the subject; PollSlow: the countdown.
