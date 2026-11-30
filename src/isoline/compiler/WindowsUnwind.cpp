@@ -21,6 +21,14 @@ namespace isoline::compiler
 
 namespace
 {
+    /// What part of a frame one RUNTIME_FUNCTION covers: Windows arm64 splits a frame longer than an .xdata
+    /// header's Function Length holds into fragments ("ARM64 exception handling", "Function fragments").
+    enum class FrameFragment : uint8_t
+    {
+        Prologue,     ///< The frame's start, its prologue with it (the whole frame where it fits one entry).
+        Continuation, ///< Past the prologue: entered with the frame built, a phantom prologue describes it.
+    };
+
     /// UNWIND_INFO's version: 1, no epilogue codes.
     constexpr auto UnwindInfoVersion = uint8_t { 1 };
 
@@ -56,8 +64,10 @@ namespace
 
     /// The x64 UNWIND_INFO of @p frame, padded to a whole number of DWORDs.
     [[nodiscard]] std::vector<std::byte> x64UnwindInfoOf(FrameDescription const& frame,
-                                                         std::span<UnwindRecord const> records)
+                                                         std::span<UnwindRecord const> records,
+                                                         FrameFragment /*fragment*/)
     {
+        // x64 frames are never split (WindowsUnwindFormats): every one is its own Prologue fragment.
         Require(frame.prologueBytes <= std::numeric_limits<uint8_t>::max());
         auto framePointer = std::optional<UnwindRecord> {};
         auto slots = std::vector<UnwindSlot> {};
@@ -157,21 +167,24 @@ namespace
     }
 
     /// The arm64 .xdata record of @p frame: its header, no epilogue scope, and its codes, padded to a whole
-    /// number of words with nops.
+    /// number of words with nops. A Continuation fragment's codes are its frame's phantom prologue.
     [[nodiscard]] std::vector<std::byte> arm64UnwindInfoOf(FrameDescription const& frame,
-                                                           std::span<UnwindRecord const> records)
+                                                           std::span<UnwindRecord const> records,
+                                                           FrameFragment fragment)
     {
         Require(frame.functionBytes % Arm64InstructionBytes == 0);
         Require(frame.functionBytes / Arm64InstructionBytes <= MaximumArm64FunctionWords);
         Require(frame.prologueBytes % Arm64InstructionBytes == 0);
         auto codes = std::vector<std::byte> {};
-        if (frame.prologueBytes == 0 && !records.empty())
+        if (!records.empty() && (fragment == FrameFragment::Continuation || frame.prologueBytes == 0))
         {
-            // Built before the range: a phantom prologue, which the leading end_c gives no instructions.
+            // Built before the range (a fragment past its frame's prologue, or a range entered with its frame
+            // built): a phantom prologue, which the leading end_c gives no instructions. A nop instruction
+            // describes nothing, so the phantom has none.
             codes.push_back(Arm64UnwindEndChained);
             for (auto const& record: records | std::views::reverse)
             {
-                Require(record.prologueOffset == 0);
+                Require(fragment == FrameFragment::Continuation || record.prologueOffset == 0);
                 appendArm64Code(codes, record);
             }
         }
@@ -216,15 +229,33 @@ namespace
     struct WindowsUnwindFormatRow
     {
         platform::Architecture architecture = platform::Architecture::X64; ///< The architecture.
-        /// Its blob of a frame and the frame's records.
-        std::vector<std::byte> (*blobOf)(FrameDescription const&, std::span<UnwindRecord const>) = nullptr;
+        /// Its blob of a fragment of a frame and the frame's records.
+        std::vector<std::byte> (*blobOf)(FrameDescription const&,
+                                         std::span<UnwindRecord const>,
+                                         FrameFragment) = nullptr;
+        /// The most bytes one RUNTIME_FUNCTION covers; a longer frame is split into fragments.
+        uint32_t maximumFragmentBytes = std::numeric_limits<uint32_t>::max();
     };
 
-    /// Every Windows architecture's format.
+    /// Every Windows architecture's format: x64's entry holds a 32-bit EndAddress, arm64's .xdata header an
+    /// 18-bit Function Length in instructions.
     constexpr auto WindowsUnwindFormats = std::to_array<WindowsUnwindFormatRow>({
-        { .architecture = platform::Architecture::X64, .blobOf = &x64UnwindInfoOf },
-        { .architecture = platform::Architecture::Arm64, .blobOf = &arm64UnwindInfoOf },
+        { .architecture = platform::Architecture::X64,
+          .blobOf = &x64UnwindInfoOf,
+          .maximumFragmentBytes = std::numeric_limits<uint32_t>::max() },
+        { .architecture = platform::Architecture::Arm64,
+          .blobOf = &arm64UnwindInfoOf,
+          .maximumFragmentBytes = MaximumArm64FunctionWords * Arm64InstructionBytes },
     });
+
+    /// Whether @p frame signs its return address exactly when one of its @p records is the signing
+    /// instruction: the flag names the key, the record the instruction an unwinder strips after.
+    [[nodiscard]] bool signingAgrees(FrameDescription const& frame, std::span<UnwindRecord const> records)
+    {
+        auto const signingRecords =
+            std::ranges::count(records, UnwindOperation::SignReturnAddress, &UnwindRecord::operation);
+        return signingRecords == (frame.signing == ReturnAddressSigning::None ? 0 : 1);
+    }
 
     /// Writes @p value at @p offset of @p bytes, least significant byte first.
     void putWord(std::span<std::byte> bytes, uint32_t offset, uint32_t value)
@@ -246,6 +277,8 @@ std::vector<std::byte> encodeWindowsUnwindInfo(platform::Architecture architectu
     auto const entry = platform::functionEntryLayoutOf(architecture);
     auto blobs = std::vector<std::byte> {};
     auto blobOffsets = std::vector<uint32_t> {};
+    auto fragments = std::vector<FrameDescription> {};
+    fragments.reserve(frames.size());
     blobOffsets.reserve(frames.size());
     auto previousEnd = uint64_t { 0 };
     for (auto const& frame: frames)
@@ -253,14 +286,29 @@ std::vector<std::byte> encodeWindowsUnwindInfo(platform::Architecture architectu
         Require(frame.functionBytes != 0 && frame.functionOffset >= previousEnd);
         previousEnd = uint64_t { frame.functionOffset } + frame.functionBytes;
         Require(uint64_t { frame.firstRecord } + frame.recordCount <= records.size());
-        blobOffsets.push_back(static_cast<uint32_t>(blobs.size()));
-        auto const info = format->blobOf(frame, records.subspan(frame.firstRecord, frame.recordCount));
-        blobs.insert(blobs.end(), info.begin(), info.end());
+        auto const own = records.subspan(frame.firstRecord, frame.recordCount);
+        Require(signingAgrees(frame, own));
+        // One entry per fragment: the first holds the prologue, each later one a phantom prologue.
+        auto const maximum = uint64_t { format->maximumFragmentBytes };
+        auto const fragmentCount = static_cast<uint32_t>((frame.functionBytes + maximum - 1) / maximum);
+        for (auto const index: std::views::iota(uint32_t { 0 }, fragmentCount))
+        {
+            auto const start = static_cast<uint32_t>(index * maximum);
+            auto fragment = frame;
+            fragment.functionOffset += start;
+            fragment.functionBytes =
+                static_cast<uint32_t>(std::min(maximum, uint64_t { frame.functionBytes - start }));
+            fragments.push_back(fragment);
+            blobOffsets.push_back(static_cast<uint32_t>(blobs.size()));
+            auto const info = format->blobOf(
+                fragment, own, index == 0 ? FrameFragment::Prologue : FrameFragment::Continuation);
+            blobs.insert(blobs.end(), info.begin(), info.end());
+        }
     }
-    auto const entriesBytes = uint64_t { entry.bytes } * frames.size();
+    auto const entriesBytes = uint64_t { entry.bytes } * fragments.size();
     Require(uint64_t { tableOffset } + entriesBytes + blobs.size() <= std::numeric_limits<uint32_t>::max());
     auto bytes = std::vector<std::byte>(static_cast<std::size_t>(entriesBytes));
-    for (auto const [index, frame]: core::views::enumerate(frames))
+    for (auto const [index, frame]: core::views::enumerate(fragments))
     {
         auto const at =
             std::span { bytes }.subspan(static_cast<std::size_t>(index) * entry.bytes, entry.bytes);

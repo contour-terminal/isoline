@@ -9,8 +9,13 @@
 // RUNTIME_FUNCTIONs and unwind blobs (WindowsUnwind.hpp); POSIX registers none, its walkers follow the
 // frame-pointer chain. Position independent: every offset is into CompiledCode::code.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
+#include <utility>
+
+#include <isoline/meta/EnumRows.hpp>
 
 namespace isoline::compiler
 {
@@ -41,7 +46,8 @@ enum class UnwindOperation : uint8_t
     SaveFloatPair,
     /// arm64 `sub sp, sp, #size`, size a multiple of 16 (alloc_s, alloc_m or alloc_l by its size).
     AllocateStack,
-    /// arm64 `paciasp`: lr signed (pac_sign_lr, which makes Windows' unwinder strip the reloaded lr).
+    /// arm64 `paciasp` or `pacibsp` (the frame's ReturnAddressSigning names the key): lr signed (pac_sign_lr,
+    /// which makes Windows' unwinder strip the reloaded lr). Present exactly when the frame signs.
     SignReturnAddress,
 };
 
@@ -56,7 +62,48 @@ enum class ReturnAddressSigning : uint8_t
 {
     None,           ///< It does not (every x86-64 frame).
     KeyASpModifier, ///< `paciasp`: key A, the stack pointer as the modifier.
+    KeyBSpModifier, ///< `pacibsp`: key B, the stack pointer as the modifier (Windows' pac_sign_lr).
 };
+
+/// The last ReturnAddressSigning enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastReturnAddressSigning = ReturnAddressSigning::KeyBSpModifier;
+
+/// One ReturnAddressSigning: the arm64 instructions that sign the return address in the prologue and
+/// authenticate it before the return. Every unwinder strips the reloaded lr (`xpaclri`), which removes a code
+/// of either key, so the unwind tables do not depend on the key.
+struct ReturnAddressSigningRow
+{
+    ReturnAddressSigning signing = ReturnAddressSigning::None; ///< The signing; equal to its index.
+    std::string_view name;                                     ///< Its name, for diagnostics.
+    uint32_t signInstruction = 0; ///< The prologue's first instruction (a HINT); 0 where nothing signs.
+    uint32_t authenticateInstruction = 0; ///< The instruction before `ret` (a HINT); 0 where nothing signs.
+};
+
+/// Every ReturnAddressSigning, at its enumerator's index: HINT #25/#29 (key A), HINT #27/#31 (key B), which
+/// execute as NOPs on a processor without pointer authentication.
+inline constexpr auto ReturnAddressSigningTable = std::to_array<ReturnAddressSigningRow>({
+    { .signing = ReturnAddressSigning::None, .name = "none" },
+    { .signing = ReturnAddressSigning::KeyASpModifier,
+      .name = "key-a-sp",
+      .signInstruction = 0xd503'233f,           // paciasp
+      .authenticateInstruction = 0xd503'23bf }, // autiasp
+    { .signing = ReturnAddressSigning::KeyBSpModifier,
+      .name = "key-b-sp",
+      .signInstruction = 0xd503'237f,           // pacibsp
+      .authenticateInstruction = 0xd503'23ff }, // autibsp
+});
+
+static_assert(meta::firstMisplacedRow<LastReturnAddressSigning>(ReturnAddressSigningTable,
+                                                                &ReturnAddressSigningRow::signing)
+                  == meta::NoMisplacedRow,
+              "ReturnAddressSigningTable has one row per enumerator, at its index");
+
+/// The row of @p signing.
+[[nodiscard]] constexpr ReturnAddressSigningRow const& returnAddressSigningRow(
+    ReturnAddressSigning signing) noexcept
+{
+    return ReturnAddressSigningTable[std::to_underlying(signing)];
+}
 
 /// The largest allocation x86-64's AllocateSmall describes: Windows' UWOP_ALLOC_SMALL holds 8 to 128 bytes.
 inline constexpr auto AllocateSmallLimit = uint32_t { 128 };

@@ -64,3 +64,33 @@ is the same reliance Wasmtime and V8 have on x86-64.
 through to the kernel. `InstructionCache.sealedOnOneThreadRunsOnEight` passes under
 `valgrind --tool=callgrind` (the `linux-arm64-clang` CI job), so a callgrind run can execute compiled code
 on arm64.
+
+## Unwind tables
+
+Windows is the one system whose unwinders need a table for generated code: every other row walks the
+frame-pointer chain. `compiler::encodeWindowsUnwindInfo` turns each `FrameDescription` and its records into
+`RUNTIME_FUNCTION` entries and unwind blobs, which `RtlAddFunctionTable` registers. On arm64 the blob is a
+full `.xdata` record, never packed `.pdata`, with these properties:
+
+- **Prologue only, no epilogue scopes.** A `FrameDescription` records the prologue, so every `.xdata`
+  record has Epilog Count 0. An unwind that starts at a call, a fault in the body or an exception is exact.
+  An asynchronous one that stops *inside an epilogue* is not: a debugger that breaks there, or a sampling
+  profiler whose sample lands there, sees a wrong caller frame, because the unwinder replays the whole
+  prologue over a frame that is already half undone. Exact epilogue unwinding needs epilogue records,
+  which P6's prologue and epilogue emitter owns.
+- **`sp` never moves in the body.** The codes describe the frame as the prologue leaves it. A push, a
+  dynamic allocation or any other change of `sp` between the prologue and the epilogue would make every
+  unwind from there wrong.
+- **Stack probes go through a call.** A frame of a page (4 KiB) or more touches each page, top down, before
+  it moves `sp`, so that no store skips Windows' guard page. The prologue does it as Microsoft's own
+  compilers do, with `mov x15, #bytes / 16; bl <probe>` before the `sub sp`: two instructions the codes
+  describe as `nop`s. An inline probe loop in the prologue cannot be described.
+- **Frames past 2^18 instructions are split.** An `.xdata` header counts at most 2^18 − 1 instructions, so a
+  longer range takes one entry per fragment: the first holds the prologue, each later one starts with
+  `end_c` and the same codes as a phantom prologue.
+- **Signed return addresses.** A frame that signs its return address has a `SignReturnAddress` record
+  exactly when its `FrameDescription::signing` says so, and the encoder refuses a mismatch. The record
+  becomes `pac_sign_lr`, after which the unwinder strips the reloaded `lr` with `xpaclri`. That works for
+  either key. Windows signs with key B (`pacibsp`/`autibsp`, `ReturnAddressSigning::KeyBSpModifier`),
+  which is what Microsoft documents for `pac_sign_lr`. Every frame-pointer walker on the other systems
+  strips the saved `lr` the same way before it uses it.

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <array>
@@ -412,11 +413,47 @@ TEST_CASE("WindowsUnwind.arm64SignedFrameEmitsPacSignLr")
                                       record.operation,
                                       record.registerNumber,
                                       record.size));
-    auto const codes = arm64CodesOf(arm64TableOf(records, 0x110, ReturnAddressSigning::KeyASpModifier));
+    // Either key: the unwinder strips the reloaded lr with xpaclri, which removes a code of either, so the
+    // table does not name the key (Windows signs with key B, pacibsp).
+    auto const signing = GENERATE(ReturnAddressSigning::KeyASpModifier, ReturnAddressSigning::KeyBSpModifier);
+    CAPTURE(isoline::compiler::returnAddressSigningRow(signing).name);
+    auto const codes = arm64CodesOf(arm64TableOf(records, 0x110, signing));
     CHECK(codes == bytesOf({ 0xe1, 0xc8, 0x1e, 0xd8, 0x1c, 0x9f, 0xfc, 0xe4 }));
-    // Without the record, no pac_sign_lr: the signing flag alone encodes nothing.
-    CHECK(arm64CodesOf(arm64TableOf(documentedPrologue(), 0x110, ReturnAddressSigning::KeyASpModifier))
-          == bytesOf({ 0xe1, 0xc8, 0x1e, 0xd8, 0x1c, 0x9f, 0xe4, 0xe3 }));
+}
+
+TEST_CASE("WindowsUnwind.arm64OversizedFrameSplitsIntoFragments")
+{
+    // An .xdata header's Function Length holds 2^18 − 1 instructions: a longer frame takes one entry per
+    // fragment ("Function fragments"). The first holds the prologue's codes; each later one, entered with the
+    // frame built, end_c and the same codes as a phantom prologue (no nops: they describe nothing).
+    constexpr auto MaximumFragmentBytes = ((uint32_t { 1 } << 18) - 1) * 4;
+    auto records = std::vector { arm64Record(4, UnwindOperation::SignReturnAddress, 0, 0) };
+    records.push_back(arm64Record(8, UnwindOperation::SaveFramePointerPair, X29, 32));
+    records.push_back(arm64Record(16, UnwindOperation::SetFramePointer, X29, 0)); // a nop at 12
+    auto const functionBytes = (2 * MaximumFragmentBytes) + 0x20;
+    auto const table = arm64TableOf(records, functionBytes, ReturnAddressSigning::KeyBSpModifier);
+    // Three 8-byte entries, then three .xdata records of a header and two code words each.
+    REQUIRE(table.size() == (3 * 8) + (3 * 12));
+    auto const xdataAt = [&](std::size_t index) {
+        auto const at = table.begin() + 24 + static_cast<std::ptrdiff_t>(12 * index);
+        return std::vector<std::byte>(at, at + 12);
+    };
+    auto const lengths = std::array { MaximumFragmentBytes, MaximumFragmentBytes, uint32_t { 0x20 } };
+    for (auto const index: { std::size_t { 0 }, std::size_t { 1 }, std::size_t { 2 } })
+    {
+        CAPTURE(index);
+        CHECK(wordAt(table, 8 * index) == 0x40 + (index * MaximumFragmentBytes));
+        CHECK(wordAt(table, (8 * index) + 4) == 0x200 + 24 + (12 * index));
+        CHECK(wordAt(xdataAt(index), 0) == ((lengths.at(index) / 4) | (2U << 27)));
+    }
+    // set_fp e1, the nop at 12 e3, save_fplr_x 32 (Z = 3) 83, pac_sign_lr fc, end e4.
+    auto const codesAt = [&](std::size_t index) {
+        auto const xdata = xdataAt(index);
+        return std::vector<std::byte>(xdata.begin() + 4, xdata.end());
+    };
+    CHECK(codesAt(0) == bytesOf({ 0xe1, 0xe3, 0x83, 0xfc, 0xe4, 0xe3, 0xe3, 0xe3 }));
+    CHECK(codesAt(1) == bytesOf({ 0xe5, 0xe1, 0x83, 0xfc, 0xe4, 0xe3, 0xe3, 0xe3 }));
+    CHECK(codesAt(2) == codesAt(1));
 }
 
 TEST_CASE("WindowsUnwind.arm64LargeFrameForms")
@@ -528,5 +565,23 @@ TEST_CASE("Contract.WindowsUnwind.arm64OperationHasItsCode", "[.contract]")
     auto const records = std::vector<UnwindRecord> { arm64Record(4, UnwindOperation::PushNonvolatile, 3, 0) };
     isoline::runtime::testing::endAtContractViolation();
     std::ignore = arm64TableOf(records, 0x110);
+    FAIL("SURVIVED");
+}
+
+TEST_CASE("Contract.WindowsUnwind.signedFrameWithoutItsSigningRecord", "[.contract]")
+{
+    // Refused: a frame that says it signs, but whose records never name the signing instruction.
+    isoline::runtime::testing::endAtContractViolation();
+    std::ignore = arm64TableOf(documentedPrologue(), 0x110, ReturnAddressSigning::KeyBSpModifier);
+    FAIL("SURVIVED");
+}
+
+TEST_CASE("Contract.WindowsUnwind.signingRecordInAnUnsignedFrame", "[.contract]")
+{
+    // Refused: a signing instruction in a frame that says it does not sign, and so names no key.
+    auto const records = std::vector { arm64Record(4, UnwindOperation::SignReturnAddress, 0, 0),
+                                       arm64Record(8, UnwindOperation::SaveFramePointerPair, X29, 32) };
+    isoline::runtime::testing::endAtContractViolation();
+    std::ignore = arm64TableOf(records, 0x110, ReturnAddressSigning::None);
     FAIL("SURVIVED");
 }

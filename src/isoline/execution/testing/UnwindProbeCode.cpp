@@ -2,10 +2,12 @@
 #include <isoline/execution/testing/UnwindProbeCode.hpp>
 
 #include <core/Assert.hpp>
+#include <core/Utils.hpp>
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <utility>
@@ -93,8 +95,23 @@ namespace
         constexpr auto MovX29Sp = uint32_t { 0x9100'03fd };     ///< mov x29, sp
         constexpr auto MovX0X29 = uint32_t { 0xaa1d'03e0 };     ///< mov x0, x29
         constexpr auto Ret = uint32_t { 0xd65f'03c0 };          ///< ret
-        constexpr auto Paciasp = uint32_t { 0xd503'233f };      ///< paciasp
-        constexpr auto Autiasp = uint32_t { 0xd503'23bf };      ///< autiasp
+        constexpr auto Xpaclri = uint32_t { 0xd503'20ff };      ///< xpaclri (HINT #7)
+        constexpr auto MovX16X30 = uint32_t { 0xaa1e'03f0 };    ///< mov x16, x30
+        constexpr auto MovX30X0 = uint32_t { 0xaa00'03fe };     ///< mov x30, x0
+        constexpr auto MovX0X30 = uint32_t { 0xaa1e'03e0 };     ///< mov x0, x30
+        constexpr auto MovX30X16 = uint32_t { 0xaa10'03fe };    ///< mov x30, x16
+        constexpr auto LslX16X15By4 = uint32_t { 0xd37c'edf0 }; ///< lsl x16, x15, #4
+        constexpr auto MovX17Sp = uint32_t { 0x9100'03f1 };     ///< mov x17, sp
+        constexpr auto SubX17Page = uint32_t { 0xd140'0631 };   ///< sub x17, x17, #1, lsl #12
+        constexpr auto SubsX16Page = uint32_t { 0xf140'0610 };  ///< subs x16, x16, #1, lsl #12
+        constexpr auto LdrXzrX17 = uint32_t { 0xf940'023f };    ///< ldr xzr, [x17]
+        constexpr auto BgtBack3 = uint32_t { 0x54ff'ffac };     ///< b.gt .-12
+
+        /// bl .+@p distance (a multiple of 4, within ±128 MiB).
+        [[nodiscard]] constexpr uint32_t bl(int64_t distance) noexcept
+        {
+            return 0x9400'0000 | (static_cast<uint32_t>(distance / 4) & 0x03ff'ffffU);
+        }
 
         /// blr x<target>.
         [[nodiscard]] constexpr uint32_t blr(uint32_t target) noexcept
@@ -246,6 +263,20 @@ namespace
                                             .signing = signing };
     }
 
+    /// The frame of a leaf: no prologue, no records, the return address in lr throughout.
+    [[nodiscard]] compiler::FrameDescription leafFrameOf(Function const& function, uint32_t firstRecord)
+    {
+        return compiler::FrameDescription { .functionOffset = function.start(),
+                                            .functionBytes = function.offset(),
+                                            .prologueBytes = 0,
+                                            .firstRecord = firstRecord,
+                                            .recordCount = 0,
+                                            .signing = compiler::ReturnAddressSigning::None };
+    }
+
+    /// The register a stack probe takes its allocation in, in 16-byte units (Windows' __chkstk convention).
+    constexpr auto ProbeSizeRegister = uint32_t { 15 };
+
     /// Pads @p code with zeros to a multiple of @p alignment.
     void align(std::vector<std::byte>& code, std::size_t alignment)
     {
@@ -275,10 +306,21 @@ UnwindProbeCode unwindProbeCodeOf(UnwindProbeRow const& row)
     // probe(x0 context, x1 capture).
     auto const probeRecords = static_cast<uint32_t>(probe.records.size());
     auto callee = Function { probe.code, probe.records, 1 };
+    auto const& signing = compiler::returnAddressSigningRow(row.signing);
     auto const signs = row.signing != compiler::ReturnAddressSigning::None;
     if (signs)
-        callee.prologue(a64::Paciasp, UnwindOperation::SignReturnAddress, 0, 0);
+        callee.prologue(signing.signInstruction, UnwindOperation::SignReturnAddress, 0, 0);
     emitPrologue(callee, ProbeSaveBytes, ProbePairs);
+    // A frame of a page or more touches each page first, top down, through a call (Windows arm64 prologues
+    // probe only through one): no store below sp skips the guard page. Its two instructions are nop codes.
+    auto stackProbeCall = std::optional<uint32_t> {};
+    if (probesTheStack(row.allocation))
+    {
+        Require(row.allocation % StackProbePageBytes == 0 && row.allocation / 16 <= 0xffffU);
+        callee.emit(a64::movz(ProbeSizeRegister, row.allocation / 16, 0));
+        stackProbeCall = callee.start() + callee.offset();
+        callee.emit(0); // bl stackProbe, patched once it is placed.
+    }
     callee.prologue(
         a64::adjustSp(a64::SubSp, row.allocation), UnwindOperation::AllocateStack, Sp, row.allocation);
     for (auto const& pair: ProbePairs)
@@ -290,10 +332,39 @@ UnwindProbeCode unwindProbeCodeOf(UnwindProbeRow const& row)
     callee.emit(a64::adjustSp(a64::AddSp, row.allocation));
     emitEpilogue(callee, ProbeSaveBytes, ProbePairs);
     if (signs)
-        callee.emit(a64::Autiasp);
+        callee.emit(signing.authenticateInstruction);
     callee.emit(a64::Ret);
     probe.frames.push_back(frameOf(callee, probe.records, probeRecords, row.signing));
     probe.probeOffset = callee.start();
+    align(probe.code, 16);
+    // stackProbe(x15 allocation / 16): touches sp − 4096, sp − 8192, … down to sp − allocation; a leaf.
+    auto const leafRecords = static_cast<uint32_t>(probe.records.size());
+    auto stackProbe = Function { probe.code, probe.records, 2 };
+    for (auto const word: { a64::LslX16X15By4,
+                            a64::MovX17Sp,
+                            a64::SubX17Page,
+                            a64::SubsX16Page,
+                            a64::LdrXzrX17,
+                            a64::BgtBack3,
+                            a64::Ret })
+        stackProbe.emit(word);
+    probe.frames.push_back(leafFrameOf(stackProbe, leafRecords));
+    probe.stackProbeOffset = stackProbe.start();
+    if (stackProbeCall)
+    {
+        auto const call = a64::bl(int64_t { probe.stackProbeOffset } - int64_t { *stackProbeCall });
+        for (auto const [index, shift]: core::views::enumerate(std::array { 0U, 8U, 16U, 24U }))
+            probe.code[*stackProbeCall + static_cast<std::size_t>(index)] =
+                static_cast<std::byte>((call >> shift) & 0xffU);
+    }
+    align(probe.code, 16);
+    // strip(x0 address): x0 with its pointer authentication code removed, by xpaclri on lr; a leaf.
+    auto strip = Function { probe.code, probe.records, 3 };
+    for (auto const word:
+         { a64::MovX16X30, a64::MovX30X0, a64::Xpaclri, a64::MovX0X30, a64::MovX30X16, a64::Ret })
+        strip.emit(word);
+    probe.frames.push_back(leafFrameOf(strip, leafRecords));
+    probe.stripOffset = strip.start();
     // The Windows arm64 unwind table, after the code: data elsewhere, which nothing reads.
     align(probe.code, compiler::UnwindTableAlignment);
     probe.unwindTableOffset = static_cast<uint32_t>(probe.code.size());
@@ -306,7 +377,7 @@ UnwindProbeCode unwindProbeCodeOf(UnwindProbeRow const& row)
 SealedUnwindProbe::SealedUnwindProbe(UnwindProbeCode code): _code { std::move(code) }
 {
     auto const bytes = std::span<std::byte const> { _code.code };
-    auto const callTargets = std::array { _code.outerOffset };
+    auto const callTargets = std::array { _code.outerOffset, _code.stripOffset };
     auto sealed = systemCodeMemory().seal(SealRequest {
         .code = bytes, .callTargets = callTargets, .unwindTable = bytes.subspan(_code.unwindTableOffset) });
     Require(sealed.has_value());
@@ -324,16 +395,10 @@ void SealedUnwindProbe::run(void (*capture)(void* framePointer), void* context) 
     outer(context, capture, reinterpret_cast<void const*>(addressOf(_code.probeOffset)));
 }
 
-uint64_t strippedReturnAddress(uint64_t address) noexcept
+uint64_t SealedUnwindProbe::strippedReturnAddress(uint64_t address) const
 {
-#if defined(__aarch64__) && !defined(_MSC_VER)
-    // xpaclri (hint #7, a NOP before Armv8.3) strips lr in place.
-    auto stripped = uint64_t { 0 };
-    asm("mov x30, %1\n\thint #7\n\tmov %0, x30" : "=r"(stripped) : "r"(address) : "x30");
-    return stripped;
-#else
-    return address;
-#endif
+    auto const strip = reinterpret_cast<UnwindProbeStrip>(addressOf(_code.stripOffset));
+    return strip(address);
 }
 
 } // namespace isoline::execution::testing

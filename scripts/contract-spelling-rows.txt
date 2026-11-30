@@ -161,7 +161,7 @@ compiler/WindowsUnwind.cpp | appendCode | 4 | allocates (std::bad_alloc reaches 
 compiler/WindowsUnwind.cpp | x64UnwindInfoOf | 7 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/WindowsUnwind.cpp | appendArm64Code | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/WindowsUnwind.cpp | arm64UnwindInfoOf | 6 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/WindowsUnwind.cpp | encodeWindowsUnwindInfo | 5 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/WindowsUnwind.cpp | encodeWindowsUnwindInfo | 6 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Dominators.cpp | ControlFlowGraph::ControlFlowGraph | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Function.cpp | Function::removeBlocks | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Function.cpp | Function::compact | 3 | allocates (std::bad_alloc reaches the P17 boundary)
