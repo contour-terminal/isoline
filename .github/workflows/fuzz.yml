@@ -9,6 +9,10 @@ name: Fuzz
 on:
   # A campaign before this workflow reaches the default branch, where a dispatch needs it: a push of a branch
   # fuzz/<anything>/<run> fuzzes that run on arm64 for two hours in four processes (the dispatch's defaults).
+  # A process's resident memory grows with its corpus (libFuzzer's per-input records under ASan: the
+  # differential target's lane 2 passed 2 GB after 20 minutes on arm64, and grows alike on x86-64, while a
+  # replay of the same corpus outside libFuzzer stays near 600 MB), so a campaign allows more than the
+  # smoke's 2 GB; -malloc_limit_mb keeps any single allocation at 2 GB.
   push:
     branches: ["fuzz/**"]
   workflow_call:
@@ -29,6 +33,10 @@ on:
         description: "The runs to fuzz, by name (the table below), separated by commas; all for every run"
         type: string
         default: all
+      rss-mb:
+        description: "Each process's resident-memory limit (-rss_limit_mb); a single allocation stays limited to 2048"
+        type: number
+        default: 2048
   workflow_dispatch:
     inputs:
       runner:
@@ -48,6 +56,10 @@ on:
         description: "The runs to fuzz, by name (differential, differential-production, compile, load, text, disassembler), separated by commas; all for every run"
         type: string
         default: differential
+      rss-mb:
+        description: "Each process's resident-memory limit (-rss_limit_mb); a single allocation stays limited to 2048"
+        type: number
+        default: 3584
 
 permissions:
   contents: read
@@ -101,6 +113,7 @@ jobs:
           SECONDS_PER_PROCESS: ${{ inputs.seconds || 7200 }}
           PROCESSES: ${{ inputs.processes || 4 }}
           RUNS: ${{ inputs.runs }}
+          RSS_MB: ${{ inputs.rss-mb || 3584 }}
         run: |
           # A push of fuzz/<anything>/<run> names its run last.
           if [ -z "$RUNS" ]; then RUNS="${GITHUB_REF_NAME##*/}"; fi
@@ -124,7 +137,7 @@ jobs:
             if [ "$inputs" = text ]; then extra=(tests/differential/edges); fi
             for process in $(seq 1 "$PROCESSES"); do
               ISOLINE_FUZZ_LANE="$lane" "out/clang-fuzz-asan/tests/fuzz/$target" \
-                -max_total_time="$SECONDS_PER_PROCESS" -rss_limit_mb=2048 -timeout=10 -max_len="$maxLength" \
+                -max_total_time="$SECONDS_PER_PROCESS" -rss_limit_mb="$RSS_MB" -malloc_limit_mb=2048 -timeout=10 -max_len="$maxLength" \
                 -print_final_stats=1 -reload=60 -artifact_prefix="out/fuzz/$name-" "out/fuzz/$name" \
                 "tests/fuzz/regressions/$inputs" "out/fuzz/seeds/$inputs" "${extra[@]}" \
                 > "out/fuzz/$name.$process.log" 2>&1 &
