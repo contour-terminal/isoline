@@ -27,7 +27,9 @@ Usage: python3 -I benchmarks/component/measure.py run [--tree out/clang-release]
 
 `check` pins the instructions per call of the baseline's cells (engine, phase, path): it measures each as `run`
 does and fails when one moved by more than the baseline's tolerance either way, so that a change which costs
-instructions on the typed path, or saves them unrecorded, is seen. The counts are a compiler's and an optimized
+instructions on the typed path, or saves them unrecorded, is seen; and when a phase misses the baseline's bar,
+typed over hand-written at most its limit, the merge bar with a margin that leaves the cycles to measure, not
+to decide by noise. The counts are a compiler's and an optimized
 build's: a tree of another compiler, a tree not built Release, and a machine without valgrind skip it (exit
 status 77).
 """
@@ -385,6 +387,21 @@ def commandReport(arguments):
     return 0
 
 
+def barFindings(baseline, measured):
+    """The cells that miss the baseline's bar, its path over the path it is measured against at most its limit:
+    [(engine, phase, ratio)], for every engine and phase that pins both paths."""
+    bar = baseline["bar"]
+    found = []
+    for engine, phases in baseline["instructions"].items():
+        for phase, paths in phases.items():
+            if bar["path"] in paths and bar["over"] in paths:
+                counts = measured[engine][phase]
+                quotient = counts[bar["path"]] / counts[bar["over"]]
+                if quotient > bar["limit"]:
+                    found.append((engine, phase, quotient))
+    return found
+
+
 def commandCheck(arguments):
     tree = pathlib.Path(arguments.tree).resolve()
     baseline = json.loads(pathlib.Path(arguments.baseline).read_text())
@@ -400,7 +417,12 @@ def commandCheck(arguments):
     for engine, phase, path, pinned, count in moved:
         print(f"measure.py check: {engine} {phase} {path}: {count:.1f} instructions per call, pinned at {pinned} "
               f"(± {baseline['tolerance'] * 100:.1f} %): update {arguments.baseline} with the cause", file=sys.stderr)
-    return 1 if moved else 0
+    missed = barFindings(baseline, measured)
+    bar = baseline["bar"]
+    for engine, phase, quotient in missed:
+        print(f"measure.py check: {engine} {phase}: {bar['path']} / {bar['over']} {quotient:.4f}, above the bar's "
+              f"{bar['limit']:.2f}", file=sys.stderr)
+    return 1 if moved or missed else 0
 
 
 def main(argv=None):

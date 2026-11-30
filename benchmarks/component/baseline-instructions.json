@@ -1,6 +1,7 @@
 {
   "compiler": "Clang 22",
   "tolerance": 0.002,
+  "bar": { "path": "typed", "over": "hand-written", "limit": 0.99 },
   "instructions": {
     "interpreter": {
       "load": { "typed": 77762, "hand-written": 78825 },

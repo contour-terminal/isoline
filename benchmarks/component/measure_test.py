@@ -15,7 +15,8 @@ SPEC.loader.exec_module(measure)
 
 
 def baselineOf(cells, tolerance=0.002, compiler="Clang 22"):
-    return {"compiler": compiler, "tolerance": tolerance, "instructions": cells}
+    return {"compiler": compiler, "tolerance": tolerance,
+            "bar": {"path": "typed", "over": "hand-written", "limit": 0.99}, "instructions": cells}
 
 
 # (pinned count, measured count, moved): the tolerance is 0.2 % of the pinned count, either way.
@@ -26,6 +27,15 @@ MOVES = [
     (1000, 1002.5, True),
     (1000, 997.5, True),
     (3668.3, 3584.4, True),
+]
+
+# (typed, hand-written, missed): the bar is typed / hand-written at most 0.99.
+BARS = [
+    (990, 1000, False),
+    (989, 1000, False),
+    (991, 1000, True),
+    (3584.3, 3649.7, False),
+    (3668.3, 3649.7, True),
 ]
 
 # (compiler, build type, valgrind, cross build, skipped): the baseline is Clang 22's, Release, native.
@@ -56,6 +66,21 @@ class MovedCellsTest(unittest.TestCase):
                     "reference": {"update": {"typed": 40}}}
         self.assertEqual(measure.movedCells(baselineOf(cells), measured),
                          [("interpreter", "load", "hand-written", 20, 25), ("interpreter", "render", "typed", 30, 31)])
+
+
+class BarTest(unittest.TestCase):
+    def testTypedOverHandWrittenAtMostTheLimit(self):
+        for typed, handWritten, missed in BARS:
+            with self.subTest(typed=typed, handWritten=handWritten):
+                cells = {"interpreter": {"render": {"typed": typed, "hand-written": handWritten}}}
+                found = measure.barFindings(baselineOf(cells), cells)
+                self.assertEqual([(engine, phase) for engine, phase, _ in found],
+                                 [("interpreter", "render")] if missed else [])
+
+    def testOnlyPhasesPinningBothPaths(self):
+        cells = {"interpreter": {"load": {"typed": 2000}, "render": {"typed": 1, "hand-written": 1}},
+                 "reference": {"update": {"hand-written": 1}}}
+        self.assertEqual(measure.barFindings(baselineOf(cells), cells), [("interpreter", "render", 1.0)])
 
 
 class SkipTest(unittest.TestCase):
