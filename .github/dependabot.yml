@@ -1,0 +1,17 @@
+# Dependabot keeps the commit-pinned GitHub Actions current: each update moves the SHA and its version
+# comment together. Isoline's other dependencies are pinned in lock files of its own (scripts/tools.lock,
+# benchmarks/guests.lock, the CPM pins), none of them an ecosystem Dependabot knows.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/*
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: ci
