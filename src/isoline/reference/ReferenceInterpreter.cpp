@@ -422,7 +422,7 @@ namespace
         }
 
         /// The function call_indirect and return_call_indirect call: the table element the popped
-        /// index names, which must hold a function of the instruction's type.
+        /// index names, which must hold a function of the instruction's type or of one declared below it.
         [[nodiscard]] std::expected<FuncAddr, Abrupt> indirectCallee(Instruction const& instruction)
         {
             auto const& table = _store.table(instance().tables.at(instruction.b));
@@ -432,23 +432,25 @@ namespace
             auto const reference = table.elements()[index];
             if (reference.kind == RefKind::Null)
                 return trapNaming(TrapCode::UninitializedElement, index);
-            if (_store.function(reference.address).typeId != instance().types.at(instruction.a))
+            // The function's type is the instruction's (the fast path), or declared below it (Wasm 3.0).
+            auto const actual = _store.function(reference.address).typeId;
+            auto const required = instance().types.at(instruction.a);
+            if (actual != required && !_store.isTypeSubtype(actual, required))
                 return trap(TrapCode::IndirectCallTypeMismatch);
             return reference.address;
         }
 
         /// The function call_ref and return_call_ref call: the popped reference's.
-        [[nodiscard]] std::expected<FuncAddr, Abrupt> referencedCallee(Instruction const& instruction)
+        [[nodiscard]] std::expected<FuncAddr, Abrupt> referencedCallee()
         {
             // Validation typed the reference (ref null $t), so only null is a trap. Every value that
             // crosses the host boundary (arguments, host results, exception payloads) is checked
-            // against its type, reference heaps included (runtime::checkValues()), so no host can
-            // hand the guest a function of another type: the Require below is unreachable from a
-            // host argument or result, and guards the interpreter's own invariant.
+            // against its type, reference heaps included (runtime::checkValues()), so the function's
+            // type is $t or declared below it: Wasm 3.0's call_ref checks nothing more at run time,
+            // and its type need not equal $t.
             auto const reference = popRef();
             if (reference.kind == RefKind::Null)
                 return trap(TrapCode::NullFunctionReference);
-            Require(_store.function(reference.address).typeId == instance().types.at(instruction.a));
             return reference.address;
         }
 
@@ -1068,18 +1070,15 @@ namespace
                         return enterCallee(callee, callerInstance());
                     });
                 case Opcode::CallRef:
-                    return referencedCallee(instruction).and_then([this](FuncAddr callee) {
-                        return enterCallee(callee, callerInstance());
-                    });
+                    return referencedCallee().and_then(
+                        [this](FuncAddr callee) { return enterCallee(callee, callerInstance()); });
                 case Opcode::ReturnCall: return tailCall(instance().functions.at(instruction.a));
                 case Opcode::ReturnCallIndirect:
                     return indirectCallee(instruction).and_then([this](FuncAddr callee) {
                         return tailCall(callee);
                     });
                 case Opcode::ReturnCallRef:
-                    return referencedCallee(instruction).and_then([this](FuncAddr callee) {
-                        return tailCall(callee);
-                    });
+                    return referencedCallee().and_then([this](FuncAddr callee) { return tailCall(callee); });
 
                 // Parametric
                 case Opcode::Drop: static_cast<void>(pop()); return {};

@@ -253,7 +253,6 @@ interpreter/Interpreter.cpp | loweredModuleOf | 2 | a throwing interface
 interpreter/Interpreter.cpp | siteAt | 1 | a throwing interface
 interpreter/Interpreter.cpp | siteBefore | 1 | a throwing interface
 interpreter/Interpreter.cpp | Invocation::appendExceptionRoots | 2 | a throwing interface
-interpreter/Interpreter.cpp | Invocation::resolve | 1 | a throwing interface
 interpreter/Interpreter.cpp | Interpreter::Interpreter | 1 | a throwing interface
 interpreter/Interpreter.cpp | Interpreter::invoke | 3 | a throwing interface
 interpreter/Listing.cpp | describeEntries | 1 | a throwing interface
@@ -290,7 +289,6 @@ reference/Numerics.cpp | rowOf | 1 | a throwing interface
 reference/ReferenceInterpreter.cpp | Machine::run | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 reference/ReferenceInterpreter.cpp | Machine::pop | 1 | a throwing interface
 reference/ReferenceInterpreter.cpp | Machine::keepTop | 1 | a throwing interface
-reference/ReferenceInterpreter.cpp | Machine::referencedCallee | 1 | calls a function that may throw
 reference/ReferenceInterpreter.cpp | Machine::transferToLabel | 1 | calls a function that may throw
 reference/ReferenceInterpreter.cpp | Machine::throwReference | 1 | calls a function that may throw
 reference/ReferenceInterpreter.cpp | ReferenceInterpreter::invoke | 1 | a throwing interface

@@ -627,6 +627,73 @@ TEST_CASE("Calls.indirectCallTraps")
     }
 }
 
+TEST_CASE("Calls.declaredSubtypesAreCallable")
+{
+    // Wasm 3.0 (gc/type-subtyping.wast): call_indirect calls a function whose type is the instruction's or
+    // declared below it, and traps on any other; call_ref checks nothing at run time, as validation typed
+    // its reference, whether the guest made it (ref.func) or a host passed it.
+    auto const engine = interpreterOfEachDispatch();
+    auto module = ModuleBuilder {};
+    // 0 (sub (func (result i32))), 1 (sub 0 (func (result i32))), 2 (func (result i32)): 2 equals 0 in shape
+    // but is final, so it is neither 0 nor below it.
+    module.typeEntry({ 0x50, 0x00, 0x60, 0x00, 0x01, 0x7F })
+        .typeEntry({ 0x50, 0x01, 0x00, 0x60, 0x00, 0x01, 0x7F })
+        .typeEntry({ 0x60, 0x00, 0x01, 0x7F });
+    module.type(
+        FuncType { .params = { binary::concreteRef(0, binary::Nullable::Yes) }, .results = { binary::I32 } });
+    module.type(unaryI32());
+    module.table(
+        TableType { .element = binary::FuncRef,
+                    .limits = { .min = 2, .max = std::nullopt, .addressType = binary::AddressType::I32 } });
+    // f0 of type 1 and f1 of type 2, at table[0] and table[1]; f2 call_refs (ref.func f0) as type 0, f3 its
+    // tail twin; f4(r) call_refs r as type 0; f5(i) calls table[i] as type 0, f6 its tail twin.
+    module.function(1, {}, i32Const(9));
+    module.function(2, {}, i32Const(8));
+    module.function(0, {}, code({ { 0xD2, 0x00 }, { 0x14, 0x00 } }));
+    module.function(0, {}, code({ { 0xD2, 0x00 }, { 0x15, 0x00 } }));
+    module.function(3, {}, code({ localGet(0), { 0x14, 0x00 } }));
+    module.function(4, {}, code({ localGet(0), { 0x11, 0x00, 0x00 } }));
+    module.function(4, {}, code({ localGet(0), { 0x13, 0x00, 0x00 } }));
+    module.element(code({ { 0x00 }, i32Const(0), { 0x0B, 0x02, 0x00, 0x01 } }));
+    struct Row
+    {
+        uint32_t function = 0;
+        std::optional<int32_t> index;
+        std::expected<std::vector<Value>, Abrupt> outcome;
+    };
+    auto const nine = std::expected<std::vector<Value>, Abrupt> { std::vector { i32(9) } };
+    auto const mismatch = std::expected<std::vector<Value>, Abrupt> { std::unexpected {
+        Abrupt { Trap { TrapCode::IndirectCallTypeMismatch } } } };
+    auto const rows = std::vector<Row> {
+        { .function = 2, .index = std::nullopt, .outcome = nine },
+        { .function = 3, .index = std::nullopt, .outcome = nine },
+        { .function = 4, .index = std::nullopt, .outcome = nine },
+        { .function = 5, .index = 0, .outcome = nine },
+        { .function = 6, .index = 0, .outcome = nine },
+        { .function = 5, .index = 1, .outcome = mismatch },
+        { .function = 6, .index = 1, .outcome = mismatch },
+    };
+    for (auto const& row: rows)
+    {
+        INFO("function " << row.function);
+        auto reference = Harness { module, Reference };
+        auto harness = Harness { module, engine };
+        // f4's argument comes from the host: f0, whose type 1 lies below the parameter's (ref null 0).
+        auto const argumentsOf = [&](Harness& under) {
+            if (row.index)
+                return std::vector { i32(*row.index) };
+            if (row.function != 4)
+                return std::vector<Value> {};
+            return std::vector { Value { Ref { .kind = RefKind::Func,
+                                               .heap = { .kind = AbstractHeapType::Func },
+                                               .address = under.function(0) } } };
+        };
+        CHECK(reference.outcome(row.function, argumentsOf(reference)) == row.outcome);
+        CHECK(harness.outcome(row.function, argumentsOf(harness)) == row.outcome);
+        CHECK(harness.store().used(Limit::Steps) == reference.store().used(Limit::Steps));
+    }
+}
+
 TEST_CASE("Calls.stackChargeIsReleasedOnTrap")
 {
     // However a call traps, in its callee, at its entry, at its resolution, in a host function or in a tail

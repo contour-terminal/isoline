@@ -783,7 +783,10 @@ class Invocation final: public runtime::IExceptionRoots
                 if (element.kind == runtime::RefKind::Null)
                     return std::unexpected { Trap { TrapCode::UninitializedElement,
                                                     std::bit_cast<int64_t>(index) } };
-                if (_context.store.function(element.address).typeId != instance.types[site.index])
+                // The function's type is the instruction's (the fast path), or declared below it (Wasm 3.0).
+                auto const actual = _context.store.function(element.address).typeId;
+                auto const required = instance.types[site.index];
+                if (actual != required && !_context.store.isTypeSubtype(actual, required))
                     return std::unexpected { Trap { TrapCode::IndirectCallTypeMismatch } };
                 return calleeAt(element.address);
             }
@@ -795,9 +798,9 @@ class Invocation final: public runtime::IExceptionRoots
         if (isNullReference(state.fp[site.operandSlot]))
             return std::unexpected { Trap { TrapCode::NullFunctionReference } };
         auto const address = static_cast<FuncAddr>(state.fp[site.operandSlot + 1]);
-        // Validation typed the reference, and every reference from a host is checked against its type, so
-        // a function of another type is the interpreter's own error (the reference interpreter's too).
-        Require(_context.store.function(address).typeId == instance.types[site.index]);
+        // No type check: validation typed the reference (ref null $t), and every reference from a host is
+        // checked against its type, so the function's type is $t or declared below it (Wasm 3.0's call_ref
+        // has no dynamic check; its type need not equal $t).
         return calleeAt(address);
     }
 
