@@ -135,7 +135,7 @@ enum class BranchTargetKernel : uint8_t
 }
 
 /// Real pages, recorded: each call to the system's virtual memory logged as its seal step; one protection
-/// refused on request; PROT_BTI and PAGE_TARGETS_NO_UPDATE taken as the fake kernel says.
+/// refused on request; PROT_BTI and the Control Flow Guard flags taken as the fake kernel says.
 class LoggingVirtualMemory final: public isoline::platform::IVirtualMemory
 {
   public:
@@ -184,10 +184,19 @@ class LoggingVirtualMemory final: public isoline::platform::IVirtualMemory
                                                                 .systemCode = EACCES } };
             underneath = Protection::ReadExecute;
         }
-        if (protection == Protection::ReadExecuteMarkedCallTargets
-            || protection == Protection::CommitReadExecuteNoCallTargets)
+        // The call-target flags are the fake enforcement's: a process that does not enforce Control Flow
+        // Guard has no bitmap for them. Committing executable is committing (ReadWrite commits) and then
+        // making executable, since ReadExecute alone changes only pages already committed (VirtualProtect).
+        if (protection == Protection::ReadExecuteMarkedCallTargets)
             underneath = Protection::ReadExecute;
-        auto result = _inner.protect(region, underneath);
+        auto result = std::expected<void, VirtualMemoryFailure> {};
+        if (protection == Protection::CommitReadExecuteNoCallTargets)
+        {
+            result = _inner.protect(region, Protection::ReadWrite);
+            underneath = Protection::ReadExecute;
+        }
+        if (result)
+            result = _inner.protect(region, underneath);
         if (result)
         {
             _log.protect(protection);
@@ -1091,11 +1100,11 @@ TEST_CASE("PlatformCodeMemory.withoutTheThreadToggleSealsByPageProtection")
     {
         using isoline::execution::sealingKind;
         using isoline::platform::CapabilityState;
-        STATIC_CHECK(sealingKind(CodeMemoryKind::MapJitWithThreadToggle, CapabilityState::Unsupported)
-                     == CodeMemoryKind::MapJitWithProtection);
-        STATIC_CHECK(sealingKind(CodeMemoryKind::MapJitWithThreadToggle, CapabilityState::Supported)
-                     == CodeMemoryKind::MapJitWithThreadToggle);
-        STATIC_CHECK(sealingKind(CodeMemoryKind::ReserveWriteThenExecute, CapabilityState::Unsupported)
-                     == CodeMemoryKind::ReserveWriteThenExecute);
+        CHECK(sealingKind(CodeMemoryKind::MapJitWithThreadToggle, CapabilityState::Unsupported)
+              == CodeMemoryKind::MapJitWithProtection);
+        CHECK(sealingKind(CodeMemoryKind::MapJitWithThreadToggle, CapabilityState::Supported)
+              == CodeMemoryKind::MapJitWithThreadToggle);
+        CHECK(sealingKind(CodeMemoryKind::ReserveWriteThenExecute, CapabilityState::Unsupported)
+              == CodeMemoryKind::ReserveWriteThenExecute);
     }
 }
