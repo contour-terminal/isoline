@@ -2091,16 +2091,14 @@ namespace
             case EmitterKind::StoreGlobal: emitGlobal(emitter.kind, index); return;
             case EmitterKind::CallIndirect: {
                 // Its first operand is checkDispatch's row (GuardedUseTable), and the function address is the
-                // reference's that checkDispatch checked.
+                // reference's that checkDispatch checked, clamped with the row.
                 auto const check = definitionOf(operands[0]);
                 Require(check.has_value()
                         && _function.instruction(*check).operation == Operation::CheckDispatch);
-                auto const address = _writer.create(RegisterClass::General);
-                _writer.emit(Mnemonic::UbfmX,
-                             { _writer.def(address),
-                               use(operandsOf(*check)[0]),
-                               immediate(intermediate::RefWordAddressShift),
-                               immediate(63) });
+                auto const address = dispatchAddressOf(_writer,
+                                                       registerOf(operands[0]),
+                                                       registerOf(operandsOf(*check)[0]),
+                                                       _context.config.spectre);
                 auto const arguments = callArguments(index, 1);
                 auto const results = resultTypesOf(index);
                 defineAll(index, callThroughRow(registerOf(operands[0]), address, arguments, results));

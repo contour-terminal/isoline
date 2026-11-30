@@ -1233,8 +1233,9 @@ TEST_CASE("Arm64Memory.wrappedIndexUsesTheLowWord")
 TEST_CASE("Arm64Memory.straddlingAccessTraps")
 {
     // Every width and both address types: an access whose end, index + offset + size, is the memory's size
-    // runs; one byte further it traps OutOfBoundsMemoryAccess, the bytes it would straddle unwritten. The
-    // loads come first: the instance keeps what a store wrote, where each reference run starts afresh.
+    // runs; one byte further it traps OutOfBoundsMemoryAccess, the bytes it would straddle unwritten. Each
+    // store probe starts from a zeroed memory, as each reference run starts afresh: one that traps must leave
+    // every byte zero (no partial write), one that runs reads its last byte back.
     struct Access
     {
         std::string_view text; ///< Its instruction.
@@ -1263,7 +1264,7 @@ TEST_CASE("Arm64Memory.straddlingAccessTraps")
         for (auto const& access: Accesses)
             for (auto const offset: { 0U, 4U })
             {
-                // A store then reads the last byte back, so that a partial write would show.
+                // A store that runs then reads the memory's last byte back.
                 if (access.isStore)
                     wat += std::format(
                         " (func (param {0}) (result i32) ({1} offset={2} (local.get 0) ({3}.const -1))"
@@ -1298,12 +1299,20 @@ TEST_CASE("Arm64Memory.straddlingAccessTraps")
                                                   ? Value { I32 { static_cast<uint32_t>(index) } }
                                                   : Value { I64 { index } };
                         auto const arguments = std::vector<Value> { argument };
+                        auto& store = instance->store();
+                        auto const memory = store.moduleInstance(0).memories[0];
+                        if (access.isStore)
+                            std::ranges::fill(store.memory(memory).bytes(), std::byte { 0 });
                         auto const called = instance->call(codeIndex, arguments);
                         auto const expected = runReference(module, codeIndex, arguments).outcome;
                         INFO("past " << past << " compiled " << textOf(called) << " reference "
                                      << textOf(expected));
                         CHECK((trapOf(called) == TrapCode::OutOfBoundsMemoryAccess) == (past != 0));
                         CHECK(called == expected);
+                        if (access.isStore && past != 0)
+                            CHECK(std::ranges::all_of(
+                                std::as_const(store).memory(memory).bytes(),
+                                [](std::byte value) { return value == std::byte { 0 }; }));
                     }
                     ++codeIndex;
                 }

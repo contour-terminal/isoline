@@ -89,11 +89,23 @@ using IrRewrite = std::function<void(compiler::intermediate::Function&)>;
 /// out-of-range operand. The instruction is left to trap by its backend's lowering alone.
 void withoutNumericChecks(compiler::intermediate::Function& function);
 
-/// Compiles @p module for @p config through the Compiler (on a budget no test reaches), and seals it.
+/// Compiles @p module for @p config through the Compiler (on a budget no test reaches), and seals it through
+/// PortableCodeMemory.
 /// @param rewrite Applied to each function before selection; none for none.
 /// @return The module's code; or the compile error.
 [[nodiscard]] std::expected<std::shared_ptr<CompiledModuleCode const>, compiler::CompileError> compileModule(
     validate::ValidatedModule const& module, compiler::CompileConfig const& config, IrRewrite rewrite = {});
+
+/// Compiles @p module for @p config as the other overload does, and seals it through @p memory (Require: it
+/// seals).
+/// @param rewrite Applied to each function before selection; none for none.
+/// @param memory What seals the code: a test's own code memory (BtiCodeMemory.hpp).
+/// @return The module's code; or the compile error.
+[[nodiscard]] std::expected<std::shared_ptr<CompiledModuleCode const>, compiler::CompileError> compileModule(
+    validate::ValidatedModule const& module,
+    compiler::CompileConfig const& config,
+    IrRewrite rewrite,
+    ICodeMemory& memory);
 
 /// Whether a store is interrupted before its first call.
 enum class Interruption : uint8_t
@@ -118,6 +130,8 @@ struct InstanceOptions
     /// How the store's floating-point scopes switch the rounding mode; the C library's when null.
     /// Referenced, so it must outlive the instance.
     runtime::IRoundingMode* roundingMode = nullptr;
+    /// What seals the instance's code; PortableCodeMemory when null. Referenced only while it is created.
+    ICodeMemory* codeMemory = nullptr;
 };
 
 /// A compiled module instantiated in a store of its own, run by a CompiledExecutor of its config's mode.

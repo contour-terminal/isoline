@@ -433,11 +433,36 @@ if(ISOLINE_TESTING)
     else()
         list(APPEND isolineTestSources execution/testing/PageProtectionLinux.cpp)
     endif()
+    # The BTI code memory of the arm64 hardening tests (execution/testing/BtiCodeMemory.hpp): arm64 Linux seals
+    # with PROT_BTI and spawns the death helper; every other target enforces nothing.
+    if(isolineHostArchitecture STREQUAL "Arm64" AND ISOLINE_TARGET_LINUX)
+        set(isolineBtiCodeMemory execution/testing/BtiCodeMemory.cpp)
+    else()
+        set(isolineBtiCodeMemory execution/testing/BtiCodeMemoryNone.cpp)
+    endif()
+    list(APPEND isolineTestSources ${isolineBtiCodeMemory})
     # The encoding oracles' samples (compiler/x86_64/EncodingSamples.hpp, compiler/arm64/EncodingSamples.hpp):
     # test support, built into the unit tests and tests/encoding's isoline_encoding_samples, never into the
     # library.
     list(APPEND isolineTestSources compiler/x86_64/EncodingSamples.cpp compiler/arm64/EncodingSamples.cpp)
     add_executable(isoline_test ${isolineTestSources})
+    # The BTI death helper, a process of its own that must die by a signal (BtiDeathHelper.cpp): built where BTI
+    # code memory seals, and named to the tests by ISOLINE_BTI_DEATH_HELPER, empty elsewhere.
+    if(isolineBtiCodeMemory STREQUAL "execution/testing/BtiCodeMemory.cpp")
+        add_executable(isoline_bti_death_helper
+            execution/testing/BtiDeathHelper.cpp execution/testing/CompileOne.cpp ${isolineBtiCodeMemory})
+        target_link_libraries(isoline_bti_death_helper PRIVATE isoline::core isoline::text)
+        if(NOT WIN32)
+            find_package(Threads REQUIRED)
+            target_link_libraries(isoline_bti_death_helper PRIVATE Threads::Threads)
+        endif()
+        isoline_apply_target_policy(isoline_bti_death_helper TEST)
+        add_dependencies(isoline_test isoline_bti_death_helper)
+        target_compile_definitions(isoline_test
+                                   PRIVATE ISOLINE_BTI_DEATH_HELPER="$<TARGET_FILE:isoline_bti_death_helper>")
+    else()
+        target_compile_definitions(isoline_test PRIVATE ISOLINE_BTI_DEATH_HELPER="")
+    endif()
     # The text format, which the compiled-code suites build their modules from (execution/testing/CompileOne.hpp).
     target_link_libraries(isoline_test PRIVATE isoline::core isoline::text Catch2::Catch2WithMain)
     # The stack of the tests' small threads (SmallStackBytes): the host-stack row's, above.

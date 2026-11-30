@@ -201,7 +201,9 @@ TEST_CASE("Arm64Lowering.pollTestsBeforeDecrement")
                                            Mnemonic::CbzX,
                                            Mnemonic::SubImmediateX,
                                            Mnemonic::StrX });
-        CHECK(function.hasAt(0, entry));
+        // After the Linux row's paciasp, the function's first instruction.
+        CHECK(function.rows[0] == Mnemonic::Paciasp);
+        CHECK(function.hasAt(1, entry));
     }
 }
 
@@ -351,7 +353,8 @@ TEST_CASE("Arm64Lowering.stubStatusTestsTheFullWord")
 TEST_CASE("Arm64Trampoline.entryContextSynchronizes")
 {
     // The isb, the context-synchronizing event after acquiring code (P5 amendment F5), comes before the first
-    // branch into generated code: the blr of the adapter.
+    // branch into generated code: the blr of the adapter. Only the Linux row's call-target placement
+    // (paciasp, Arm64Hardening.*) precedes it.
     auto const code = compiled("(module (func))");
     auto const trampoline = trampolineOf(code);
     INFO(trampoline.text());
@@ -359,11 +362,13 @@ TEST_CASE("Arm64Trampoline.entryContextSynchronizes")
     auto const calls = trampoline.positionsOf(Mnemonic::Blr);
     REQUIRE(isb.size() == 1);
     REQUIRE(calls.size() == 1);
-    CHECK(isb.front() == 0);
+    REQUIRE(trampoline.rows.size() > 2);
+    CHECK(trampoline.rows[0] == Mnemonic::Paciasp);
+    CHECK(isb.front() == 1);
     CHECK(isb.front() < calls.front());
     CHECK(registerAt(trampoline.words[calls.front()], 5) == 2); // blr x2
     // The frame record, then x19–x28 and d8–d15 in pairs, before the pinned registers are set.
-    CHECK(trampoline.rows[1] == Mnemonic::StpXPreIndex);
+    CHECK(trampoline.rows[2] == Mnemonic::StpXPreIndex);
     CHECK(trampoline.positionsOf(Mnemonic::StpX).size() == 5);
     CHECK(trampoline.positionsOf(Mnemonic::StpD).size() == 4);
 }
@@ -372,7 +377,7 @@ TEST_CASE("Arm64Trampoline.trapExitRestoresByShape")
 {
     // Offline, the trap exit's exact steps: sp back to the entry's (ldr x16, [x28, #entryStackPointer];
     // mov sp, x16), the Pending status into w0, then a b to the restores both ways out share: 5 ldp x
-    // (x19–x28) and 4 ldp d (d8–d15), the frame record, ret.
+    // (x19–x28) and 4 ldp d (d8–d15), the frame record, the Linux row's autiasp, ret.
     auto const code = compiled("(module (func))");
     auto const trampoline = trampolineOf(code);
     INFO(trampoline.text());
@@ -389,6 +394,7 @@ TEST_CASE("Arm64Trampoline.trapExitRestoresByShape")
     auto expected = std::vector<std::optional<Mnemonic>>(5, Mnemonic::LdpX);
     expected.insert(expected.end(), 4, Mnemonic::LdpD);
     expected.emplace_back(Mnemonic::LdpXPostIndex);
+    expected.emplace_back(Mnemonic::Autiasp);
     expected.emplace_back(Mnemonic::Ret);
     CHECK(restores == expected);
     // The exit itself, after the ret.

@@ -226,6 +226,10 @@ class IPseudoExpander
     /// Forgets what a previous emission of the body deferred: called once before each.
     virtual void beginBody() = 0;
 
+    /// Emits what @p block starts with before its first instruction, once its label is bound: a landing pad
+    /// where an indirect branch reaches it.
+    virtual void enterBlock(IAssembler& assembler, machine::BlockId block) = 0;
+
     /// Emits pseudo-instruction @p pseudo of instruction @p instruction with @p operands.
     virtual void expand(IAssembler& assembler,
                         uint32_t instruction,
@@ -260,9 +264,9 @@ class IBodyObserver
     IBodyObserver& operator=(IBodyObserver&&) = default;
 };
 
-/// Emits @p function's body in @p order: per block its label, then per instruction the moves before it and
-/// its expansion, a relaxable branch in its form of @p forms. A b to the next block in @p order falls
-/// through: it emits nothing, in the layout's sizing as in the encoder.
+/// Emits @p function's body in @p order: per block its label and what @p lowering enters it with, then per
+/// instruction the moves before it and its expansion, a relaxable branch in its form of @p forms. A b to the
+/// next block in @p order falls through: it emits nothing, in the layout's sizing as in the encoder.
 /// @param forms Per instruction, its form (Require: one per instruction).
 /// @param observer What watches the offsets; null for none.
 /// @param lowering What expands the frame's pseudo-instructions; null for a function with none (Require).

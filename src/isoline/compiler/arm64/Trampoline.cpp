@@ -20,6 +20,7 @@
 
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/arm64/Expansion.hpp>
+#include <isoline/compiler/arm64/Hardening.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
@@ -123,6 +124,7 @@ namespace
     /// One step of the entry trampoline or its trap exit.
     enum class TrampolineStep : uint8_t
     {
+        EnterCallTarget,         ///< The OS row's call-target placement: bti c, paciasp, or nothing.
         Synchronize,             ///< isb: the context-synchronizing event after acquiring code (F5).
         PushFrameRecord,         ///< stp x29, x30, [sp, #-frame]!
         SetFramePointer,         ///< mov x29, sp.
@@ -135,11 +137,13 @@ namespace
         Pending,                 ///< w0 = EntryStatus::Pending.
         RestoreRegisters,        ///< The saves, reloaded.
         PopFrameRecord,          ///< ldp x29, x30, [sp], #frame.
+        LeaveFrame,              ///< The OS row's placement before a return: autiasp, or nothing.
         Return,                  ///< ret.
     };
 
     /// The entry, up to the adapter's return.
     constexpr auto TrampolineEntryRows = std::to_array<TrampolineStep>({
+        TrampolineStep::EnterCallTarget,
         TrampolineStep::Synchronize,
         TrampolineStep::PushFrameRecord,
         TrampolineStep::SetFramePointer,
@@ -158,10 +162,13 @@ namespace
         TrampolineStep::Pending,
     });
 
-    /// What both ways out share: the restores and the return, from the layout the entry built.
+    /// What both ways out share: the restores and the return, from the layout the entry built. The trap exit
+    /// reset sp to the entry's, so that sp is the host's again after the frame record, as the entry signed
+    /// against.
     constexpr auto TrampolineReturnRows = std::to_array<TrampolineStep>({
         TrampolineStep::RestoreRegisters,
         TrampolineStep::PopFrameRecord,
+        TrampolineStep::LeaveFrame,
         TrampolineStep::Return,
     });
 
@@ -177,15 +184,19 @@ namespace
         return placed;
     }
 
-    /// Emits @p step of a trampoline of frame @p frame saving @p saves.
+    /// Emits @p step of a trampoline of frame @p frame saving @p saves, hardened as @p hardening asks.
     void emitStep(IAssembler& assembler,
                   TrampolineStep step,
                   int64_t frame,
                   std::span<SavedRegister const> saves,
+                  OsHardeningRow const& hardening,
                   std::pmr::memory_resource& memory)
     {
         switch (step)
         {
+            case TrampolineStep::EnterCallTarget:
+                placeHardening(assembler, hardening, HardeningSite::CallTarget);
+                return;
             case TrampolineStep::Synchronize: emit(assembler, Mnemonic::Isb, {}); return;
             case TrampolineStep::PushFrameRecord:
                 emit(assembler,
@@ -243,6 +254,9 @@ namespace
                        reg(GeneralRegister::LinkRegister),
                        at(GeneralRegister::StackPointer, frame) });
                 return;
+            case TrampolineStep::LeaveFrame:
+                placeHardening(assembler, hardening, HardeningSite::BeforeReturn);
+                return;
             case TrampolineStep::Return: emit(assembler, Mnemonic::Ret, {}); return;
         }
     }
@@ -296,15 +310,16 @@ void Arm64Target::emitEntryTrampoline(machine::CodeBuffer& buffer, machine::Code
     auto const hostSaves = hostSavesOf(memory);
     auto const saves = savedAt(hostSaves, memory);
     auto const frame = trampolineFrameBytes(hostSaves);
+    auto const& hardening = hardeningFor(_description.abi);
     for (auto const step: TrampolineEntryRows)
-        emitStep(assembler, step, frame, saves, memory);
+        emitStep(assembler, step, frame, saves, hardening, memory);
     auto const restore = assembler.label();
     assembler.bind(restore);
     for (auto const step: TrampolineReturnRows)
-        emitStep(assembler, step, frame, saves, memory);
+        emitStep(assembler, step, frame, saves, hardening, memory);
     assembler.bind(localOf(trapExit));
     for (auto const step: TrapExitRows)
-        emitStep(assembler, step, frame, saves, memory);
+        emitStep(assembler, step, frame, saves, hardening, memory);
     auto const jump = std::to_array({ MachineOperand { machine::LabelOperand {} } });
     assembler.branchTo(Mnemonic::B, jump, restore);
 }
@@ -316,6 +331,9 @@ void Arm64Target::emitEntryAdapter(binary::FuncType const& type, machine::CodeBu
     auto const layout = adapterLayoutOf(type, memory);
     auto const& assignment = layout.assignment;
     auto const hidden = assignment.arguments.locations.size() - layout.parameters.size();
+    auto const& hardening = hardeningFor(_description.abi);
+    // The trampoline's blr lands here; a signed frame signs against the trampoline's sp.
+    placeHardening(assembler, hardening, HardeningSite::CallTarget);
     emit(assembler,
          Mnemonic::StpXPreIndex,
          { reg(GeneralRegister::FramePointer),
@@ -412,6 +430,7 @@ void Arm64Target::emitEntryAdapter(binary::FuncType const& type, machine::CodeBu
          { reg(GeneralRegister::FramePointer),
            reg(GeneralRegister::LinkRegister),
            at(GeneralRegister::StackPointer, static_cast<int64_t>(FrameRecordBytes)) });
+    placeHardening(assembler, hardening, HardeningSite::BeforeReturn);
     emit(assembler, Mnemonic::Ret, {});
 }
 

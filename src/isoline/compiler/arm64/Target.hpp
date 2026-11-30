@@ -37,11 +37,11 @@ class Arm64Target final: public machine::ITarget
     [[nodiscard]] static std::expected<Arm64Target, CompileError> create(
         machine::TargetDescription description);
 
-    /// The target for @p description whose encode() checks landing pads against @p hardening rather than the
-    /// description's OS row (OsHardeningTable): the seam through which a test reaches the refusal of code
-    /// without the pads a row asks for.
+    /// The target for @p description whose encode() checks the code against @p hardening rather than the
+    /// description's OS row (OsHardeningTable), which it still emits by: the seam through which a test
+    /// reaches the refusal of code without the pads and signing a row asks for.
     /// @param description As create()'s.
-    /// @param hardening The landing-pad row encode() verifies against.
+    /// @param hardening The row encode() verifies against.
     /// @return As create()'s.
     [[nodiscard]] static std::expected<Arm64Target, CompileError> create(
         machine::TargetDescription description, OsHardeningRow const& hardening);
@@ -80,7 +80,8 @@ class Arm64Target final: public machine::ITarget
         machine::CodeBuffer& buffer,
         intermediate::IInterruption const& interruption) const override;
 
-    /// The entry adapter of @p type (Trampoline.cpp): called with the function's code in x3 and the RawValue
+    /// The entry adapter of @p type (Trampoline.cpp), hardened as the trampoline is: called with the
+    /// function's code in x3 and the RawValue
     /// cells in x4, it keeps both in its frame, passes the arguments under the internal convention (stack
     /// arguments and a result area in its own frame, the area's pointer in x8), calls the function, and
     /// writes the results back into the cells.
@@ -90,9 +91,11 @@ class Arm64Target final: public machine::ITarget
     [[nodiscard]] uint64_t entryAdapterAreaBytes(binary::FuncType const& type) const override;
 
     /// The module's entry trampoline and its trap exit (Trampoline.cpp), by TrampolineEntryRows and
-    /// TrapExitRows: isb, the frame record, x19–x28 and d8–d15 saved in pairs, x28 and x27 from x0 and x1,
-    /// sp recorded as ExecutionState::entryStackPointer, the adapter called through x2; the trap exit resets
-    /// sp from entryStackPointer, so that both ways out restore from the same layout.
+    /// TrapExitRows: the OS row's call-target placement (hardeningFor()), isb, the frame record, x19–x28 and
+    /// d8–d15 saved in pairs, x28 and x27 from x0 and x1, sp recorded as ExecutionState::entryStackPointer,
+    /// the adapter called through x2; the trap exit resets sp from entryStackPointer, so that both ways out
+    /// restore from the same layout and return through the row's placement before a return, with sp what the
+    /// entry signed against.
     void emitEntryTrampoline(machine::CodeBuffer& buffer, machine::CodeLabel trapExit) const override;
 
   private:
@@ -102,7 +105,7 @@ class Arm64Target final: public machine::ITarget
     }
 
     machine::TargetDescription _description;
-    OsHardeningRow _hardening; ///< What encode() verifies the landing pads against.
+    OsHardeningRow _hardening; ///< What encode() verifies the code against.
 };
 
 } // namespace isoline::compiler::arm64

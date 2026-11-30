@@ -184,6 +184,16 @@ void withoutNumericChecks(compiler::intermediate::Function& function)
 std::expected<std::shared_ptr<CompiledModuleCode const>, compiler::CompileError> compileModule(
     validate::ValidatedModule const& module, compiler::CompileConfig const& config, IrRewrite rewrite)
 {
+    auto memory = PortableCodeMemory {};
+    return compileModule(module, config, std::move(rewrite), memory);
+}
+
+std::expected<std::shared_ptr<CompiledModuleCode const>, compiler::CompileError> compileModule(
+    validate::ValidatedModule const& module,
+    compiler::CompileConfig const& config,
+    IrRewrite rewrite,
+    ICodeMemory& memory)
+{
     auto created = compiler::machine::createTarget(config.target);
     if (!created)
         return std::unexpected { created.error() };
@@ -196,7 +206,6 @@ std::expected<std::shared_ptr<CompiledModuleCode const>, compiler::CompileError>
     auto compiled = compiler.compile(module);
     if (!compiled)
         return std::unexpected { compiled.error() };
-    auto memory = PortableCodeMemory {};
     auto sealed = CompiledModuleCode::create(
         std::make_shared<compiler::CompiledCode const>(std::move(*compiled)), memory);
     Require(sealed.has_value());
@@ -209,7 +218,9 @@ std::expected<std::unique_ptr<CompiledInstance>, compiler::CompileError> Compile
     InstanceOptions options,
     IrRewrite rewrite)
 {
-    auto code = compileModule(*module, config, std::move(rewrite));
+    auto portable = PortableCodeMemory {};
+    auto& memory = options.codeMemory != nullptr ? *options.codeMemory : portable;
+    auto code = compileModule(*module, config, std::move(rewrite), memory);
     if (!code)
         return std::unexpected { code.error() };
     return std::unique_ptr<CompiledInstance> { new CompiledInstance {

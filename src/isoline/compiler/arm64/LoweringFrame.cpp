@@ -376,15 +376,36 @@ void transferSlot(IAssembler& assembler,
 FunctionLowering::FunctionLowering(machine::MachineFunction const& function,
                                    machine::FrameLayout const& frame,
                                    machine::ModuleLabels const& labels,
+                                   OsHardeningRow const& hardening,
                                    std::pmr::memory_resource& memory):
     _function { &function },
     _frame { &frame },
     _labels { &labels },
+    _hardening { hardening },
     _memory { &memory },
+    _blockEntries(function.blockCount(), BlockEntry::Direct, &memory),
     _shape { frameShapeOf(frame, memory) },
     _trapSites { &memory },
     _deferred { &memory }
 {
+    // A switch's operands: the index, the count, the guard, then the fallback's and each target's label.
+    for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+        if (function.instruction(index).opcode == opcodeOf(Pseudo::Switch))
+            for (auto const& target: function.operands(index).subspan(3))
+                _blockEntries[std::to_underlying(std::get<machine::LabelOperand>(target).block)] =
+                    BlockEntry::JumpTableTarget;
+}
+
+void placeHardening(IAssembler& assembler, OsHardeningRow const& row, HardeningSite site)
+{
+    if (auto const form = placementOf(row, site))
+        emit(assembler, *form, {});
+}
+
+void FunctionLowering::enterBlock(IAssembler& assembler, machine::BlockId block)
+{
+    if (_blockEntries[std::to_underlying(block)] == BlockEntry::JumpTableTarget)
+        placeHardening(assembler, _hardening, HardeningSite::JumpTarget);
 }
 
 void FunctionLowering::beginBody()
@@ -416,6 +437,9 @@ void FunctionLowering::prologue(IAssembler& assembler)
     _trapSites.clear();
     _deferred.clear();
     _pendingExit.reset();
+    // The function's first instruction: the blr that reaches it lands here, and a signed frame signs its
+    // return address against the caller's sp, before anything moves it.
+    placeHardening(assembler, _hardening, HardeningSite::CallTarget);
     auto const instructions = _function->instructions(machine::BlockId { 0 });
     if (!instructions.empty() && _function->instruction(instructions[0]).opcode == opcodeOf(Pseudo::Entry))
     {
@@ -531,6 +555,8 @@ void FunctionLowering::leaveFrame(IAssembler& assembler)
          { reg(GeneralRegister::FramePointer),
            reg(GeneralRegister::LinkRegister),
            at(GeneralRegister::StackPointer, static_cast<int64_t>(_shape.saveAreaBytes)) });
+    // sp is the caller's again: what the entry signed against.
+    placeHardening(assembler, _hardening, HardeningSite::BeforeReturn);
     emit(assembler, Mnemonic::Ret, {});
 }
 
@@ -908,12 +934,13 @@ void FunctionLowering::finish(IAssembler& assembler)
 uint64_t emitFunction(machine::MachineFunction const& function,
                       machine::FrameLayout const& frame,
                       machine::ModuleLabels const& labels,
+                      OsHardeningRow const& hardening,
                       machine::BlockOrder const& order,
                       std::span<BranchForm const> forms,
                       IAssembler& assembler,
                       std::pmr::memory_resource& memory)
 {
-    auto lowering = FunctionLowering { function, frame, labels, memory };
+    auto lowering = FunctionLowering { function, frame, labels, hardening, memory };
     lowering.prologue(assembler);
     auto const start = assembler.offset();
     emitBody(function, order, forms, assembler, nullptr, memory, &lowering);

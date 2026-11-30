@@ -53,6 +53,7 @@
 #include <isoline/compiler/arm64/DivisionOverflow.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Expansion.hpp>
+#include <isoline/compiler/arm64/Hardening.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
@@ -213,17 +214,22 @@ void transferSlot(IAssembler& assembler,
 class FunctionLowering final: public IPseudoExpander
 {
   public:
-    /// The lowering of @p function in @p frame, reaching @p labels.
+    /// The lowering of @p function in @p frame, reaching @p labels, hardened as @p hardening asks: its call
+    /// target's placement first in the prologue, its jump targets' at every br_table target block, its
+    /// placement before a return before the ret.
     FunctionLowering(machine::MachineFunction const& function,
                      machine::FrameLayout const& frame,
                      machine::ModuleLabels const& labels,
+                     OsHardeningRow const& hardening,
                      std::pmr::memory_resource& memory);
 
-    /// The prologue: the entry's steps, the native check, the frame. What it defers is kept by every
-    /// beginBody() after it.
+    /// The prologue: the call target's placement, the entry's steps, the native check, the frame. What it
+    /// defers is kept by every beginBody() after it.
     void prologue(IAssembler& assembler);
 
     void beginBody() override;
+
+    void enterBlock(IAssembler& assembler, machine::BlockId block) override;
 
     void expand(IAssembler& assembler,
                 uint32_t instruction,
@@ -255,6 +261,13 @@ class FunctionLowering final: public IPseudoExpander
             reg {}; ///< TrapSubject: the subject; PollSlow: the countdown.
     };
 
+    /// How a block is entered.
+    enum class BlockEntry : uint8_t
+    {
+        Direct,          ///< By branches and fall-through alone.
+        JumpTableTarget, ///< By a br_table's br too.
+    };
+
     [[nodiscard]] LocalLabel trapSiteOf(IAssembler& assembler, runtime::TrapCode code);
     [[nodiscard]] LocalLabel pendingExit(IAssembler& assembler);
     void entryPoll(IAssembler& assembler);
@@ -278,7 +291,9 @@ class FunctionLowering final: public IPseudoExpander
     machine::MachineFunction const* _function;
     machine::FrameLayout const* _frame;
     machine::ModuleLabels const* _labels;
+    OsHardeningRow _hardening;
     std::pmr::memory_resource* _memory;
+    std::pmr::vector<BlockEntry> _blockEntries; ///< Per block, how it is entered.
     FrameShape _shape;
     std::pmr::vector<std::pair<runtime::TrapCode, LocalLabel>> _trapSites;
     std::pmr::vector<OutOfLinePath> _deferred;
@@ -306,12 +321,17 @@ void callStubWith(IAssembler& assembler, RuntimeStub stub, GeneralRegister opera
     return LocalLabel { std::to_underlying(label) };
 }
 
-/// Emits @p function, allocated, with @p frame: the prologue, the body in @p order with @p forms, the
-/// out-of-line paths. What both the encoder and Arm64Target's code-limit check run.
+/// Emits what @p row places at @p site (placementOf()): nothing where it places nothing.
+void placeHardening(IAssembler& assembler, OsHardeningRow const& row, HardeningSite site);
+
+/// Emits @p function, allocated, with @p frame, hardened as @p hardening asks: the prologue, the body in
+/// @p order with @p forms, the out-of-line paths. What both the encoder and Arm64Target's code-limit check
+/// run.
 /// @return The body's bytes: what layoutBranches() sized as codeBytes.
 uint64_t emitFunction(machine::MachineFunction const& function,
                       machine::FrameLayout const& frame,
                       machine::ModuleLabels const& labels,
+                      OsHardeningRow const& hardening,
                       machine::BlockOrder const& order,
                       std::span<BranchForm const> forms,
                       IAssembler& assembler,
@@ -718,6 +738,15 @@ struct DispatchCheck
 /// element index), then its row's address through its chunk. Under SpectreGuard::Enabled the address is
 /// clamped to 0 (csel, csdb) before its chunk is loaded, and the row's address to 0 where it traps.
 [[nodiscard]] machine::VirtualRegister checkDispatch(Writer const& writer, DispatchCheck const& check);
+
+/// The function address call_indirect passes beside @p row, checkDispatch's row of @p reference: the
+/// reference's address (word >> 32). Under SpectreGuard::Enabled it is clamped to 0 where the row is (cmp,
+/// csel, csdb): misspeculated past checkDispatch's trap, the row was clamped to 0, so the address is too.
+/// @param spectre Whether the address is clamped.
+[[nodiscard]] machine::VirtualRegister dispatchAddressOf(Writer const& writer,
+                                                         machine::VirtualRegister row,
+                                                         machine::VirtualRegister reference,
+                                                         SpectreGuard spectre);
 
 /// The dispatch row of function address @p address in @p view: chunk address >> log2(DispatchChunkRows) of
 /// the view's chunks, row address % DispatchChunkRows in it. What checkDispatch and an import's call reach.
