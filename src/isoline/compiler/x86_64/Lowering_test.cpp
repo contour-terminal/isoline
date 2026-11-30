@@ -1538,6 +1538,78 @@ TEST_CASE("Lowering.aNarrowCopyWidensOnlyAVirtualSourceOfAZeroHighHalf")
           == Names { "Mov32RR" });
 }
 
+TEST_CASE("Lowering.memoryCopyOfAConstantCountIsInline")
+{
+    // memory.copy within a 32-bit memory takes the inline copy whether its count is a local or a constant:
+    // the constant's widening to the stub's word folds into an I64 constant below 2^32, which the copy
+    // narrows as it narrows a zero-extended I32. Its fast path clamps the count to 0 past either memory's end
+    // (a cmova per range from the function's constant 0) only under the Spectre guard.
+    for (auto const& [name, count]:
+         { std::pair { "a local count", localGet(2) }, std::pair { "a constant count", i32Const(8) } })
+    {
+        INFO(name);
+        auto const body = code({ localGet(0), localGet(1), count, { 0xFC, 0x0A, 0x00, 0x00 } });
+        auto const selected = selectOf(
+            moduleOf(body),
+            SelectionOptions { .optimization = isoline::compiler::x86_64::testing::Optimization::Passes });
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(std::ranges::count(names, std::string_view { "copy-memory" }) == 1);
+    }
+    for (auto const spectre: { SpectreGuard::Enabled, SpectreGuard::Disabled })
+    {
+        INFO((spectre == SpectreGuard::Enabled ? "guarded" : "unguarded"));
+        auto const names = encodedNamesOf(
+            moduleOf(code({ localGet(0), localGet(1), localGet(2), { 0xFC, 0x0A, 0x00, 0x00 } })),
+            SelectionOptions { .spectre = spectre });
+        INFO(joined(names));
+        CHECK(std::ranges::count(names, std::string_view { "Cmovcc64RM.a" })
+              >= (spectre == SpectreGuard::Enabled ? 2 : 0));
+        CHECK((std::ranges::count(names, std::string_view { "Cmovcc64RM.a" }) == 0)
+              == (spectre == SpectreGuard::Disabled));
+    }
+}
+
+TEST_CASE("Lowering.memoryCopyOfI32OperandsIsInline")
+{
+    // Translation widens every stub operand to a word (RuntimeStub); a rewrite that hands memory.copy's
+    // stub call the I32s themselves still takes the inline copy, the I32s read as they are.
+    using isoline::compiler::intermediate::Function;
+    using isoline::compiler::intermediate::Operation;
+    using isoline::compiler::intermediate::ValueId;
+    auto const unwidened = [](Function& function) {
+        auto const operandOf = [&](ValueId value) {
+            for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+                if (auto const& widening = function.instruction(index);
+                    widening.operation == Operation::I64ExtendI32U
+                    && function.operands(widening.results).front() == value)
+                    return function.operands(widening.operands).front();
+            return value;
+        };
+        auto builder = isoline::compiler::intermediate::Builder { function };
+        for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+        {
+            auto const& instruction = function.instruction(index);
+            if (instruction.operation != Operation::CallStub
+                || function.immediates(instruction.immediates).front()
+                       != std::to_underlying(isoline::compiler::RuntimeStub::MemoryCopy))
+                continue;
+            auto const stubOperands = function.operands(instruction.operands);
+            auto operands = std::vector<ValueId>(stubOperands.begin(), stubOperands.end());
+            for (auto& operand: operands | std::views::drop(2))
+                operand = operandOf(operand);
+            builder.replaceOperands(index, operands);
+        }
+    };
+    auto const selected =
+        selectOf(moduleOf(code({ localGet(0), localGet(1), localGet(2), { 0xFC, 0x0A, 0x00, 0x00 } })),
+                 SelectionOptions { .rewrite = unwidened });
+    auto const names = namesOf(*selected->function);
+    INFO(joined(names));
+    CHECK(std::ranges::count(names, std::string_view { "copy-memory" }) == 1);
+    CHECK_FALSE(x64::testing::encodedOf(*selected).empty());
+}
+
 TEST_CASE("Lowering.dispatchedCallsReserveTheHostCallsArea")
 {
     // A dispatched call may reach an import through its host-call path, which calls CallHost under the host
