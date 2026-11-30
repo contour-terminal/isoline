@@ -221,8 +221,10 @@ inline constexpr auto AtomicAccessTable = std::to_array<AtomicAccessRow>({
 /// A threads instruction that is no atomic load, store or read-modify-write: wait, notify or the fence.
 struct AtomicSynchronizationRow
 {
-    Opcode opcode;      ///< The instruction.
-    uint8_t widthBytes; ///< The bytes at its address it reads (4 or 8), naturally aligned; 0 for the fence.
+    Opcode opcode; ///< The instruction.
+    /// The bytes at its address it reads (4 or 8), naturally aligned; none for the fence, which takes no
+    /// address.
+    std::optional<uint8_t> widthBytes;
 };
 
 /// The threads instructions that have no AtomicAccessTable row, one row each: wait and notify, which
@@ -231,7 +233,7 @@ inline constexpr auto AtomicSynchronizationTable = std::to_array<AtomicSynchroni
     { .opcode = Opcode::MemoryAtomicNotify, .widthBytes = 4 },
     { .opcode = Opcode::MemoryAtomicWait32, .widthBytes = 4 },
     { .opcode = Opcode::MemoryAtomicWait64, .widthBytes = 8 },
-    { .opcode = Opcode::AtomicFence, .widthBytes = 0 },
+    { .opcode = Opcode::AtomicFence, .widthBytes = std::nullopt },
 });
 
 namespace detail
@@ -313,9 +315,10 @@ namespace detail
         return atomic->naturalAlignment();
     auto const synchronization =
         std::ranges::find(AtomicSynchronizationTable, opcode, &AtomicSynchronizationRow::opcode);
-    if (synchronization == AtomicSynchronizationTable.end() || synchronization->widthBytes == 0)
+    if (synchronization == AtomicSynchronizationTable.end())
         return std::nullopt;
-    return static_cast<uint32_t>(std::countr_zero(synchronization->widthBytes));
+    return synchronization->widthBytes.transform(
+        [](uint8_t width) { return static_cast<uint32_t>(std::countr_zero(width)); });
 }
 
 } // namespace isoline::binary
