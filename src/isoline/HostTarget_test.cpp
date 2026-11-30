@@ -10,7 +10,8 @@ using isoline::compiler::machine::OperatingSystemAbi;
 TEST_CASE("HostTarget.describesThisBuild")
 {
     // The ABI the compiler's predefined macros chose agrees with CMake's name for the system the tests
-    // run on; every build the tests run in targets one architecture Isoline describes.
+    // run on; and HostArchitecture names an architecture exactly where CMake found a backend's row for the
+    // build's processor (none on s390x, which runs the interpreters only).
     constexpr auto SystemName = std::string_view { ISOLINE_TEST_SYSTEM_NAME };
     auto expected = OperatingSystemAbi::SystemV;
     if (SystemName == "Windows")
@@ -19,5 +20,7 @@ TEST_CASE("HostTarget.describesThisBuild")
         expected = OperatingSystemAbi::Apple;
     INFO("system " << SystemName);
     CHECK(isoline::HostOperatingSystemAbi == expected);
-    CHECK(isoline::HostArchitecture.has_value());
+    constexpr auto ArchitectureName = std::string_view { ISOLINE_TEST_HOST_ARCHITECTURE };
+    INFO("architecture '" << ArchitectureName << "'");
+    CHECK(isoline::HostArchitecture.has_value() == !ArchitectureName.empty());
 }

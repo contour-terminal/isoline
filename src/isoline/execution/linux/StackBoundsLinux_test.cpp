@@ -50,7 +50,10 @@ TEST_CASE("StackBounds.mainThreadsAnswerFollowsTheSoftLimit")
     // /proc/self/maps, and ThreadStackBounds keeps the answer while that limit holds (an outermost entry
     // would otherwise pay some 100'000 instructions for it). A lowered limit raises the lowest usable
     // address, and the limit restored gives the first answer again: a kept answer never outlives the limit it
-    // was read under.
+    // was read under. Under a cross build's emulator (qemu-user) the guest's main stack is the emulator's
+    // fixed allocation, which no soft limit moves: nothing to follow there.
+    if constexpr (ISOLINE_TEST_EMULATED != 0)
+        SKIP("the emulator's guest stack does not follow RLIMIT_STACK");
     auto const bounds = isoline::execution::ThreadStackBounds {};
     auto const first = bounds.lowestUsableAddress();
     REQUIRE(first.has_value());

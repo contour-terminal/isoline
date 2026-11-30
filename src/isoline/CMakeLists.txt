@@ -425,8 +425,18 @@ if(ISOLINE_TESTING)
     # whose generated blocks PublishedLimits_test checks against the tables. The operating system the tests
     # run on, by CMake's name for it: what HostTarget_test checks the generated host ABI, which the
     # compiler's predefined macros chose, against.
+    # The architecture CMake found a backend's row for (empty where none, as on s390x), which HostTarget_test
+    # checks the generated HostArchitecture against; and whether the tests run under a cross build's emulator
+    # (qemu-user, wine), whose guest stack no RLIMIT_STACK sizes.
+    if(CMAKE_CROSSCOMPILING_EMULATOR)
+        set(isolineTestEmulated 1)
+    else()
+        set(isolineTestEmulated 0)
+    endif()
     target_compile_definitions(isoline_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
                                                    ISOLINE_TEST_SYSTEM_NAME="${CMAKE_SYSTEM_NAME}"
+                                                   ISOLINE_TEST_HOST_ARCHITECTURE="${isolineHostArchitecture}"
+                                                   ISOLINE_TEST_EMULATED=${isolineTestEmulated}
                                                    ISOLINE_CANCELLATION_SWEEP_STRIDE=${isolineSweepStride})
     # The architectures CMake registers the compiled engine's tests for, which TargetTable_test checks against
     # the target table.
