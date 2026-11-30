@@ -1587,13 +1587,18 @@ constexpr auto NonNullFunc = isoline::binary::ValueType {
 TEST_CASE("Validator.functionTypeSelfReference")
 {
     auto const wasm3 = FeatureSet::wasm3();
-    // A type names the types of its own recursion group and those before it: without GC every group
-    // holds one type, which names itself, and the store cannot intern that function type yet (P20 Task 3).
+    // With GC a type names the types of its own recursion group and those before it: a type names
+    // itself, and the store cannot intern that function type yet (P20 Task 3).
     auto self = ModuleBuilder {};
     self.type(FuncType { .params = { refNullTo(0) }, .results = {} });
     auto const result = validated(self, wasm3);
     REQUIRE_FALSE(result.has_value());
     CHECK(result.error() == ValidationError { ValidationErrorCode::UnsupportedGarbageCollection });
+    // Without GC a type names only the types before it: itself is an unknown type, as valid.ml says.
+    auto const withoutGc = validated(self, wasm3.without(Feature::GarbageCollection));
+    REQUIRE_FALSE(withoutGc.has_value());
+    CHECK(withoutGc.error()
+          == ValidationError { ValidationErrorCode::UnknownType, NoFunction, NoInstruction, 0 });
     auto forward = ModuleBuilder {};
     forward.type(FuncType { .params = {}, .results = { refTo(1) } }).type(FuncType {});
     CHECK(errorOf(forward, wasm3) == ValidationErrorCode::UnknownType);
@@ -2636,4 +2641,131 @@ TEST_CASE("Validator.garbageCollectionInstructionsRefusedUntilTyped")
               == ValidationError { ValidationErrorCode::UnsupportedGarbageCollection, 0, 0, std::nullopt });
     }
     CHECK(rows == 32);
+}
+
+TEST_CASE("Validator.valueTypesNamingStructTypesAreRefused")
+{
+    // Until concrete types have their hierarchy by composite kind (P20 Task 4), a struct type would count
+    // as a subtype of func: every value type outside the type section that names one is refused, never
+    // accepted where the spec rejects it. Type 0 is (struct), type 1 (func), type 2 (func (result funcref)).
+    auto const features = FeatureSet::wasm3();
+    auto const structRef = refNullTo(0);
+    auto const withTypes = [] {
+        auto builder = ModuleBuilder {};
+        builder.typeEntry({ 0x5F, 0x00 })
+            .type(FuncType {})
+            .type(FuncType { .params = {}, .results = { FuncRef } });
+        return builder;
+    };
+    auto const refused = [&](ModuleBuilder const& builder) {
+        CHECK(errorOf(builder, features) == ValidationErrorCode::UnsupportedGarbageCollection);
+    };
+
+    SECTION("a (ref null $s) local returned as funcref")
+    {
+        auto builder = withTypes();
+        builder.function(2, { structRef }, { 0x20, 0x00 });
+        refused(builder);
+    }
+    SECTION("ref.null nofunc where (ref null $s) is expected")
+    {
+        auto global = withTypes();
+        global.global(GlobalType { .type = structRef, .mutability = Mutability::Const }, { 0xD0, 0x73 });
+        refused(global);
+        auto local = withTypes();
+        local.function(1, { structRef }, { 0xD0, 0x73, 0x21, 0x00 });
+        refused(local);
+    }
+    SECTION("a (ref null $s) table used by call_indirect")
+    {
+        auto builder = withTypes();
+        builder.table(TableType { .element = structRef, .limits = atLeast(1) })
+            .function(1, {}, { 0x41, 0x00, 0x11, 0x01, 0x00 });
+        refused(builder);
+    }
+    SECTION("imports")
+    {
+        auto global = withTypes();
+        global.importGlobal("m", "g", GlobalType { .type = structRef, .mutability = Mutability::Const });
+        refused(global);
+        auto table = withTypes();
+        table.importTable("m", "t", TableType { .element = structRef, .limits = atLeast(1) });
+        refused(table);
+    }
+    SECTION("an element segment")
+    {
+        // A passive segment of type (ref null 0) and no items.
+        auto builder = withTypes();
+        builder.element({ 0x05, 0x63, 0x00, 0x00 });
+        refused(builder);
+    }
+    SECTION("instructions")
+    {
+        // block (result (ref null 0)), ref.null 0, select (result (ref null 0)).
+        for (auto const& body: std::to_array<std::vector<uint8_t>>({
+                 { 0x02, 0x63, 0x00, 0x00, 0x0B },
+                 { 0xD0, 0x00, 0x1A },
+                 { 0x1C, 0x01, 0x63, 0x00 },
+             }))
+        {
+            CAPTURE(body);
+            auto builder = withTypes();
+            builder.function(1, {}, body);
+            auto const result = validated(builder, features);
+            REQUIRE_FALSE(result.has_value());
+            CHECK(result.error().code == ValidationErrorCode::UnsupportedGarbageCollection);
+            CHECK(result.error().function == 0);
+        }
+    }
+    SECTION("the same places naming a function type stay valid")
+    {
+        auto const functionRef = refNullTo(1);
+        auto builder = withTypes();
+        builder.importGlobal("m", "g", GlobalType { .type = functionRef, .mutability = Mutability::Const })
+            .table(TableType { .element = functionRef, .limits = atLeast(1) })
+            .global(GlobalType { .type = functionRef, .mutability = Mutability::Const }, { 0xD0, 0x73 })
+            .element({ 0x05, 0x63, 0x01, 0x00 })
+            .function(2, { functionRef }, { 0x20, 0x00 })
+            .function(1, {}, { 0x41, 0x00, 0x11, 0x01, 0x00, 0xD0, 0x01, 0x1A });
+        CHECK(errorOf(builder, features) == std::nullopt);
+    }
+}
+
+TEST_CASE("Validator.garbageCollectionConstantsRefusedUntilTyped")
+{
+    // GC's constant instructions are constant: a constant expression holding one is refused as an
+    // unsupported GC construct until it has its typing rule (P20 Task 5), not as a non-constant one.
+    // Type 0 is (struct), type 1 (array (mut i32)).
+    auto const features = FeatureSet::wasm3();
+    auto const anyRef = isoline::binary::ValueType {
+        .kind = isoline::binary::ValueKind::Ref,
+        .nullable = isoline::binary::Nullable::Yes,
+        .heap = { .kind = isoline::binary::AbstractHeapType::Any },
+    };
+    auto const errorOfGlobal = [&](std::vector<uint8_t> init) {
+        auto builder = ModuleBuilder {};
+        builder.typeEntry({ 0x5F, 0x00 })
+            .typeEntry({ 0x5E, 0x7F, 0x01 })
+            .global(GlobalType { .type = anyRef, .mutability = Mutability::Const }, std::move(init));
+        return errorOf(builder, features);
+    };
+    // struct.new 0, struct.new_default 0, array.new 1, array.new_default 1, array.new_fixed 1 0, ref.i31,
+    // any.convert_extern, extern.convert_any.
+    for (auto const& init: std::to_array<std::vector<uint8_t>>({
+             { 0xFB, 0x00, 0x00 },
+             { 0xFB, 0x01, 0x00 },
+             { 0x41, 0x00, 0x41, 0x00, 0xFB, 0x06, 0x01 },
+             { 0x41, 0x00, 0xFB, 0x07, 0x01 },
+             { 0xFB, 0x08, 0x01, 0x00 },
+             { 0x41, 0x00, 0xFB, 0x1C },
+             { 0xD0, 0x6F, 0xFB, 0x1A },
+             { 0xD0, 0x6E, 0xFB, 0x1B },
+         }))
+    {
+        CAPTURE(init);
+        CHECK(errorOfGlobal(init) == ValidationErrorCode::UnsupportedGarbageCollection);
+    }
+    // A GC instruction that is not constant stays refused as one: ref.null 0, struct.get 0 0.
+    CHECK(errorOfGlobal({ 0xD0, 0x00, 0xFB, 0x02, 0x00, 0x00 })
+          == ValidationErrorCode::ConstantExpressionRequired);
 }

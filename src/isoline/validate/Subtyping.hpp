@@ -42,9 +42,11 @@ struct HeapRow
 /// row's top and bottom. A concrete type's bottom is its composite kind's, a function's: no other kind
 /// of type is ranked yet. A heap is a subtype of another of its own hierarchy when they are equal, the other is
 /// the top, or it is the bottom; two concrete types when they are equivalent; bot of every heap.
-/// Which abstract heap of any lies below which (i31, struct and array below eq), and the hierarchy of
-/// a concrete struct or array type, are not rows yet: no module can name them until GC decodes. Until
-/// then an abstract heap's supertypes are itself and any, and its subtypes itself, none and bot.
+/// Which abstract heap of any lies below which (i31, struct and array below eq) is not a row yet: an
+/// abstract heap's supertypes are itself and any, and its subtypes itself, none and bot. Every concrete
+/// type sits under func here, struct and array types too, which the validator keeps from mattering by
+/// refusing a value type that names one outside the type section as unsupported; P20 Task 4 gives
+/// concrete types their hierarchy by composite kind and removes that refusal.
 inline constexpr auto HeapTable = std::to_array<HeapRow>({
     { .kind = binary::AbstractHeapType::Func,
       .top = binary::AbstractHeapType::Func,

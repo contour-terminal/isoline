@@ -154,8 +154,10 @@ namespace
         std::optional<Feature> required; ///< The proposal that makes it constant; nullopt: always.
     };
 
-    /// Every instruction a constant expression may hold (WebAssembly 2.0, plus extended-const).
-    /// global.get is further restricted to immutable imported globals.
+    /// Every instruction a constant expression may hold (WebAssembly 2.0, plus extended-const and GC).
+    /// global.get is further restricted to immutable imported globals. GC's rows are constant already,
+    /// so that the typing pass, not the constness check, refuses them until they have their typing rules
+    /// (P20 Task 5).
     constexpr auto ConstantTable = std::to_array<ConstantRow>({
         { .opcode = Opcode::I32Const, .required = std::nullopt },
         { .opcode = Opcode::I64Const, .required = std::nullopt },
@@ -172,6 +174,14 @@ namespace
         { .opcode = Opcode::I64Add, .required = Feature::ExtendedConst },
         { .opcode = Opcode::I64Sub, .required = Feature::ExtendedConst },
         { .opcode = Opcode::I64Mul, .required = Feature::ExtendedConst },
+        { .opcode = Opcode::StructNew, .required = Feature::GarbageCollection },
+        { .opcode = Opcode::StructNewDefault, .required = Feature::GarbageCollection },
+        { .opcode = Opcode::ArrayNew, .required = Feature::GarbageCollection },
+        { .opcode = Opcode::ArrayNewDefault, .required = Feature::GarbageCollection },
+        { .opcode = Opcode::ArrayNewFixed, .required = Feature::GarbageCollection },
+        { .opcode = Opcode::RefI31, .required = Feature::GarbageCollection },
+        { .opcode = Opcode::AnyConvertExtern, .required = Feature::GarbageCollection },
+        { .opcode = Opcode::ExternConvertAny, .required = Feature::GarbageCollection },
     });
 
     // --- Lanes --------------------------------------------------------------------------------
@@ -363,10 +373,17 @@ namespace
             });
         }
 
-        /// Checks that @p type names a type of the module, if it names one at all.
+        /// Checks that @p type names a type of the module, if it names one at all, and a function type:
+        /// until concrete types have their hierarchy by composite kind (P20 Task 4), a struct or array
+        /// type would count as a subtype of func, so a value type naming one outside the type section is
+        /// refused as unsupported, never accepted where the spec rejects it.
         [[nodiscard]] Check valueType(ValueType const& type) const
         {
-            return checkTypeIndex(type, module.types.size());
+            return checkTypeIndex(type, module.types.size()).and_then([&] {
+                return check(!binary::isConcreteRef(type)
+                                 || binary::asFuncType(module.types[type.heap.typeIndex]) != nullptr,
+                             ValidationErrorCode::UnsupportedGarbageCollection);
+            });
         }
 
         /// The type ref.func @p function pushes: a non-null reference to its function type.
@@ -1457,7 +1474,10 @@ namespace
             Require(binary::partitionsTypes(module().recursionGroups, module().types.size()));
             for (auto const& group: module().recursionGroups)
             {
-                auto const visible = std::size_t { group.first } + group.count;
+                // Without GC a type names only the types before it, as a self-reference has no meaning.
+                auto const visible = _context.features.has(Feature::GarbageCollection)
+                                         ? std::size_t { group.first } + group.count
+                                         : std::size_t { group.first };
                 for (auto const index: std::views::iota(group.first, group.first + group.count))
                 {
                     // The first index it names that it may not see, whatever kind of type it is.
