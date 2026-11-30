@@ -9,6 +9,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <isoline/binary/testing/Code.hpp>
@@ -167,24 +168,27 @@ TEST_CASE("Target.encodesAJumpFromTheLastBlockOfTheLayout")
         trace, [](auto const& entry) { return entry.mnemonic == isoline::compiler::x86_64::Mnemonic::Jmp; }));
 }
 
-TEST_CASE("Target.fallsThroughBlocksThatEmitNothing")
+namespace
 {
-    // An if whose then-arm stores, in a loop: the arm jumps to the join past the block of the other edge,
-    // whose moves resolved to none and which emits nothing. The arm falls through instead: no jump lands on
-    // the instruction right after it.
-    auto builder = isoline::compiler::translation::testing::ModuleBuilder {};
-    builder.type(isoline::binary::FuncType { .params = { isoline::binary::I32 }, .results = {} });
-    builder.memory(isoline::binary::Limits { .min = 1, .max = std::nullopt });
-    builder.function(
-        0, { isoline::binary::I32 }, { 0x03, 0x40,                                     // loop
-                                       0x02, 0x40,                                     //   block
-                                       0x20, 0x00, 0x28, 0x02, 0x00, 0x41, 0x09, 0x4B, //     i32.load p > 9
-                                       0x0D, 0x00,                                     //     br_if 0
-                                       0x20, 0x00, 0x41, 0x01, 0x36, 0x02, 0x00,       //     i32.store p 1
-                                       0x0B,                                           //   end
-                                       0x20, 0x00, 0x41, 0x01, 0x6B, 0x22, 0x00,       //   p = p - 1
-                                       0x0D, 0x00,                                     //   br_if 0 (while p)
-                                       0x0B });
+
+/// An instruction decoded from a function's code, and where it starts.
+struct Decoded
+{
+    std::size_t offset = 0;                                    ///< Its offset in the code.
+    isoline::compiler::x86_64::DecodedInstruction instruction; ///< It.
+
+    /// Where its label or rip-relative operand reaches.
+    [[nodiscard]] int64_t target() const noexcept
+    {
+        return static_cast<int64_t>(offset + instruction.length) + instruction.relative;
+    }
+};
+
+/// The instructions of function 0 of @p builder's module, selected, allocated and encoded, the module's
+/// labels (the functions', the trap exit) bound at offset 0 before it, decoded up to its first data.
+[[nodiscard]] std::vector<Decoded> decodedOf(
+    isoline::compiler::translation::testing::ModuleBuilder const& builder)
+{
     auto selected = selectOf(builder);
     auto& memory = selected->translated->memory;
     auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
@@ -200,7 +204,6 @@ TEST_CASE("Target.fallsThroughBlocksThatEmitNothing")
     auto buffer = CodeBuffer { memory };
     auto const functions = std::vector<CodeLabel> { buffer.createLabel(), buffer.createLabel() };
     auto const labels = ModuleLabels { .functions = functions, .trapExit = buffer.createLabel() };
-    // The module's labels before the function, so that only its own jumps can land right after themselves.
     for (auto const label: functions)
         buffer.bind(label);
     buffer.bind(labels.trapExit);
@@ -215,21 +218,86 @@ TEST_CASE("Target.fallsThroughBlocksThatEmitNothing")
     // The code up to its first data: the function's constants follow it.
     auto const ranges = buffer.dataRanges();
     auto const bytes = buffer.bytes().first(ranges.empty() ? buffer.bytes().size() : ranges.front().offset);
-    auto jumps = 0;
+    auto decoded = std::vector<Decoded> {};
     auto offset = std::size_t { 0 };
     while (offset < bytes.size())
     {
-        auto const decoded = isoline::compiler::x86_64::decodeInstruction(bytes.subspan(offset));
-        REQUIRE(decoded.has_value());
-        if (decoded->mnemonic == isoline::compiler::x86_64::Mnemonic::Jmp)
+        auto const instruction = isoline::compiler::x86_64::decodeInstruction(bytes.subspan(offset));
+        REQUIRE(instruction.has_value());
+        decoded.push_back(Decoded { .offset = offset, .instruction = *instruction });
+        offset += instruction->length;
+    }
+    return decoded;
+}
+
+/// A module of one function of type (i32) -> () with one more i32 local and @p body, and a memory.
+[[nodiscard]] isoline::compiler::translation::testing::ModuleBuilder oneFunctionOf(std::vector<uint8_t> body)
+{
+    auto builder = isoline::compiler::translation::testing::ModuleBuilder {};
+    builder.type(isoline::binary::FuncType { .params = { isoline::binary::I32 }, .results = {} });
+    builder.memory(isoline::binary::Limits { .min = 1, .max = std::nullopt });
+    builder.function(0, { isoline::binary::I32 }, std::move(body));
+    return builder;
+}
+
+} // namespace
+
+TEST_CASE("Target.fallsThroughBlocksThatEmitNothing")
+{
+    // An if whose then-arm stores, in a loop: the arm jumps to the join past the block of the other edge,
+    // whose moves resolved to none and which emits nothing. The arm falls through instead: no jump lands on
+    // the instruction right after it.
+    auto const decoded =
+        decodedOf(oneFunctionOf({ 0x03, 0x40,                                     // loop
+                                  0x02, 0x40,                                     //   block
+                                  0x20, 0x00, 0x28, 0x02, 0x00, 0x41, 0x09, 0x4B, //     p > 9
+                                  0x0D, 0x00,                                     //     br_if 0
+                                  0x20, 0x00, 0x41, 0x01, 0x36, 0x02, 0x00,       //     store p 1
+                                  0x0B,                                           //   end
+                                  0x20, 0x00, 0x41, 0x01, 0x6B, 0x22, 0x00,       //   p = p - 1
+                                  0x0D, 0x00,                                     //   br_if 0
+                                  0x0B }));
+    auto jumps = 0;
+    for (auto const& [offset, instruction]: decoded)
+        if (instruction.mnemonic == isoline::compiler::x86_64::Mnemonic::Jmp)
         {
             ++jumps;
             INFO("jmp at " << offset);
-            CHECK(decoded->relative != 0);
+            CHECK(instruction.relative != 0);
         }
-        offset += decoded->length;
-    }
     CHECK(jumps > 0);
+}
+
+TEST_CASE("Target.loopsBranchBackThroughTheirLatch")
+{
+    // A counted loop: its back-edge's poll block, the latch, is laid out before the header and falls through
+    // into it, and the loop's branch jumps back to it: the one backward jump is the conditional one, the
+    // jumps to the module's labels (offset 0) aside, up to the return: the out-of-line paths after it jump
+    // back to where they resume.
+    auto const decoded = decodedOf(oneFunctionOf({ 0x03,
+                                                   0x40, // loop
+                                                   0x20,
+                                                   0x00,
+                                                   0x41,
+                                                   0x01,
+                                                   0x6B,
+                                                   0x22,
+                                                   0x00,
+                                                   0x0D,
+                                                   0x00, //   p--
+                                                   0x0B }));
+    auto backward = 0;
+    for (auto const& entry: decoded)
+    {
+        if (entry.instruction.mnemonic == isoline::compiler::x86_64::Mnemonic::Ret)
+            break;
+        if (entry.instruction.relative >= 0 || entry.target() == 0)
+            continue;
+        INFO(isoline::compiler::x86_64::textOf(entry.instruction) << " at " << entry.offset);
+        CHECK(entry.instruction.mnemonic == isoline::compiler::x86_64::Mnemonic::Jcc);
+        ++backward;
+    }
+    CHECK(backward == 1);
 }
 
 TEST_CASE("Target.selectsThroughItsSelector")
