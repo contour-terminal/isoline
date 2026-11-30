@@ -322,12 +322,15 @@ enum class HighHalf : uint8_t
 };
 
 /// The General virtual registers a block last wrote with a 32-bit form (a G32 definition), so that their high
-/// halves are zero: the most recent Capacity of them. A register it forgot is only zero-extended again where
-/// a zero high half is needed, never wrongly trusted.
+/// halves are zero: the most recent Capacity of them; and the zero-extending copies the block made of others,
+/// so that a register read zero-extended again is read through its copy, not copied again (matrix's mov r9d,
+/// r12d before every access of one index). A write to a register forgets what it knew of it, and the copies
+/// of it or into it. A register it forgot is only zero-extended again where a zero high half is needed, never
+/// wrongly trusted.
 class RecentZeroExtensions
 {
   public:
-    /// How many registers it remembers.
+    /// How many registers, and how many copies, it remembers.
     static constexpr std::size_t Capacity = 16;
 
     /// @p reg written, its high half @p high from now on.
@@ -336,12 +339,28 @@ class RecentZeroExtensions
     /// What @p reg's high half holds as far as the block's writes so far show.
     [[nodiscard]] HighHalf highHalfOf(machine::VirtualRegister reg) const noexcept;
 
+    /// @p copy, just written, holds @p source zero-extended.
+    void copied(machine::VirtualRegister source, machine::VirtualRegister copy) noexcept;
+
+    /// The block's zero-extending copy of @p source, while neither was written since.
+    [[nodiscard]] std::optional<machine::VirtualRegister> copyOf(
+        machine::VirtualRegister source) const noexcept;
+
     /// Forgets every register: a new block, whose predecessors need not have written them.
     void clear() noexcept;
 
   private:
+    /// A zero-extending copy: the register copied, and the copy.
+    struct Copy
+    {
+        machine::VirtualRegister source; ///< The register copied.
+        machine::VirtualRegister copy;   ///< Its copy, the high half zero.
+    };
+
     std::array<std::optional<machine::VirtualRegister>, Capacity> _zero {}; ///< A ring of the Zero ones.
     std::size_t _next = 0;                                                  ///< The ring's next slot.
+    std::array<std::optional<Copy>, Capacity> _copies {};                   ///< A ring of the copies.
+    std::size_t _nextCopy = 0;                                              ///< That ring's next slot.
 };
 
 /// Appends machine instructions to a block of a function during selection, over virtual registers.
@@ -433,6 +452,19 @@ class Writer
     [[nodiscard]] HighHalf highHalfOf(machine::VirtualRegister reg) const noexcept
     {
         return _highHalves.highHalfOf(reg);
+    }
+
+    /// The block's zero-extending copy of @p reg, while neither was written since (RecentZeroExtensions).
+    [[nodiscard]] std::optional<machine::VirtualRegister> zeroExtensionOf(
+        machine::VirtualRegister reg) const noexcept
+    {
+        return _highHalves.copyOf(reg);
+    }
+
+    /// Records that @p copy, just written, holds @p reg zero-extended.
+    void zeroExtendedInto(machine::VirtualRegister reg, machine::VirtualRegister copy) const noexcept
+    {
+        _highHalves.copied(reg, copy);
     }
 
   private:

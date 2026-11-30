@@ -395,6 +395,39 @@ TEST_CASE("Lowering.addsOfAShiftedIndexMatchTheReference")
             }
 }
 
+TEST_CASE("Lowering.sharedZeroExtensionsStayAsTheyWere")
+{
+    // A block zero-extends a register once and reads the copy wherever it needs the high half zero
+    // (RecentZeroExtensions); a remainder by a constant writes over that copy, which the block then forgets,
+    // or over a copy of a dividend whose high half is zero already, never the dividend itself. Executed, each
+    // a remainder and a quotient of one dividend: a parameter after an access through it (the words at 0 … 12
+    // are 100 … 103), and a sum, which a 32-bit lea zero-extended, read again after its remainder.
+    if (!hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    auto created = CompiledInstance::create(moduleOf(R"(
+        (module (memory 1)
+          (data (i32.const 0) "\64\00\00\00\65\00\00\00\66\00\00\00\67\00\00\00")
+          (func (param i32) (result i32)
+            (i32.add (i32.add (i32.load (local.get 0)) (i32.rem_u (local.get 0) (i32.const 3)))
+                     (i32.div_u (local.get 0) (i32.const 7))))
+          (func (param i32) (result i32) (local i32)
+            (local.set 1 (i32.add (local.get 0) (local.get 0)))
+            (i32.add (i32.rem_u (local.get 1) (i32.const 3)) (i32.div_u (local.get 1) (i32.const 7)))))
+    )"),
+                                            hostConfig(isoline::runtime::ExecutionMode::Production, {}));
+    REQUIRE(created.has_value());
+    auto& instance = **created;
+    for (auto const address: std::to_array<uint32_t>({ 0, 4, 8, 12 }))
+    {
+        CAPTURE(address);
+        auto const sum = address * 2;
+        CHECK(resultOf(instance, 0, { I32 { .bits = address } })
+              == Value { I32 { .bits = (100 + (address / 4)) + (address % 3) + (address / 7) } });
+        CHECK(resultOf(instance, 1, { I32 { .bits = address } })
+              == Value { I32 { .bits = (sum % 3) + (sum / 7) } });
+    }
+}
+
 TEST_CASE("Lowering.storesOfConstantsWriteTheirBytes")
 {
     // A store of a constant through its immediate form, executed: each writes exactly its bytes of the

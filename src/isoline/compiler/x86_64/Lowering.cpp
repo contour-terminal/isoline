@@ -115,11 +115,18 @@ namespace
         return copy;
     }
 
-    /// @p a with its high half zero: @p a itself when the block last wrote it with a 32-bit form
-    /// (Writer::highHalfOf()), else a zero-extending copy.
+    /// @p a with its high half zero, to be read only: @p a itself when the block last wrote it with a 32-bit
+    /// form (Writer::highHalfOf()), else the block's zero-extending copy of it (Writer::zeroExtensionOf()),
+    /// made here the first time.
     VirtualRegister zeroExtended(Writer const& writer, VirtualRegister a)
     {
-        return writer.highHalfOf(a) == HighHalf::Zero ? a : copyInteger(writer, IntegerWidth::Bits32, a);
+        if (writer.highHalfOf(a) == HighHalf::Zero)
+            return a;
+        if (auto const copy = writer.zeroExtensionOf(a))
+            return *copy;
+        auto const copy = copyInteger(writer, IntegerWidth::Bits32, a);
+        writer.zeroExtendedInto(a, copy);
+        return copy;
     }
 
     /// A copy of @p a in a new Float register.
@@ -276,6 +283,9 @@ MachineOperand Writer::indexed(VirtualRegister base,
 
 void RecentZeroExtensions::wrote(VirtualRegister reg, HighHalf high) noexcept
 {
+    for (auto& entry: _copies)
+        if (entry && (entry->source == reg || entry->copy == reg))
+            entry.reset();
     auto const known = std::ranges::find(_zero, std::optional { reg });
     if (high == HighHalf::Zero)
     {
@@ -288,6 +298,20 @@ void RecentZeroExtensions::wrote(VirtualRegister reg, HighHalf high) noexcept
         known->reset();
 }
 
+void RecentZeroExtensions::copied(VirtualRegister source, VirtualRegister copy) noexcept
+{
+    _copies[_nextCopy] = Copy { .source = source, .copy = copy };
+    _nextCopy = (_nextCopy + 1) % Capacity;
+}
+
+std::optional<VirtualRegister> RecentZeroExtensions::copyOf(VirtualRegister source) const noexcept
+{
+    for (auto const& entry: _copies)
+        if (entry && entry->source == source)
+            return entry->copy;
+    return std::nullopt;
+}
+
 HighHalf RecentZeroExtensions::highHalfOf(VirtualRegister reg) const noexcept
 {
     return std::ranges::contains(_zero, std::optional { reg }) ? HighHalf::Zero : HighHalf::Unknown;
@@ -297,6 +321,8 @@ void RecentZeroExtensions::clear() noexcept
 {
     _zero.fill(std::nullopt);
     _next = 0;
+    _copies.fill(std::nullopt);
+    _nextCopy = 0;
 }
 
 void Writer::noteWrites(std::span<MachineOperand const> operands, std::span<OperandSlot const> slots) const
@@ -851,8 +877,9 @@ VirtualRegister divideUnsignedByConstant(Writer const& writer,
     auto const multiple = writer.general();
     writer.emit(Mnemonic::Imul32RRI,
                 { writer.def(multiple), writer.use(quotient), immediate(immediate32(plan.divisor)) });
-    // The remainder is written over a register of its own: the copy, or a whole-register copy of a, which
-    // costs nothing where a ends there and the two share a register.
+    // The remainder is written over the zero-extending copy, which the write makes the block forget
+    // (RecentZeroExtensions), or over a whole-register copy of a, never a itself: that copy costs nothing
+    // where a ends there and the two share a register.
     auto const remainder = dividend == a ? copyInteger(writer, IntegerWidth::Bits64, a) : dividend;
     writer.emit(Mnemonic::Sub32RR, { writer.useDef(remainder), writer.use(multiple) });
     return remainder;

@@ -632,7 +632,8 @@ TEST_CASE("Selector.indicesAZeroExtendingFormWroteAreNotExtendedAgain")
 {
     // An I32 index is zero-extended before its bounds check (mov r32, r32), unless the block last wrote it
     // with a 32-bit form, which zero-extends already: an i32.add's lea, a shift. A parameter, a select (cmov
-    // r64), and a value written in another block keep the copy.
+    // r64), and a value written in another block keep the copy, once per block: a second access through the
+    // same index reads the block's copy.
     auto const i32 = isoline::binary::I32;
     auto const load = memoryAccess(0x28, 2, 0);
     struct Row
@@ -645,6 +646,9 @@ TEST_CASE("Selector.indicesAZeroExtendingFormWroteAreNotExtendedAgain")
         { "an i32.add's sum", code({ localGet(0), localGet(1), { 0x6A }, load, { 0x1A } }), 0 },
         { "an i32.shl's result", code({ localGet(0), i32Const(3), { 0x74 }, load, { 0x1A } }), 0 },
         { "a parameter", code({ localGet(0), load, { 0x1A } }), 1 },
+        { "a parameter, the index of two loads",
+          code({ localGet(0), load, { 0x1A }, localGet(0), memoryAccess(0x28, 2, 4), { 0x1A } }),
+          1 },
         { "a select's choice", code({ localGet(0), localGet(1), localGet(2), { 0x1B }, load, { 0x1A } }), 1 },
         { "a sum from the block before",
           code({ localGet(0),
