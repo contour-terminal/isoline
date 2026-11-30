@@ -668,7 +668,8 @@ namespace
     /// of a cancelled compile's unwinding (P5 Task 18: 76 % of it, ~150 ms, measured with perf), while the
     /// function arena gives the same memory back chunk by chunk anyway. Skipping a destructor is defined
     /// behaviour when nothing depends on its effects (C++23 [basic.life]/5): so T must hold nothing but
-    /// memory of the arena the compile frees whole, and values that own nothing.
+    /// memory of the FunctionArena the allocation is given (IRegisterAllocator::allocate() takes no other
+    /// resource), and values that own nothing.
     template <typename T>
     class Abandonable
     {
@@ -1200,7 +1201,7 @@ namespace
         intermediate::IInterruption const& _interruption;
         std::pmr::vector<Child> _children;
         std::pmr::vector<std::pair<uint32_t, uint32_t>> _queue; ///< (first live position, child), a min-heap.
-        /// Per register index; abandoned by a cancelled scan (abandonHoldings()).
+        /// Per register index; abandoned by a cancelled allocation (abandonHoldings()).
         Abandonable<std::pmr::vector<Holding>> _holdings;
         std::pmr::vector<uint32_t> _hints; ///< Per virtual register, the register index it last took.
         std::size_t _childBound = 0;
@@ -1693,6 +1694,121 @@ namespace
             return {};
         return refused(); // uncovered(allocator-invariant)
     }
+    /// Records in @p work, when there is one, that the allocation entered @p phase.
+    void enterPhase(ScanWork* work, AllocationPhase phase) noexcept
+    {
+        if (work != nullptr)
+            work->phase = phase;
+    }
+
+    /// What the allocation reads from its scan on: the function and what was computed of it.
+    struct AfterScan
+    {
+        MachineFunction& function;          ///< The function allocated.
+        machine::ITarget const& target;     ///< Its target.
+        uint64_t frameCost = 0;             ///< The Wasm stack values its frame is bounded by.
+        Facts const& facts;                 ///< What the scan read.
+        Layout const& layout;               ///< The positions of its blocks.
+        machine::LiveIntervals const& live; ///< Its live intervals.
+        machine::BlockOrder const& order;   ///< Its blocks' order.
+        CancellationPoll& poll;             ///< The count of the work, polled.
+        std::pmr::memory_resource& memory;  ///< What the temporaries allocate from.
+        ScanWork* work = nullptr;           ///< Where the phase is reported, if anywhere.
+    };
+
+    /// The allocation after its scan: the children placed, the gap moves collected and made sequential, the
+    /// frame laid out and checked, and the operands rewritten.
+    /// @return The frame; FrameTooLarge, Cancelled or what rewriteOperands() refuses.
+    [[nodiscard]] std::expected<FrameLayout, CompileError> placeAndRewrite(Scan const& scan,
+                                                                           AfterScan const& in)
+    {
+        auto& function = in.function;
+        auto const& target = in.target;
+        auto const frameCost = in.frameCost;
+        auto const& facts = in.facts;
+        auto const& layout = in.layout;
+        auto const& live = in.live;
+        auto const& order = in.order;
+        auto& poll = in.poll;
+        auto& memory = in.memory;
+        auto* const work = in.work;
+
+        auto const tooLarge = [&](uint64_t requested) {
+            return std::unexpected { CompileError {
+                .code = CompileErrorCode::FrameTooLarge,
+                .requested = requested,
+                .limit = machine::maximumFrameBytes(target.frameRule(), frameCost) } };
+        };
+        auto outgoing =
+            uint64_t { target.conventionRow(machine::hostConvention(target.description())).shadowSpaceBytes };
+        for (auto const& site: function.callSites())
+            outgoing = std::max(outgoing, uint64_t { site.outgoingBytes });
+        outgoing = alignUp(outgoing, SlotBytes);
+        if (outgoing > std::numeric_limits<uint32_t>::max())
+            return tooLarge(outgoing);
+        enterPhase(work, AllocationPhase::Placement);
+        auto const placed = Placements::of(scan.children(),
+                                           facts,
+                                           function.virtualRegisterCount(),
+                                           static_cast<uint32_t>(outgoing),
+                                           uint64_t { layout.end() } + 1,
+                                           poll,
+                                           memory);
+        if (!placed)
+            return std::unexpected { placed.error() };
+        auto const& placements = *placed;
+        // The spill slots' offsets, and the scratch slot's past them, are 32 bits wide: past that no frame
+        // keeps a frame rule anyway.
+        auto const scratchOffset = outgoing + (uint64_t { placements.slotCount() } * SlotBytes);
+        if (scratchOffset + SlotBytes > std::numeric_limits<uint32_t>::max())
+            return tooLarge(scratchOffset + SlotBytes);
+        auto const scratch = Location::slot(RegisterClass::General, static_cast<uint32_t>(scratchOffset));
+
+        enterPhase(work, AllocationPhase::GapMoves);
+        auto moves = GapMoves { function, facts, layout, placements, order, poll, memory }.collect();
+        if (!moves)
+            return std::unexpected { moves.error() };
+        enterPhase(work, AllocationPhase::Sequentialization);
+        auto instructionAt = std::pmr::vector<uint32_t>((layout.end() / 2) + 1, None, &memory);
+        for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+        {
+            if (auto polled = poll.step(1); !polled)
+                return std::unexpected { polled.error() };
+            if (auto const position = live.instructionPositions[index]; position != intermediate::Unnumbered)
+                instructionAt[position / 2] = index;
+        }
+        auto const sequentialized = sequentialize(*moves, instructionAt, scratch, poll, memory);
+        if (!sequentialized)
+            return std::unexpected { sequentialized.error() };
+        auto const& sequential = *sequentialized;
+
+        enterPhase(work, AllocationPhase::Rewrite);
+        auto written = facts.written;
+        for (auto const& child: scan.children())
+        {
+            if (auto polled = poll.step(1); !polled)
+                return std::unexpected { polled.error() };
+            if (child.placement == Placement::Register && child.from < child.to)
+                written = written.with(child.physical);
+        }
+        auto const spillBytes =
+            (uint64_t { placements.slotCount() } + (sequential.usesScratch ? 1 : 0)) * SlotBytes;
+        auto const frame = frameOf(target, written, outgoing, spillBytes);
+        auto const& host = target.conventionRow(machine::hostConvention(target.description()));
+        if (auto checked = machine::checkFrame(target.frameRule(), target.stackRule(), host, frameCost, frame)
+                               .and_then([&] { return machine::checkOutgoingArea(function, frame); });
+            !checked)
+            return std::unexpected { checked.error() };
+
+        for (auto const& [instruction, run]: sequential.runs)
+        {
+            if (auto polled = poll.step(1); !polled)
+                return std::unexpected { polled.error() };
+            function.setMovesBefore(instruction, run);
+        }
+        return rewriteOperands(function, target, live, placements, poll).transform([&] { return frame; });
+    }
+
 } // namespace
 
 std::expected<FrameLayout, CompileError> LinearScanAllocator::allocate(
@@ -1700,7 +1816,7 @@ std::expected<FrameLayout, CompileError> LinearScanAllocator::allocate(
     machine::ITarget const& target,
     uint64_t frameCost,
     intermediate::IInterruption const& interruption,
-    std::pmr::memory_resource& memory) const
+    FunctionArena& memory) const
 {
     // One count of the work for the walks before liveness and after the scan, which poll by their own.
     auto poll = CancellationPoll { interruption };
@@ -1727,88 +1843,31 @@ std::expected<FrameLayout, CompileError> LinearScanAllocator::allocate(
         return std::unexpected { facts.error() };
 
     auto scan = Scan { function, target, *facts, layout, interruption, memory };
-    auto ran = scan.run();
-    if (_work != nullptr)
-        _work->steps += scan.steps();
-    if (!ran)
-    {
-        if (ran.error().code == CompileErrorCode::Cancelled)
-            scan.abandonHoldings();
-        return std::unexpected { ran.error() };
-    }
+    // Everything from the scan on, so that one place sees every way it ends: a cancelled allocation, from
+    // the scan's own polls or any after it, abandons what the registers hold to the function arena.
+    auto const allocated = [&]() -> std::expected<FrameLayout, CompileError> {
+        enterPhase(_work, AllocationPhase::Scan);
+        auto ran = scan.run();
+        if (_work != nullptr)
+            _work->steps += scan.steps();
+        if (!ran)
+            return std::unexpected { ran.error() };
 
-    auto const tooLarge = [&](uint64_t requested) {
-        return std::unexpected { CompileError {
-            .code = CompileErrorCode::FrameTooLarge,
-            .requested = requested,
-            .limit = machine::maximumFrameBytes(target.frameRule(), frameCost) } };
-    };
-    auto outgoing =
-        uint64_t { target.conventionRow(machine::hostConvention(target.description())).shadowSpaceBytes };
-    for (auto const& site: function.callSites())
-        outgoing = std::max(outgoing, uint64_t { site.outgoingBytes });
-    outgoing = alignUp(outgoing, SlotBytes);
-    if (outgoing > std::numeric_limits<uint32_t>::max())
-        return tooLarge(outgoing);
-    auto const placed = Placements::of(scan.children(),
-                                       *facts,
-                                       function.virtualRegisterCount(),
-                                       static_cast<uint32_t>(outgoing),
-                                       uint64_t { layout.end() } + 1,
-                                       poll,
-                                       memory);
-    if (!placed)
-        return std::unexpected { placed.error() };
-    auto const& placements = *placed;
-    // The spill slots' offsets, and the scratch slot's past them, are 32 bits wide: past that no frame keeps
-    // a frame rule anyway.
-    auto const scratchOffset = outgoing + (uint64_t { placements.slotCount() } * SlotBytes);
-    if (scratchOffset + SlotBytes > std::numeric_limits<uint32_t>::max())
-        return tooLarge(scratchOffset + SlotBytes);
-    auto const scratch = Location::slot(RegisterClass::General, static_cast<uint32_t>(scratchOffset));
-
-    auto moves = GapMoves { function, *facts, layout, placements, *order, poll, memory }.collect();
-    if (!moves)
-        return std::unexpected { moves.error() };
-    auto instructionAt = std::pmr::vector<uint32_t>((layout.end() / 2) + 1, None, &memory);
-    for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
-    {
-        if (auto polled = poll.step(1); !polled)
-            return std::unexpected { polled.error() };
-        if (auto const position = live->instructionPositions[index]; position != intermediate::Unnumbered)
-            instructionAt[position / 2] = index;
-    }
-    auto const sequentialized = sequentialize(*moves, instructionAt, scratch, poll, memory);
-    if (!sequentialized)
-        return std::unexpected { sequentialized.error() };
-    auto const& sequential = *sequentialized;
-
-    auto written = facts->written;
-    for (auto const& child: scan.children())
-    {
-        if (auto polled = poll.step(1); !polled)
-            return std::unexpected { polled.error() };
-        if (child.placement == Placement::Register && child.from < child.to)
-            written = written.with(child.physical);
-    }
-    auto const spillBytes =
-        (uint64_t { placements.slotCount() } + (sequential.usesScratch ? 1 : 0)) * SlotBytes;
-    auto const frame = frameOf(target, written, outgoing, spillBytes);
-    auto const& host = target.conventionRow(machine::hostConvention(target.description()));
-    if (auto checked =
-            machine::checkFrame(target.frameRule(), target.stackRule(), host, frameCost, frame).and_then([&] {
-                return machine::checkOutgoingArea(function, frame);
-            });
-        !checked)
-        return std::unexpected { checked.error() };
-
-    for (auto const& [instruction, run]: sequential.runs)
-    {
-        if (auto polled = poll.step(1); !polled)
-            return std::unexpected { polled.error() };
-        function.setMovesBefore(instruction, run);
-    }
-    return rewriteOperands(function, target, *live, placements, poll).transform([&] { return frame; });
+        return placeAndRewrite(scan,
+                               AfterScan { .function = function,
+                                           .target = target,
+                                           .frameCost = frameCost,
+                                           .facts = *facts,
+                                           .layout = layout,
+                                           .live = *live,
+                                           .order = *order,
+                                           .poll = poll,
+                                           .memory = memory,
+                                           .work = _work });
+    }();
+    if (!allocated && allocated.error().code == CompileErrorCode::Cancelled)
+        scan.abandonHoldings();
+    return allocated;
 }
 
 } // namespace isoline::compiler::registerallocation

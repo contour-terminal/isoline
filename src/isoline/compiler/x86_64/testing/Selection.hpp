@@ -32,6 +32,7 @@
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/optimization/PassTable.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
+#include <isoline/compiler/testing/AllocationArena.hpp>
 #include <isoline/compiler/translation/testing/Translation.hpp>
 #include <isoline/compiler/x86_64/Instructions.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
@@ -182,11 +183,12 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
     auto& memory = selected.translated->memory;
     auto& function = *selected.function;
     auto const allocator = registerallocation::LinearScanAllocator { CompileLimits {} };
+    auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
     auto const frame = allocator.allocate(function,
                                           *selected.target,
                                           selected.translated->module->frameCost(selected.codeIndex),
                                           neverInterrupted,
-                                          memory);
+                                          *allocationArena);
     REQUIRE(frame.has_value());
     auto buffer = machine::CodeBuffer { memory };
     auto const functions = std::vector<machine::CodeLabel> { buffer.createLabel(), buffer.createLabel() };

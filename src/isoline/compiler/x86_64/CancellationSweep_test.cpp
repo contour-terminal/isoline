@@ -29,6 +29,7 @@
 #include <isoline/compiler/machine/Target.hpp>
 #include <isoline/compiler/optimization/PassTable.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
+#include <isoline/compiler/testing/AllocationArena.hpp>
 #include <isoline/compiler/translation/testing/Translation.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
@@ -442,8 +443,9 @@ TEST_CASE("CompileCancellation.stopsAllocationAtEveryQuestion")
                                        .memory = memory };
                 auto selected = target->select(*translated->function, context);
                 REQUIRE(selected.has_value());
+                auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
                 return outcomeOf(allocator.allocate(
-                    *selected, *target, translated->module->frameCost(0), interruption, memory));
+                    *selected, *target, translated->module->frameCost(0), interruption, *allocationArena));
             },
             shape.allocationSwept);
         CHECK(questions > 0);
@@ -457,12 +459,13 @@ TEST_CASE("CompileCancellation.stopsEncodingAtEveryQuestion")
         INFO(shape.name);
         auto const selected = selectOf(shape.make(), SelectionOptions {});
         auto& memory = selected->translated->memory;
+        auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
         auto const frame =
             LinearScanAllocator { CompileLimits {} }.allocate(*selected->function,
                                                               *selected->target,
                                                               selected->translated->module->frameCost(0),
                                                               neverInterrupted,
-                                                              memory);
+                                                              *allocationArena);
         REQUIRE(frame.has_value());
         auto const questions = sweep([&](IInterruption const& interruption) {
             auto buffer = CodeBuffer { memory };

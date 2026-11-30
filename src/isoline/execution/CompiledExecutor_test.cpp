@@ -20,6 +20,7 @@
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/registerallocation/testing/AssignmentChecker.hpp>
+#include <isoline/compiler/testing/AllocationArena.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
@@ -884,12 +885,13 @@ TEST_CASE("Contract.assignmentsCheckOnWholeModules")
             REQUIRE(before.has_value());
             REQUIRE(after.has_value());
             auto const frameCost = validated->frameCost(codeIndex);
+            auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
             auto const frame =
                 allocator.allocate(*after,
                                    *target,
                                    frameCost,
                                    isoline::compiler::CancellationInterruption { cancellation },
-                                   memory);
+                                   *allocationArena);
             REQUIRE(frame.has_value());
             auto const assignment = isoline::compiler::registerallocation::testing::checkAssignment(
                 *before, *after, *target, *frame, frameCost, memory);

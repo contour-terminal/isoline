@@ -15,6 +15,7 @@
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/registerallocation/testing/AssignmentChecker.hpp>
+#include <isoline/compiler/testing/AllocationArena.hpp>
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
 #include <isoline/compiler/x86_64/Instructions.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
@@ -118,11 +119,12 @@ TEST_CASE("Target.allocatesAndEncodesEveryOpcodeOnItsRegisterFile")
                 auto after = selectOf(sample.module, run.options);
                 auto& memory = after->translated->memory;
                 auto const frameCost = after->translated->module->frameCost(0);
+                auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
                 auto const frame = allocator.allocate(*after->function,
                                                       *after->target,
                                                       frameCost,
                                                       isoline::compiler::x86_64::testing::neverInterrupted,
-                                                      memory);
+                                                      *allocationArena);
                 REQUIRE(frame.has_value());
                 auto const checked = isoline::compiler::registerallocation::testing::checkAssignment(
                     *before->function, *after->function, *after->target, *frame, frameCost, memory);

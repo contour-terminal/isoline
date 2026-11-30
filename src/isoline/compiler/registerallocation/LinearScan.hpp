@@ -43,6 +43,7 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/FunctionArena.hpp>
 #include <isoline/compiler/LiveInCharge.hpp>
 #include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
@@ -66,7 +67,10 @@ class IRegisterAllocator
     /// @param frameCost The Wasm stack values the function charges: what its frame is bounded by.
     /// @param interruption The compile's cancellation (CancellationInterruption), asked every 4'096
     ///                     intervals and every 65'536 units of the other walks' work.
-    /// @param memory What the temporaries allocate from.
+    /// @param memory What the temporaries allocate from: the function's arena, which gives its memory back
+    ///               whole when it goes. A cancelled allocation abandons its node-based temporaries to it
+    ///               rather than freeing them node by node, which a resource that frees piece by piece
+    ///               (the heap) would leak: hence the type.
     /// @return The frame; FrameTooLarge past the target's frame rule; LiveSetTooLarge or Cancelled; or
     ///         InternalVerificationFailed (pass "register-allocation", "liveness", "frame" or
     ///         "machine-verifier") for a function the allocator cannot take: a critical edge, an instruction
@@ -76,7 +80,7 @@ class IRegisterAllocator
         machine::ITarget const& target,
         uint64_t frameCost,
         intermediate::IInterruption const& interruption,
-        std::pmr::memory_resource& memory) const = 0;
+        FunctionArena& memory) const = 0;
 
   protected:
     IRegisterAllocator() = default;
@@ -86,11 +90,24 @@ class IRegisterAllocator
     IRegisterAllocator& operator=(IRegisterAllocator&&) = default;
 };
 
+/// The phases of an allocation from its scan on, in order, as ScanWork reports the one it is in.
+enum class AllocationPhase : uint8_t
+{
+    BeforeScan,        ///< Verification, liveness and the facts the scan reads.
+    Scan,              ///< The scan itself (Scan::run()).
+    Placement,         ///< The children's placements and the spill slots.
+    GapMoves,          ///< The moves between the children.
+    Sequentialization, ///< The moves, made sequential.
+    Rewrite,           ///< The frame, the moves set, and the operands rewritten.
+};
+
 /// The work the scans of an allocator did, counted so that a test can hold the scan to its bound instead of
-/// timing it.
+/// timing it, and the phase it is in, so that a test can cancel it inside one
+/// (Hostile.cancelsAfterTheScanPromptly).
 struct ScanWork
 {
     uint64_t steps = 0; ///< Children taken off the queue, live ranges visited, and holders ranked.
+    AllocationPhase phase = AllocationPhase::BeforeScan; ///< The phase it entered last.
 };
 
 /// The linear-scan allocator. Stateless once constructed: it holds only the compile's caps, which its
@@ -126,7 +143,7 @@ class LinearScanAllocator final: public IRegisterAllocator
         machine::ITarget const& target,
         uint64_t frameCost,
         intermediate::IInterruption const& interruption,
-        std::pmr::memory_resource& memory) const override;
+        FunctionArena& memory) const override;
 
   private:
     CompileLimits _limits;

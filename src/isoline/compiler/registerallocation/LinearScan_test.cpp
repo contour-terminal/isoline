@@ -32,6 +32,7 @@
 #include <isoline/compiler/machine/testing/FakeTarget.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/registerallocation/testing/AssignmentChecker.hpp>
+#include <isoline/compiler/testing/AllocationArena.hpp>
 #include <isoline/compiler/x86_64/testing/X64FakeTarget.hpp>
 
 using isoline::compiler::CancellationInterruption;
@@ -250,8 +251,9 @@ Allocation allocateBuilt(Build const& build,
     build(beforeBuilder);
     auto afterBuilder = Builder { result.after, target };
     build(afterBuilder);
+    auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
     result.frame = LinearScanAllocator { CompileLimits {} }.allocate(
-        result.after, target, frameCost, CancellationInterruption { cancellation }, memory);
+        result.after, target, frameCost, CancellationInterruption { cancellation }, *allocationArena);
     return result;
 }
 
@@ -268,8 +270,9 @@ Allocation allocateAsking(Build const& build,
     build(beforeBuilder);
     auto afterBuilder = Builder { result.after, target };
     build(afterBuilder);
+    auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
     result.frame = LinearScanAllocator { CompileLimits {} }.allocate(
-        result.after, target, frameCost, interruption, memory);
+        result.after, target, frameCost, interruption, *allocationArena);
     return result;
 }
 
@@ -744,8 +747,9 @@ uint64_t scanWorkOf(Build const& build, uint64_t frameCost)
     auto builder = Builder { function };
     build(builder);
     auto work = ScanWork {};
+    auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
     auto const frame = LinearScanAllocator { CompileLimits {}, work }.allocate(
-        function, FakeTarget {}, frameCost, neverInterrupted, memory);
+        function, FakeTarget {}, frameCost, neverInterrupted, *allocationArena);
     REQUIRE(frame.has_value());
     return work.steps;
 }
@@ -1597,7 +1601,8 @@ std::expected<FrameLayout, CompileError> allocateOn(Build const& build,
     auto function = MachineFunction { memory };
     auto builder = Builder { function };
     build(builder);
-    return LinearScanAllocator { limits }.allocate(function, target, 64, neverInterrupted, memory);
+    auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
+    return LinearScanAllocator { limits }.allocate(function, target, 64, neverInterrupted, *allocationArena);
 }
 
 /// Whether @p result is the allocator's refusal of a function it cannot take.
@@ -1962,8 +1967,9 @@ TEST_CASE("LinearScan.honoursCancellationMidScan")
         auto function = MachineFunction { memory };
         auto builder = Builder { function };
         manyLiveValues(5'000)(builder);
+        auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
         auto const result = LinearScanAllocator { CompileLimits {} }.allocate(
-            function, target, 5'000, CancellationInterruption { cancellation }, memory);
+            function, target, 5'000, CancellationInterruption { cancellation }, *allocationArena);
         return std::pair { result.has_value() ? std::optional<CompileErrorCode> {}
                                               : std::optional { result.error().code },
                            target.asked() };

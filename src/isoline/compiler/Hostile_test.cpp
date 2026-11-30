@@ -35,9 +35,14 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/FunctionArena.hpp>
+#include <isoline/compiler/optimization/PassTable.hpp>
+#include <isoline/compiler/registerallocation/LinearScan.hpp>
+#include <isoline/compiler/translation/Translator.hpp>
 #include <isoline/compiler/x86_64/Selector.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/compiler/x86_64/testing/TableTarget.hpp>
@@ -1596,6 +1601,145 @@ TEST_CASE("Hostile.specFunctionsStayWithinTheirReservation", "[.hostile]")
             auto const temporaries = allocated > artifact ? allocated - artifact : 0;
             auto const overhead = isoline::compiler::CompileFunctionOverheadBytes;
             if (next < windows.size() && temporaries > overhead)
+TEST_CASE("Hostile.cancelsAfterTheScanPromptly", "[.perf]")
+{
+    // The function of loads at CompileLimits::maxFunctionInstructions, selected, then allocated and cancelled
+    // halfway through each phase after the scan (its placements, its gap moves, their sequentialization and
+    // the rewrite), where the scan's per-register trees of held ranges are complete: the allocation returns
+    // Cancelled, and its return less the frees passed upstream is within 100 ms, as the cap row's of
+    // Hostile.cancelsALargeFunctionPromptly. Every Cancelled exit of the allocation abandons those trees to
+    // the function arena (LinearScanAllocator::allocate()); destroying them node by node takes about 115 ms
+    // there.
+    using isoline::compiler::registerallocation::AllocationPhase;
+    using isoline::compiler::registerallocation::LinearScanAllocator;
+    using isoline::compiler::registerallocation::ScanWork;
+    auto const config = uncappedConfig();
+    auto const module = loadChain(loadsAtTheCap(config.limits));
+    auto const target = isoline::compiler::x86_64::X64Target::create(config.target);
+    REQUIRE(target.has_value());
+
+    /// Asks a compile's cancellation, counting the questions each phase asks, and cancels the compile at the
+    /// question @p at of @p phase, the frees upstream timed from then on.
+    class CancelInside final: public isoline::compiler::intermediate::IInterruption
+    {
+      public:
+        CancelInside(CompileCancellation& cancellation,
+                     ScanWork const& work,
+                     MeasuringArena& arena,
+                     std::optional<std::pair<AllocationPhase, uint64_t>> at) noexcept:
+            _cancellation { &cancellation }, _work { &work }, _arena { &arena }, _at { std::move(at) }
+        {
+        }
+
+        [[nodiscard]] isoline::compiler::intermediate::WalkControl control() const noexcept override
+        {
+            auto const phase = _work->phase;
+            auto const asked = ++_questions[static_cast<std::size_t>(phase)];
+            if (_at && _at->first == phase && _at->second == asked && !_cancelledAt)
+            {
+                _cancelledAt = std::chrono::steady_clock::now();
+                _arena->timeFreesFromNow();
+                _cancellation->cancel();
+            }
+            return isoline::compiler::CancellationInterruption { *_cancellation }.control();
+        }
+
+        /// The questions @p phase asked.
+        [[nodiscard]] uint64_t questionsOf(AllocationPhase phase) const noexcept
+        {
+            return _questions[static_cast<std::size_t>(phase)];
+        }
+
+        /// When it cancelled the compile, if it did.
+        [[nodiscard]] std::optional<std::chrono::steady_clock::time_point> cancelledAt() const noexcept
+        {
+            return _cancelledAt;
+        }
+
+      private:
+        CompileCancellation* _cancellation;
+        ScanWork const* _work;
+        MeasuringArena* _arena;
+        std::optional<std::pair<AllocationPhase, uint64_t>> _at;
+        mutable std::array<uint64_t, std::to_underlying(AllocationPhase::Rewrite) + 1> _questions {};
+        mutable std::optional<std::chrono::steady_clock::time_point> _cancelledAt;
+    };
+
+    struct Allocated
+    {
+        std::expected<isoline::compiler::machine::FrameLayout, CompileError> outcome;
+        std::array<uint64_t, std::to_underlying(AllocationPhase::Rewrite) + 1> questions {};
+        std::optional<std::chrono::nanoseconds> returned;
+        std::chrono::nanoseconds released {};
+    };
+    // Selects the function into a fresh function arena, then allocates it, cancelled at @p at.
+    auto const allocateOnce = [&](std::optional<std::pair<AllocationPhase, uint64_t>> at) {
+        auto arena = MeasuringArena { LargeBudget };
+        auto cancellation = CompileCancellation {};
+        auto memory = isoline::compiler::FunctionArena { arena, cancellation };
+        auto const index = isoline::compiler::translation::ModuleIndex { module->module(), memory };
+        auto const minimums = isoline::compiler::optimization::memoryMinimumBytesOf(*module, memory);
+        auto const input =
+            isoline::compiler::FunctionInput { .module = *module,
+                                               .index = index,
+                                               .config = config,
+                                               .target = *target,
+                                               .cancellation = cancellation,
+                                               .memoryMinimumBytes = minimums,
+                                               .verification =
+                                                   isoline::compiler::optimization::Verification::AtEnd,
+                                               .importedFunctions = 0,
+                                               .codeIndex = 0 };
+        auto selected = isoline::compiler::selectFunction(input, memory);
+        REQUIRE(selected.has_value());
+        auto work = ScanWork {};
+        auto const interruption = CancelInside { cancellation, work, arena, at };
+        auto outcome = LinearScanAllocator { config.limits, work }.allocate(
+            *selected, *target, module->frameCost(0), interruption, memory);
+        auto const returnedAt = std::chrono::steady_clock::now();
+        auto result = Allocated { .outcome = outcome,
+                                  .returned = interruption.cancelledAt().transform(
+                                      [&](auto cancelledAt) { return returnedAt - cancelledAt; }),
+                                  .released = arena.released() };
+        for (auto const phase: { AllocationPhase::BeforeScan,
+                                 AllocationPhase::Scan,
+                                 AllocationPhase::Placement,
+                                 AllocationPhase::GapMoves,
+                                 AllocationPhase::Sequentialization,
+                                 AllocationPhase::Rewrite })
+            result.questions[static_cast<std::size_t>(phase)] = interruption.questionsOf(phase);
+        return result;
+    };
+
+    auto const whole = allocateOnce(std::nullopt);
+    REQUIRE(whole.outcome.has_value());
+    constexpr auto Promptly = std::chrono::milliseconds { 100 };
+    for (auto const phase: { AllocationPhase::Placement,
+                             AllocationPhase::GapMoves,
+                             AllocationPhase::Sequentialization,
+                             AllocationPhase::Rewrite })
+    {
+        auto const asked = whole.questions[static_cast<std::size_t>(phase)];
+        INFO("phase " << static_cast<int>(phase) << ", which asks " << asked << " questions");
+        REQUIRE(asked > 0);
+        auto const cancelled = allocateOnce(std::pair { phase, (asked + 1) / 2 });
+        REQUIRE_FALSE(cancelled.outcome.has_value());
+        CHECK(cancelled.outcome.error().code == CompileErrorCode::Cancelled);
+        REQUIRE(cancelled.returned.has_value());
+        auto const ms = [](std::chrono::nanoseconds duration) {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(duration).count();
+        };
+        INFO("returned " << ms(*cancelled.returned) << " ms after, of which " << ms(cancelled.released)
+                         << " ms releasing upstream");
+        CHECK(*cancelled.returned - cancelled.released <= Promptly);
+        std::println(
+            "cancelled halfway through phase {}: returned {} ms after, of which {} ms releasing upstream",
+            static_cast<int>(phase),
+            ms(*cancelled.returned),
+            ms(cancelled.released));
+    }
+}
+
                 worstPerUnit = std::max(worstPerUnit,
                                         (temporaries - overhead)
                                             / std::max(isoline::binary::bodyUnits(source), uint64_t { 1 }));
