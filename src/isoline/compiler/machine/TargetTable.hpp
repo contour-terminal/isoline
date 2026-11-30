@@ -46,12 +46,26 @@ struct TargetRow
 /// @return The rows.
 [[nodiscard]] std::span<TargetRow const> targetRows() noexcept;
 
-/// The backend of @p architecture.
+/// The row of @p architecture among @p rows.
+/// @param rows The rows: targetRows(), or a table a test makes (a row withheld, an architecture left out).
+/// @param architecture The architecture; none for one the compiler does not describe.
+/// @return Its row; null where none of @p rows is its.
+[[nodiscard]] TargetRow const* targetRowOf(std::span<TargetRow const> rows,
+                                           std::optional<Architecture> architecture) noexcept;
+
+/// The backend of @p architecture: targetRowOf() among targetRows().
 /// @param architecture The architecture; none for one the compiler does not describe.
 /// @return Its row; null where no backend generates code for it.
 [[nodiscard]] TargetRow const* targetRowOf(std::optional<Architecture> architecture) noexcept;
 
-/// The backend the compiled engine runs on @p architecture: targetRowOf()'s, where it is Offered.
+/// The row of @p rows the compiled engine runs on @p architecture: targetRowOf()'s, where it is Offered.
+/// @param rows The rows: targetRows(), or a table a test makes.
+/// @param architecture The architecture; none for one the compiler does not describe.
+/// @return Its row; null where none of @p rows is its, or its row is Withheld.
+[[nodiscard]] TargetRow const* offeredTargetRowOf(std::span<TargetRow const> rows,
+                                                  std::optional<Architecture> architecture) noexcept;
+
+/// The backend the compiled engine runs on @p architecture: offeredTargetRowOf() among targetRows().
 /// @param architecture The architecture; none for one the compiler does not describe.
 /// @return Its row; null where no backend is offered for it.
 [[nodiscard]] TargetRow const* offeredTargetRowOf(std::optional<Architecture> architecture) noexcept;
