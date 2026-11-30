@@ -422,12 +422,17 @@ namespace detail
             return {};
         }
 
-        /// Writes @p value, the definition of @p was, to @p now.
+        /// Writes @p value, the definition of @p was, to @p now. A register the target never allocates keeps
+        /// its entry value (expected()): what a selection writes there is discarded, as arm64's compare
+        /// writes the zero register, and the allocator cannot have moved it.
         void write(State& state,
                    machine::RegisterName const& was,
                    machine::RegisterName const& now,
                    uint32_t value)
         {
+            if (was.kind == machine::RegisterKind::Physical && was == now
+                && !_allocatable.contains(was.physicalRegister()))
+                return;
             state.kill(value);
             state.set(placeOf(now), value);
             if (was.kind == machine::RegisterKind::Virtual)

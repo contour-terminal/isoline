@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -18,6 +20,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/registerallocation/testing/AssignmentChecker.hpp>
 #include <isoline/compiler/testing/AllocationArena.hpp>
@@ -897,11 +900,13 @@ TEST_CASE("Contract.noSweepSeesACompiledFrame")
 
 TEST_CASE("Contract.assignmentsCheckOnWholeModules")
 {
-    // Every function of the contract corpus, as Compiler::compile() selects and allocates it, is a correct
-    // allocation of the function as selected (AssignmentChecker), with the module's other functions around
-    // it.
-    auto const config = hostConfig(Deterministic, {});
-    auto const target = isoline::compiler::x86_64::X64Target::create(config.target);
+    // Every function of the contract corpus, as Compiler::compile() selects and allocates it for every
+    // backend, is a correct allocation of the function as selected (AssignmentChecker), with the module's
+    // other functions around it. No code runs, so every host checks every backend.
+    auto const& row = GENERATE(from_range(isoline::compiler::machine::targetRows()));
+    CAPTURE(row.architecture);
+    auto const config = isoline::execution::testing::configFor(row.architecture, Deterministic, {});
+    auto const target = isoline::compiler::machine::createTarget(config.target);
     REQUIRE(target.has_value());
     auto const cancellation = isoline::compiler::CompileCancellation {};
     auto const allocator = isoline::compiler::registerallocation::LinearScanAllocator { config.limits };
@@ -921,7 +926,7 @@ TEST_CASE("Contract.assignmentsCheckOnWholeModules")
                 .module = *validated,
                 .index = index,
                 .config = config,
-                .target = *target,
+                .target = **target,
                 .cancellation = cancellation,
                 .memoryMinimumBytes = minimums,
                 .memoryPageSizeLog2s = pageSizes,
@@ -937,13 +942,17 @@ TEST_CASE("Contract.assignmentsCheckOnWholeModules")
             auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
             auto const frame =
                 allocator.allocate(after->function,
-                                   *target,
+                                   **target,
                                    frameCost,
                                    isoline::compiler::CancellationInterruption { cancellation },
                                    *allocationArena);
             REQUIRE(frame.has_value());
             auto const assignment = isoline::compiler::registerallocation::testing::checkAssignment(
-                before->function, after->function, *target, *frame, frameCost, memory);
+                before->function, after->function, **target, *frame, frameCost, memory);
+            if (!assignment)
+                UNSCOPED_INFO("fault " << static_cast<int>(assignment.error().kind) << " at instruction "
+                                       << assignment.error().instruction.value_or(~0U) << ", operand "
+                                       << assignment.error().operand.value_or(~0U));
             CHECK(assignment.has_value());
             ++checked;
         }
