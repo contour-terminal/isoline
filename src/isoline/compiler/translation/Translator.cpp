@@ -931,11 +931,13 @@ namespace
         // Read before loadContext() emits more; a plain id (a result row's stub has its one result), not an
         // optional, which GCC 14 at -O2 reads as maybe uninitialized (-Wmaybe-uninitialized).
         auto const value = results.empty() ? ValueId {} : results.front();
-        switch (row.context)
-        {
-            case StubContext::Reloaded: loadContext(); break;
-            case StubContext::Countdown: loadCountdown(); break;
-        }
+        // Countdown is the one narrowing of Reloaded; any other context, a new one too, reloads every value,
+        // which is right after any stub. An if, not a switch: a switch's implicit default is a branch no
+        // StubContext takes.
+        if (row.context == StubContext::Countdown)
+            loadCountdown();
+        else
+            loadContext();
         switch (row.result)
         {
             case StubResult::None: break;

@@ -211,7 +211,7 @@ namespace
                 return signedValue;
             }
         }
-        return std::nullopt;
+        return std::nullopt; // uncovered(stored-immediate-without-case)
     }
 
     /// Whether @p operation's baseline row in @p table emits a comparison whose result is one condition,
@@ -416,7 +416,7 @@ namespace
                     return right.transform(
                         [](uint64_t shift) { return uint64_t { 0xFFFF'FFFFU } >> (shift % 32); });
             }
-            return std::nullopt;
+            return std::nullopt; // uncovered(upper-bound-without-case)
         }
 
         /// Whether @p value is a constant that is nonzero in its type's width.
@@ -496,7 +496,7 @@ namespace
             auto const& add = _function.instruction(user);
             auto const operands = _function.operands(add.operands);
             if (operands.size() != 2)
-                return std::nullopt;
+                return std::nullopt; // uncovered(binary-operation-of-two-operands)
             auto const shl = add.type == Type::I32 ? Operation::I32Shl : Operation::I64Shl;
             auto const widthMask = add.type == Type::I32 ? uint64_t { 31 } : uint64_t { 63 };
             for (auto const position: { std::size_t { 1 }, std::size_t { 0 } })
@@ -550,7 +550,7 @@ namespace
                     return std::nullopt;
                 case Pattern::StoredConst: {
                     if (operands.size() < 2)
-                        return std::nullopt;
+                        return std::nullopt; // uncovered(binary-operation-of-two-operands)
                     auto const constant = constantOf(operands[1]);
                     if (!constant)
                         return std::nullopt;
@@ -699,7 +699,7 @@ namespace
             _guardedSlot[value] = static_cast<uint32_t>(_guarded.size());
             _guarded.push_back(address);
             if (_addressUses[value] != _uses[value])
-                define(index, pointerOf(_writer, address));
+                define(index, pointerOf(_writer, address)); // uncovered(indexed-address-read-otherwise)
         }
 
         /// Notes the width of the index-clamped checkMemory at @p index on its bound, whose definition then
@@ -987,16 +987,17 @@ namespace
                                              .left = operandOf(operands[0]),
                                              .right = {},
                                              .operands = machine::registerClassOf(type) };
+            // Read for every kind, though only a float compare's parameter is an order: a case without a
+            // block of its own leaves no closing brace after its return, which coverage counts as a line
+            // never run.
+            auto const swapped = static_cast<OperandOrder>(baseline.parameter) == OperandOrder::Swapped;
             switch (baseline.kind)
             {
                 case EmitterKind::TestZero: folded.right = folded.left; return folded;
-                case EmitterKind::FloatCompare: {
-                    auto const swapped =
-                        static_cast<OperandOrder>(baseline.parameter) == OperandOrder::Swapped;
+                case EmitterKind::FloatCompare:
                     folded.left = operandOf(operands[swapped ? 1 : 0]);
                     folded.right = operandOf(operands[swapped ? 0 : 1]);
                     return folded;
-                }
                 default: break;
             }
             Require(baseline.kind == EmitterKind::Compare);
@@ -1251,7 +1252,7 @@ namespace
                 case intermediate::CountdownRule::TrapsStore:
                 case intermediate::CountdownRule::ReadsStored: return false;
             }
-            return false;
+            return false; // uncovered(countdown-rule-without-case)
         }
 
         void emitRow(SelectionRow const& row, uint32_t index);

@@ -46,7 +46,7 @@ namespace
             case Type::Ref:            // uncovered(constant-of-a-non-numeric-type)
             case Type::Pointer: break; // uncovered(constant-of-a-non-numeric-type)
         }
-        ISOLINE_INVARIANT(false);  // isFoldable() admits numeric results only
+        ISOLINE_INVARIANT(false);  // uncovered(constant-of-a-non-numeric-type)
         return Operation::Removed; // uncovered(constant-of-a-non-numeric-type)
     }
 

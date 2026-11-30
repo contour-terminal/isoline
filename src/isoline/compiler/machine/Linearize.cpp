@@ -349,7 +349,7 @@ namespace
                 return verifyLayoutCoversItsSuccessors(function, order);
             });
             !verified)
-            return std::unexpected { verified.error() }; // uncovered(linearize-breaks-a-loop)
+            return std::unexpected { verified.error() };
         return order;
     }
 } // namespace

@@ -809,7 +809,7 @@ namespace
         ~Abandonable()
         {
             if (_teardown == Teardown::Destroy)
-                std::destroy_at(&value);
+                std::destroy_at(&value); // uncovered(abandonable-destroyed)
         }
 
         /// The object.
