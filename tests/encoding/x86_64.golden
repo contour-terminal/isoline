@@ -23872,6 +23872,518 @@ c7 05 00 00 00 00 7f 00 00 00	mov dword ptr [rip], 127	Mov32MI
 c7 05 08 00 00 00 01 00 00 00	mov dword ptr [rip + 8], 1	Mov32MI
 c7 05 08 00 00 00 80 ff ff ff	mov dword ptr [rip + 8], 4294967168	Mov32MI
 c7 05 00 00 01 00 ff ff ff ff	mov dword ptr [rip + 65536], 4294967295	Mov32MI
+c6 00 00	mov byte ptr [rax], 0	Mov8MI
+c6 40 08 01	mov byte ptr [rax + 8], 1	Mov8MI
+c6 40 80 7f	mov byte ptr [rax - 128], 127	Mov8MI
+c6 40 7f 00	mov byte ptr [rax + 127], 0	Mov8MI
+c6 80 80 00 00 00 01	mov byte ptr [rax + 128], 1	Mov8MI
+c6 80 7f ff ff ff 7f	mov byte ptr [rax - 129], 127	Mov8MI
+c6 80 ff ff ff 7f 00	mov byte ptr [rax + 2147483647], 0	Mov8MI
+c6 80 00 00 00 80 01	mov byte ptr [rax - 2147483648], 1	Mov8MI
+c6 01 7f	mov byte ptr [rcx], 127	Mov8MI
+c6 41 08 00	mov byte ptr [rcx + 8], 0	Mov8MI
+c6 41 80 01	mov byte ptr [rcx - 128], 1	Mov8MI
+c6 41 7f 7f	mov byte ptr [rcx + 127], 127	Mov8MI
+c6 81 80 00 00 00 00	mov byte ptr [rcx + 128], 0	Mov8MI
+c6 81 7f ff ff ff 01	mov byte ptr [rcx - 129], 1	Mov8MI
+c6 81 ff ff ff 7f 7f	mov byte ptr [rcx + 2147483647], 127	Mov8MI
+c6 81 00 00 00 80 00	mov byte ptr [rcx - 2147483648], 0	Mov8MI
+c6 02 01	mov byte ptr [rdx], 1	Mov8MI
+c6 42 08 7f	mov byte ptr [rdx + 8], 127	Mov8MI
+c6 42 80 00	mov byte ptr [rdx - 128], 0	Mov8MI
+c6 42 7f 01	mov byte ptr [rdx + 127], 1	Mov8MI
+c6 82 80 00 00 00 7f	mov byte ptr [rdx + 128], 127	Mov8MI
+c6 82 7f ff ff ff 00	mov byte ptr [rdx - 129], 0	Mov8MI
+c6 82 ff ff ff 7f 01	mov byte ptr [rdx + 2147483647], 1	Mov8MI
+c6 82 00 00 00 80 7f	mov byte ptr [rdx - 2147483648], 127	Mov8MI
+c6 03 00	mov byte ptr [rbx], 0	Mov8MI
+c6 43 08 01	mov byte ptr [rbx + 8], 1	Mov8MI
+c6 43 80 7f	mov byte ptr [rbx - 128], 127	Mov8MI
+c6 43 7f 00	mov byte ptr [rbx + 127], 0	Mov8MI
+c6 83 80 00 00 00 01	mov byte ptr [rbx + 128], 1	Mov8MI
+c6 83 7f ff ff ff 7f	mov byte ptr [rbx - 129], 127	Mov8MI
+c6 83 ff ff ff 7f 00	mov byte ptr [rbx + 2147483647], 0	Mov8MI
+c6 83 00 00 00 80 01	mov byte ptr [rbx - 2147483648], 1	Mov8MI
+c6 04 24 7f	mov byte ptr [rsp], 127	Mov8MI
+c6 44 24 08 00	mov byte ptr [rsp + 8], 0	Mov8MI
+c6 44 24 80 01	mov byte ptr [rsp - 128], 1	Mov8MI
+c6 44 24 7f 7f	mov byte ptr [rsp + 127], 127	Mov8MI
+c6 84 24 80 00 00 00 00	mov byte ptr [rsp + 128], 0	Mov8MI
+c6 84 24 7f ff ff ff 01	mov byte ptr [rsp - 129], 1	Mov8MI
+c6 84 24 ff ff ff 7f 7f	mov byte ptr [rsp + 2147483647], 127	Mov8MI
+c6 84 24 00 00 00 80 00	mov byte ptr [rsp - 2147483648], 0	Mov8MI
+c6 45 00 01	mov byte ptr [rbp], 1	Mov8MI
+c6 45 08 7f	mov byte ptr [rbp + 8], 127	Mov8MI
+c6 45 80 00	mov byte ptr [rbp - 128], 0	Mov8MI
+c6 45 7f 01	mov byte ptr [rbp + 127], 1	Mov8MI
+c6 85 80 00 00 00 7f	mov byte ptr [rbp + 128], 127	Mov8MI
+c6 85 7f ff ff ff 00	mov byte ptr [rbp - 129], 0	Mov8MI
+c6 85 ff ff ff 7f 01	mov byte ptr [rbp + 2147483647], 1	Mov8MI
+c6 85 00 00 00 80 7f	mov byte ptr [rbp - 2147483648], 127	Mov8MI
+c6 06 00	mov byte ptr [rsi], 0	Mov8MI
+c6 46 08 01	mov byte ptr [rsi + 8], 1	Mov8MI
+c6 46 80 7f	mov byte ptr [rsi - 128], 127	Mov8MI
+c6 46 7f 00	mov byte ptr [rsi + 127], 0	Mov8MI
+c6 86 80 00 00 00 01	mov byte ptr [rsi + 128], 1	Mov8MI
+c6 86 7f ff ff ff 7f	mov byte ptr [rsi - 129], 127	Mov8MI
+c6 86 ff ff ff 7f 00	mov byte ptr [rsi + 2147483647], 0	Mov8MI
+c6 86 00 00 00 80 01	mov byte ptr [rsi - 2147483648], 1	Mov8MI
+c6 07 7f	mov byte ptr [rdi], 127	Mov8MI
+c6 47 08 00	mov byte ptr [rdi + 8], 0	Mov8MI
+c6 47 80 01	mov byte ptr [rdi - 128], 1	Mov8MI
+c6 47 7f 7f	mov byte ptr [rdi + 127], 127	Mov8MI
+c6 87 80 00 00 00 00	mov byte ptr [rdi + 128], 0	Mov8MI
+c6 87 7f ff ff ff 01	mov byte ptr [rdi - 129], 1	Mov8MI
+c6 87 ff ff ff 7f 7f	mov byte ptr [rdi + 2147483647], 127	Mov8MI
+c6 87 00 00 00 80 00	mov byte ptr [rdi - 2147483648], 0	Mov8MI
+41 c6 00 01	mov byte ptr [r8], 1	Mov8MI
+41 c6 40 08 7f	mov byte ptr [r8 + 8], 127	Mov8MI
+41 c6 40 80 00	mov byte ptr [r8 - 128], 0	Mov8MI
+41 c6 40 7f 01	mov byte ptr [r8 + 127], 1	Mov8MI
+41 c6 80 80 00 00 00 7f	mov byte ptr [r8 + 128], 127	Mov8MI
+41 c6 80 7f ff ff ff 00	mov byte ptr [r8 - 129], 0	Mov8MI
+41 c6 80 ff ff ff 7f 01	mov byte ptr [r8 + 2147483647], 1	Mov8MI
+41 c6 80 00 00 00 80 7f	mov byte ptr [r8 - 2147483648], 127	Mov8MI
+41 c6 01 00	mov byte ptr [r9], 0	Mov8MI
+41 c6 41 08 01	mov byte ptr [r9 + 8], 1	Mov8MI
+41 c6 41 80 7f	mov byte ptr [r9 - 128], 127	Mov8MI
+41 c6 41 7f 00	mov byte ptr [r9 + 127], 0	Mov8MI
+41 c6 81 80 00 00 00 01	mov byte ptr [r9 + 128], 1	Mov8MI
+41 c6 81 7f ff ff ff 7f	mov byte ptr [r9 - 129], 127	Mov8MI
+41 c6 81 ff ff ff 7f 00	mov byte ptr [r9 + 2147483647], 0	Mov8MI
+41 c6 81 00 00 00 80 01	mov byte ptr [r9 - 2147483648], 1	Mov8MI
+41 c6 02 7f	mov byte ptr [r10], 127	Mov8MI
+41 c6 42 08 00	mov byte ptr [r10 + 8], 0	Mov8MI
+41 c6 42 80 01	mov byte ptr [r10 - 128], 1	Mov8MI
+41 c6 42 7f 7f	mov byte ptr [r10 + 127], 127	Mov8MI
+41 c6 82 80 00 00 00 00	mov byte ptr [r10 + 128], 0	Mov8MI
+41 c6 82 7f ff ff ff 01	mov byte ptr [r10 - 129], 1	Mov8MI
+41 c6 82 ff ff ff 7f 7f	mov byte ptr [r10 + 2147483647], 127	Mov8MI
+41 c6 82 00 00 00 80 00	mov byte ptr [r10 - 2147483648], 0	Mov8MI
+41 c6 03 01	mov byte ptr [r11], 1	Mov8MI
+41 c6 43 08 7f	mov byte ptr [r11 + 8], 127	Mov8MI
+41 c6 43 80 00	mov byte ptr [r11 - 128], 0	Mov8MI
+41 c6 43 7f 01	mov byte ptr [r11 + 127], 1	Mov8MI
+41 c6 83 80 00 00 00 7f	mov byte ptr [r11 + 128], 127	Mov8MI
+41 c6 83 7f ff ff ff 00	mov byte ptr [r11 - 129], 0	Mov8MI
+41 c6 83 ff ff ff 7f 01	mov byte ptr [r11 + 2147483647], 1	Mov8MI
+41 c6 83 00 00 00 80 7f	mov byte ptr [r11 - 2147483648], 127	Mov8MI
+41 c6 04 24 00	mov byte ptr [r12], 0	Mov8MI
+41 c6 44 24 08 01	mov byte ptr [r12 + 8], 1	Mov8MI
+41 c6 44 24 80 7f	mov byte ptr [r12 - 128], 127	Mov8MI
+41 c6 44 24 7f 00	mov byte ptr [r12 + 127], 0	Mov8MI
+41 c6 84 24 80 00 00 00 01	mov byte ptr [r12 + 128], 1	Mov8MI
+41 c6 84 24 7f ff ff ff 7f	mov byte ptr [r12 - 129], 127	Mov8MI
+41 c6 84 24 ff ff ff 7f 00	mov byte ptr [r12 + 2147483647], 0	Mov8MI
+41 c6 84 24 00 00 00 80 01	mov byte ptr [r12 - 2147483648], 1	Mov8MI
+41 c6 45 00 7f	mov byte ptr [r13], 127	Mov8MI
+41 c6 45 08 00	mov byte ptr [r13 + 8], 0	Mov8MI
+41 c6 45 80 01	mov byte ptr [r13 - 128], 1	Mov8MI
+41 c6 45 7f 7f	mov byte ptr [r13 + 127], 127	Mov8MI
+41 c6 85 80 00 00 00 00	mov byte ptr [r13 + 128], 0	Mov8MI
+41 c6 85 7f ff ff ff 01	mov byte ptr [r13 - 129], 1	Mov8MI
+41 c6 85 ff ff ff 7f 7f	mov byte ptr [r13 + 2147483647], 127	Mov8MI
+41 c6 85 00 00 00 80 00	mov byte ptr [r13 - 2147483648], 0	Mov8MI
+41 c6 06 01	mov byte ptr [r14], 1	Mov8MI
+41 c6 46 08 7f	mov byte ptr [r14 + 8], 127	Mov8MI
+41 c6 46 80 00	mov byte ptr [r14 - 128], 0	Mov8MI
+41 c6 46 7f 01	mov byte ptr [r14 + 127], 1	Mov8MI
+41 c6 86 80 00 00 00 7f	mov byte ptr [r14 + 128], 127	Mov8MI
+41 c6 86 7f ff ff ff 00	mov byte ptr [r14 - 129], 0	Mov8MI
+41 c6 86 ff ff ff 7f 01	mov byte ptr [r14 + 2147483647], 1	Mov8MI
+41 c6 86 00 00 00 80 7f	mov byte ptr [r14 - 2147483648], 127	Mov8MI
+41 c6 07 00	mov byte ptr [r15], 0	Mov8MI
+41 c6 47 08 01	mov byte ptr [r15 + 8], 1	Mov8MI
+41 c6 47 80 7f	mov byte ptr [r15 - 128], 127	Mov8MI
+41 c6 47 7f 00	mov byte ptr [r15 + 127], 0	Mov8MI
+41 c6 87 80 00 00 00 01	mov byte ptr [r15 + 128], 1	Mov8MI
+41 c6 87 7f ff ff ff 7f	mov byte ptr [r15 - 129], 127	Mov8MI
+41 c6 87 ff ff ff 7f 00	mov byte ptr [r15 + 2147483647], 0	Mov8MI
+41 c6 87 00 00 00 80 01	mov byte ptr [r15 - 2147483648], 1	Mov8MI
+c6 04 00 7f	mov byte ptr [rax + rax], 127	Mov8MI
+c6 04 41 00	mov byte ptr [rcx + 2*rax], 0	Mov8MI
+c6 04 82 01	mov byte ptr [rdx + 4*rax], 1	Mov8MI
+c6 04 c3 7f	mov byte ptr [rbx + 8*rax], 127	Mov8MI
+c6 04 0c 00	mov byte ptr [rsp + rcx], 0	Mov8MI
+c6 44 4d 00 01	mov byte ptr [rbp + 2*rcx], 1	Mov8MI
+c6 04 8e 7f	mov byte ptr [rsi + 4*rcx], 127	Mov8MI
+c6 04 cf 00	mov byte ptr [rdi + 8*rcx], 0	Mov8MI
+41 c6 04 10 01	mov byte ptr [r8 + rdx], 1	Mov8MI
+41 c6 04 51 7f	mov byte ptr [r9 + 2*rdx], 127	Mov8MI
+41 c6 04 92 00	mov byte ptr [r10 + 4*rdx], 0	Mov8MI
+41 c6 04 d3 01	mov byte ptr [r11 + 8*rdx], 1	Mov8MI
+41 c6 04 1c 7f	mov byte ptr [r12 + rbx], 127	Mov8MI
+41 c6 44 5d 00 00	mov byte ptr [r13 + 2*rbx], 0	Mov8MI
+41 c6 04 9e 01	mov byte ptr [r14 + 4*rbx], 1	Mov8MI
+41 c6 04 df 7f	mov byte ptr [r15 + 8*rbx], 127	Mov8MI
+c6 44 28 08 00	mov byte ptr [rax + rbp + 8], 0	Mov8MI
+c6 44 69 08 01	mov byte ptr [rcx + 2*rbp + 8], 1	Mov8MI
+c6 44 aa 08 7f	mov byte ptr [rdx + 4*rbp + 8], 127	Mov8MI
+c6 44 eb 08 00	mov byte ptr [rbx + 8*rbp + 8], 0	Mov8MI
+c6 44 34 08 01	mov byte ptr [rsp + rsi + 8], 1	Mov8MI
+c6 44 75 08 7f	mov byte ptr [rbp + 2*rsi + 8], 127	Mov8MI
+c6 44 b6 08 00	mov byte ptr [rsi + 4*rsi + 8], 0	Mov8MI
+c6 44 f7 08 01	mov byte ptr [rdi + 8*rsi + 8], 1	Mov8MI
+41 c6 44 38 08 7f	mov byte ptr [r8 + rdi + 8], 127	Mov8MI
+41 c6 44 79 08 00	mov byte ptr [r9 + 2*rdi + 8], 0	Mov8MI
+41 c6 44 ba 08 01	mov byte ptr [r10 + 4*rdi + 8], 1	Mov8MI
+41 c6 44 fb 08 7f	mov byte ptr [r11 + 8*rdi + 8], 127	Mov8MI
+43 c6 44 04 08 00	mov byte ptr [r12 + r8 + 8], 0	Mov8MI
+43 c6 44 45 08 01	mov byte ptr [r13 + 2*r8 + 8], 1	Mov8MI
+43 c6 44 86 08 7f	mov byte ptr [r14 + 4*r8 + 8], 127	Mov8MI
+43 c6 44 c7 08 00	mov byte ptr [r15 + 8*r8 + 8], 0	Mov8MI
+42 c6 44 08 80 01	mov byte ptr [rax + r9 - 128], 1	Mov8MI
+42 c6 44 49 80 7f	mov byte ptr [rcx + 2*r9 - 128], 127	Mov8MI
+42 c6 44 8a 80 00	mov byte ptr [rdx + 4*r9 - 128], 0	Mov8MI
+42 c6 44 cb 80 01	mov byte ptr [rbx + 8*r9 - 128], 1	Mov8MI
+42 c6 44 14 80 7f	mov byte ptr [rsp + r10 - 128], 127	Mov8MI
+42 c6 44 55 80 00	mov byte ptr [rbp + 2*r10 - 128], 0	Mov8MI
+42 c6 44 96 80 01	mov byte ptr [rsi + 4*r10 - 128], 1	Mov8MI
+42 c6 44 d7 80 7f	mov byte ptr [rdi + 8*r10 - 128], 127	Mov8MI
+43 c6 44 18 80 00	mov byte ptr [r8 + r11 - 128], 0	Mov8MI
+43 c6 44 59 80 01	mov byte ptr [r9 + 2*r11 - 128], 1	Mov8MI
+43 c6 44 9a 80 7f	mov byte ptr [r10 + 4*r11 - 128], 127	Mov8MI
+43 c6 44 db 80 00	mov byte ptr [r11 + 8*r11 - 128], 0	Mov8MI
+43 c6 44 24 80 01	mov byte ptr [r12 + r12 - 128], 1	Mov8MI
+43 c6 44 65 80 7f	mov byte ptr [r13 + 2*r12 - 128], 127	Mov8MI
+43 c6 44 a6 80 00	mov byte ptr [r14 + 4*r12 - 128], 0	Mov8MI
+43 c6 44 e7 80 01	mov byte ptr [r15 + 8*r12 - 128], 1	Mov8MI
+42 c6 44 28 7f 7f	mov byte ptr [rax + r13 + 127], 127	Mov8MI
+42 c6 44 69 7f 00	mov byte ptr [rcx + 2*r13 + 127], 0	Mov8MI
+42 c6 44 aa 7f 01	mov byte ptr [rdx + 4*r13 + 127], 1	Mov8MI
+42 c6 44 eb 7f 7f	mov byte ptr [rbx + 8*r13 + 127], 127	Mov8MI
+42 c6 44 34 7f 00	mov byte ptr [rsp + r14 + 127], 0	Mov8MI
+42 c6 44 75 7f 01	mov byte ptr [rbp + 2*r14 + 127], 1	Mov8MI
+42 c6 44 b6 7f 7f	mov byte ptr [rsi + 4*r14 + 127], 127	Mov8MI
+42 c6 44 f7 7f 00	mov byte ptr [rdi + 8*r14 + 127], 0	Mov8MI
+43 c6 44 38 7f 01	mov byte ptr [r8 + r15 + 127], 1	Mov8MI
+43 c6 44 79 7f 7f	mov byte ptr [r9 + 2*r15 + 127], 127	Mov8MI
+43 c6 44 ba 7f 00	mov byte ptr [r10 + 4*r15 + 127], 0	Mov8MI
+43 c6 44 fb 7f 01	mov byte ptr [r11 + 8*r15 + 127], 1	Mov8MI
+c6 05 00 00 00 00 7f	mov byte ptr [rip], 127	Mov8MI
+c6 05 08 00 00 00 00	mov byte ptr [rip + 8], 0	Mov8MI
+c6 05 00 00 01 00 01	mov byte ptr [rip + 65536], 1	Mov8MI
+c6 00 01	mov byte ptr [rax], 1	Mov8MI
+c6 00 7f	mov byte ptr [rax], 127	Mov8MI
+c6 40 08 00	mov byte ptr [rax + 8], 0	Mov8MI
+c6 40 08 7f	mov byte ptr [rax + 8], 127	Mov8MI
+c6 40 80 01	mov byte ptr [rax - 128], 1	Mov8MI
+c6 40 7f 01	mov byte ptr [rax + 127], 1	Mov8MI
+c6 40 7f 7f	mov byte ptr [rax + 127], 127	Mov8MI
+c6 80 80 00 00 00 00	mov byte ptr [rax + 128], 0	Mov8MI
+c6 80 80 00 00 00 7f	mov byte ptr [rax + 128], 127	Mov8MI
+c6 80 7f ff ff ff 01	mov byte ptr [rax - 129], 1	Mov8MI
+c6 80 ff ff ff 7f 01	mov byte ptr [rax + 2147483647], 1	Mov8MI
+c6 80 ff ff ff 7f 7f	mov byte ptr [rax + 2147483647], 127	Mov8MI
+c6 80 00 00 00 80 00	mov byte ptr [rax - 2147483648], 0	Mov8MI
+c6 80 00 00 00 80 7f	mov byte ptr [rax - 2147483648], 127	Mov8MI
+c6 01 00	mov byte ptr [rcx], 0	Mov8MI
+c6 41 08 01	mov byte ptr [rcx + 8], 1	Mov8MI
+c6 41 08 7f	mov byte ptr [rcx + 8], 127	Mov8MI
+c6 41 80 00	mov byte ptr [rcx - 128], 0	Mov8MI
+c6 41 80 7f	mov byte ptr [rcx - 128], 127	Mov8MI
+c6 41 7f 00	mov byte ptr [rcx + 127], 0	Mov8MI
+c6 81 80 00 00 00 01	mov byte ptr [rcx + 128], 1	Mov8MI
+c6 81 80 00 00 00 7f	mov byte ptr [rcx + 128], 127	Mov8MI
+c6 81 7f ff ff ff 00	mov byte ptr [rcx - 129], 0	Mov8MI
+c6 81 7f ff ff ff 7f	mov byte ptr [rcx - 129], 127	Mov8MI
+c6 81 ff ff ff 7f 00	mov byte ptr [rcx + 2147483647], 0	Mov8MI
+c6 81 00 00 00 80 01	mov byte ptr [rcx - 2147483648], 1	Mov8MI
+c6 81 00 00 00 80 7f	mov byte ptr [rcx - 2147483648], 127	Mov8MI
+c6 02 00	mov byte ptr [rdx], 0	Mov8MI
+c6 02 7f	mov byte ptr [rdx], 127	Mov8MI
+c6 42 08 00	mov byte ptr [rdx + 8], 0	Mov8MI
+c6 42 80 01	mov byte ptr [rdx - 128], 1	Mov8MI
+c6 42 80 7f	mov byte ptr [rdx - 128], 127	Mov8MI
+c6 42 7f 00	mov byte ptr [rdx + 127], 0	Mov8MI
+c6 42 7f 7f	mov byte ptr [rdx + 127], 127	Mov8MI
+c6 82 80 00 00 00 00	mov byte ptr [rdx + 128], 0	Mov8MI
+c6 82 7f ff ff ff 01	mov byte ptr [rdx - 129], 1	Mov8MI
+c6 82 7f ff ff ff 7f	mov byte ptr [rdx - 129], 127	Mov8MI
+c6 82 ff ff ff 7f 00	mov byte ptr [rdx + 2147483647], 0	Mov8MI
+c6 82 ff ff ff 7f 7f	mov byte ptr [rdx + 2147483647], 127	Mov8MI
+c6 82 00 00 00 80 00	mov byte ptr [rdx - 2147483648], 0	Mov8MI
+c6 03 01	mov byte ptr [rbx], 1	Mov8MI
+c6 03 7f	mov byte ptr [rbx], 127	Mov8MI
+c6 43 08 00	mov byte ptr [rbx + 8], 0	Mov8MI
+c6 43 08 7f	mov byte ptr [rbx + 8], 127	Mov8MI
+c6 43 80 00	mov byte ptr [rbx - 128], 0	Mov8MI
+c6 43 7f 01	mov byte ptr [rbx + 127], 1	Mov8MI
+c6 43 7f 7f	mov byte ptr [rbx + 127], 127	Mov8MI
+c6 83 80 00 00 00 00	mov byte ptr [rbx + 128], 0	Mov8MI
+c6 83 80 00 00 00 7f	mov byte ptr [rbx + 128], 127	Mov8MI
+c6 83 7f ff ff ff 00	mov byte ptr [rbx - 129], 0	Mov8MI
+c6 83 ff ff ff 7f 01	mov byte ptr [rbx + 2147483647], 1	Mov8MI
+c6 83 ff ff ff 7f 7f	mov byte ptr [rbx + 2147483647], 127	Mov8MI
+c6 83 00 00 00 80 00	mov byte ptr [rbx - 2147483648], 0	Mov8MI
+c6 83 00 00 00 80 7f	mov byte ptr [rbx - 2147483648], 127	Mov8MI
+c6 04 24 00	mov byte ptr [rsp], 0	Mov8MI
+c6 44 24 08 01	mov byte ptr [rsp + 8], 1	Mov8MI
+c6 44 24 08 7f	mov byte ptr [rsp + 8], 127	Mov8MI
+c6 44 24 80 00	mov byte ptr [rsp - 128], 0	Mov8MI
+c6 44 24 80 7f	mov byte ptr [rsp - 128], 127	Mov8MI
+c6 44 24 7f 00	mov byte ptr [rsp + 127], 0	Mov8MI
+c6 84 24 80 00 00 00 01	mov byte ptr [rsp + 128], 1	Mov8MI
+c6 84 24 80 00 00 00 7f	mov byte ptr [rsp + 128], 127	Mov8MI
+c6 84 24 7f ff ff ff 00	mov byte ptr [rsp - 129], 0	Mov8MI
+c6 84 24 7f ff ff ff 7f	mov byte ptr [rsp - 129], 127	Mov8MI
+c6 84 24 ff ff ff 7f 00	mov byte ptr [rsp + 2147483647], 0	Mov8MI
+c6 84 24 00 00 00 80 01	mov byte ptr [rsp - 2147483648], 1	Mov8MI
+c6 84 24 00 00 00 80 7f	mov byte ptr [rsp - 2147483648], 127	Mov8MI
+c6 45 00 00	mov byte ptr [rbp], 0	Mov8MI
+c6 45 00 7f	mov byte ptr [rbp], 127	Mov8MI
+c6 45 08 00	mov byte ptr [rbp + 8], 0	Mov8MI
+c6 45 08 01	mov byte ptr [rbp + 8], 1	Mov8MI
+c6 45 80 01	mov byte ptr [rbp - 128], 1	Mov8MI
+c6 45 80 7f	mov byte ptr [rbp - 128], 127	Mov8MI
+c6 45 7f 7f	mov byte ptr [rbp + 127], 127	Mov8MI
+c6 85 80 00 00 00 00	mov byte ptr [rbp + 128], 0	Mov8MI
+c6 85 80 00 00 00 01	mov byte ptr [rbp + 128], 1	Mov8MI
+c6 85 7f ff ff ff 01	mov byte ptr [rbp - 129], 1	Mov8MI
+c6 85 7f ff ff ff 7f	mov byte ptr [rbp - 129], 127	Mov8MI
+c6 85 ff ff ff 7f 7f	mov byte ptr [rbp + 2147483647], 127	Mov8MI
+c6 85 00 00 00 80 00	mov byte ptr [rbp - 2147483648], 0	Mov8MI
+c6 85 00 00 00 80 01	mov byte ptr [rbp - 2147483648], 1	Mov8MI
+c6 06 01	mov byte ptr [rsi], 1	Mov8MI
+c6 06 7f	mov byte ptr [rsi], 127	Mov8MI
+c6 46 08 7f	mov byte ptr [rsi + 8], 127	Mov8MI
+c6 46 80 00	mov byte ptr [rsi - 128], 0	Mov8MI
+c6 46 80 01	mov byte ptr [rsi - 128], 1	Mov8MI
+c6 46 7f 01	mov byte ptr [rsi + 127], 1	Mov8MI
+c6 46 7f 7f	mov byte ptr [rsi + 127], 127	Mov8MI
+c6 86 80 00 00 00 7f	mov byte ptr [rsi + 128], 127	Mov8MI
+c6 86 7f ff ff ff 00	mov byte ptr [rsi - 129], 0	Mov8MI
+c6 86 7f ff ff ff 01	mov byte ptr [rsi - 129], 1	Mov8MI
+c6 86 ff ff ff 7f 01	mov byte ptr [rsi + 2147483647], 1	Mov8MI
+c6 86 ff ff ff 7f 7f	mov byte ptr [rsi + 2147483647], 127	Mov8MI
+c6 86 00 00 00 80 7f	mov byte ptr [rsi - 2147483648], 127	Mov8MI
+c6 07 00	mov byte ptr [rdi], 0	Mov8MI
+c6 07 01	mov byte ptr [rdi], 1	Mov8MI
+c6 47 08 01	mov byte ptr [rdi + 8], 1	Mov8MI
+c6 47 08 7f	mov byte ptr [rdi + 8], 127	Mov8MI
+c6 47 80 00	mov byte ptr [rdi - 128], 0	Mov8MI
+c6 47 80 7f	mov byte ptr [rdi - 128], 127	Mov8MI
+c6 47 7f 01	mov byte ptr [rdi + 127], 1	Mov8MI
+c6 87 80 00 00 00 01	mov byte ptr [rdi + 128], 1	Mov8MI
+c6 87 80 00 00 00 7f	mov byte ptr [rdi + 128], 127	Mov8MI
+c6 87 7f ff ff ff 00	mov byte ptr [rdi - 129], 0	Mov8MI
+c6 87 7f ff ff ff 7f	mov byte ptr [rdi - 129], 127	Mov8MI
+c6 87 ff ff ff 7f 01	mov byte ptr [rdi + 2147483647], 1	Mov8MI
+c6 87 00 00 00 80 01	mov byte ptr [rdi - 2147483648], 1	Mov8MI
+c6 87 00 00 00 80 7f	mov byte ptr [rdi - 2147483648], 127	Mov8MI
+41 c6 00 00	mov byte ptr [r8], 0	Mov8MI
+41 c6 00 7f	mov byte ptr [r8], 127	Mov8MI
+41 c6 40 08 01	mov byte ptr [r8 + 8], 1	Mov8MI
+41 c6 40 80 01	mov byte ptr [r8 - 128], 1	Mov8MI
+41 c6 40 80 7f	mov byte ptr [r8 - 128], 127	Mov8MI
+41 c6 40 7f 00	mov byte ptr [r8 + 127], 0	Mov8MI
+41 c6 40 7f 7f	mov byte ptr [r8 + 127], 127	Mov8MI
+41 c6 80 80 00 00 00 01	mov byte ptr [r8 + 128], 1	Mov8MI
+41 c6 80 7f ff ff ff 01	mov byte ptr [r8 - 129], 1	Mov8MI
+41 c6 80 7f ff ff ff 7f	mov byte ptr [r8 - 129], 127	Mov8MI
+41 c6 80 ff ff ff 7f 00	mov byte ptr [r8 + 2147483647], 0	Mov8MI
+41 c6 80 ff ff ff 7f 7f	mov byte ptr [r8 + 2147483647], 127	Mov8MI
+41 c6 80 00 00 00 80 01	mov byte ptr [r8 - 2147483648], 1	Mov8MI
+41 c6 01 01	mov byte ptr [r9], 1	Mov8MI
+41 c6 01 7f	mov byte ptr [r9], 127	Mov8MI
+41 c6 41 08 00	mov byte ptr [r9 + 8], 0	Mov8MI
+41 c6 41 08 7f	mov byte ptr [r9 + 8], 127	Mov8MI
+41 c6 41 80 01	mov byte ptr [r9 - 128], 1	Mov8MI
+41 c6 41 7f 01	mov byte ptr [r9 + 127], 1	Mov8MI
+41 c6 41 7f 7f	mov byte ptr [r9 + 127], 127	Mov8MI
+41 c6 81 80 00 00 00 00	mov byte ptr [r9 + 128], 0	Mov8MI
+41 c6 81 80 00 00 00 7f	mov byte ptr [r9 + 128], 127	Mov8MI
+41 c6 81 7f ff ff ff 01	mov byte ptr [r9 - 129], 1	Mov8MI
+41 c6 81 ff ff ff 7f 01	mov byte ptr [r9 + 2147483647], 1	Mov8MI
+41 c6 81 ff ff ff 7f 7f	mov byte ptr [r9 + 2147483647], 127	Mov8MI
+41 c6 81 00 00 00 80 00	mov byte ptr [r9 - 2147483648], 0	Mov8MI
+41 c6 81 00 00 00 80 7f	mov byte ptr [r9 - 2147483648], 127	Mov8MI
+41 c6 02 00	mov byte ptr [r10], 0	Mov8MI
+41 c6 42 08 01	mov byte ptr [r10 + 8], 1	Mov8MI
+41 c6 42 08 7f	mov byte ptr [r10 + 8], 127	Mov8MI
+41 c6 42 80 00	mov byte ptr [r10 - 128], 0	Mov8MI
+41 c6 42 80 7f	mov byte ptr [r10 - 128], 127	Mov8MI
+41 c6 42 7f 00	mov byte ptr [r10 + 127], 0	Mov8MI
+41 c6 82 80 00 00 00 01	mov byte ptr [r10 + 128], 1	Mov8MI
+41 c6 82 80 00 00 00 7f	mov byte ptr [r10 + 128], 127	Mov8MI
+41 c6 82 7f ff ff ff 00	mov byte ptr [r10 - 129], 0	Mov8MI
+41 c6 82 7f ff ff ff 7f	mov byte ptr [r10 - 129], 127	Mov8MI
+41 c6 82 ff ff ff 7f 00	mov byte ptr [r10 + 2147483647], 0	Mov8MI
+41 c6 82 00 00 00 80 01	mov byte ptr [r10 - 2147483648], 1	Mov8MI
+41 c6 82 00 00 00 80 7f	mov byte ptr [r10 - 2147483648], 127	Mov8MI
+41 c6 03 00	mov byte ptr [r11], 0	Mov8MI
+41 c6 03 7f	mov byte ptr [r11], 127	Mov8MI
+41 c6 43 08 00	mov byte ptr [r11 + 8], 0	Mov8MI
+41 c6 43 80 01	mov byte ptr [r11 - 128], 1	Mov8MI
+41 c6 43 80 7f	mov byte ptr [r11 - 128], 127	Mov8MI
+41 c6 43 7f 00	mov byte ptr [r11 + 127], 0	Mov8MI
+41 c6 43 7f 7f	mov byte ptr [r11 + 127], 127	Mov8MI
+41 c6 83 80 00 00 00 00	mov byte ptr [r11 + 128], 0	Mov8MI
+41 c6 83 7f ff ff ff 01	mov byte ptr [r11 - 129], 1	Mov8MI
+41 c6 83 7f ff ff ff 7f	mov byte ptr [r11 - 129], 127	Mov8MI
+41 c6 83 ff ff ff 7f 00	mov byte ptr [r11 + 2147483647], 0	Mov8MI
+41 c6 83 ff ff ff 7f 7f	mov byte ptr [r11 + 2147483647], 127	Mov8MI
+41 c6 83 00 00 00 80 00	mov byte ptr [r11 - 2147483648], 0	Mov8MI
+41 c6 04 24 01	mov byte ptr [r12], 1	Mov8MI
+41 c6 04 24 7f	mov byte ptr [r12], 127	Mov8MI
+41 c6 44 24 08 00	mov byte ptr [r12 + 8], 0	Mov8MI
+41 c6 44 24 08 7f	mov byte ptr [r12 + 8], 127	Mov8MI
+41 c6 44 24 80 00	mov byte ptr [r12 - 128], 0	Mov8MI
+41 c6 44 24 7f 01	mov byte ptr [r12 + 127], 1	Mov8MI
+41 c6 44 24 7f 7f	mov byte ptr [r12 + 127], 127	Mov8MI
+41 c6 84 24 80 00 00 00 00	mov byte ptr [r12 + 128], 0	Mov8MI
+41 c6 84 24 80 00 00 00 7f	mov byte ptr [r12 + 128], 127	Mov8MI
+41 c6 84 24 7f ff ff ff 00	mov byte ptr [r12 - 129], 0	Mov8MI
+41 c6 84 24 ff ff ff 7f 01	mov byte ptr [r12 + 2147483647], 1	Mov8MI
+41 c6 84 24 ff ff ff 7f 7f	mov byte ptr [r12 + 2147483647], 127	Mov8MI
+41 c6 84 24 00 00 00 80 00	mov byte ptr [r12 - 2147483648], 0	Mov8MI
+41 c6 84 24 00 00 00 80 7f	mov byte ptr [r12 - 2147483648], 127	Mov8MI
+41 c6 45 00 00	mov byte ptr [r13], 0	Mov8MI
+41 c6 45 08 01	mov byte ptr [r13 + 8], 1	Mov8MI
+41 c6 45 08 7f	mov byte ptr [r13 + 8], 127	Mov8MI
+41 c6 45 80 00	mov byte ptr [r13 - 128], 0	Mov8MI
+41 c6 45 80 7f	mov byte ptr [r13 - 128], 127	Mov8MI
+41 c6 45 7f 00	mov byte ptr [r13 + 127], 0	Mov8MI
+41 c6 85 80 00 00 00 01	mov byte ptr [r13 + 128], 1	Mov8MI
+41 c6 85 80 00 00 00 7f	mov byte ptr [r13 + 128], 127	Mov8MI
+41 c6 85 7f ff ff ff 00	mov byte ptr [r13 - 129], 0	Mov8MI
+41 c6 85 7f ff ff ff 7f	mov byte ptr [r13 - 129], 127	Mov8MI
+41 c6 85 ff ff ff 7f 00	mov byte ptr [r13 + 2147483647], 0	Mov8MI
+41 c6 85 00 00 00 80 01	mov byte ptr [r13 - 2147483648], 1	Mov8MI
+41 c6 85 00 00 00 80 7f	mov byte ptr [r13 - 2147483648], 127	Mov8MI
+41 c6 06 00	mov byte ptr [r14], 0	Mov8MI
+41 c6 06 7f	mov byte ptr [r14], 127	Mov8MI
+41 c6 46 08 00	mov byte ptr [r14 + 8], 0	Mov8MI
+41 c6 46 08 01	mov byte ptr [r14 + 8], 1	Mov8MI
+41 c6 46 80 01	mov byte ptr [r14 - 128], 1	Mov8MI
+41 c6 46 80 7f	mov byte ptr [r14 - 128], 127	Mov8MI
+41 c6 46 7f 7f	mov byte ptr [r14 + 127], 127	Mov8MI
+41 c6 86 80 00 00 00 00	mov byte ptr [r14 + 128], 0	Mov8MI
+41 c6 86 80 00 00 00 01	mov byte ptr [r14 + 128], 1	Mov8MI
+41 c6 86 7f ff ff ff 01	mov byte ptr [r14 - 129], 1	Mov8MI
+41 c6 86 7f ff ff ff 7f	mov byte ptr [r14 - 129], 127	Mov8MI
+41 c6 86 ff ff ff 7f 7f	mov byte ptr [r14 + 2147483647], 127	Mov8MI
+41 c6 86 00 00 00 80 00	mov byte ptr [r14 - 2147483648], 0	Mov8MI
+41 c6 86 00 00 00 80 01	mov byte ptr [r14 - 2147483648], 1	Mov8MI
+41 c6 07 01	mov byte ptr [r15], 1	Mov8MI
+41 c6 07 7f	mov byte ptr [r15], 127	Mov8MI
+41 c6 47 08 7f	mov byte ptr [r15 + 8], 127	Mov8MI
+41 c6 47 80 00	mov byte ptr [r15 - 128], 0	Mov8MI
+41 c6 47 80 01	mov byte ptr [r15 - 128], 1	Mov8MI
+41 c6 47 7f 01	mov byte ptr [r15 + 127], 1	Mov8MI
+41 c6 47 7f 7f	mov byte ptr [r15 + 127], 127	Mov8MI
+41 c6 87 80 00 00 00 7f	mov byte ptr [r15 + 128], 127	Mov8MI
+41 c6 87 7f ff ff ff 00	mov byte ptr [r15 - 129], 0	Mov8MI
+41 c6 87 7f ff ff ff 01	mov byte ptr [r15 - 129], 1	Mov8MI
+41 c6 87 ff ff ff 7f 01	mov byte ptr [r15 + 2147483647], 1	Mov8MI
+41 c6 87 ff ff ff 7f 7f	mov byte ptr [r15 + 2147483647], 127	Mov8MI
+41 c6 87 00 00 00 80 7f	mov byte ptr [r15 - 2147483648], 127	Mov8MI
+c6 04 00 00	mov byte ptr [rax + rax], 0	Mov8MI
+c6 04 00 01	mov byte ptr [rax + rax], 1	Mov8MI
+c6 04 41 01	mov byte ptr [rcx + 2*rax], 1	Mov8MI
+c6 04 41 7f	mov byte ptr [rcx + 2*rax], 127	Mov8MI
+c6 04 82 00	mov byte ptr [rdx + 4*rax], 0	Mov8MI
+c6 04 82 7f	mov byte ptr [rdx + 4*rax], 127	Mov8MI
+c6 04 c3 01	mov byte ptr [rbx + 8*rax], 1	Mov8MI
+c6 04 0c 01	mov byte ptr [rsp + rcx], 1	Mov8MI
+c6 04 0c 7f	mov byte ptr [rsp + rcx], 127	Mov8MI
+c6 44 4d 00 00	mov byte ptr [rbp + 2*rcx], 0	Mov8MI
+c6 44 4d 00 7f	mov byte ptr [rbp + 2*rcx], 127	Mov8MI
+c6 04 8e 01	mov byte ptr [rsi + 4*rcx], 1	Mov8MI
+c6 04 cf 01	mov byte ptr [rdi + 8*rcx], 1	Mov8MI
+c6 04 cf 7f	mov byte ptr [rdi + 8*rcx], 127	Mov8MI
+41 c6 04 10 00	mov byte ptr [r8 + rdx], 0	Mov8MI
+41 c6 04 10 7f	mov byte ptr [r8 + rdx], 127	Mov8MI
+41 c6 04 51 01	mov byte ptr [r9 + 2*rdx], 1	Mov8MI
+41 c6 04 92 01	mov byte ptr [r10 + 4*rdx], 1	Mov8MI
+41 c6 04 92 7f	mov byte ptr [r10 + 4*rdx], 127	Mov8MI
+41 c6 04 d3 00	mov byte ptr [r11 + 8*rdx], 0	Mov8MI
+41 c6 04 d3 7f	mov byte ptr [r11 + 8*rdx], 127	Mov8MI
+41 c6 04 1c 01	mov byte ptr [r12 + rbx], 1	Mov8MI
+41 c6 44 5d 00 01	mov byte ptr [r13 + 2*rbx], 1	Mov8MI
+41 c6 44 5d 00 7f	mov byte ptr [r13 + 2*rbx], 127	Mov8MI
+41 c6 04 9e 00	mov byte ptr [r14 + 4*rbx], 0	Mov8MI
+41 c6 04 9e 7f	mov byte ptr [r14 + 4*rbx], 127	Mov8MI
+41 c6 04 df 01	mov byte ptr [r15 + 8*rbx], 1	Mov8MI
+c6 44 28 08 01	mov byte ptr [rax + rbp + 8], 1	Mov8MI
+c6 44 28 08 7f	mov byte ptr [rax + rbp + 8], 127	Mov8MI
+c6 44 69 08 00	mov byte ptr [rcx + 2*rbp + 8], 0	Mov8MI
+c6 44 69 08 7f	mov byte ptr [rcx + 2*rbp + 8], 127	Mov8MI
+c6 44 aa 08 01	mov byte ptr [rdx + 4*rbp + 8], 1	Mov8MI
+c6 44 eb 08 01	mov byte ptr [rbx + 8*rbp + 8], 1	Mov8MI
+c6 44 eb 08 7f	mov byte ptr [rbx + 8*rbp + 8], 127	Mov8MI
+c6 44 34 08 00	mov byte ptr [rsp + rsi + 8], 0	Mov8MI
+c6 44 34 08 7f	mov byte ptr [rsp + rsi + 8], 127	Mov8MI
+c6 44 75 08 01	mov byte ptr [rbp + 2*rsi + 8], 1	Mov8MI
+c6 44 b6 08 01	mov byte ptr [rsi + 4*rsi + 8], 1	Mov8MI
+c6 44 b6 08 7f	mov byte ptr [rsi + 4*rsi + 8], 127	Mov8MI
+c6 44 f7 08 00	mov byte ptr [rdi + 8*rsi + 8], 0	Mov8MI
+c6 44 f7 08 7f	mov byte ptr [rdi + 8*rsi + 8], 127	Mov8MI
+41 c6 44 38 08 00	mov byte ptr [r8 + rdi + 8], 0	Mov8MI
+41 c6 44 79 08 01	mov byte ptr [r9 + 2*rdi + 8], 1	Mov8MI
+41 c6 44 79 08 7f	mov byte ptr [r9 + 2*rdi + 8], 127	Mov8MI
+41 c6 44 ba 08 00	mov byte ptr [r10 + 4*rdi + 8], 0	Mov8MI
+41 c6 44 ba 08 7f	mov byte ptr [r10 + 4*rdi + 8], 127	Mov8MI
+41 c6 44 fb 08 00	mov byte ptr [r11 + 8*rdi + 8], 0	Mov8MI
+43 c6 44 04 08 01	mov byte ptr [r12 + r8 + 8], 1	Mov8MI
+43 c6 44 04 08 7f	mov byte ptr [r12 + r8 + 8], 127	Mov8MI
+43 c6 44 45 08 00	mov byte ptr [r13 + 2*r8 + 8], 0	Mov8MI
+43 c6 44 45 08 7f	mov byte ptr [r13 + 2*r8 + 8], 127	Mov8MI
+43 c6 44 86 08 00	mov byte ptr [r14 + 4*r8 + 8], 0	Mov8MI
+43 c6 44 c7 08 01	mov byte ptr [r15 + 8*r8 + 8], 1	Mov8MI
+43 c6 44 c7 08 7f	mov byte ptr [r15 + 8*r8 + 8], 127	Mov8MI
+42 c6 44 08 80 00	mov byte ptr [rax + r9 - 128], 0	Mov8MI
+42 c6 44 08 80 7f	mov byte ptr [rax + r9 - 128], 127	Mov8MI
+42 c6 44 49 80 00	mov byte ptr [rcx + 2*r9 - 128], 0	Mov8MI
+42 c6 44 8a 80 01	mov byte ptr [rdx + 4*r9 - 128], 1	Mov8MI
+42 c6 44 8a 80 7f	mov byte ptr [rdx + 4*r9 - 128], 127	Mov8MI
+42 c6 44 cb 80 00	mov byte ptr [rbx + 8*r9 - 128], 0	Mov8MI
+42 c6 44 cb 80 7f	mov byte ptr [rbx + 8*r9 - 128], 127	Mov8MI
+42 c6 44 14 80 00	mov byte ptr [rsp + r10 - 128], 0	Mov8MI
+42 c6 44 55 80 01	mov byte ptr [rbp + 2*r10 - 128], 1	Mov8MI
+42 c6 44 55 80 7f	mov byte ptr [rbp + 2*r10 - 128], 127	Mov8MI
+42 c6 44 96 80 00	mov byte ptr [rsi + 4*r10 - 128], 0	Mov8MI
+42 c6 44 96 80 7f	mov byte ptr [rsi + 4*r10 - 128], 127	Mov8MI
+42 c6 44 d7 80 00	mov byte ptr [rdi + 8*r10 - 128], 0	Mov8MI
+43 c6 44 18 80 01	mov byte ptr [r8 + r11 - 128], 1	Mov8MI
+43 c6 44 18 80 7f	mov byte ptr [r8 + r11 - 128], 127	Mov8MI
+43 c6 44 59 80 00	mov byte ptr [r9 + 2*r11 - 128], 0	Mov8MI
+43 c6 44 59 80 7f	mov byte ptr [r9 + 2*r11 - 128], 127	Mov8MI
+43 c6 44 9a 80 00	mov byte ptr [r10 + 4*r11 - 128], 0	Mov8MI
+43 c6 44 db 80 01	mov byte ptr [r11 + 8*r11 - 128], 1	Mov8MI
+43 c6 44 db 80 7f	mov byte ptr [r11 + 8*r11 - 128], 127	Mov8MI
+43 c6 44 24 80 00	mov byte ptr [r12 + r12 - 128], 0	Mov8MI
+43 c6 44 24 80 7f	mov byte ptr [r12 + r12 - 128], 127	Mov8MI
+43 c6 44 65 80 00	mov byte ptr [r13 + 2*r12 - 128], 0	Mov8MI
+43 c6 44 a6 80 01	mov byte ptr [r14 + 4*r12 - 128], 1	Mov8MI
+43 c6 44 a6 80 7f	mov byte ptr [r14 + 4*r12 - 128], 127	Mov8MI
+43 c6 44 e7 80 00	mov byte ptr [r15 + 8*r12 - 128], 0	Mov8MI
+43 c6 44 e7 80 7f	mov byte ptr [r15 + 8*r12 - 128], 127	Mov8MI
+42 c6 44 28 7f 00	mov byte ptr [rax + r13 + 127], 0	Mov8MI
+42 c6 44 69 7f 01	mov byte ptr [rcx + 2*r13 + 127], 1	Mov8MI
+42 c6 44 69 7f 7f	mov byte ptr [rcx + 2*r13 + 127], 127	Mov8MI
+42 c6 44 aa 7f 00	mov byte ptr [rdx + 4*r13 + 127], 0	Mov8MI
+42 c6 44 aa 7f 7f	mov byte ptr [rdx + 4*r13 + 127], 127	Mov8MI
+42 c6 44 eb 7f 00	mov byte ptr [rbx + 8*r13 + 127], 0	Mov8MI
+42 c6 44 34 7f 01	mov byte ptr [rsp + r14 + 127], 1	Mov8MI
+42 c6 44 34 7f 7f	mov byte ptr [rsp + r14 + 127], 127	Mov8MI
+42 c6 44 75 7f 00	mov byte ptr [rbp + 2*r14 + 127], 0	Mov8MI
+42 c6 44 75 7f 7f	mov byte ptr [rbp + 2*r14 + 127], 127	Mov8MI
+42 c6 44 b6 7f 00	mov byte ptr [rsi + 4*r14 + 127], 0	Mov8MI
+42 c6 44 f7 7f 01	mov byte ptr [rdi + 8*r14 + 127], 1	Mov8MI
+42 c6 44 f7 7f 7f	mov byte ptr [rdi + 8*r14 + 127], 127	Mov8MI
+43 c6 44 38 7f 00	mov byte ptr [r8 + r15 + 127], 0	Mov8MI
+43 c6 44 38 7f 7f	mov byte ptr [r8 + r15 + 127], 127	Mov8MI
+43 c6 44 79 7f 00	mov byte ptr [r9 + 2*r15 + 127], 0	Mov8MI
+43 c6 44 79 7f 01	mov byte ptr [r9 + 2*r15 + 127], 1	Mov8MI
+43 c6 44 ba 7f 01	mov byte ptr [r10 + 4*r15 + 127], 1	Mov8MI
+43 c6 44 ba 7f 7f	mov byte ptr [r10 + 4*r15 + 127], 127	Mov8MI
+43 c6 44 fb 7f 7f	mov byte ptr [r11 + 8*r15 + 127], 127	Mov8MI
+c6 05 00 00 00 00 00	mov byte ptr [rip], 0	Mov8MI
+c6 05 00 00 00 00 01	mov byte ptr [rip], 1	Mov8MI
+c6 05 08 00 00 00 01	mov byte ptr [rip + 8], 1	Mov8MI
+c6 05 08 00 00 00 7f	mov byte ptr [rip + 8], 127	Mov8MI
+c6 05 00 00 01 00 7f	mov byte ptr [rip + 65536], 127	Mov8MI
 48 8d 00	lea rax, [rax]	Lea64RM
 48 8d 48 08	lea rcx, [rax + 8]	Lea64RM
 48 8d 50 80	lea rdx, [rax - 128]	Lea64RM

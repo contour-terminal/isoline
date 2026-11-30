@@ -258,6 +258,42 @@ TEST_CASE("Lowering.unsignedDivisionsByConstantsMatchTheDivide")
     }
 }
 
+TEST_CASE("Lowering.storesOfConstantsWriteTheirBytes")
+{
+    // A store of a constant through its immediate form, executed: each writes exactly its bytes of the
+    // constant over a word of ones, read back whole: a byte's low 8 bits (511 is 0xff), a 32-bit store's low
+    // 32 (of i64 2^40 + 5), a 64-bit store's sign-extended immediate (-7), and one past it in a register.
+    if (!hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    struct Row
+    {
+        std::string_view store; ///< The store of the constant at address 0.
+        uint64_t word;          ///< The word at address 0 after it.
+    };
+    constexpr auto Rows = std::to_array<Row>({
+        { "(i32.store8 (i32.const 0) (i32.const 511))", 0xffff'ffff'ffff'ffffU },
+        { "(i32.store8 (i32.const 0) (i32.const 0))", 0xffff'ffff'ffff'ff00U },
+        { "(i32.store (i32.const 0) (i32.const 0x12345678))", 0xffff'ffff'1234'5678U },
+        { "(i64.store32 (i32.const 0) (i64.const 0x10000000005))", 0xffff'ffff'0000'0005U },
+        { "(i64.store (i32.const 0) (i64.const -7))", 0xffff'ffff'ffff'fff9U },
+        { "(i64.store (i32.const 0) (i64.const 0x10000000000))", 0x0000'0100'0000'0000U },
+    });
+    auto wat = std::string { "(module (memory 1)" };
+    for (auto const& row: Rows)
+        wat += std::string { " (func (result i64) (i64.store (i32.const 0) (i64.const -1)) " }
+               + std::string { row.store } + " (i64.load (i32.const 0)))";
+    wat += ")";
+    auto created =
+        CompiledInstance::create(moduleOf(wat), hostConfig(isoline::runtime::ExecutionMode::Production, {}));
+    REQUIRE(created.has_value());
+    auto& instance = **created;
+    for (auto const [index, row]: core::views::enumerate(Rows))
+    {
+        CAPTURE(row.store);
+        CHECK(resultOf(instance, static_cast<uint32_t>(index), {}) == Value { I64 { .bits = row.word } });
+    }
+}
+
 TEST_CASE("Lowering.switchTakesEveryIndexToItsTarget")
 {
     // A br_table of 2'000 entries, its first to one block, the 1'998 between to another (one edge, which they

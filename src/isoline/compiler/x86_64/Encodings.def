@@ -152,6 +152,7 @@ ISOLINE_ENCODING(Mov64RI,   OpcodeRegisterImmediate, None,  W1, (0xb8), None,   
 ISOLINE_ENCODING(Mov64RI32, ModRmImmediate,          None,  W1, (0xc7), Digit0,   Bits32, (def(G64), use(S32)), "mov {0}, {1}")
 ISOLINE_ENCODING(Mov64MI32, ModRmImmediate,          None,  W1, (0xc7), Digit0,   Bits32, (use(M64), use(S32)), "mov {0}, {1}")
 ISOLINE_ENCODING(Mov32MI,   ModRmImmediate,          None,  W0, (0xc7), Digit0,   Bits32, (use(M32), use(U32)), "mov {0}, {1}")
+ISOLINE_ENCODING(Mov8MI,    ModRmImmediate,          None,  W0, (0xc6), Digit0,   Bits8,  (use(M8), use(U8)),   "mov {0}, {1}")
 // lea; with a rip-relative address, the jump-table sequence's first instruction:
 // lea table, [rip + table]; movsxd offset, dword ptr [table + 4*index]; add table, offset; jmp table.
 ISOLINE_ENCODING(Lea64RM,   RegisterModRm,           None,  W1, (0x8d), Register, None,  (def(G64), use(Address)), "lea {0}, {1}")

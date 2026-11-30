@@ -91,25 +91,68 @@ namespace
     });
 
     /// One store form: a store of @p size bytes of a @p type.
-    struct StoreForm
+    /// What a store's immediate form holds of a constant value.
+    enum class StoredImmediate : uint8_t
     {
-        Type type;     ///< The value's type.
-        uint8_t size;  ///< The bytes written.
-        Mnemonic form; ///< The instruction.
+        None,     ///< It has none: the value goes through a register.
+        LowBits,  ///< The value's low bytes, as many as it writes (mov m8, imm8; mov m32, imm32).
+        Signed32, ///< A sign-extended 32-bit immediate (mov m64, imm32): only a value that fits one.
     };
 
-    /// Every store the IR has, by value type and width.
+    struct StoreForm
+    {
+        Type type;              ///< The value's type.
+        uint8_t size;           ///< The bytes written.
+        Mnemonic form;          ///< The instruction.
+        Mnemonic immediateForm; ///< The instruction for a constant value, under @c immediate.
+        StoredImmediate immediate = StoredImmediate::None; ///< What immediateForm holds.
+    };
+
+    /// Every store the IR has, by value type and width. A 2-byte store has no immediate form (the encoder
+    /// has no 16-bit immediate field), nor has a float.
     constexpr auto StoreFormTable = std::to_array<StoreForm>({
-        { Type::I32, 1, Mnemonic::Mov8MR },
-        { Type::I32, 2, Mnemonic::Mov16MR },
-        { Type::I32, 4, Mnemonic::Mov32MR },
-        { Type::I64, 1, Mnemonic::Mov8MR },
-        { Type::I64, 2, Mnemonic::Mov16MR },
-        { Type::I64, 4, Mnemonic::Mov32MR },
-        { Type::I64, 8, Mnemonic::Mov64MR },
-        { Type::F32, 4, Mnemonic::MovssMR },
-        { Type::F64, 8, Mnemonic::MovsdMR },
+        { Type::I32, 1, Mnemonic::Mov8MR, Mnemonic::Mov8MI, StoredImmediate::LowBits },
+        { Type::I32, 2, Mnemonic::Mov16MR, Mnemonic::Mov16MR },
+        { Type::I32, 4, Mnemonic::Mov32MR, Mnemonic::Mov32MI, StoredImmediate::LowBits },
+        { Type::I64, 1, Mnemonic::Mov8MR, Mnemonic::Mov8MI, StoredImmediate::LowBits },
+        { Type::I64, 2, Mnemonic::Mov16MR, Mnemonic::Mov16MR },
+        { Type::I64, 4, Mnemonic::Mov32MR, Mnemonic::Mov32MI, StoredImmediate::LowBits },
+        { Type::I64, 8, Mnemonic::Mov64MR, Mnemonic::Mov64MI32, StoredImmediate::Signed32 },
+        { Type::F32, 4, Mnemonic::MovssMR, Mnemonic::MovssMR },
+        { Type::F64, 8, Mnemonic::MovsdMR, Mnemonic::MovsdMR },
     });
+
+    /// The StoreFormTable row of a store of @p type and @p size.
+    [[nodiscard]] constexpr StoreForm const& storeFormOf(Type type, uint8_t size)
+    {
+        auto const form = std::ranges::find_if(StoreFormTable, [&](StoreForm const& candidate) {
+            return candidate.type == type && candidate.size == size;
+        });
+        ISOLINE_INVARIANT(form != StoreFormTable.end()); // every store the IR has is a row
+        return *form;
+    }
+
+    /// The immediate @p form's immediate form stores of the constant @p value; none when it holds none.
+    [[nodiscard]] constexpr std::optional<int64_t> storedImmediateOf(StoreForm const& form,
+                                                                     uint64_t value) noexcept
+    {
+        switch (form.immediate)
+        {
+            case StoredImmediate::None: return std::nullopt;
+            case StoredImmediate::LowBits:
+                return form.size == 1
+                           ? static_cast<int64_t>(value & 0xffU)
+                           : static_cast<int64_t>(static_cast<int32_t>(static_cast<uint32_t>(value)));
+            case StoredImmediate::Signed32: {
+                auto const signedValue = static_cast<int64_t>(value);
+                if (signedValue < std::numeric_limits<int32_t>::min()
+                    || signedValue > std::numeric_limits<int32_t>::max())
+                    return std::nullopt;
+                return signedValue;
+            }
+        }
+        return std::nullopt;
+    }
 
     /// Whether @p operation's baseline row in @p table emits an integer comparison, which CompareIntoBranch
     /// and CompareIntoSelect fold.
@@ -348,6 +391,19 @@ namespace
                     if (operands.size() >= 2 && fitsImmediate(operands[1], _function.typeOf(operands[0])))
                         return Match { .immediate = operands[1] };
                     return std::nullopt;
+                case Pattern::StoredConst: {
+                    if (operands.size() < 2)
+                        return std::nullopt;
+                    auto const constant = constantOf(operands[1]);
+                    if (!constant)
+                        return std::nullopt;
+                    auto const& form =
+                        storeFormOf(_function.typeOf(operands[1]),
+                                    static_cast<uint8_t>(_function.immediates(instruction.immediates)[1]));
+                    if (!storedImmediateOf(form, *constant))
+                        return std::nullopt;
+                    return Match { .immediate = operands[1] };
+                }
                 case Pattern::RhsNonZeroConst:
                     if (operands.size() >= 2 && isNonZeroConstant(operands[1]))
                         return Match { .immediate = operands[1] };
@@ -594,8 +650,8 @@ namespace
 
         /// A General copy of @p value at @p width, for a two-address form.
         /// A two-address operation's copy of its first operand, which the operation then rewrites whole: a
-        /// 32-bit form writes all 64 bits (zero-extended), so the copy moves the whole register (mov r64), and
-        /// one the allocator puts onto its source is left out (encodeFunction()).
+        /// 32-bit form writes all 64 bits (zero-extended), so the copy moves the whole register (mov r64),
+        /// and one the allocator puts onto its source is left out (encodeFunction()).
         [[nodiscard]] VirtualRegister twoAddressCopyOf(ValueId value)
         {
             auto const copy = _writer.general();
@@ -1095,14 +1151,18 @@ namespace
             }
                 return;
             case EmitterKind::Store: {
-                auto const valueType = _function.typeOf(operands[1]);
-                auto const size = static_cast<uint8_t>(immediates[1]);
-                auto const form = std::ranges::find_if(StoreFormTable, [&](StoreForm const& candidate) {
-                    return candidate.type == valueType && candidate.size == size;
-                });
-                Require(form != StoreFormTable.end());
-                _writer.emit(form->form,
+                auto const& form =
+                    storeFormOf(_function.typeOf(operands[1]), static_cast<uint8_t>(immediates[1]));
+                _writer.emit(form.form,
                              { _writer.at(registerOf(operands[0])), _writer.use(registerOf(operands[1])) });
+            }
+                return;
+            case EmitterKind::StoreImmediate: {
+                auto const& form =
+                    storeFormOf(_function.typeOf(operands[1]), static_cast<uint8_t>(immediates[1]));
+                auto const value = storedImmediateOf(form, *constantOf(operands[1]));
+                ISOLINE_INVARIANT(value.has_value()); // StoredConst matched it
+                _writer.emit(form.immediateForm, { _writer.at(registerOf(operands[0])), immediate(*value) });
             }
                 return;
             case EmitterKind::MemoryBase:

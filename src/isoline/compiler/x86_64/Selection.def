@@ -8,8 +8,8 @@
 //
 // - Name: the SelectionRowId enumerator.
 // - RootOperation: the intermediate::Operation it selects.
-// - Pattern: what it asks of the operands (Pattern): Any, RhsConst32, RhsNonZeroConst, RhsSingleUseLoad,
-//   AddressAddConst, CompareIntoBranch, CompareIntoSelect.
+// - Pattern: what it asks of the operands (Pattern): Any, RhsConst32, RhsNonZeroConst, StoredConst,
+//   RhsSingleUseLoad, AddressAddConst, CompareIntoBranch, CompareIntoSelect.
 // - Requires: the CPU feature the row needs (Sse41, Popcnt, Lzcnt, Bmi1), or Baseline. Every operation's last
 //   row is its baseline: Baseline and Any, which every gated or folding row falls back to.
 // - Cost: about how many instructions it emits, for the statistics.
@@ -245,6 +245,7 @@ ISOLINE_SELECTION(CheckMemory,       CheckMemory,       Any,               Basel
 ISOLINE_SELECTION(GuardAddress,      GuardAddress,      Any,               Baseline, 2,  special(GuardAddress))
 ISOLINE_SELECTION(InBoundsAddress,   InBoundsAddress,   Any,               Baseline, 2,  special(InBoundsAddress))
 ISOLINE_SELECTION(Load,              Load,              Any,               Baseline, 2,  special(Load))
+ISOLINE_SELECTION(StoreImmediate,    Store,             StoredConst,       Baseline, 1,  special(StoreImmediate))
 ISOLINE_SELECTION(Store,             Store,             Any,               Baseline, 2,  special(Store))
 ISOLINE_SELECTION(MemoryBase,        MemoryBase,        Any,               Baseline, 2,  special(MemoryBase))
 ISOLINE_SELECTION(MemoryBound,       MemoryBound,       Any,               Baseline, 2,  special(MemoryBound))

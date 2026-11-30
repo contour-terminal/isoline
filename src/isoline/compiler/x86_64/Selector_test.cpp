@@ -201,6 +201,10 @@ std::vector<Example> examples()
                                                          { 0x1A } })),
                                .options = SelectionOptions { .optimization = Optimization::Passes } });
     result.push_back(
+        Example { .name = "a store of a constant",
+                  .module = moduleOf(i32, i32, code({ localGet(2), i32Const(7), memoryAccess(0x36, 0, 0) })),
+                  .options = {} });
+    result.push_back(
         Example { .name = "a constant access",
                   .module = moduleOf(i32, i32, code({ i32Const(16), memoryAccess(0x28, 0, 0), { 0x1A } })),
                   .options = SelectionOptions { .optimization = Optimization::Passes } });
@@ -603,6 +607,59 @@ TEST_CASE("Selector.twoAddressCopiesMoveTheWholeRegister")
         INFO(joined(names));
         CHECK(findRun(names, Names { "Mov64RR", row.form }).has_value());
         CHECK_FALSE(findRun(names, Names { "Mov32RR", row.form }).has_value());
+    }
+}
+
+TEST_CASE("Selector.storesAConstantAsAnImmediate")
+{
+    // A store of a constant writes it as the store's immediate (sieve's mov byte ptr [p], 0), so that it
+    // takes no register: a byte's low bits, a 32-bit store's, and a 64-bit store's when it fits a
+    // sign-extended 32 bits. A 2-byte store and a 64-bit constant past 32 bits keep a register.
+    auto const i32 = isoline::binary::I32;
+    struct Case
+    {
+        std::string_view name; ///< The store.
+        Bytes body;            ///< Its function body.
+        std::string_view form; ///< The store's form.
+        bool materializes;     ///< Whether the constant takes a register.
+    };
+    auto const cases = std::to_array<Case>({
+        { "i32.store8 of 0", code({ localGet(2), i32Const(0), memoryAccess(0x3A, 0, 0) }), "Mov8MI", false },
+        { "i32.store8 of 511",
+          code({ localGet(2), i32Const(511), memoryAccess(0x3A, 0, 0) }),
+          "Mov8MI",
+          false },
+        { "i32.store of -1",
+          code({ localGet(2), i32Const(-1), memoryAccess(0x36, 0, 0) }),
+          "Mov32MI",
+          false },
+        { "i64.store32 of 2^40 + 5",
+          code({ localGet(2), i64Const((int64_t { 1 } << 40) + 5), memoryAccess(0x3E, 0, 0) }),
+          "Mov32MI",
+          false },
+        { "i64.store of -7",
+          code({ localGet(2), i64Const(-7), memoryAccess(0x37, 0, 0) }),
+          "Mov64MI32",
+          false },
+        { "i64.store of 2^40",
+          code({ localGet(2), i64Const(int64_t { 1 } << 40), memoryAccess(0x37, 0, 0) }),
+          "Mov64MR",
+          true },
+        { "i32.store16 of 7", code({ localGet(2), i32Const(7), memoryAccess(0x3B, 0, 0) }), "Mov16MR", true },
+    });
+    for (auto const& row: cases)
+    {
+        INFO(row.name);
+        auto const selected = selectOf(moduleOf(i32, i32, row.body));
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(std::ranges::contains(names, row.form));
+        CHECK(selected->statistics.hitsOf(SelectionRowId::StoreImmediate) == (row.materializes ? 0U : 1U));
+        // The checked access's Spectre clamp materializes its zero; the stored constant adds one only when
+        // kept.
+        auto const materialized = std::ranges::count(names, std::string_view { "Mov32RI" })
+                                  + std::ranges::count(names, std::string_view { "Mov64RI" });
+        CHECK(materialized == (row.materializes ? 2 : 1));
     }
 }
 

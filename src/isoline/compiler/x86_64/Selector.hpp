@@ -43,6 +43,7 @@ enum class Pattern : uint8_t
     Any,               ///< Nothing: every operand in a register.
     RhsConst32,        ///< The second operand a constant that fits a sign-extended 32-bit immediate.
     RhsNonZeroConst,   ///< The second operand a nonzero constant: a divisor that cannot trap.
+    StoredConst,       ///< A store's value a constant its immediate form holds (StoreFormTable).
     RhsSingleUseLoad,  ///< The second operand a full-width load of one use, in the block, foldable here.
     AddressAddConst,   ///< An add of a 32-bit constant, as lea: the result in a register of its own.
     CompareIntoBranch, ///< A branch on an integer comparison of one use, in the block: cmp and jcc.
@@ -87,6 +88,7 @@ enum class EmitterKind : uint8_t
     InBoundsAddress,   ///< inBoundsAddress().
     Load,              ///< A load by LoadFormTable.
     Store,             ///< A store by StoreFormTable.
+    StoreImmediate,    ///< A store of a constant by its StoreFormTable row's immediate form.
     MemoryBase,        ///< A memory's base through the instance's views.
     MemoryBound,       ///< A memory's size through the instance's views.
     CheckTable,        ///< checkTable() on the table's view.
