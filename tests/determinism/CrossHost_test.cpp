@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <ios>
 #include <iterator>
 #include <memory_resource>
 #include <optional>
@@ -29,6 +30,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -74,6 +76,19 @@ constexpr auto Modes = std::to_array({ ExecutionMode::Production, ExecutionMode:
     return std::filesystem::path { ISOLINE_SOURCE_DIR };
 }
 
+/// The text of @p path, read whole; empty where it cannot be read.
+[[nodiscard]] std::string readText(std::filesystem::path const& path)
+{
+    auto error = std::error_code {};
+    auto const size = std::filesystem::file_size(path, error);
+    if (error)
+        return {};
+    auto text = std::string(static_cast<std::size_t>(size), '\0');
+    auto file = std::ifstream { path, std::ios::binary };
+    file.read(text.data(), static_cast<std::streamsize>(text.size()));
+    return file ? text : std::string {};
+}
+
 /// One spec binary: where it is, relative to tests/spec with '/' separators, and what it holds.
 struct SpecBinary
 {
@@ -90,9 +105,7 @@ struct SpecBinary
     {
         if (!entry.is_regular_file() || entry.path().extension() != ".wasm")
             continue;
-        auto file = std::ifstream { entry.path(), std::ios::binary };
-        auto const text =
-            std::string { std::istreambuf_iterator<char> { file }, std::istreambuf_iterator<char> {} };
+        auto const text = readText(entry.path());
         auto bytes = std::vector<std::byte>(text.size());
         std::ranges::transform(text, bytes.begin(), [](char const c) { return static_cast<std::byte>(c); });
         binaries.push_back(SpecBinary { .name = entry.path().lexically_relative(root).generic_string(),
@@ -148,13 +161,6 @@ struct SpecBinary
 [[nodiscard]] std::filesystem::path goldenPathOf(GoldenRow const& row)
 {
     return sourceDirectory() / "tests" / "determinism" / row.file;
-}
-
-/// The text of @p path; empty where it cannot be read.
-[[nodiscard]] std::string readText(std::filesystem::path const& path)
-{
-    auto file = std::ifstream { path, std::ios::binary };
-    return std::string { std::istreambuf_iterator<char> { file }, std::istreambuf_iterator<char> {} };
 }
 
 /// The lines of @p text.
