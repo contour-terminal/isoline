@@ -321,6 +321,15 @@ void callStubWith(IAssembler& assembler, RuntimeStub stub, GeneralRegister opera
     return LocalLabel { std::to_underlying(label) };
 }
 
+/// The blocks @p function's jump tables enter: each Switch's fallback and targets, Switch by Switch, a block
+/// as often as a table names it. The one reading of a Switch's operands both the lowering (which pads them)
+/// and Arm64Target::encode() (which verifies the pads) share.
+/// @param function The function.
+/// @param memory What the list is kept in.
+/// @return The blocks.
+[[nodiscard]] std::pmr::vector<machine::BlockId> jumpTableTargetsOf(machine::MachineFunction const& function,
+                                                                    std::pmr::memory_resource& memory);
+
 /// Emits what @p row places at @p site (placementOf()): nothing where it places nothing.
 void placeHardening(IAssembler& assembler, OsHardeningRow const& row, HardeningSite site);
 

@@ -4,6 +4,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -17,6 +18,8 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/arm64/Instructions.hpp>
+#include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
 #include <isoline/compiler/arm64/Target.hpp>
 #include <isoline/compiler/arm64/testing/Selection.hpp>
@@ -277,6 +280,35 @@ TEST_CASE("Arm64Target.refusesCodeWithoutTheLandingPadsItsRowAsks")
     REQUIRE_FALSE(encoded.has_value());
     CHECK(encoded.error().code == CompileErrorCode::InternalVerificationFailed);
     CHECK(encoded.error().pass == "landing-pads");
+    // The diagnostic names the word: the entry's, the function's first.
+    CHECK(encoded.error().codeOffset == uint64_t { 0 });
+}
+
+TEST_CASE("Arm64Target.jumpTableTargetsAreEverySwitchSuccessor")
+{
+    // What the lowering pads and encode() verifies as jump-table targets is every block a br_table reaches:
+    // its three targets and its fallback, each a successor of the Switch's block, and nothing else.
+    constexpr auto Wat = std::string_view { R"((module (func (param i32) (result i32)
+  (block (block (block (block (br_table 0 1 2 3 (local.get 0))) (return (i32.const 10)))
+    (return (i32.const 11))) (return (i32.const 12))) (i32.const 13)))
+)" };
+    using isoline::compiler::machine::BlockId;
+    auto const selected =
+        isoline::compiler::arm64::testing::selectOf(isoline::compiler::arm64::testing::bytesOf(Wat), {});
+    auto const& function = *selected->function;
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto targets = isoline::compiler::arm64::jumpTableTargetsOf(function, memory);
+    std::ranges::sort(targets);
+    auto successors = std::vector<BlockId> {};
+    for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+        for (auto const index: function.instructions(BlockId { block }))
+            if (function.instruction(index).opcode
+                == isoline::compiler::arm64::opcodeOf(isoline::compiler::arm64::Pseudo::Switch))
+                for (auto const& edge: function.edges(BlockId { block }))
+                    successors.push_back(edge.target);
+    std::ranges::sort(successors);
+    CHECK(successors.size() == 4);
+    CHECK(std::ranges::equal(targets, successors));
 }
 
 TEST_CASE("Arm64Target.compilesForEveryAbi")

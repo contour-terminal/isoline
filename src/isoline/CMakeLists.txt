@@ -480,7 +480,7 @@ if(ISOLINE_TESTING)
         list(APPEND isolineTestSources execution/testing/PageProtectionLinux.cpp)
     endif()
     # The BTI code memory of the arm64 hardening tests (execution/testing/BtiCodeMemory.hpp): arm64 Linux seals
-    # with PROT_BTI and spawns the death helper; every other target enforces nothing.
+    # with PROT_BTI and spawns the hardening helper; every other target enforces nothing.
     if(isolineHostArchitecture STREQUAL "Arm64" AND ISOLINE_TARGET_LINUX)
         set(isolineBtiCodeMemory execution/testing/BtiCodeMemory.cpp)
     else()
@@ -498,22 +498,23 @@ if(ISOLINE_TESTING)
     list(TRANSFORM isolinePlatformTestSources PREPEND platform/)
     list(APPEND isolineTestSources ${isolinePlatformTestSources})
     add_executable(isoline_test ${isolineTestSources})
-    # The BTI death helper, a process of its own that must die by a signal (BtiDeathHelper.cpp): built where BTI
-    # code memory seals, and named to the tests by ISOLINE_BTI_DEATH_HELPER, empty elsewhere.
+    # The hardening helper, a process of its own that must die by a signal where its code breaks what the
+    # hardening enforces (HardeningHelper.cpp): built where BTI code memory seals (arm64 Linux), and named to the
+    # tests by ISOLINE_HARDENING_HELPER, empty elsewhere.
     if(isolineBtiCodeMemory STREQUAL "execution/testing/BtiCodeMemory.cpp")
-        add_executable(isoline_bti_death_helper
-            execution/testing/BtiDeathHelper.cpp execution/testing/CompileOne.cpp ${isolineBtiCodeMemory})
-        target_link_libraries(isoline_bti_death_helper PRIVATE isoline::core isoline::text)
+        add_executable(isoline_hardening_helper
+            execution/testing/HardeningHelper.cpp execution/testing/CompileOne.cpp ${isolineBtiCodeMemory})
+        target_link_libraries(isoline_hardening_helper PRIVATE isoline::core isoline::text)
         if(NOT WIN32)
             find_package(Threads REQUIRED)
-            target_link_libraries(isoline_bti_death_helper PRIVATE Threads::Threads)
+            target_link_libraries(isoline_hardening_helper PRIVATE Threads::Threads)
         endif()
-        isoline_apply_target_policy(isoline_bti_death_helper TEST)
-        add_dependencies(isoline_test isoline_bti_death_helper)
+        isoline_apply_target_policy(isoline_hardening_helper TEST)
+        add_dependencies(isoline_test isoline_hardening_helper)
         target_compile_definitions(isoline_test
-                                   PRIVATE ISOLINE_BTI_DEATH_HELPER="$<TARGET_FILE:isoline_bti_death_helper>")
+                                   PRIVATE ISOLINE_HARDENING_HELPER="$<TARGET_FILE:isoline_hardening_helper>")
     else()
-        target_compile_definitions(isoline_test PRIVATE ISOLINE_BTI_DEATH_HELPER="")
+        target_compile_definitions(isoline_test PRIVATE ISOLINE_HARDENING_HELPER="")
     endif()
     # The text format, which the compiled-code suites build their modules from (execution/testing/CompileOne.hpp).
     target_link_libraries(isoline_test PRIVATE isoline::core isoline::text Catch2::Catch2WithMain)

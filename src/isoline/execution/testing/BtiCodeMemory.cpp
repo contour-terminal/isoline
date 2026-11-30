@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // BtiCodeMemory on arm64 Linux: anonymous pages from mmap, made coherent for instruction fetch, sealed by
-// mprotect with PROT_BTI where the kernel reports HWCAP2_BTI; and the helper process, by posix_spawn.
+// mprotect with PROT_BTI where the kernel reports HWCAP2_BTI; and the hardening helper process, by
+// posix_spawn, waited for until its deadline.
 
 #include <isoline/execution/testing/BtiCodeMemory.hpp>
 
@@ -9,6 +10,8 @@
 #include <sys/wait.h>
 
 #include <array>
+#include <chrono>
+#include <csignal>
 #include <cstddef>
 #include <cstring>
 #include <expected>
@@ -17,6 +20,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 
 #include <spawn.h>
 #include <unistd.h>
@@ -85,19 +89,41 @@ std::expected<std::unique_ptr<ISealedCode>, CodeMemoryError> BtiCodeMemory::seal
     return sealed;
 }
 
-std::optional<ProcessEnd> runBtiDeathHelper(std::string_view path, BtiHelperProgram program)
+std::optional<ProcessEnd> runHardeningHelper(std::string_view path,
+                                             HardeningHelperProgram program,
+                                             std::chrono::milliseconds deadline)
 {
-    if (branchTargetEnforcement() == BranchTargetEnforcement::Unavailable)
+    auto const& row = helperRowOf(program);
+    if (row.requirement == HelperRequirement::BranchTargetEnforced
+        && branchTargetEnforcement() == BranchTargetEnforcement::Unavailable)
         return std::nullopt;
     auto executable = std::string { path };
-    auto argument = std::string { argumentOf(program) };
+    auto argument = std::string { row.argument };
     auto const arguments = std::to_array<char*>({ executable.data(), argument.data(), nullptr });
     auto child = pid_t { 0 };
     if (::posix_spawn(&child, executable.c_str(), nullptr, nullptr, arguments.data(), environ) != 0)
         return std::nullopt;
+    // Polled, so that a helper that never ends (a wild branch into a loop) fails its case instead of hanging
+    // the suite: past the deadline it is killed and reaped.
+    constexpr auto PollInterval = std::chrono::milliseconds { 10 };
+    auto const until = std::chrono::steady_clock::now() + deadline;
     auto status = 0;
-    if (::waitpid(child, &status, 0) != child)
-        return std::nullopt;
+    while (true)
+    {
+        auto const waited = ::waitpid(child, &status, WNOHANG);
+        if (waited == child)
+            break;
+        if (waited != 0)
+            return std::nullopt;
+        if (std::chrono::steady_clock::now() >= until)
+        {
+            ::kill(child, SIGKILL);
+            if (::waitpid(child, &status, 0) != child)
+                return std::nullopt;
+            return ProcessEnd { .ending = ProcessEnding::TimedOut, .code = 0 };
+        }
+        std::this_thread::sleep_for(PollInterval);
+    }
     if (WIFSIGNALED(status))
         return ProcessEnd { .ending = ProcessEnding::Signaled, .code = WTERMSIG(status) };
     return ProcessEnd { .ending = ProcessEnding::Exited, .code = WEXITSTATUS(status) };

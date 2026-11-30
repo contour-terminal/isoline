@@ -229,6 +229,18 @@ std::vector<std::pair<std::string, SelectionOptions>> memoryModules(SpectreGuard
     return modules;
 }
 
+/// The offset of every inBoundsAddress operation of @p function, the IR @p selection was selected from.
+[[nodiscard]] std::multiset<uint64_t> inBoundsOffsetsOf(
+    isoline::compiler::intermediate::Function const& function)
+{
+    auto offsets = std::multiset<uint64_t> {};
+    for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+        if (auto const& instruction = function.instruction(index);
+            instruction.operation == isoline::compiler::intermediate::Operation::InBoundsAddress)
+            offsets.insert(function.immediates(instruction.immediates)[1]);
+    return offsets;
+}
+
 /// Where guest-memory addresses flow through a selected function, instruction by instruction, checking each
 /// access against the clamp (Arm64Memory.clampCoversTheStaticOffset).
 class GuestAccessTrace
@@ -236,8 +248,11 @@ class GuestAccessTrace
   public:
     /// A trace of @p instructions that knows every memory's base first: the blocks are listed by number, not
     /// in dominance order, so the base may be loaded in a block listed after its uses. The x27 chain is three
-    /// loads deep, so three passes find it.
-    explicit GuestAccessTrace(std::vector<SelectedInstruction> const& instructions)
+    /// loads deep, so three passes find it. @p inBoundsOffsets are the IR's inBoundsAddress operations, by
+    /// offset: the only base-plus-constant pointers the trace excuses from the clamp, each once.
+    GuestAccessTrace(std::vector<SelectedInstruction> const& instructions,
+                     std::multiset<uint64_t> inBoundsOffsets):
+        _inBoundsOffsets { std::move(inBoundsOffsets) }
     {
         for ([[maybe_unused]] auto const pass: std::views::iota(0, 3))
             for (auto const& instruction: instructions)
@@ -251,15 +266,16 @@ class GuestAccessTrace
         auto const& instruction = instructions[at];
         auto const uses = usesOf(instruction);
         if (instruction.name == "MoveConstant")
-            _constants.insert(uses.defined.begin(), uses.defined.end());
+            for (auto const defined: uses.defined)
+                _constants.emplace(defined, static_cast<uint64_t>(immediateAt(instruction, 1)));
         if (uses.memory)
         {
             access(*uses.memory, uses.defined);
             return;
         }
-        // inBoundsAddress: the base plus a constant alone; anything else the base reaches is derived.
-        if (uses.base && !uses.derived && !uses.other
-            && (instruction.name == "AddImmediateX" || instruction.name == "AddX"))
+        // inBoundsAddress: the base plus the constant of one of the IR's inBoundsAddress operations; anything
+        // else the base reaches is derived, its shape notwithstanding.
+        if (uses.base && !uses.derived && !uses.other && consumeInBounds(instruction))
             _inBounds.insert(uses.defined.begin(), uses.defined.end());
         else if (uses.base || uses.derived)
             _derived.insert(uses.defined.begin(), uses.defined.end());
@@ -276,6 +292,8 @@ class GuestAccessTrace
     [[nodiscard]] bool foundBase() const noexcept { return !_bases.empty(); }
     [[nodiscard]] int accesses() const noexcept { return _accesses; }
     [[nodiscard]] bool everyGuardClamped() const noexcept { return _guarded.empty(); }
+    /// Whether every inBoundsAddress operation of the IR met its add.
+    [[nodiscard]] bool everyInBoundsAddressMet() const noexcept { return _inBoundsOffsets.empty(); }
 
   private:
     /// What one instruction defines and reads.
@@ -291,6 +309,38 @@ class GuestAccessTrace
     [[nodiscard]] static bool isIn(std::set<uint32_t> const& set, RegisterName const& name)
     {
         return name.kind == RegisterKind::Virtual && set.contains(name.number);
+    }
+
+    /// The constant @p instruction adds to the base: add (immediate)'s imm12 shifted, or the value of add
+    /// (register)'s MoveConstant; none for anything else.
+    [[nodiscard]] std::optional<uint64_t> addedConstantOf(SelectedInstruction const& instruction) const
+    {
+        if (instruction.name == "AddImmediateX")
+            return static_cast<uint64_t>(immediateAt(instruction, 2))
+                   << (immediateAt(instruction, 3) == 1 ? 12U : 0U);
+        if (instruction.name != "AddX")
+            return std::nullopt;
+        auto const added = registerAt(instruction, 2);
+        if (added.kind != RegisterKind::Virtual)
+            return std::nullopt;
+        auto const constant = _constants.find(added.number);
+        if (constant == _constants.end())
+            return std::nullopt;
+        return constant->second;
+    }
+
+    /// Whether @p instruction, which adds to a memory's base, is an inBoundsAddress operation's add: its
+    /// constant one the IR's operations still hold, which it then takes.
+    bool consumeInBounds(SelectedInstruction const& instruction)
+    {
+        auto const constant = addedConstantOf(instruction);
+        if (!constant)
+            return false;
+        auto const offset = _inBoundsOffsets.find(*constant);
+        if (offset == _inBoundsOffsets.end())
+            return false;
+        _inBoundsOffsets.erase(offset);
+        return true;
     }
 
     [[nodiscard]] Uses usesOf(SelectedInstruction const& instruction) const
@@ -384,11 +434,12 @@ class GuestAccessTrace
     std::set<uint32_t> _arrays;
     std::set<uint32_t> _views;
     std::set<uint32_t> _bases;
-    std::set<uint32_t> _constants;
+    std::map<uint32_t, uint64_t> _constants; ///< Each MoveConstant's register, and its value.
     std::set<uint32_t> _inBounds;
     std::set<uint32_t> _derived;
     std::set<uint32_t> _clamped;
     std::set<uint32_t> _guarded;
+    std::multiset<uint64_t> _inBoundsOffsets;
     int _accesses = 0;
 };
 
@@ -443,7 +494,10 @@ TEST_CASE("Arm64Memory.clampCoversTheStaticOffset")
     // add, which is clamped again. A guest-memory access is one whose address derives from a memory's base:
     // the Base field of a memory's view, which is x27's Memory0 or an entry of x27's Memories. The one
     // exception is inBoundsAddress's pointer, the base plus a constant (no index the guest chose reaches it),
-    // which an access may use as it is, reaching back from it.
+    // which an access may use as it is, reaching back from it: the exception is keyed on the IR's
+    // inBoundsAddress operations, each excusing one add of its own constant, so that an unclamped base plus a
+    // constant of any other origin is still caught.
+    auto inBoundsOperations = std::size_t { 0 };
     for (auto const& [wat, plain]: memoryModules(SpectreGuard::Enabled))
     {
         INFO(wat);
@@ -451,7 +505,9 @@ TEST_CASE("Arm64Memory.clampCoversTheStaticOffset")
         auto options = plain;
         options.frame = arm64::testing::FrameRewrite::None;
         auto const selection = selectionOf(wat, options);
-        auto trace = GuestAccessTrace { selection.instructions };
+        auto offsets = inBoundsOffsetsOf(*selection.selected->translated->function);
+        inBoundsOperations += offsets.size();
+        auto trace = GuestAccessTrace { selection.instructions, std::move(offsets) };
         for (auto const index: std::views::iota(std::size_t { 0 }, selection.instructions.size()))
         {
             INFO(index << ' ' << selection.instructions[index].name);
@@ -460,9 +516,12 @@ TEST_CASE("Arm64Memory.clampCoversTheStaticOffset")
         // The memory's base was found, and every access the module makes reached through it.
         CHECK(trace.foundBase());
         CHECK(trace.accesses() > 0);
-        // Every guardAddress sum met its own clamp.
+        // Every guardAddress sum met its own clamp, and every inBoundsAddress its add.
         CHECK(trace.everyGuardClamped());
+        CHECK(trace.everyInBoundsAddressMet());
     }
+    // The optimized module's constant address made one at least: the exception is exercised.
+    CHECK(inBoundsOperations > 0);
 }
 
 TEST_CASE("Arm64Memory.checkShapeWithoutSpectre")

@@ -4,11 +4,14 @@
 // code executed where it runs: under qemu -cpu max (PAC and BTI), -cpu cortex-a53 (neither: every hint a NOP)
 // and natively on arm64 Linux.
 
+#include <core/Environment.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <csignal>
 #include <cstddef>
 #include <cstdint>
@@ -62,16 +65,18 @@ using isoline::compiler::arm64::ReturnAddressSigning;
 using isoline::compiler::arm64::verifyLandingPads;
 using isoline::compiler::machine::Architecture;
 using isoline::compiler::machine::OperatingSystemAbi;
+using isoline::execution::HardwareCapabilityWord;
 using isoline::execution::testing::BranchTargetEnforcement;
 using isoline::execution::testing::BtiCodeMemory;
-using isoline::execution::testing::BtiHelperProgram;
 using isoline::execution::testing::CompiledInstance;
 using isoline::execution::testing::compileModule;
 using isoline::execution::testing::configFor;
+using isoline::execution::testing::HardeningHelperProgram;
 using isoline::execution::testing::hostRuns;
 using isoline::execution::testing::InstanceOptions;
 using isoline::execution::testing::moduleOf;
 using isoline::execution::testing::ProcessEnding;
+using isoline::execution::testing::runHardeningHelper;
 using isoline::execution::testing::runReference;
 using isoline::runtime::Abrupt;
 using isoline::runtime::I32;
@@ -333,6 +338,82 @@ std::size_t runExecutedCalls(CompiledInstance& instance,
     return value.has_value() && ((*value >> bit) & 1U) != 0;
 }
 
+/// HWCAP_PACA: bit 30 of AT_HWCAP, address authentication with key A.
+constexpr auto HwcapPaca = uint32_t { 30 };
+
+/// HWCAP2_BTI: bit 17 of AT_HWCAP2.
+constexpr auto Hwcap2Bti = uint32_t { 17 };
+
+/// How long the hardening helper may run: a module compiled and five calls, under qemu.
+constexpr auto HelperDeadline = std::chrono::milliseconds { 60'000 };
+
+/// What the lane running the suite promises of the CPU: ISOLINE_EXPECT_ARM64_HARDENING, which
+/// scripts/arm64-cross.sh exports per emulated CPU. A promise turns what a case would only log into what it
+/// requires, so that a lane whose PAC or BTI silently went missing fails instead of passing vacuously.
+enum class LanePromise : uint8_t
+{
+    Unstated,  ///< Nothing promised (unset): a native run, or a plain ctest; every case adapts.
+    PacAndBti, ///< "pac-bti": PAC (HWCAP_PACA) and BTI, enforced (qemu -cpu max).
+    Neither,   ///< "none": neither, every hint a NOP (qemu -cpu cortex-a53).
+};
+
+/// One spelling of ISOLINE_EXPECT_ARM64_HARDENING.
+struct LanePromiseRow
+{
+    std::string_view spelling; ///< The variable's value.
+    LanePromise promise;       ///< What it promises.
+};
+
+/// Every spelling scripts/arm64-cross.sh exports.
+constexpr auto LanePromiseTable = std::to_array<LanePromiseRow>({
+    { .spelling = "pac-bti", .promise = LanePromise::PacAndBti },
+    { .spelling = "none", .promise = LanePromise::Neither },
+});
+
+/// The promise @p environment states (Require: a spelling of LanePromiseTable, where it is set).
+[[nodiscard]] LanePromise lanePromiseOf(core::Environment const& environment)
+{
+    auto const value = environment.get("ISOLINE_EXPECT_ARM64_HARDENING");
+    if (!value)
+        return LanePromise::Unstated;
+    auto const row =
+        std::ranges::find(LanePromiseTable, std::string_view { *value }, &LanePromiseRow::spelling);
+    INFO("ISOLINE_EXPECT_ARM64_HARDENING=" << *value);
+    REQUIRE(row != LanePromiseTable.end());
+    return row->promise;
+}
+
+/// Whether the running system authenticates pointers with key A (HWCAP_PACA).
+[[nodiscard]] bool runsPac()
+{
+    return reportsHardwareCapability(HardwareCapabilityWord::Hwcap, HwcapPaca);
+}
+
+/// Requires what the lane promises (lanePromiseOf() of the process's environment): under PacAndBti PAC and
+/// enforced BTI, under Neither neither, under Unstated nothing.
+void requireLanePromise()
+{
+    auto const promise = lanePromiseOf(core::LiveEnvironment {});
+    auto const pac = runsPac();
+    auto const bti = reportsHardwareCapability(HardwareCapabilityWord::Hwcap2, Hwcap2Bti);
+    auto const enforced =
+        isoline::execution::testing::branchTargetEnforcement() == BranchTargetEnforcement::Enforced;
+    INFO("promise " << static_cast<int>(promise) << " PAC " << pac << " BTI " << bti << " enforced "
+                    << enforced);
+    if (promise == LanePromise::Unstated)
+        return;
+    auto const promised = promise == LanePromise::PacAndBti;
+    REQUIRE(pac == promised);
+    REQUIRE(bti == promised);
+    REQUIRE(enforced == promised);
+}
+
+/// Whether this build has the hardening helper (arm64 Linux): ISOLINE_HARDENING_HELPER names it.
+[[nodiscard]] bool hasHardeningHelper() noexcept
+{
+    return !std::string_view { ISOLINE_HARDENING_HELPER }.empty();
+}
+
 } // namespace
 
 TEST_CASE("Arm64Hardening.tableCoversEveryAbi")
@@ -383,10 +464,13 @@ TEST_CASE("Arm64Hardening.verifierChecksEveryTarget")
     auto const bti = OsHardeningRow { .abi = OperatingSystemAbi::SystemV, .pads = LandingPads::Bti };
     auto const none = hardeningFor(OperatingSystemAbi::Apple);
     using Targets = std::vector<std::pair<uint32_t, IndirectTarget>>;
-    auto const verify =
-        [&](std::span<std::byte const> bytes, Targets const& targets, OsHardeningRow const& row) {
-            return verifyLandingPads(bytes, targets, row);
-        };
+    using Labels = std::vector<uint32_t>;
+    auto const verify = [&](std::span<std::byte const> bytes,
+                            Targets const& targets,
+                            OsHardeningRow const& row,
+                            Labels const& labels = {}) {
+        return verifyLandingPads(bytes, targets, labels, row);
+    };
     auto const failure = [](HardeningError error, uint32_t offset) {
         return std::expected<void, HardeningFailure> { std::unexpected {
             HardeningFailure { .error = error, .offset = offset } } };
@@ -428,6 +512,14 @@ TEST_CASE("Arm64Hardening.verifierChecksEveryTarget")
           == failure(HardeningError::UnsignedReturn, 16));
     CHECK(verify(std::span { returning }.subspan(4, 12), Targets {}, systemV).has_value());
     CHECK(verify(returning, Targets {}, bti).has_value());
+    // A label at a ret lets a branch return without authenticating: under a signing row it fails, naming
+    // the ret. A label at the autiasp before it, or at the code's end, binds no ret; without signing a ret
+    // asks nothing.
+    auto const authenticated = std::span { returning }.subspan(4, 12);
+    CHECK(verify(authenticated, Targets {}, systemV, Labels { 0, 8 })
+          == failure(HardeningError::UnsignedReturn, 8));
+    CHECK(verify(authenticated, Targets {}, systemV, Labels { 0, 4, 12 }).has_value());
+    CHECK(verify(authenticated, Targets {}, bti, Labels { 8 }).has_value());
 }
 
 TEST_CASE("Arm64Hardening.verifierRejectsAMissingPad")
@@ -445,7 +537,7 @@ TEST_CASE("Arm64Hardening.verifierRejectsAMissingPad")
     for (auto const target: jumpTargets)
         targets.emplace_back(target, IndirectTarget::JumpTableTarget);
     auto const& row = hardeningFor(OperatingSystemAbi::SystemV);
-    REQUIRE(verifyLandingPads(bytes, targets, row).has_value());
+    REQUIRE(verifyLandingPads(bytes, targets, {}, row).has_value());
     for (auto const target: jumpTargets)
     {
         INFO("target " << target);
@@ -454,13 +546,13 @@ TEST_CASE("Arm64Hardening.verifierRejectsAMissingPad")
         CHECK(word == wordOf(Mnemonic::BtiJ));
         auto stripped = bytes;
         std::memcpy(stripped.data() + target, &NopWord, sizeof(NopWord));
-        auto const missing = verifyLandingPads(stripped, targets, row);
+        auto const missing = verifyLandingPads(stripped, targets, {}, row);
         REQUIRE_FALSE(missing.has_value());
         CHECK(missing.error()
               == HardeningFailure { .error = HardeningError::MissingLandingPad, .offset = target });
         auto const callPad = wordOf(Mnemonic::BtiC);
         std::memcpy(stripped.data() + target, &callPad, sizeof(callPad));
-        auto const wrong = verifyLandingPads(stripped, targets, row);
+        auto const wrong = verifyLandingPads(stripped, targets, {}, row);
         REQUIRE_FALSE(wrong.has_value());
         CHECK(wrong.error()
               == HardeningFailure { .error = HardeningError::WrongLandingPadKind, .offset = target });
@@ -506,7 +598,7 @@ TEST_CASE("Arm64Hardening.everyIndirectTargetHasALandingPad")
             {
                 INFO("range " << range.begin << ".." << range.end);
                 auto const target = std::to_array({ std::pair { uint32_t { 0 }, range.kind } });
-                auto const verified = verifyLandingPads(bytesOf(compiledCode, range), target, row);
+                auto const verified = verifyLandingPads(bytesOf(compiledCode, range), target, {}, row);
                 if (!verified)
                     UNSCOPED_INFO("failure " << static_cast<int>(verified.error().error) << " at "
                                              << verified.error().offset);
@@ -582,9 +674,11 @@ TEST_CASE("Arm64Hardening.trapFromDepthAuthenticates")
     // trap 40 frames deeper behind a host re-entry at depth 40, through both trampolines. Every frame between
     // signed its return address and is dropped unauthenticated. Under PAC (qemu -cpu max, Cobalt 100) a wrong
     // sp would fail the authentication and fault: here the trap ends as a Trap, and the instance runs again.
+    // Where the lane promises PAC (qemu -cpu max) it is required, so that this case cannot pass for want of
+    // it; misSignedFramesDieWherePacRuns proves the authentication would fault.
     auto const module = moduleOf(Executed);
     auto instance = executedInstance(module);
-    INFO("PAC " << reportsHardwareCapability(isoline::execution::HardwareCapabilityWord::Hwcap, 30));
+    requireLanePromise();
     CHECK(
         trapOf(instance->call(std::to_underlying(ExecutedFunction::Deep), std::vector<Value> { I32 { 40 } }))
         == TrapCode::Unreachable);
@@ -598,12 +692,14 @@ TEST_CASE("Arm64Hardening.trapFromDepthAuthenticates")
 TEST_CASE("Arm64Hardening.landingPadsHoldUnderEnforcement")
 {
     // Where the system enforces BTI (HWCAP2_BTI: qemu -cpu max, native arm64 Linux), the code sealed with
-    // PROT_BTI runs every executed call, each as the reference ends it; and the death helper runs its
+    // PROT_BTI runs every executed call, each as the reference ends it; and the hardening helper runs its
     // br_table program padded, then dies by a signal (not a Require's abort) once its bti j pads are
     // stripped: the enforcement bites, and so the pads are what keeps the code running. Which signal is not
-    // asserted (BTI and a core's other faults differ).
+    // asserted (BTI and a core's other faults differ). Where the lane promises BTI (qemu -cpu max) it is
+    // required: the case cannot skip there.
     auto const module = moduleOf(Executed);
     auto memory = BtiCodeMemory {};
+    requireLanePromise();
     if (isoline::execution::testing::branchTargetEnforcement() == BranchTargetEnforcement::Unavailable)
     {
         // Nothing is enforced here: every seal is refused, and no helper runs.
@@ -612,7 +708,7 @@ TEST_CASE("Arm64Hardening.landingPadsHoldUnderEnforcement")
         REQUIRE_FALSE(sealed.has_value());
         CHECK(sealed.error() == isoline::execution::CodeMemoryError::ProtectRefused);
         CHECK_FALSE(
-            isoline::execution::testing::runBtiDeathHelper(ISOLINE_BTI_DEATH_HELPER, BtiHelperProgram::Padded)
+            runHardeningHelper(ISOLINE_HARDENING_HELPER, HardeningHelperProgram::Padded, HelperDeadline)
                 .has_value());
         [[maybe_unused]] auto const compiled = compiledFor(*module, OperatingSystemAbi::SystemV);
         SKIP("BTI is not enforced here");
@@ -620,12 +716,12 @@ TEST_CASE("Arm64Hardening.landingPadsHoldUnderEnforcement")
     auto instance = executedInstance(module, &memory);
     CHECK(runExecutedCalls(*instance, module) == 3);
     auto const padded =
-        isoline::execution::testing::runBtiDeathHelper(ISOLINE_BTI_DEATH_HELPER, BtiHelperProgram::Padded);
+        runHardeningHelper(ISOLINE_HARDENING_HELPER, HardeningHelperProgram::Padded, HelperDeadline);
     REQUIRE(padded.has_value());
     CHECK(padded->ending == ProcessEnding::Exited);
     CHECK(padded->code == 0);
     auto const padless =
-        isoline::execution::testing::runBtiDeathHelper(ISOLINE_BTI_DEATH_HELPER, BtiHelperProgram::Padless);
+        runHardeningHelper(ISOLINE_HARDENING_HELPER, HardeningHelperProgram::Padless, HelperDeadline);
     REQUIRE(padless.has_value());
     INFO("ending " << static_cast<int>(padless->ending) << " code " << padless->code);
     CHECK(padless->ending == ProcessEnding::Signaled);
@@ -638,11 +734,46 @@ TEST_CASE("Arm64Hardening.hintsRunOnBaselineCores")
     // hint is a NOP there, so the same calls end as the reference ends them, traps included.
     auto const module = moduleOf(Executed);
     auto instance = executedInstance(module);
-    INFO("PAC " << reportsHardwareCapability(isoline::execution::HardwareCapabilityWord::Hwcap, 30) << " BTI "
-                << reportsHardwareCapability(isoline::execution::HardwareCapabilityWord::Hwcap2, 17));
+    requireLanePromise();
     // The code holds what the host's row places: SystemV's paciasp on Linux.
     auto const& code = instance->code().compiled();
     if (auto const sign = placementOf(hardeningFor(code.config.target.abi), HardeningSite::CallTarget))
         CHECK(std::ranges::count(wordsOf(code.code), wordOf(*sign)) > 0);
     CHECK(runExecutedCalls(*instance, module) == 3);
+}
+
+TEST_CASE("Arm64Hardening.misSignedFramesDieWherePacRuns")
+{
+    // The control that PAC authentication executes at all: the hardening helper's mis-signed program, whose
+    // every paciasp is replaced by paciaz (key A against 0, not sp), dies where PAC runs (HWCAP_PACA: qemu
+    // -cpu max), by SIGILL where FEAT_FPAC faults autiasp itself or by SIGSEGV where autiasp poisons x30 and
+    // the ret faults; where every hint is a NOP (qemu -cpu cortex-a53) the same program runs and exits 0.
+    // Without it trapFromDepthAuthenticates would pass as well on a core that authenticates nothing.
+    if (!hasHardeningHelper())
+        SKIP("no hardening helper here: it runs on arm64 Linux");
+    requireLanePromise();
+    auto const ended =
+        runHardeningHelper(ISOLINE_HARDENING_HELPER, HardeningHelperProgram::MisSigned, HelperDeadline);
+    REQUIRE(ended.has_value());
+    INFO("PAC " << runsPac() << " ending " << static_cast<int>(ended->ending) << " code " << ended->code);
+    if (runsPac())
+    {
+        CHECK(ended->ending == ProcessEnding::Signaled);
+        CHECK((ended->code == SIGILL || ended->code == SIGSEGV));
+        return;
+    }
+    CHECK(ended->ending == ProcessEnding::Exited);
+    CHECK(ended->code == 0);
+}
+
+TEST_CASE("Arm64Hardening.helperPastItsDeadlineIsKilled")
+{
+    // A helper that never ends (a wild branch into a loop) fails its case instead of hanging the suite: the
+    // stalled program outlives a short deadline and is killed.
+    if (!hasHardeningHelper())
+        SKIP("no hardening helper here: it runs on arm64 Linux");
+    auto const ended = runHardeningHelper(
+        ISOLINE_HARDENING_HELPER, HardeningHelperProgram::Stalled, std::chrono::milliseconds { 500 });
+    REQUIRE(ended.has_value());
+    CHECK(ended->ending == ProcessEnding::TimedOut);
 }

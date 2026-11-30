@@ -2,6 +2,7 @@
 // BtiCodeMemory where no BTI is enforced (every system but arm64 Linux): nothing is sealed, and no helper
 // runs.
 
+#include <chrono>
 #include <expected>
 #include <memory>
 #include <optional>
@@ -24,7 +25,9 @@ std::expected<std::unique_ptr<ISealedCode>, CodeMemoryError> BtiCodeMemory::seal
     return std::unexpected { CodeMemoryError::ProtectRefused };
 }
 
-std::optional<ProcessEnd> runBtiDeathHelper(std::string_view /*path*/, BtiHelperProgram /*program*/)
+std::optional<ProcessEnd> runHardeningHelper(std::string_view /*path*/,
+                                             HardeningHelperProgram /*program*/,
+                                             std::chrono::milliseconds /*deadline*/)
 {
     return std::nullopt;
 }

@@ -140,7 +140,7 @@ void checkEncodingAgrees(Function& function, BranchLayout const& layout)
     auto labels = std::vector<isoline::compiler::machine::CodeLabel> {};
     for ([[maybe_unused]] auto const block: std::views::iota(uint32_t { 0 }, function.function.blockCount()))
         labels.push_back(buffer.createLabel());
-    auto assembler = BufferAssembler { buffer, labels };
+    auto assembler = BufferAssembler { buffer, labels, function.memory };
     auto const order = function.order();
     emitBody(function.function, order, layout.forms, assembler, nullptr, function.memory);
     CHECK(buffer.offset() == layout.codeBytes);
@@ -381,7 +381,7 @@ TEST_CASE("BranchLayout.relaxedBranchesBranchWhereTheShortOneWould")
         auto memory = std::pmr::monotonic_buffer_resource {};
         auto buffer = CodeBuffer { memory };
         auto const labels = std::to_array({ buffer.createLabel() });
-        auto assembler = BufferAssembler { buffer, labels };
+        auto assembler = BufferAssembler { buffer, labels, memory };
         isoline::compiler::arm64::expandBranch(
             assembler, entry.mnemonic, entry.operands, BranchForm::Relaxed);
         REQUIRE(buffer.offset() == 8);
@@ -435,7 +435,7 @@ TEST_CASE("BranchLayout.everyRelaxableBranchInvertsToItsPair")
                            std::vector<MachineOperand> const& inverseOperands) {
         auto const relaxed = firstWordOf(
             [&](CodeBuffer& buffer, std::span<isoline::compiler::machine::CodeLabel const> labels) {
-                auto assembler = BufferAssembler { buffer, labels };
+                auto assembler = BufferAssembler { buffer, labels, *std::pmr::new_delete_resource() };
                 isoline::compiler::arm64::expandBranch(assembler, pair.branch, operands, BranchForm::Relaxed);
             });
         // The inverse skips the b: its displacement is 8, so its own label is bound two words on.

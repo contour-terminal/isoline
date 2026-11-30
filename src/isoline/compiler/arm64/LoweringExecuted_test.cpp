@@ -556,7 +556,7 @@ class SentinelThunk
             _preserved.push_back(arm64::physical(static_cast<arm64::FloatRegister>(number)));
         auto arena = std::pmr::monotonic_buffer_resource {};
         auto buffer = isoline::compiler::machine::CodeBuffer { arena };
-        auto assembler = arm64::BufferAssembler { buffer, {} };
+        auto assembler = arm64::BufferAssembler { buffer, {}, arena };
         auto const operandOf = [](isoline::compiler::machine::PhysicalRegister reg) {
             return MachineOperand { isoline::compiler::machine::RegisterOperand {
                 .name = isoline::compiler::machine::RegisterName::of(reg) } };

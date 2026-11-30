@@ -29,8 +29,8 @@ done
 
 # The emulated CPUs: the same rows as scripts/arm64-cross.sh's.
 case "$cpu" in
-    max) qemuCpu="max,pauth-impdef=on" ;;
-    cortex-a53) qemuCpu="cortex-a53" ;;
+    max) qemuCpu="max,pauth-impdef=on"; hardening="pac-bti" ;;
+    cortex-a53) qemuCpu="cortex-a53"; hardening="none" ;;
     *) echo "arm64-podman: unknown CPU $cpu (max or cortex-a53)" >&2; exit 2 ;;
 esac
 
@@ -71,7 +71,7 @@ done
 # SELinux labels keep a container from reading the host's tree; the mounts are the container's whole view of
 # it, so label separation is turned off rather than the tree relabelled.
 exec podman run --rm --platform linux/arm64 --security-opt label=disable \
-    -e QEMU_CPU="$qemuCpu" \
+    -e QEMU_CPU="$qemuCpu" -e ISOLINE_EXPECT_ARM64_HARDENING="$hardening" \
     -v "$source:/src:ro" -v "$build:/build" \
     "$image" sh -c "set -eu
         cd /src && cmake --preset gcc-release -B /build -DCMAKE_CXX_COMPILER=g++-14 -DISOLINE_FETCH_DEPS=ON

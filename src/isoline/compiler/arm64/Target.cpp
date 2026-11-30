@@ -83,34 +83,30 @@ std::expected<machine::MachineFunction, CompileError> Arm64Target::select(
 namespace
 {
     /// The hardening of the function just encoded from @p start to the buffer's end against @p row: its entry
-    /// (a call target), every jump table's targets, each a block whose label @p blockLabels bound, and its
-    /// returns.
+    /// (a call target), every jump table's targets, each a block whose label @p blockLabels bound, its
+    /// returns and every label @p bound names.
     [[nodiscard]] std::expected<void, CompileError> verifyFunctionHardening(
         machine::MachineFunction const& function,
         std::span<machine::CodeLabel const> blockLabels,
+        std::span<uint64_t const> bound,
         uint64_t start,
         machine::CodeBuffer const& buffer,
-        OsHardeningRow const& row)
+        OsHardeningRow const& row,
+        std::pmr::memory_resource& memory)
     {
-        auto targets =
-            std::vector<std::pair<uint32_t, IndirectTarget>> { { 0, IndirectTarget::FunctionEntry } };
-        for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+        auto targets = std::pmr::vector<std::pair<uint64_t, IndirectTarget>> { &memory };
+        targets.emplace_back(start, IndirectTarget::FunctionEntry);
+        for (auto const block: jumpTableTargetsOf(function, memory))
         {
-            if (function.instruction(index).opcode != opcodeOf(Pseudo::Switch))
-                continue;
-            // The index, the count, the guard, then the fallback's and each target's label.
-            for (auto const& operand: function.operands(index).subspan(3))
-            {
-                auto const offset = buffer.labelOffset(
-                    blockLabels[std::to_underlying(std::get<machine::LabelOperand>(operand).block)]);
-                Require(offset.has_value() && *offset >= start);
-                targets.emplace_back(static_cast<uint32_t>(*offset - start), IndirectTarget::JumpTableTarget);
-            }
+            auto const offset = buffer.labelOffset(blockLabels[std::to_underlying(block)]);
+            Require(offset.has_value());
+            targets.emplace_back(*offset, IndirectTarget::JumpTableTarget);
         }
-        auto const code = std::as_bytes(buffer.bytes()).subspan(start);
-        if (auto const verified = verifyLandingPads(code, targets, row); !verified)
+        if (auto const verified = verifyEmittedHardening(buffer, start, targets, bound, row, memory);
+            !verified)
             return std::unexpected { CompileError { .code = CompileErrorCode::InternalVerificationFailed,
-                                                    .pass = "landing-pads" } };
+                                                    .pass = "landing-pads",
+                                                    .codeOffset = verified.error().offset } };
         return {};
     }
 } // namespace
@@ -157,13 +153,14 @@ std::expected<void, CompileError> Arm64Target::encode(machine::MachineFunction c
     blockLabels.reserve(function.blockCount());
     for ([[maybe_unused]] auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
         blockLabels.push_back(buffer.createLabel());
-    auto assembler = BufferAssembler { buffer, blockLabels };
+    auto assembler = BufferAssembler { buffer, blockLabels, memory };
     auto const start = buffer.offset();
     auto const body =
         emitFunction(function, frame, labels, hardening, *order, layout->forms, assembler, memory);
     // The layout sized the body by the encoder's own expansion: the bytes must agree.
     Require(body == layout->codeBytes && buffer.offset() - start == sizing.offset());
-    return verifyFunctionHardening(function, blockLabels, start, buffer, _hardening);
+    return verifyFunctionHardening(
+        function, blockLabels, assembler.boundOffsets(), start, buffer, _hardening, memory);
 }
 
 } // namespace isoline::compiler::arm64

@@ -19,6 +19,7 @@
 #include <ranges>
 #include <span>
 #include <utility>
+#include <vector>
 
 #include <isoline/compiler/arm64/BranchLayout.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
@@ -99,8 +100,11 @@ class SizingAssembler final: public IAssembler
 class BufferAssembler final: public IAssembler
 {
   public:
-    /// An assembler into @p buffer, a block's label per BlockId in @p blockLabels.
-    BufferAssembler(machine::CodeBuffer& buffer, std::span<machine::CodeLabel const> blockLabels) noexcept;
+    /// An assembler into @p buffer, a block's label per BlockId in @p blockLabels, the offsets it binds
+    /// labels at kept in @p memory.
+    BufferAssembler(machine::CodeBuffer& buffer,
+                    std::span<machine::CodeLabel const> blockLabels,
+                    std::pmr::memory_resource& memory) noexcept;
 
     void emit(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands) override;
     void branchTo(Mnemonic mnemonic,
@@ -112,9 +116,14 @@ class BufferAssembler final: public IAssembler
     [[nodiscard]] uint64_t offset() const noexcept override;
     void tableEntryTo(machine::BlockId block, LocalLabel anchor) override;
 
+    /// The buffer offset of every label this assembler bound, block and local alike, in binding order: where
+    /// a direct branch into its code may land (verifyEmittedHardening()).
+    [[nodiscard]] std::span<uint64_t const> boundOffsets() const noexcept { return _boundOffsets; }
+
   private:
     machine::CodeBuffer* _buffer;
     std::span<machine::CodeLabel const> _blockLabels;
+    std::pmr::vector<uint64_t> _boundOffsets;
 };
 
 /// The page a frame larger than one is probed by: one touch per page, top down, so that no guard page is

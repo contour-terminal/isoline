@@ -123,6 +123,11 @@ semantics but replaces QARMA5, which costs hundreds of host instructions per `pa
 10.2 reports PAC, BTI and CSSC (`HWCAP2_CSSC`, bit 34), so `max` is the one place CSSC code executes:
 none of the CI hardware has it.
 
+Each CPU also exports `ISOLINE_EXPECT_ARM64_HARDENING`: `pac-bti` under `max`, `none` under `cortex-a53`
+(`scripts/arm64-podman.sh` passes the same). The `Arm64Hardening` cases then require what it promises, so a
+lane whose PAC or BTI went missing fails instead of skipping. Unset, as in a native run, they adapt to what
+the CPU reports.
+
 How each system reports CSSC (`execution/CpuFeatureProbe.hpp`'s `Arm64FeatureTable`) is proven unevenly.
 Linux's `HWCAP2_CSSC` bit is checked against the auxiliary vector under qemu `max` and `cortex-a53`. macOS's
 `hw.optional.arm.FEAT_CSSC` follows Apple's `FEAT_` naming convention: the macos-15 job proves the reader through
