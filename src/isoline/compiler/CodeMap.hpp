@@ -32,25 +32,39 @@ enum class CodeRegionKind : uint8_t
     Trampoline,   ///< The entry trampoline: how the host enters the module's code.
     TrapExit,     ///< The trap exit: where a trap leaves the module's code for the host.
     EntryAdapter, ///< A function's entry adapter, which the trampoline calls.
+    /// The unwind table after the instructions, with the pad that aligns it
+    /// (CompiledCode::unwindTableOffset): only where the target's ABI has one (Windows).
+    UnwindTable,
 };
 
 /// The last CodeRegionKind enumerator.
-inline constexpr auto LastCodeRegionKind = CodeRegionKind::EntryAdapter;
+inline constexpr auto LastCodeRegionKind = CodeRegionKind::UnwindTable;
 
-/// One row of CodeRegionKinds: a kind and how the dumps name it.
+/// What a CodeRegionKind's bytes are: what a disassembler decodes, and what a profiler names.
+enum class CodeRegionContent : uint8_t
+{
+    Data,         ///< Bytes nothing runs: neither decoded nor profiled.
+    Instructions, ///< Code that runs: decoded, and named to a profiler.
+};
+
+/// One row of CodeRegionKinds: a kind, how the dumps name it, and what its bytes are.
 struct CodeRegionKindRow
 {
-    CodeRegionKind kind;   ///< The kind; equal to the row's index.
-    std::string_view name; ///< Its name in a code map's text.
+    CodeRegionKind kind;       ///< The kind; equal to the row's index.
+    std::string_view name;     ///< Its name in a code map's text.
+    CodeRegionContent content; ///< What its bytes are.
 };
 
 /// Every CodeRegionKind, in enumerator order.
 inline constexpr auto CodeRegionKinds = std::to_array<CodeRegionKindRow>({
-    { .kind = CodeRegionKind::Pad, .name = "pad" },
-    { .kind = CodeRegionKind::Function, .name = "function" },
-    { .kind = CodeRegionKind::Trampoline, .name = "trampoline" },
-    { .kind = CodeRegionKind::TrapExit, .name = "trap exit" },
-    { .kind = CodeRegionKind::EntryAdapter, .name = "entry adapter" },
+    { .kind = CodeRegionKind::Pad, .name = "pad", .content = CodeRegionContent::Data },
+    { .kind = CodeRegionKind::Function, .name = "function", .content = CodeRegionContent::Instructions },
+    { .kind = CodeRegionKind::Trampoline, .name = "trampoline", .content = CodeRegionContent::Instructions },
+    { .kind = CodeRegionKind::TrapExit, .name = "trap exit", .content = CodeRegionContent::Instructions },
+    { .kind = CodeRegionKind::EntryAdapter,
+      .name = "entry adapter",
+      .content = CodeRegionContent::Instructions },
+    { .kind = CodeRegionKind::UnwindTable, .name = "unwind table", .content = CodeRegionContent::Data },
 });
 
 static_assert(
@@ -67,6 +81,12 @@ static_assert(
 [[nodiscard]] constexpr std::string_view nameOf(CodeRegionKind kind) noexcept
 {
     return CodeRegionKinds[static_cast<std::size_t>(kind)].name;
+}
+
+/// What @p kind's bytes are (CodeRegionKinds).
+[[nodiscard]] constexpr CodeRegionContent contentOf(CodeRegionKind kind) noexcept
+{
+    return CodeRegionKinds[static_cast<std::size_t>(kind)].content;
 }
 
 /// One run of a module's code.
