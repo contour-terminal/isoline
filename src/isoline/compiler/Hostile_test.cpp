@@ -1155,9 +1155,9 @@ TEST_CASE("Hostile.compilesLargeOrdinaryFunctionsUnderTheDefaultBudget", "[.host
     // 200'000 plain units (arithmetic, branches, ifs, selects and global accesses) and one of 50'000 units of
     // calls of two arguments (a call every fourth unit) compile, each reserving no more than the budget and
     // allocating no more than it reserved. Not every large function does: the budget refuses a function of
-    // more than about 75'000 loads and stores (3'585 bytes each), 8'300 call_indirects (32'391 bytes each) or
-    // 31'000 float roundings (8'712 bytes each), BudgetExceeded before its work (docs/compiler.md); a module
-    // that needs more raises maxCompileBytes.
+    // more than about 75'000 loads and stores (3'585 bytes each), 8'300 call_indirects (32'391 bytes each),
+    // 23'800 checked arithmetic units (11'274 bytes each) or 31'000 float roundings (8'712 bytes each),
+    // BudgetExceeded before its work (docs/compiler.md); a module that needs more raises maxCompileBytes.
     using isoline::compiler::CompileWeightClass;
     auto const plain =
         std::string { "local.get 0 local.get 1 i32.add local.get 1 i32.mul local.set 0 "

@@ -63,8 +63,8 @@ and Deterministic alike, Spectre guard on (2026-11-29):
 | plain | arithmetic, branches, ifs, empty and countdown loops, selects, globals, `memory.size`, `table.size`, `ref.func` | 661 (`ref.func`) | 992 |
 | br_table label | `br_table`s of 1'000 labels | 128 | 192 |
 | declared local | 49'000 unused `i64` locals | 16 | 24 |
-| memory access | loads and stores of a 32-bit, a 64-bit and another memory; chained loads | 2'390 (chained loads) | 3'585 |
-| checked arithmetic | trapping conversions and divisions; remainders and saturating conversions; signed remainders and unsigned divisions | 7'516 | 11'274 |
+| memory access | loads and stores of a 32-bit, a 64-bit and another memory; chained loads | 2'384 (chained loads; the plain loads and stores 111, re-measured 2026-11-30) | 3'585 |
+| checked arithmetic | trapping conversions and divisions; remainders and saturating conversions; signed remainders and unsigned divisions | 7'516 (trapping conversions and divisions) | 11'274 |
 | runtime stub call | `data.drop`, `elem.drop`, `memory.fill`/`copy`/`init`/`grow` (of locals and of constants), `table.get` of an import, `table.set`/`fill`/`copy`/`init`/`grow` | 4'691 (`table.init`) | 7'037 |
 | call | calls of none, two and twenty arguments | 3'138 (none) | 4'707 |
 | call_indirect | `call_indirect`s of none and two arguments | 21'594 (none) | 32'391 |
@@ -105,7 +105,9 @@ Not every large function compiles under the default budget. A `call_indirect` is
 of compile memory each (its bounds and signature checks, the dispatch row and the host-call path), so it reserves
 32'391 bytes, and a function of more than about 8'300 of them is refused `BudgetExceeded`. A load or a store
 reserves 3'585 bytes, so a function of more than about 75'000 loads and stores is refused `BudgetExceeded` too,
-and so is one of more than about 31'000 float roundings (8'712 bytes each). A module that needs more raises `maxCompileBytes`.
+as is one of more than about 23'800 checked arithmetic units (11'274 bytes each: trapping conversions
+and divisions measured the class's largest share, 7'516 bytes, in both modes), and so is one of more than about
+31'000 float roundings (8'712 bytes each). A module that needs more raises `maxCompileBytes`.
 
 A call costs one operand for its clobbers, `machine::ClobberOperand`, which names its convention's row: the
 registers the row does not preserve, written at the call, as the allocator, the verifier and the assignment
