@@ -3003,15 +3003,16 @@ namespace detail
                         address, Footprint.size, Footprint.alignment, context.memory->size());
                     !inRange)
                     return std::unexpected { std::move(inRange.error()) };
-                return withBuffer<Footprint.size>(context.scratch, [&](std::span<std::byte> buffer) {
-                    return readBlock(lifting, address, buffer).and_then([&] {
-                        return liftEach<Params...>([&]<std::size_t I, typename U>() {
-                            return TypeOf<U>::load(
-                                lifting,
-                                std::span<std::byte const> { ParameterFields::template fieldAt<I>(buffer) });
+                return withBuffer<Footprint.size>(
+                    context.scratch, [&] ISOLINE_ALWAYS_INLINE(std::span<std::byte> buffer) {
+                        return readBlock(lifting, address, buffer).and_then([&] {
+                            return liftEach<Params...>([&]<std::size_t I, typename U>() {
+                                return TypeOf<U>::load(lifting,
+                                                       std::span<std::byte const> {
+                                                           ParameterFields::template fieldAt<I>(buffer) });
+                            });
                         });
                     });
-                });
             }
         }
 
@@ -3032,11 +3033,12 @@ namespace detail
                     *call.resultPointer, Footprint.size, Footprint.alignment, context.memory->size());
                 !inRange)
                 return inRange;
-            return withBuffer<Footprint.size>(context.scratch, [&](std::span<std::byte> buffer) {
-                return TypeOf<Result>::store(lowering, result, buffer).and_then([&] {
-                    return writeBlock(lowering, *call.resultPointer, buffer);
+            return withBuffer<Footprint.size>(
+                context.scratch, [&] ISOLINE_ALWAYS_INLINE(std::span<std::byte> buffer) {
+                    return TypeOf<Result>::store(lowering, result, buffer).and_then([&] {
+                        return writeBlock(lowering, *call.resultPointer, buffer);
+                    });
                 });
-            });
         }
 
         /// Writes the body's result; one holding an empty own is no value of its type.
@@ -3335,14 +3337,15 @@ class TypedFunction<Result(Params...)>
                                         .detail = "an argument no value of its parameter's type is" }) };
         auto coreArgs = std::array<isoline::api::Value, Traits::coreParameterCount()> {};
         auto coreResults = std::array<isoline::api::Value, Traits::coreResultCount()> {};
-        auto lower = [&](canonical::LiftContext& context) -> std::expected<void, runtime::CallError> {
+        // The steps are inlined into the call, which runs each once; each takes the canonical::LiftContext&.
+        auto lower = [&] ISOLINE_ALWAYS_INLINE(auto& context) -> std::expected<void, runtime::CallError> {
             auto lowering = detail::Lowering { context };
             return lowerArguments(lowering, plan, arguments, coreArgs)
                 .transform_error([](detail::Trap&& trap) { return runtime::CallError { std::move(trap) }; });
         };
         auto result = std::optional<std::conditional_t<Traits::HasResult, Result, Unit>> {};
-        auto lift =
-            [&]([[maybe_unused]] canonical::LiftContext& context) -> std::expected<void, runtime::CallError> {
+        auto lift = [&] ISOLINE_ALWAYS_INLINE(
+                        [[maybe_unused]] auto& context) -> std::expected<void, runtime::CallError> {
             if constexpr (Traits::HasResult)
             {
                 auto lifting = detail::Lifting { context, *context.budget };
@@ -3410,7 +3413,7 @@ class TypedFunction<Result(Params...)>
                     return std::unexpected { block.error() };
                 flat[0] = isoline::api::I32 { *block };
                 return detail::withBuffer<Footprint.size>(
-                    lowering.context.scratch, [&](std::span<std::byte> buffer) {
+                    lowering.context.scratch, [&] ISOLINE_ALWAYS_INLINE(std::span<std::byte> buffer) {
                         return detail::forEachIndex<sizeof...(Params)>([&]<std::size_t I>() {
                                    return TypeOf<std::tuple_element_t<I, std::tuple<Params...>>>::store(
                                        lowering,
@@ -3447,7 +3450,7 @@ class TypedFunction<Result(Params...)>
             return std::unexpected { canonical::trapOf(
                 canonical::TrapCode::UnalignedPointer, address, Footprint.alignment) };
         return detail::withBuffer<Footprint.size>(
-            lifting.context().scratch, [&](std::span<std::byte> buffer) {
+            lifting.context().scratch, [&] ISOLINE_ALWAYS_INLINE(std::span<std::byte> buffer) {
                 return detail::readUnchecked(lifting, address, buffer).and_then([&] {
                     return TypeOf<Result>::load(lifting, std::span<std::byte const> { buffer });
                 });

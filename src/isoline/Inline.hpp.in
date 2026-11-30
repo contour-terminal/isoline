@@ -4,7 +4,8 @@
 
 /// Inlines a function at every call, where the compiler's own judgement leaves a call on a hot path whose
 /// cost is the call itself: the few lines a direct component call runs per value (Task 23b). Precedes
-/// `inline` or `static` in a declaration. One spelling per build, and so per installed package, as
+/// `inline` or `static` in a declaration, or a lambda's parameter list (after its captures), as for a step a
+/// direct call passes down and calls once. One spelling per build, and so per installed package, as
 /// isoline/Contracts.hpp's: `[[gnu::always_inline]]` for GCC and Clang, `[[msvc::forceinline]]` for MSVC.
 #define ISOLINE_ALWAYS_INLINE @ISOLINE_ALWAYS_INLINE_SPELLING@
 
