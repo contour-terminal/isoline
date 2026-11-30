@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
+#include <iostream>
 #include <ranges>
 #include <set>
 #include <span>
@@ -893,6 +895,12 @@ TEST_CASE("RuntimeStubs.nestedInvocationFitsItsBytes")
             deepest = std::max(deepest, addresses[level - 1] - addresses[level]);
         }
         INFO("one nested invocation took " << deepest << " bytes of host stack");
+        // The measurement, against the bound, for the reports (F7).
+        std::cout << std::format("nested invocation ({}): {} bytes, against NestedInvocationBytes {}\n",
+                                 mode == isoline::runtime::ExecutionMode::Production ? "production"
+                                                                                     : "deterministic",
+                                 deepest,
+                                 isoline::execution::NestedInvocationBytes);
         CHECK(deepest <= isoline::execution::NestedInvocationBytes);
     }
 }

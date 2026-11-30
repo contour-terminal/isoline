@@ -7,10 +7,12 @@
 #include <algorithm>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <functional>
 #include <memory_resource>
 #include <ranges>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -334,4 +336,34 @@ TEST_CASE("Arm64Target.compilesForEveryAbi")
     CHECK(codes[1] == codes[2]);
     CHECK(codes[0] != codes[1]);
     CHECK(codes[0].size() > codes[1].size());
+}
+
+TEST_CASE("Arm64Target.refusesAFunctionPastTheBranchReach")
+{
+    // A b.cond or cbz reaches ±1 MiB, and branch relaxation is Task 15's: a function whose branches to its
+    // out-of-line paths span more is refused with BranchOutOfRange, on every host, and never miscompiled. The
+    // function's first i32.div_s branches to its trap sites past the function's last instruction, over a body
+    // of xors with 64-bit constants that each differ (no two fold into one), five instructions apiece; the
+    // same body well within the reach compiles.
+    auto const body = [](uint32_t count) {
+        auto wat = std::string { "(module (func (param i32 i64) (result i64)"
+                                 " (drop (i32.div_s (local.get 0) (local.get 0)))" };
+        for (auto const index: std::views::iota(uint64_t { 0 }, uint64_t { count }))
+            wat += std::format(
+                " (local.set 1 (i64.xor (local.get 1) (i64.const {})))",
+                static_cast<int64_t>(0x0123'4567'89AB'CDEFULL ^ (index * 0x9E37'79B9'7F4A'7C15ULL)));
+        return wat + " (local.get 1)))";
+    };
+    auto const config = isoline::execution::testing::configFor(
+        Architecture::Arm64, isoline::runtime::ExecutionMode::Deterministic, {});
+    auto const within = isoline::execution::testing::compileModule(
+        *isoline::execution::testing::moduleOf(body(1'000)), config);
+    if (!within)
+        FAIL(isoline::compiler::describe(within.error()));
+    // 70,000 xors of about 20 bytes each span some 1.3 MiB, past the reach and within the artifact cap.
+    auto const beyond = isoline::execution::testing::compileModule(
+        *isoline::execution::testing::moduleOf(body(70'000)), config);
+    REQUIRE_FALSE(beyond.has_value());
+    INFO(isoline::compiler::describe(beyond.error()));
+    CHECK(beyond.error().code == CompileErrorCode::BranchOutOfRange);
 }

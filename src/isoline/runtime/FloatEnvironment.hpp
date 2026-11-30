@@ -39,6 +39,10 @@ struct FloatControlLayout
     /// subset of cleared: arm64's default-NaN mode (FPCR.DN) and its alternate floating-point behaviour
     /// (FEAT_AFP's AH, FIZ and NEP, which read as zero on cores without it); 0 where the target has none.
     FloatControlWord alternate = 0;
+    /// The default-NaN bit, a subset of alternate: arm64's FPCR.DN, which every arm64 core holds (unlike
+    /// FEAT_AFP's bits), and under which a NaN result loses its operand's payload and sign. 0 where the
+    /// target has none.
+    FloatControlWord defaultNan = 0;
 };
 
 /// Whether a build's float row pins the control register (hostFloatControlLayout()): what the compiled
@@ -49,6 +53,16 @@ enum class FloatEnvironmentPinning : uint8_t
     Portable, ///< The portable row: only the C library's rounding mode is pinned, not the register.
     Pinned,   ///< A row of the target's control register: the IEEE defaults are established in it.
 };
+
+/// Whether @p layout pins a control register: Portable for the row of zeros that governs no bit of one (the
+/// portable fallback), Pinned for every other. What CMake's HostFloatEnvironmentPinning must agree with.
+/// @param layout The target's row.
+/// @return The row's pinning.
+[[nodiscard]] constexpr FloatEnvironmentPinning pinningOf(FloatControlLayout const& layout) noexcept
+{
+    return (layout.cleared | layout.set) != 0 ? FloatEnvironmentPinning::Pinned
+                                              : FloatEnvironmentPinning::Portable;
+}
 
 /// The control bits of @p word that @p layout governs, the sticky exception flags and every other bit
 /// aside: what FloatEnvironmentScope restores.

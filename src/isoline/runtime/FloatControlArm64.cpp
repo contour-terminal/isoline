@@ -28,6 +28,7 @@ namespace
         .traps = TrapEnables,
         .rounding = RoundingMode,
         .alternate = DefaultNan | AlternateBehaviour,
+        .defaultNan = DefaultNan,
     };
 } // namespace
 

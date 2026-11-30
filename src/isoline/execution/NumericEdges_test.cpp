@@ -16,6 +16,7 @@
 #include <expected>
 #include <format>
 #include <memory>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -41,6 +42,7 @@
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/Store.hpp>
+#include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/testing/FloatEnvironment.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
@@ -350,7 +352,8 @@ TEST_CASE("NumericEdges.hostRoundingDoesNotLeakIntoCompiledCode")
   (func (param f32 f32) (result f32) (f32.min (local.get 0) (local.get 1)))
   (func (param f32 f32) (result f32) (f32.max (local.get 0) (local.get 1)))
   (func (param f32 f32) (result f32) (f32.add (local.get 0) (local.get 1)))
-  (func (param f64 f64) (result f64) (f64.add (local.get 0) (local.get 1))))
+  (func (param f64 f64) (result f64) (f64.add (local.get 0) (local.get 1)))
+  (func (unreachable)))
 )" };
     /// A C library whose fesetround() also clears the sticky exception flags.
     class FlagClearingRoundingMode final: public isoline::runtime::IRoundingMode
@@ -392,7 +395,7 @@ TEST_CASE("NumericEdges.hostRoundingDoesNotLeakIntoCompiledCode")
                                              isoline::runtime::F32 { .bits = 0x40E0'0000 } };
     // What arm64's FPCR changes besides rounding (departFromIeeeDefaults() sets each bit its core holds):
     // under AH, f32.min(-0, +0) is +0 and f32.max(NaN, 1) is 1 (the second operand either way); FIZ reads a
-    // subnormal operand as zero, FZ flushes a subnormal result; DN replaces a NaN's payload.
+    // subnormal operand as zero, FZ flushes a subnormal result; DN replaces a NaN's payload and sign.
     auto const f32 = [](uint32_t bits) {
         return Value { isoline::runtime::F32 { .bits = bits } };
     };
@@ -414,6 +417,27 @@ TEST_CASE("NumericEdges.hostRoundingDoesNotLeakIntoCompiledCode")
         { .function = 5, .arguments = { f32(0x0080'0000), f32(0x8000'0001) } },
         { .function = 6, .arguments = { f64(0x0000'0000'0000'0001), f64(0x0000'0000'0000'0001) } },
     });
+    // DN is seen only where a NaN keeps its bits: under Production, which does not canonicalize NaN results.
+    // A NaN with a payload, one with its sign set, and a signalling one, each beside a number: what the
+    // compiled code gives under the defaults is what it must give under the departed host.
+    struct NanCase
+    {
+        uint32_t function;
+        std::vector<Value> arguments;
+    };
+    auto const nans = std::to_array<NanCase>({
+        { .function = 5, .arguments = { f32(0x7FC0'0001), f32(0x3F80'0000) } },
+        { .function = 5, .arguments = { f32(0x3F80'0000), f32(0xFFC0'0000) } },
+        { .function = 5, .arguments = { f32(0x7F80'0001), f32(0x3F80'0000) } },
+        { .function = 3, .arguments = { f32(0x7FC0'0001), f32(0x3F80'0000) } },
+        { .function = 4, .arguments = { f32(0x3F80'0000), f32(0xFFC0'0000) } },
+        { .function = 6, .arguments = { f64(0x7FF8'0000'0000'0001), f64(0x3FF0'0000'0000'0000) } },
+    });
+    // The control bits the scopes govern (FZ, DN, AH, FIZ, NEP, the rounding mode): what every return to the
+    // host, and every trap exit, must leave as the host had them.
+    auto const governed = [](isoline::runtime::FloatControlWord word) {
+        return isoline::runtime::governedBits(isoline::runtime::hostFloatControlLayout(), word);
+    };
     for (auto* const rounding: std::to_array<isoline::runtime::IRoundingMode*>({ nullptr, &flagClearing }))
     {
         CAPTURE(rounding != nullptr);
@@ -429,11 +453,24 @@ TEST_CASE("NumericEdges.hostRoundingDoesNotLeakIntoCompiledCode")
             CompiledInstance::create(module, hostConfig(ExecutionMode::Deterministic, {}), options);
         REQUIRE(created.has_value());
         auto& compiled = **created;
+        auto production =
+            CompiledInstance::create(module, hostConfig(ExecutionMode::Production, {}), options);
+        REQUIRE(production.has_value());
+        auto nanResults = std::vector<decltype((*production)->call(0, {}))> {};
+        for (auto const& nan: nans)
+            nanResults.push_back((*production)->call(nan.function, nan.arguments));
+        // The payload survives under the defaults, so DN, which would replace it, is seen.
+        CHECK(nanResults[0]
+              == std::expected<std::vector<Value>, Abrupt> { std::vector { f32(0x7FC0'0001) } });
         auto const host = isoline::runtime::testing::HostFloatEnvironment {};
         isoline::runtime::testing::departFromIeeeDefaults();
+        auto const departed = isoline::runtime::readFloatControl();
         CHECK(compiled.call(0, quotient) == expectedDirect.outcome);
+        CHECK(governed(isoline::runtime::readFloatControl()) == governed(departed));
         CHECK(compiled.call(1, quotient) == expectedDirect.outcome);
+        CHECK(governed(isoline::runtime::readFloatControl()) == governed(departed));
         CHECK(compiled.call(2, single) == expectedSingle.outcome);
+        CHECK(governed(isoline::runtime::readFloatControl()) == governed(departed));
         for (auto const& alternate: alternates)
         {
             CAPTURE(alternate.function, describe(alternate.arguments));
@@ -442,8 +479,22 @@ TEST_CASE("NumericEdges.hostRoundingDoesNotLeakIntoCompiledCode")
             REQUIRE(expected.outcome.has_value());
             isoline::runtime::testing::departFromIeeeDefaults();
             CHECK(compiled.call(alternate.function, alternate.arguments) == expected.outcome);
+            CHECK(governed(isoline::runtime::readFloatControl()) == governed(departed));
         }
-        // The host's environment is its own again after each call.
+        for (auto const index: std::views::iota(std::size_t { 0 }, nans.size()))
+        {
+            CAPTURE(nans[index].function, describe(nans[index].arguments));
+            REQUIRE(nanResults[index].has_value());
+            CHECK((*production)->call(nans[index].function, nans[index].arguments) == nanResults[index]);
+            CHECK(governed(isoline::runtime::readFloatControl()) == governed(departed));
+        }
+        // A trap leaves through the trap exit, not a return: the host's environment is its own again too.
+        auto const trapped = compiled.call(7, {});
+        REQUIRE_FALSE(trapped.has_value());
+        auto const* const trap = std::get_if<isoline::runtime::Trap>(&trapped.error());
+        REQUIRE(trap != nullptr);
+        CHECK(trap->code == isoline::runtime::TrapCode::Unreachable);
+        CHECK(governed(isoline::runtime::readFloatControl()) == governed(departed));
         CHECK(std::fegetround() == FE_UPWARD);
     }
 }

@@ -46,8 +46,10 @@ auto const called = instance->call(*instance->function("run"), args, results);
    global heap when null), which the code keeps alive for as long as any module or instance holds it.
    `ExecutionEngine::Compiled` compiles modules to native code on hosts with a backend (x86-64 and arm64;
    elsewhere every load is refused `EngineUnavailable{NoBackendForHost}`) whose build pins the
-   floating-point control register (*Floating point*, below; a build that cannot, MSVC on arm64 or a
-   universal macOS build, is refused `EngineUnavailable{FloatEnvironmentUnpinned}`). Its features must lie within
+   floating-point control register (*Floating point*, below; a build that cannot, MSVC on arm64, is refused
+   `EngineUnavailable{FloatEnvironmentUnpinned}`). A universal macOS build, compiled for several architectures
+   at once, names no host architecture, so it is refused `NoBackendForHost` before its float row is asked
+   about. Its features must lie within
    `compiledFeatures()` (checked), and it needs `EngineConfig::cpuFeatures`, the CPU features its code may
    use, which the embedder names and a load checks against the running CPU (`cpuProbe`, CPUID by default):
    none given is `EngineUnavailable{CpuFeaturesNotGiven}`, one the CPU lacks `MissingCpuFeatures`. A load
