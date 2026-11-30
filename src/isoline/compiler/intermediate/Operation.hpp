@@ -613,6 +613,10 @@ inline constexpr auto OperationTable = std::to_array<OperationRow>({
 /// How many operations there are.
 inline constexpr auto OperationCount = OperationTable.size();
 
+/// The last Operation enumerator, as OperationTable counts them. C++23 cannot tell it from the enum's last
+/// enumerator, as both come from Operations.def; a reflection check compares the two.
+inline constexpr auto LastOperation = static_cast<Operation>(OperationCount - 1);
+
 namespace detail
 {
     /// Whether every row of @p table names, through @p key, the enumerator of its own index.

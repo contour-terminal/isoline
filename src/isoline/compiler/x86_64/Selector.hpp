@@ -334,6 +334,10 @@ inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
 /// How many selection rows there are.
 inline constexpr auto SelectionRowCount = SelectionTable.size();
 
+/// The last SelectionRowId enumerator, as SelectionTable counts them. C++23 cannot tell it from the enum's
+/// last enumerator, as both come from Selection.def; a reflection check compares the two.
+inline constexpr auto LastSelectionRowId = static_cast<SelectionRowId>(SelectionRowCount - 1);
+
 /// Where an operation's rows lie in SelectionTable: [begin, end).
 struct RowRange
 {

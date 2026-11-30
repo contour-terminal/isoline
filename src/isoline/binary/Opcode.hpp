@@ -50,6 +50,9 @@ enum class ImmediateKind : uint8_t
     MemArgLane,    ///< A memory argument as MemArg, then one lane index byte (load and store lane).
 };
 
+/// The last ImmediateKind enumerator.
+inline constexpr auto LastImmediateKind = ImmediateKind::MemArgLane;
+
 /// The operand and result types of an opcode whose typing is fixed, for the validator.
 ///
 /// An enumerator reads `<params>To<results>`: I32I32ToI32 pops two i32 and pushes one, ToF32 pushes
