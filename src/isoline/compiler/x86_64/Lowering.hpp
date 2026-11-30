@@ -363,6 +363,26 @@ class RecentZeroExtensions
     std::size_t _nextCopy = 0;                                              ///< That ring's next slot.
 };
 
+/// A zero-extending register copy, and the whole-register copy it is where its source's high half is known
+/// Zero already: the same value, but a copy the allocator may give one register for both, which the encoder
+/// then leaves out (memmove's stub arguments, each zero-extended again before the call).
+struct WideningCopy
+{
+    Mnemonic narrow; ///< The zero-extending copy.
+    Mnemonic whole;  ///< The whole-register copy it becomes.
+};
+
+/// Every zero-extending copy Writer::emit() writes whole where it can.
+inline constexpr auto WideningCopies = std::to_array<WideningCopy>({
+    { .narrow = Mnemonic::Mov32RR, .whole = Mnemonic::Mov64RR },
+});
+
+/// The whole-register copy that the zero-extending copy @p mnemonic becomes where its source's high half is
+/// Zero already (Writer::emit()): the same value, in a copy the allocator may coalesce away.
+/// @param mnemonic An instruction's form.
+/// @return Mov64RR for Mov32RR; none for any other form.
+[[nodiscard]] std::optional<Mnemonic> wholeCopyOf(Mnemonic mnemonic) noexcept;
+
 /// Appends machine instructions to a block of a function during selection, over virtual registers.
 class Writer
 {

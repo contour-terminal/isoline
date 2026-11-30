@@ -5,6 +5,7 @@
 #include <core/Utils.hpp>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -339,10 +340,39 @@ void Writer::noteWrites(std::span<MachineOperand const> operands, std::span<Oper
     }
 }
 
+std::optional<Mnemonic> wholeCopyOf(Mnemonic mnemonic) noexcept
+{
+    auto const widening = std::ranges::find(WideningCopies, mnemonic, &WideningCopy::narrow);
+    return widening != WideningCopies.end() ? std::optional { widening->whole } : std::nullopt;
+}
+
+namespace
+{
+    /// The virtual register @p operand reads, if it is one.
+    [[nodiscard]] std::optional<VirtualRegister> virtualUseOf(MachineOperand const& operand) noexcept
+    {
+        if (!std::holds_alternative<machine::RegisterOperand>(operand))
+            return std::nullopt;
+        auto const& reg = std::get<machine::RegisterOperand>(operand);
+        if (reg.role != machine::OperandRole::Use || reg.name.kind != machine::RegisterKind::Virtual)
+            return std::nullopt;
+        return reg.name.virtualRegister();
+    }
+} // namespace
+
 void Writer::emit(Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) const
 {
     Require(operands.size() == constraintsOf(mnemonic).size());
     auto const written = std::span { operands.begin(), operands.size() };
+    // A zero-extending copy of a register whose high half is Zero copies it whole, and keeps it Zero.
+    auto const whole = wholeCopyOf(mnemonic);
+    auto const source = whole ? virtualUseOf(written[1]) : std::nullopt;
+    if (source && highHalfOf(*source) == HighHalf::Zero)
+    {
+        std::ignore = _function->append(_block, opcodeOf(*whole), written);
+        noteWrites(written, encodingRow(mnemonic).slots);
+        return;
+    }
     std::ignore = _function->append(_block, opcodeOf(mnemonic), written);
     noteWrites(written, encodingRow(mnemonic).slots);
 }

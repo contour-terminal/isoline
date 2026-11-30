@@ -494,10 +494,18 @@ TEST_CASE("Selector.everyRowIsExercised")
             INFO(row.name << ": " << joined(names));
             for (auto const form: formsOf(row.emitter))
             {
+                // A zero-extending copy of a register whose high half is Zero is written whole.
+                auto const isWidened = std::ranges::any_of(
+                    isoline::compiler::x86_64::WideningCopies,
+                    [&](isoline::compiler::x86_64::WideningCopy const& copy) {
+                        return encodingRow(copy.narrow).name == form
+                               && std::ranges::contains(names, encodingRow(copy.whole).name);
+                    });
                 auto const holdsForm =
                     std::ranges::contains(names, form)
                     || (row.emitter.alternate != Mnemonic::Ud2
-                        && std::ranges::contains(names, encodingRow(row.emitter.alternate).name));
+                        && std::ranges::contains(names, encodingRow(row.emitter.alternate).name))
+                    || isWidened;
                 CHECK(holdsForm);
             }
         }
@@ -1194,6 +1202,31 @@ TEST_CASE("Selector.stopsWhenCancelled")
         auto const selected = selector.select(*translated->function, context);
         REQUIRE_FALSE(selected.has_value());
         CHECK(selected.error().code == isoline::compiler::CompileErrorCode::Cancelled);
+    }
+}
+
+TEST_CASE("Selector.copiesAZeroHighHalfWhole")
+{
+    // i64.extend_i32_u of an i32.add's result: the add wrote a 32-bit form, so the high half is Zero already
+    // and the extension is a whole-register copy (Mov64RR), which the allocator may coalesce away. Of a
+    // parameter, whose high half the block does not know, it stays a zero-extending Mov32RR.
+    for (auto const& [name, body, widened]:
+         { std::tuple { "of an addition", code({ localGet(0), localGet(1), { 0x6A, 0xAD } }), true },
+           // The extension's whole copy keeps the high half Zero: the wrap's copy of it is whole too.
+           std::tuple { "of a wrap of an extension of an addition",
+                        code({ localGet(0), localGet(1), { 0x6A, 0xAD, 0xA7, 0xAD } }),
+                        true },
+           std::tuple { "of a parameter", code({ localGet(0), { 0xAD } }), false } })
+    {
+        INFO(name);
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType { .params = { isoline::binary::I32, isoline::binary::I32 },
+                                .results = { isoline::binary::I64 } });
+        builder.function(0, {}, body);
+        auto const selected = selectOf(builder);
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(std::ranges::contains(names, std::string_view { "Mov32RR" }) == !widened);
     }
 }
 
