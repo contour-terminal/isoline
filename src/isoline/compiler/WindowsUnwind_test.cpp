@@ -101,6 +101,38 @@ TEST_CASE("WindowsUnwind.operationTableIsComplete")
     }
 }
 
+TEST_CASE("WindowsUnwind.tableFormatPerAbiAndArchitecture")
+{
+    // Spelled out rather than read from UnwindTableFormatTable, so that a changed row fails here: only
+    // Windows carries a table, x64's written here, arm64's refused until P7 Task 5 writes it.
+    using isoline::compiler::UnwindTableFormat;
+    using isoline::compiler::machine::Architecture;
+    using isoline::compiler::machine::OperatingSystemAbi;
+    using isoline::compiler::machine::TargetDescription;
+    struct Expected
+    {
+        OperatingSystemAbi abi;
+        Architecture architecture;
+        UnwindTableFormat format;
+    };
+    constexpr auto Rows = std::to_array<Expected>({
+        { OperatingSystemAbi::SystemV, Architecture::X64, UnwindTableFormat::None },
+        { OperatingSystemAbi::SystemV, Architecture::Arm64, UnwindTableFormat::None },
+        { OperatingSystemAbi::Windows, Architecture::X64, UnwindTableFormat::Windows },
+        { OperatingSystemAbi::Windows, Architecture::Arm64, UnwindTableFormat::Unsupported },
+        { OperatingSystemAbi::Apple, Architecture::X64, UnwindTableFormat::None },
+        { OperatingSystemAbi::Apple, Architecture::Arm64, UnwindTableFormat::None },
+    });
+    STATIC_CHECK(Rows.size() == isoline::compiler::UnwindTableFormatTable.size());
+    for (auto const& row: Rows)
+    {
+        CAPTURE(std::to_underlying(row.abi), std::to_underlying(row.architecture));
+        CHECK(isoline::compiler::unwindTableFormatOf(
+                  TargetDescription { .architecture = row.architecture, .abi = row.abi })
+              == row.format);
+    }
+}
+
 TEST_CASE("WindowsUnwind.knownBytes")
 {
     // push rbp; mov rbp, rsp; push rbx; sub rsp, 0x28: by the x64 ABI document's UNWIND_INFO, version 1, no

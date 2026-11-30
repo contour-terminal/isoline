@@ -22,6 +22,7 @@
 
 #include <isoline/HostTarget.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
@@ -195,6 +196,46 @@ TEST_CASE("Trampoline.savesWhatTheHostPreserves")
         CHECK(countOf(buffer.bytes(), { 0x0f, 0x29 }) == floatSaves); // movaps m128, xmm
         CHECK(countOf(buffer.bytes(), { 0x0f, 0x28 }) == floatSaves); // movaps xmm, m128
         CHECK(buffer.bytes().back() != 0xc3);                         // the trap exit's jump comes last
+    }
+}
+
+TEST_CASE("Trampoline.trapExitSetsTheFramePointerBeforeTheStackPointer")
+{
+    // The trap exit takes the trampoline's frame back from ExecutionState::entryStackPointer: rbp first (from
+    // r11), then rsp, so that rbp never points below rsp and, once rbp is the trampoline's frame pointer
+    // again, the unwinder recovers the trampoline's caller (rsp first would leave the callee's rbp below it).
+    auto arena = std::pmr::monotonic_buffer_resource {};
+    for (auto const abi: { OperatingSystemAbi::SystemV, OperatingSystemAbi::Windows })
+    {
+        CAPTURE(static_cast<int>(abi));
+        auto const target = x64::X64Target::create(
+            TargetDescription { .architecture = isoline::compiler::machine::Architecture::X64, .abi = abi });
+        REQUIRE(target.has_value());
+        auto buffer = isoline::compiler::machine::CodeBuffer { arena };
+        auto const trapExit = buffer.createLabel();
+        target->emitEntryTrampoline(buffer, trapExit);
+        auto const exitOffset = buffer.labelOffset(trapExit);
+        REQUIRE(exitOffset.has_value());
+        auto const records = buffer.unwindRecords();
+        auto const framePointer = std::ranges::find(records,
+                                                    isoline::compiler::UnwindOperation::SetFramePointer,
+                                                    &isoline::compiler::UnwindRecord::operation);
+        REQUIRE(framePointer != records.end());
+        auto expected = isoline::compiler::machine::CodeBuffer { arena };
+        auto assembler = x64::Assembler { expected, {}, nullptr };
+        auto const entryStackPointer = static_cast<int64_t>(
+            isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::EntryStackPointer).offset);
+        assembler.emit(x64::Mnemonic::Mov64RM,
+                       { x64::physicalOperand(x64::Gpr::R11), x64::at(x64::Gpr::R15, entryStackPointer) });
+        assembler.emit(x64::Mnemonic::Lea64RM,
+                       { x64::physicalOperand(x64::Gpr::Rbp),
+                         x64::at(x64::Gpr::R11, static_cast<int64_t>(framePointer->size)) });
+        assembler.emit(x64::Mnemonic::Mov64RR,
+                       { x64::physicalOperand(x64::Gpr::Rsp), x64::physicalOperand(x64::Gpr::R11) });
+        REQUIRE_FALSE(assembler.failure().has_value());
+        REQUIRE(*exitOffset + expected.bytes().size() <= buffer.bytes().size());
+        CHECK(std::ranges::equal(buffer.bytes().subspan(*exitOffset, expected.bytes().size()),
+                                 expected.bytes()));
     }
 }
 

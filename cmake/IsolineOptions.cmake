@@ -49,16 +49,18 @@ option(ISOLINE_BENCHMARKS
        "Build the benchmark runners of benchmarks/ (isoline-benchmark and the WAMR runners, which download WAMR)" OFF)
 
 # Windows' hardened build (the windows-cfg-cet CI job): every target compiled and linked with Control Flow Guard,
-# so the process enforces it and each indirect call is checked, and linked CET-compatible (/CETCOMPAT), so the
-# system may enforce shadow stacks. The probes that need enforcement (tests/faults: ControlFlowGuard.*) are
-# registered only here, where they must find it (probe first, then require).
-option(ISOLINE_CONTROL_FLOW_GUARD "Compile and link every target with /guard:cf and /CETCOMPAT (MSVC, clang-cl)" OFF)
+# so the process enforces it and each indirect call is checked. The probes that need enforcement
+# (tests/faults: ControlFlowGuard.*) are registered only here, where they must find it (probe first, then
+# require). Not yet linked CET-compatible (/CETCOMPAT): the trap exit resets rsp past generated frames without
+# unwinding the shadow stack, so under enforced shadow stacks the trampoline's ret would fail fast; P7 Task 6's
+# shadow-stack unwind adds the flag together with its proof.
+option(ISOLINE_CONTROL_FLOW_GUARD "Compile and link every target with /guard:cf (MSVC, clang-cl)" OFF)
 if(ISOLINE_CONTROL_FLOW_GUARD)
     if(NOT MSVC)
         message(FATAL_ERROR "ISOLINE_CONTROL_FLOW_GUARD needs MSVC or clang-cl: it is Windows' Control Flow Guard.")
     endif()
     add_compile_options(/guard:cf)
-    add_link_options(/guard:cf /CETCOMPAT)
+    add_link_options(/guard:cf)
 endif()
 
 set(ISOLINE_SANITIZE "" CACHE STRING

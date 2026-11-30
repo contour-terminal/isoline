@@ -1673,17 +1673,19 @@ FunctionEmitter::FunctionEmitter(Assembler& assembler,
     _memory { &memory },
     _trapSites { &memory },
     _deferred { &memory },
-    _pendingExit { assembler.label() }
+    _pendingExits { assembler.label(), assembler.label() }
 {
 }
 
-CodeLabel FunctionEmitter::trapSiteOf(TrapCode code, std::optional<PhysicalRegister> countdown)
+CodeLabel FunctionEmitter::trapSiteOf(TrapCode code,
+                                      FramePhase phase,
+                                      std::optional<PhysicalRegister> countdown)
 {
     for (auto const& site: _trapSites)
-        if (site.code == code && site.countdown == countdown)
+        if (site.code == code && site.phase == phase && site.countdown == countdown)
             return site.label;
     _trapSites.push_back(
-        SharedTrapSite { .code = code, .countdown = countdown, .label = _assembler->label() });
+        TrapSite { .phase = phase, .code = code, .countdown = countdown, .label = _assembler->label() });
     return _trapSites.back().label;
 }
 
@@ -1739,9 +1741,12 @@ namespace
     };
 
     /// A call of @p stub under the host convention with @p arguments (the state, the context, then the
-    /// stub's operands), its status in rax, a failed one to the trap exit. Every register the host convention
-    /// clobbers is free: the instruction this belongs to declared them.
-    void callStubNow(FunctionEmitter& emitter, RuntimeStub stub, std::span<StubArgument const> arguments)
+    /// stub's operands), its status in rax, a failed one to the trap exit through @p phase's pending exit.
+    /// Every register the host convention clobbers is free: the instruction this belongs to declared them.
+    void callStubNow(FunctionEmitter& emitter,
+                     RuntimeStub stub,
+                     std::span<StubArgument const> arguments,
+                     FramePhase phase)
     {
         auto& assembler = emitter.assembler();
         auto const& host = emitter.conventions().host;
@@ -1776,7 +1781,7 @@ namespace
         if (hidden != 0)
             assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), at(Gpr::Rsp, resultArea) });
         assembler.emit(Mnemonic::Test64RR, { gpr(Gpr::Rax), gpr(Gpr::Rax) });
-        assembler.jumpTo(emitter.pendingExit(), ConditionCode::NotEqual);
+        assembler.jumpTo(emitter.pendingExit(phase), ConditionCode::NotEqual);
     }
 } // namespace
 
@@ -1924,9 +1929,12 @@ namespace
 
     /// Calls PollSlow for @p site with every register of @p kept kept on the stack around it: what a slow
     /// path out of line runs, whose caller expects those registers unchanged. Float registers go first, so
-    /// that each of their 16-byte slots is aligned; a failed status leaves for the pending exit, which
-    /// restores the stack from the frame.
-    void callPollSlowKeeping(FunctionEmitter& emitter, std::span<PhysicalRegister const> kept, int64_t site)
+    /// that each of their 16-byte slots is aligned; a failed status leaves for the pending exit of @p phase,
+    /// the range the path lies in, which restores the stack from the frame.
+    void callPollSlowKeeping(FunctionEmitter& emitter,
+                             std::span<PhysicalRegister const> kept,
+                             int64_t site,
+                             FramePhase phase)
     {
         auto& assembler = emitter.assembler();
         auto const bytes = keptAroundStubBytes(emitter.conventions(), kept, emitter.memory());
@@ -1949,7 +1957,7 @@ namespace
         });
         auto const arguments =
             std::to_array<StubArgument>({ { .reg = Gpr::R15 }, { .reg = Gpr::R14 }, { .value = site } });
-        callStubNow(emitter, RuntimeStub::PollSlow, arguments);
+        callStubNow(emitter, RuntimeStub::PollSlow, arguments, phase);
         forEachSlot([&](PhysicalRegister reg, MachineOperand const& slot) {
             assembler.emit(reg.registerClass == RegisterClass::Float ? Mnemonic::MovapsRM : Mnemonic::Mov64RM,
                            { operandOf(reg), slot });
@@ -2008,31 +2016,39 @@ void entrySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
     assembler.bind(path.label);
     callPollSlowKeeping(emitter,
                         entryKeptRegisters(emitter.conventions(), emitter.memory()),
-                        static_cast<int64_t>(std::to_underlying(runtime::PollSite::FunctionEntry)));
+                        static_cast<int64_t>(std::to_underlying(runtime::PollSite::FunctionEntry)),
+                        FramePhase::PreFrame);
     assembler.jumpTo(path.resume);
 }
 
-void allocateStack(Assembler& assembler, StackAllocation allocation, Gpr counter)
+void allocateStack(Assembler& assembler, StackAllocation allocation, Gpr counter, Gpr cursor)
 {
-    // A page at a time past one page, touching each, so no guard page is skipped. The last touch is then the
-    // frame's top (push rbp) or the loop's last page, and the rest plus what lies below it must stay within a
-    // page of it, else the new rsp is touched as well.
-    auto const pages = allocation.bytes > ProbePageBytes ? allocation.bytes / ProbePageBytes : 0;
-    auto const rest = allocation.bytes - (pages * ProbePageBytes);
+    Require(counter != cursor && counter != Gpr::Rsp && cursor != Gpr::Rsp);
+    // Past a page, every page is touched first, a page at a time from the top, through the cursor. The last
+    // touch is then the frame's top (push rbp) or the loop's last page, and the rest plus what lies below it
+    // must stay within a page of it, else the new rsp is touched as well.
+    auto const bytes = allocation.bytes;
+    auto const pages = bytes > ProbePageBytes ? bytes / ProbePageBytes : 0;
+    auto const rest = bytes - (pages * ProbePageBytes);
     if (pages != 0)
     {
         assembler.emit(Mnemonic::Mov64RI, { gpr(counter), immediate(static_cast<int64_t>(pages)) });
+        assembler.emit(Mnemonic::Mov64RR, { gpr(cursor), gpr(Gpr::Rsp) });
         auto const probe = assembler.label();
         assembler.bind(probe);
-        assembler.emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(static_cast<int64_t>(ProbePageBytes)) });
-        assembler.emit(Mnemonic::Test64MR, { at(Gpr::Rsp), gpr(Gpr::Rsp) });
+        assembler.emit(Mnemonic::Sub64RI, { gpr(cursor), immediate(static_cast<int64_t>(ProbePageBytes)) });
+        assembler.emit(Mnemonic::Test64MR, { at(cursor), gpr(cursor) });
         assembler.emit(Mnemonic::Dec64R, { gpr(counter) });
         assembler.jumpTo(probe, ConditionCode::NotEqual);
     }
-    if (rest == 0)
-        return;
-    assembler.emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(static_cast<int64_t>(rest)) });
-    if (rest + allocation.below > ProbePageBytes)
+    if (bytes > Int32Maximum)
+    {
+        assembler.emit(Mnemonic::Mov64RI, { gpr(counter), immediate(static_cast<int64_t>(bytes)) });
+        assembler.emit(Mnemonic::Sub64RR, { gpr(Gpr::Rsp), gpr(counter) });
+    }
+    else if (bytes != 0)
+        assembler.emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(static_cast<int64_t>(bytes)) });
+    if (rest != 0 && rest + allocation.below > ProbePageBytes)
         assembler.emit(Mnemonic::Test64MR, { at(Gpr::Rsp), gpr(Gpr::Rsp) });
 }
 
@@ -2051,7 +2067,9 @@ void enterFrame(FunctionEmitter& emitter)
     buffer.recordUnwind(UnwindOperation::PushNonvolatile, std::to_underlying(Gpr::Rbp), 0);
     assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::Rbp), gpr(Gpr::Rsp) });
     buffer.recordUnwind(UnwindOperation::SetFramePointer, std::to_underlying(Gpr::Rbp), 0);
-    auto const exhausted = emitter.trapSiteOf(TrapCode::CallStackExhausted, std::nullopt);
+    // Every exit before the pushes is a pre-frame one (FramePhase::PreFrame).
+    auto const exhausted =
+        emitter.trapSiteOf(TrapCode::CallStackExhausted, FramePhase::PreFrame, std::nullopt);
     // The callee's entry in the reference's order: the FunctionEntry poll, the call depth, the stack values,
     // and only then the native stack (P5 Decision "Native stack limit"). Until the frame is allocated they
     // run on the StubReserveBytes every caller's native check kept free below its own frame
@@ -2094,7 +2112,8 @@ void enterFrame(FunctionEmitter& emitter)
     auto const below =
         pollPathBytes(emitter.conventions(), emitter.memory()) + X64StackRule.returnAddressBytes;
     auto const rest = body - pushedBytesOf(saved.size());
-    allocateStack(assembler, StackAllocation { .bytes = rest, .below = below }, Gpr::R11);
+    // rax and r11 carry no argument of the internal convention, and the native check is done with them.
+    allocateStack(assembler, StackAllocation { .bytes = rest, .below = below }, Gpr::R11, Gpr::Rax);
     if (rest != 0)
         buffer.recordUnwind(x86AllocationOf(rest), 0, static_cast<uint32_t>(rest));
 }
@@ -2160,7 +2179,8 @@ void pollSlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
     if (path.reg)
         assembler.emit(Mnemonic::Mov64MR, { stepsLeft, operandOf(*path.reg) });
     // The countdown is reloaded after the kept registers are restored, since it may be one of them.
-    callPollSlowKeeping(emitter, pollKeptRegisters(emitter.conventions(), emitter.memory()), site);
+    callPollSlowKeeping(
+        emitter, pollKeptRegisters(emitter.conventions(), emitter.memory()), site, FramePhase::Body);
     if (path.reg)
         assembler.emit(Mnemonic::Mov64RM, { operandOf(*path.reg), stepsLeft });
     assembler.jumpTo(path.resume);
@@ -2379,7 +2399,7 @@ void copyMemorySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
     assembler.emit(Mnemonic::Mov64RR, { gpr(hostArgument(emitter, 1)), gpr(Gpr::R14) });
     assembler.emit(Mnemonic::Call64M, { at(Gpr::R15, offsetOf(ExecutionStateField::CopyStored)) });
     assembler.emit(Mnemonic::Test64RR, { gpr(Gpr::Rax), gpr(Gpr::Rax) });
-    assembler.jumpTo(emitter.pendingExit(), ConditionCode::NotEqual);
+    assembler.jumpTo(emitter.pendingExit(FramePhase::Body), ConditionCode::NotEqual);
     assembler.jumpTo(path.resume);
 }
 
@@ -2556,7 +2576,7 @@ void hostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path)
     assembler.emit(Mnemonic::MovqRX, { gpr(Gpr::Rax), physicalOperand(Xmm::Xmm14) });
     auto const arguments =
         std::to_array<StubArgument>({ { .reg = Gpr::R15 }, { .reg = Gpr::R14 }, { .reg = Gpr::Rax } });
-    callStubNow(emitter, RuntimeStub::CallHost, arguments);
+    callStubNow(emitter, RuntimeStub::CallHost, arguments, FramePhase::Body);
     assembler.emit(Mnemonic::Mov64RM,
                    { gpr(Gpr::R11), at(Gpr::R15, offsetOf(ExecutionStateField::HostScratch)) });
     for (auto const [index, location]: core::views::enumerate(assignment.results.locations))
@@ -2649,11 +2669,13 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
         case Pseudo::Switch: switchTable(*this, instruction); return;
         case Pseudo::Return: leaveFrame(*this); return;
         case Pseudo::Trap:
-            assembler.jumpTo(trapSiteOf(trapCodeOf(operands[0]), trapCountdownOf(operands, 1)));
+            assembler.jumpTo(
+                trapSiteOf(trapCodeOf(operands[0]), FramePhase::Body, trapCountdownOf(operands, 1)));
             return;
         case Pseudo::TrapIf:
-            assembler.jumpTo(trapSiteOf(trapCodeOf(operands[1]), trapCountdownOf(operands, 2)),
-                             static_cast<ConditionCode>(immediateOf(operands[0])));
+            assembler.jumpTo(
+                trapSiteOf(trapCodeOf(operands[1]), FramePhase::Body, trapCountdownOf(operands, 2)),
+                static_cast<ConditionCode>(immediateOf(operands[0])));
             return;
         case Pseudo::TrapIfSubject: {
             auto const site = assembler.label();
@@ -2667,7 +2689,8 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
         }
             return;
         case Pseudo::TrapIfPending:
-            assembler.jumpTo(_pendingExit, static_cast<ConditionCode>(immediateOf(operands[0])));
+            assembler.jumpTo(pendingExit(FramePhase::Body),
+                             static_cast<ConditionCode>(immediateOf(operands[0])));
             return;
         case Pseudo::LoadIncomingGeneral:
         case Pseudo::LoadIncomingFloat: {
@@ -2741,28 +2764,41 @@ std::expected<void, CompileError> FunctionEmitter::finish(CancellationPoll& poll
             }
         }
     }
-    for (auto const& site: _trapSites)
-    {
-        assembler.bind(site.label);
-        trapSite(*this, site.code, std::nullopt, site.countdown);
-    }
-    assembler.bind(_pendingExit);
-    assembler.jumpTo(_labels->trapExit);
-    // The FunctionEntry poll's slow path runs before the frame is built, below the frame pointer the
-    // prologue established, its rsp its own: it unwinds as the frame it is entered with, which only its own
-    // description can say (the function's would pop registers not yet pushed). Last, so that the function's
-    // range ends where it starts.
+    emitExits(FramePhase::Body, PendingExit::Emitted);
+    // What runs before the frame is built (FramePhase::PreFrame): the FunctionEntry poll's slow path, below
+    // the frame pointer the prologue established, its rsp its own, and every exit the prologue's checks and
+    // it take. It unwinds as the frame it is entered with, which only its own description can say (the
+    // function's would pop registers not yet pushed). Last, so that the function's range ends where it
+    // starts; left open, so that whatever follows before the next frame (the pad before the trampoline) lies
+    // in a range too.
     auto& buffer = assembler.buffer();
+    buffer.recordFrame(ReturnAddressSigning::None);
+    buffer.recordUnwind(UnwindOperation::PushNonvolatile, std::to_underlying(Gpr::Rbp), 0);
+    buffer.recordUnwind(UnwindOperation::SetFramePointer, std::to_underlying(Gpr::Rbp), 0);
+    auto pollsAtEntry = false;
     for (auto const& path: _deferred)
         if (path.kind == OutOfLinePath::Kind::EntryPoll)
         {
-            buffer.recordFrame(ReturnAddressSigning::None);
-            buffer.recordUnwind(UnwindOperation::PushNonvolatile, std::to_underlying(Gpr::Rbp), 0);
-            buffer.recordUnwind(UnwindOperation::SetFramePointer, std::to_underlying(Gpr::Rbp), 0);
             entrySlowPath(*this, path);
+            pollsAtEntry = true;
         }
-    buffer.closeFrame();
+    emitExits(FramePhase::PreFrame, pollsAtEntry ? PendingExit::Emitted : PendingExit::Omitted);
     return {};
+}
+
+void FunctionEmitter::emitExits(FramePhase phase, PendingExit pending)
+{
+    auto& assembler = *_assembler;
+    for (auto const& site: _trapSites)
+        if (site.phase == phase)
+        {
+            assembler.bind(site.label);
+            trapSite(*this, site.code, std::nullopt, site.countdown);
+        }
+    if (pending == PendingExit::Omitted)
+        return;
+    assembler.bind(pendingExit(phase));
+    assembler.jumpTo(_labels->trapExit);
 }
 
 } // namespace isoline::compiler::x86_64

@@ -1067,6 +1067,21 @@ struct OutOfLinePath
     std::optional<machine::PhysicalRegister> countdown {}; ///< TrapSubject: the countdown it stores first.
 };
 
+/// How much of a function's frame is built where code runs, which decides the frame description, and so the
+/// code range, its out-of-line paths belong to.
+enum class FramePhase : uint8_t
+{
+    /// Before the callee-saved registers are pushed: only rbp is pushed and established. The prologue's
+    /// checks, and the FunctionEntry poll's slow path and every exit from them, which finish() places in a
+    /// range of their own that says so (an exit there described by the function's frame would pop registers
+    /// never pushed).
+    PreFrame,
+    Body, ///< Once the frame is built: the body and its out-of-line paths, in the function's range.
+};
+
+/// How many FramePhase enumerators there are.
+inline constexpr auto FramePhaseCount = std::size_t { std::to_underlying(FramePhase::Body) } + 1;
+
 /// What the encode-time sequences of one function share.
 class FunctionEmitter
 {
@@ -1085,14 +1100,18 @@ class FunctionEmitter
     /// The frame.
     [[nodiscard]] machine::FrameLayout const& frame() const noexcept { return *_frame; }
 
-    /// The label of a trap site of @p code without a subject, shared within the function.
+    /// The label of a trap site of @p code without a subject, shared within the function's @p phase.
     /// @param countdown The register of the step countdown the site stores first; none when the execution
     ///        state holds it.
     [[nodiscard]] machine::CodeLabel trapSiteOf(runtime::TrapCode code,
+                                                FramePhase phase,
                                                 std::optional<machine::PhysicalRegister> countdown);
 
-    /// The label every failed stub branches to: straight to the trap exit.
-    [[nodiscard]] machine::CodeLabel pendingExit() const noexcept { return _pendingExit; }
+    /// The label every failed stub of @p phase branches to: straight to the trap exit.
+    [[nodiscard]] machine::CodeLabel pendingExit(FramePhase phase) const noexcept
+    {
+        return _pendingExits[std::to_underlying(phase)];
+    }
 
     /// Defers @p path until after the body.
     void defer(OutOfLinePath const& path) { _deferred.push_back(path); }
@@ -1103,7 +1122,9 @@ class FunctionEmitter
     /// Expands the pseudo-instruction at @p instruction, whose next block in the layout is @p next.
     void expand(uint32_t instruction, std::optional<machine::BlockId> next);
 
-    /// Emits every deferred path and trap site, after the body, counting each path and jump table entry on
+    /// Emits every deferred path and trap site, after the body: the body's in the function's range, then the
+    /// pre-frame range (FramePhase::PreFrame) with the entry poll's slow path and the pre-frame exits, left
+    /// open so that what follows before the next frame lies in it. Counts each path and jump table entry on
     /// @p poll.
     /// @return Nothing; or Cancelled.
     [[nodiscard]] std::expected<void, CompileError> finish(CancellationPoll& poll);
@@ -1121,22 +1142,34 @@ class FunctionEmitter
     [[nodiscard]] std::pmr::memory_resource& memory() const noexcept { return *_memory; }
 
   private:
+    /// One shared trap site: its phase, its trap, the countdown it stores and its label.
+    struct TrapSite
+    {
+        FramePhase phase = FramePhase::Body;
+        runtime::TrapCode code {};
+        std::optional<machine::PhysicalRegister> countdown {}; ///< The countdown it stores first.
+        machine::CodeLabel label {};
+    };
+
+    /// Whether a phase's pending exit is emitted.
+    enum class PendingExit : uint8_t
+    {
+        Omitted, ///< No: nothing of the phase branches to it (a function without an entry poll's slow path).
+        Emitted, ///< Yes.
+    };
+
+    /// Emits the trap sites of @p phase and, unless @p pending omits it, its pending exit.
+    void emitExits(FramePhase phase, PendingExit pending);
+
     Assembler* _assembler;
     machine::MachineFunction const* _function;
     machine::FrameLayout const* _frame;
     CallConventions _conventions;
     machine::ModuleLabels const* _labels;
     std::pmr::memory_resource* _memory;
-    /// A shared trap site: its code, the countdown it stores, its label.
-    struct SharedTrapSite
-    {
-        runtime::TrapCode code {};
-        std::optional<machine::PhysicalRegister> countdown {};
-        machine::CodeLabel label {};
-    };
-    std::pmr::vector<SharedTrapSite> _trapSites;
+    std::pmr::vector<TrapSite> _trapSites;
     std::pmr::vector<OutOfLinePath> _deferred;
-    machine::CodeLabel _pendingExit;
+    std::array<machine::CodeLabel, FramePhaseCount> _pendingExits; ///< Per FramePhase.
 };
 
 /// A stack allocation: the bytes taken, and the bytes the code under it touches below the new rsp before it
@@ -1147,19 +1180,25 @@ struct StackAllocation
     uint64_t below = 0; ///< The bytes touched below the allocation first, at most.
 };
 
-/// Allocates @p allocation's bytes of stack below rsp: one sub, or past ProbePageBytes a loop that moves rsp
-/// a page at a time and touches each page, top down, as Windows' guard pages require of every OS row; then
-/// the rest. When the rest and the area below it together pass a page, it touches the new rsp too, so that
-/// what is touched below the allocation first never lies past the guard page.
-/// @param counter The loop's count: a register free here, which it clobbers.
-void allocateStack(Assembler& assembler, StackAllocation allocation, Gpr counter);
+/// Allocates @p allocation's bytes of stack below rsp in one instruction that moves rsp: one sub (through
+/// @p counter past INT32_MAX), after, past ProbePageBytes, a loop that walks @p cursor down from rsp a page
+/// at a time and touches each page, top down, as Windows' guard pages require of every OS row. rsp moves
+/// once, so an unwinder stopped anywhere in the loop finds it where the instructions before left it (one
+/// record describes the whole allocation). When the rest past the loop's pages and the area below it together
+/// pass a page, it touches the new rsp too, so that what is touched below the allocation first never lies
+/// past the guard page.
+/// @param counter The loop's count, and the size past INT32_MAX: a register free here, which it clobbers.
+/// @param cursor The page the loop touches: another register free here, which it clobbers.
+void allocateStack(Assembler& assembler, StackAllocation allocation, Gpr counter, Gpr cursor);
 
-/// The prologue: push rbp and mov rbp, rsp; the entry's steps the Entry pseudo-instruction asks for, in the
-/// reference's order (the FunctionEntry poll, the call depth, the stack values); the native stack check
+/// The prologue, one shape for every host ABI (P7 Task 4: one Windows' unwind codes can describe): push rbp
+/// and mov rbp, rsp; the entry's steps the Entry pseudo-instruction asks for, in the reference's order (the
+/// FunctionEntry poll, the call depth, the stack values); the native stack check
 /// `rsp − (frameBytes + StubReserveBytes)` against ExecutionState::nativeStackLimit, trapping
-/// CallStackExhausted, before the frame is allocated; then
-/// the frame (one sub, or a probe loop a page at a time when it exceeds ProbePageBytes); then the
-/// callee-saved registers saved at the top of it.
+/// CallStackExhausted from the pre-frame range (FramePhase::PreFrame), before anything else is pushed; then
+/// the callee-saved registers pushed below the frame pointer (the slots the top of the frame body); then
+/// the rest of the frame (allocateStack()). Every instruction that builds the frame is recorded
+/// (CodeBuffer::recordUnwind()).
 void enterFrame(FunctionEmitter& emitter);
 
 /// The stack a function's entry takes before its frame is allocated, at most: what its caller pushed (the
@@ -1188,12 +1227,13 @@ void enterFrame(FunctionEmitter& emitter);
 /// stack painting.
 inline constexpr auto StubStackBudgetBytes = machine::stubStackBudgetBytes(machine::Architecture::X64);
 
-/// The FunctionEntry poll's slow path, before the frame: every argument register of the internal convention
-/// kept on the reserve, callStubNow(PollSlow), a failed status to the trap exit, the arguments restored, back
-/// to the prologue.
+/// The FunctionEntry poll's slow path, before the frame, in the pre-frame range: every argument register of
+/// the internal convention kept on the reserve, callStubNow(PollSlow), a failed status to the trap exit
+/// through the pre-frame pending exit, the arguments restored, back to the prologue.
 void entrySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 
-/// The epilogue: the callee-saved registers restored, mov rsp, rbp, pop rbp, ret.
+/// The epilogue, the canonical one an unwinder recognizes and the only way out of a body: lea rsp, [rbp − 8n]
+/// back to the n pushes, the pops in reverse, pop rbp, ret.
 void leaveFrame(FunctionEmitter& emitter);
 
 /// The poll fast path (P5 Decision "Poll fast path"): load the interrupt flag's address, cmp byte [flag], 0,

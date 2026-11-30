@@ -40,8 +40,29 @@ struct UnwoundFrame
     FunctionEntry entry = FunctionEntry::Leaf;         ///< How the frame below it was unwound into it.
 };
 
+/// One instruction boundary a single-stepped run stopped at: the registers there, the word at their rsp, and
+/// the frame one step of the system's unwinder recovers from them.
+struct SteppedBoundary
+{
+    UnwoundFrame at {};     ///< The registers at the boundary; entry: whether rip's function entry was found.
+    uint64_t stackTop = 0;  ///< The word at rsp: a return address at a function's first instruction.
+    UnwoundFrame caller {}; ///< One unwind step from them (RtlVirtualUnwind, or a leaf's).
+};
+
+/// The trap flag (EFLAGS.TF): set, the processor stops after every instruction.
+inline constexpr auto TrapFlag = uint64_t { 0x100 };
+
 /// Whether this platform's unwinder can be driven.
 [[nodiscard]] VirtualUnwinding virtualUnwinding() noexcept;
+
+/// Runs @p body while a vectored handler records single steps: whatever @p body calls sets the trap flag
+/// (a SentinelThunk stepping its call), and from then on every instruction boundary whose rip lies in
+/// [@p begin, @p end) is recorded, with the unwind step from it, and stepping continues; the first boundary
+/// outside the range ends it (generated code that calls out of the range is not followed), and so does the
+/// @p maximum th one.
+/// @return The boundaries, in the order they were reached; empty where Unsupported (@p body still runs).
+[[nodiscard]] std::vector<SteppedBoundary> recordSteps(
+    void (*body)(void*), void* context, uint64_t begin, uint64_t end, std::size_t maximum);
 
 /// Captures the caller's context and unwinds it a frame at a time, until a frame's instruction pointer is
 /// @p stopAt or @p maximumFrames frames were unwound.

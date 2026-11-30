@@ -51,6 +51,11 @@ std::vector<PhysicalRegister> preservedOf(compiler::machine::ConventionRow const
 }
 
 SentinelThunk::SentinelThunk(compiler::EntryTrampoline trampoline):
+    SentinelThunk { trampoline, ThunkStepping::Off }
+{
+}
+
+SentinelThunk::SentinelThunk(compiler::EntryTrampoline trampoline, ThunkStepping stepping):
     _host { x64::conventionRow(compiler::machine::hostConvention(hostDescription())) },
     _preserved { preservedOf(_host) }
 {
@@ -125,6 +130,15 @@ SentinelThunk::SentinelThunk(compiler::EntryTrampoline trampoline):
     assembler.emit(x64::Mnemonic::Mov64RI,
                    { gpr(x64::Gpr::Rax),
                      x64::immediate(static_cast<int64_t>(reinterpret_cast<std::uintptr_t>(trampoline))) });
+    if (stepping == ThunkStepping::TheCall)
+    {
+        // pushfq; or qword [rsp], TF; popfq: the trap flag takes effect after the next instruction, the call,
+        // so the first step stops at the trampoline's first instruction. No encoding row spells them: the
+        // bytes are fixed.
+        static constexpr auto SetTrapFlag =
+            std::to_array<uint8_t>({ 0x9c, 0x48, 0x81, 0x0c, 0x24, 0x00, 0x01, 0x00, 0x00, 0x9d });
+        buffer.emit(SetTrapFlag);
+    }
     assembler.emit(x64::Mnemonic::Call64R, { gpr(x64::Gpr::Rax) });
     _returnOffset = buffer.offset();
     assembler.emit(x64::Mnemonic::Mov64RI, { gpr(x64::Gpr::R11), addressOf(_slots->observed) });

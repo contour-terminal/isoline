@@ -35,6 +35,15 @@ inline constexpr auto SentinelSlots = std::size_t { 32 };
 [[nodiscard]] std::vector<compiler::machine::PhysicalRegister> preservedOf(
     compiler::machine::ConventionRow const& host);
 
+/// Whether a SentinelThunk single-steps what it calls.
+enum class ThunkStepping : uint8_t
+{
+    Off, ///< It does not.
+    /// It sets the trap flag right before its call: the trampoline runs single-stepped from its first
+    /// instruction. Only under platform::testing::recordSteps(), whose handler takes the steps.
+    TheCall,
+};
+
 /// A thunk of EntryTrampoline's signature around a trampoline: it saves what the host convention preserves,
 /// sets every such register to its sentinel (an XMM register all 128 bits, loaded from a 16-byte slot),
 /// records its stack pointer, calls the trampoline with its own arguments, writes what each register holds
@@ -46,6 +55,9 @@ class SentinelThunk
   public:
     /// A thunk around @p trampoline, sealed through the system's code memory as a call target.
     explicit SentinelThunk(compiler::EntryTrampoline trampoline);
+
+    /// A thunk around @p trampoline that steps its call as @p stepping says.
+    SentinelThunk(compiler::EntryTrampoline trampoline, ThunkStepping stepping);
 
     SentinelThunk(SentinelThunk const&) = delete;
     SentinelThunk(SentinelThunk&&) = delete;

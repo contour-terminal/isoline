@@ -49,8 +49,8 @@ struct CompiledCode
     std::vector<uint32_t> functionOffsets; ///< Per code index, its function's offset into code.
     std::vector<uint32_t> adapterOffsets;  ///< Per code index, its entry adapter's offset into code.
     uint32_t trampolineOffset = 0;         ///< The entry trampoline's offset into code.
-    /// The trampoline's trap exit's offset into code, within the trampoline: where a fault at one of faultSites
-    /// resumes, as a trap site's jump does (execution::FaultHandler).
+    /// The trampoline's trap exit's offset into code, within the trampoline: where a fault at one of
+    /// faultSites resumes, as a trap site's jump does (execution::FaultHandler).
     uint32_t trapExitOffset = 0;
     std::vector<uint64_t> frameCosts; ///< Per code index, its frame's cost in stack values (charged).
     /// Per imported function, in import order, the host-call scratch cells a call of it takes:
@@ -68,8 +68,12 @@ struct CompiledCode
     /// codeOffset, unique, offsets into code: where the fault handler turns a fault into the site's trap.
     /// Empty in explicit mode.
     std::vector<FaultSite> faultSites;
-    /// One description per range of code that unwinds alike, in code order: each function (and its
-    /// FunctionEntry poll's slow path, a range of its own), the trampoline, each adapter.
+    /// The code's frame descriptions, which are code ranges, not one per function: one per range of code that
+    /// unwinds alike, in code order. Each function takes two, its own and then its pre-frame range (what runs
+    /// before its frame is built: the FunctionEntry poll's slow path and the exits from before the pushes;
+    /// the pad before the trampoline lies at its end); then the trampoline's and one per adapter. Sorted,
+    /// disjoint and none empty, they cover the code exactly, from LeadingPadBytes to the end of the last
+    /// adapter (the start of the unwind table's pad): no byte between is in none (FrameDescription_test).
     std::vector<FrameDescription> frames;
     /// The prologue records of every frame, frame by frame (FrameDescription::firstRecord).
     std::vector<UnwindRecord> unwindRecords;

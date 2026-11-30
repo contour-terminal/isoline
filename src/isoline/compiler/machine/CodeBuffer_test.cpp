@@ -11,6 +11,7 @@
 
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/FaultSite.hpp>
+#include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/FaultSiteLocation.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -332,4 +333,57 @@ TEST_CASE("CodeBuffer.emittedDataJoinsTheDataRanges")
           == std::vector { DataRange { .offset = 0, .size = 12 }, DataRange { .offset = 17, .size = 14 } });
     CHECK(buffer.bytes()[4] == 0x88);
     CHECK(buffer.bytes()[11] == 0x11);
+}
+
+TEST_CASE("Contract.CodeBuffer.unwindRecordNeedsAnOpenFrame", "[.contract]")
+{
+    // A prologue record outside any frame would describe no range the unwinder can find.
+    isoline::runtime::testing::endAtContractViolation();
+    auto buffer = CodeBuffer { *std::pmr::new_delete_resource() };
+    buffer.recordUnwind(isoline::compiler::UnwindOperation::PushNonvolatile, 5, 0);
+    FAIL("SURVIVED");
+}
+
+TEST_CASE("Contract.CodeBuffer.unwindRecordWithinItsPrologueRange", "[.contract]")
+{
+    // A record past 255 bytes into its frame: no unwind format's prologue offset holds it.
+    isoline::runtime::testing::endAtContractViolation();
+    auto buffer = CodeBuffer { *std::pmr::new_delete_resource() };
+    buffer.recordFrame(isoline::compiler::ReturnAddressSigning::None);
+    buffer.emit(std::vector<uint8_t>(256, 0x90));
+    buffer.recordUnwind(isoline::compiler::UnwindOperation::PushNonvolatile, 5, 0);
+    FAIL("SURVIVED");
+}
+
+TEST_CASE("Contract.CodeBuffer.closeFrameNeedsAnOpenFrame", "[.contract]")
+{
+    // Closing a frame never opened would size a range that does not exist.
+    isoline::runtime::testing::endAtContractViolation();
+    auto buffer = CodeBuffer { *std::pmr::new_delete_resource() };
+    buffer.closeFrame();
+    FAIL("SURVIVED");
+}
+
+TEST_CASE("CodeBuffer.framesCloseWhereTheNextOpens")
+{
+    // Opening a frame closes the open one where the next starts, so consecutive ranges are contiguous; the
+    // last stays open until closed.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto buffer = CodeBuffer { memory };
+    buffer.recordFrame(isoline::compiler::ReturnAddressSigning::None);
+    buffer.emit(std::vector<uint8_t>(3, 0x90));
+    buffer.recordUnwind(isoline::compiler::UnwindOperation::PushNonvolatile, 5, 0);
+    buffer.emit(std::vector<uint8_t>(2, 0x90));
+    buffer.recordFrame(isoline::compiler::ReturnAddressSigning::None);
+    buffer.emit(std::vector<uint8_t>(4, 0x90));
+    REQUIRE(buffer.frames().size() == 2);
+    CHECK(buffer.frames()[0].functionOffset == 0);
+    CHECK(buffer.frames()[0].functionBytes == 5);
+    CHECK(buffer.frames()[0].prologueBytes == 3);
+    CHECK(buffer.frames()[0].recordCount == 1);
+    CHECK(buffer.frames()[1].functionOffset == 5);
+    CHECK(buffer.frames()[1].functionBytes == 0);
+    CHECK(buffer.frames()[1].firstRecord == 1);
+    buffer.closeFrame();
+    CHECK(buffer.frames()[1].functionBytes == 4);
 }

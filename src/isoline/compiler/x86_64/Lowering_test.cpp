@@ -31,6 +31,7 @@
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
+#include <isoline/compiler/x86_64/testing/CanonicalEpilogue.hpp>
 #include <isoline/compiler/x86_64/testing/Evaluator.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -583,6 +584,110 @@ TEST_CASE("Lowering.loopsCarryTheirValuesWithoutMoves")
     }
 }
 
+namespace
+{
+
+/// Where the rel32 jcc or jmp traced at @p entry of @p encoding lands; none for any other row.
+[[nodiscard]] std::optional<uint64_t> jumpTargetOf(x64::testing::Encoding const& encoding,
+                                                   x64::TraceEntry const& entry)
+{
+    auto length = uint64_t { 0 };
+    if (entry.mnemonic == Mnemonic::Jcc)
+        length = 6;
+    else if (entry.mnemonic == Mnemonic::Jmp)
+        length = 5;
+    if (length == 0)
+        return std::nullopt;
+    REQUIRE(entry.offset + length <= encoding.bytes.size());
+    auto displacement = uint32_t { 0 };
+    for (auto const index: std::views::iota(uint64_t { 0 }, uint64_t { 4 }))
+        displacement |= uint32_t { encoding.bytes[entry.offset + length - 4 + index] } << (8U * index);
+    return entry.offset + length
+           + static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(displacement)));
+}
+
+} // namespace
+
+TEST_CASE("Lowering.everyExitIsCanonical")
+{
+    // Every way a function leaves: each return through the canonical epilogue (an unwinder recognizes it
+    // anywhere in it), every pop part of one; each exit taken before the pushes from the pre-frame range,
+    // whose description pops nothing the prologue did not push, and none taken after them from it. Bodies
+    // with several returns, traps (a shared site, one with a subject), a frame past a page, and the entry's
+    // poll and charge.
+    auto const many = std::vector<Bytes> {
+        // block block block (br_table 0 1 2) return end return end end: three returns.
+        code({ { 0x02, 0x40, 0x02, 0x40, 0x02, 0x40 },
+               localGet(0),
+               { 0x0E, 0x02, 0x00, 0x01, 0x02, 0x0B, 0x0F, 0x0B, 0x0F, 0x0B } }),
+        // if (unreachable) end; i32.div_s; drop.
+        code({ localGet(0), { 0x04, 0x40, 0x00, 0x0B }, localGet(1), localGet(2), { 0x6D, 0x1A } }),
+    };
+    auto const i32 = isoline::binary::I32;
+    for (auto const& [index, locals]:
+         std::to_array<std::pair<std::size_t, std::size_t>>({ { 0, 0 }, { 1, 0 }, { 0, 5'000 } }))
+    {
+        CAPTURE(index, locals);
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType { .params = { i32, i32, i32 }, .results = {} });
+        builder.function(0, std::vector<isoline::binary::ValueType>(locals, i32), many[index]);
+        auto const selected = selectOf(builder);
+        auto const returns = std::ranges::count(namesOf(*selected->function), std::string_view { "return" });
+        auto const encoding = x64::testing::encodingOf(*selected);
+        REQUIRE(encoding.frames.size() == 2);
+        auto const& function = encoding.frames[0];
+        auto const& preFrame = encoding.frames[1];
+        CHECK(preFrame.prologueBytes == 0);
+        REQUIRE(function.functionOffset + function.functionBytes == preFrame.functionOffset);
+        auto const epilogue = x64::testing::canonicalEpilogueOf(
+            std::span { encoding.unwindRecords }.subspan(function.firstRecord, function.recordCount));
+        auto const prologueEnd = uint64_t { function.functionOffset } + function.prologueBytes;
+        auto const bodyEnd = uint64_t { preFrame.functionOffset };
+        auto rets = std::size_t { 0 };
+        auto epilogueBytes = std::vector<std::pair<uint64_t, uint64_t>> {};
+        for (auto const& entry: encoding.trace)
+        {
+            CAPTURE(entry.offset, x64::encodingRow(entry.mnemonic).name);
+            if (entry.mnemonic == Mnemonic::Ret)
+            {
+                ++rets;
+                // In the function's range, the canonical epilogue ending here.
+                REQUIRE(entry.offset + 1 >= epilogue.size());
+                auto const start = entry.offset + 1 - epilogue.size();
+                CHECK(start >= prologueEnd);
+                CHECK(entry.offset < bodyEnd);
+                CHECK(std::ranges::equal(std::span { encoding.bytes }.subspan(start, epilogue.size()),
+                                         epilogue));
+                epilogueBytes.emplace_back(start, entry.offset + 1);
+            }
+            auto const target = jumpTargetOf(encoding, entry);
+            if (!target || *target >= encoding.bytes.size())
+                continue; // the trap exit, the other functions: bound after the code
+            auto const inPreFrame = [&](uint64_t offset) {
+                return offset >= preFrame.functionOffset;
+            };
+            // A frame that pushes and allocates nothing past rbp's is described as its pre-frame range is,
+            // all of it.
+            auto const prePushEnd = function.recordCount > 2 ? prologueEnd : bodyEnd;
+            auto const inPrologue = [&](uint64_t offset) {
+                return offset >= function.functionOffset && offset < prePushEnd;
+            };
+            if (inPrologue(entry.offset) || inPreFrame(entry.offset))
+                CHECK((inPrologue(*target) || inPreFrame(*target)));
+            else
+                CHECK_FALSE(inPreFrame(*target));
+        }
+        CHECK(std::cmp_equal(rets, returns));
+        CHECK(rets != 0);
+        // Every pop lies in an epilogue: no other instruction moves rsp back past the pushes.
+        for (auto const& entry: encoding.trace)
+            if (entry.mnemonic == Mnemonic::Pop64R)
+                CHECK(std::ranges::any_of(epilogueBytes, [&](auto const& range) {
+                    return entry.offset >= range.first && entry.offset < range.second;
+                }));
+    }
+}
+
 TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
 {
     SECTION("a small frame: the native check, then one sub")
@@ -609,8 +714,10 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
                                                   static_cast<uint8_t>(reserve >> 24U) });
         CHECK_FALSE(std::ranges::search(bytes, add).empty());
     }
-    SECTION("a frame past a page: the native check, then the probe loop")
+    SECTION("a frame past a page: the native check, the probe loop through rax, then one sub")
     {
+        // The loop walks rax down a page at a time and touches each page; rsp moves once, after it, so an
+        // unwinder stopped in the loop finds rsp where the pushes left it.
         auto harness = EncodeHarness { FrameLayout { .totalBytes = 16 + (3 * x64::ProbePageBytes) + 32 } };
         x64::enterFrame(harness.emitter);
         CHECK(harness.names()
@@ -621,6 +728,7 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
                          "Cmp64RR",
                          "Jcc.b",
                          "Mov64RI",
+                         "Mov64RR",
                          "Sub64RI",
                          "Test64MR",
                          "Dec64R",
@@ -637,8 +745,8 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
         auto const below = x64::pollPathBytes(conventions, memory) + 8;
         auto const check = std::to_array<std::string_view>(
             { "Push64R", "Mov64RR", "Mov64RM", "Add64RI", "Cmp64RR", "Jcc.b" });
-        auto const loop =
-            std::to_array<std::string_view>({ "Mov64RI", "Sub64RI", "Test64MR", "Dec64R", "Jcc.ne" });
+        auto const loop = std::to_array<std::string_view>(
+            { "Mov64RI", "Mov64RR", "Sub64RI", "Test64MR", "Dec64R", "Jcc.ne" });
         struct Row
         {
             std::string_view name;
@@ -737,6 +845,11 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
         CHECK(findRun(names, charge).has_value());
         auto const native = Names { "Mov64RR", "Mov64RI", "Sub64RR", "Jcc.b", "Cmp64RM", "Jcc.b", "Mov64RI" };
         CHECK(findRun(names, native).has_value());
+        // The allocation past INT32_MAX: the probe loop, then one sub through a register.
+        auto const allocation =
+            Names { "Mov64RI", "Mov64RR", "Sub64RI", "Test64MR", "Dec64R", "Jcc.ne", "Mov64RI", "Sub64RR" };
+        CHECK(findRun(names, allocation).has_value());
+        CHECK(std::ranges::equal(std::span { names }.last(2), Names { "Mov64RI", "Sub64RR" }));
         // No FunctionEntry poll was asked for.
         CHECK_FALSE(std::ranges::contains(names, std::string_view { "Cmp8MI" }));
     }
