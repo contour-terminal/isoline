@@ -303,9 +303,10 @@ namespace
     }
 
     /// Checks the trampoline or an entry adapter, emitted into @p buffer from @p start with the labels at
-    /// @p bound, against @p row, as encode() checks a function: its entry is a target of @p kind. Their code
-    /// is the same for every module, so a failure is the backend's own bug, never the input's: a Require, not
-    /// a refusal.
+    /// @p bound, against @p row, as encode() checks a function: its entry is a target of @p kind. The
+    /// trampoline is the same for every module, and an adapter varies only by its FuncType, while where their
+    /// hardening is placed (the entry, before the one ret) depends on neither: a failure is the backend's own
+    /// bug, never the input's, so a Require, not a refusal.
     void verifyFixedHardening(machine::CodeBuffer const& buffer,
                               uint64_t start,
                               IndirectTarget kind,

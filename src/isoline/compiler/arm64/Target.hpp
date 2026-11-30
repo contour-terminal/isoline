@@ -37,11 +37,13 @@ class Arm64Target final: public machine::ITarget
     [[nodiscard]] static std::expected<Arm64Target, CompileError> create(
         machine::TargetDescription description);
 
-    /// The target for @p description whose encode() checks the code against @p hardening rather than the
+    /// The target for @p description whose code is checked against @p hardening rather than the
     /// description's OS row (OsHardeningTable), which it still emits by: the seam through which a test
-    /// reaches the refusal of code without the pads and signing a row asks for.
+    /// reaches the refusal of code without the pads and signing a row asks for. encode() refuses a function
+    /// that fails the check; emitEntryTrampoline() and emitEntryAdapter() Require their code to pass it, so a
+    /// row other than the OS's aborts there.
     /// @param description As create()'s.
-    /// @param hardening The row encode() verifies against.
+    /// @param hardening The row encode(), emitEntryTrampoline() and emitEntryAdapter() verify against.
     /// @return As create()'s.
     [[nodiscard]] static std::expected<Arm64Target, CompileError> create(
         machine::TargetDescription description, OsHardeningRow const& hardening);
@@ -105,7 +107,8 @@ class Arm64Target final: public machine::ITarget
     }
 
     machine::TargetDescription _description;
-    OsHardeningRow _hardening; ///< What encode() verifies the code against.
+    /// What the code is verified against: encode()'s refusal, and the trampoline's and adapters' Require.
+    OsHardeningRow _hardening;
 };
 
 } // namespace isoline::compiler::arm64
