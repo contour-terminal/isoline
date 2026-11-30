@@ -1248,9 +1248,11 @@ jobs:
           "UnwindExecuted.*,ControlFlowGuard.*,WindowsUnwind.*,FrameDescription.*,PlatformCodeMemory.*,CompiledModuleCode.*,Trampoline.*"
 
   # Windows arm64, natively: the native fault context and the vectored handler of the architecture the x64
-  # job does not build (P7 Task 13). Compile only: Windows arm64 is tier 2.
+  # job does not build (P7 Task 13), compiled; and the system's unwinder through the hand-encoded arm64
+  # probe's frames by their Windows arm64 unwind table (P7 Task 5), run. Windows arm64 is tier 2: no
+  # backend generates its code yet, so the unwind and code-memory cases are what runs.
   windows-arm64-compile:
-    name: Windows arm64 MSVC (compile)
+    name: Windows arm64 MSVC (compile, unwind)
     runs-on: windows-11-arm
     timeout-minutes: 120
     steps:
@@ -1263,6 +1265,10 @@ jobs:
         run: cmake --preset msvc-debug
       - name: Build
         run: cmake --build --preset msvc-debug --target isoline_test
+      - name: The system's unwinder through the arm64 probe's frames, and its table's encoding
+        run: >
+          out/msvc-debug/src/isoline/isoline_test
+          "UnwindExecuted.*,UnwindProbe.*,WindowsUnwind.*,FrameDescription.*,PlatformCodeMemory.*"
 
   clang-format:
     name: clang-format

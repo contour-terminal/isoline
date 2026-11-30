@@ -465,7 +465,8 @@ if(ISOLINE_TESTING)
     endif()
     # The compiled-code harness (execution/testing/CompileOne.hpp) and the platform's half of the page
     # protection the code memory tests read (execution/testing/PageProtection.hpp), one row per platform.
-    list(APPEND isolineTestSources execution/testing/CompileOne.cpp execution/testing/SentinelThunk.cpp)
+    list(APPEND isolineTestSources execution/testing/CompileOne.cpp execution/testing/SentinelThunk.cpp
+                                   execution/testing/UnwindProbeCode.cpp)
     if(ISOLINE_TARGET_WINDOWS)
         list(APPEND isolineTestSources execution/testing/PageProtectionWindows.cpp)
         set_source_files_properties(execution/testing/PageProtectionWindows.cpp
@@ -680,6 +681,7 @@ if(ISOLINE_TESTING)
         "TypeCanon"
         "TypeMatching"
         "UnwindExecuted"
+        "UnwindProbe"
         "UnwindRegistration"
         "Types"
         "ValidatedModule"

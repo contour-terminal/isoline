@@ -738,6 +738,7 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/optimization/BoundsChecks.cpp`: `EliminationRules`, one member function per StrategyElimination, no row struct: the elimination pass's rules, which only it calls
 - `compiler/x86_64/Selector.cpp`: `barrier`, not a table: the selection's per-block working copy of the last barrier position per fold rule, local to its walk
 - `execution/FaultHandler.cpp`: `InstallErrorTable`, one FaultHandlerError per InterceptionError, no row struct; read by the file's install() alone
+- `compiler/WindowsUnwind.cpp`: `WindowsUnwindFormats`, keyed by platform::Architecture; its rows name the file's per-architecture blob encoders, which only encodeWindowsUnwindInfo() reads
 <!-- source-local-tables:end -->
 
 `interpreter/Simd.cpp`'s `Evaluator` is a variant with one alternative per `SimdShape`, not a table;

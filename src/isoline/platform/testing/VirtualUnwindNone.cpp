@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// The row of every platform whose unwinder a test does not drive: POSIX registers no unwind tables, and
-// Windows arm64 waits on its encoding (P7 Task 5).
+// The row of every platform whose unwinder a test does not drive: POSIX, which registers no unwind tables.
 #include <cstddef>
 #include <cstdint>
 #include <vector>

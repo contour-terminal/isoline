@@ -282,10 +282,7 @@ namespace
         /// placed right after its code.
         [[nodiscard]] UnwindTable unwindTableOf(machine::CodeBuffer const& buffer) const
         {
-            auto const format = unwindTableFormatOf(_config.target);
-            // compile() refused an Unsupported target before generating its code.
-            Require(format != UnwindTableFormat::Unsupported);
-            if (format == UnwindTableFormat::None)
+            if (unwindTableFormatOf(_config.target) == UnwindTableFormat::None)
                 return {};
             auto const pad =
                 (UnwindTableAlignment - (buffer.offset() % UnwindTableAlignment)) % UnwindTableAlignment;
@@ -625,10 +622,6 @@ std::expected<CompiledCode, CompileError> Compiler::compileWith(validate::Valida
 {
     // Constant folding runs on host float arithmetic: the IEEE defaults, whatever the caller's environment.
     auto const environment = runtime::FloatEnvironmentScope { runtime::libraryRoundingMode() };
-    // A target whose unwind table cannot be written yet is refused before anything is generated: its code
-    // would run without the table the system's unwinder needs.
-    if (unwindTableFormatOf(_config.target) == UnwindTableFormat::Unsupported)
-        return std::unexpected { CompileError { .code = CompileErrorCode::UnsupportedTarget } };
     return ModuleCompile { _config, *_target, *_arena, *_cancellation, module, sealer }.run();
 }
 

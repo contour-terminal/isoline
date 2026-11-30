@@ -4,6 +4,8 @@
 #include <core/Assert.hpp>
 #include <core/Utils.hpp>
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -11,6 +13,8 @@
 #include <ranges>
 #include <span>
 #include <vector>
+
+#include <isoline/platform/UnwindRegistration.hpp>
 
 namespace isoline::compiler
 {
@@ -22,14 +26,6 @@ namespace
 
     /// One 16-bit UNWIND_CODE slot.
     using UnwindSlot = uint16_t;
-
-    /// The column of @p architecture in an UnwindOperationRow.
-    [[nodiscard]] std::optional<WindowsUnwindCode> const& columnOf(UnwindOperationRow const& row,
-                                                                   platform::Architecture architecture)
-    {
-        Require(architecture != platform::Architecture::Other);
-        return architecture == platform::Architecture::X64 ? row.windowsX64 : row.windowsArm64;
-    }
 
     /// The slots of @p record's code: its operation slot, then its operand, least significant half first.
     void appendCode(std::vector<UnwindSlot>& slots, UnwindRecord const& record, WindowsUnwindCode const& code)
@@ -58,10 +54,9 @@ namespace
             slots.push_back(static_cast<UnwindSlot>(operand >> 16));
     }
 
-    /// The UNWIND_INFO of @p frame, padded to a whole number of DWORDs.
-    [[nodiscard]] std::vector<std::byte> unwindInfoOf(platform::Architecture architecture,
-                                                      FrameDescription const& frame,
-                                                      std::span<UnwindRecord const> records)
+    /// The x64 UNWIND_INFO of @p frame, padded to a whole number of DWORDs.
+    [[nodiscard]] std::vector<std::byte> x64UnwindInfoOf(FrameDescription const& frame,
+                                                         std::span<UnwindRecord const> records)
     {
         Require(frame.prologueBytes <= std::numeric_limits<uint8_t>::max());
         auto framePointer = std::optional<UnwindRecord> {};
@@ -69,7 +64,7 @@ namespace
         // In reverse prologue order: the order an unwinder undoes them in.
         for (auto const& record: records | std::views::reverse)
         {
-            auto const& code = columnOf(unwindOperationRow(record.operation), architecture);
+            auto const& code = unwindOperationRow(record.operation).windowsX64;
             Require(code.has_value());
             if (record.operation == UnwindOperation::SetFramePointer)
             {
@@ -107,6 +102,136 @@ namespace
         for (auto const shift: { 0U, 8U, 16U, 24U })
             bytes.push_back(static_cast<std::byte>((value >> shift) & 0xffU));
     }
+
+    /// The bytes of one arm64 prologue instruction.
+    constexpr auto Arm64InstructionBytes = uint32_t { 4 };
+
+    /// The largest field of an .xdata header: Function Length, in instructions (18 bits).
+    constexpr auto MaximumArm64FunctionWords = (uint32_t { 1 } << 18) - 1;
+
+    /// The most code words the header's own field counts (5 bits); past it the extension word does.
+    constexpr auto MaximumArm64HeaderCodeWords = uint32_t { 31 };
+
+    /// The most code words an .xdata record holds (the extension word's 8 bits).
+    constexpr auto MaximumArm64CodeWords = uint32_t { 255 };
+
+    /// The value @p record puts into @p form's fields; none where it does not fit them.
+    [[nodiscard]] std::optional<uint32_t> arm64CodeOf(Arm64UnwindForm const& form, UnwindRecord const& record)
+    {
+        if (record.size % form.scale != 0 || record.size / form.scale < form.bias)
+            return std::nullopt;
+        auto const size = (record.size / form.scale) - form.bias;
+        if (size >= (uint64_t { 1 } << form.sizeBits))
+            return std::nullopt;
+        auto code = form.pattern | (size << form.sizeShift);
+        if (form.registerUse == Arm64RegisterUse::Field)
+        {
+            if (record.registerNumber < form.registerBase)
+                return std::nullopt;
+            auto const index = uint32_t { record.registerNumber } - form.registerBase;
+            if (index >= (uint32_t { 1 } << form.registerBits))
+                return std::nullopt;
+            code |= index << form.registerShift;
+        }
+        return code;
+    }
+
+    /// Appends @p record's arm64 code: the first of its forms it fits, big-endian.
+    void appendArm64Code(std::vector<std::byte>& codes, UnwindRecord const& record)
+    {
+        auto const& code = unwindOperationRow(record.operation).windowsArm64;
+        Require(code.has_value());
+        auto value = std::optional<uint32_t> {};
+        auto bytes = uint32_t { 0 };
+        for (auto const& form: std::span { code->forms }.first(code->formCount))
+        {
+            if (value)
+                break;
+            value = arm64CodeOf(form, record);
+            bytes = form.bytes;
+        }
+        // A form holds the record's register and size.
+        Require(value.has_value());
+        for (auto const index: std::views::iota(uint32_t { 0 }, bytes))
+            codes.push_back(static_cast<std::byte>((*value >> (8 * (bytes - 1 - index))) & 0xffU));
+    }
+
+    /// The arm64 .xdata record of @p frame: its header, no epilogue scope, and its codes, padded to a whole
+    /// number of words with nops.
+    [[nodiscard]] std::vector<std::byte> arm64UnwindInfoOf(FrameDescription const& frame,
+                                                           std::span<UnwindRecord const> records)
+    {
+        Require(frame.functionBytes % Arm64InstructionBytes == 0);
+        Require(frame.functionBytes / Arm64InstructionBytes <= MaximumArm64FunctionWords);
+        Require(frame.prologueBytes % Arm64InstructionBytes == 0);
+        auto codes = std::vector<std::byte> {};
+        if (frame.prologueBytes == 0 && !records.empty())
+        {
+            // Built before the range: a phantom prologue, which the leading end_c gives no instructions.
+            codes.push_back(Arm64UnwindEndChained);
+            for (auto const& record: records | std::views::reverse)
+            {
+                Require(record.prologueOffset == 0);
+                appendArm64Code(codes, record);
+            }
+        }
+        else
+        {
+            // One code per prologue instruction, the last one first (the order an unwinder undoes them in);
+            // a nop for an instruction no record names.
+            auto next = records.rbegin();
+            for (auto const instruction:
+                 std::views::iota(uint32_t { 0 }, frame.prologueBytes / Arm64InstructionBytes)
+                     | std::views::reverse)
+            {
+                auto const end = (instruction + 1) * Arm64InstructionBytes;
+                if (next != records.rend() && next->prologueOffset == end)
+                    appendArm64Code(codes, *next++);
+                else
+                    codes.push_back(Arm64UnwindNop);
+            }
+            // Every record named an instruction of the prologue, in ascending order.
+            Require(next == records.rend());
+        }
+        codes.push_back(Arm64UnwindEnd);
+        while (codes.size() % sizeof(uint32_t) != 0)
+            codes.push_back(Arm64UnwindNop);
+        auto const codeWords = static_cast<uint32_t>(codes.size() / sizeof(uint32_t));
+        Require(codeWords <= MaximumArm64CodeWords);
+        auto const functionWords = frame.functionBytes / Arm64InstructionBytes;
+        auto bytes = std::vector<std::byte> {};
+        // Vers 0, X 0 (no handler), E 0 and Epilog Count 0: no epilogue scopes.
+        if (codeWords <= MaximumArm64HeaderCodeWords)
+            appendWord(bytes, functionWords | (codeWords << 27));
+        else
+        {
+            appendWord(bytes, functionWords);
+            appendWord(bytes, codeWords << 16);
+        }
+        bytes.insert(bytes.end(), codes.begin(), codes.end());
+        return bytes;
+    }
+
+    /// One Windows architecture's format: its RUNTIME_FUNCTION and its unwind blob.
+    struct WindowsUnwindFormatRow
+    {
+        platform::Architecture architecture = platform::Architecture::X64; ///< The architecture.
+        /// Its blob of a frame and the frame's records.
+        std::vector<std::byte> (*blobOf)(FrameDescription const&, std::span<UnwindRecord const>) = nullptr;
+    };
+
+    /// Every Windows architecture's format.
+    constexpr auto WindowsUnwindFormats = std::to_array<WindowsUnwindFormatRow>({
+        { .architecture = platform::Architecture::X64, .blobOf = &x64UnwindInfoOf },
+        { .architecture = platform::Architecture::Arm64, .blobOf = &arm64UnwindInfoOf },
+    });
+
+    /// Writes @p value at @p offset of @p bytes, least significant byte first.
+    void putWord(std::span<std::byte> bytes, uint32_t offset, uint32_t value)
+    {
+        for (auto const index: std::views::iota(uint32_t { 0 }, uint32_t { 4 }))
+            bytes[offset + index] = static_cast<std::byte>((value >> (8 * index)) & 0xffU);
+    }
 } // namespace
 
 std::vector<std::byte> encodeWindowsUnwindInfo(platform::Architecture architecture,
@@ -115,6 +240,10 @@ std::vector<std::byte> encodeWindowsUnwindInfo(platform::Architecture architectu
                                                uint32_t tableOffset)
 {
     Require(tableOffset % UnwindTableAlignment == 0);
+    auto const format =
+        std::ranges::find(WindowsUnwindFormats, architecture, &WindowsUnwindFormatRow::architecture);
+    Require(format != WindowsUnwindFormats.end());
+    auto const entry = platform::functionEntryLayoutOf(architecture);
     auto blobs = std::vector<std::byte> {};
     auto blobOffsets = std::vector<uint32_t> {};
     blobOffsets.reserve(frames.size());
@@ -125,21 +254,23 @@ std::vector<std::byte> encodeWindowsUnwindInfo(platform::Architecture architectu
         previousEnd = uint64_t { frame.functionOffset } + frame.functionBytes;
         Require(uint64_t { frame.firstRecord } + frame.recordCount <= records.size());
         blobOffsets.push_back(static_cast<uint32_t>(blobs.size()));
-        auto const info =
-            unwindInfoOf(architecture, frame, records.subspan(frame.firstRecord, frame.recordCount));
+        auto const info = format->blobOf(frame, records.subspan(frame.firstRecord, frame.recordCount));
         blobs.insert(blobs.end(), info.begin(), info.end());
     }
-    auto const entriesBytes = uint64_t { RuntimeFunctionBytes } * frames.size();
+    auto const entriesBytes = uint64_t { entry.bytes } * frames.size();
     Require(uint64_t { tableOffset } + entriesBytes + blobs.size() <= std::numeric_limits<uint32_t>::max());
-    auto bytes = std::vector<std::byte> {};
-    bytes.reserve(static_cast<std::size_t>(entriesBytes) + blobs.size());
+    auto bytes = std::vector<std::byte>(static_cast<std::size_t>(entriesBytes));
     for (auto const [index, frame]: core::views::enumerate(frames))
     {
-        appendWord(bytes, frame.functionOffset);
-        appendWord(bytes, frame.functionOffset + frame.functionBytes);
-        appendWord(bytes,
-                   tableOffset + static_cast<uint32_t>(entriesBytes)
-                       + blobOffsets[static_cast<std::size_t>(index)]);
+        auto const at =
+            std::span { bytes }.subspan(static_cast<std::size_t>(index) * entry.bytes, entry.bytes);
+        putWord(at, 0, frame.functionOffset);
+        if (entry.endAddressOffset)
+            putWord(at, *entry.endAddressOffset, frame.functionOffset + frame.functionBytes);
+        putWord(at,
+                entry.unwindDataOffset,
+                tableOffset + static_cast<uint32_t>(entriesBytes)
+                    + blobOffsets[static_cast<std::size_t>(index)]);
     }
     bytes.insert(bytes.end(), blobs.begin(), blobs.end());
     return bytes;
