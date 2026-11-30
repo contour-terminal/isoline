@@ -24,13 +24,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
-        run: |
-          wget -q https://apt.llvm.org/llvm.sh
-          chmod +x llvm.sh
-          sudo ./llvm.sh "$LLVM_VERSION"
-          sudo apt-get install -qy ninja-build
+        uses: ./.github/actions/install-llvm
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          packages: ninja-build
       - name: Fetch the pinned wasm-tools and Wasmtime
         # A failed fetch fails the step: the replay never runs without its oracle by accident.
         run: |
@@ -49,7 +48,7 @@ jobs:
           echo "key=differential-corpus-$key" >> "$GITHUB_OUTPUT"
       - name: Restore the differential corpus
         id: corpus
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: out/corpus/differential
           key: ${{ steps.corpus-key.outputs.key }}
