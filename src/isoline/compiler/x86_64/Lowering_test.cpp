@@ -1094,6 +1094,60 @@ TEST_CASE("Lowering.allocatorMovesTakeTheirForms")
             .has_value());
 }
 
+TEST_CASE("Lowering.selfCopiesOfAWholeRegisterAreNotEncoded")
+{
+    // A two-address copy whose source and destination the allocator put in one register: mov r64, r64 and
+    // movaps x, x change nothing and are left out; mov r32, r32 onto itself clears the upper half and stays,
+    // as do copies between two registers. The function encodes as the one without the left-out copies.
+    using isoline::compiler::machine::MachineOperand;
+    struct Copy
+    {
+        Mnemonic mnemonic;   ///< The copy.
+        MachineOperand to;   ///< Its destination.
+        MachineOperand from; ///< Its source.
+        bool encoded;        ///< Whether it is encoded.
+    };
+    auto const copies = std::to_array<Copy>({
+        { Mnemonic::Mov64RR,
+          x64::physicalOperand(x64::Gpr::Rdi),
+          x64::physicalOperand(x64::Gpr::Rdi),
+          false },
+        { Mnemonic::MovapsRR,
+          x64::physicalOperand(x64::Xmm::Xmm3),
+          x64::physicalOperand(x64::Xmm::Xmm3),
+          false },
+        { Mnemonic::Mov32RR, x64::physicalOperand(x64::Gpr::Rax), x64::physicalOperand(x64::Gpr::Rax), true },
+        { Mnemonic::Mov64RR, x64::physicalOperand(x64::Gpr::Rcx), x64::physicalOperand(x64::Gpr::Rax), true },
+        { Mnemonic::MovapsRR,
+          x64::physicalOperand(x64::Xmm::Xmm1),
+          x64::physicalOperand(x64::Xmm::Xmm0),
+          true },
+    });
+    auto const encodedNames = [&](bool onlyEncoded) {
+        auto harness = EncodeHarness {};
+        for (auto const& copy: copies)
+            if (copy.encoded || !onlyEncoded)
+                std::ignore = harness.function.append(
+                    harness.block, x64::opcodeOf(copy.mnemonic), std::array { copy.to, copy.from });
+        std::ignore = harness.function.append(harness.block, x64::opcodeOf(x64::Pseudo::Return), {});
+        auto const encoded = x64::encodeFunction(harness.function,
+                                                 harness.frame,
+                                                 systemV(),
+                                                 harness.labels,
+                                                 harness.buffer,
+                                                 running,
+                                                 &harness.trace,
+                                                 harness.memory);
+        REQUIRE(encoded.has_value());
+        return std::pair { harness.names(), harness.buffer.offset() };
+    };
+    auto const all = encodedNames(false);
+    auto const kept = encodedNames(true);
+    INFO(joined(all.first));
+    CHECK(all == kept);
+    CHECK(findRun(all.first, Names { "Mov32RR", "Mov64RR", "MovapsRR" }).has_value());
+}
+
 TEST_CASE("Lowering.dispatchedCallsReserveTheHostCallsArea")
 {
     // A dispatched call may reach an import through its host-call path, which calls CallHost under the host

@@ -4,13 +4,16 @@
 #include <core/Assert.hpp>
 #include <core/Utils.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <memory_resource>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string_view>
 #include <utility>
+#include <variant>
 
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
@@ -175,6 +178,20 @@ namespace
             assembler.emit(Mnemonic::Pop64M, { slotOperand(move.to) });
         }
     }
+    /// The copies of a whole register: one whose source is its destination changes nothing, so it is not
+    /// encoded. Mov32RR is not one: it clears the upper half, which a 32-bit value may rely on.
+    constexpr auto WholeRegisterCopies = std::to_array<Mnemonic>({ Mnemonic::Mov64RR, Mnemonic::MovapsRR });
+
+    /// Whether @p mnemonic with @p operands copies a whole register onto itself.
+    [[nodiscard]] bool isSelfCopy(Mnemonic mnemonic,
+                                  std::span<machine::MachineOperand const> operands) noexcept
+    {
+        if (!std::ranges::contains(WholeRegisterCopies, mnemonic) || operands.size() < 2)
+            return false;
+        auto const* to = std::get_if<machine::RegisterOperand>(&operands.front());
+        auto const* from = std::get_if<machine::RegisterOperand>(&operands[1]);
+        return to != nullptr && from != nullptr && to->name == from->name;
+    }
 } // namespace
 
 std::expected<void, CompileError> encodeFunction(machine::MachineFunction const& function,
@@ -231,6 +248,8 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
             // A jump to the next block in the layout falls through.
             if (*mnemonic == Mnemonic::Jmp && next
                 && std::get<machine::LabelOperand>(operands[0]).block == *next)
+                continue;
+            if (isSelfCopy(*mnemonic, operands))
                 continue;
             assembler.emit(*mnemonic, operands.first(formRow(encodingRow(*mnemonic).form).count));
         }
