@@ -62,7 +62,7 @@ namespace
     {
         DescriptorType type;                     ///< What it must be.
         KeyError wrongType;                      ///< The refusal where it is something else.
-        std::optional<std::uint64_t> size;       ///< The size it must have, where one is required.
+        std::uint64_t size;                      ///< The size it must have.
         std::span<OpenRefusal const> openErrors; ///< How a failed open of it is refused; Unreadable else.
     };
 
@@ -143,7 +143,7 @@ namespace
             co_return refuse(rule.wrongType, path);
         if (auto const refusal = detail::accessRefusalOf(stat->access))
             co_return refuse(keyErrorOf(*refusal), path);
-        if (rule.size && stat->size != *rule.size)
+        if (stat->size != rule.size)
             co_return refuse(KeyError::WrongSize, path);
         co_return std::expected<void, KeyFailure> {};
     }
