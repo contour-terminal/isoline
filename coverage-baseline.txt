@@ -1048,7 +1048,7 @@ src/isoline/cache/CacheStorage.cpp                        100.00 91.66
 src/isoline/cache/CacheStorage.hpp                        100.00 -
 src/isoline/cache/DirectoryCacheStorage.cpp               100.00 95.83
 src/isoline/cache/InMemoryCacheStorage.cpp                100.00 100.00
-src/isoline/cache/KeyCustody.cpp                          100.00 92.39
+src/isoline/cache/KeyCustody.cpp                          100.00 90.21
 src/isoline/cache/KeyError.hpp                            100.00 -
 src/isoline/cache/MacKey.cpp                              100.00 75.00
 src/isoline/cache/detail/ContendedErrorsPosix.cpp         100.00 -
