@@ -78,22 +78,18 @@ namespace
         for (auto const [index, function]: core::views::enumerate(module.code))
             if (auto const instruction = firstGarbageCollectionInstruction(function.body))
                 return refusal(importedFunctions + static_cast<uint32_t>(index), *instruction);
-        auto expressions = std::vector<std::span<binary::Instruction const>> {};
-        for (auto const& global: module.globals)
-            expressions.emplace_back(global.init);
-        for (auto const& table: module.tables)
-            expressions.emplace_back(table.init);
-        for (auto const& segment: module.elements)
-        {
-            expressions.emplace_back(segment.offset);
-            if (auto const* items = std::get_if<std::vector<binary::ConstExpr>>(&segment.items))
-                expressions.insert(expressions.end(), items->begin(), items->end());
-        }
-        for (auto const& segment: module.data)
-            expressions.emplace_back(segment.offset);
-        if (std::ranges::any_of(expressions, [](std::span<binary::Instruction const> expression) {
-                return firstGarbageCollectionInstruction(expression).has_value();
-            }))
+        auto const holdsOne = [](binary::ConstExpr const& expression) {
+            return firstGarbageCollectionInstruction(expression).has_value();
+        };
+        // A segment's offset is an i32 or an i64, which no GC constant instruction makes: a valid module
+        // holds them in initializers and element items only.
+        auto const itemsHoldOne = [&holdsOne](binary::ElementSegment const& segment) {
+            auto const* items = std::get_if<std::vector<binary::ConstExpr>>(&segment.items);
+            return items != nullptr && std::ranges::any_of(*items, holdsOne);
+        };
+        if (std::ranges::any_of(module.globals, holdsOne, &binary::Global::init)
+            || std::ranges::any_of(module.tables, holdsOne, &binary::Table::init)
+            || std::ranges::any_of(module.elements, itemsHoldOne))
             return refusal(NoFunction, NoInstruction);
         return {};
     }

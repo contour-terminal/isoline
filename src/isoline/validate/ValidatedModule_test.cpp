@@ -168,6 +168,13 @@ TEST_CASE("ValidatedModule.refusesGarbageCollectionInstructionsUntilEnginesRunTh
         refusal(segment)
         == ValidationError { ValidationErrorCode::UnsupportedGarbageCollection, NoFunction, NoInstruction });
 
+    auto table = module();
+    table.table(isoline::binary::TableType { .element = anyRef, .limits = { .min = 1, .max = std::nullopt } },
+                { 0x41, 0x00, 0xFB, 0x1C });
+    CHECK(
+        refusal(table)
+        == ValidationError { ValidationErrorCode::UnsupportedGarbageCollection, NoFunction, NoInstruction });
+
     // An invalid module is refused as invalid first.
     auto invalid = module();
     invalid.function(1, {}, { 0xFB, 0x01, 0x00 });
