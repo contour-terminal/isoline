@@ -137,7 +137,7 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
         auto passContext =
             optimization::PassContext { .module = module,
                                         .config = config,
-                                        .cancellation = cancellation,
+                                        .interruption = interruption,
                                         .memory = selected->translated->memory,
                                         .verification = optimization::Verification::AfterEachPass,
                                         .codeIndex = options.translation.codeIndex,

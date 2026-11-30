@@ -31,6 +31,7 @@
 #include <isoline/compiler/machine/FrameRule.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/testing/FakeTarget.hpp>
+#include <isoline/compiler/machine/testing/ForwardingTarget.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/registerallocation/testing/AssignmentChecker.hpp>
 #include <isoline/compiler/testing/AllocationArena.hpp>
@@ -1567,87 +1568,40 @@ TEST_CASE("LinearScan.randomFunctionsCheck")
 namespace
 {
 
-/// A target that forwards to a FakeTarget, for test targets that change one answer of it.
-class ForwardingTarget: public isoline::compiler::machine::ITarget
+/// The FakeTarget a FakeForwardingTarget forwards to: its first base, so constructed before the forwarding.
+struct HeldFake
+{
+    FakeTarget fake {}; ///< The target forwarded to.
+};
+
+/// A target that forwards to a FakeTarget of its own, for test targets that change one answer of it. It
+/// forwards to its own member, so it is neither copied nor moved.
+class FakeForwardingTarget: private HeldFake, public isoline::compiler::machine::testing::ForwardingTarget
 {
   public:
-    [[nodiscard]] isoline::compiler::machine::TargetDescription const& description() const noexcept override
-    {
-        return _fake.description();
-    }
-    [[nodiscard]] FrameRule frameRule() const noexcept override { return _fake.frameRule(); }
-    [[nodiscard]] isoline::compiler::machine::StackRule stackRule() const noexcept override
-    {
-        return _fake.stackRule();
-    }
-    [[nodiscard]] isoline::compiler::machine::ConventionRow const& conventionRow(
-        isoline::compiler::machine::Convention convention) const override
-    {
-        return _fake.conventionRow(convention);
-    }
-    [[nodiscard]] std::span<PhysicalRegister const> allocatable(
-        RegisterClass registerClass) const noexcept override
-    {
-        return _fake.allocatable(registerClass);
-    }
-    [[nodiscard]] std::span<isoline::compiler::machine::OperandConstraint const> constraints(
-        uint16_t machineOpcode) const override
-    {
-        return _fake.constraints(machineOpcode);
-    }
-    [[nodiscard]] bool copiesRegister(uint16_t machineOpcode) const noexcept override
-    {
-        return _fake.copiesRegister(machineOpcode);
-    }
-    [[nodiscard]] std::expected<MachineFunction, CompileError> select(
-        isoline::compiler::intermediate::Function const& function,
-        isoline::compiler::machine::SelectionContext const& context) const override
-    {
-        return _fake.select(function, context);
-    }
-    [[nodiscard]] std::expected<void, CompileError> encode(
-        MachineFunction const& function,
-        FrameLayout const& frame,
-        isoline::compiler::machine::ModuleLabels const& labels,
-        isoline::compiler::machine::CodeBuffer& buffer,
-        isoline::compiler::intermediate::IInterruption const& interruption) const override
-    {
-        return _fake.encode(function, frame, labels, buffer, interruption);
-    }
-    void emitEntryAdapter(isoline::binary::FuncType const& type,
-                          isoline::compiler::machine::CodeBuffer& buffer) const override
-    {
-        _fake.emitEntryAdapter(type, buffer);
-    }
-    [[nodiscard]] uint64_t entryAdapterAreaBytes(isoline::binary::FuncType const& type) const override
-    {
-        return _fake.entryAdapterAreaBytes(type);
-    }
-    void emitEntryTrampoline(isoline::compiler::machine::CodeBuffer& buffer,
-                             isoline::compiler::machine::CodeLabel trapExit) const override
-    {
-        _fake.emitEntryTrampoline(buffer, trapExit);
-    }
-
-  private:
-    FakeTarget _fake {};
+    FakeForwardingTarget() noexcept: isoline::compiler::machine::testing::ForwardingTarget { fake } {}
+    FakeForwardingTarget(FakeForwardingTarget const&) = delete;
+    FakeForwardingTarget(FakeForwardingTarget&&) = delete;
+    FakeForwardingTarget& operator=(FakeForwardingTarget const&) = delete;
+    FakeForwardingTarget& operator=(FakeForwardingTarget&&) = delete;
+    ~FakeForwardingTarget() override = default;
 };
 
 /// FakeTarget without Float registers: a target bug the allocator refuses rather than trusts.
-class NoFloatTarget final: public ForwardingTarget
+class NoFloatTarget final: public FakeForwardingTarget
 {
   public:
     [[nodiscard]] std::span<PhysicalRegister const> allocatable(
         RegisterClass registerClass) const noexcept override
     {
         return registerClass == RegisterClass::Float ? std::span<PhysicalRegister const> {}
-                                                     : ForwardingTarget::allocatable(registerClass);
+                                                     : FakeForwardingTarget::allocatable(registerClass);
     }
 };
 
 /// FakeTarget that cancels @p cancellation at the scan's @p after-th placement: the scan asks for the
 /// registers of each child it places, and nothing before the scan does.
-class CancellingTarget final: public ForwardingTarget
+class CancellingTarget final: public FakeForwardingTarget
 {
   public:
     CancellingTarget(CompileCancellation& cancellation, uint32_t after) noexcept:
@@ -1660,7 +1614,7 @@ class CancellingTarget final: public ForwardingTarget
     {
         if (++_asked == _after)
             _cancellation->cancel();
-        return ForwardingTarget::allocatable(registerClass);
+        return FakeForwardingTarget::allocatable(registerClass);
     }
 
     [[nodiscard]] uint32_t asked() const noexcept { return _asked; }
@@ -2128,6 +2082,24 @@ TEST_CASE("LinearScan.aCopysSourceTakesTheRegisterItsCopyGoesTo")
     for (auto const instruction: std::views::iota(uint32_t { 0 }, f.instructionCount()))
         moves += f.movesBefore(instruction).size();
     CHECK(moves == 0);
+}
+
+TEST_CASE("LinearScan.aCopyOfAnImmediatePairsNothing")
+{
+    // A copy opcode whose source is not a register (the verifier reads no row at an immediate's position)
+    // gives its result no partner to share a register with: it allocates as a constant would.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto copy = uint32_t { 0 };
+    auto const allocation = allocateAndCheck(
+        [&](Builder& b) {
+            auto& f = b.function();
+            auto const block = f.createBlock(Hotness::Normal);
+            auto const copied = b.general();
+            copy = b.append(block, FakeOpcode::Copy, { def(f, copied), Immediate { 7 } });
+            b.ret(block, copied);
+        },
+        memory);
+    CHECK(nameOf(allocation.after, copy, 0) == generalRegister(0));
 }
 
 TEST_CASE("LinearScan.keepsNothingInACallerSavedRegisterAcrossAPoll")

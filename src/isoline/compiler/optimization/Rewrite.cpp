@@ -17,6 +17,7 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
+#include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/meta/Check.hpp>
 
@@ -48,20 +49,16 @@ namespace
     }
 } // namespace
 
-CancellationPoll::CancellationPoll(PassContext const& context) noexcept: _context { &context }
+CancellationPoll::CancellationPoll(PassContext const& context) noexcept:
+    _codeIndex { context.codeIndex }, _poll { &context.interruption }
 {
 }
 
 PassOutcome CancellationPoll::step(uint64_t units) noexcept
 {
-    _sinceLastLook += units;
-    if (_sinceLastLook < CancellationInterval)
+    if (_poll.take(units) == intermediate::WalkControl::Continue)
         return {};
-    _sinceLastLook = 0;
-    if (_context->cancellation.poll() == CancellationState::Cancelled)
-        return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled,
-                                                .function = _context->codeIndex } };
-    return {};
+    return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled, .function = _codeIndex } };
 }
 
 Substitution::Substitution(uint32_t valueCount, std::pmr::memory_resource& memory): _next { &memory }
