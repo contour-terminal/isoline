@@ -176,6 +176,51 @@ namespace
         return (module.*Field).has_value();
     }
 
+    /// Writes a struct field's or an array element's type: its storage type, then its mutability.
+    void writeFieldType(Bytes& out, FieldType const& field)
+    {
+        if (field.storage.packed == PackedType::None)
+            writeValueType(out, field.storage.value);
+        else
+            // Every packed type has a row (Encodings.hpp).
+            writeByte(
+                out,
+                std::ranges::find(PackedTypeEncodings, field.storage.packed, &PackedTypeEncoding::packed)
+                    ->byte);
+        writeByte(out, field.mutability == Mutability::Var ? MutableGlobal : ImmutableGlobal);
+    }
+
+    /// Writes a type of the type section: a final type without a supertype in the short form, its
+    /// composite type alone; any other with its finality and supertype first.
+    void writeSubType(Bytes& out, SubType const& type)
+    {
+        if (type.finality != Finality::Final || type.supertype)
+        {
+            writeByte(out, type.finality == Finality::Final ? FinalSubTypeForm : OpenSubTypeForm);
+            writeLength(out, type.supertype ? 1 : 0);
+            if (type.supertype)
+                writeUnsigned(out, *type.supertype);
+        }
+        if (auto const* const function = std::get_if<FuncType>(&type.composite))
+        {
+            writeByte(out, FuncTypeForm);
+            writeValueTypes(out, function->params);
+            writeValueTypes(out, function->results);
+        }
+        else if (auto const* const structure = std::get_if<StructType>(&type.composite))
+        {
+            writeByte(out, StructTypeForm);
+            writeVector(out, std::span { structure->fields }, [&](FieldType const& field) {
+                writeFieldType(out, field);
+            });
+        }
+        else
+        {
+            writeByte(out, ArrayTypeForm);
+            writeFieldType(out, std::get<ArrayType>(type.composite).element);
+        }
+    }
+
     /// Encodes one module front to back, as decodeModule reads it.
     class ModuleEncoder
     {
@@ -665,12 +710,22 @@ namespace
 
     void ModuleEncoder::typeSection(Bytes& out) const
     {
-        writeVector(out, std::span { _module.types }, [&](SubType const& entry) {
-            auto const* const type = asFuncType(entry);
-            Require(type != nullptr);
-            writeByte(out, FuncTypeForm);
-            writeValueTypes(out, type->params);
-            writeValueTypes(out, type->results);
+        // One entry per recursion group, a group of one in the short form; a module that names no groups
+        // has every type in a group of its own.
+        auto groups = _module.recursionGroups;
+        if (groups.empty())
+            for (auto const index:
+                 std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(_module.types.size())))
+                groups.push_back(RecursionGroup { .first = index, .count = 1 });
+        writeVector(out, std::span<RecursionGroup const> { groups }, [&](RecursionGroup const& group) {
+            Require(uint64_t { group.first } + group.count <= _module.types.size());
+            if (group.count != 1)
+            {
+                writeByte(out, RecursionGroupForm);
+                writeLength(out, group.count);
+            }
+            for (auto const& type: std::span { _module.types }.subspan(group.first, group.count))
+                writeSubType(out, type);
         });
     }
 

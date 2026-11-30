@@ -40,11 +40,11 @@ struct HeapRow
 /// (function) types beneath it and nofunc at the bottom, extern over noextern, exn over noexn, any
 /// over GC's abstract heaps and none; and bot beneath them all, which belongs to none and is its own
 /// row's top and bottom. A concrete type's bottom is its composite kind's, a function's: no other kind
-/// of type is ranked yet. A heap is a subtype of another of its own hierarchy when they are equal, the other
-/// is the top, or it is the bottom; two concrete types when they are equivalent; bot of every heap. Which
-/// abstract heap of any lies below which (i31, struct and array below eq), and the hierarchy of a concrete
-/// struct or array type, are not rows yet: no module can name them until GC decodes, and until then an
-/// abstract heap is a subtype of itself, any and bot only.
+/// of type is ranked yet. A heap is a subtype of another of its own hierarchy when they are equal, the other is
+/// the top, or it is the bottom; two concrete types when they are equivalent; bot of every heap.
+/// Which abstract heap of any lies below which (i31, struct and array below eq), and the hierarchy of
+/// a concrete struct or array type, are not rows yet: no module can name them until GC decodes. Until
+/// then an abstract heap's supertypes are itself and any, and its subtypes itself, none and bot.
 inline constexpr auto HeapTable = std::to_array<HeapRow>({
     { .kind = binary::AbstractHeapType::Func,
       .top = binary::AbstractHeapType::Func,

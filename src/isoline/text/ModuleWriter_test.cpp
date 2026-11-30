@@ -57,6 +57,7 @@ using isoline::binary::NameKind;
 using isoline::binary::NameSection;
 using isoline::binary::NameSectionName;
 using isoline::binary::Opcode;
+using isoline::binary::RecursionGroup;
 using isoline::binary::SectionAnchor;
 using isoline::binary::SegmentMode;
 using isoline::binary::SubType;
@@ -161,6 +162,7 @@ Module oneFunction(std::vector<Instruction> body)
 {
     auto module = Module {};
     module.types.push_back(SubType { .composite = FuncType {} });
+    module.recursionGroups.push_back(RecursionGroup { .first = 0, .count = 1 });
     module.functions.push_back(0);
     body.push_back(Instruction { .opcode = Opcode::End });
     module.code.push_back(functionOf(std::move(body)));
@@ -339,6 +341,7 @@ TEST_CASE("ModuleWriter.awkwardNamesRoundTrip")
     // identifier but the first, so the text holds `$f`, `$"a b"`, `$"q\""` and `(@name …)` for the others.
     auto module = Module {};
     module.types.push_back(SubType { .composite = FuncType {} });
+    module.recursionGroups.push_back(RecursionGroup { .first = 0, .count = 1 });
     for ([[maybe_unused]] auto const index: std::views::iota(0, 5))
     {
         module.functions.push_back(0);
@@ -494,6 +497,7 @@ TEST_CASE("ModuleWriter.unsynthesizableSectionsStayRaw")
     // if after the locals declaration (one byte) and its local.get (two).
     auto hinted = Module {};
     hinted.types.push_back(SubType { .composite = FuncType { .params = { I32 }, .results = {} } });
+    hinted.recursionGroups.push_back(RecursionGroup { .first = 0, .count = 1 });
     hinted.functions.push_back(0);
     hinted.code.push_back(functionOf({ Instruction { .opcode = Opcode::LocalGet },
                                        Instruction { .opcode = Opcode::If },
@@ -825,4 +829,46 @@ TEST_CASE("ModuleWriter.constantExpressionsKeepNoSideTables")
     auto const text = written(module);
     INFO(text);
     CHECK(text.contains("(global i32 try_table br_table 0)"));
+}
+
+TEST_CASE("ModuleWriter.writesGarbageCollectionTypes")
+{
+    using isoline::binary::ArrayType;
+    using isoline::binary::FieldType;
+    using isoline::binary::Finality;
+    using isoline::binary::Mutability;
+    using isoline::binary::PackedType;
+    using isoline::binary::StructType;
+    auto module = Module {};
+    module.types = {
+        SubType { .composite = StructType { .fields = {
+                                                FieldType { .storage = { .packed = PackedType::None, .value = I32 },
+                                                            .mutability = Mutability::Var },
+                                                FieldType { .storage = { .packed = PackedType::I8, .value = {} },
+                                                            .mutability = Mutability::Const },
+                                            } } },
+        SubType { .composite = ArrayType { .element = FieldType { .storage = { .packed = PackedType::I16,
+                                                                                .value = {} },
+                                                                   .mutability = Mutability::Var } } },
+        SubType { .finality = Finality::Open, .supertype = std::nullopt, .composite = FuncType {} },
+        SubType { .finality = Finality::Final, .supertype = 0, .composite = StructType {} },
+    };
+    module.recursionGroups = {
+        RecursionGroup { .first = 0, .count = 2 },
+        RecursionGroup { .first = 2, .count = 1 },
+        RecursionGroup { .first = 3, .count = 1 },
+    };
+    // A function whose type is the struct type, as no valid module has: written, not refused.
+    module.functions.push_back(0);
+    module.code.push_back(functionOf({ Instruction { .opcode = Opcode::End } }));
+    auto const text = written(module);
+    INFO(text);
+    CHECK(text.contains("(rec\n"));
+    CHECK(text.contains("(type (struct (field (mut i32)) (field i8)))\n"));
+    CHECK(text.contains("(type (array (mut i16)))\n"));
+    CHECK(text.contains("(type (sub (func)))\n"));
+    CHECK(text.contains("(type (sub final 0 (struct)))\n"));
+    CHECK(text.contains("(func (type 0)\n"));
+    CHECK(text.find("(rec\n") < text.find("(type (array"));
+    CHECK(text.find("(type (array") < text.find("(type (sub (func"));
 }

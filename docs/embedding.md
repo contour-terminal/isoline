@@ -311,7 +311,8 @@ module's does not: its globals are bounded only by the decoder's limits, so an e
 globals on a guest's behalf bounds them itself. Types are in store form. A type the host may not
 define is refused, with nothing added, as `InvalidType`: `ConcreteTypeIndex` when it names a concrete
 type index (only a module's own types may), `BottomHeap` when it names the bot heap (the validator's
-own type, which no module may declare), `PageSize` for a memory whose page size custom-page-sizes
+own type, which no module may declare), `GarbageCollectionHeap` when it names a heap of GC's any
+hierarchy (any, eq, i31, struct, array, none; no store holds such values yet), `PageSize` for a memory whose page size custom-page-sizes
 does not admit (1 byte and 64 KiB are the two it does). Each define adds its entity in one step that
 leaves the store unchanged when the host runs out of memory, which is then `HostMemoryExhausted`; a
 memory's bytes and a table's elements are allocated before that step, and their exhaustion is

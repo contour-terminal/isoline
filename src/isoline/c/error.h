@@ -115,6 +115,8 @@ enum isoline_invalid_type_detail_enum
     ISOLINE_INVALID_TYPE_BOTTOM_HEAP = 3,
     /** A table's element type is not a reference type. */
     ISOLINE_INVALID_TYPE_NON_REFERENCE_ELEMENT = 4,
+    /** The type names a heap of GC's any hierarchy, whose values no store holds yet. */
+    ISOLINE_INVALID_TYPE_GARBAGE_COLLECTION_HEAP = 5,
 };
 
 #if defined(__cplusplus)

@@ -949,6 +949,30 @@ TEST_CASE("Externs.defineRefusesInvalidTypes", "[api]")
     CHECK(errorOf(store.defineGlobal(GlobalType { .type = bottom, .mutability = Mutability::Const },
                                      Value { nullFunc() }))
           == bottomHeap);
+    // The heaps of GC's any hierarchy hold values no store holds yet: no host entity may have one.
+    auto const garbageCollectionHeap =
+        DefineError { InvalidType { .reason = InvalidTypeReason::GarbageCollectionHeap } };
+    for (auto const heap: { AbstractHeapType::Any,
+                            AbstractHeapType::Eq,
+                            AbstractHeapType::I31,
+                            AbstractHeapType::Struct,
+                            AbstractHeapType::Array,
+                            AbstractHeapType::None })
+    {
+        CAPTURE(heap);
+        auto const reference = isoline::binary::ValueType { .kind = isoline::binary::ValueKind::Ref,
+                                                            .nullable = isoline::binary::Nullable::Yes,
+                                                            .heap = { .kind = heap, .typeIndex = 0 } };
+        CHECK(errorOf(store.define(FuncType { .params = { reference }, .results = {} }, host))
+              == garbageCollectionHeap);
+        CHECK(errorOf(store.define(FuncType { .params = {}, .results = { reference } }, host))
+              == garbageCollectionHeap);
+        CHECK(errorOf(store.defineTable(TableType { .element = reference, .limits = atLeast(0) }, nullFunc()))
+              == garbageCollectionHeap);
+        CHECK(errorOf(store.defineGlobal(GlobalType { .type = reference, .mutability = Mutability::Const },
+                                         Value { nullFunc() }))
+              == garbageCollectionHeap);
+    }
     // A table holds references: an element type of numbers is no table's, whatever init it is given.
     auto const nonReference =
         DefineError { InvalidType { .reason = InvalidTypeReason::NonReferenceElement } };

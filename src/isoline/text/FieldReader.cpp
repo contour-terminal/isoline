@@ -569,7 +569,9 @@ std::expected<uint32_t, TextError> FieldReader::paramCountOf(TypeUse const& use)
         return std::unexpected { TextError { TextErrorCode::UnknownIdentifier,
                                              _tree.positionOf(use.explicitNode),
                                              "type " + std::to_string(use.explicitIndex) } };
-    return static_cast<uint32_t>(_module.funcType(use.explicitIndex).params.size());
+    // A struct or array type has no params; the validator refuses the use (NonFunctionType).
+    auto const* const function = binary::asFuncType(_module.types[use.explicitIndex]);
+    return function == nullptr ? 0 : static_cast<uint32_t>(function->params.size());
 }
 
 std::expected<uint32_t, TextError> FieldReader::resolve(TypeUse const& use)
@@ -582,7 +584,9 @@ std::expected<uint32_t, TextError> FieldReader::resolve(TypeUse const& use)
         return std::unexpected { TextError { TextErrorCode::UnknownIdentifier,
                                              _tree.positionOf(use.explicitNode),
                                              "type " + std::to_string(use.explicitIndex) } };
-    if (_module.funcType(use.explicitIndex) != use.inlineType)
+    // No struct or array type equals an inline function type.
+    if (auto const* const function = binary::asFuncType(_module.types[use.explicitIndex]);
+        function == nullptr || *function != use.inlineType)
         return std::unexpected { TextError { TextErrorCode::InlineFunctionType,
                                              _tree.positionOf(use.explicitNode) } };
     return use.explicitIndex;

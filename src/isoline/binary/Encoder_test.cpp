@@ -618,3 +618,44 @@ TEST_CASE("Encoder.maxBytes", "[Encoder]")
     CHECK(encodeModule(custom, customBytes.size()).has_value());
     CHECK_FALSE(encodeModule(custom, customBytes.size() - 1).has_value());
 }
+
+TEST_CASE("Encoder.writesGarbageCollectionTypes", "[Encoder]")
+{
+    // (rec (type (struct (field (mut i32)) (field i8))) (type (array (mut i16))))
+    // (type (sub (func))) (type (sub final 0 (struct)))
+    using isoline::binary::ArrayType;
+    using isoline::binary::FieldType;
+    using isoline::binary::Finality;
+    using isoline::binary::Mutability;
+    using isoline::binary::PackedType;
+    using isoline::binary::RecursionGroup;
+    using isoline::binary::StructType;
+    auto module = Module {};
+    module.types = {
+        SubType { .composite = StructType { .fields = {
+                                                FieldType { .storage = { .packed = PackedType::None,
+                                                                         .value = isoline::binary::I32 },
+                                                            .mutability = Mutability::Var },
+                                                FieldType { .storage = { .packed = PackedType::I8, .value = {} },
+                                                            .mutability = Mutability::Const },
+                                            } } },
+        SubType { .composite = ArrayType { .element = FieldType { .storage = { .packed = PackedType::I16,
+                                                                                .value = {} },
+                                                                   .mutability = Mutability::Var } } },
+        SubType { .finality = Finality::Open, .supertype = std::nullopt, .composite = FuncType {} },
+        SubType { .finality = Finality::Final, .supertype = 0, .composite = StructType {} },
+    };
+    module.recursionGroups = {
+        RecursionGroup { .first = 0, .count = 2 },
+        RecursionGroup { .first = 2, .count = 1 },
+        RecursionGroup { .first = 3, .count = 1 },
+    };
+    auto const bytes = encodeModule(module);
+    // Three entries: the group of two, then two groups of one.
+    CHECK(contains(bytes, { 0x01, 0x16, 0x03,                   // type section, size, three groups
+                            0x4E, 0x02,                         // rec of two
+                            0x5F, 0x02, 0x7F, 0x01, 0x78, 0x00, // struct: (mut i32), i8
+                            0x5E, 0x77, 0x01,                   // array (mut i16)
+                            0x50, 0x00, 0x60, 0x00, 0x00,       // sub, no supertype, func
+                            0x4F, 0x01, 0x00, 0x5F, 0x00 }));   // sub final 0, struct
+}

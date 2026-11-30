@@ -11,7 +11,9 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/Features.hpp>
@@ -2427,4 +2429,107 @@ TEST_CASE("Validator.branchCostIsLinear")
     constexpr auto Blocks = uint64_t { 102 }; // the 100 blocks, the function, and one to spare
     CHECK(tables >= Tables * (1 + Arity));    // per br_table, its condition and at least one label list
     CHECK(tables <= (Tables * PerTable) + (Blocks * 2 * Arity));
+}
+
+namespace
+{
+
+/// @p builder's module decoded, with a struct type appended to its type section in a group of its own:
+/// what GC's decoding will produce, which no module decodes to yet.
+isoline::binary::Module withStructType(ModuleBuilder const& builder, FeatureSet const& features)
+{
+    auto const bytes = builder.build();
+    auto decoded = decodeModule(bytes, features);
+    REQUIRE(decoded.has_value());
+    auto const index = static_cast<uint32_t>(decoded->types.size());
+    decoded->types.push_back(isoline::binary::SubType { .composite = isoline::binary::StructType {} });
+    decoded->recursionGroups.push_back(isoline::binary::RecursionGroup { .first = index, .count = 1 });
+    return std::move(*decoded);
+}
+
+} // namespace
+
+TEST_CASE("Validator.structTypesAreSkippedWhereAnyTypeMay")
+{
+    // A struct type where no function type is required: the type section, multi-value's result scan
+    // and canonicalization visit it, and the module is valid.
+    for (auto const& features: { FeatureSet::wasm3(), FeatureSet::wasm2().without(Feature::MultiValue) })
+    {
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType {}).function(0, {}, {});
+        auto const module = withStructType(builder, features);
+        CHECK(validateModule(module, features).has_value());
+    }
+    // Its fields name types as a function type's params do: only those before it.
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {});
+    auto module = withStructType(builder, FeatureSet::wasm3());
+    auto& structure = std::get<isoline::binary::StructType>(module.types[1].composite);
+    structure.fields.push_back(isoline::binary::FieldType {
+        .storage = { .packed = isoline::binary::PackedType::None,
+                     .value = isoline::binary::concreteRef(2, isoline::binary::Nullable::Yes) },
+        .mutability = Mutability::Var });
+    auto const forward = validateModule(module, FeatureSet::wasm3());
+    REQUIRE_FALSE(forward.has_value());
+    CHECK(forward.error()
+          == ValidationError { ValidationErrorCode::UnknownType, NoFunction, NoInstruction, 2 });
+}
+
+TEST_CASE("Validator.nonFunctionTypeIsRefused")
+{
+    // Every place that takes a type index requires a function type: given the struct type at index 1, each
+    // is refused with valid.ml's non-function type, never a failed check.
+    auto const features = FeatureSet::wasm3();
+    auto const refusal = [&](isoline::binary::Module const& module) {
+        auto const result = validateModule(module, features);
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error().code == ValidationErrorCode::NonFunctionType);
+        CHECK(result.error().subject == 1);
+        return result.error();
+    };
+
+    SECTION("function")
+    {
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType {}).function(0, {}, {});
+        auto module = withStructType(builder, features);
+        module.functions[0] = 1;
+        CHECK(specMessage(refusal(module)) == "non-function type 1");
+    }
+    SECTION("imported function")
+    {
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType {}).importFunction("m", "f", 0);
+        auto module = withStructType(builder, features);
+        module.imports[0].typeIndex = 1;
+        std::ignore = refusal(module);
+    }
+    SECTION("tag")
+    {
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType {}).tag(0);
+        auto module = withStructType(builder, features);
+        module.tags[0].typeIndex = 1;
+        std::ignore = refusal(module);
+    }
+    SECTION("instructions")
+    {
+        // block (type 1), call_indirect 1 0, return_call_indirect 1 0, call_ref 1, return_call_ref 1.
+        for (auto const& body: std::to_array<std::vector<uint8_t>>({
+                 { 0x02, 0x01, 0x0B },
+                 { 0x41, 0x00, 0x11, 0x01, 0x00 },
+                 { 0x41, 0x00, 0x13, 0x01, 0x00 },
+                 { 0x14, 0x01 },
+                 { 0x15, 0x01 },
+             }))
+        {
+            CAPTURE(body);
+            auto builder = ModuleBuilder {};
+            builder.type(FuncType {})
+                .table(TableType { .element = FuncRef, .limits = atLeast(1) })
+                .function(0, {}, body);
+            auto const error = refusal(withStructType(builder, features));
+            CHECK(error.function == 0);
+        }
+    }
 }

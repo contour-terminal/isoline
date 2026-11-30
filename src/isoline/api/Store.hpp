@@ -94,11 +94,13 @@ enum class InvalidTypeReason : uint8_t
     PageSize,            ///< A memory's page size is not one custom-page-sizes admits (1 byte, 64 KiB).
     BottomHeap,          ///< It names the bot heap: the validator's own type, which no module may declare.
     NonReferenceElement, ///< A table's element type is not a reference type.
+    /// It names a heap of GC's any hierarchy, whose values no store holds yet.
+    GarbageCollectionHeap,
 };
 
 /// The last InvalidTypeReason enumerator; it must name whichever enumerator is listed last above. The C API's
 /// error rows (c/detail/ErrorRows.hpp) hold one row per enumerator up to it.
-inline constexpr auto LastInvalidTypeReason = InvalidTypeReason::NonReferenceElement;
+inline constexpr auto LastInvalidTypeReason = InvalidTypeReason::GarbageCollectionHeap;
 
 /// A type no entity the host defines may have (Store::define(), defineMemory(), defineTable(),
 /// defineGlobal()): nothing was added to the store.

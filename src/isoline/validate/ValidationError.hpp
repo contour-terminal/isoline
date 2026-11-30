@@ -54,10 +54,11 @@ enum class ValidationErrorCode : uint8_t
     UninitializedLocal,
     NonEmptyTagResultType,
     OperandStackLimitExceeded,
+    NonFunctionType,
 };
 
 /// The last ValidationErrorCode enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastValidationErrorCode = ValidationErrorCode::OperandStackLimitExceeded;
+inline constexpr auto LastValidationErrorCode = ValidationErrorCode::NonFunctionType;
 
 /// What the reference interpreter appends to an error's message.
 enum class MessageDetail : uint8_t
@@ -229,6 +230,10 @@ inline constexpr auto ValidationErrorTable = std::to_array<ValidationErrorRow>({
     { .code = ValidationErrorCode::OperandStackLimitExceeded,
       .specMessage = "operand stack limit exceeded",
       .kind = ValidationErrorKind::ImplementationLimit },
+    // GC: a struct or array type where a function type is required (valid.ml's func_type).
+    { .code = ValidationErrorCode::NonFunctionType,
+      .specMessage = "non-function type",
+      .detail = MessageDetail::Index },
 });
 
 static_assert(

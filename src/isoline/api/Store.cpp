@@ -34,6 +34,7 @@
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/ValueCheck.hpp>
+#include <isoline/validate/Subtyping.hpp>
 
 namespace isoline::api
 {
@@ -121,7 +122,8 @@ namespace
     }
 
     /// Why the host may not define an entity of a value of @p type, if it may not: a concrete heap names
-    /// a type index only a module's own types may name, and bot is the validator's own, no module's.
+    /// a type index only a module's own types may name, bot is the validator's own, no module's, and the
+    /// heaps of GC's any hierarchy hold values no store holds yet.
     /// @return The reason, or nothing when @p type is definable.
     [[nodiscard]] std::optional<InvalidTypeReason> invalidReasonOf(ValueType const& type) noexcept
     {
@@ -131,6 +133,8 @@ namespace
             return InvalidTypeReason::ConcreteTypeIndex;
         if (type.heap.kind == binary::AbstractHeapType::Bot)
             return InvalidTypeReason::BottomHeap;
+        if (validate::topOf(type.heap.kind) == binary::AbstractHeapType::Any)
+            return InvalidTypeReason::GarbageCollectionHeap;
         return std::nullopt;
     }
 

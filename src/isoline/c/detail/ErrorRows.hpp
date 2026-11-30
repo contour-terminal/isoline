@@ -226,6 +226,9 @@ struct EnumErrorRows<api::InvalidTypeReason>
         { api::InvalidTypeReason::NonReferenceElement,
           ISOLINE_ERROR_INVALID_ARGUMENT,
           "the table's element type is not a reference type" },
+        { api::InvalidTypeReason::GarbageCollectionHeap,
+          ISOLINE_ERROR_INVALID_ARGUMENT,
+          "the type names a heap of the GC proposal's any hierarchy" },
     });
 };
 

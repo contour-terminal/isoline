@@ -335,6 +335,17 @@ namespace
             return checkIndex(index, module.types.size(), ValidationErrorCode::UnknownType);
         }
 
+        /// Checks that @p index names a function type: a known type, and not a struct or array type,
+        /// as every place that takes a type index without GC requires (valid.ml's func_type).
+        [[nodiscard]] Check funcType(uint32_t index) const
+        {
+            return type(index).and_then([&]() -> Check {
+                if (binary::asFuncType(module.types[index]) == nullptr)
+                    return failNaming(ValidationErrorCode::NonFunctionType, index);
+                return {};
+            });
+        }
+
         /// The function type of tag @p index: its params are the payload's types.
         [[nodiscard]] std::expected<FuncType const*, Fault> tag(uint32_t index) const
         {
@@ -346,7 +357,7 @@ namespace
         /// Checks a tag's type: a known function type without results.
         [[nodiscard]] Check tagType(uint32_t typeIndex) const
         {
-            return type(typeIndex).and_then([&] {
+            return funcType(typeIndex).and_then([&] {
                 return check(module.funcType(typeIndex).results.empty(),
                              ValidationErrorCode::NonEmptyTagResultType);
             });
@@ -829,7 +840,7 @@ namespace
                     });
                 case binary::BlockType::Kind::TypeIndex: break; // checked below the switch
             }
-            return _context.type(instruction.a).transform([&] {
+            return _context.funcType(instruction.a).transform([&] {
                 auto const& type = _context.module.funcType(instruction.a);
                 return BlockSignature { .params = type.params, .results = type.results };
             });
@@ -1041,7 +1052,7 @@ namespace
                     });
 
                 case Opcode::CallRef:
-                    return _context.type(instruction.a)
+                    return _context.funcType(instruction.a)
                         .and_then(
                             [&] { return pop(binary::concreteRef(instruction.a, binary::Nullable::Yes)); })
                         .and_then(
@@ -1059,7 +1070,7 @@ namespace
                         return tailCall(body, _context.module.funcType(instruction.a), addressOf(table));
                     });
                 case Opcode::ReturnCallRef:
-                    return _context.type(instruction.a).and_then([&] {
+                    return _context.funcType(instruction.a).and_then([&] {
                         return tailCall(body,
                                         _context.module.funcType(instruction.a),
                                         binary::concreteRef(instruction.a, binary::Nullable::Yes));
@@ -1226,7 +1237,7 @@ namespace
         {
             return _context.table(instruction.b)
                 .and_then([&](TableType const* table) -> std::expected<TableType const*, Fault> {
-                    return _context.type(instruction.a)
+                    return _context.funcType(instruction.a)
                         .and_then([this, table] {
                             return check(_context.matches(table->element, binary::FuncRef),
                                          ValidationErrorCode::TypeMismatch);
@@ -1432,21 +1443,21 @@ namespace
         [[nodiscard]] Module const& module() const noexcept { return _context.module; }
 
         /// Checks that each type names only the types before it, as a type section without rec
-        /// groups must, then finds every type's canonical id.
+        /// groups must, then finds every type's canonical id. A struct or array type is checked as a
+        /// function type is: its fields name types too.
         [[nodiscard]] std::expected<void, ValidationError> checkTypeSection()
         {
             for (auto const index:
                  std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(module().types.size())))
             {
-                auto const& type = module().funcType(index);
-                auto const before = [index](std::span<ValueType const> types) -> Check {
-                    for (auto const& valueType: types)
-                        if (auto const result = checkTypeIndex(valueType, index); !result)
-                            return result;
-                    return {};
-                };
-                if (auto const result = before(type.params).and_then([&] { return before(type.results); });
-                    !result)
+                // The first index it names that is not before it, whatever kind of type it is.
+                auto result = Check {};
+                auto const typesBefore = std::size_t { index };
+                binary::forEachTypeIndex(module().types[index], [&](uint32_t named) {
+                    if (result)
+                        result = checkIndex(named, typesBefore, ValidationErrorCode::UnknownType);
+                });
+                if (!result)
                     return moduleError(result.error());
             }
             _context.canonical = binary::canonicalTypeIds(module().types);
@@ -1461,7 +1472,7 @@ namespace
                 switch (import.kind)
                 {
                     case ExternKind::Func:
-                        result = _context.type(import.typeIndex);
+                        result = _context.funcType(import.typeIndex);
                         _context.functionTypes.push_back(import.typeIndex);
                         break;
                     case ExternKind::Table:
@@ -1506,7 +1517,7 @@ namespace
         {
             for (auto const typeIndex: module().functions)
             {
-                if (auto const result = _context.type(typeIndex); !result)
+                if (auto const result = _context.funcType(typeIndex); !result)
                     return moduleError(result.error());
                 _context.functionTypes.push_back(typeIndex);
             }

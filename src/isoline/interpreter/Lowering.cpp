@@ -254,7 +254,8 @@ namespace
     };
 
     /// The slots of the params and results of each of @p module's types, allocated from @p resource: what
-    /// a block of the type keeps on the stack, computed once for every function.
+    /// a block of the type keeps on the stack, computed once for every function. A struct or array type,
+    /// which no block or call may name, has none.
     [[nodiscard]] LoweringVector<TypeSlots> typeSlotsOf(binary::Module const& module,
                                                         std::pmr::memory_resource* resource)
     {
@@ -266,10 +267,12 @@ namespace
         };
         auto slots = LoweringVector<TypeSlots>(resource);
         slots.reserve(module.types.size());
-        for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(module.types.size())))
+        for (auto const& type: module.types)
         {
-            auto const& type = module.funcType(index);
-            slots.push_back(TypeSlots { .params = slotsOf(type.params), .results = slotsOf(type.results) });
+            auto const* const function = binary::asFuncType(type);
+            slots.push_back(function == nullptr ? TypeSlots { .params = 0, .results = 0 }
+                                                : TypeSlots { .params = slotsOf(function->params),
+                                                              .results = slotsOf(function->results) });
         }
         return slots;
     }

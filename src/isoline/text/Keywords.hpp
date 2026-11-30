@@ -120,6 +120,22 @@ static_assert(
     meta::firstRepeatedKey(ValueTypeKeywords, &ValueTypeKeyword::type) == meta::NoRepeatedKey,
     "ValueTypeKeywords must hold each type once, as the writer spells a type by the first row that holds it");
 
+/// One keyword that spells a packed storage type of a struct field or an array element.
+struct PackedTypeKeyword
+{
+    std::string_view keyword;  ///< The keyword.
+    binary::PackedType packed; ///< The packed type it spells.
+};
+
+/// Every packed type, by its keyword.
+inline constexpr auto PackedTypeKeywords = std::to_array<PackedTypeKeyword>({
+    { .keyword = "i8", .packed = binary::PackedType::I8 },
+    { .keyword = "i16", .packed = binary::PackedType::I16 },
+});
+
+static_assert(PackedTypeKeywords.size() == static_cast<std::size_t>(binary::PackedType::I16),
+              "PackedTypeKeywords must hold one row per packed type, every PackedType but None");
+
 /// One keyword that spells an abstract heap type.
 struct HeapTypeKeyword
 {

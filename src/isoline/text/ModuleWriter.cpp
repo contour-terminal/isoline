@@ -248,12 +248,23 @@ namespace
             }));
     }
 
-    /// The parameter count of the type at @p typeIndex, or nullopt when the module has no such type.
-    std::optional<std::size_t> paramCountOf(Module const& module, uint32_t typeIndex)
+    /// The function type at @p typeIndex, or null when the module has no such type or it is a struct or
+    /// array type: a module the writer is given need not be valid.
+    FuncType const* functionTypeAt(Module const& module, uint32_t typeIndex)
     {
         if (typeIndex >= module.types.size())
+            return nullptr;
+        return binary::asFuncType(module.types[typeIndex]);
+    }
+
+    /// The parameter count of the type at @p typeIndex, or nullopt when the module has no such function
+    /// type.
+    std::optional<std::size_t> paramCountOf(Module const& module, uint32_t typeIndex)
+    {
+        auto const* const function = functionTypeAt(module, typeIndex);
+        if (function == nullptr)
             return std::nullopt;
-        return module.funcType(typeIndex).params.size();
+        return function->params.size();
     }
 
     /// How many names an Indirect entry's outer entity may hold, or nullopt when the reader cannot name
@@ -657,9 +668,9 @@ namespace
         void putTypeUse(uint32_t typeIndex, InnerNames const& names)
         {
             put(std::format(" (type {})", typeIndex));
-            if (typeIndex < _module.types.size()
-                && names.namesAnyBelow(_module.funcType(typeIndex).params.size()))
-                putSignature(_module.funcType(typeIndex), names);
+            if (auto const* const function = functionTypeAt(_module, typeIndex);
+                function != nullptr && names.namesAnyBelow(function->params.size()))
+                putSignature(*function, names);
         }
 
         void putLimits(Limits const& limits)
@@ -913,20 +924,94 @@ namespace
         // -----------------------------------------------------------------------------------------
         // Fields
 
+        /// One `(type …)` per type, a recursion group of several in a `(rec …)` around its types; a module
+        /// that names no groups has every type in a group of its own.
         void writeTypes(uint32_t level)
         {
-            for (auto const index:
-                 std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(_module.types.size())))
+            auto groups = _module.recursionGroups;
+            if (groups.empty())
+                for (auto const index:
+                     std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(_module.types.size())))
+                    groups.push_back(binary::RecursionGroup { .first = index, .count = 1 });
+            for (auto const& group: groups)
             {
-                if (isStopped())
-                    return;
-                startLine(level);
-                put("(type");
-                put(directName(NameKind::Type, index));
-                put(" (func");
-                putSignature(_module.funcType(index), innerNames(NameKind::Parameter, index));
-                put("))\n");
+                auto const isRecursive = group.count != 1;
+                if (isRecursive)
+                {
+                    startLine(level);
+                    put("(rec\n");
+                }
+                auto const end =
+                    std::min<uint64_t>(uint64_t { group.first } + group.count, _module.types.size());
+                for (auto const index: std::views::iota(uint64_t { group.first }, end))
+                {
+                    if (isStopped())
+                        return;
+                    startLine(isRecursive ? level + 1 : level);
+                    put("(type");
+                    put(directName(NameKind::Type, static_cast<uint32_t>(index)));
+                    putSubType(static_cast<uint32_t>(index));
+                    put(")\n");
+                }
+                if (isRecursive)
+                {
+                    startLine(level);
+                    put(")\n");
+                }
             }
+        }
+
+        /// ` (sub final? x? ct)`, or ` ct` alone for a final type without a supertype.
+        void putSubType(uint32_t index)
+        {
+            auto const& type = _module.types[index];
+            auto const isShort = type.finality == binary::Finality::Final && !type.supertype;
+            if (!isShort)
+            {
+                put(type.finality == binary::Finality::Final ? " (sub final" : " (sub");
+                if (type.supertype)
+                    put(std::format(" {}", *type.supertype));
+            }
+            if (auto const* const function = binary::asFuncType(type))
+            {
+                put(" (func");
+                putSignature(*function, innerNames(NameKind::Parameter, index));
+                put(')');
+            }
+            else if (auto const* const structure = std::get_if<binary::StructType>(&type.composite))
+            {
+                put(" (struct");
+                for (auto const& field: structure->fields)
+                {
+                    put(" (field ");
+                    putFieldType(field);
+                    put(')');
+                }
+                put(')');
+            }
+            else
+            {
+                put(" (array ");
+                putFieldType(std::get<binary::ArrayType>(type.composite).element);
+                put(')');
+            }
+            if (!isShort)
+                put(')');
+        }
+
+        /// A field's or an array element's type: its storage type, inside `(mut …)` when mutable.
+        void putFieldType(binary::FieldType const& field)
+        {
+            if (field.mutability == binary::Mutability::Var)
+                put("(mut ");
+            if (field.storage.packed == binary::PackedType::None)
+                putValueType(field.storage.value);
+            else
+                // Every packed type has a keyword (Keywords.hpp).
+                put(std::ranges::find(PackedTypeKeywords, field.storage.packed, &PackedTypeKeyword::packed)
+                        ->keyword);
+            if (field.mutability == binary::Mutability::Var)
+                put(')');
         }
 
         void writeImports(uint32_t level)
@@ -1021,8 +1106,7 @@ namespace
                 putTypeUse(_module.functions.at(index), locals);
                 put('\n');
                 auto const typeIndex = _module.functions.at(index);
-                auto const paramCount =
-                    typeIndex < _module.types.size() ? _module.funcType(typeIndex).params.size() : 0;
+                auto const paramCount = paramCountOf(_module, typeIndex).value_or(0);
                 writeLocals(function, locals, paramCount, level + 1);
                 writeBody(functionIndex, function, level + 1);
                 startLine(level);

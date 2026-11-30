@@ -48,6 +48,10 @@ namespace
     /// The outcome of one step of instantiation.
     using Step = std::expected<void, InstantiationError>;
 
+    /// The TypeId of a struct or array type, which the store does not intern until it interns
+    /// recursion groups: no function, table or global of the store has it, so nothing matches it.
+    constexpr auto NotInterned = std::numeric_limits<TypeId>::max();
+
     /// The limits of an entity of declared limits @p declared whose current size is @p currentSize: the
     /// limits of its type in the store, which matches imports by validate::limitsMatch().
     [[nodiscard]] Limits currentLimits(uint64_t currentSize, Limits const& declared) noexcept
@@ -180,15 +184,17 @@ namespace
             for (auto const index:
                  std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(module().types.size())))
             {
-                auto const& type = module().funcType(index);
+                auto const* const function = binary::asFuncType(module().types[index]);
                 if (canonical[index] != index)
                     _types.push_back(_types[canonical[index]]);
-                else if (auto const found = _store.findType(storeForm(type)))
+                else if (function == nullptr)
+                    _types.push_back(NotInterned);
+                else if (auto const found = _store.findType(storeForm(*function)))
                     _types.push_back(*found);
                 else
                 {
                     _types.push_back(next++);
-                    _newTypeUnits += Store::typeUnits(type);
+                    _newTypeUnits += Store::typeUnits(*function);
                 }
             }
         }
@@ -200,8 +206,11 @@ namespace
             for (auto const index:
                  std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(module().types.size())))
             {
+                auto const* const function = binary::asFuncType(module().types[index]);
+                if (function == nullptr)
+                    continue;
                 // Interned outside the check: a check only reads.
-                auto const interned = _store.internType(storeForm(module().funcType(index)));
+                auto const interned = _store.internType(storeForm(*function));
                 Require(interned == _types[index]);
             }
         }

@@ -385,6 +385,41 @@ struct RecursionGroup
     return std::get_if<FuncType>(&type.composite);
 }
 
+/// Calls @p visit with every type index @p type names: its declared supertype, then each concrete type
+/// index of its composite type, in declaration order.
+/// @param type A type of the type section.
+/// @param visit Called with each type index.
+template <typename Visit>
+void forEachTypeIndex(SubType const& type, Visit const& visit)
+{
+    if (type.supertype)
+        visit(*type.supertype);
+    auto const visitValue = [&](ValueType const& value) {
+        if (isConcreteRef(value))
+            visit(value.heap.typeIndex);
+    };
+    auto const visitField = [&](FieldType const& field) {
+        if (field.storage.packed == PackedType::None)
+            visitValue(field.storage.value);
+    };
+    if (auto const* const function = std::get_if<FuncType>(&type.composite))
+    {
+        for (auto const& param: function->params)
+            visitValue(param);
+        for (auto const& result: function->results)
+            visitValue(result);
+    }
+    else if (auto const* const structure = std::get_if<StructType>(&type.composite))
+    {
+        for (auto const& field: structure->fields)
+            visitField(field);
+    }
+    else
+    {
+        visitField(std::get<ArrayType>(type.composite).element);
+    }
+}
+
 /// @p type with its declared supertype and every concrete type index of its composite type replaced
 /// by @p map(index).
 /// @param type A type of the type section.

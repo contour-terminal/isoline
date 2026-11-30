@@ -30,6 +30,32 @@ inline constexpr auto CustomSectionId = uint8_t { 0 };
 
 /// The byte that introduces a function type in the type section.
 inline constexpr auto FuncTypeForm = uint8_t { 0x60 };
+/// The byte that introduces a struct type (GC).
+inline constexpr auto StructTypeForm = uint8_t { 0x5F };
+/// The byte that introduces an array type (GC).
+inline constexpr auto ArrayTypeForm = uint8_t { 0x5E };
+/// The byte that introduces a sub type that is not final, with its supertypes (GC).
+inline constexpr auto OpenSubTypeForm = uint8_t { 0x50 };
+/// The byte that introduces a final sub type with supertypes (GC).
+inline constexpr auto FinalSubTypeForm = uint8_t { 0x4F };
+/// The byte that introduces a recursion group of several types (GC).
+inline constexpr auto RecursionGroupForm = uint8_t { 0x4E };
+
+/// One packed storage type's code, in a struct field or an array element (GC).
+struct PackedTypeEncoding
+{
+    uint8_t byte;      ///< The code, where a value type's would stand.
+    PackedType packed; ///< The packed type it names.
+};
+
+/// Every packed type's code.
+inline constexpr auto PackedTypeEncodings = std::to_array<PackedTypeEncoding>({
+    { .byte = 0x78, .packed = PackedType::I8 },
+    { .byte = 0x77, .packed = PackedType::I16 },
+});
+
+static_assert(PackedTypeEncodings.size() == static_cast<std::size_t>(PackedType::I16),
+              "PackedTypeEncodings must hold one row per packed type, every PackedType but None");
 
 /// Whether a type byte is a whole type, or the start of a reference whose heap type follows.
 enum class TypeForm : uint8_t

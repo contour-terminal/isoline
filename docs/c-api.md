@@ -180,6 +180,7 @@ Reported with `ISOLINE_ERROR_INVALID_ARGUMENT`.
 | 2 | `PageSize` |
 | 3 | `BottomHeap` |
 | 4 | `NonReferenceElement` |
+| 5 | `GarbageCollectionHeap` |
 
 <a id="details-engineunavailablereason"></a>
 ### Details: EngineUnavailableReason
@@ -278,6 +279,7 @@ Reported with `ISOLINE_ERROR_VALIDATION`.
 | 27 | `UninitializedLocal` |
 | 28 | `NonEmptyTagResultType` |
 | 29 | `OperandStackLimitExceeded` |
+| 30 | `NonFunctionType` |
 
 <a id="details-limit"></a>
 ### Details: Limit
