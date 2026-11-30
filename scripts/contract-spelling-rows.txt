@@ -10,6 +10,7 @@
 # building the native lane: its static_assert named each function below.
 api/Imports.cpp | Imports::define | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 api/Module.cpp | Module::describe | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+api/Store.cpp | Store::bindForwarder | 1 | calls a function that may throw
 binary/Encoder.cpp | writeHeapType | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/Encoder.cpp | writeValueType | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/Encoder.cpp | writeLimits | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -220,6 +221,7 @@ runtime/Store.cpp | Store::addTag | 1 | allocates (std::bad_alloc reaches the P1
 runtime/Store.cpp | Store::addException | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::sweepExceptions | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addModuleInstance | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+runtime/Store.cpp | Store::bindForwarder | 1 | calls a function that may throw
 runtime/Store.cpp | Store::exception | 1 | a throwing interface
 text/Annotations.cpp | bytesOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 text/FieldReader.cpp | FieldReader::lookup | 1 | allocates (std::bad_alloc reaches the P17 boundary)

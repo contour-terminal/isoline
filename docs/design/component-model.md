@@ -214,8 +214,21 @@ removing work the canonical ABI does not require of this route, never a check it
   outcome held aside; and the hottest few helpers and the call's own layers are inlined
   (`ISOLINE_ALWAYS_INLINE`, `isoline/Inline.hpp`, spelled per compiler).
 
-The hand-written path runs one core instance where the component runs three (wit-component's shim and fixup
-beside the main module), a cost of instantiation that no measured call pays. Rerun with
+**Forwarded imports.** The hand-written path runs one core instance where the component runs three:
+wit-component's shim and fixup beside the main module. Every import that takes a memory or a realloc reaches
+the host through the shim, a forwarder that calls one element of the shim's table (`runtime::forwarderOf()`),
+because the function the element holds is lowered with the main module's memory and so exists only once the
+main module does; the fixup fills the table afterwards. On the fast interpreter that is a frame, a poll and a
+call_indirect more per host call, some 420 instructions each and 2 950 per load. A plan now proves from the
+core modules' code (`runtime::planForwarding()`) when no core code can change such a table once the plan has
+run: the module defining it writes it with no instruction (`runtime::writesTable()`), and every other
+instance the plan hands it to imports it into a module of the component that neither writes nor exports it.
+When the plan's run ends, each such import is bound to the element's function itself
+(`api::Store::bindForwarder()`, keyed to the component runtime), so a host call through the shim costs what
+a direct import's does. An element left empty, or filled with a function of another type, keeps its
+forwarder, which traps as it always would have; a core module the component imports or aliases from outside
+has unknown code, so a table it might receive forwards nothing. Both engines see the binding, so the
+reference and the interpreter agree on every call's polls and frames. Rerun with
 `python3 -I benchmarks/component/measure.py run` on a `clang-release` tree, then `report --doc` to rewrite the
 block above.
 

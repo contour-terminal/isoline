@@ -28,6 +28,7 @@ namespace isoline::api
 
 class Engine;
 class Store;
+struct ComponentRuntimeAccess;
 
 namespace testing
 {
@@ -262,6 +263,7 @@ class Module
 
   private:
     friend class Store;
+    friend struct ComponentRuntimeAccess;
     friend struct testing::ModuleAccess;
 
     struct Contents;

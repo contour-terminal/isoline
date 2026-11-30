@@ -28,21 +28,40 @@
 namespace isoline::component::runtime
 {
 class DirectCall;
+class ComponentStore;
 } // namespace isoline::component::runtime
+
+namespace isoline::component::api
+{
+class Component;
+} // namespace isoline::component::api
 
 namespace isoline::api
 {
 
-/// The component runtime's access to what api::Store makes for it alone (declared in api/Store.hpp): its
-/// factory is private, so only runtime::DirectCall, whose caller checked the store is alive, makes a key.
+/// The component runtime's access to what the core API keeps for it alone (declared in api/Store.hpp): its
+/// members are private, so only runtime::DirectCall, whose caller checked the store is alive, makes a key to
+/// a bound invocation; only runtime::ComponentStore, which binds the imports its plans prove forwarded, a key
+/// to Store::bindForwarder(); and only api::Component, which plans the forwarding, reads a module's code.
 struct ComponentRuntimeAccess
 {
   private:
     friend class isoline::component::runtime::DirectCall;
+    friend class isoline::component::runtime::ComponentStore;
+    friend class isoline::component::api::Component;
 
     /// A key to Store::openBoundInvocation(), for a direct call's scope (runtime::DirectCall).
     /// @return The key.
     [[nodiscard]] static BoundInvocationKey boundInvocationKey() noexcept { return {}; }
+
+    /// A key to Store::bindForwarder(), for a plan's forwarded imports (runtime::ComponentStore).
+    /// @return The key.
+    [[nodiscard]] static ForwarderKey forwarderKey() noexcept { return {}; }
+
+    /// The decoded module @p module was loaded from: the code a plan's forwarding is read from (Component).
+    /// @param module The module.
+    /// @return Its decoded module, valid while any copy of @p module lives.
+    [[nodiscard]] static isoline::binary::Module const& binaryOf(Module const& module) noexcept;
 };
 
 } // namespace isoline::api

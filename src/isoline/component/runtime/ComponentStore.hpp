@@ -31,6 +31,7 @@
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/Builtins.hpp>
 #include <isoline/component/runtime/ComponentPlan.hpp>
+#include <isoline/component/runtime/Forwarding.hpp>
 #include <isoline/component/runtime/Resources.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/component/validate/ValidatedComponent.hpp>
@@ -250,7 +251,9 @@ struct ComponentCode
     validate::ValidatedComponent const* validated = nullptr; ///< The component; never null.
     ComponentPlans const* plans = nullptr;                   ///< Its plans; never null.
     std::span<isoline::api::Module const> modules;           ///< Its core modules, by ordinal.
-    isoline::api::EngineIdentity engine;                     ///< The engine its modules are for.
+    /// Its plans' forwarded imports, by plan index (planForwarding()), which each run binds as it ends.
+    std::span<std::vector<ForwardedImport> const> forwarding;
+    isoline::api::EngineIdentity engine; ///< The engine its modules are for.
 };
 
 struct Frame;
@@ -525,6 +528,8 @@ class ComponentStore final: public IBuiltinHost
     struct CoreInstanceExports
     {
         std::vector<std::pair<std::string_view, isoline::api::Extern>> exports {};
+        /// The module instance; none for a synthesized core instance.
+        std::optional<isoline::api::Instance> instance {};
     };
 
     [[nodiscard]] std::expected<void, InstantiationFailure> checkImports(

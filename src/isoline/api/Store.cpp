@@ -779,4 +779,12 @@ std::expected<MemorySize, MemoryAccessError> Instance::memorySize(Memory const& 
     return _store->memorySize(memory);
 }
 
+runtime::ForwarderBinding Store::bindForwarder([[maybe_unused]] ForwarderKey key,
+                                               Instance const& importer,
+                                               uint32_t function)
+{
+    Require(importer._store == this && importer.isAlive());
+    return _runtime.bindForwarder(importer._address, function);
+}
+
 } // namespace isoline::api

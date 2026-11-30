@@ -17,8 +17,15 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/component/runtime/Calls.hpp>
+#include <isoline/component/runtime/Forwarding.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
+
+isoline::binary::Module const& isoline::api::ComponentRuntimeAccess::binaryOf(Module const& module) noexcept
+{
+    return module.validated()->module();
+}
 
 namespace isoline::component::api
 {
@@ -29,6 +36,7 @@ struct Component::State
     std::shared_ptr<validate::ValidatedComponent const> validated; ///< The component, validated.
     std::vector<isoline::api::Module> coreModules;                 ///< Its core modules, by ordinal.
     runtime::ComponentPlans plans;                                 ///< One plan per pool entry.
+    std::vector<std::vector<runtime::ForwardedImport>> forwarding; ///< Per plan, its forwarded imports.
     std::array<std::byte, 32> hash {};                             ///< SHA-256 of its bytes.
     isoline::api::EngineIdentity engine;                           ///< The engine it was loaded for.
 };
@@ -206,6 +214,7 @@ std::expected<Component, ComponentLoadError> Component::load(
         auto state = State { .validated = std::move(*validated),
                              .coreModules = {},
                              .plans = {},
+                             .forwarding = {},
                              .hash = core::Sha256::hash(bytes),
                              .engine = engine.config().identity() };
         auto modules = loadCoreModules(*state.validated, state.hash, state.engine, loader);
@@ -213,6 +222,15 @@ std::expected<Component, ComponentLoadError> Component::load(
             return std::unexpected { std::move(modules.error()) };
         state.coreModules = std::move(*modules);
         state.plans = runtime::buildPlans(*state.validated);
+        auto decoded = std::vector<isoline::binary::Module const*> {};
+        decoded.reserve(state.coreModules.size());
+        for (auto const& module: state.coreModules)
+            decoded.push_back(&isoline::api::ComponentRuntimeAccess::binaryOf(module));
+        // The forwarding proof is charged to what validation left of maxCoreMatchingSteps.
+        auto const matched = state.validated->work.coreMatchingSteps;
+        auto const limit = uint64_t { config.limits.maxCoreMatchingSteps };
+        state.forwarding =
+            runtime::planForwarding(state.plans, decoded, limit > matched ? limit - matched : 0).imports;
         return Component { std::make_shared<State const>(std::move(state)) };
     }
     catch (std::bad_alloc const&)
@@ -272,6 +290,7 @@ runtime::ComponentCode Component::code() const
                                     .validated = _state->validated.get(),
                                     .plans = &_state->plans,
                                     .modules = _state->coreModules,
+                                    .forwarding = _state->forwarding,
                                     .engine = _state->engine };
 }
 

@@ -48,7 +48,8 @@ class HostContext
     /// @return The store.
     [[nodiscard]] Store const& store() const noexcept;
 
-    /// The module instance whose code called the host function.
+    /// The module instance whose code called the host function: for a call through an import bound past its
+    /// forwarder (Store::bindForwarder()), the importer, where an unbound one names the forwarder's instance.
     /// @return Its address; nullopt when no Wasm code called it: the embedder called the host function
     ///         directly, or it is a module's start function, which instantiation invokes.
     [[nodiscard]] std::optional<uint32_t> callerInstance() const noexcept;

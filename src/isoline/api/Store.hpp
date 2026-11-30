@@ -306,6 +306,18 @@ class BoundInvocationKey
     BoundInvocationKey() noexcept = default;
 };
 
+/// The key to Store::bindForwarder(), a passkey: only the component runtime makes one, through
+/// ComponentRuntimeAccess, as it alone proves of a forwarder's table that no code can change it any more
+/// (component/runtime/Forwarding.hpp), which binding an import past its forwarder relies on.
+class ForwarderKey
+{
+  private:
+    friend struct ComponentRuntimeAccess;
+    friend struct testing::RuntimeAccess;
+
+    ForwarderKey() noexcept = default;
+};
+
 /// An invocation held open as InvocationScope holds one, by its rules, for a caller the store outlives: one
 /// that opens and closes it within one of its own calls, such as a component call. It keeps no alive-token,
 /// so opening and closing it counts no reference. Neither copied nor moved; only a holder of a
@@ -490,6 +502,21 @@ class Store
     /// @param key The caller's key: the component runtime's.
     /// @return The scope.
     [[nodiscard]] BoundInvocationScope openBoundInvocation(BoundInvocationKey key) noexcept;
+
+    /// Binds function import @p function of @p importer to the function its forwarder calls, as
+    /// runtime::Store::bindForwarder() does: only for a forwarder whose table no code can change any more.
+    /// A call of a bound import skips the forwarder's frame: its poll at entry (one step of
+    /// StoreLimits::maxSteps) and the call depth and stack it charged; a host function it reaches sees
+    /// @p importer as its caller, not the forwarder's instance.
+    /// Precondition (checked): @p importer is an instance of this store, alive, and @p function is one of its
+    /// function imports.
+    /// @param key The caller's key: the component runtime's.
+    /// @param importer The importing instance.
+    /// @param function The import's function index.
+    /// @return Bound; or why the import was kept as it was.
+    [[nodiscard]] runtime::ForwarderBinding bindForwarder(ForwarderKey key,
+                                                          Instance const& importer,
+                                                          uint32_t function);
 
     /// Adds a host function to the store, outside any instantiation: to define it as an import
     /// (Imports::define()), or to hand it to the guest in a table. The same implementation and type,

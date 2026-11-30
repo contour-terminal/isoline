@@ -26,6 +26,10 @@ struct RuntimeAccess
     /// A key to Store::openBoundInvocation(), which only the component runtime makes otherwise.
     /// @return The key.
     [[nodiscard]] static BoundInvocationKey boundInvocationKey() noexcept { return {}; }
+
+    /// A key to Store::bindForwarder(), which only the component runtime makes otherwise.
+    /// @return The key.
+    [[nodiscard]] static ForwarderKey forwarderKey() noexcept { return {}; }
 };
 
 /// The runtime store @p store wraps (RuntimeAccess::runtimeOf()).

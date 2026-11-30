@@ -78,6 +78,8 @@ struct ComponentLimits
     /// compare (a name's length times the depth of the search). wasm-tools bounds none of it; a crafted
     /// component of 4'096 instantiations of a module of 100'000 imports would take 4 x 10^8 lookups. Ten
     /// million covers a thousand instantiations of ten thousand imports, far past what toolchains emit.
+    /// Loading then charges its proof of the forwarded imports (runtime::planForwarding()) to what
+    /// validation left; a proof past it fails nothing, the component only forwards no import.
     uint32_t maxCoreMatchingSteps = 10'000'000;
     /// Per ComponentStore: the invocations in progress at once in its core store, the outermost call and
     /// every hop a lowered import makes back into a guest; the core store nests at most the lower of this

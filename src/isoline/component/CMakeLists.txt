@@ -24,6 +24,7 @@ target_sources(isoline_component
         runtime/Builtins.cpp
         runtime/HandleTable.cpp
         runtime/ComponentPlan.cpp
+        runtime/Forwarding.cpp
         runtime/Resources.cpp
         runtime/ComponentStore.cpp
         runtime/Calls.cpp
@@ -53,6 +54,7 @@ target_sources(isoline_component
             runtime/Builtins.hpp
             runtime/HandleTable.hpp
             runtime/ComponentPlan.hpp
+            runtime/Forwarding.hpp
             runtime/Resources.hpp
             runtime/ComponentStore.hpp
             runtime/Calls.hpp

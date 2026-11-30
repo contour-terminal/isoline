@@ -1078,6 +1078,41 @@ TEST_CASE("ComponentMemory.deepNesting")
     CHECK(refused.peakBytes <= componentBudget(hostile.size()));
 }
 
+namespace
+{
+
+/// A core module of @p exports function exports, instantiated @p instances times: about 6 bytes per export
+/// and 4 per instantiation, so a load that copied every export into every instance would hold the product.
+[[nodiscard]] Bytes manyExportsManyInstances(uint32_t exports, uint32_t instances)
+{
+    auto text = std::string { "(module (func $f)" };
+    for (auto const index: std::views::iota(uint32_t { 0 }, exports))
+        text += std::format(" (export \"{}\" (func $f))", index);
+    text += ")";
+    auto builder = ComponentBuilder {};
+    auto const module = builder.coreModule(coreModule(text));
+    for ([[maybe_unused]] auto const instance: std::views::iota(uint32_t { 0 }, instances))
+        std::ignore = builder.coreInstantiate(module, {});
+    return builder.build();
+}
+
+} // namespace
+
+TEST_CASE("ComponentMemory.manyExportsInManyInstances")
+{
+    // The forwarding proof keeps each instance's import origins and looks its exports up through its module:
+    // at twice the exports and twice the instances, what the load holds doubles, where a copy of every
+    // export per instance would take four times as much (600 x 1,024 copies are some 24 MB).
+    constexpr auto Exports = uint32_t { 600 };
+    constexpr auto Instances = uint32_t { 1'024 };
+    auto const single = measureLoad(manyExportsManyInstances(Exports, Instances));
+    auto const twice = measureLoad(manyExportsManyInstances(2 * Exports, 2 * Instances));
+    REQUIRE(single.outcome == LoadOutcome::Loaded);
+    REQUIRE(twice.outcome == LoadOutcome::Loaded);
+    INFO(std::format("peak {} bytes at n, {} at 2n", single.peakBytes, twice.peakBytes));
+    CHECK(linear(single.peakBytes, twice.peakBytes));
+}
+
 TEST_CASE("ComponentMemory.exponentialInstantiation")
 {
     // 40 levels, each instantiating the next twice: 2^39 instances if instantiated whole. The step cap

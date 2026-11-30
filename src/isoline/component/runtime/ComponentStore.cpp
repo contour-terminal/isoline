@@ -15,6 +15,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -377,6 +378,7 @@ struct ComponentStore::Instantiation
         if (store._state == StoreState::LockedDown)
             return fail(InstantiationFailureKind::Trap, trapOf(TrapCode::CannotEnter)); // uncovered(defence)
         auto& value = store._coreInstanceExports.emplace_back();
+        value.instance = *instance;
         value.exports.reserve(module.exports().size());
         for (auto const [index, description]: core::views::enumerate(module.exports()))
         {
@@ -555,6 +557,22 @@ struct ComponentStore::Instantiation
         return fill(frame, step.sort, step.slot, slot(frame, step.sort, step.source));
     }
 
+    /// Binds the forwarded imports of @p frame's plan (Forwarding.hpp), every core instance of the plan made,
+    /// so every table its forwarders call through is filled for good.
+    void bindForwardedImports(Frame& frame)
+    {
+        for (auto const& forwarded: frame.component.code->forwarding[frame.component.plan])
+        {
+            auto const instance =
+                std::get<CoreInstanceRef>(slot(frame, binary::Sort::CoreInstance, forwarded.coreInstance));
+            // An element the plan left empty, or filled with a function of another type, keeps its forwarder,
+            // whose call traps as it always would have.
+            std::ignore = store._store->bindForwarder(isoline::api::ComponentRuntimeAccess::forwarderKey(),
+                                                      *store._coreInstanceExports[instance.index].instance,
+                                                      forwarded.function);
+        }
+    }
+
     /// Ends the frame on top of the stack: its exports become an instance value, held by its parent's
     /// slot.
     [[nodiscard]] std::expected<void, InstantiationFailure> finish()
@@ -563,6 +581,7 @@ struct ComponentStore::Instantiation
         stack.pop_back();
         auto& frame = *pending.frame;
         auto const& plan = planOf(frame);
+        bindForwardedImports(frame);
         auto exports = std::vector<NamedValue> {};
         exports.reserve(plan.exports.size());
         for (auto const& binding: plan.exports)

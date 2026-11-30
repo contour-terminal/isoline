@@ -129,8 +129,9 @@ struct StoreLimits
     /// invocation, and every outermost instantiation, starts a fresh budget, but for the calls and
     /// instantiations made in a SharedInvocationScope opened outside every call, which share its budget,
     /// start functions included; an instantiation a host
-    /// function makes is nested in the call that reached the host, and shares its budget. The default is
-    /// no limit.
+    /// function makes is nested in the call that reached the host, and shares its budget. An import bound
+    /// past its forwarder (Store::bindForwarder()) is called without the forwarder's poll at entry, so each
+    /// of its calls takes one step fewer than the same call through the forwarder. The default is no limit.
     uint64_t maxSteps = std::numeric_limits<uint64_t>::max();
 };
 

@@ -19,6 +19,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
+#include <isoline/runtime/Forwarders.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
@@ -673,6 +674,23 @@ class Store
         Require(address < _moduleInstances.size());
         return _moduleInstances[address];
     }
+
+    /// Binds function import @p function of module instance @p instance to the function its forwarder calls
+    /// (Forwarders.hpp): the element of the forwarder's table, read now, if it is of the forwarder's type. A
+    /// call of the import then enters that function at once, as the forwarder would, without the forwarder's
+    /// frame, its poll at entry and its call_indirect. That is the forwarder's call only while the element
+    /// stays what it is, so the caller binds only an import whose forwarder's table no code can change any
+    /// more: the component runtime, which proves it of its plans (component/runtime/Forwarding.hpp).
+    /// What the forwarder's frame cost is skipped with it: its poll at entry, one step against
+    /// StoreLimits::maxSteps per call, and the call depth and stack it charged. A host function the element
+    /// holds sees the importer as its caller (HostContext::callerInstance()), where the forwarder's instance
+    /// made the call before.
+    /// Precondition (checked): the instance exists and has code, and @p function is one of its function
+    /// imports.
+    /// @param instance The importing module instance's address.
+    /// @param function The import's function index.
+    /// @return Bound; or why the import was kept as it was.
+    [[nodiscard]] ForwarderBinding bindForwarder(uint32_t instance, uint32_t function);
 
     /// Grows a memory by @p deltaPages zeroed pages, as memory.grow does, and charges them against
     /// StoreLimits::maxMemoryBytes.

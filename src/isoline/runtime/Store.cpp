@@ -21,6 +21,7 @@
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
+#include <isoline/runtime/Forwarders.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -683,6 +684,30 @@ ExceptionInstance const& Store::exception(ExnAddr address) const
 {
     Require(isLiveException(address));
     return _exceptions[address].instance;
+}
+
+ForwarderBinding Store::bindForwarder(uint32_t instance, uint32_t function)
+{
+    auto& importer = moduleInstance(instance);
+    Require(importer.module != nullptr
+            && function < importer.module->importedCount(binary::ExternKind::Func));
+    auto const& bound = this->function(importer.functions[function]);
+    if (bound.isHost())
+        return ForwarderBinding::NotForwarder;
+    auto const& owner = moduleInstance(bound.moduleInstance);
+    auto const forwarder = forwarderOf(*owner.module, bound.codeIndex);
+    if (!forwarder)
+        return ForwarderBinding::NotForwarder;
+    auto const& elements = table(owner.tables[forwarder->table]).elements;
+    if (forwarder->element >= elements.size() || elements[forwarder->element].kind == RefKind::Null)
+        return ForwarderBinding::Unfilled;
+    // The check call_indirect makes, and the import's own: the function stays of the type it was bound at.
+    auto const target = elements[forwarder->element].address;
+    auto const typeId = this->function(target).typeId;
+    if (typeId != owner.types[forwarder->typeIndex] || typeId != bound.typeId)
+        return ForwarderBinding::TypeMismatch;
+    importer.functions[function] = target;
+    return ForwarderBinding::Bound;
 }
 
 std::expected<uint64_t, Refusal> Store::growMemory(MemAddr address, uint64_t deltaPages)

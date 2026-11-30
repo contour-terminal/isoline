@@ -76,6 +76,7 @@ using isoline::api::Feature;
 using isoline::api::FeatureSet;
 using isoline::api::ForeignHandle;
 using isoline::api::ForeignImport;
+using isoline::api::ForwarderKey;
 using isoline::api::FuncAddr;
 using isoline::api::Function;
 using isoline::api::FunctionRefError;
