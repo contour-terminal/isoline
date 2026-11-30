@@ -36,6 +36,7 @@ target_sources(isoline_core
         optimization/DeadCode.cpp
         optimization/PassTable.cpp
         optimization/Rewrite.cpp
+        optimization/StoreForwarding.cpp
         optimization/TrivialParameters.cpp
         registerallocation/LinearScan.cpp
         registerallocation/ParallelMoves.cpp

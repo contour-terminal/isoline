@@ -568,6 +568,7 @@ if(ISOLINE_TESTING)
         "StableVector"
         "StackBounds"
         "Store"
+        "StoreForwarding"
         "Subtyping"
         "Tables|interpreter"
         "Target|1200"

@@ -7,7 +7,8 @@
 // is charged to the compile's budget like translation's. Adding a pass is adding a row.
 //
 // What every pass keeps, by construction: an instruction whose effect is not Pure or ReadsContext is never
-// removed while a path reaches it, nor moved, nor merged with another; so every reachable poll, pollStored,
+// removed while a path reaches it, nor moved, nor merged with another, but a load ForwardStoredValues
+// replaces by the value its block already holds for those bytes; so every reachable poll, pollStored,
 // enterFrame, leaveFrame, storeContext, call, store and trap stays where translation put it, and every
 // guard (checkMemory, checkTable, checkDispatch) with it. No pass folds an offset into an address, merges two
 // guards, or reuses one guard's result for another access, but EliminateBoundsChecks: it alone removes
@@ -41,6 +42,7 @@ enum class Pass : uint8_t
     FoldConstants,           ///< Evaluates operations on constants, and branches and traps on them.
     SimplifyControlFlow,     ///< Removes unreachable blocks, threads forwarding blocks, merges chains.
     EliminateBoundsChecks,   ///< Removes the memory checks a constant or a dominating check proves.
+    ForwardStoredValues,     ///< Replaces a load by the value its block stored or loaded at its address.
     EliminateDeadCode,       ///< Removes unused Pure and ReadsContext instructions and unused parameters.
 };
 
@@ -70,10 +72,12 @@ enum class PassStatistic : uint8_t
     ChecksSharingDominatingAddress,
     /// checkMemory a dominating check covered further on, become guardAddress of the dominating address.
     ChecksMovedFromDominatingAddress,
+    /// load replaced by the value a store or load before it in its block wrote or read at its address.
+    LoadsForwarded,
 };
 
 /// The last PassStatistic enumerator.
-inline constexpr auto LastPassStatistic = PassStatistic::ChecksMovedFromDominatingAddress;
+inline constexpr auto LastPassStatistic = PassStatistic::LoadsForwarded;
 
 /// How many PassStatistic enumerators there are.
 inline constexpr auto PassStatisticCount = std::size_t { std::to_underlying(LastPassStatistic) } + 1;
@@ -92,6 +96,7 @@ inline constexpr auto PassStatisticTable = std::to_array<PassStatisticRow>({
       .name = "checks-sharing-dominating-address" },
     { .statistic = PassStatistic::ChecksMovedFromDominatingAddress,
       .name = "checks-moved-from-dominating-address" },
+    { .statistic = PassStatistic::LoadsForwarded, .name = "loads-forwarded" },
 });
 
 static_assert(
@@ -193,6 +198,14 @@ PassOutcome simplifyControlFlow(intermediate::Function& function, PassContext& c
 /// keeps; the mode decides only guardAddress's lowering. Counts each check in PassStatistics.
 PassOutcome eliminateBoundsChecks(intermediate::Function& function, PassContext& context);
 
+/// Replaces each load of a whole value whose bytes a store or a load before it in its block wrote or read,
+/// at the same guarded address of the same memory, with the same type, by the value stored or loaded, and
+/// removes the load: a store forgets every other address (any two may alias), and an instruction that may
+/// write memory or let the host run (WritesMemory, Call, Poll) forgets them all. One walk of each block, the
+/// known values a list a store empties. A narrower load or store, which extends or wraps, makes nothing
+/// known. Counts each load in PassStatistics.
+PassOutcome forwardStoredValues(intermediate::Function& function, PassContext& context);
+
 /// Removes every Pure and ReadsContext instruction no kept instruction, return or branch condition needs,
 /// and every parameter (the entry's aside) no such use needs, with the arguments passed to it: liveness is
 /// marked from the effects and terminators by one worklist, so a value used only to compute itself around
@@ -201,8 +214,9 @@ PassOutcome eliminateDeadCode(intermediate::Function& function, PassContext& con
 
 /// Every pass in the order the compiler runs them (the plan's Decisions): trivial parameters first, so that
 /// folding sees through them; folding before control-flow simplification, which removes what folding
-/// disconnected; dead code after bounds checks, which leave dead index computations; and control flow
-/// again, to merge what dead code emptied.
+/// disconnected; stored values forwarded after bounds checks, which give the accesses of one address one
+/// guarded address; dead code after both, which leave dead index computations and addresses; and control
+/// flow again, to merge what dead code emptied.
 inline constexpr auto PassTable = std::to_array<PassRow>({
     { .pass = Pass::RemoveTrivialParameters,
       .name = "remove-trivial-parameters",
@@ -210,6 +224,7 @@ inline constexpr auto PassTable = std::to_array<PassRow>({
     { .pass = Pass::FoldConstants, .name = "fold-constants", .run = foldConstants },
     { .pass = Pass::SimplifyControlFlow, .name = "simplify-control-flow", .run = simplifyControlFlow },
     { .pass = Pass::EliminateBoundsChecks, .name = "eliminate-bounds-checks", .run = eliminateBoundsChecks },
+    { .pass = Pass::ForwardStoredValues, .name = "forward-stored-values", .run = forwardStoredValues },
     { .pass = Pass::EliminateDeadCode, .name = "eliminate-dead-code", .run = eliminateDeadCode },
     { .pass = Pass::SimplifyControlFlow, .name = "simplify-control-flow", .run = simplifyControlFlow },
 });

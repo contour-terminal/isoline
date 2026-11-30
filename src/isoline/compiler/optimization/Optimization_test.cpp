@@ -410,12 +410,13 @@ std::string textOf(optimization::FoldResult const& result)
 
 TEST_CASE("Optimization.passTableOrder")
 {
-    // The plan's Decisions: trivial parameters, folding, control flow, bounds checks, dead code, control
-    // flow.
+    // The plan's Decisions: trivial parameters, folding, control flow, bounds checks, stored values, dead
+    // code, control flow.
     auto const order = std::to_array({ Pass::RemoveTrivialParameters,
                                        Pass::FoldConstants,
                                        Pass::SimplifyControlFlow,
                                        Pass::EliminateBoundsChecks,
+                                       Pass::ForwardStoredValues,
                                        Pass::EliminateDeadCode,
                                        Pass::SimplifyControlFlow });
     REQUIRE(PassTable.size() == order.size());
