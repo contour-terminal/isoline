@@ -92,6 +92,23 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Require PAC and BTI (Arm64Hardening proves them on real hardware)
+        if: matrix.platform.hardening != ''
+        run: |
+          # The kernel's Features line names HWCAP_PACA "paca" and HWCAP2_BTI "bti" (set only when it enforces
+          # BTI too): without both the PAC and BTI proofs cannot run here, and the row fails saying so instead of
+          # letting the cases relax.
+          features=" $(sed -n 's/^Features[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -n 1) "
+          echo "Features:$features"
+          missing=""
+          for feature in paca bti; do
+            case "$features" in *" $feature "*) ;; *) missing="$missing $feature" ;; esac
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::this arm64 runner's kernel does not report$missing: the Arm64Hardening PAC/BTI proofs cannot run on it"
+            exit 1
+          fi
+          echo "ISOLINE_EXPECT_ARM64_HARDENING=${{ matrix.platform.hardening }}" >> "$GITHUB_ENV"
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
         uses: ./.github/actions/install-llvm
         with:
