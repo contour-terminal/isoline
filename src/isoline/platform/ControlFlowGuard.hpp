@@ -35,7 +35,7 @@ class IControlFlowGuard
 
     /// Marks @p offsets of @p code valid indirect-call targets, and no other address of it.
     /// @param code The executable pages, sealed with Protection::ReadExecuteMarkedCallTargets.
-    /// @param offsets The call targets, in bytes from @p code's base, each a multiple of 16.
+    /// @param offsets The call targets, in bytes from @p code's base, each a multiple of 16; none marks none.
     /// @return Nothing; or the system's error code.
     [[nodiscard]] virtual std::expected<void, int> markCallTargets(
         Region code, std::span<uint32_t const> offsets) noexcept = 0;
