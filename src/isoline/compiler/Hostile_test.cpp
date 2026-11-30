@@ -1653,13 +1653,17 @@ TEST_CASE("Hostile.cancelsALargeFunctionPromptly", "[.perf]")
         constexpr auto Promptly = std::chrono::milliseconds { 100 };
         for (auto const eighth: std::views::iota(1, 8))
         {
-            // A compile that ran quicker than the one measured, on a machine whose load changed, may be done
+            // A compile that ran quicker than the one measured, on a machine whose load fell, may be done
             // before its cancellation is due: that one cancelled nothing, so it is compiled again, twice at
-            // most.
+            // most, each time against the quicker compile's own time (its cancellation's delay less how long
+            // before it the compile returned), so that a falling load does not outrun the retries.
             auto cancelled = cancelAfter(*module, config, whole * eighth / 8);
             for ([[maybe_unused]] auto const retry: std::views::iota(0, 2))
                 if (cancelled.outcome.has_value() && cancelled.returned < std::chrono::nanoseconds::zero())
+                {
+                    whole = std::min(whole, (whole * eighth / 8) + cancelled.returned);
                     cancelled = cancelAfter(*module, config, whole * eighth / 8);
+                }
             auto const returned = std::chrono::duration_cast<std::chrono::milliseconds>(cancelled.returned);
             INFO("cancelled at " << eighth << "/8 of the compile, returned " << returned.count()
                                  << " ms after");
