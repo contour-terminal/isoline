@@ -32,6 +32,9 @@
 #include <isoline/HostTarget.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/arm64/Encoder.hpp>
+#include <isoline/compiler/arm64/Selector.hpp>
+#include <isoline/compiler/arm64/testing/TableTarget.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/x86_64/Selector.hpp>
 #include <isoline/compiler/x86_64/testing/TableTarget.hpp>
@@ -568,13 +571,14 @@ TEST_CASE("Differential.specPartsTakeEveryBinaryOnce")
     }
 }
 
-TEST_CASE("Differential.compiledAgreesOnTheSpecSelftests")
+namespace
 {
-    if (!hasCompiledEngine())
-        SKIP("this host runs no compiled code");
-    // The same binaries and seeds on the reference and the compiled engine, in both lanes: lane 2 compiles
-    // Production, which leaves an operation's NaN as the CPU made it, so a NaN-valued result or global may
-    // differ (NanPayload) and nothing else may.
+
+/// This entry's part of the spec binaries, with their seeds, on @p engines (the compiled engine among them)
+/// in both lanes: lane 2 compiles Production, which leaves an operation's NaN as the CPU made it, so a
+/// NaN-valued result or global may differ (NanPayload) and nothing else may.
+void requireSpecSelftestsAgree(Engines engines)
+{
     auto compared = std::size_t { 0 };
     auto verdicts = std::array<std::array<std::size_t, 4>, 2> {};
     for (auto const& binary: specBinariesOfThisPart().binaries)
@@ -588,7 +592,7 @@ TEST_CASE("Differential.compiledAgreesOnTheSpecSelftests")
                                                    interruptionFor(seed),
                                                    binary.path.string(),
                                                    FuzzLimits,
-                                                   Engines::Compiled,
+                                                   engines,
                                                    SpecSelftestLanes);
         for (auto const lane: EveryLane)
             ++verdicts[std::to_underlying(lane)][std::to_underlying(laneVerdicts[std::to_underlying(lane)])];
@@ -606,6 +610,33 @@ TEST_CASE("Differential.compiledAgreesOnTheSpecSelftests")
             counts[std::to_underlying(Verdict::Agree)] + counts[std::to_underlying(Verdict::NanPayload)];
         CHECK(ran * 2 > compared);
     }
+}
+
+} // namespace
+
+TEST_CASE("Differential.compiledAgreesOnTheSpecSelftests")
+{
+    // The same binaries and seeds on the reference and the compiled engine, in both lanes.
+    if (!hasCompiledEngine())
+        SKIP("this host runs no compiled code");
+    requireSpecSelftestsAgree(Engines::Compiled);
+}
+
+TEST_CASE("Differential.compiledAgreesOnTheSpecSelftestsOnArm64")
+{
+    // On an arm64 host whose float row pins FPCR, the compiled engine is a participant (P6 Task 13 offers its
+    // row): a backend withheld again fails here rather than skipping the compiled lanes. The binaries run on
+    // three participants at once, the reference, the fast interpreter and arm64's compiled code, in both
+    // lanes, natively and under qemu.
+    if (HostArchitecture != compiler::machine::Architecture::Arm64
+        || HostFloatEnvironmentPinning != runtime::FloatEnvironmentPinning::Pinned)
+        SKIP("not an arm64 host whose float row pins the control register");
+    REQUIRE(hasCompiledEngine());
+    for (auto const lane: EveryLane)
+        REQUIRE(std::ranges::any_of(everyEngine(lane), [](Participant const& participant) {
+            return participant.name.starts_with("compiled.");
+        }));
+    requireSpecSelftestsAgree(Engines::Every);
 }
 
 TEST_CASE("Differential.specLane2HoldsWhateverTheSeed")
@@ -1015,8 +1046,8 @@ TEST_CASE("Differential.reachesTheEdges")
 namespace
 {
 
-/// A module of one export per place a NaN is observed: a result, a global, and memory 0, each the NaN 0 / 0
-/// makes, canonical in every engine of P4.
+/// A module of one export per place a NaN is observed: a result, a global, and memory 0, each the NaN 0 /
+/// 0 makes, canonical in every engine of P4.
 constexpr auto NanModule = std::string_view { R"(
 (module
   (memory 1)
@@ -1027,11 +1058,12 @@ constexpr auto NanModule = std::string_view { R"(
   (func (export "integer") (i32.store (i32.const 8) (i32.const 0x7FC00000)))
 ))" };
 
-/// The bits of a NaN other than the canonical one, its payload's low bit set: what an engine that leaves a
-/// NaN as the CPU made it may observe.
+/// The bits of a NaN other than the canonical one, its payload's low bit set: what an engine that leaves
+/// a NaN as the CPU made it may observe.
 constexpr auto OtherNan = uint32_t { 0x7FC0'0001 };
 
-/// The places NanModule's NaN is observed, each a perturbation that turns its canonical NaN into OtherNan.
+/// The places NanModule's NaN is observed, each a perturbation that turns its canonical NaN into
+/// OtherNan.
 struct NanPlacement
 {
     std::string_view name;     ///< Where.
@@ -1103,22 +1135,65 @@ struct NanPlacement
     return runner.run(module, seedBytes(1), nans);
 }
 
-/// A compiled participant of @p mode whose target selects by x86-64's table with its f32.lt row inverted:
-/// what a selection bug looks like in the lane it is compiled for.
-[[nodiscard]] Participant invertedLessThan(runtime::ExecutionMode mode, std::string_view name)
+/// The target of @p description selecting by @p table: its architecture's testing::TableTarget.
+template <typename TableTarget, typename Row>
+[[nodiscard]] std::shared_ptr<compiler::machine::ITarget const> tableTargetOf(
+    compiler::machine::TargetDescription const& description, std::vector<Row> table)
+{
+    auto target = TableTarget::create(description, std::move(table));
+    REQUIRE(target.has_value());
+    return std::shared_ptr<compiler::machine::ITarget const> { std::move(*target) };
+}
+
+/// x86-64's target for @p description, its f32.lt row taking be (below or equal) for b (below).
+[[nodiscard]] std::shared_ptr<compiler::machine::ITarget const> x64InvertedLessThan(
+    compiler::machine::TargetDescription const& description)
 {
     auto table = std::vector<compiler::x86_64::SelectionRow>(compiler::x86_64::SelectionTable.begin(),
                                                              compiler::x86_64::SelectionTable.end());
     table[std::to_underlying(compiler::x86_64::SelectionRowId::F32Lt)].emitter.condition =
         compiler::x86_64::ConditionCode::BelowOrEqual;
-    auto target = compiler::x86_64::testing::TableTarget::create(
-        compiler::machine::TargetDescription { .architecture = compiler::machine::Architecture::X64,
-                                               .abi = HostOperatingSystemAbi,
-                                               .features = execution::HostCpuFeatureProbe {}.features() },
-        std::move(table));
-    REQUIRE(target.has_value());
-    return compiledParticipant(
-        mode, std::shared_ptr<compiler::machine::ITarget const> { std::move(*target) }, name);
+    return tableTargetOf<compiler::x86_64::testing::TableTarget>(description, std::move(table));
+}
+
+/// arm64's target for @p description, its f32.lt row taking pl (not less, or unordered) for mi (less).
+[[nodiscard]] std::shared_ptr<compiler::machine::ITarget const> arm64InvertedLessThan(
+    compiler::machine::TargetDescription const& description)
+{
+    auto table = std::vector<compiler::arm64::SelectionRow>(compiler::arm64::SelectionTable.begin(),
+                                                            compiler::arm64::SelectionTable.end());
+    table[std::to_underlying(compiler::arm64::SelectionRowId::F32Lt)].emitter.condition =
+        compiler::arm64::ConditionCode::Plus;
+    return tableTargetOf<compiler::arm64::testing::TableTarget>(description, std::move(table));
+}
+
+/// Per architecture, its target with the f32.lt row planted wrong.
+struct PlantedRow
+{
+    compiler::machine::Architecture architecture; ///< The architecture.
+    /// Its target for a description of the architecture.
+    std::shared_ptr<compiler::machine::ITarget const> (*create)(
+        compiler::machine::TargetDescription const& description);
+};
+
+/// Every architecture with a compiled backend, in Architecture order.
+constexpr auto PlantedRows = std::to_array<PlantedRow>({
+    { .architecture = compiler::machine::Architecture::X64, .create = &x64InvertedLessThan },
+    { .architecture = compiler::machine::Architecture::Arm64, .create = &arm64InvertedLessThan },
+});
+
+/// A compiled participant of @p mode whose target selects by the host's table with its f32.lt row
+/// inverted (PlantedRows): what a selection bug looks like in the lane it is compiled for.
+[[nodiscard]] Participant invertedLessThan(runtime::ExecutionMode mode, std::string_view name)
+{
+    auto const row = std::ranges::find(PlantedRows, HostArchitecture, &PlantedRow::architecture);
+    REQUIRE(row != PlantedRows.end());
+    return compiledParticipant(mode,
+                               row->create(compiler::machine::TargetDescription {
+                                   .architecture = row->architecture,
+                                   .abi = HostOperatingSystemAbi,
+                                   .features = execution::HostCpuFeatureProbe {}.features() }),
+                               name);
 }
 
 } // namespace
@@ -1260,10 +1335,9 @@ TEST_CASE("Differential.lane2ToleratesOnlyNaNValues")
 
 TEST_CASE("Differential.productionOnlyRowBugIsAFinding")
 {
-    // The planted row is x86-64's table (compiler::x86_64::testing::TableTarget), whose code only an x86-64
-    // host runs; arm64's planted participant comes with its differential lanes (P6 Task 14).
-    if (!hasCompiledEngine() || HostArchitecture != compiler::machine::Architecture::X64)
-        SKIP("the planted selection row is x86-64's, and this host runs no x86-64 compiled code");
+    // The planted row is the host's own table's (PlantedRows: x86-64's and arm64's testing::TableTarget).
+    if (!hasCompiledEngine())
+        SKIP("this host runs no compiled code");
     // A NaN-free module (its floats are converted integers) branching on f32.lt, compiled for Production by a
     // table whose f32.lt row is inverted (testing::TableTarget), against the reference in lane 2: exact, so a
     // Finding. No verdict re-runs the module in Deterministic, where lane 1's participant is compiled right
@@ -1282,7 +1356,7 @@ TEST_CASE("Differential.productionOnlyRowBugIsAFinding")
     REQUIRE_FALSE(outcome.has_value());
     CHECK(outcome.error().participant.starts_with("compiled.planted"));
     CHECK(outcome.error().field == "outcome");
-    // Lane 1's compiled participant, of x86-64's own table, agrees on the same module.
+    // Lane 1's compiled participant, of the host's own table, agrees on the same module.
     auto const deterministic = DifferentialRunner {
         participantsOf(Engines::Compiled, Lane::Deterministic), Lane::Deterministic, FuzzLimits, {}
     };
@@ -1435,11 +1509,14 @@ TEST_CASE("Differential.observerFractionKeepsTheFastPath")
     CHECK_FALSE(isObserved(ObserverPlan { .observedOneIn = 0 }, seedBytes(5)));
 }
 
-TEST_CASE("Differential.regressionCorpusAgrees")
+namespace
 {
-    // Every module a divergence of the compiled engine was found in, on the reference, the fast interpreter
-    // and the compiled engine, in both lanes, each by its recorded policy (<seed>.policy): as
-    // CorpusReplay.everyRegressionAgrees, but naming each participant.
+
+/// Every module a divergence of the compiled engine was found in, on the reference, the fast interpreter
+/// and the compiled engine, in both lanes, each by its recorded policy (<seed>.policy): as
+/// CorpusReplay.everyRegressionAgrees, but naming each participant.
+void requireRegressionsAgree()
+{
     auto const modules = regressionModules(sourceDirectory() / "tests" / "differential" / "regressions");
     if (!modules)
         UNSCOPED_INFO(modules.error());
@@ -1462,6 +1539,25 @@ TEST_CASE("Differential.regressionCorpusAgrees")
             CHECK(verdictOf(outcome) != Verdict::Inconclusive);
         }
     }
+}
+
+} // namespace
+
+TEST_CASE("Differential.regressionCorpusAgrees")
+{
+    requireRegressionsAgree();
+}
+
+TEST_CASE("Differential.regressionCorpusAgreesOnArm64")
+{
+    // The regression corpus on an arm64 host, where every module a divergence was found in meets arm64's
+    // compiled code beside both interpreters in both lanes: as Differential.regressionCorpusAgrees, which
+    // skips nothing, but required to have the compiled participant.
+    if (HostArchitecture != compiler::machine::Architecture::Arm64
+        || HostFloatEnvironmentPinning != runtime::FloatEnvironmentPinning::Pinned)
+        SKIP("not an arm64 host whose float row pins the control register");
+    REQUIRE(hasCompiledEngine());
+    requireRegressionsAgree();
 }
 
 TEST_CASE("Differential.hasTheCompiledEngineOnX64")

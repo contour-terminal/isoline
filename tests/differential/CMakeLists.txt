@@ -73,7 +73,7 @@ list(APPEND isolineDifferentialEnvironment "ISOLINE_DIFFERENTIAL_SPEC_SAMPLE=${I
 list(APPEND isolineDifferentialEnvironment ${ISOLINE_EMULATED_CHILD_ENVIRONMENT})
 # The unit run in shards, which ctest runs side by side, each well within its timeout: one row per shard, its
 # name, how many parts it is split into, and its Catch2 test spec (a quoted name holds no space). The spec
-# suite on the interpreters, on the compiled engine, and in lane 2 under shifted seeds are a shard each, split
+# suite on the interpreters, on the compiled engine, on all three at once on arm64, and in lane 2 under shifted seeds are a shard each, split
 # into parts: ctest entries <shard>.<part>, each comparing every parts-th binary. DifferentialRunner_test.cpp's
 # specBinariesOfThisPart() takes its part through partOf(), the one split, which
 # Differential.specPartsTakeEveryBinaryOnce checks takes each binary once for any count of parts. The last row
@@ -83,8 +83,9 @@ set(isolineDifferentialUnit "~[.] ~[memory] ~[differential]")
 set(isolineDifferentialShards
     "spec-interpreters|4|\"Differential.agreesOnTheSpecSelftests\""
     "spec-compiled|4|\"Differential.compiledAgreesOnTheSpecSelftests\""
+    "spec-arm64|4|\"Differential.compiledAgreesOnTheSpecSelftestsOnArm64\""
     "spec-seeds|4|\"Differential.specLane2HoldsWhateverTheSeed\""
-    "rest|1|${isolineDifferentialUnit} ~\"Differential.agreesOnTheSpecSelftests\" ~\"Differential.compiledAgreesOnTheSpecSelftests\" ~\"Differential.specLane2HoldsWhateverTheSeed\"")
+    "rest|1|${isolineDifferentialUnit} ~\"Differential.agreesOnTheSpecSelftests\" ~\"Differential.compiledAgreesOnTheSpecSelftests\" ~\"Differential.compiledAgreesOnTheSpecSelftestsOnArm64\" ~\"Differential.specLane2HoldsWhateverTheSeed\"")
 # One ctest entry of the unit run: @name runs the cases of @spec, with @environment.
 function(isolineAddDifferentialUnitEntry name spec environment)
     add_test(NAME isoline_differential_test.${name} COMMAND isoline_differential_test "${spec}")

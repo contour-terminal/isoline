@@ -29,3 +29,23 @@ target_compile_definitions(isoline_crosshost_x64_test PRIVATE ISOLINE_SOURCE_DIR
 isoline_apply_target_policy(isoline_crosshost_x64_test TEST)
 add_test(NAME isoline_crosshost_x64_test COMMAND isoline_crosshost_x64_test)
 set_tests_properties(isoline_crosshost_x64_test PROPERTIES LABELS unit TIMEOUT 900)
+
+# Cross-host determinism of arm64's code (CrossHost_test.cpp): every host that builds the compiler, natively or
+# under its emulator, compiles the spec binaries for arm64 to the goldens arm64-<row>.sha256 generated on x86-64.
+add_executable(isoline_crosshost_test CrossHost_test.cpp)
+target_link_libraries(isoline_crosshost_test PRIVATE isoline::core Catch2::Catch2WithMain)
+target_compile_definitions(isoline_crosshost_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+isoline_apply_target_policy(isoline_crosshost_test TEST)
+# One entry per golden, side by side, and one for the other cases, which checks that this list names every
+# golden of the test's GoldenRows.
+set(isolineCrossHostRows linux apple windows)
+foreach(row IN LISTS isolineCrossHostRows)
+    add_test(NAME isoline_crosshost_test.${row}
+             COMMAND isoline_crosshost_test "CrossHost.arm64CodeIsIdenticalOnEveryHost")
+    set_tests_properties(isoline_crosshost_test.${row} PROPERTIES
+                         LABELS unit ENVIRONMENT "ISOLINE_CROSSHOST_ROW=arm64-${row}.sha256")
+endforeach()
+add_test(NAME isoline_crosshost_test COMMAND isoline_crosshost_test "~CrossHost.arm64CodeIsIdenticalOnEveryHost")
+string(REPLACE ";" "," isolineCrossHostRowList "${isolineCrossHostRows}")
+set_tests_properties(isoline_crosshost_test PROPERTIES
+                     LABELS unit ENVIRONMENT "ISOLINE_CROSSHOST_ENTRIES=${isolineCrossHostRowList}")

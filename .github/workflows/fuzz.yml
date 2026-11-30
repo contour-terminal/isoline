@@ -1,0 +1,161 @@
+name: Fuzz
+
+# The libFuzzer targets under ASan on one runner: the pull request's smoke run (build.yml, five minutes per run
+# on x86-64 and on arm64, where the differential target's compiled participant is arm64's) and, dispatched by
+# hand, a campaign: hours per run, several processes sharing each run's corpus. With no more processes than
+# the runner has cores, each process's hours are CPU-hours: a campaign of N processes for S seconds is
+# N × S / 3600 CPU-hours of its run. A campaign of both differential lanes dispatches one run each.
+
+on:
+  # A campaign before this workflow reaches the default branch, where a dispatch needs it: a push of a branch
+  # fuzz/<anything>/<run> fuzzes that run on arm64 for two hours in four processes (the dispatch's defaults).
+  push:
+    branches: ["fuzz/**"]
+  workflow_call:
+    inputs:
+      runner:
+        description: "The runner: ubuntu-24.04 (x86-64) or ubuntu-24.04-arm (arm64)"
+        type: string
+        required: true
+      seconds:
+        description: "How long each process fuzzes"
+        type: number
+        required: true
+      processes:
+        description: "How many processes each run starts on its corpus"
+        type: number
+        default: 1
+      runs:
+        description: "The runs to fuzz, by name (the table below), separated by commas; all for every run"
+        type: string
+        default: all
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "The runner: ubuntu-24.04 (x86-64) or ubuntu-24.04-arm (arm64)"
+        type: choice
+        options: [ubuntu-24.04-arm, ubuntu-24.04]
+        default: ubuntu-24.04-arm
+      seconds:
+        description: "How long each process fuzzes (at most 18000: the job ends at six hours)"
+        type: number
+        default: 7200
+      processes:
+        description: "How many processes each run starts on its corpus (the runner has four cores)"
+        type: number
+        default: 4
+      runs:
+        description: "The runs to fuzz, by name (differential, differential-production, compile, load, text, disassembler), separated by commas; all for every run"
+        type: string
+        default: differential
+
+permissions:
+  contents: read
+
+env:
+  CTEST_OUTPUT_ON_FAILURE: 1
+  LLVM_VERSION: "22"
+
+jobs:
+  fuzz:
+    name: libFuzzer + ASan (${{ inputs.runner || 'ubuntu-24.04-arm' }})
+    runs-on: ${{ inputs.runner || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
+        uses: ./.github/actions/install-llvm
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          packages: ninja-build
+      - name: Configure
+        run: >
+          cmake --preset clang-fuzz-asan
+          -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
+          -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
+          -DISOLINE_FETCH_DEPS=ON
+      - name: Build
+        run: cmake --build --preset clang-fuzz-asan
+      - name: Test the tools
+        # The seven fuzz tools under libFuzzer: -h, an unknown option, and Ctrl+C (tests/fuzz/FuzzToolProcess_test.cpp).
+        run: ctest --test-dir out/clang-fuzz-asan -R '^isoline_fuzz_tools_test$' --output-on-failure
+      - name: Seed
+        # Each target's generated seeds within its -max_len (the table below), and the spec suite's binaries for
+        # the load target, each under its digest.
+        run: |
+          set -euo pipefail
+          out/clang-fuzz-asan/tests/fuzz/isoline-fuzz-seeds load out/fuzz/seeds/load 262144
+          out/clang-fuzz-asan/tests/fuzz/isoline-fuzz-seeds text out/fuzz/seeds/text 262144
+          find tests/spec -name '*.wasm' -size -256k -print0 | while IFS= read -r -d '' module; do
+            cp "$module" "out/fuzz/seeds/load/spec-$(sha256sum < "$module" | cut -c1-16).wasm"
+          done
+          mkdir -p out/fuzz/seeds/differential out/fuzz/seeds/compile out/fuzz/seeds/disassembler
+      - name: Fuzz
+        # From the committed inputs (tests/fuzz/regressions/<target>) and the generated seeds, every run side by
+        # side on the runner's cores. One row per run: its name, its target, its inputs, its -max_len, and the
+        # lane the differential target runs (empty: every active lane). Both lanes are active since P5
+        # (FuzzTargets.hpp's DifferentialLanes), each with the compiled participant of the runner's architecture
+        # (x86-64's or arm64's); the compile target feeds the Compiler alone, for both architectures on every
+        # runner (bit 4 of an input's first byte).
+        env:
+          SECONDS_PER_PROCESS: ${{ inputs.seconds || 7200 }}
+          PROCESSES: ${{ inputs.processes || 4 }}
+          RUNS: ${{ inputs.runs }}
+        run: |
+          # A push of fuzz/<anything>/<run> names its run last.
+          if [ -z "$RUNS" ]; then RUNS="${GITHUB_REF_NAME##*/}"; fi
+          mkdir -p out/fuzz
+          table=(
+            "differential|isoline_differential_fuzzer|differential|8192|deterministic"
+            "differential-production|isoline_differential_fuzzer|differential|8192|production"
+            "compile|isoline_compile_fuzzer|compile|262144|"
+            "load|isoline_load_fuzzer|load|262144|"
+            "text|isoline_text_fuzzer|text|262144|"
+            "disassembler|isoline_disassembler_fuzzer|disassembler|4096|"
+          )
+          wanted=",${RUNS},"
+          names=()
+          pids=()
+          for row in "${table[@]}"; do
+            IFS='|' read -r name target inputs maxLength lane <<< "$row"
+            if [ "$RUNS" != all ] && [[ "$wanted" != *",$name,"* ]]; then continue; fi
+            mkdir -p "out/fuzz/$name"
+            extra=()
+            if [ "$inputs" = text ]; then extra=(tests/differential/edges); fi
+            for process in $(seq 1 "$PROCESSES"); do
+              ISOLINE_FUZZ_LANE="$lane" "out/clang-fuzz-asan/tests/fuzz/$target" \
+                -max_total_time="$SECONDS_PER_PROCESS" -rss_limit_mb=2048 -timeout=10 -max_len="$maxLength" \
+                -print_final_stats=1 -reload=60 -artifact_prefix="out/fuzz/$name-" "out/fuzz/$name" \
+                "tests/fuzz/regressions/$inputs" "out/fuzz/seeds/$inputs" "${extra[@]}" \
+                > "out/fuzz/$name.$process.log" 2>&1 &
+              names+=("$name.$process")
+              pids+=($!)
+            done
+          done
+          if [ "${#pids[@]}" -eq 0 ]; then
+            echo "::error::no run is named in '$RUNS'"
+            exit 1
+          fi
+          status=0
+          for index in "${!pids[@]}"; do
+            name="${names[$index]}"
+            if ! wait "${pids[$index]}"; then
+              status=1
+              echo "::error::fuzz run $name found a failure"
+            fi
+            echo "== $name"
+            tail -n 30 "out/fuzz/$name.log"
+          done
+          exit "$status"
+      - name: Upload the logs and findings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-findings-${{ inputs.runner || 'ubuntu-24.04-arm' }}-${{ github.run_attempt }}
+          path: |
+            out/fuzz/*.log
+            out/fuzz/*-crash-*
+            out/fuzz/*-timeout-*
+            out/fuzz/*-oom-*
+            out/fuzz/*-leak-*
+          if-no-files-found: ignore

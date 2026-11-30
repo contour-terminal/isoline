@@ -10,7 +10,13 @@ permissions:
   contents: read
 
 jobs:
+  # On x86-64 and on arm64, each with its own compiled participant.
   differential:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
     uses: ./.github/workflows/differential.yml
     with:
       sample: 1
+      runner: ${{ matrix.runner }}

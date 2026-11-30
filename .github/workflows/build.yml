@@ -504,8 +504,6 @@ jobs:
       - name: Interrupt latency
         run: out/clang-release/src/isoline/isoline_test "Latency.interruptToReturnP99"
 
-  # The differential corpus on every engine (differential.yml): on a pull request lane 1 replays every
-  # module and lane 2 and the Wasmtime oracle an eighth; the nightly run (differential-nightly.yml) all.
   # The guest suites (tests/guests/, label guest): non-blocking while they settle, so a failure here shows
   # without failing the run. Every build compiles them; the test presets leave the label out. They become
   # blocking when the label leaves isoline-test-common's exclude list (CMakePresets.json), so that every lane's
@@ -535,95 +533,21 @@ jobs:
         # Not through the test preset, whose filter leaves the label out.
         run: ctest --test-dir out/clang-asan --label-regex '^guest$' --parallel "$(nproc)" --output-on-failure --no-tests=error
 
+  # The differential corpus on every engine (differential.yml): on a pull request lane 1 replays every
+  # module and lane 2 and the Wasmtime oracle an eighth; the nightly run (differential-nightly.yml) all.
+  # arm64's row replays it on a Cobalt 100 runner, with arm64's compiled code as the compiled participant.
   linux-clang-differential:
-    name: Linux Clang (differential corpus, Wasmtime oracle)
+    name: Linux Clang (differential corpus, Wasmtime oracle)${{ matrix.suffix }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, suffix: "" }
+          - { runner: ubuntu-24.04-arm, suffix: " arm64" }
     uses: ./.github/workflows/differential.yml
     with:
       sample: ${{ fromJSON(inputs.differential-sample || '8') }}
-
-  linux-clang-fuzz-smoke:
-    name: Linux Clang (fuzz smoke, libFuzzer + ASan)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
-        uses: ./.github/actions/install-llvm
-        with:
-          version: ${{ env.LLVM_VERSION }}
-          packages: ninja-build
-      - name: Configure
-        run: >
-          cmake --preset clang-fuzz-asan
-          -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
-          -DISOLINE_FETCH_DEPS=ON
-      - name: Build
-        run: cmake --build --preset clang-fuzz-asan
-      - name: Test the tools
-        # The seven fuzz tools under libFuzzer: -h, an unknown option, and Ctrl+C (tests/fuzz/FuzzToolProcess_test.cpp).
-        run: ctest --test-dir out/clang-fuzz-asan -R '^isoline_fuzz_tools_test$' --output-on-failure
-      - name: Seed
-        # Each target's generated seeds within its -max_len (the table below), and the spec suite's binaries for
-        # the load target, each under its digest.
-        run: |
-          set -euo pipefail
-          out/clang-fuzz-asan/tests/fuzz/isoline-fuzz-seeds load out/fuzz/seeds/load 262144
-          out/clang-fuzz-asan/tests/fuzz/isoline-fuzz-seeds text out/fuzz/seeds/text 262144
-          find tests/spec -name '*.wasm' -size -256k -print0 | while IFS= read -r -d '' module; do
-            cp "$module" "out/fuzz/seeds/load/spec-$(sha256sum < "$module" | cut -c1-16).wasm"
-          done
-          mkdir -p out/fuzz/seeds/differential out/fuzz/seeds/compile out/fuzz/seeds/disassembler
-      - name: Fuzz
-        # Five minutes per target and active lane, side by side on the runner's cores, from the committed inputs
-        # (tests/fuzz/regressions/<target>) and the generated seeds. One row per run: its name, its target, its
-        # inputs, its -max_len, and the lane the differential target runs (empty: every active lane). Both lanes
-        # are active since P5 (FuzzTargets.hpp's DifferentialLanes), each with the compiled participant on this
-        # x86-64 runner; the compile target feeds the Compiler alone.
-        run: |
-          mkdir -p out/fuzz
-          runs=(
-            "differential|isoline_differential_fuzzer|differential|8192|deterministic"
-            "differential-production|isoline_differential_fuzzer|differential|8192|production"
-            "compile|isoline_compile_fuzzer|compile|262144|"
-            "load|isoline_load_fuzzer|load|262144|"
-            "text|isoline_text_fuzzer|text|262144|"
-            "disassembler|isoline_disassembler_fuzzer|disassembler|4096|"
-          )
-          pids=()
-          for row in "${runs[@]}"; do
-            IFS='|' read -r name target inputs maxLength lane <<< "$row"
-            mkdir -p "out/fuzz/$name"
-            extra=()
-            if [ "$inputs" = text ]; then extra=(tests/differential/edges); fi
-            ISOLINE_FUZZ_LANE="$lane" "out/clang-fuzz-asan/tests/fuzz/$target" -max_total_time=300 \
-              -rss_limit_mb=2048 -timeout=10 -max_len="$maxLength" -print_final_stats=1 \
-              -artifact_prefix="out/fuzz/$name-" "out/fuzz/$name" "tests/fuzz/regressions/$inputs" \
-              "out/fuzz/seeds/$inputs" "${extra[@]}" > "out/fuzz/$name.log" 2>&1 &
-            pids+=($!)
-          done
-          status=0
-          for index in "${!runs[@]}"; do
-            name="${runs[$index]%%|*}"
-            if ! wait "${pids[$index]}"; then
-              status=1
-              echo "::error::fuzz run $name found a failure"
-            fi
-            echo "== $name"
-            tail -n 30 "out/fuzz/$name.log"
-          done
-          exit "$status"
-      - name: Upload the findings
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: fuzz-findings
-          path: |
-            out/fuzz/*.log
-            out/fuzz/*-crash-*
-            out/fuzz/*-timeout-*
-            out/fuzz/*-oom-*
-            out/fuzz/*-leak-*
-          if-no-files-found: ignore
+      runner: ${{ matrix.runner }}
 
   # The encoding oracles (tests/encoding, scripts/check-encodings.py): llvm-mc must read every sample of
   # x86-64's and arm64's Encodings.def as the instruction it is meant to be, and choose arm64's canonical
@@ -674,6 +598,21 @@ jobs:
         run: cmake --build --preset clang-release --target isoline_encoding_samples
       - name: Check every encoding of both tables against llvm-mc
         run: ctest --test-dir out/clang-release -L "^oracle$" --no-tests=error --output-on-failure
+
+  # Five minutes per fuzz target and lane (fuzz.yml), on x86-64 and on arm64, whose differential runs compare
+  # arm64's compiled code. A campaign dispatches fuzz.yml itself, for hours.
+  linux-clang-fuzz-smoke:
+    name: Linux Clang (fuzz smoke, libFuzzer + ASan)${{ matrix.suffix }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, suffix: "" }
+          - { runner: ubuntu-24.04-arm, suffix: " arm64" }
+    uses: ./.github/workflows/fuzz.yml
+    with:
+      runner: ${{ matrix.runner }}
+      seconds: 300
 
   # arm64 from an x86-64 host, as a developer runs it locally (docs/cross-compiling.md): the cross toolchain
   # and sysroot, and the suite under qemu on the baseline ARMv8.0 core, where PAC and BTI are NOPs. The

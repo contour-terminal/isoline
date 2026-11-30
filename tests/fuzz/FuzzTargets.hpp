@@ -16,6 +16,7 @@
 #include <Observation.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/interpreter/Lowering.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
@@ -215,12 +216,19 @@ struct CompileInput
     CompileSource source = CompileSource::Generated; ///< Bit 0.
     runtime::ExecutionMode mode =
         runtime::ExecutionMode::Production; ///< Bit 1: Production, or Deterministic.
-    /// Bit 2: the target's CPU features, the x86-64 baseline or every x86-64 CpuFeature (code that is
-    /// compiled only, never run, may use them all; another architecture's the x86-64 target refuses).
+    /// Bit 2: the target's CPU features, its architecture's baseline or every CpuFeature of it (code that is
+    /// compiled only, never run, may use them all; another architecture's its target refuses).
     compiler::machine::CpuFeatures features {};
-    NanPolicy nans = NanPolicy::Raw;        ///< Bit 3: what a generated module does with its NaNs.
+    NanPolicy nans = NanPolicy::Raw; ///< Bit 3: what a generated module does with its NaNs.
+    /// Bit 4: the architecture compiled for (CompileArchitectures), under the host's OS ABI.
+    compiler::machine::Architecture architecture = compiler::machine::Architecture::X64;
     std::span<std::byte const> moduleBytes; ///< The rest: the module, or its entropy.
 };
+
+/// The architectures the compile target compiles for, by bit 4 of its first byte: every backend's, on every
+/// host, since nothing compiled runs.
+inline constexpr auto CompileArchitectures =
+    std::to_array({ compiler::machine::Architecture::X64, compiler::machine::Architecture::Arm64 });
 
 /// Splits a compile target input (an empty one is a generated module of empty entropy).
 /// @param input The fuzzer's bytes.

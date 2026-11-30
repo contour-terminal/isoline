@@ -299,8 +299,8 @@ TEST_CASE("DifferentialFuzzer.fuzzesBothLanes")
 TEST_CASE("CompileFuzzer.compilesGeneratedModules")
 {
     // Every flag combination of the first byte, over entropy of a few lengths: a generated module always
-    // compiles; raw bytes are refused or compiled, never a finding.
-    constexpr auto Flags = 16;
+    // compiles, for either architecture; raw bytes are refused or compiled, never a finding.
+    constexpr auto Flags = 32;
     for (auto const flags: std::views::iota(0, Flags))
     {
         for (auto const length: { 0, 64, 600 })
@@ -322,18 +322,25 @@ TEST_CASE("CompileFuzzer.compilesGeneratedModules")
         }
     }
     // The flags, bit by bit.
-    auto const allFlags = std::to_array<std::byte>({ std::byte { 0x0F }, std::byte { 0xAB } });
+    auto const allFlags = std::to_array<std::byte>({ std::byte { 0x1F }, std::byte { 0xAB } });
     auto const all = fuzz::splitCompileInput(allFlags);
     CHECK(all.source == fuzz::CompileSource::Raw);
     CHECK(all.mode == runtime::ExecutionMode::Deterministic);
-    CHECK(all.features.contains(compiler::machine::CpuFeature::Avx2));
+    CHECK(all.architecture == compiler::machine::Architecture::Arm64);
+    CHECK(all.features == compiler::machine::featuresOf(compiler::machine::Architecture::Arm64));
+    CHECK(all.features.contains(compiler::machine::CpuFeature::Cssc));
     CHECK(all.nans == fuzz::NanPolicy::Canonicalize);
     REQUIRE(all.moduleBytes.size() == 1);
+    auto const x64Flags = std::to_array<std::byte>({ std::byte { 0x0F } });
+    auto const x64 = fuzz::splitCompileInput(x64Flags);
+    CHECK(x64.architecture == compiler::machine::Architecture::X64);
+    CHECK(x64.features.contains(compiler::machine::CpuFeature::Avx2));
     auto const none = fuzz::splitCompileInput(std::span { allFlags }.first(0));
     CHECK(none.source == fuzz::CompileSource::Generated);
     CHECK(none.mode == runtime::ExecutionMode::Production);
     CHECK_FALSE(none.features.contains(compiler::machine::CpuFeature::Sse41));
     CHECK(none.nans == fuzz::NanPolicy::Raw);
+    CHECK(none.architecture == compiler::machine::Architecture::X64);
     // Which refusals are findings: any of a generated module; of raw bytes, the compiler's bugs alone.
     // An UnsupportedFeature of raw bytes is one only when it names a feature the compiler does not defer.
     using compiler::CompileErrorCode;
