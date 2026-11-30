@@ -294,7 +294,11 @@ RUNNERS = (
     Runner("wamr-default", "wamr", "clang", ("default",), ("information",), False),
     # Like for like with the compiled engine's Production mode, whose loops and calls poll for an interrupt:
     # epoch interruption, armed by a timeout no guest reaches (Wasmtime's fuel would be Deterministic mode's).
-    Runner("wasmtime", "wasmtime", "", ("-W", "timeout=86400s"), ("baseline",), True),
+    # And like for like with its explicit bounds checks (P5 has no guard mode): no virtual reservation and no
+    # guard pages, so that Cranelift checks every access too (with its Spectre masking), and no signal handlers,
+    # so that its traps are explicit as the compiled engine's are. Guard mode is P7's comparison.
+    Runner("wasmtime", "wasmtime", "", ("-W", "timeout=86400s", "-O", "memory-reservation=0", "-O",
+                                        "memory-guard-size=0", "-O", "signals-based-traps=n"), ("baseline",), True),
 )
 
 

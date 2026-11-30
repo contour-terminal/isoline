@@ -62,7 +62,7 @@ A table in `scripts/benchmark.py` (`RUNNERS`):
 | `wamr-contour` | `isoline-benchmark-wamr`: WAMR 2.4.5 at 25bd7eb with Contour's two patches, built with exactly Contour's options |
 | `wamr-classic` | `isoline-benchmark-wamr`: Contour's WAMR with its classic interpreter instead of the fast one (information) |
 | `wamr-default` | `isoline-benchmark-wamr`: the same WAMR, unpatched, with WAMR's default options (information) |
-| `wasmtime` | the pinned Wasmtime's `wasmtime run -W timeout=86400s --invoke`, the engine bar's baseline |
+| `wasmtime` | the pinned Wasmtime's `wasmtime run -W timeout=86400s -O memory-reservation=0 -O memory-guard-size=0 -O signals-based-traps=n --invoke`, the engine bar's baseline |
 
 `wamr-contour` is what Contour ships: the fast interpreter alone, with the thread manager on, so that it
 checks for termination as Isoline polls its interrupt; no hardware bounds checks; bulk memory, reference
@@ -74,7 +74,12 @@ out of bounds, which every Isoline number below pays for.
 
 Wasmtime runs like for like with the compiled engine's Production mode, whose loops and calls poll for an
 interrupt: with epoch interruption, armed by a timeout no guest reaches (its fuel would be Deterministic mode's
-counterpart), and with its default Spectre mitigations. Its compiled code is not cached between processes
+counterpart), and with its default Spectre mitigations. It also runs like for like with the compiled engine's
+explicit bounds checks, since P5 has no guard mode: with no virtual reservation and no guard pages (`-O
+memory-reservation=0 -O memory-guard-size=0`), Cranelift checks every access explicitly, with its Spectre
+masking of the checked address, and without signal handlers (`-O signals-based-traps=n`) its traps are explicit
+branches too. Wasmtime's defaults (4 GiB reservations, guard pages, signal-based traps) measure the platform's
+guard mode, not the compiler; that comparison belongs to P7, which adds guard mode. Its compiled code is not cached between processes
 (`-C cache=n`), so `t(0)` includes its compilation as the compiled engine's does.
 
 Every C and C++ build of the runners takes one flag table (`FLAG_TABLE`): the release optimization flags
