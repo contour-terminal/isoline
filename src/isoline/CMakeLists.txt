@@ -462,6 +462,7 @@ if(ISOLINE_TESTING)
         "CompileConfig"
         "CompileError"
         "Compiler|300"
+        "ConstantDivision"
         "ConstantExpression"
         "ContextLayout"
         "Contract|300"

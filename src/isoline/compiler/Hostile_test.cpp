@@ -758,6 +758,10 @@ std::vector<WeightProbe> const& weightProbes()
           "local.get 0 local.get 1 i32.rem_s local.get 2 i64.const 7 i64.div_u i32.wrap_i64 i32.add "
           "local.set 0",
           5'000 },
+        { CompileWeightClass::CheckedArithmetic,
+          "unsigned divisions by constants",
+          "local.get 0 i32.const 7 i32.div_u local.get 1 i32.const 10 i32.rem_u i32.add local.set 0",
+          5'000 },
         { CompileWeightClass::Plain,
           "selects",
           "local.get 0 local.get 1 local.get 0 select local.set 0",
@@ -898,6 +902,8 @@ constexpr auto SequenceProbes = std::to_array<SequenceProbe>({
     { isoline::compiler::x86_64::Sequence::RemSigned, "signed remainders and unsigned divisions" },
     { isoline::compiler::x86_64::Sequence::DivUnsigned, "signed remainders and unsigned divisions" },
     { isoline::compiler::x86_64::Sequence::RemUnsigned, "remainders and saturating conversions" },
+    { isoline::compiler::x86_64::Sequence::DivUnsignedConst, "unsigned divisions by constants" },
+    { isoline::compiler::x86_64::Sequence::RemUnsignedConst, "unsigned divisions by constants" },
     { isoline::compiler::x86_64::Sequence::CanonicalizeNan, "float minima, maxima and signs" },
 });
 

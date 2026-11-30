@@ -532,6 +532,45 @@ TEST_CASE("Selector.foldsSingleUseLoadOnlyAcrossAllowedEffects")
     }
 }
 
+TEST_CASE("Selector.dividesByANonZeroConstantWithoutADivide")
+{
+    // random's kernel, seed * 3877 + 29573 rem_u 139968: a nonzero constant divisor is a multiplication, with
+    // no divide (and so no rax/rdx), no zero test (and so no trap) and the divisor folded, not materialized.
+    // Selected after the passes, as the engine does: translation's zero-divisor guard folds away for a
+    // nonzero constant. A zero divisor, unoptimized, keeps the divide and its trap.
+    auto const i32 = isoline::binary::I32;
+    struct Case
+    {
+        std::string_view name;      ///< The instruction.
+        Bytes opcode;               ///< div_u or rem_u.
+        SelectionRowId constantRow; ///< The row a nonzero divisor selects.
+        SelectionRowId divideRow;   ///< The row a zero divisor keeps.
+    };
+    for (auto const& row:
+         { Case { "i32.div_u", { 0x6E }, SelectionRowId::I32DivUConstant, SelectionRowId::I32DivU },
+           Case { "i32.rem_u", { 0x70 }, SelectionRowId::I32RemUConstant, SelectionRowId::I32RemU } })
+    {
+        INFO(row.name);
+        auto const selected =
+            selectOf(moduleOf(i32, i32, code({ localGet(0), i32Const(139'968), row.opcode, { 0x1A } })),
+                     SelectionOptions { .optimization = Optimization::Passes });
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(selected->statistics.hitsOf(row.constantRow) == 1);
+        CHECK(selected->statistics.hitsOf(row.divideRow) == 0);
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "Div32R" }));
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "Test32RR" }));
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "Mov32RI" }));
+        CHECK(std::ranges::contains(names, std::string_view { "Imul64RRI" }));
+        auto const zero =
+            selectOf(moduleOf(i32, i32, code({ localGet(0), i32Const(0), row.opcode, { 0x1A } })));
+        auto const zeroNames = namesOf(*zero->function);
+        INFO(joined(zeroNames));
+        CHECK(zero->statistics.hitsOf(row.divideRow) == 1);
+        CHECK(std::ranges::contains(zeroNames, std::string_view { "Div32R" }));
+    }
+}
+
 TEST_CASE("Selector.featureGatedRowsFallBack")
 {
     struct Case

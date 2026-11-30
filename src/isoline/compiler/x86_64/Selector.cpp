@@ -269,6 +269,16 @@ namespace
             return _function.immediates(instruction.immediates)[0];
         }
 
+        /// Whether @p value is a constant that is nonzero in its type's width.
+        [[nodiscard]] bool isNonZeroConstant(ValueId value) const noexcept
+        {
+            auto const constant = constantOf(value);
+            if (!constant)
+                return false;
+            return _function.typeOf(value) == Type::I32 ? static_cast<uint32_t>(*constant) != 0
+                                                        : *constant != 0;
+        }
+
         /// Whether @p value is a constant that fits a sign-extended 32-bit immediate of an operation on @p
         /// type.
         [[nodiscard]] bool fitsImmediate(ValueId value, Type type) const noexcept
@@ -336,6 +346,10 @@ namespace
                 case Pattern::RhsConst32:
                 case Pattern::AddressAddConst:
                     if (operands.size() >= 2 && fitsImmediate(operands[1], _function.typeOf(operands[0])))
+                        return Match { .immediate = operands[1] };
+                    return std::nullopt;
+                case Pattern::RhsNonZeroConst:
+                    if (operands.size() >= 2 && isNonZeroConstant(operands[1]))
                         return Match { .immediate = operands[1] };
                     return std::nullopt;
                 case Pattern::RhsSingleUseLoad:
@@ -1479,6 +1493,19 @@ namespace
                 case Sequence::RemUnsigned:
                     return divideUnsigned(
                         _writer, integerWidthOf(type), DivisionResult::Remainder, a, second());
+                case Sequence::DivUnsignedConst:
+                case Sequence::RemUnsignedConst: {
+                    ISOLINE_INVARIANT(type == Type::I32); // only I32 rows name these sequences
+                    auto const plan =
+                        machine::unsignedDivision32(static_cast<uint32_t>(*constantOf(operands[1])));
+                    ISOLINE_INVARIANT(plan.has_value()); // RhsNonZeroConst matched a nonzero divisor
+                    return divideUnsignedByConstant(_writer,
+                                                    *plan,
+                                                    sequence == Sequence::DivUnsignedConst
+                                                        ? DivisionResult::Quotient
+                                                        : DivisionResult::Remainder,
+                                                    a);
+                }
                 case Sequence::CanonicalizeNan: return canonicalizeNan(_writer, floatWidthOf(type), a);
             }
             Require(false);

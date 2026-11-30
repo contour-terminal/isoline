@@ -42,6 +42,7 @@ enum class Pattern : uint8_t
 {
     Any,               ///< Nothing: every operand in a register.
     RhsConst32,        ///< The second operand a constant that fits a sign-extended 32-bit immediate.
+    RhsNonZeroConst,   ///< The second operand a nonzero constant: a divisor that cannot trap.
     RhsSingleUseLoad,  ///< The second operand a full-width load of one use, in the block, foldable here.
     AddressAddConst,   ///< An add of a 32-bit constant, as lea: the result in a register of its own.
     CompareIntoBranch, ///< A branch on an integer comparison of one use, in the block: cmp and jcc.
@@ -141,6 +142,8 @@ enum class Sequence : uint8_t
     RemSigned,          ///< remSigned().
     DivUnsigned,        ///< divideUnsigned(Quotient).
     RemUnsigned,        ///< divideUnsigned(Remainder).
+    DivUnsignedConst,   ///< divideUnsignedByConstant(Quotient).
+    RemUnsignedConst,   ///< divideUnsignedByConstant(Remainder).
     CanonicalizeNan,    ///< canonicalizeNan().
 };
 

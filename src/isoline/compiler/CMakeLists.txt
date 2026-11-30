@@ -77,6 +77,7 @@ target_sources(isoline_core
             intermediate/Verifier.hpp
             machine/CallingConvention.hpp
             machine/CodeBuffer.hpp
+            machine/ConstantDivision.hpp
             machine/Disassembly.hpp
             machine/FrameRule.hpp
             machine/HostBoundary.hpp

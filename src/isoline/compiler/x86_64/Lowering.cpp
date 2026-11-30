@@ -722,6 +722,64 @@ VirtualRegister divideUnsigned(
     return result == DivisionResult::Quotient ? quotient : remainder;
 }
 
+namespace
+{
+    /// The 32-bit immediate field holding the 32-bit @p value, sign-extended as the encoder reads it.
+    [[nodiscard]] constexpr int64_t immediate32(uint32_t value) noexcept
+    {
+        return static_cast<int64_t>(static_cast<int32_t>(value));
+    }
+
+    /// @p dividend (zero-extended) times @p multiplier in a new 64-bit register: imul by an immediate when it
+    /// fits a sign-extended one, by the multiplier in a register otherwise.
+    VirtualRegister multiplyWide(Writer const& writer, VirtualRegister dividend, uint32_t multiplier)
+    {
+        if (multiplier <= static_cast<uint32_t>(std::numeric_limits<int32_t>::max()))
+        {
+            auto const product = writer.general();
+            writer.emit(Mnemonic::Imul64RRI,
+                        { writer.def(product), writer.use(dividend), immediate(immediate32(multiplier)) });
+            return product;
+        }
+        auto const factor = materializeInteger(writer, IntegerWidth::Bits32, multiplier);
+        auto const product = copyInteger(writer, IntegerWidth::Bits64, dividend);
+        writer.emit(Mnemonic::Imul64RR, { writer.useDef(product), writer.use(factor) });
+        return product;
+    }
+} // namespace
+
+VirtualRegister divideUnsignedByConstant(Writer const& writer,
+                                         machine::UnsignedDivision32 const& plan,
+                                         DivisionResult result,
+                                         VirtualRegister a)
+{
+    using machine::UnsignedDivisionKind;
+    auto const dividend = copyInteger(writer, IntegerWidth::Bits32, a);
+    if (plan.kind == UnsignedDivisionKind::Shift)
+    {
+        if (result == DivisionResult::Remainder)
+            writer.emit(Mnemonic::And32RI,
+                        { writer.useDef(dividend), immediate(immediate32(plan.divisor - 1)) });
+        else if (plan.shift != 0)
+            writer.emit(Mnemonic::Shr32RI8, { writer.useDef(dividend), immediate(plan.shift) });
+        return dividend;
+    }
+    auto const quotient = multiplyWide(writer, dividend, plan.multiplier);
+    if (plan.kind == UnsignedDivisionKind::MultiplyAdd)
+    {
+        writer.emit(Mnemonic::Shr64RI8, { writer.useDef(quotient), immediate(32) });
+        writer.emit(Mnemonic::Add64RR, { writer.useDef(quotient), writer.use(dividend) });
+    }
+    writer.emit(Mnemonic::Shr64RI8, { writer.useDef(quotient), immediate(plan.shift) });
+    if (result == DivisionResult::Quotient)
+        return quotient;
+    auto const multiple = writer.general();
+    writer.emit(Mnemonic::Imul32RRI,
+                { writer.def(multiple), writer.use(quotient), immediate(immediate32(plan.divisor)) });
+    writer.emit(Mnemonic::Sub32RR, { writer.useDef(dividend), writer.use(multiple) });
+    return dividend;
+}
+
 VirtualRegister canonicalizeNan(Writer const& writer, FloatWidth width, VirtualRegister a)
 {
     auto const bits = bitsInGeneral(writer, width, a);

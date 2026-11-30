@@ -36,6 +36,7 @@
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/ConstantDivision.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/Target.hpp>
@@ -526,6 +527,16 @@ enum class DivisionResult : uint8_t
                                                       DivisionResult result,
                                                       machine::VirtualRegister a,
                                                       machine::VirtualRegister b);
+
+/// div_u or rem_u of a 32-bit @p a by a constant, as @p plan computes it (machine/ConstantDivision.hpp): in
+/// 64-bit registers from a's zero-extension, with no divide, no fixed register and no trap (the divisor is
+/// nonzero). A power of two is a shr or an and; otherwise imul (by an immediate, or by the multiplier in a
+/// register past INT32_MAX), shr, and for a 33-bit multiplier a shr by 32 and an add of a in between; a
+/// remainder subtracts the quotient times the divisor (imul by an immediate) from a.
+[[nodiscard]] machine::VirtualRegister divideUnsignedByConstant(Writer const& writer,
+                                                                machine::UnsignedDivision32 const& plan,
+                                                                DivisionResult result,
+                                                                machine::VirtualRegister a);
 
 /// The canonical NaN of its width for a NaN (cmovp on ucomiss a, a), every other value as it is.
 [[nodiscard]] machine::VirtualRegister canonicalizeNan(Writer const& writer,

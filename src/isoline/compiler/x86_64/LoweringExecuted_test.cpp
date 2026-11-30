@@ -3,6 +3,8 @@
 // trampoline (execution/testing/CompileOne.hpp), their results compared bit for bit with numerics::, the
 // kernels both interpreters run, and their traps and steps with the reference interpreter's.
 
+#include <core/Utils.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
@@ -209,6 +211,49 @@ TEST_CASE("Lowering.loweringsMatchTheReference")
                 CHECK(resultOf(instance, 10, { I64 { .bits = value } })
                       == Value { numerics::convert<F32, uint64_t>(I64 { value }) });
             }
+        }
+    }
+}
+
+TEST_CASE("Lowering.unsignedDivisionsByConstantsMatchTheDivide")
+{
+    // i32.div_u and i32.rem_u by a constant, strength-reduced (machine/ConstantDivision.hpp), executed: one
+    // divisor of every plan (a shift at 1, 8 and 2^31; an immediate multiplier; one past INT32_MAX in a
+    // register; a 33-bit multiplier; the largest shifts) over the dividends where a quotient changes, and
+    // the dividend arriving as the sum of two parameters, so that it is an I32 computed in the function.
+    if (!hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    constexpr auto Divisors = std::to_array<uint32_t>(
+        { 1, 8, 0x8000'0000, 139'968, 1'000, 10, 3, 7, 641, 0x8000'0001, 0xffff'ffff });
+    auto wat = std::string { "(module" };
+    for (auto const divisor: Divisors)
+        for (auto const operation: { "i32.div_u", "i32.rem_u" })
+            wat += std::string { " (func (param i32 i32) (result i32) (" } + operation
+                   + " (i32.add (local.get 0) (local.get 1)) (i32.const " + std::to_string(divisor) + "))) ";
+    wat += ")";
+    auto created =
+        CompiledInstance::create(moduleOf(wat), hostConfig(isoline::runtime::ExecutionMode::Production, {}));
+    REQUIRE(created.has_value());
+    auto& instance = **created;
+    for (auto const [index, divisor]: core::views::enumerate(Divisors))
+    {
+        auto dividends =
+            std::vector<uint32_t> { 0, 1, 2, 0x7fff'ffff, 0x8000'0000, 0xffff'fffe, 0xffff'ffff };
+        for (auto const multiple:
+             { uint64_t { 1 }, uint64_t { 2 }, uint64_t { 3 }, uint64_t { 0xffff'ffff } / divisor })
+            if (auto const product = multiple * divisor; product <= 0xffff'ffff)
+                for (auto const delta: { -1, 0, 1 })
+                    dividends.push_back(static_cast<uint32_t>(product + static_cast<uint64_t>(delta)));
+        for (auto const dividend: dividends)
+        {
+            CAPTURE(divisor, dividend);
+            // Split so that the sum wraps for the larger half: the add's 32 bits are the dividend.
+            auto const arguments =
+                std::vector<Value> { I32 { .bits = dividend + 0x9000'0000U }, I32 { .bits = 0x7000'0000U } };
+            auto const function = static_cast<uint32_t>(index) * 2;
+            CHECK(resultOf(instance, function, arguments) == Value { I32 { .bits = dividend / divisor } });
+            CHECK(resultOf(instance, function + 1, arguments)
+                  == Value { I32 { .bits = dividend % divisor } });
         }
     }
 }

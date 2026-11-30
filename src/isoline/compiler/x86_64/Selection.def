@@ -8,8 +8,8 @@
 //
 // - Name: the SelectionRowId enumerator.
 // - RootOperation: the intermediate::Operation it selects.
-// - Pattern: what it asks of the operands (Pattern): Any, RhsConst32, RhsSingleUseLoad, AddressAddConst,
-//   CompareIntoBranch, CompareIntoSelect.
+// - Pattern: what it asks of the operands (Pattern): Any, RhsConst32, RhsNonZeroConst, RhsSingleUseLoad,
+//   AddressAddConst, CompareIntoBranch, CompareIntoSelect.
 // - Requires: the CPU feature the row needs (Sse41, Popcnt, Lzcnt, Bmi1), or Baseline. Every operation's last
 //   row is its baseline: Baseline and Any, which every gated or folding row falls back to.
 // - Cost: about how many instructions it emits, for the statistics.
@@ -94,8 +94,10 @@ ISOLINE_SELECTION(I32MulMemory,      I32Mul,            RhsSingleUseLoad,  Basel
 ISOLINE_SELECTION(I32MulImmediate,   I32Mul,            RhsConst32,        Baseline, 1,  of(MultiplyImmediate, Imul32RRI))
 ISOLINE_SELECTION(I32Mul,            I32Mul,            Any,               Baseline, 2,  of(Binary, Imul32RR))
 ISOLINE_SELECTION(I32DivS,           I32DivS,           Any,               Baseline, 12, sequence(DivSigned))
+ISOLINE_SELECTION(I32DivUConstant,   I32DivU,           RhsNonZeroConst,   Baseline, 4,  sequence(DivUnsignedConst))
 ISOLINE_SELECTION(I32DivU,           I32DivU,           Any,               Baseline, 6,  sequence(DivUnsigned))
 ISOLINE_SELECTION(I32RemS,           I32RemS,           Any,               Baseline, 10, sequence(RemSigned))
+ISOLINE_SELECTION(I32RemUConstant,   I32RemU,           RhsNonZeroConst,   Baseline, 6,  sequence(RemUnsignedConst))
 ISOLINE_SELECTION(I32RemU,           I32RemU,           Any,               Baseline, 6,  sequence(RemUnsigned))
 ISOLINE_SELECTION(I32AndMemory,      I32And,            RhsSingleUseLoad,  Baseline, 2,  of(BinaryMemory, And32RM))
 ISOLINE_SELECTION(I32AndImmediate,   I32And,            RhsConst32,        Baseline, 2,  binaryImmediate(And32RI, And32RI8))
