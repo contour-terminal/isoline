@@ -2041,7 +2041,7 @@ TEST_CASE("ModuleReader.threadsInstructionsAreRefusedNotRun")
             REQUIRE_FALSE(loaded.has_value());
             auto const* invalid = std::get_if<isoline::validate::ValidationError>(&loaded.error());
             REQUIRE(invalid != nullptr);
-            CHECK(invalid->code == isoline::validate::ValidationErrorCode::UnsupportedInstruction);
+            CHECK(invalid->code == isoline::validate::ValidationErrorCode::UnsupportedProposal);
         }
     }
 }

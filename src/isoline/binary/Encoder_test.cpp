@@ -202,6 +202,28 @@ TEST_CASE("Encoder.roundTripsThreadsModules", "[Encoder]")
     CHECK(contains(encodeModule(sharedModule), { 0x05, 0x04, 0x01, 0x03, 0x01, 0x02 }));
 }
 
+TEST_CASE("Encoder.roundTripsAtomicMemArgs", "[Encoder]")
+{
+    using isoline::binary::AddressType;
+    using isoline::binary::Sharing;
+    // An atomic access's memory argument naming memory 1 (multi-memory's bit 6) and a u64 offset past
+    // 2^32 (memory64), and wait64 on memory 0 at a small offset: each comes back byte for byte.
+    auto const offset = isoline::binary::testing::encodeU64(uint64_t { 1 } << 40U);
+    auto body = std::vector<uint8_t> { 0x42, 0x00, 0x42, 0x01, 0xFE, 0x1F, 0x43, 0x01 }; // i64.atomic.rmw.add
+    body.insert(body.end(), offset.begin(), offset.end());
+    body.insert(body.end(), { 0x1A, 0x41, 0x00, 0x42, 0x00, 0x42, 0x00, 0xFE, 0x02, 0x03, 0x08, 0x1A });
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {})
+        .function(0, {}, body)
+        .memory(MemoryType { .limits = Limits { .min = 1, .max = 2, .addressType = AddressType::I32 },
+                             .sharing = Sharing::Shared })
+        .memory(MemoryType { .limits = Limits { .min = 1, .max = 2, .addressType = AddressType::I64 },
+                             .sharing = Sharing::Shared });
+    auto const bytes = builder.build();
+    auto const module = decoded(bytes);
+    CHECK(encodeModule(module) == bytes);
+}
+
 TEST_CASE("Encoder.customPlacement", "[Encoder]")
 {
     auto module = oneFunction({}, { Instruction { .opcode = Opcode::End } });

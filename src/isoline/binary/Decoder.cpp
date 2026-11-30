@@ -78,20 +78,28 @@ namespace
     /// Which grammar a table's or memory's limits follow.
     enum class LimitsGrammar : uint8_t
     {
-        Wasm2, ///< A one-bit LEB128 flag, 0x00 or 0x01, and u32 bounds.
-        Wasm3, ///< A flag byte of a LimitsFlagTable row whose proposals are on, and u64 bounds.
+        Wasm2,       ///< A one-bit LEB128 flag, 0x00 or 0x01, and u32 bounds.
+        FlagByteU32, ///< A flag byte of a LimitsFlagTable row whose proposals are on, and u32 bounds.
+        Wasm3,       ///< A flag byte of a LimitsFlagTable row whose proposals are on, and u64 bounds.
     };
 
-    /// The grammar limits follow under @p features: WebAssembly 3.0's when a proposal a
-    /// LimitsFlagTable row needs is on (memory64 or custom-page-sizes, which build on 3.0, or threads,
-    /// whose interpreter reads the flags as a byte too). Otherwise, as for 2.0 and for 3.0 without
-    /// memory64, 2.0's, which memory64 widened to 3.0's.
+    /// The grammar limits follow under @p features. A proposal a LimitsFlagTable row needs reads the
+    /// flags as a byte: memory64 and custom-page-sizes, which build on 3.0, and threads, whose
+    /// interpreter reads a byte too. The bounds are u64s only where an unshared row's proposal is on
+    /// (3.0's, which memory64 widened); threads alone keeps its interpreter's u32 bounds. Otherwise, as
+    /// for 2.0 and for 3.0 without memory64, 2.0's grammar.
     [[nodiscard]] constexpr LimitsGrammar limitsGrammarOf(FeatureSet features) noexcept
     {
-        auto const widened = std::ranges::any_of(LimitsFlagTable, [features](LimitsFlagRow const& row) {
+        auto const enabled = [features](LimitsFlagRow const& row) {
             return row.required != FeatureSet::none() && features.includes(row.required);
-        });
-        return widened ? LimitsGrammar::Wasm3 : LimitsGrammar::Wasm2;
+        };
+        if (std::ranges::any_of(LimitsFlagTable, [&](LimitsFlagRow const& row) {
+                return enabled(row) && row.sharing == Sharing::Unshared;
+            }))
+            return LimitsGrammar::Wasm3;
+        if (std::ranges::any_of(LimitsFlagTable, enabled))
+            return LimitsGrammar::FlagByteU32;
+        return LimitsGrammar::Wasm2;
     }
 
     /// Limits as the binary format encodes them: the bounds and, for a memory, its page size.
@@ -719,7 +727,7 @@ namespace
 
     std::expected<EncodedLimits, DecodeError> ModuleDecoder::readLimits(LimitsOf of)
     {
-        if (_limitsGrammar == LimitsGrammar::Wasm3)
+        if (_limitsGrammar != LimitsGrammar::Wasm2)
             return readLimits3(of);
         // WebAssembly 2.0: flags 0x00, a minimum, or 0x01, a minimum and a maximum, read as a one-bit
         // LEB128, so a continuation bit over a valid flag is too long a representation; u32 bounds.
@@ -744,7 +752,7 @@ namespace
     {
         // The flags are a byte, a row of LimitsFlagTable whose proposals are on, and that a table
         // admits only without a page size and unshared; the bounds are u64s whatever the address type,
-        // which the validator bounds (decode.ml's `limits u64`).
+        // which the validator bounds (decode.ml's `limits u64`), or under threads alone u32s.
         auto const flagsOffset = _reader.offset();
         auto const flags = readByte();
         if (!flags)
@@ -758,7 +766,9 @@ namespace
                                                    flagsOffset,
                                                    std::nullopt,
                                                    limitsFlagFeature(*flags, of) } };
-        auto const limits = readBounds(*row, [this] { return _reader.readU64(); });
+        auto const limits = _limitsGrammar == LimitsGrammar::Wasm3
+                                ? readBounds(*row, [this] { return _reader.readU64(); })
+                                : readBounds(*row, [this] { return _reader.readU32(); });
         if (!limits)
             return std::unexpected { limits.error() };
         if (row->pageSize == PageSizeField::Default)

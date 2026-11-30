@@ -493,7 +493,7 @@ TEST_CASE("Verbs.readmeListsEveryRefusal")
 TEST_CASE("Verbs.threadsInstructionsAreRefusedNotRun")
 {
     // The CLI's default feature set is all(), which decodes threads instructions: compiling text that uses
-    // them is refused as invalid, and a binary that holds them is disassembled, never run.
+    // them is refused as unsupported, and a binary that holds them is disassembled, never run.
     auto harness = Harness {};
     harness.files.add("a.wat",
                       "(module (memory 1)\n  (func atomic.fence)\n"
@@ -502,7 +502,7 @@ TEST_CASE("Verbs.threadsInstructionsAreRefusedNotRun")
     auto const diagnostics = harness.diagnostics.str();
     INFO(diagnostics);
     CHECK(diagnostics.starts_with("a.wat: error: function 0, instruction 0: "));
-    CHECK(diagnostics.contains("unsupported instruction of proposal threads"));
+    CHECK(diagnostics.contains("unsupported proposal threads"));
     CHECK_FALSE(harness.files.files.contains("a.wasm"));
 
     harness.diagnostics.str({});

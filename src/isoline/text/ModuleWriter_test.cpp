@@ -5,6 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -659,19 +660,40 @@ TEST_CASE("ModuleWriter.pageSizeNotWritable")
 TEST_CASE("ModuleWriter.writesSharedMemories")
 {
     // The threads proposal's `shared` follows the limits and precedes a custom page size, so that a
-    // decoded shared memory is written as one, not silently as an unshared memory.
-    auto module = oneFunction({});
-    module.memories.push_back(isoline::binary::MemoryType { .limits = { .min = 1, .max = 2 },
-                                                            .sharing = isoline::binary::Sharing::Shared });
-    CHECK(written(decoded(encodeModule(module))).contains("(memory 1 2 shared)"));
-    module.memories.front() = isoline::binary::MemoryType {
-        .limits = { .min = 1, .max = 2, .addressType = isoline::binary::AddressType::I64 },
-        .pageSizeLog2 = 0,
-        .sharing = isoline::binary::Sharing::Shared,
+    // decoded shared memory is written as one, not silently as an unshared memory: every one of the 8
+    // shared limits flags (0x02, 0x03, 0x06, 0x07, 0x0A, 0x0B, 0x0E, 0x0F).
+    using isoline::binary::AddressType;
+    struct SharedForm
+    {
+        AddressType addressType;
+        std::optional<uint64_t> max;
+        uint8_t pageSizeLog2;
+        std::string_view text;
     };
-    CHECK(written(decoded(encodeModule(module))).contains("(memory i64 1 2 shared (pagesize 1))"));
-    module.memories.front().sharing = isoline::binary::Sharing::Unshared;
-    CHECK_FALSE(written(decoded(encodeModule(module))).contains("shared"));
+    constexpr auto Default = isoline::binary::DefaultPageSizeLog2;
+    auto const forms = std::to_array<SharedForm>({
+        { AddressType::I32, std::nullopt, Default, "(memory 1 shared)" },
+        { AddressType::I32, 2, Default, "(memory 1 2 shared)" },
+        { AddressType::I64, std::nullopt, Default, "(memory i64 1 shared)" },
+        { AddressType::I64, 2, Default, "(memory i64 1 2 shared)" },
+        { AddressType::I32, std::nullopt, 0, "(memory 1 shared (pagesize 1))" },
+        { AddressType::I32, 2, 0, "(memory 1 2 shared (pagesize 1))" },
+        { AddressType::I64, std::nullopt, 0, "(memory i64 1 shared (pagesize 1))" },
+        { AddressType::I64, 2, 0, "(memory i64 1 2 shared (pagesize 1))" },
+    });
+    for (auto const& form: forms)
+    {
+        INFO(form.text);
+        auto module = oneFunction({});
+        module.memories.push_back(isoline::binary::MemoryType {
+            .limits = { .min = 1, .max = form.max, .addressType = form.addressType },
+            .pageSizeLog2 = form.pageSizeLog2,
+            .sharing = isoline::binary::Sharing::Shared,
+        });
+        CHECK(written(decoded(encodeModule(module))).contains(form.text));
+        module.memories.front().sharing = isoline::binary::Sharing::Unshared;
+        CHECK_FALSE(written(decoded(encodeModule(module))).contains("shared"));
+    }
 }
 
 TEST_CASE("ModuleWriter.namesAcrossScopes")
