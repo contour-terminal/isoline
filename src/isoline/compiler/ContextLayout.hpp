@@ -530,19 +530,23 @@ template <typename Record, typename Field, std::size_t Count>
 [[nodiscard]] constexpr bool rowsCoverEveryMember(
     std::array<ContextLayoutRow<Field>, Count> const& rows) noexcept
 {
+    // The rest in an else: MSVC finds it unreachable (C4702) where the count differs.
     if constexpr (Count != memberCount<Record>())
         return false;
-    auto end = std::size_t { 0 };
-    auto index = std::size_t { 0 };
-    for (auto const& row: rows)
+    else
     {
-        if (static_cast<std::size_t>(row.field) != index || row.offset < end
-            || row.offset - end >= row.alignment)
-            return false;
-        end = row.offset + row.size;
-        ++index;
+        auto end = std::size_t { 0 };
+        auto index = std::size_t { 0 };
+        for (auto const& row: rows)
+        {
+            if (static_cast<std::size_t>(row.field) != index || row.offset < end
+                || row.offset - end >= row.alignment)
+                return false;
+            end = row.offset + row.size;
+            ++index;
+        }
+        return end <= sizeof(Record) && sizeof(Record) - end < alignof(Record);
     }
-    return end <= sizeof(Record) && sizeof(Record) - end < alignof(Record);
 }
 
 static_assert(std::is_standard_layout_v<PendingAbrupt> && std::is_trivially_copyable_v<PendingAbrupt>);
