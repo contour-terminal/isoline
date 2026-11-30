@@ -574,6 +574,11 @@ class InertJitMemory final: public isoline::platform::IJitMemory
 
     void setThreadAccess(isoline::platform::JitAccess /*access*/) noexcept override {}
 
+    [[nodiscard]] isoline::platform::CapabilityState threadWriteProtection() const noexcept override
+    {
+        return isoline::platform::CapabilityState::Supported;
+    }
+
     [[nodiscard]] std::expected<void, VirtualMemoryFailure> release(
         isoline::platform::Region /*region*/) noexcept override
     {

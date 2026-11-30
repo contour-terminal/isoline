@@ -12,6 +12,7 @@
 #include <ranges>
 #include <span>
 #include <string_view>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -28,6 +29,8 @@
 #include <isoline/execution/PlatformCodeMemory.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/platform/FaultInterception.hpp>
+#include <isoline/platform/HardwareCapabilities.hpp>
+#include <isoline/platform/JitMemory.hpp>
 #include <isoline/platform/ThisPlatform.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/platform/testing/ExecutableCode.hpp>
@@ -121,12 +124,27 @@ namespace
         return std::to_underlying(ProbeExit::Survived);
     }
 
-    /// A write to code sealed through the system's code memory, with no handler of Isoline's installed: the
-    /// sealed pages are never writable to the thread that sealed them, on any row (MAP_JIT's toggle back to
-    /// executable included), so the process dies of the write. Its positive control first: the sealed code
-    /// holds what was sealed and runs, so the write faults on live code rather than on nothing.
-    int writeToSealedCode()
+    /// Which thread writes to sealed code.
+    enum class SealedCodeWriter : uint8_t
     {
+        SealingThread, ///< The one that sealed it (MAP_JIT's toggle back to executable included).
+        FreshThread,   ///< One started after the seal, which never toggled anything.
+    };
+
+    /// A write to sealed code from @p writer: sealed pages are never writable to any thread, on any row, so
+    /// the process dies of the write. Its positive control first: the sealed code holds what was sealed and
+    /// runs, so the write faults on live code rather than on nothing. Where the platform toggles MAP_JIT
+    /// per thread, it says whether this system has the toggle (a macOS virtual machine may not, and code
+    /// memory then seals by page protection).
+    int writeToSealedCode(SealedCodeWriter writer)
+    {
+        if (platform::togglesJitPerThread(platform::ThisPlatform.codeMemory))
+            std::cerr << "the per-thread MAP_JIT toggle is "
+                      << (platform::SystemJitMemory {}.threadWriteProtection()
+                                  == platform::CapabilityState::Supported
+                              ? "present"
+                              : "absent")
+                      << "\n";
         auto memory = execution::makeSystemCodeMemory(std::make_shared<platform::SystemVirtualMemory>());
         if (!memory)
             return std::to_underlying(ProbeExit::CodeNotSealed);
@@ -146,7 +164,18 @@ namespace
         if (function() != Returned)
             return std::to_underlying(ProbeExit::CodeNotSealed);
         std::cerr << "the sealed code ran\n";
-        *reinterpret_cast<std::byte volatile*>(address) = std::byte { 0xCC };
+        auto const write = [address] {
+            *reinterpret_cast<std::byte volatile*>(address) = std::byte { 0xCC };
+        };
+        switch (writer)
+        {
+            case SealedCodeWriter::SealingThread: write(); break;
+            case SealedCodeWriter::FreshThread: {
+                auto thread = std::thread { write };
+                thread.join();
+            }
+            break;
+        }
         return std::to_underlying(ProbeExit::Survived);
     }
 
@@ -155,7 +184,10 @@ namespace
         { .name = "host-fault", .run = &hostFaultUnderTheHandler },
         { .name = "host-fault-after-uninstall", .run = &hostFaultAfterUninstall },
         { .name = "host-fault-in-host-call", .run = &hostFaultInHostCall },
-        { .name = "write-sealed-code", .run = &writeToSealedCode },
+        { .name = "write-sealed-code",
+          .run = [] { return writeToSealedCode(SealedCodeWriter::SealingThread); } },
+        { .name = "write-sealed-code-fresh-thread",
+          .run = [] { return writeToSealedCode(SealedCodeWriter::FreshThread); } },
     });
 
     /// The scenario named @p name, common or the platform's.

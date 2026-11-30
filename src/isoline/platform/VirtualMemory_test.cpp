@@ -222,9 +222,10 @@ TEST_CASE("VirtualMemory.branchTargetsFollowThePlatformRow")
 
 TEST_CASE("VirtualMemory.markedCallTargetsNeedAControlFlowGuard")
 {
-    // ReadExecuteMarkedCallTargets is PAGE_TARGETS_NO_UPDATE on Windows, which only a Control Flow Guard
-    // enforcing process takes (Windows CI, P7 Task 4: wine may reject the flag), and a refusal without a
-    // system call (code 0) on every platform without one.
+    // ReadExecuteMarkedCallTargets and CommitReadExecuteNoCallTargets are PAGE_TARGETS_NO_UPDATE and
+    // PAGE_TARGETS_INVALID on Windows, which only a Control Flow Guard enforcing process takes (Windows CI,
+    // P7 Task 4: wine may reject the flags), and a refusal without a system call (code 0) on every platform
+    // without one.
     if (ThisPlatform.controlFlowGuard != ControlFlowGuardKind::None)
         SKIP("Windows takes PAGE_TARGETS_NO_UPDATE under Control Flow Guard only");
     auto memory = SystemVirtualMemory {};
@@ -232,10 +233,16 @@ TEST_CASE("VirtualMemory.markedCallTargetsNeedAControlFlowGuard")
     REQUIRE(reservation.has_value());
     auto const page = Region { .base = reservation->base, .bytes = memory.pageSize() };
     REQUIRE(memory.protect(page, Protection::ReadWrite).has_value());
-    auto const sealed = memory.protect(page, Protection::ReadExecuteMarkedCallTargets);
-    REQUIRE_FALSE(sealed.has_value());
-    CHECK(sealed.error()
-          == VirtualMemoryFailure { .error = VirtualMemoryError::CallTargetsUnsupported, .systemCode = 0 });
+    for (auto const protection:
+         { Protection::ReadExecuteMarkedCallTargets, Protection::CommitReadExecuteNoCallTargets })
+    {
+        CAPTURE(std::to_underlying(protection));
+        auto const sealed = memory.protect(page, protection);
+        REQUIRE_FALSE(sealed.has_value());
+        CHECK(
+            sealed.error()
+            == VirtualMemoryFailure { .error = VirtualMemoryError::CallTargetsUnsupported, .systemCode = 0 });
+    }
     REQUIRE(memory.release(*reservation).has_value());
 }
 

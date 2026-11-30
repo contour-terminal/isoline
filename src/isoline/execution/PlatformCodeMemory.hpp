@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <utility>
@@ -39,10 +40,15 @@ enum class SealStep : uint8_t
     Reserve,                ///< IVirtualMemory::reserve(): inaccessible pages, nothing committed.
     MapJitReadWrite,        ///< IJitMemory::mapJit(JitMapping::ReadWrite).
     MapJitReadWriteExecute, ///< IJitMemory::mapJit(JitMapping::ReadWriteExecute), behind the toggle.
-    MakeWritable,           ///< IVirtualMemory::protect(ReadWrite): committed, zeroed.
-    OpenJitWrite,           ///< The calling thread's view of MAP_JIT regions made writable (JitWriteScope).
-    Copy,                   ///< The code copied in.
-    CloseJitWrite,          ///< The calling thread's view made executable again.
+    /// IVirtualMemory::protect() to ControlFlowGuardSealRow::preparation, where Control Flow Guard is
+    /// enforced: committed executable with no valid call target, so that Windows creates the pages' bitmap,
+    /// which MarkCallTargets can mark only then. Nothing is written yet, so nothing is writable and
+    /// executable at once.
+    PrepareCallTargets,
+    MakeWritable,  ///< IVirtualMemory::protect(ReadWrite): committed, zeroed.
+    OpenJitWrite,  ///< The calling thread's view of MAP_JIT regions made writable (JitWriteScope).
+    Copy,          ///< The code copied in.
+    CloseJitWrite, ///< The calling thread's view made executable again.
     SynchronizeInstructionCache, ///< IInstructionCache::synchronize() of the code.
     MakeExecutable,      ///< IVirtualMemory::protect() to the final protection (FinalProtectionTable).
     MarkCallTargets,     ///< IControlFlowGuard::markCallTargets(), where it is enforced.
@@ -55,6 +61,7 @@ inline constexpr auto LastSealStep = SealStep::RegisterUnwindTable;
 /// The steps of CodeMemoryKind::ReserveWriteThenExecute (Linux, FreeBSD, Windows).
 inline constexpr auto ReserveWriteThenExecuteSteps = std::to_array<SealStep>({
     SealStep::Reserve,
+    SealStep::PrepareCallTargets,
     SealStep::MakeWritable,
     SealStep::Copy,
     SealStep::SynchronizeInstructionCache,
@@ -85,15 +92,27 @@ struct SealStepRow
 {
     platform::CodeMemoryKind kind = platform::CodeMemoryKind::Unavailable; ///< The kind.
     std::span<SealStep const> steps;                                       ///< Its steps, in order.
+    /// The kind sealed with instead where the system lacks the per-thread MAP_JIT toggle
+    /// (IJitMemory::threadWriteProtection()): for the toggling kind, page protection's, since its MAP_JIT
+    /// pages would be writable and executable to every thread at once; every other kind, itself.
+    platform::CodeMemoryKind withoutThreadToggle = platform::CodeMemoryKind::Unavailable;
 };
 
 /// Every CodeMemoryKind's sealing sequence (Decisions, "Code memory rows"), at its enumerator's index. A kind
 /// that generates no code has no steps.
 inline constexpr auto SealStepTable = std::to_array<SealStepRow>({
-    { .kind = platform::CodeMemoryKind::ReserveWriteThenExecute, .steps = ReserveWriteThenExecuteSteps },
-    { .kind = platform::CodeMemoryKind::MapJitWithProtection, .steps = MapJitWithProtectionSteps },
-    { .kind = platform::CodeMemoryKind::MapJitWithThreadToggle, .steps = MapJitWithThreadToggleSteps },
-    { .kind = platform::CodeMemoryKind::Unavailable, .steps = {} },
+    { .kind = platform::CodeMemoryKind::ReserveWriteThenExecute,
+      .steps = ReserveWriteThenExecuteSteps,
+      .withoutThreadToggle = platform::CodeMemoryKind::ReserveWriteThenExecute },
+    { .kind = platform::CodeMemoryKind::MapJitWithProtection,
+      .steps = MapJitWithProtectionSteps,
+      .withoutThreadToggle = platform::CodeMemoryKind::MapJitWithProtection },
+    { .kind = platform::CodeMemoryKind::MapJitWithThreadToggle,
+      .steps = MapJitWithThreadToggleSteps,
+      .withoutThreadToggle = platform::CodeMemoryKind::MapJitWithProtection },
+    { .kind = platform::CodeMemoryKind::Unavailable,
+      .steps = {},
+      .withoutThreadToggle = platform::CodeMemoryKind::Unavailable },
 });
 
 static_assert(meta::firstMisplacedRow<platform::LastCodeMemoryKind>(SealStepTable, &SealStepRow::kind)
@@ -114,8 +133,9 @@ static_assert(meta::firstMisplacedRow<platform::LastCodeMemoryKind>(SealStepTabl
 /// once, so that the pages are mapped, made writable, written, synchronized and made executable in that
 /// order. It maps once, first, by its kind's mapping (CodeMemoryTable); it copies and synchronizes; reserved
 /// pages are made writable before the copy and executable after the synchronization, which MAP_JIT pages
-/// mapped writable and executable skip; and a row that toggles per thread opens exactly one write scope
-/// before the copy and closes it after (scopes cannot nest: JitWriteScope).
+/// mapped writable and executable skip; only reserved pages are prepared for call targets; and a row that
+/// toggles per thread opens exactly one write scope before the copy and closes it after (scopes cannot nest:
+/// JitWriteScope).
 /// @param row The row.
 /// @return Whether it is well formed.
 [[nodiscard]] constexpr bool isWellFormed(SealStepRow const& row) noexcept
@@ -136,6 +156,7 @@ static_assert(meta::firstMisplacedRow<platform::LastCodeMemoryKind>(SealStepTabl
            && std::ranges::count_if(row.steps, isMappingStep) == 1 && has(SealStep::Copy)
            && has(SealStep::SynchronizeInstructionCache)
            && has(SealStep::MakeWritable) == (mapping == SealStep::Reserve)
+           && (!has(SealStep::PrepareCallTargets) || mapping == SealStep::Reserve)
            && has(SealStep::MakeExecutable) == !toggles && has(SealStep::OpenJitWrite) == toggles
            && has(SealStep::CloseJitWrite) == toggles;
 }
@@ -149,6 +170,13 @@ static_assert(
     }(),
     "every SealStepTable row maps first, then makes writable, copies, synchronizes and makes executable, in "
     "that order, and toggles around the copy only where it must");
+static_assert(std::ranges::all_of(SealStepTable,
+                                  [](SealStepRow const& row) {
+                                      return !platform::togglesJitPerThread(row.withoutThreadToggle)
+                                             && platform::mapsJit(row.withoutThreadToggle)
+                                                    == platform::mapsJit(row.kind);
+                                  }),
+              "without the toggle, every kind seals by page protection, mapping as it would have");
 
 /// The row of @p kind.
 /// @param kind The kind.
@@ -280,19 +308,25 @@ struct ControlFlowGuardSealRow
 {
     /// The process's enforcement.
     platform::ControlFlowGuardEnforcement enforcement = platform::ControlFlowGuardEnforcement::Off;
+    /// What PrepareCallTargets commits the pages as before they are made writable; none to skip it.
+    std::optional<platform::Protection> preparation {};
     /// Which addresses the final protection leaves valid call targets.
     platform::IndirectCallTargets callTargets = platform::IndirectCallTargets::Every;
     CallTargetMarking marking = CallTargetMarking::Skipped; ///< Whether MarkCallTargets runs.
 };
 
 /// Every ControlFlowGuardEnforcement, at its enumerator's index (Decisions, "Windows CFG"): under
-/// enforcement the pages stay invalid call targets (PAGE_TARGETS_NO_UPDATE) until exactly the trampoline is
-/// marked; Off uses neither the flag nor the marking (wine may reject the flag).
+/// enforcement the pages are first committed executable with every address an invalid call target
+/// (PAGE_TARGETS_INVALID: SetProcessValidCallTargets marks only pages allocated executable), keep that
+/// through the writable phase and the final protection (PAGE_TARGETS_NO_UPDATE), and then exactly the
+/// trampoline is marked; Off uses neither the flags nor the marking (wine may reject them).
 inline constexpr auto ControlFlowGuardSealTable = std::to_array<ControlFlowGuardSealRow>({
     { .enforcement = platform::ControlFlowGuardEnforcement::Off,
+      .preparation = std::nullopt,
       .callTargets = platform::IndirectCallTargets::Every,
       .marking = CallTargetMarking::Skipped },
     { .enforcement = platform::ControlFlowGuardEnforcement::On,
+      .preparation = platform::Protection::CommitReadExecuteNoCallTargets,
       .callTargets = platform::IndirectCallTargets::MarkedOnly,
       .marking = CallTargetMarking::Marked },
 });
@@ -301,6 +335,18 @@ static_assert(meta::firstMisplacedRow<platform::LastControlFlowGuardEnforcement>
                   ControlFlowGuardSealTable, &ControlFlowGuardSealRow::enforcement)
                   == meta::NoMisplacedRow,
               "ControlFlowGuardSealTable has one row per enumerator, at its index");
+static_assert(
+    std::ranges::all_of(ControlFlowGuardSealTable,
+                        [](ControlFlowGuardSealRow const& row) {
+                            return !row.preparation
+                                   || (platform::protectionRow(*row.preparation).commitment
+                                           == platform::Commitment::Commit
+                                       && !platform::isWritableAndExecutable(*row.preparation)
+                                       && platform::protectionRow(*row.preparation).callTargets
+                                              == row.callTargets);
+                        }),
+    "a preparation commits the pages, never writable and executable, leaving the final protection's "
+    "call targets valid");
 
 /// The protection that allows what @p protection does, but leaves @p callTargets valid indirect-call targets:
 /// the ProtectionTable row of equal access and landing pads with that column.

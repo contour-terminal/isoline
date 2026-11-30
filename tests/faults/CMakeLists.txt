@@ -49,10 +49,13 @@ set(faultProbeTests
     # Where compiled code runs: a host function's fault under guard-page code on the stack chains.
     "hostFaultDuringAGuestCallStillChains|POSIX_COMPILED|host-fault-in-host-call|signal:SEGV|-|the_guest's_fault_trapped"
     "hostFaultDuringAGuestCallStillChains|WINDOWS_COMPILED|host-fault-in-host-call|windows:0xC0000005|-|the_guest's_fault_trapped"
-    # Sealed code is never writable to the thread that sealed it, on any platform row: the write faults,
-    # SIGSEGV or (macOS, behind MAP_JIT's toggle) SIGBUS, after the positive control ran the code.
+    # Sealed code is never writable to any thread, on any platform row, neither the one that sealed it nor
+    # one started after: the write faults, SIGSEGV or (macOS, behind MAP_JIT) SIGBUS, after the positive
+    # control ran the code.
     "writeToSealedCodeFaults|POSIX_CODE_MEMORY|write-sealed-code|signal:SEGV,signal:BUS|-|the_sealed_code_ran"
     "writeToSealedCodeFaults|WINDOWS_CODE_MEMORY|write-sealed-code|windows:0xC0000005|-|the_sealed_code_ran"
+    "writeToSealedCodeFromAFreshThreadFaults|POSIX_CODE_MEMORY|write-sealed-code-fresh-thread|signal:SEGV,signal:BUS|-|the_sealed_code_ran"
+    "writeToSealedCodeFromAFreshThreadFaults|WINDOWS_CODE_MEMORY|write-sealed-code-fresh-thread|windows:0xC0000005|-|the_sealed_code_ran"
     "chainsToAPreviousSigInfoHandler|POSIX|chain-to-siginfo|exit:42|-|-"
     "chainAppliesThePreviousMask|POSIX|chain-to-siginfo-with-mask|exit:44|-|-"
     "chainsToAPlainHandler|POSIX|chain-to-plain|exit:43|-|-"

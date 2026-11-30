@@ -178,8 +178,14 @@ std::expected<std::unique_ptr<PlatformCodeMemory>, CodeMemoryError> PlatformCode
 {
     if (row.codeMemory == platform::CodeMemoryKind::Unavailable)
         return std::unexpected { CodeMemoryError::Unavailable };
+    // A per-thread toggle the system lacks (a macOS virtual machine) is no protection at all: the pages
+    // would be writable and executable to every thread. Page protection seals them instead.
+    auto kind = row.codeMemory;
+    if (platform::togglesJitPerThread(kind)
+        && services.jitMemory.threadWriteProtection() == platform::CapabilityState::Unsupported)
+        kind = sealStepRow(kind).withoutThreadToggle;
     return std::unique_ptr<PlatformCodeMemory> { new PlatformCodeMemory {
-        row.codeMemory, row.branchTargets, services } };
+        kind, row.branchTargets, services } };
 }
 
 std::expected<std::unique_ptr<ISealedCode>, CodeMemoryError> PlatformCodeMemory::seal(
@@ -232,6 +238,11 @@ std::expected<std::unique_ptr<ISealedCode>, CodeMemoryError> PlatformCodeMemory:
             case SealStep::MapJitReadWriteExecute:
                 done = map(_services.jitMemory.mapJit(bytes, platform::JitMapping::ReadWriteExecute),
                            Mapper::JitMemory);
+                break;
+            case SealStep::PrepareCallTargets:
+                if (auto const preparation = state.controlFlow->preparation;
+                    preparation && !_services.virtualMemory.protect(region(), *preparation))
+                    done = std::unexpected { CodeMemoryError::ProtectRefused };
                 break;
             case SealStep::MakeWritable:
                 if (!_services.virtualMemory.protect(region(), platform::Protection::ReadWrite))
