@@ -198,8 +198,9 @@ enum class EngineUnavailableReason : uint8_t
     /// maxCodeRegions): a guard-mode engine's code with fault sites registers there before it runs.
     CodeRegistryFull,
     /// This build's float row does not pin the control register (HostFloatEnvironmentPinning::Portable: MSVC
-    /// on arm64 until it has a row of its own, a build for several architectures at once): compiled code,
-    /// which never writes it, would run under whatever the host left there.
+    /// on arm64 until it has a row of its own): compiled code, which never writes it, would run under
+    /// whatever the host left there. A build for several architectures at once (a universal macOS build) has
+    /// the portable row too, but names no host architecture, so it is refused NoBackendForHost first.
     FloatEnvironmentUnpinned,
 };
 

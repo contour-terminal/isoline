@@ -72,7 +72,7 @@ std::optional<compiler::machine::FrameRule> frameRuleOf(compiler::machine::Archi
 {
     auto const* const row = compiler::machine::offeredTargetRowOf(architecture);
     if (row == nullptr)
-        return std::nullopt;
+        return std::nullopt; // uncovered(every-architecture-offered)
     return row->frameRule;
 }
 

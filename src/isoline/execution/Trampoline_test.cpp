@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <iostream>
 #include <iterator>
 #include <memory>
 #include <memory_resource>
@@ -366,6 +367,14 @@ TEST_CASE("Trampoline.entryOverheadCoversTheEntry")
         auto const taken = static_cast<uint64_t>(before - atEntry) + 16;
         auto const area = (*target)->entryAdapterAreaBytes(validated->module().types[0]);
         CAPTURE(taken, area);
+        // The measurement, against the published bound, for the reports (F7).
+        std::cout << std::format(
+            "entry overhead, {} i64 parameters: {} bytes taken, {} of them the adapter's "
+            "area, against EntryOverheadBytes {} + the area\n",
+            params,
+            taken,
+            area,
+            isoline::execution::EntryOverheadBytes);
         CHECK(taken <= isoline::execution::EntryOverheadBytes + area);
         // The internal convention passes the first parameters in registers: x86-64's six, arm64's eight.
         auto const registers = (*target)

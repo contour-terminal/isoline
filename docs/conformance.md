@@ -467,9 +467,26 @@ FEAT_AFP) and its `cortex-a53` (ARMv8.0, none of them).
 (`ITarget::codeLimit()`), which its call and branch forms must reach from its first byte to its last. x86-64's
 `call` and `jmp rel32` reach 2 GiB − 1; arm64's `b` and `bl` reach ±128 MiB, so `compiler::arm64::Arm64CodeLimit`
 is 128 MiB. A module past its target's cap is refused `ArtifactTooLarge` before it is encoded, and no spec module
-comes near either. Until P6 Task 15 relaxes arm64's out-of-line branches (the conditional branch to a trap or a
-poll's slow path reaches ±1 MiB), arm64 also refuses `BranchOutOfRange` a single function whose code passes about
-1 MiB, which no spec module reaches; x86-64 has no such limit below its code cap.
+comes near either.
+
+**Known arm64 limitations, until P6 Task 15.** Two, both removed by that task, and neither reached by a spec
+module:
+
+- *A function's code past about 1 MiB is refused.* arm64's conditional branch to a trap site or a poll's slow
+  path, which lie out of line past the function's last instruction, reaches ±1 MiB, and those branches are not
+  yet relaxed. A function whose code passes the reach is refused `BranchOutOfRange`, never miscompiled
+  (`Arm64Target.refusesAFunctionPastTheBranchReach`, compiled on every host); x86-64 has no such limit below its
+  code cap.
+- *A function's compile memory can pass its reservation.* The weights a function reserves before its work
+  (`compiler::CompileWeights`, `docs/compiler.md`) were measured on x86-64, and arm64's compile of a unit can
+  allocate more: P5's hostile shape of 70 `br_table`s of 65'520 labels peaked at 940'043'164 bytes against a
+  reservation of 881'311'068 (6.7% past it). Past its reservation a function draws on the rest of
+  `LoadLimits::maxCompileBytes` and is refused `BudgetExceeded` at the first allocation past the budget, so
+  the budget still bounds the compile; what arm64 loses is the refusal *before* the work that the reservation
+  promises. Task 15 gives the weights an arm64 column.
+
+P5's hostile-input suite (`Hostile.*`) runs against x86-64 for these two reasons; Task 15's `Arm64Hostile.*`
+runs it against arm64.
 
 **Derived scripts.** A file whose deferred skips are a few fields of a module that is otherwise in scope runs on
 compiled code as a derivation too: `scripts/derive-spec-tests.py` strips the fields that use typed function

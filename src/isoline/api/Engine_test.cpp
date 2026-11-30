@@ -1036,6 +1036,7 @@ TEST_CASE("Engine.refusesFeaturesTheCpuLacks")
             REQUIRE_FALSE(checked.has_value());
             return checked.error().reason;
         };
+        // A universal macOS build: no host architecture, and the portable row. The backend is asked first.
         CHECK(unavailable(
                   engines::checkCompiledHost(config, std::nullopt, FloatEnvironmentPinning::Portable, none))
               == isoline::api::EngineUnavailableReason::NoBackendForHost);
@@ -1052,9 +1053,9 @@ TEST_CASE("Engine.refusesFeaturesTheCpuLacks")
 
 TEST_CASE("Engine.refusesCompiledWithAPortableFloatRow")
 {
-    // A host whose float row does not pin the control register (MSVC on arm64, a universal macOS build) runs
-    // no compiled code: its code would run under whatever FPCR the host left. A fake portable row on every
-    // host, then this build's own row.
+    // A host whose float row does not pin the control register (MSVC on arm64) runs no compiled code: its
+    // code would run under whatever FPCR the host left. A fake portable row on every host, then this build's
+    // own row.
     using isoline::runtime::FloatEnvironmentPinning;
     auto const config = compiledConfig();
     for (auto const& row: isoline::compiler::machine::targetRows())
@@ -1070,10 +1071,13 @@ TEST_CASE("Engine.refusesCompiledWithAPortableFloatRow")
         CHECK(isoline::api::engines::checkCompiledHost(rowConfig, row.architecture, Pinned, features)
                   .has_value());
     }
+    // What the build's row is, read from the row itself (never from the CMake constant the engine checks), so
+    // that a portable row compiled under a Pinned constant is caught.
     auto const loaded = Engine { config }.load(addModuleBytes());
     if (isoline::compiler::machine::offeredTargetRowOf(isoline::HostArchitecture) == nullptr)
         CHECK(unavailableOf(loaded) == isoline::api::EngineUnavailableReason::NoBackendForHost);
-    else if (isoline::HostFloatEnvironmentPinning == FloatEnvironmentPinning::Portable)
+    else if (isoline::runtime::pinningOf(isoline::runtime::hostFloatControlLayout())
+             == FloatEnvironmentPinning::Portable)
         CHECK(unavailableOf(loaded) == isoline::api::EngineUnavailableReason::FloatEnvironmentUnpinned);
     else
         CHECK(loaded.has_value());
@@ -1082,7 +1086,7 @@ TEST_CASE("Engine.refusesCompiledWithAPortableFloatRow")
 TEST_CASE("Engine.refusesCsscTheCpuLacks")
 {
     // arm64's one gated feature: a configuration naming FEAT_CSSC on a CPU without it is refused before any
-    // code is compiled, on every host's checks and through the engine where the host is arm64.
+    // code is compiled, on every host's checks and through the engine, with the reason named.
     using isoline::api::CpuFeature;
     using isoline::api::CpuFeatures;
     auto config = compiledConfig();
@@ -1099,12 +1103,12 @@ TEST_CASE("Engine.refusesCsscTheCpuLacks")
               .has_value());
     config.cpuProbe = std::make_shared<FakeCpu>(withoutCssc);
     auto const loaded = Engine { config }.load(addModuleBytes());
-    if (isoline::HostArchitecture != isoline::compiler::machine::Architecture::Arm64)
-        CHECK_FALSE(loaded.has_value());
-    else
-        CHECK(unavailableOf(loaded)
-              == (hostRunsCompiledCode() ? isoline::api::EngineUnavailableReason::MissingCpuFeatures
-                                         : hostUnavailability()));
+    // The probe lacks CSSC on every host, so a host that runs compiled code refuses it as missing (an x86-64
+    // host too: the check is of the features named, before any target is made); any other is refused for
+    // what it lacks first.
+    CHECK(unavailableOf(loaded)
+          == (hostRunsCompiledCode() ? isoline::api::EngineUnavailableReason::MissingCpuFeatures
+                                     : hostUnavailability()));
 }
 
 TEST_CASE("Engine.compiledRefusalsAreValues")
