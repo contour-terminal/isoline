@@ -110,8 +110,10 @@ namespace
     Interception& interception() noexcept
     {
         // A signature we do not own: a signal handler receives no user pointer, so its state is a global.
-        static auto instance = Interception {};
-        return instance;
+        // Never destroyed, like the interception that reads it: a fault handler a static holds may
+        // uninstall during exit, after a function-local static made later would be gone.
+        static auto instance = Immortal<Interception> {};
+        return instance.value;
     }
 
     /// The disposition @p action is. SIG_DFL and SIG_IGN first: either may carry SA_SIGINFO, and neither is a
