@@ -73,10 +73,11 @@ struct EngineRow
     std::string_view name;                ///< Its name.
 };
 
-/// Every execution engine the build provides. The plan's Interpreter (P4) and Compiled (P7) rows join when
-/// their engines land.
+/// Every execution engine the build provides, each at the dispatch EngineConfig defaults to (bestDispatch()).
+/// The plan's Compiled (P7) row joins when its engine lands.
 inline constexpr auto Engines = std::to_array<EngineRow>({
     { .engine = isoline::api::ExecutionEngine::Reference, .name = "reference" },
+    { .engine = isoline::api::ExecutionEngine::Interpreter, .name = "interpreter" },
 });
 
 /// The surface `render` is called for: Contour's status line, 120 columns by one row.

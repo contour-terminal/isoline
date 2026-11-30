@@ -31,7 +31,7 @@ if(ISOLINE_TESTING)
                          PASS_REGULAR_EXPRESSION "checksum [0-9a-f]+\ncalls 4\n")
     add_test(NAME isoline-component-benchmark-lists COMMAND isoline-component-benchmark --list)
     set_tests_properties(isoline-component-benchmark-lists PROPERTIES LABELS benchmark
-                         PASS_REGULAR_EXPRESSION "path dynamic\npath typed\npath hand-written\nphase load 1\nphase update 1000\nphase render 1000\nengine reference\n")
+                         PASS_REGULAR_EXPRESSION "path dynamic\npath typed\npath hand-written\nphase load 1\nphase update 1000\nphase render 1000\nengine reference\nengine interpreter\n")
     add_test(NAME isoline-component-benchmark-usage COMMAND isoline-component-benchmark typed)
     set_tests_properties(isoline-component-benchmark-usage PROPERTIES LABELS benchmark WILL_FAIL TRUE)
     add_test(NAME isoline-component-benchmark-unknown-path

@@ -376,6 +376,7 @@ TEST_CASE("ExtensionBench.tablesNameTheirRows")
     CHECK(rowNamed(CallPaths, "hand-written")->path == CallPath::HandWritten);
     CHECK(rowNamed(Phases, "render")->iterations == 1'000);
     CHECK(rowNamed(Engines, "reference").has_value());
+    CHECK(rowNamed(Engines, "interpreter")->engine == isoline::api::ExecutionEngine::Interpreter);
     CHECK_FALSE(rowNamed(CallPaths, "fused").has_value());
 }
 
