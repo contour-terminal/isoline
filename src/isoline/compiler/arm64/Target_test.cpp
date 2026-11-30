@@ -240,8 +240,9 @@ TEST_CASE("Arm64Target.stopsEncodingAtEveryQuestion")
 
 TEST_CASE("Arm64Target.refusesCodeWithoutTheLandingPadsItsRowAsks")
 {
-    // A hardening row that asks for BTI pads, injected before Task 12 emits them: encode() verifies every
-    // function entry and refuses the code, whose first instruction is no pad.
+    // Code emitted under Apple's row, which places nothing, checked against SystemV's, which asks for pads
+    // and signing: encode() verifies every function entry and refuses the code, whose first instruction is no
+    // pad.
     using isoline::binary::testing::code;
     using isoline::binary::testing::localGet;
     auto const module = isoline::compiler::translation::testing::oneFunction(
@@ -251,11 +252,10 @@ TEST_CASE("Arm64Target.refusesCodeWithoutTheLandingPadsItsRowAsks")
     auto selected = isoline::compiler::arm64::testing::selectOf(
         module, { .frame = isoline::compiler::arm64::testing::FrameRewrite::None });
     auto& function = *selected->function;
-    auto const description = isoline::compiler::arm64::testing::descriptionOf(CpuFeatures {});
-    auto const padded =
-        isoline::compiler::arm64::OsHardeningRow { .abi = description.abi,
-                                                   .pads = isoline::compiler::arm64::LandingPads::Bti };
-    auto const target = Arm64Target::create(description, padded);
+    auto description = isoline::compiler::arm64::testing::descriptionOf(CpuFeatures {});
+    description.abi = OperatingSystemAbi::Apple;
+    auto const target =
+        Arm64Target::create(description, isoline::compiler::arm64::hardeningFor(OperatingSystemAbi::SystemV));
     REQUIRE(target.has_value());
     auto const frame =
         isoline::compiler::registerallocation::LinearScanAllocator {
@@ -281,8 +281,8 @@ TEST_CASE("Arm64Target.refusesCodeWithoutTheLandingPadsItsRowAsks")
 
 TEST_CASE("Arm64Target.compilesForEveryAbi")
 {
-    // Every ABI's code is the same today: they differ in no row Task 9 reads (the hardening rows are Task
-    // 12's).
+    // Windows' and Apple's code is the same: they differ in no row the backend reads. SystemV's differs by
+    // its hardening row alone (Arm64Hardening.*), which pads and signs.
     constexpr auto Wat = std::string_view { R"((module
   (func $f (param i32 i64) (result i64) (i64.add (i64.extend_i32_u (local.get 0)) (local.get 1)))
   (func (param i32) (result i64) (call $f (local.get 0) (i64.const 7))))
@@ -299,6 +299,7 @@ TEST_CASE("Arm64Target.compilesForEveryAbi")
         REQUIRE(compiled.has_value());
         codes.push_back((*compiled)->compiled().code);
     }
-    CHECK(codes[0] == codes[1]);
-    CHECK(codes[0] == codes[2]);
+    CHECK(codes[1] == codes[2]);
+    CHECK(codes[0] != codes[1]);
+    CHECK(codes[0].size() > codes[1].size());
 }

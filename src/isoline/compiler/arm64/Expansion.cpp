@@ -417,6 +417,8 @@ void emitBody(machine::MachineFunction const& function,
         assembler.bindBlock(block);
         if (observer != nullptr)
             observer->blockAt(block, assembler.offset());
+        if (lowering != nullptr)
+            lowering->enterBlock(assembler, block);
         for (auto const index: function.instructions(block))
         {
             for (auto const& move: function.movesBefore(index))

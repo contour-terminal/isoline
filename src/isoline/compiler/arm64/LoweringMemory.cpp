@@ -318,6 +318,25 @@ VirtualRegister checkDispatch(Writer const& writer, DispatchCheck const& check)
     return clamped(writer, pointer, ConditionCode::CarryClear);
 }
 
+VirtualRegister dispatchAddressOf(Writer const& writer,
+                                  VirtualRegister row,
+                                  VirtualRegister reference,
+                                  SpectreGuard spectre)
+{
+    auto const address = writer.create(RegisterClass::General);
+    writer.emit(Mnemonic::UbfmX,
+                { writer.def(address),
+                  writer.use(reference),
+                  immediate(intermediate::RefWordAddressShift),
+                  immediate(63) });
+    if (spectre == SpectreGuard::Disabled)
+        return address;
+    // A real row never lies at address 0.
+    writer.emit(Mnemonic::SubsImmediateX,
+                { zeroRegister(machine::OperandRole::Def), writer.use(row), immediate(0), immediate(0) });
+    return clamped(writer, address, ConditionCode::NotEqual);
+}
+
 VirtualRegister loadRef(Writer const& writer, VirtualRegister pointer, RefOffsets const& offsets)
 {
     auto const kind = writer.create(RegisterClass::General);

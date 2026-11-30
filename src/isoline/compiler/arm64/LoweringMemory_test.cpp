@@ -52,6 +52,9 @@ using arm64::testing::namesOf;
 using arm64::testing::SelectedInstruction;
 using arm64::testing::SelectionOptions;
 using arm64::testing::selectOf;
+using isoline::compiler::InstanceContextField;
+using isoline::compiler::layoutOf;
+using isoline::compiler::MemoryViewField;
 using isoline::compiler::SpectreGuard;
 using isoline::compiler::intermediate::Type;
 using isoline::compiler::intermediate::testing::EdgeOutcome;
@@ -226,6 +229,169 @@ std::vector<std::pair<std::string, SelectionOptions>> memoryModules(SpectreGuard
     return modules;
 }
 
+/// Where guest-memory addresses flow through a selected function, instruction by instruction, checking each
+/// access against the clamp (Arm64Memory.clampCoversTheStaticOffset).
+class GuestAccessTrace
+{
+  public:
+    /// A trace of @p instructions that knows every memory's base first: the blocks are listed by number, not
+    /// in dominance order, so the base may be loaded in a block listed after its uses. The x27 chain is three
+    /// loads deep, so three passes find it.
+    explicit GuestAccessTrace(std::vector<SelectedInstruction> const& instructions)
+    {
+        for ([[maybe_unused]] auto const pass: std::views::iota(0, 3))
+            for (auto const& instruction: instructions)
+                if (auto const uses = usesOf(instruction); uses.memory)
+                    metadata(*uses.memory, uses.defined);
+    }
+
+    /// Follows instruction @p at of @p instructions.
+    void step(std::vector<SelectedInstruction> const& instructions, std::size_t at)
+    {
+        auto const& instruction = instructions[at];
+        auto const uses = usesOf(instruction);
+        if (instruction.name == "MoveConstant")
+            _constants.insert(uses.defined.begin(), uses.defined.end());
+        if (uses.memory)
+        {
+            access(*uses.memory, uses.defined);
+            return;
+        }
+        // inBoundsAddress: the base plus a constant alone; anything else the base reaches is derived.
+        if (uses.base && !uses.derived && !uses.other
+            && (instruction.name == "AddImmediateX" || instruction.name == "AddX"))
+            _inBounds.insert(uses.defined.begin(), uses.defined.end());
+        else if (uses.base || uses.derived)
+            _derived.insert(uses.defined.begin(), uses.defined.end());
+        if (instruction.name == "CselX" && at + 1 < instructions.size()
+            && instructions[at + 1].name == "Csdb")
+        {
+            _guarded.erase(registerAt(instruction, 1).number);
+            _clamped.insert(registerAt(instruction, 0).number);
+            return;
+        }
+        checkClampedUses(instruction);
+    }
+
+    [[nodiscard]] bool foundBase() const noexcept { return !_bases.empty(); }
+    [[nodiscard]] int accesses() const noexcept { return _accesses; }
+    [[nodiscard]] bool everyGuardClamped() const noexcept { return _guarded.empty(); }
+
+  private:
+    /// What one instruction defines and reads.
+    struct Uses
+    {
+        std::vector<uint32_t> defined;       ///< The virtual registers it defines.
+        std::optional<MemoryOperand> memory; ///< Its memory operand.
+        bool base = false;                   ///< It reads a memory's base.
+        bool derived = false;                ///< It reads an address derived from one.
+        bool other = false;                  ///< It reads another register, no constant.
+    };
+
+    [[nodiscard]] static bool isIn(std::set<uint32_t> const& set, RegisterName const& name)
+    {
+        return name.kind == RegisterKind::Virtual && set.contains(name.number);
+    }
+
+    [[nodiscard]] Uses usesOf(SelectedInstruction const& instruction) const
+    {
+        auto uses = Uses {};
+        for (auto const& operand: instruction.operands)
+        {
+            if (auto const* access = std::get_if<MemoryOperand>(&operand))
+            {
+                uses.memory = *access;
+                continue;
+            }
+            auto const* reg = std::get_if<RegisterOperand>(&operand);
+            if (reg == nullptr || reg->name.kind != RegisterKind::Virtual)
+                continue;
+            auto const number = reg->name.number;
+            if (reg->role == OperandRole::Def)
+                uses.defined.push_back(number);
+            else if (_bases.contains(number))
+                uses.base = true;
+            else if (_derived.contains(number) || _inBounds.contains(number))
+                uses.derived = true;
+            else if (!_constants.contains(number))
+                uses.other = true;
+        }
+        return uses;
+    }
+
+    /// Whether @p memory reads a memory's metadata: its view, through x27, or the view's Base field. Records
+    /// what @p defined then holds.
+    bool metadata(MemoryOperand const& memory, std::vector<uint32_t> const& defined)
+    {
+        auto const x27 = RegisterName::of(arm64::physical(arm64::InstanceContextRegister));
+        auto const memoriesOffset = static_cast<int64_t>(layoutOf(InstanceContextField::Memories).offset);
+        auto const memory0Offset = static_cast<int64_t>(layoutOf(InstanceContextField::Memory0).offset);
+        auto const baseOffset = static_cast<int64_t>(layoutOf(MemoryViewField::Base).offset);
+        if (memory.base == x27 && memory.displacement == memoriesOffset)
+            _arrays.insert(defined.begin(), defined.end());
+        else if ((memory.base == x27 && memory.displacement == memory0Offset) || isIn(_arrays, memory.base))
+            _views.insert(defined.begin(), defined.end());
+        else if (isIn(_views, memory.base) && memory.displacement == baseOffset)
+            _bases.insert(defined.begin(), defined.end());
+        else
+            return false;
+        return true;
+    }
+
+    void access(MemoryOperand const& memory, std::vector<uint32_t> const& defined)
+    {
+        if (metadata(memory, defined))
+            return;
+        if (isIn(_inBounds, memory.base) && memory.index.kind == RegisterKind::None)
+        {
+            ++_accesses;
+            CHECK(memory.displacement <= 0);
+        }
+        else if (reachesGuestMemory(memory.base) || reachesGuestMemory(memory.index))
+        {
+            // A guest-memory access: only ever through a clamped register, reaching back from it.
+            ++_accesses;
+            CHECK(isIn(_clamped, memory.base));
+            CHECK(memory.index.kind == RegisterKind::None);
+            CHECK(memory.displacement <= 0);
+        }
+    }
+
+    [[nodiscard]] bool reachesGuestMemory(RegisterName const& name) const
+    {
+        return isIn(_bases, name) || isIn(_derived, name) || isIn(_inBounds, name);
+    }
+
+    void checkClampedUses(SelectedInstruction const& instruction)
+    {
+        for (auto const [slot, operand]: core::views::enumerate(instruction.operands))
+        {
+            auto const* reg = std::get_if<RegisterOperand>(&operand);
+            if (reg == nullptr || reg->role != OperandRole::Use || !isIn(_clamped, reg->name))
+                continue;
+            // guardAddress: its compare with 0, and its add, whose sum must be clamped before any use.
+            if (instruction.name == "SubsImmediateX")
+            {
+                CHECK(immediateAt(instruction, 2) == 0);
+                continue;
+            }
+            CHECK((instruction.name == "AddImmediateX" || instruction.name == "AddX"));
+            CHECK(slot == 1);
+            _guarded.insert(registerAt(instruction, 0).number);
+        }
+    }
+
+    std::set<uint32_t> _arrays;
+    std::set<uint32_t> _views;
+    std::set<uint32_t> _bases;
+    std::set<uint32_t> _constants;
+    std::set<uint32_t> _inBounds;
+    std::set<uint32_t> _derived;
+    std::set<uint32_t> _clamped;
+    std::set<uint32_t> _guarded;
+    int _accesses = 0;
+};
+
 } // namespace
 
 TEST_CASE("Arm64Memory.checkShapeUnderSpectre")
@@ -272,56 +438,30 @@ TEST_CASE("Arm64Memory.checkShapeUnderSpectre")
 
 TEST_CASE("Arm64Memory.clampCoversTheStaticOffset")
 {
-    // Review Focus 3: after a csel and csdb, an access adds no positive displacement and no register to the
-    // clamped register; the one other use of it is guardAddress's add, which is clamped again.
-    for (auto const& [wat, options]: memoryModules(SpectreGuard::Enabled))
+    // Review Focus 3: every guest-memory access goes through a register a csel and csdb clamped, adding no
+    // positive displacement and no register to it; the one other use of a clamped register is guardAddress's
+    // add, which is clamped again. A guest-memory access is one whose address derives from a memory's base:
+    // the Base field of a memory's view, which is x27's Memory0 or an entry of x27's Memories. The one
+    // exception is inBoundsAddress's pointer, the base plus a constant (no index the guest chose reaches it),
+    // which an access may use as it is, reaching back from it.
+    for (auto const& [wat, plain]: memoryModules(SpectreGuard::Enabled))
     {
         INFO(wat);
+        // The frame's operations kept, so that memory 0's base is loaded where the function reads it.
+        auto options = plain;
+        options.frame = arm64::testing::FrameRewrite::None;
         auto const selection = selectionOf(wat, options);
-        auto const& instructions = selection.instructions;
-        auto clamped = std::set<uint32_t> {};
-        auto guarded = std::set<uint32_t> {};
-        auto accesses = 0;
-        for (auto const [position, instruction]: core::views::enumerate(instructions))
+        auto trace = GuestAccessTrace { selection.instructions };
+        for (auto const index: std::views::iota(std::size_t { 0 }, selection.instructions.size()))
         {
-            auto const at = static_cast<std::size_t>(position);
-            INFO(at << ' ' << instruction.name);
-            if (instruction.name == "CselX" && at + 1 < instructions.size()
-                && instructions[at + 1].name == "Csdb")
-            {
-                guarded.erase(registerAt(instruction, 1).number);
-                clamped.insert(registerAt(instruction, 0).number);
-                continue;
-            }
-            for (auto const [slot, operand]: core::views::enumerate(instruction.operands))
-            {
-                if (auto const* memory = std::get_if<MemoryOperand>(&operand))
-                {
-                    if (memory->base.kind != RegisterKind::Virtual || !clamped.contains(memory->base.number))
-                        continue;
-                    ++accesses;
-                    CHECK(memory->index.kind == RegisterKind::None);
-                    CHECK(memory->displacement <= 0);
-                    continue;
-                }
-                auto const* reg = std::get_if<RegisterOperand>(&operand);
-                if (reg == nullptr || reg->role != OperandRole::Use || reg->name.kind != RegisterKind::Virtual
-                    || !clamped.contains(reg->name.number))
-                    continue;
-                // guardAddress: its compare with 0, and its add, whose sum must be clamped before any use.
-                if (instruction.name == "SubsImmediateX")
-                {
-                    CHECK(immediateAt(instruction, 2) == 0);
-                    continue;
-                }
-                CHECK((instruction.name == "AddImmediateX" || instruction.name == "AddX"));
-                CHECK(slot == 1);
-                guarded.insert(registerAt(instruction, 0).number);
-            }
+            INFO(index << ' ' << selection.instructions[index].name);
+            trace.step(selection.instructions, index);
         }
-        CHECK(accesses > 0);
+        // The memory's base was found, and every access the module makes reached through it.
+        CHECK(trace.foundBase());
+        CHECK(trace.accesses() > 0);
         // Every guardAddress sum met its own clamp.
-        CHECK(guarded.empty());
+        CHECK(trace.everyGuardClamped());
     }
 }
 
@@ -515,7 +655,8 @@ TEST_CASE("Arm64Memory.tableElementsByField")
 TEST_CASE("Arm64Memory.callIndirectChecksInTheReferenceOrder")
 {
     // P5's order: the table check, the null check, the dispatch rows, the type; the element traps naming the
-    // index, the dispatch row clamped twice (its address before the chunk walk, its row after).
+    // index, the element's pointer clamped, the dispatch row clamped twice (its address before the chunk
+    // walk, its row after), and the function address passed beside the row clamped with it.
     auto const selection = selectionOf(R"((module (type $t (func (param i32))) (table 2 funcref)
   (func (param i32) (call_indirect (type $t) (local.get 0) (local.get 0)))))");
     auto traps = std::vector<std::pair<std::string_view, TrapCode>> {};
@@ -531,7 +672,7 @@ TEST_CASE("Arm64Memory.callIndirectChecksInTheReferenceOrder")
     CHECK(traps == expected);
     auto const names = namesOf(*selection.selected->function);
     INFO(joined(names));
-    CHECK(std::ranges::count(names, "Csdb") == 3);
+    CHECK(std::ranges::count(names, "Csdb") == 4);
     CHECK(positionOf(selection.instructions, "CallDispatched")
           > positionOf(selection.instructions, "TrapIf"));
 }
@@ -672,6 +813,8 @@ TEST_CASE("Arm64Memory.guardsHoldOnEveryEdgeRow")
                                                                 .view = view,
                                                                 .code = TrapCode::UndefinedElement,
                                                                 .spectre = spectre });
+                // The function address call_indirect passes beside the row, clamped with it.
+                auto const address = arm64::dispatchAddressOf(scratch.writer, pointer, reference, spectre);
                 auto const rowsAt =
                     View + isoline::compiler::layoutOf(isoline::compiler::DispatchViewField::Rows).offset;
                 auto const chunksAt =
@@ -697,11 +840,19 @@ TEST_CASE("Arm64Memory.guardsHoldOnEveryEdgeRow")
                     CHECK(evaluation.trap == TrapCode::UndefinedElement);
                     CHECK(evaluation.subject == 7);
                     if (spectre == SpectreGuard::Enabled)
+                    {
                         CHECK(evaluation.valueOf(pointer) == 0);
+                        CHECK(evaluation.valueOf(address) == 0);
+                    }
+                    else
+                        CHECK(evaluation.valueOf(address)
+                              == (edge.reference >> isoline::compiler::intermediate::RefWordAddressShift));
                 }
                 else
                 {
                     CHECK_FALSE(evaluation.trap.has_value());
+                    CHECK(evaluation.valueOf(address)
+                          == (edge.reference >> isoline::compiler::intermediate::RefWordAddressShift));
                     auto const row = edge.fits % isoline::runtime::DispatchChunkRows;
                     CHECK(evaluation.valueOf(pointer)
                           == chunkOf(edge.fits / isoline::runtime::DispatchChunkRows)

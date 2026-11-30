@@ -82,17 +82,18 @@ std::expected<machine::MachineFunction, CompileError> Arm64Target::select(
 
 namespace
 {
-    /// The landing pads of the function just encoded at @p start: its entry (a call target) and every jump
-    /// table's targets, each a block whose label @p blockLabels bound.
-    [[nodiscard]] std::expected<void, CompileError> verifyFunctionPads(
+    /// The hardening of the function just encoded from @p start to the buffer's end against @p row: its entry
+    /// (a call target), every jump table's targets, each a block whose label @p blockLabels bound, and its
+    /// returns.
+    [[nodiscard]] std::expected<void, CompileError> verifyFunctionHardening(
         machine::MachineFunction const& function,
         std::span<machine::CodeLabel const> blockLabels,
         uint64_t start,
         machine::CodeBuffer const& buffer,
         OsHardeningRow const& row)
     {
-        auto targets = std::vector<std::pair<uint32_t, IndirectTarget>> { { static_cast<uint32_t>(start),
-                                                                            IndirectTarget::FunctionEntry } };
+        auto targets =
+            std::vector<std::pair<uint32_t, IndirectTarget>> { { 0, IndirectTarget::FunctionEntry } };
         for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
         {
             if (function.instruction(index).opcode != opcodeOf(Pseudo::Switch))
@@ -102,11 +103,12 @@ namespace
             {
                 auto const offset = buffer.labelOffset(
                     blockLabels[std::to_underlying(std::get<machine::LabelOperand>(operand).block)]);
-                Require(offset.has_value());
-                targets.emplace_back(static_cast<uint32_t>(*offset), IndirectTarget::JumpTableTarget);
+                Require(offset.has_value() && *offset >= start);
+                targets.emplace_back(static_cast<uint32_t>(*offset - start), IndirectTarget::JumpTableTarget);
             }
         }
-        if (auto const verified = verifyLandingPads(std::as_bytes(buffer.bytes()), targets, row); !verified)
+        auto const code = std::as_bytes(buffer.bytes()).subspan(start);
+        if (auto const verified = verifyLandingPads(code, targets, row); !verified)
             return std::unexpected { CompileError { .code = CompileErrorCode::InternalVerificationFailed,
                                                     .pass = "landing-pads" } };
         return {};
@@ -134,7 +136,8 @@ std::expected<void, CompileError> Arm64Target::encode(machine::MachineFunction c
         return std::unexpected { order.error() };
     // Each of the passes below walks every instruction: counted as such between them.
     auto const work = uint64_t { function.instructionCount() };
-    auto bodyLowering = FunctionLowering { function, frame, labels, memory };
+    auto const& hardening = hardeningFor(_description.abi);
+    auto bodyLowering = FunctionLowering { function, frame, labels, hardening, memory };
     auto const layout = layoutBranches(function, *order, memory, &bodyLowering);
     if (!layout)
         return std::unexpected { layout.error() }; // uncovered(layout-refuses-the-selection)
@@ -143,7 +146,7 @@ std::expected<void, CompileError> Arm64Target::encode(machine::MachineFunction c
     // The whole function sized before a byte is written: past the code limit from the buffer's start, a b or
     // bl of it could not reach the trampoline or another function.
     auto sizing = SizingAssembler {};
-    emitFunction(function, frame, labels, *order, layout->forms, sizing, memory);
+    emitFunction(function, frame, labels, hardening, *order, layout->forms, sizing, memory);
     auto const end = buffer.offset() + sizing.offset();
     if (end > codeLimit())
         return std::unexpected { CompileError {
@@ -156,10 +159,11 @@ std::expected<void, CompileError> Arm64Target::encode(machine::MachineFunction c
         blockLabels.push_back(buffer.createLabel());
     auto assembler = BufferAssembler { buffer, blockLabels };
     auto const start = buffer.offset();
-    auto const body = emitFunction(function, frame, labels, *order, layout->forms, assembler, memory);
+    auto const body =
+        emitFunction(function, frame, labels, hardening, *order, layout->forms, assembler, memory);
     // The layout sized the body by the encoder's own expansion: the bytes must agree.
     Require(body == layout->codeBytes && buffer.offset() - start == sizing.offset());
-    return verifyFunctionPads(function, blockLabels, start, buffer, _hardening);
+    return verifyFunctionHardening(function, blockLabels, start, buffer, _hardening);
 }
 
 } // namespace isoline::compiler::arm64

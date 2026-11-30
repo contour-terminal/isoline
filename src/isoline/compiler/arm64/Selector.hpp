@@ -250,16 +250,14 @@ namespace requirements
     inline constexpr auto Cssc = machine::CpuFeatures {}.with(machine::CpuFeature::Cssc); ///< FEAT_CSSC.
 } // namespace requirements
 
-/// Every row's name, in Selection.def's order, gathered before SelectionRowId so that its underlying type can
-/// follow the row count.
-inline constexpr auto SelectionDefinitionNames = std::to_array<std::string_view>({
-#define ISOLINE_ARM64_SELECTION(name, root, pattern, requirement, cost, emitter) #name,
+/// How many rows Selection.def has, counted before SelectionRowId so that its underlying type can follow the
+/// row count: one byte per row (a + 1 expansion would be a macro replacement list clang-tidy refuses).
+inline constexpr auto SelectionDefinitionRows = std::to_array<bool>({
+#define ISOLINE_ARM64_SELECTION(name, root, pattern, requirement, cost, emitter) true,
 #include <isoline/compiler/arm64/Selection.def>
 #undef ISOLINE_ARM64_SELECTION
-});
-
-/// How many rows Selection.def has.
-inline constexpr auto SelectionDefinitionRows = SelectionDefinitionNames.size();
+                                                                    })
+                                                    .size();
 
 /// The smallest unsigned type with a value for each of @p Rows rows: a byte up to 256, else 16 bits.
 template <std::size_t Rows>
