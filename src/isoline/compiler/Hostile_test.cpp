@@ -49,6 +49,7 @@
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/testing/ThreadCpuTime.hpp>
 #include <isoline/text/TextError.hpp>
 #include <isoline/text/TopLevel.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
@@ -173,6 +174,10 @@ class MeasuringArena final: public isoline::runtime::ICountingArena
     /// returned.
     [[nodiscard]] std::chrono::nanoseconds released() const noexcept { return _released; }
 
+    /// The CPU time the compile's thread spent in those frees, in runtime::testing::threadCpuTicks(): read by
+    /// the compile's thread once it returned.
+    [[nodiscard]] uint64_t releasedCpuTicks() const noexcept { return _releasedCpuTicks; }
+
     /// The frees passed upstream since timeFreesFromNow(), in order: read by the compile's thread once it
     /// returned.
     [[nodiscard]] std::span<FreedPiece const> freed() const noexcept { return _freed; }
@@ -201,7 +206,9 @@ class MeasuringArena final: public isoline::runtime::ICountingArena
             return;
         }
         auto const started = std::chrono::steady_clock::now();
+        auto const startedCpu = isoline::runtime::testing::threadCpuTicks();
         _arena.deallocate(pointer, bytes, alignment);
+        _releasedCpuTicks += isoline::runtime::testing::threadCpuTicks() - startedCpu;
         _released += std::chrono::steady_clock::now() - started;
         _freed.push_back(FreedPiece { .bytes = bytes, .alignment = alignment });
     }
@@ -228,6 +235,7 @@ class MeasuringArena final: public isoline::runtime::ICountingArena
     std::atomic<uint64_t> _allocations { 0 };
     std::atomic<bool> _isTimingFrees { false }; ///< Set by the thread that cancels, read by the compile's.
     std::chrono::nanoseconds _released {};      ///< The compile's thread's alone.
+    uint64_t _releasedCpuTicks = 0;             ///< The compile's thread's alone.
     std::vector<FreedPiece> _freed;             ///< The compile's thread's alone.
 };
 
@@ -1414,6 +1422,7 @@ struct CancelledCompile
     /// Of returned, the time the frees passed upstream took (MeasuringArena::released()): the heap's and
     /// the system's share of the unwinding, not the compiler's.
     std::chrono::nanoseconds released;
+    uint64_t releasedCpuTicks;     ///< The CPU time of those frees (MeasuringArena::releasedCpuTicks()).
     std::vector<FreedPiece> freed; ///< Those frees' shapes, for releaseOf().
 };
 
@@ -1454,6 +1463,7 @@ struct CancelledCompile
                               .charged = arena.charged(),
                               .held = held,
                               .released = arena.released(),
+                              .releasedCpuTicks = arena.releasedCpuTicks(),
                               .freed = std::vector(arena.freed().begin(), arena.freed().end()) };
 }
 
@@ -1536,11 +1546,18 @@ namespace
     return static_cast<std::size_t>((limits.maxFunctionInstructions - 8) / 2);
 }
 
+/// What freeing some pieces took: wall-clock time, and the freeing thread's CPU time.
+struct Releasing
+{
+    std::chrono::nanoseconds wall; ///< From the first free to the last one's return.
+    uint64_t cpuTicks;             ///< The freeing thread's CPU time, in runtime::testing::threadCpuTicks().
+};
+
 /// How long freeing @p pieces again takes: each allocated from a counting arena over the heap, as a
 /// MeasuringArena's are, every page of it touched, then all freed in order, the frees alone timed. What a
-/// cancelled compile's release is measured against: the same shapes, on the same machine, under its load
-/// of the moment.
-[[nodiscard]] std::chrono::nanoseconds releaseOf(std::span<FreedPiece const> pieces)
+/// cancelled compile's release is measured against: the same shapes, on the same machine, by the thread's
+/// CPU time, which the time it waits for a CPU on a loaded machine does not enter.
+[[nodiscard]] Releasing releaseOf(std::span<FreedPiece const> pieces)
 {
     constexpr auto PageBytes = std::size_t { 4'096 };
     auto arena = CountingArena { LargeBudget, *std::pmr::new_delete_resource() };
@@ -1554,9 +1571,11 @@ namespace
         pointers.push_back(pointer);
     }
     auto const started = std::chrono::steady_clock::now();
+    auto const startedCpu = isoline::runtime::testing::threadCpuTicks();
     for (auto const [index, piece]: core::views::enumerate(pieces))
         arena.deallocate(pointers[static_cast<std::size_t>(index)], piece.bytes, piece.alignment);
-    return std::chrono::steady_clock::now() - started;
+    auto const cpuTicks = isoline::runtime::testing::threadCpuTicks() - startedCpu;
+    return Releasing { .wall = std::chrono::steady_clock::now() - started, .cpuTicks = cpuTicks };
 }
 
 /// Compiles @p module on this thread while another one cancels it @p after the compile started.
@@ -1585,7 +1604,9 @@ TEST_CASE("Hostile.cancelsALargeFunctionPromptly", "[.perf]")
     // compiler does not own: so its return is bounded in two parts (docs/compiler.md). The frees passed
     // upstream after the cancellation are timed ("released"); the rest of the return, the compiler's own
     // unwinding, is within 100 ms, and released is within twice what freeing the same pieces again takes,
-    // each of its pages touched, measured right after the case on the same machine (releaseOf()). A compile
+    // each of its pages touched, measured right after the case on the same machine (releaseOf()), both by
+    // the thread's CPU time: what the frees cost, less the waits for a CPU that a loaded machine adds to
+    // either side and that a wall clock would count (runtime::testing::threadCpuTicks()). A compile
     // that completes in spite of its cancellation fails, and so does a load past the cap that is not refused.
     // A wall-clock bound, so release builds only (ctest -L perf), as the interrupt latency's.
     auto const config = uncappedConfig();
@@ -1651,23 +1672,24 @@ TEST_CASE("Hostile.cancelsALargeFunctionPromptly", "[.perf]")
             auto const released = std::chrono::duration_cast<std::chrono::milliseconds>(cancelled.released);
             // The same pieces freed again, right after the case: what releasing them takes now.
             auto const releasingAgain = releaseOf(cancelled.freed);
-            auto const again = std::chrono::duration_cast<std::chrono::milliseconds>(releasingAgain);
+            auto const again = std::chrono::duration_cast<std::chrono::milliseconds>(releasingAgain.wall);
             INFO("stopped " << stopped.count() << " ms after, held " << held << " GiB, released in "
                             << released.count() << " ms (" << cancelled.freed.size() << " frees, again "
-                            << again.count() << " ms)");
+                            << again.count() << " ms; CPU " << cancelled.releasedCpuTicks << " ticks, again "
+                            << releasingAgain.cpuTicks << ")");
             CHECK(*cancelled.stopped <= Promptly);
             switch (returnBound)
             {
                 case ReturnBound::Whole: CHECK(cancelled.returned <= Promptly); break;
                 case ReturnBound::LessReleasing:
                     CHECK(cancelled.returned - cancelled.released <= Promptly);
-                    CHECK(cancelled.released <= 2 * releasingAgain);
+                    CHECK(cancelled.releasedCpuTicks <= 2 * releasingAgain.cpuTicks);
                     break;
             }
             CHECK(cancelled.charged == 0);
             std::println(
                 "{}, cancelled at {}/8 holding {:.2f} GiB: stopped working {} ms after, returned {} ms "
-                "after, of which {} ms releasing {} pieces upstream (again: {} ms)",
+                "after, of which {} ms releasing {} pieces upstream (again: {} ms; CPU {} ticks, again {})",
                 name,
                 eighth,
                 held,
@@ -1675,7 +1697,9 @@ TEST_CASE("Hostile.cancelsALargeFunctionPromptly", "[.perf]")
                 returned.count(),
                 released.count(),
                 cancelled.freed.size(),
-                again.count());
+                again.count(),
+                cancelled.releasedCpuTicks,
+                releasingAgain.cpuTicks);
         }
     }
 }

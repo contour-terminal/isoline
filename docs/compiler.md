@@ -165,7 +165,8 @@ unwinding), within 100 ms in every case; the 600'000 blocks and the live-ins als
 return is therefore bounded in two parts: the frees passed upstream after the cancellation are timed,
 and the rest of the return, the compiler's own unwinding, is within 100 ms; those frees take no more than twice
 what freeing the same pieces again takes, every page of each touched, measured right after the case on the same
-machine. The unwinding frees nothing piece by piece that the function arena gives back whole: a small free is not
+machine, both by the thread's CPU time (user and kernel), which leaves out the waits for a CPU that a loaded
+machine adds to either side. The unwinding frees nothing piece by piece that the function arena gives back whole: a small free is not
 kept once the compile is cancelled, and a cancelled register allocation abandons its per-register trees of held
 ranges to the arena instead of destroying them node by node (at the cap, that walk was 76 % of the unwinding,
 120–220 ms; without it the compiler's share is 25–30 ms). A return within 100 ms at that size would take giving the memory back after the compile returns, which

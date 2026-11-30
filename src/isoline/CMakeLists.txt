@@ -376,11 +376,16 @@ if(ISOLINE_TESTING)
     foreach(directory IN LISTS isolineSeparateTestDirectories)
         list(FILTER isolineTestSources EXCLUDE REGEX "/${directory}/(posix|linux)/[^/]*_test\\.cpp$")
     endforeach()
-    # The platform's half of runtime/testing/SmallStackThread.hpp, one row per platform.
+    # The platform's half of runtime/testing/SmallStackThread.hpp and of runtime/testing/ThreadCpuTime.hpp, one
+    # row per platform.
     if(WIN32)
-        list(APPEND isolineTestSources runtime/testing/SmallStackThreadWindows.cpp)
+        list(APPEND isolineTestSources runtime/testing/SmallStackThreadWindows.cpp
+                                       runtime/testing/ThreadCpuTimeWindows.cpp)
+        set_source_files_properties(runtime/testing/ThreadCpuTimeWindows.cpp
+            PROPERTIES COMPILE_DEFINITIONS "NOMINMAX;WIN32_LEAN_AND_MEAN")
     else()
-        list(APPEND isolineTestSources runtime/testing/SmallStackThreadPosix.cpp)
+        list(APPEND isolineTestSources runtime/testing/SmallStackThreadPosix.cpp
+                                       runtime/testing/ThreadCpuTimePosix.cpp)
     endif()
     # The compiler's half of runtime/testing/StackAddress.hpp: GCC and Clang's frame-address builtin, or MSVC's
     # (and clang-cl's) return-address intrinsic.
@@ -568,6 +573,7 @@ if(ISOLINE_TESTING)
         "Target|1200"
         "TargetDescription"
         "TargetTable"
+        "ThreadCpuTime"
         "Threads"
         "Trampoline"
         "Translator|300"
