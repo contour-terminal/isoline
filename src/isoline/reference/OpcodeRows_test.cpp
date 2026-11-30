@@ -14,6 +14,7 @@
 #include <vector>
 
 #include <isoline/Features.hpp>
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/binary/Module.hpp>
@@ -35,6 +36,7 @@
 // Running it proves the interpreter has a case or a table row for it: one without ends the process.
 
 using isoline::FeatureSet;
+using isoline::binary::atomicAccessOf;
 using isoline::binary::DecodeLimits;
 using isoline::binary::decodeModule;
 using isoline::binary::I32;
@@ -45,6 +47,7 @@ using isoline::binary::OpcodeTable;
 using isoline::binary::testing::fixtureOf;
 using isoline::binary::testing::fixtureOfSignature;
 using isoline::binary::testing::fixtures;
+using isoline::binary::testing::isThreadsRow;
 using isoline::binary::testing::moduleOf;
 using isoline::validate::ValidatedModule;
 using isoline::validate::validateModule;
@@ -56,8 +59,13 @@ TEST_CASE("Opcode.everyRowDecodes")
     for (auto const& row: OpcodeTable)
     {
         INFO(row.text);
-        if (row.signature == OpcodeSignature::Special && memoryAccessOf(row.opcode) == nullptr)
+        if (row.signature == OpcodeSignature::Special && memoryAccessOf(row.opcode) == nullptr
+            && atomicAccessOf(row.opcode) == nullptr)
             ++specialRows;
+        // Threads' rows are validated from P21 Task 3 on and run from Task 9; the binary format's suites
+        // take them now.
+        if (isThreadsRow(row.opcode))
+            continue;
         auto const fixture = fixtureOf(row);
         auto validated = ValidatedModule::load(moduleOf(fixture).build(), features, DecodeLimits {});
         REQUIRE(validated.has_value());
@@ -103,7 +111,7 @@ TEST_CASE("Opcode.everyFixedSignatureRowIsTypedByItsRow")
     auto const features = FeatureSet::all();
     for (auto const& row: OpcodeTable)
     {
-        if (row.signature == OpcodeSignature::Special)
+        if (row.signature == OpcodeSignature::Special || isThreadsRow(row.opcode))
             continue;
         INFO(row.text);
         auto fixture = fixtureOfSignature(row);

@@ -466,10 +466,12 @@ Isoline has typed function references but no garbage collection. The language it
 what the pinned oracle accepts:
 
 ```sh
-wasm-tools validate --features=wasm3,-gc,wide-arithmetic,compact-imports,custom-page-sizes <module.wasm>
+wasm-tools validate --features=wasm3,-gc,-threads,wide-arithmetic,compact-imports,custom-page-sizes <module.wasm>
 ```
 
 with `wasm-tools` at the version `scripts/tools.lock` pins, and the features its `cut.features` names.
+wasm-tools' `wasm3` group includes threads, which Isoline does not run yet, so the cut names `-threads`
+explicitly; no file of the imported suites declares a shared memory or uses an atomic instruction.
 The importer runs the oracle on the module of every command of every suite source, a quote module's
 included. A module it rejects with a message of GC's becomes a `gc:` skip entry, together with every
 command that uses that module, and a whole file is excluded where all of it is about GC. Any other

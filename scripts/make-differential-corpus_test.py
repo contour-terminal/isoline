@@ -66,6 +66,8 @@ class FlagsTest(unittest.TestCase):
         self.assertIn("--gc-enabled", flags)
         self.assertEqual(flags[flags.index("--gc-enabled") + 1], "false")
         self.assertEqual(flags[flags.index("--wide-arithmetic-enabled") + 1], "true")
+        self.assertEqual(flags.count("--threads-enabled"), 1)
+        self.assertEqual(flags[flags.index("--threads-enabled") + 1], "false")
         self.assertEqual(flags[-len(generator.COMMON_FLAGS):], generator.COMMON_FLAGS)
 
     def test_aFeatureWithoutARowIsRefused(self):

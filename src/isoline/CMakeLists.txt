@@ -268,6 +268,7 @@ target_sources(isoline_core
             binary/ByteWriter.hpp
             binary/DecodeError.hpp
             binary/DecodeLimits.hpp
+            binary/AtomicAccess.hpp
             binary/MemoryAccess.hpp
             binary/Decoder.hpp
             binary/Encoder.hpp
@@ -487,6 +488,7 @@ if(ISOLINE_TESTING)
     # broken bound fails small instead of starving a shared machine.
     set(isolineTestDefaultTimeout 120)
     set(isolineTestAreas
+        "AtomicAccess"
         "BodyUnits"
         "BoundsChecks|300"
         "BranchHints"
