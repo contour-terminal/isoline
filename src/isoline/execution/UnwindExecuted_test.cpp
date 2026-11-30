@@ -470,11 +470,14 @@ TEST_CASE("UnwindExecuted.everyPrologueAndEpilogueBoundaryUnwinds", "[windows]")
     // set by its caller) through the adapter, every function and their returns, and out through the trap
     // exit; at every boundary of a prologue or an epilogue, the system's unwinder, from the registers there,
     // recovers the frame's caller as it was when the frame was entered (a profiler or a debugger stops
-    // anywhere). Under wine and natively (windows-cfg-cet).
+    // anywhere). Natively only (Windows MSVC, windows-cfg-cet), where single steps are required: wine
+    // delivers the trap flag's exceptions by its own emulation, which is not what is under test.
     if (isoline::platform::testing::virtualUnwinding() == VirtualUnwinding::Unsupported)
         SKIP("this platform registers no unwind tables a test can drive");
     if (!hostRunsCompiledCode())
         SKIP("the code is x86-64's");
+    if (isoline::platform::testing::hostSystem() == isoline::platform::testing::HostSystem::Wine)
+        SKIP("wine's single-step delivery is its own emulation; native Windows CI runs this case");
     auto created =
         CompiledInstance::create(moduleOf(steppedModule()), hostConfig(ExecutionMode::Production, {}));
     REQUIRE(created.has_value());
@@ -510,6 +513,7 @@ TEST_CASE("UnwindExecuted.everyPrologueAndEpilogueBoundaryUnwinds", "[windows]")
             std::size_t { 1 } << 20U);
         REQUIRE(call.result.has_value());
         CHECK(call.result->has_value() == (function == 2));
+        // Single steps are required: a system that delivered none would pass every check below vacuously.
         REQUIRE_FALSE(steps.empty());
         CHECK(steps.front().at.instructionPointer == base + compiled.trampolineOffset);
         auto const checked = checkSteps(compiled, base, steps);

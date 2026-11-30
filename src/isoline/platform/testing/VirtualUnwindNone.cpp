@@ -15,6 +15,11 @@ VirtualUnwinding virtualUnwinding() noexcept
     return VirtualUnwinding::Unsupported;
 }
 
+HostSystem hostSystem() noexcept
+{
+    return HostSystem::Native;
+}
+
 std::vector<UnwoundFrame> unwindFromHere(uint64_t /*stopAt*/, std::size_t /*maximumFrames*/)
 {
     return {};
