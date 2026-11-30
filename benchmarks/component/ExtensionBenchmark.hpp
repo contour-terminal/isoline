@@ -50,20 +50,24 @@ inline constexpr auto CallPaths = std::to_array<CallPathRow>({
     { .path = CallPath::HandWritten, .name = "hand-written" },
 });
 
-/// One row of Phases: a phase, its name, and the iterations the measurement runs it (the plan's: one load,
-/// 1 000 updates, 1 000 renders).
+/// One row of Phases: a phase, its name, the calls the measurement counts, and the calls before them it
+/// leaves out. A count is the steady state, the cost a session pays per call once it runs: the first calls
+/// also pay for what is set up once (a lazily built plan, the host allocator finding its feet), which a
+/// session pays once, not per call, so the measurement takes the calls after a warm-up, (I(W + N) - I(W)) /
+/// N.
 struct PhaseRow
 {
     Phase phase;           ///< The phase.
     std::string_view name; ///< Its name.
-    uint32_t iterations;   ///< How many calls the instruction count is taken over.
+    uint32_t iterations;   ///< How many calls the instruction count is taken over: N.
+    uint32_t warmup;       ///< How many calls of the phase come before them, left out of the count: W.
 };
 
 /// Every phase, in the report's order.
 inline constexpr auto Phases = std::to_array<PhaseRow>({
-    { .phase = Phase::Load, .name = "load", .iterations = 1 },
-    { .phase = Phase::Update, .name = "update", .iterations = 1'000 },
-    { .phase = Phase::Render, .name = "render", .iterations = 1'000 },
+    { .phase = Phase::Load, .name = "load", .iterations = 1'000, .warmup = 100 },
+    { .phase = Phase::Update, .name = "update", .iterations = 1'000, .warmup = 100 },
+    { .phase = Phase::Render, .name = "render", .iterations = 1'000, .warmup = 100 },
 });
 
 /// One row of Engines: an execution engine and its name.

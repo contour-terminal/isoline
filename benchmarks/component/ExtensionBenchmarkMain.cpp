@@ -8,8 +8,8 @@
 //
 // It prints the run's checksum, which every path's run of the same phase and iterations shares, and the calls
 // it made; a failed run prints why and exits 1, a bad command line exits 2. --list prints the tables a run is
-// named from, one row a line (`path <name>`, `phase <name> <iterations>`, `engine <name>`), as measure.py
-// reads them.
+// named from, one row a line (`path <name>`, `phase <name> <iterations> <warmup>`, `engine <name>`), as
+// measure.py reads them.
 
 #include <array>
 #include <charconv>
@@ -71,7 +71,7 @@ void list()
     for (auto const& row: CallPaths)
         std::fputs(std::format("path {}\n", row.name).c_str(), stdout);
     for (auto const& row: Phases)
-        std::fputs(std::format("phase {} {}\n", row.name, row.iterations).c_str(), stdout);
+        std::fputs(std::format("phase {} {} {}\n", row.name, row.iterations, row.warmup).c_str(), stdout);
     for (auto const& row: Engines)
         std::fputs(std::format("engine {}\n", row.name).c_str(), stdout);
 }

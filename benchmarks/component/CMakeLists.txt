@@ -31,7 +31,7 @@ if(ISOLINE_TESTING)
                          PASS_REGULAR_EXPRESSION "checksum [0-9a-f]+\ncalls 4\n")
     add_test(NAME isoline-component-benchmark-lists COMMAND isoline-component-benchmark --list)
     set_tests_properties(isoline-component-benchmark-lists PROPERTIES LABELS benchmark
-                         PASS_REGULAR_EXPRESSION "path dynamic\npath typed\npath hand-written\nphase load 1\nphase update 1000\nphase render 1000\nengine reference\nengine interpreter\n")
+                         PASS_REGULAR_EXPRESSION "path dynamic\npath typed\npath hand-written\nphase load 1000 100\nphase update 1000 100\nphase render 1000 100\nengine reference\nengine interpreter\n")
     add_test(NAME isoline-component-benchmark-usage COMMAND isoline-component-benchmark typed)
     set_tests_properties(isoline-component-benchmark-usage PROPERTIES LABELS benchmark WILL_FAIL TRUE)
     add_test(NAME isoline-component-benchmark-unknown-path
@@ -41,8 +41,9 @@ if(ISOLINE_TESTING)
              COMMAND isoline-component-benchmark typed reference render 1 "${CMAKE_CURRENT_SOURCE_DIR}/measure.py")
     set_tests_properties(isoline-component-benchmark-failed-run PROPERTIES LABELS benchmark
                          PASS_REGULAR_EXPRESSION "the component did not load")
-    # The instructions per call baseline-instructions.json pins, measured under callgrind (measure.py check):
-    # a tree of another compiler, one not built Release and a machine without valgrind skip it. Its self-test
+    # The instructions per call baseline-instructions.json pins, and the bar, measured under callgrind
+    # (measure.py check): a tree not built Release, a cross build and a machine without valgrind skip it, and
+    # a tree of another compiler skips only the pinned counts. Its self-test
     # needs only Python. The interpreter is named by its path, as tests/CMakeLists.txt's Python tests do.
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)

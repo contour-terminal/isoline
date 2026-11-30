@@ -38,16 +38,22 @@ BARS = [
     (3668.3, 3649.7, True),
 ]
 
-# (compiler, build type, valgrind, cross build, skipped): the baseline is Clang 22's, Release, native.
+# (build type, valgrind, cross build, skipped): the check needs a native Release tree and valgrind.
 SKIPS = [
-    ("Clang 22", "Release", "/usr/bin/valgrind", False, False),
-    ("Clang 22", "Release", "/usr/bin/valgrind", True, True),
-    ("Clang 21", "Release", "/usr/bin/valgrind", False, True),
-    ("GNU 22", "Release", "/usr/bin/valgrind", False, True),
-    ("Clang 22", "Debug", "/usr/bin/valgrind", False, True),
-    ("Clang 22", "RelWithDebInfo", "/usr/bin/valgrind", False, True),
-    ("Clang 22", "", "/usr/bin/valgrind", False, True),
-    ("Clang 22", "Release", None, False, True),
+    ("Release", "/usr/bin/valgrind", False, False),
+    ("Release", "/usr/bin/valgrind", True, True),
+    ("Debug", "/usr/bin/valgrind", False, True),
+    ("RelWithDebInfo", "/usr/bin/valgrind", False, True),
+    ("", "/usr/bin/valgrind", False, True),
+    ("Release", None, False, True),
+]
+
+# (compiler, pins skipped): the pinned counts are Clang 22's; any other compiler still checks the bar.
+PINS = [
+    ("Clang 22", False),
+    ("Clang 21", True),
+    ("GNU 22", True),
+    ("MSVC 19", True),
 ]
 
 
@@ -68,6 +74,27 @@ class MovedCellsTest(unittest.TestCase):
                          [("interpreter", "load", "hand-written", 20, 25), ("interpreter", "render", "typed", 30, 31)])
 
 
+class SteadyStateTest(unittest.TestCase):
+    """A count is the steady state: W calls of the phase run before the N it is taken over, in both runs."""
+
+    def testTheWarmUpRunsInBothRuns(self):
+        self.assertEqual(measure.countedRuns(1000, 100), (1100, 100))
+        self.assertEqual(measure.countedRuns(1000, 0), (1000, 0))
+
+    def testAPerCallCountLeavesTheWarmUpOut(self):
+        # A process of 10 instructions, a warm-up of 100 calls of 3, then 1000 calls of 2.
+        self.assertEqual(measure.perCallInstructions(10 + 300 + 2000, 10 + 300, 1000, 100), 2.0)
+
+    def testAShorterLongerRunIsRefused(self):
+        with self.assertRaises(measure.Refused):
+            measure.perCallInstructions(10, 11, 1000, 100)
+
+    def testTheListingNamesEachPhasesWarmUp(self):
+        tables = measure.tablesFrom("path typed\nphase load 1000 100\nphase render 1000 0\nengine interpreter\n")
+        self.assertEqual(tables, {"paths": ["typed"], "phases": [("load", 1000, 100), ("render", 1000, 0)],
+                                  "engines": ["interpreter"]})
+
+
 class BarTest(unittest.TestCase):
     def testTypedOverHandWrittenAtMostTheLimit(self):
         for typed, handWritten, missed in BARS:
@@ -84,11 +111,41 @@ class BarTest(unittest.TestCase):
 
 
 class SkipTest(unittest.TestCase):
-    def testOnlyTheBaselinesCompilerInARelease(self):
-        for compiler, buildType, valgrind, cross, skipped in SKIPS:
-            with self.subTest(compiler=compiler, buildType=buildType, valgrind=valgrind, cross=cross):
-                reason = measure.skipReason(baselineOf({}), compiler, buildType, valgrind, cross)
+    def testANativeReleaseTreeWithValgrind(self):
+        for buildType, valgrind, cross, skipped in SKIPS:
+            with self.subTest(buildType=buildType, valgrind=valgrind, cross=cross):
+                reason = measure.skipReason(buildType, valgrind, cross)
                 self.assertEqual(reason is not None, skipped, reason)
+
+    def testOnlyThePinsAreTheBaselinesCompilers(self):
+        for compiler, skipped in PINS:
+            with self.subTest(compiler=compiler):
+                reason = measure.pinsSkipReason(baselineOf({}), compiler)
+                self.assertEqual(reason is not None, skipped, reason)
+
+
+PATHS = ["typed", "dynamic", "hand-written"]
+
+
+class OneCallTest(unittest.TestCase):
+    """Load's first call: one call after none, the one-time set-up included."""
+
+    def testOneCallAfterNone(self):
+        self.assertEqual(measure.countedRuns(*measure.ONE_CALL_ROW), (1, 0))
+        self.assertEqual(measure.perCallInstructions(10 + 2500, 10, *measure.ONE_CALL_ROW), 2500.0)
+
+    def testTheLineNamesTheRatio(self):
+        line = measure.oneCallLine("interpreter", {"typed": 2000, "hand-written": 2500})
+        self.assertIn("load's first call on interpreter", line)
+        self.assertIn("typed / hand-written 0.800", line)
+
+    def testTheReportCarriesIt(self):
+        result = {"machine": "m", "tree": "t", "valgrind": "v", "core": 0, "runs": 1,
+                  "tables": {"paths": PATHS, "phases": [("load", 1000, 100)], "engines": ["interpreter"]},
+                  "instructions": {"interpreter": {"load": {path: 1 for path in PATHS}}},
+                  "one_call": {"interpreter": {"typed": 3, "dynamic": 5, "hand-written": 4}},
+                  "times": {"interpreter": {"load": {path: {"per_call": 1e-6, "aa_spread": 0.0} for path in PATHS}}}}
+        self.assertIn("typed / hand-written 0.750", measure.reportMarkdown(result))
 
 
 class TreeTest(unittest.TestCase):

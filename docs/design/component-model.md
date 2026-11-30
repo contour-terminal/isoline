@@ -120,11 +120,14 @@ three paths over the same guest code, the component's main core module.
 
 One `HostServices` answers every host call on every path, and `ExtensionBench.allPathsAgree` holds the three to
 the same answers, logs and render bytes. `benchmarks/component/measure.py` takes P4's method
-(`scripts/benchmark.py`): each number is a difference of two whole-process runs, at N calls of the phase and at
-none, so the process start, the component's load and the calls the phase follows cancel. Instruction counts
-(callgrind, (I(N) − I(0)) / N, at the plan's N: one load, 1 000 updates, 1 000 renders) are the primary result,
-being deterministic on a shared machine; wall time is the median of paired t(N) − t(0) on one pinned core, run
-twice for its A/A spread.
+(`scripts/benchmark.py`): each number is a difference of two whole-process runs, at W + N calls of the phase and
+at W, so the process start, the component's load, the calls the phase follows and the phase's first W calls
+cancel. What is measured is the steady state, the cost a session pays per call once it runs: a first call also
+pays for what is set up once (the host allocator finding its feet, the codec's first load cost it 2 000
+instructions more than its later ones), which a session pays once, not per call, so one call alone misjudges
+both paths. Instruction counts (callgrind, (I(W + N) − I(W)) / N, at each phase's row of `Phases`: 1 000 loads,
+updates and renders after 100 of each) are the primary result, being deterministic on a shared machine; wall
+time is the median of paired t(W + N) − t(W) on one pinned core, run twice for its A/A spread.
 
 <!-- component-benchmark:begin -->
 Measured on x86_64 Linux with clang-release, callgrind valgrind-3.27.1; wall time pinned to core 5, 6 pairs per series, twice (A/A).
@@ -234,39 +237,25 @@ block above.
 
 ### The merge bar
 
-**Status: pending — not yet met in cycles.** The owner's bar (2026-11-28) is typed / hand-written at most
-1.00 on load, update and render before P11 merges, in real performance: callgrind instructions, and cycles
-or wall time that agree. Every number of the bar is here and in the generated block above; this section is
-the one to rewrite once the owner rules on the remainder.
+**Status: met in instructions on the fast interpreter; cycles pending a quiet window.** The owner's bar
+(2026-11-28) is typed / hand-written at most 1.00 on load, update and render before P11 merges, in real
+performance: callgrind instructions, and cycles that agree, on the fast interpreter (ruling of 2026-11-29),
+in the steady state (`Phases`' warm-up, above). The pinned check (`measure.py check`) holds every phase to
+0.99 in instructions.
 
-| measure | load | update | render | within 1.00 |
+| measure (fast interpreter) | load | update | render | within 1.00 |
 |---|---:|---:|---:|---|
-| instructions (callgrind) | 0.993 | 0.992 | 0.996 | yes, in every layout measured |
-| cycles, median over six layouts (`perf stat -e cycles:u`) | not resolved | 1.022 | 1.017 | **no** |
-| cycles, the six layouts | not resolved | 0.996 to 1.044 | 0.997 to 1.048 | no |
-| wall time (`measure.py`, round 3, one layout, pinned core 5) | 1.023 | 1.036 | 1.000 | **no** (load, update) |
+| instructions (callgrind), the six layouts | 0.973 to 0.974 | 0.973 to 0.974 | 0.982 | yes |
+| cycles, the six layouts (`perf stat -e cycles:u`) | pending | pending | pending | pending |
 
-Instructions are the generated block's (load, the plain layout) and the layout sweep's (update and render,
-the same in each of the six layouts). Wall time is measure.py's at Task 23b round 3 (b64b8e45, a quiet window,
-eight interleaved rounds; A/A 5.9 % on load, 6.5 % on update, 1.4 % on render), one layout only and before
-round 4's levers: it agrees with cycles that update misses the bar, and its A/A is too wide to rule on load. Cycles are the median over six layouts of one build
-(-ffunction-sections, lld: plain, functions and loops aligned to 64, and four `--shuffle-sections` seeds),
-since one layout alone moves update's ratio by up to 4 %: on Zen 5, pinned to a core whose SMT sibling was
-idle, typed and hand-written interleaved in the same binary, five rounds, each series twice. The worst A/A
-was 1.2 % on update and 6.7 % on render, whose spread the machine's load inflated; load's phase is one
-call, whose cycles a pinned core did not resolve (A/A 29 % when last tried).
+The layouts are one build's (-ffunction-sections, lld: plain, functions and loops aligned to 64, and four
+`--shuffle-sections` seeds); a shuffle moves no instruction, the alignment a few. Cycles are measured as
+instructions are, (t(W + N) − t(W)) / N, pinned to a core whose SMT sibling is idle, typed and hand-written
+interleaved in the same binary, five rounds, each series twice (A/A).
 
-Why the cycles stay above: the typed path is front-end bound (dispatch slots starved of ops 1.1 to 1.2 times
-the codec's, op-cache misses 1.1 to 1.3 times), and about half of the extra stalls land in the guest's own
-interpreter, code both paths share, so layout rather than work. Task 23b's third and fourth rounds took the
-locked instructions off a lift (`chargeLocal()`), moved the Values route and every error constructor out of
-line (`ISOLINE_COLD`), grouped the hot steps (`ISOLINE_HOT`), renewed the memory view from the plan's
-`api::MemoryBytes` and slimmed `GuestMemory::reallocate`: the layout medians went from 1.028 to 1.022
-(update) and 1.029 to 1.017 (render). No remaining lever found is larger than the layout's own spread.
-
-Proposed to the owner, not decided: judge the bar on the engine Contour will run components on, the fast
-interpreter, once P4 merges and P11 rebases onto it, since half of the remaining front-end cost sits in the
-reference interpreter's shared code; the bar stays at most 1.00 in layout-median cycles there.
+The last window before forwarded imports (f7ad149a, one call of load) found load at 1.013 in instructions
+over 10 000 calls where callgrind's one call said 0.987, and 1.047 and 1.015 in cycles on two layouts: one
+call hid the steady-state gap that the shim's forwarders made, which binding the forwarded imports removed.
 
 ## From bytes to a call
 
