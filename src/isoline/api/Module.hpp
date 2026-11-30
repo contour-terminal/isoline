@@ -193,6 +193,10 @@ enum class EngineUnavailableReason : uint8_t
     /// The profiler output the engine asks for (EngineConfig::profilerOutput) cannot be written: the host has
     /// no profiler files (perf's are Linux's), or its sink refused a record.
     ProfilerUnavailable,
+    /// This build's float row does not pin the control register (HostFloatEnvironmentPinning::Portable: MSVC
+    /// on arm64 until it has a row of its own, a build for several architectures at once): compiled code,
+    /// which never writes it, would run under whatever the host left there.
+    FloatEnvironmentUnpinned,
 };
 
 /// One row of EngineUnavailableTable: a reason, and how messages name it.
@@ -215,11 +219,13 @@ inline constexpr auto EngineUnavailableTable = std::to_array<EngineUnavailableRo
       .text = "the compiled backend does not serve this host's target" },
     { .reason = EngineUnavailableReason::ProfilerUnavailable,
       .text = "the profiler output asked for cannot be written on this host" },
+    { .reason = EngineUnavailableReason::FloatEnvironmentUnpinned,
+      .text = "this build cannot pin the floating-point control register" },
 });
 
 /// The last EngineUnavailableReason enumerator; it must name whichever enumerator is listed last above. The C
 /// API's error rows (c/detail/ErrorRows.hpp) hold one row per enumerator up to it.
-inline constexpr auto LastEngineUnavailableReason = EngineUnavailableReason::ProfilerUnavailable;
+inline constexpr auto LastEngineUnavailableReason = EngineUnavailableReason::FloatEnvironmentUnpinned;
 
 static_assert(
     meta::firstMisplacedRow<LastEngineUnavailableReason>(EngineUnavailableTable,

@@ -1260,8 +1260,10 @@ TEST_CASE("Differential.lane2ToleratesOnlyNaNValues")
 
 TEST_CASE("Differential.productionOnlyRowBugIsAFinding")
 {
-    if (!hasCompiledEngine())
-        SKIP("this host runs no compiled code");
+    // The planted row is x86-64's table (compiler::x86_64::testing::TableTarget), whose code only an x86-64
+    // host runs; arm64's planted participant comes with its differential lanes (P6 Task 14).
+    if (!hasCompiledEngine() || HostArchitecture != compiler::machine::Architecture::X64)
+        SKIP("the planted selection row is x86-64's, and this host runs no x86-64 compiled code");
     // A NaN-free module (its floats are converted integers) branching on f32.lt, compiled for Production by a
     // table whose f32.lt row is inverted (testing::TableTarget), against the reference in lane 2: exact, so a
     // Finding. No verdict re-runs the module in Deterministic, where lane 1's participant is compiled right

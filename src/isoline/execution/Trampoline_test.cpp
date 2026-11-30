@@ -25,6 +25,7 @@
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
@@ -280,15 +281,51 @@ constexpr auto ClobberingExits = std::to_array<std::string_view>({
     return text + ")\n";
 }
 
+/// One architecture's function that stores its stack pointer at its entry into a uint64_t and returns: its
+/// code before the slot's address, the address (8 bytes, little-endian), and its code after it.
+struct StackRecorderRow
+{
+    isoline::compiler::machine::Architecture architecture; ///< The architecture.
+    std::span<std::byte const> beforeAddress;              ///< The code before the address.
+    std::span<std::byte const> afterAddress;               ///< The code after it.
+};
+
+/// x86-64's `mov rax, imm64` (the address follows), then `mov [rax], rsp; ret`.
+constexpr auto X64RecorderBefore = std::to_array<std::byte>({ std::byte { 0x48 }, std::byte { 0xb8 } });
+constexpr auto X64RecorderAfter = std::to_array<std::byte>(
+    { std::byte { 0x48 }, std::byte { 0x89 }, std::byte { 0x20 }, std::byte { 0xc3 } });
+
+/// arm64's `bti c; ldr x16, #20; mov x17, sp; str x17, [x16]; ret; nop`, little-endian, the address as the
+/// literal ldr loads (8-aligned, as the code starts at a 16-byte offset of its mapping).
+constexpr auto Arm64RecorderBefore = std::to_array<std::byte>({
+    std::byte { 0x5f }, std::byte { 0x24 }, std::byte { 0x03 }, std::byte { 0xd5 }, // bti c
+    std::byte { 0xb0 }, std::byte { 0x00 }, std::byte { 0x00 }, std::byte { 0x58 }, // ldr x16, #20
+    std::byte { 0xf1 }, std::byte { 0x03 }, std::byte { 0x00 }, std::byte { 0x91 }, // mov x17, sp
+    std::byte { 0x11 }, std::byte { 0x02 }, std::byte { 0x00 }, std::byte { 0xf9 }, // str x17, [x16]
+    std::byte { 0xc0 }, std::byte { 0x03 }, std::byte { 0x5f }, std::byte { 0xd6 }, // ret
+    std::byte { 0x1f }, std::byte { 0x20 }, std::byte { 0x03 }, std::byte { 0xd5 }, // nop
+});
+
+/// Every compiled backend's architecture's stack recorder.
+constexpr auto StackRecorderTable = std::to_array<StackRecorderRow>({
+    { .architecture = isoline::compiler::machine::Architecture::X64,
+      .beforeAddress = X64RecorderBefore,
+      .afterAddress = X64RecorderAfter },
+    { .architecture = isoline::compiler::machine::Architecture::Arm64,
+      .beforeAddress = Arm64RecorderBefore,
+      .afterAddress = {} },
+});
+
 } // namespace
 
 TEST_CASE("Trampoline.trapExitRestoresCalleeSaved")
 {
     // Every way out of the trampoline restores every register the host preserves, all 128 bits of an XMM one:
     // a return, the trap exit from a trap site, from a stub that returned Pending, and from an interrupted
-    // poll.
-    if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+    // poll. The thunk is x86-64's; Arm64Trampoline.trapExitRestoresCalleeSaved is arm64's.
+    if (!hostRunsCompiledCode()
+        || !isoline::execution::testing::hostRuns(isoline::compiler::machine::Architecture::X64))
+        SKIP("the sentinel thunk is x86-64 code");
     auto const module = moduleOf(clobberingModule());
     auto const arguments =
         std::vector<Value> { I64 { .bits = 2 }, F64 { .bits = std::bit_cast<uint64_t>(1.5) } };
@@ -381,7 +418,7 @@ TEST_CASE("Trampoline.adaptersPassEveryValue")
     // More values than the internal convention has registers for, each way, of every type: the adapter's
     // stack arguments, its result area through the hidden pointer, and a Ref's word to and from its cell.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     constexpr auto Module = std::string_view { R"((module
   (func (param i64 i64 i64 i64 i64 i64 i64 i64 f64 f64 f64 f64 f64 f64 f64 f64 f64 f64 externref i32 f32 externref)
         (result i64 f64 externref i32 f32 externref i64 f64 i64 f64)
@@ -420,26 +457,25 @@ TEST_CASE("Trampoline.adaptersPassEveryValue")
 
 TEST_CASE("Trampoline.entryOverheadCoversTheEntry")
 {
-    // EntryOverheadBytes, against the trampoline's and the adapter's real layout: the stack from the host's
-    // call of the trampoline to the function's entry is within it for a type that fits the registers, and
-    // within it plus entryAdapterAreaBytes() for one that does not. A function that records rsp at its entry
-    // stands in for the compiled one.
+    // EntryOverheadBytes, against the trampoline's and the adapter's real layout on the host's backend: the
+    // stack from the host's call of the trampoline to the function's entry is within it for a type that fits
+    // the registers, and within it plus entryAdapterAreaBytes() for one that does not. A function that
+    // records its stack pointer at its entry stands in for the compiled one.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
-    auto arena = std::pmr::monotonic_buffer_resource {};
-    auto buffer = isoline::compiler::machine::CodeBuffer { arena };
-    auto assembler = x64::Assembler { buffer, {}, nullptr };
-    // The adapter keeps the cells in r10 up to its call: the recorder stores rsp into cell 0.
-    assembler.emit(x64::Mnemonic::Mov64MR,
-                   { x64::at(x64::Gpr::R10, 0), x64::physicalOperand(x64::Gpr::Rsp) });
-    assembler.emit(x64::Mnemonic::Ret, {});
-    REQUIRE_FALSE(assembler.failure().has_value());
+        SKIP("the compiled engine runs no code on this host");
+    auto recorded = uint64_t { 0 };
+    auto const row =
+        std::ranges::find(StackRecorderTable, isoline::HostArchitecture, &StackRecorderRow::architecture);
+    REQUIRE(row != StackRecorderTable.end());
     auto padded = std::vector<std::byte>(16, std::byte { 0xcc });
-    std::ranges::copy(std::as_bytes(buffer.bytes()), std::back_inserter(padded));
+    std::ranges::copy(row->beforeAddress, std::back_inserter(padded));
+    std::ranges::copy(std::bit_cast<std::array<std::byte, 8>>(reinterpret_cast<std::uintptr_t>(&recorded)),
+                      std::back_inserter(padded));
+    std::ranges::copy(row->afterAddress, std::back_inserter(padded));
     auto sealed = PortableCodeMemory {}.seal(padded);
     REQUIRE(sealed.has_value());
     auto const* recorder = (*sealed)->code().subspan(16).data();
-    auto const target = x64::X64Target::create(hostConfig(Deterministic, {}).target);
+    auto const target = isoline::compiler::machine::createTarget(hostConfig(Deterministic, {}).target);
     REQUIRE(target.has_value());
     for (auto const params: { std::size_t { 0 }, std::size_t { 6 }, std::size_t { 200 } })
     {
@@ -458,16 +494,21 @@ TEST_CASE("Trampoline.entryOverheadCoversTheEntry")
         auto const before = isoline::execution::currentStackAddress();
         auto const status = code.trampoline()(&state, &context, code.adapter(0), recorder, values.data());
         CHECK(status == std::to_underlying(isoline::compiler::EntryStatus::Returned));
-        auto const atEntry = static_cast<std::uintptr_t>(values[0].words[0]);
+        auto const atEntry = static_cast<std::uintptr_t>(recorded);
         REQUIRE(atEntry < before);
-        // The frame address is the caller's stack pointer less its return address and saved frame pointer.
+        // The frame address is the caller's stack pointer less the function's return address and saved frame
+        // pointer (x86-64), or its frame record (arm64): 16 bytes either way.
         auto const taken = static_cast<uint64_t>(before - atEntry) + 16;
-        auto const area = target->entryAdapterAreaBytes(validated->module().types[0]);
+        auto const area = (*target)->entryAdapterAreaBytes(validated->module().types[0]);
         CAPTURE(taken, area);
         CHECK(taken <= isoline::execution::EntryOverheadBytes + area);
-        if (params <= 6)
+        // The internal convention passes the first parameters in registers: x86-64's six, arm64's eight.
+        auto const registers = (*target)
+                                   ->conventionRow(isoline::compiler::machine::Convention::WasmInternal)
+                                   .integerArguments.size();
+        if (params <= registers)
             CHECK(area == 0);
         else
-            CHECK(area >= (params - 6) * 8);
+            CHECK(area >= (params - registers) * 8);
     }
 }

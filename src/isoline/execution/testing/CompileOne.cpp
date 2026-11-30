@@ -158,11 +158,6 @@ compiler::CompileConfig hostConfig(runtime::ExecutionMode mode, compiler::machin
         offered != nullptr ? offered->architecture : compiler::machine::Architecture::X64, mode, features);
 }
 
-bool hostRunsCompiledCode() noexcept
-{
-    return compiler::machine::offeredTargetRowOf(HostArchitecture) != nullptr;
-}
-
 bool hostRuns(compiler::machine::Architecture architecture) noexcept
 {
     return HostArchitecture == architecture;

@@ -18,14 +18,13 @@
 #include <string_view>
 #include <vector>
 
-#include <isoline/HostTarget.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/EngineIdentity.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/api/testing/ContractLimits.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
-#include <isoline/compiler/machine/TargetTable.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
 
 namespace isoline::api::testing
 {
@@ -81,14 +80,14 @@ inline constexpr auto EngineRowTable = std::to_array<EngineRow>({
 });
 
 /// Whether this build runs @p row: the reference engine always, the interpreter under a dispatch it compiled,
-/// the compiled one on a host with a backend.
+/// the compiled one where it runs compiled code (execution::hostRunsCompiledCode()).
 /// @param row The row.
 /// @return Whether the row's engine can be constructed and run code.
 [[nodiscard]] inline bool isAvailable(EngineRow const& row) noexcept
 {
     auto const* const engine = engines::rowOf(row.engine);
     if (engine->compile == engines::CompileUse::Compiled)
-        return compiler::machine::offeredTargetRowOf(HostArchitecture) != nullptr;
+        return execution::hostRunsCompiledCode();
     return engine->dispatch == engines::DispatchUse::None || interpreter::isAvailable(row.dispatch);
 }
 

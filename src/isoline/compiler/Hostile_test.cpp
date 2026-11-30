@@ -40,6 +40,7 @@
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/FunctionArena.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/optimization/PassTable.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/translation/Translator.hpp>
@@ -67,13 +68,21 @@ using isoline::compiler::CompileError;
 using isoline::compiler::CompileErrorCode;
 using isoline::compiler::Compiler;
 using isoline::compiler::compileReservationOf;
-using isoline::execution::testing::hostConfig;
+using isoline::execution::testing::configFor;
 using isoline::runtime::CountingArena;
 using isoline::runtime::ExecutionMode;
 using isoline::validate::ValidatedModule;
 
 namespace
 {
+
+/// The compile these caps are P5's for: x86-64's, on every host. arm64's hostile shapes, with their branch
+/// relaxation and weights, are compiler/arm64's (P6 Task 15).
+[[nodiscard]] isoline::compiler::CompileConfig hostileConfig(isoline::runtime::ExecutionMode mode,
+                                                             isoline::compiler::machine::CpuFeatures features)
+{
+    return configFor(isoline::compiler::machine::Architecture::X64, mode, features);
+}
 
 /// A budget no hostile shape reaches: what bounds the shapes here is the compiler's own accounting, which
 /// the tests read off the arena, while the memory cap of the [.hostile] run bounds what is really allocated.
@@ -254,9 +263,9 @@ class MeasuringArena final: public isoline::runtime::ICountingArena
                                                                   isoline::runtime::ICountingArena& arena,
                                                                   CompileCancellation const& cancellation)
 {
-    auto const target = isoline::compiler::x86_64::X64Target::create(config.target);
+    auto const target = isoline::compiler::machine::createTarget(config.target);
     REQUIRE(target.has_value());
-    return Compiler { config, *target, arena, cancellation }.compile(module);
+    return Compiler { config, **target, arena, cancellation }.compile(module);
 }
 
 /// @p count copies of @p piece.
@@ -451,7 +460,7 @@ constexpr auto HostileShapes = std::array {
 /// Limits whose artifact cap no shape reaches: what a measurement of the compile memory compiles under.
 [[nodiscard]] CompileConfig uncappedConfig(ExecutionMode mode = ExecutionMode::Production)
 {
-    auto config = hostConfig(mode, {});
+    auto config = hostileConfig(mode, {});
     config.limits.artifactBytesFloor = isoline::compiler::MaxModuleCodeBytes;
     config.limits.artifactBytesCeiling = isoline::compiler::MaxModuleCodeBytes;
     return config;
@@ -489,7 +498,7 @@ void checkHostileShape(HostileShape const& shape)
         INFO((mode == ExecutionMode::Production ? "Production" : "Deterministic"));
         {
             auto arena = MeasuringArena { defaultBudget };
-            auto const compiled = compileOn(*module, hostConfig(mode, {}), arena, CompileCancellation {});
+            auto const compiled = compileOn(*module, hostileConfig(mode, {}), arena, CompileCancellation {});
             INFO(shape.name << " under the defaults: " << describe(compiled, arena, function));
             CHECK(compiled.has_value() == !shape.defaultRefusal.has_value());
             if (!compiled && shape.defaultRefusal)
@@ -620,7 +629,7 @@ void checkLiveInEntries(LiveInRow const& row, ExecutionMode mode)
     {
         auto const defaultBudget = isoline::api::LoadLimits {}.maxCompileBytes;
         auto arena = MeasuringArena { defaultBudget };
-        auto const compiled = compileOn(*module, hostConfig(mode, {}), arena, CompileCancellation {});
+        auto const compiled = compileOn(*module, hostileConfig(mode, {}), arena, CompileCancellation {});
         INFO("under the defaults: " << describe(compiled, arena, function));
         if (!compiled)
             CHECK(compiled.error().code == CompileErrorCode::BudgetExceeded);
@@ -1041,7 +1050,7 @@ static_assert(
     auto hits = std::array<uint64_t, isoline::compiler::x86_64::SelectionRowCount> {};
     for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
     {
-        auto const config = hostConfig(mode, {});
+        auto const config = hostileConfig(mode, {});
         auto const target = isoline::compiler::x86_64::testing::TableTarget::create(
             config.target, std::vector(SelectionTable.begin(), SelectionTable.end()));
         REQUIRE(target.has_value());
@@ -1296,7 +1305,7 @@ TEST_CASE("Hostile.compilesLargeOrdinaryFunctionsUnderTheDefaultBudget", "[.host
         auto const& function = module->module().code.front();
         auto arena = MeasuringArena { budget };
         auto const compiled =
-            compileOn(*module, hostConfig(ExecutionMode::Production, {}), arena, CompileCancellation {});
+            compileOn(*module, hostileConfig(ExecutionMode::Production, {}), arena, CompileCancellation {});
         INFO(name << ": " << describe(compiled, arena, function));
         CHECK(isoline::binary::bodyUnits(function) >= units);
         CHECK(compileReservationOf(function) <= budget);
@@ -1317,7 +1326,7 @@ TEST_CASE("Hostile.manyTinyFunctionsStayWithinTheArtifactCap", "[.hostile]")
     // Task 16's carry: the functions of a module that adds almost nothing per function, and whose entry
     // adapters move the most a signature can, compile under the default caps: each function's cap is its
     // own, and its parameters' allowance pays for its adapter (E5).
-    auto const config = hostConfig(ExecutionMode::Production, {});
+    auto const config = hostileConfig(ExecutionMode::Production, {});
     struct Shape
     {
         std::string_view name;
@@ -1347,7 +1356,7 @@ TEST_CASE("Hostile.refusesPastTheMemoryBudget", "[.hostile]")
     auto const module = localsAcrossALoop();
     auto arena = MeasuringArena { budget };
     auto const compiled =
-        compileOn(*module, hostConfig(ExecutionMode::Production, {}), arena, CompileCancellation {});
+        compileOn(*module, hostileConfig(ExecutionMode::Production, {}), arena, CompileCancellation {});
     REQUIRE_FALSE(compiled.has_value());
     CHECK(compiled.error().code == CompileErrorCode::BudgetExceeded);
     CHECK(compiled.error().function == 0);
@@ -1361,7 +1370,7 @@ TEST_CASE("Hostile.refusesPastTheArtifactCap")
     // A function whose code and adapter outgrow its cap is refused ArtifactTooLarge at that function, before
     // the next one is compiled, and the cap it names is its own: here the ceiling, under what its shape
     // derives, and under what an adapter moving 1'000 parameters takes.
-    auto config = hostConfig(ExecutionMode::Production, {});
+    auto config = hostileConfig(ExecutionMode::Production, {});
     config.limits.artifactBytesFloor = 0;
     config.limits.artifactBytesCeiling = 4'096;
     auto const module = manyTinyFunctions(2'000, std::vector(1'000, I64));
@@ -1382,7 +1391,7 @@ TEST_CASE("Hostile.refusesAnOversizedBody")
 {
     // maxFunctionBodyUnits of 1'000: the second function's 1'001 units are refused FunctionTooLarge, naming
     // it, before its bound is reserved.
-    auto config = hostConfig(ExecutionMode::Production, {});
+    auto config = hostileConfig(ExecutionMode::Production, {});
     config.limits.maxFunctionBodyUnits = 1'000;
     auto builder = ModuleBuilder {};
     builder.type(FuncType {})
@@ -1413,7 +1422,7 @@ TEST_CASE("Hostile.refusesTheLargestBodyPastTheDefaultBudget", "[.hostile]")
     auto const budget = isoline::api::LoadLimits {}.maxCompileBytes;
     auto arena = MeasuringArena { budget };
     auto const compiled =
-        compileOn(*module, hostConfig(ExecutionMode::Production, {}), arena, CompileCancellation {});
+        compileOn(*module, hostileConfig(ExecutionMode::Production, {}), arena, CompileCancellation {});
     REQUIRE_FALSE(compiled.has_value());
     CHECK(compiled.error().code == CompileErrorCode::BudgetExceeded);
     CHECK(compiled.error().requested == compileReservationOf(module->module().code.front()));
@@ -1520,7 +1529,7 @@ TEST_CASE("Hostile.cancelsFromAnotherThread", "[threading]")
     // A function of 200'000 IR instructions, cancelled from another thread at a quarter, half and three
     // quarters of its compile's allocations: each fails Cancelled with nothing left charged.
     auto const module = additionChain(100'000);
-    auto const config = hostConfig(ExecutionMode::Production, {});
+    auto const config = hostileConfig(ExecutionMode::Production, {});
     auto const allocations = allocationsOf(*module, config);
     auto cancelledRuns = 0;
     for (auto const quarter: std::views::iota(uint64_t { 1 }, uint64_t { 4 }))
@@ -1879,7 +1888,7 @@ TEST_CASE("Hostile.specFunctionsStayWithinTheirReservation", "[.hostile]")
     // reservation on stays within the bound it reserved, besides the artifact built so far (the Decision's
     // "one function's temporaries plus the artifact"): the code buffer, which doubles, may hold twice the
     // code built through the function at the moment it grows.
-    auto const config = hostConfig(ExecutionMode::Production, {});
+    auto const config = hostileConfig(ExecutionMode::Production, {});
     auto binaries = std::vector<std::filesystem::path> {};
     for (auto const& entry: std::filesystem::recursive_directory_iterator {
              std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "spec" })
@@ -1954,7 +1963,7 @@ TEST_CASE("Hostile.compileTimeOf16MiBModule", "[.perf]")
     auto arena = MeasuringArena { budget };
     auto const started = std::chrono::steady_clock::now();
     auto const compiled =
-        compileOn(**loaded, hostConfig(ExecutionMode::Production, {}), arena, CompileCancellation {});
+        compileOn(**loaded, hostileConfig(ExecutionMode::Production, {}), arena, CompileCancellation {});
     auto const elapsed =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
     INFO((compiled ? std::string {} : isoline::compiler::describe(compiled.error())));

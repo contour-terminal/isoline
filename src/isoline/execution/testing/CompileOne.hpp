@@ -66,9 +66,8 @@ namespace isoline::execution::testing
 [[nodiscard]] compiler::CompileConfig hostConfig(runtime::ExecutionMode mode,
                                                  compiler::machine::CpuFeatures features);
 
-/// Whether the compiled engine offers a backend on this host: where the engine's suites execute compiled
-/// code.
-[[nodiscard]] bool hostRunsCompiledCode() noexcept;
+/// Whether the engine's suites execute compiled code on this host (execution::hostRunsCompiledCode()).
+using execution::hostRunsCompiledCode;
 
 /// Whether this host runs @p architecture's code: where that backend's own suites execute it, offered by the
 /// engine or not.
