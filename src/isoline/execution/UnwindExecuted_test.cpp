@@ -2,6 +2,8 @@
 #include <core/Utils.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
 
 #include <algorithm>
 #include <bit>
@@ -24,6 +26,7 @@
 #include <isoline/compiler/x86_64/testing/CanonicalEpilogue.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/SentinelThunk.hpp>
+#include <isoline/execution/testing/UnwindProbeCode.hpp>
 #include <isoline/platform/Platform.hpp>
 #include <isoline/platform/ThisPlatform.hpp>
 #include <isoline/platform/testing/VirtualUnwind.hpp>
@@ -525,4 +528,78 @@ TEST_CASE("UnwindExecuted.everyPrologueAndEpilogueBoundaryUnwinds", "[windows]")
     CHECK(tally.entries == 10);
     CHECK(tally.prologue > 0);
     CHECK(tally.epilogue > 0);
+}
+
+namespace
+{
+
+/// What the arm64 probe's capture saw: the frames the system's unwinder recovered from inside it.
+struct ProbeCapture
+{
+    uint64_t stopAt = 0;                 ///< The return address into outer, where the walk ends.
+    std::vector<UnwoundFrame> frames {}; ///< The first capture's frames.
+    uint32_t taken = 0;                  ///< How often it was asked to capture.
+};
+
+/// The capture the probe's capture fills (x0 is probe's frame pointer, so no context reaches it).
+thread_local ProbeCapture* probeCaptureOfThisThread = nullptr;
+
+/// Captures once, the first time: the walk from here.
+ISOLINE_TEST_NOINLINE void captureFromProbe(void* /*framePointer*/)
+{
+    auto& capture = *probeCaptureOfThisThread;
+    if (capture.taken++ == 0)
+        capture.frames = isoline::platform::testing::unwindFromHere(capture.stopAt, 16);
+}
+
+} // namespace
+
+TEST_CASE("UnwindExecuted.arm64VirtualUnwindRecoversTheCaller", "[windows]")
+{
+    // The system's unwinder walks from a capture through the probe's frame, by the Windows arm64 table the
+    // probe registered, into outer: it recovers outer's pc (the return address, unsigned though a signed
+    // probe saved it signed: pac_sign_lr), its sp and fp, and every callee-saved register, x19–x28 and
+    // d8–d15, as outer set them; the probe frame itself shows the probe's own sentinels.
+    using isoline::execution::testing::outerSentinelOf;
+    using isoline::execution::testing::ProbeRegisterFile;
+    using isoline::execution::testing::probeSentinelOf;
+    if (isoline::platform::testing::virtualUnwinding() == VirtualUnwinding::Unsupported)
+        SKIP("this platform registers no unwind tables a test can drive");
+    if (isoline::platform::ThisPlatform.architecture != isoline::platform::Architecture::Arm64)
+        SKIP("the probe is arm64 code");
+    auto const& row = isoline::execution::testing::UnwindProbeRows[GENERATE(
+        range(std::size_t { 0 }, isoline::execution::testing::UnwindProbeRows.size()))];
+    CAPTURE(row.name);
+    auto const probe = isoline::execution::testing::SealedUnwindProbe {
+        isoline::execution::testing::unwindProbeCodeOf(row)
+    };
+    auto capture = ProbeCapture { .stopAt = probe.addressOf(probe.code().outerReturnOffset) };
+    probeCaptureOfThisThread = &capture;
+    probe.run(&captureFromProbe);
+    probeCaptureOfThisThread = nullptr;
+    REQUIRE(capture.taken == 1);
+    REQUIRE(capture.frames.size() == 2);
+    auto const& inProbe = capture.frames[0];
+    auto const& inOuter = capture.frames[1];
+    CHECK(inProbe.instructionPointer == probe.addressOf(probe.code().probeReturnOffset));
+    CHECK(inProbe.entry == FunctionEntry::Found);
+    CHECK(inOuter.instructionPointer == capture.stopAt);
+    CHECK(inOuter.entry == FunctionEntry::Found);
+    CHECK(inOuter.stackPointer - inProbe.stackPointer
+          == isoline::execution::testing::ProbeSaveBytes + row.allocation);
+    CHECK(inOuter.general[29] == inOuter.stackPointer); // outer's fp: its sp after its record's push
+    CHECK(inProbe.general[29] == inOuter.stackPointer - isoline::execution::testing::ProbeSaveBytes);
+    for (auto const number: std::views::iota(uint32_t { 19 }, uint32_t { 29 }))
+    {
+        CAPTURE(number);
+        CHECK(inOuter.general[number] == outerSentinelOf(ProbeRegisterFile::General, number));
+    }
+    for (auto const number: std::views::iota(uint32_t { 8 }, uint32_t { 16 }))
+    {
+        CAPTURE(number);
+        CHECK(inOuter.floats[number][0] == outerSentinelOf(ProbeRegisterFile::Float, number));
+    }
+    // What the probe changed, as it left it before the call: x19, x20, d8, d9.
+    CHECK(inProbe.general[19] == probeSentinelOf(ProbeRegisterFile::General, 19));
+    CHECK(inProbe.floats[9][0] == probeSentinelOf(ProbeRegisterFile::Float, 9));
 }

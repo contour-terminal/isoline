@@ -327,3 +327,4 @@ ISOLINE_SOURCE_LOCAL_TABLE("api/ExecutionEngines.cpp", UnavailableOfCodeMemoryEr
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/optimization/BoundsChecks.cpp", EliminationRules, "one member function per StrategyElimination, no row struct: the elimination pass's rules, which only it calls")
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/x86_64/Selector.cpp", barrier, "not a table: the selection's per-block working copy of the last barrier position per fold rule, local to its walk")
 ISOLINE_SOURCE_LOCAL_TABLE("execution/FaultHandler.cpp", InstallErrorTable, "one FaultHandlerError per InterceptionError, no row struct; read by the file's install() alone")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/WindowsUnwind.cpp", WindowsUnwindFormats, "keyed by platform::Architecture; its rows name the file's per-architecture blob encoders, which only encodeWindowsUnwindInfo() reads")

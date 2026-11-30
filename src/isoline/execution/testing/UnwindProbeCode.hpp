@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+// Hand-encoded arm64 code whose frames an unwinder must walk, with the frame descriptions and unwind records
+// a prologue emitter would give it (compiler/FrameDescription.hpp): the oracle's subject for the Windows
+// arm64 unwind table (UnwindExecuted_test) and for PAC-signed frame records on every arm64 host, until P6's
+// encoder feeds the same tests. Two functions, sealed together:
+//
+//   outer(context, capture, probe): saves x19–x28 and d8–d15 in its frame, sets each to its outer sentinel
+//     (outerSentinelOf()), calls probe(context, capture), restores and returns.
+//   probe(context, capture): [paciasp;] stp x29, x30, [sp, #-48]!; mov x29, sp; stp x19, x20, [sp, #16];
+//     stp d8, d9, [sp, #32]; sub sp, sp, #allocation; sets x19, x20, d8, d9 to its probe sentinels
+//     (probeSentinelOf()), calls capture(x29), and undoes it all [with autiasp] before ret.
+//
+// So an unwinder that walks from capture through probe into outer recovers outer's sentinels in every
+// callee-saved register, outer's stack pointer, and the return address into outer: unsigned, though a
+// signed probe's frame record holds it signed. Test support, linked into no shipped binary.
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string_view>
+#include <vector>
+
+#include <isoline/compiler/FrameDescription.hpp>
+#include <isoline/execution/CodeMemory.hpp>
+
+namespace isoline::execution::testing
+{
+
+/// One shape of the probe: how much it allocates below its saves, and whether it signs its return address.
+struct UnwindProbeRow
+{
+    std::string_view name;   ///< The row's name, for a test's output.
+    uint32_t allocation = 0; ///< Its `sub sp, sp, #allocation` (a multiple of 16).
+    compiler::ReturnAddressSigning signing = compiler::ReturnAddressSigning::None; ///< paciasp or not.
+};
+
+/// Every probe shape: an allocation per alloc_s, alloc_m and alloc_l form, and a signed frame.
+inline constexpr auto UnwindProbeRows = std::to_array<UnwindProbeRow>({
+    { .name = "alloc_s", .allocation = 32, .signing = compiler::ReturnAddressSigning::None },
+    { .name = "alloc_m", .allocation = 1024, .signing = compiler::ReturnAddressSigning::None },
+    { .name = "alloc_l", .allocation = 0x10000, .signing = compiler::ReturnAddressSigning::None },
+    { .name = "signed", .allocation = 32, .signing = compiler::ReturnAddressSigning::KeyASpModifier },
+});
+
+/// The bytes probe's `stp x29, x30, [sp, #-ProbeSaveBytes]!` reserves for its frame record and saves.
+inline constexpr auto ProbeSaveBytes = uint32_t { 48 };
+
+/// outer's code, then probe's, then their Windows arm64 unwind table; with their frames and records.
+struct UnwindProbeCode
+{
+    std::vector<std::byte> code;                    ///< The instructions, then the unwind table.
+    std::vector<compiler::FrameDescription> frames; ///< outer's frame, then probe's.
+    std::vector<compiler::UnwindRecord> records;    ///< Their records, outer's first, in prologue order.
+    uint32_t outerOffset = 0;                       ///< Where outer starts (a call target).
+    uint32_t probeOffset = 0;                       ///< Where probe starts.
+    uint32_t outerReturnOffset = 0;                 ///< The return address of outer's call of probe.
+    uint32_t probeReturnOffset = 0;                 ///< The return address of probe's call of capture.
+    uint32_t unwindTableOffset = 0;                 ///< Where the unwind table starts.
+};
+
+/// The code of @p row.
+[[nodiscard]] UnwindProbeCode unwindProbeCodeOf(UnwindProbeRow const& row);
+
+/// The register files the sentinels name: x19–x28 and d8–d15, the ones AAPCS64 preserves.
+enum class ProbeRegisterFile : uint8_t
+{
+    General, ///< x<n>.
+    Float,   ///< d<n>.
+};
+
+/// What outer sets @p file's register @p number to before it calls probe.
+[[nodiscard]] constexpr uint64_t outerSentinelOf(ProbeRegisterFile file, uint32_t number) noexcept
+{
+    return 0x5eed'0000'0000'0000ULL | (file == ProbeRegisterFile::Float ? 0xd000U : 0xa000U) | number;
+}
+
+/// What probe sets @p file's register @p number to before it calls capture.
+[[nodiscard]] constexpr uint64_t probeSentinelOf(ProbeRegisterFile file, uint32_t number) noexcept
+{
+    return 0x5eed'0000'0000'0000ULL | (file == ProbeRegisterFile::Float ? 0xe000U : 0xb000U) | number;
+}
+
+/// outer's signature: outer(context, capture, probe).
+using UnwindProbeOuter = void (*)(void* context, void (*capture)(void* framePointer), void const* probe);
+
+/// UnwindProbeCode sealed through the system's code memory, its unwind table registered.
+class SealedUnwindProbe
+{
+  public:
+    /// Seals @p code (Require: the seal succeeds).
+    explicit SealedUnwindProbe(UnwindProbeCode code);
+
+    /// Calls outer, which calls probe, which calls @p capture with its frame pointer.
+    /// @param context What outer and probe pass through untouched in x0 (capture gets probe's x29 instead).
+    void run(void (*capture)(void* framePointer), void* context = nullptr) const;
+
+    /// The code it sealed.
+    [[nodiscard]] UnwindProbeCode const& code() const noexcept { return _code; }
+
+    /// The address of @p offset in the sealed code.
+    [[nodiscard]] uint64_t addressOf(uint32_t offset) const noexcept;
+
+  private:
+    UnwindProbeCode _code;                ///< The code and its descriptions.
+    std::unique_ptr<ISealedCode> _sealed; ///< Its sealed copy.
+};
+
+/// @p address with its pointer authentication code removed (`xpaclri`; a no-op where the CPU has no PAC):
+/// what a frame-record walker reads a saved, possibly signed, return address as. arm64 hosts with a GNU
+/// compiler only; @p address itself elsewhere.
+[[nodiscard]] uint64_t strippedReturnAddress(uint64_t address) noexcept;
+
+} // namespace isoline::execution::testing

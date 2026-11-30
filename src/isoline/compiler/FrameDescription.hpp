@@ -30,15 +30,18 @@ enum class UnwindOperation : uint8_t
     /// x86-64 `movaps [frame + size], xmm<registerNumber>`: all 128 bits, size bytes above the frame's
     /// base (the stack pointer at the end of the fixed allocation).
     SaveXmm128,
-    /// arm64 `stp x29, x30, [sp, #-size]!` (P7 Task 5).
+    /// arm64 `stp x29, x30, [sp, #-size]!`: the frame record pushed, size bytes reserved (Windows'
+    /// save_fplr_x).
     SaveFramePointerPair,
-    /// arm64 `stp x<registerNumber>, x<registerNumber + 1>, [sp, #size]` (P7 Task 5).
+    /// arm64 `stp x<registerNumber>, x<registerNumber + 1>, [sp, #size]` (save_regp: x19 up, size at most
+    /// 504).
     SaveRegisterPair,
-    /// arm64 `stp d<registerNumber>, d<registerNumber + 1>, [sp, #size]` (P7 Task 5).
+    /// arm64 `stp d<registerNumber>, d<registerNumber + 1>, [sp, #size]` (save_fregp: d8 up, size at most
+    /// 504).
     SaveFloatPair,
-    /// arm64 `sub sp, sp, #size` (P7 Task 5).
+    /// arm64 `sub sp, sp, #size`, size a multiple of 16 (alloc_s, alloc_m or alloc_l by its size).
     AllocateStack,
-    /// arm64 `paciasp` (P7 Task 5).
+    /// arm64 `paciasp`: lr signed (pac_sign_lr, which makes Windows' unwinder strip the reloaded lr).
     SignReturnAddress,
 };
 

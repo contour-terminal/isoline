@@ -152,15 +152,16 @@ compiler/CodeDump.cpp | bytesOf | 1 | a throwing interface
 compiler/CodeMap.cpp | regionOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/CodeMap.cpp | codeMapOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/Compiler.cpp | narrowed | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/Compiler.cpp | ModuleCompile::unwindTableOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/Compiler.cpp | ModuleCompile::unwindTableOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/Compiler.cpp | ModuleCompile::codeOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/Compiler.cpp | Compiler::Compiler | 1 | a throwing interface
 compiler/FunctionArena.cpp | FunctionArena::do_deallocate | 1 | a throwing interface
 compiler/FunctionArena.cpp | FunctionArena::bump | 1 | a throwing interface
-compiler/WindowsUnwind.cpp | columnOf | 1 | a throwing interface
 compiler/WindowsUnwind.cpp | appendCode | 4 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/WindowsUnwind.cpp | unwindInfoOf | 7 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/WindowsUnwind.cpp | encodeWindowsUnwindInfo | 4 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/WindowsUnwind.cpp | x64UnwindInfoOf | 7 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/WindowsUnwind.cpp | appendArm64Code | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/WindowsUnwind.cpp | arm64UnwindInfoOf | 6 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/WindowsUnwind.cpp | encodeWindowsUnwindInfo | 5 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Dominators.cpp | ControlFlowGraph::ControlFlowGraph | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Function.cpp | Function::removeBlocks | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Function.cpp | Function::compact | 3 | allocates (std::bad_alloc reaches the P17 boundary)

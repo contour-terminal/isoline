@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-// The Windows x64 row of the unwind registration: RtlAddFunctionTable over generated code's table of
-// RUNTIME_FUNCTIONs (compiler::encodeWindowsUnwindInfo()), RtlDeleteFunctionTable when the registration is
-// destroyed, before the code is unmapped. The table lies in the sealed code, which outlives the registration.
+// The Windows rows of the unwind registration, x64 and arm64: RtlAddFunctionTable over generated code's table
+// of RUNTIME_FUNCTIONs, each architecture's layout (functionEntryLayoutOf())
+// (compiler::encodeWindowsUnwindInfo()), RtlDeleteFunctionTable when the registration is destroyed, before
+// the code is unmapped. The table lies in the sealed code, which outlives the registration.
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -21,9 +22,14 @@
 namespace isoline::platform
 {
 
-static_assert(ThisPlatform.unwind == UnwindRegistrationKind::WindowsFunctionTableX64,
-              "UnwindRegistrationWindows.cpp is the Windows x64 row");
-static_assert(sizeof(RUNTIME_FUNCTION) == X64FunctionEntryBytes, "an x64 RUNTIME_FUNCTION is three RVAs");
+static_assert(ThisPlatform.unwind == UnwindRegistrationKind::WindowsFunctionTableX64
+                  || ThisPlatform.unwind == UnwindRegistrationKind::WindowsFunctionTableArm64,
+              "UnwindRegistrationWindows.cpp is the Windows x64 and arm64 rows");
+
+/// This architecture's RUNTIME_FUNCTION, as the encoder lays it out.
+constexpr auto ThisFunctionEntry = functionEntryLayoutOf(ThisPlatform.architecture);
+static_assert(sizeof(RUNTIME_FUNCTION) == ThisFunctionEntry.bytes,
+              "a RUNTIME_FUNCTION is three RVAs on x64 and two on arm64");
 
 namespace
 {
@@ -49,7 +55,7 @@ namespace
         [[nodiscard]] std::expected<std::unique_ptr<IUnwindHandle>, int> registerTable(
             Region code, std::span<std::byte const> table) noexcept override
         {
-            auto const count = functionTableEntryCount(code, table, X64FunctionEntryBytes);
+            auto const count = functionTableEntryCount(code, table, ThisFunctionEntry);
             if (!count)
                 return std::unexpected { static_cast<int>(ERROR_INVALID_PARAMETER) };
             // The table is read in place, for as long as it is registered: the sealed code holds it.

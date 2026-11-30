@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The Windows x64 row of the test unwinder: RtlCaptureContext, then RtlLookupFunctionEntry and
-// RtlVirtualUnwind per frame; RaiseException under __try/__except; single steps (the trap flag) recorded by a
-// vectored handler.
+// RtlVirtualUnwind per frame; single steps (the trap flag) recorded by a vectored handler. What both Windows
+// architectures share is VirtualUnwindWindows.cpp's.
 #include <core/Utils.hpp>
 
 #include <cstddef>
@@ -32,7 +32,8 @@ namespace
         frame.general = { context.Rax, context.Rcx, context.Rdx, context.Rbx, context.Rsp, context.Rbp,
                           context.Rsi, context.Rdi, context.R8,  context.R9,  context.R10, context.R11,
                           context.R12, context.R13, context.R14, context.R15 };
-        auto const xmm = std::span<M128A const> { &context.Xmm0, frame.floats.size() };
+        // XMM0–XMM15, consecutive in the CONTEXT.
+        auto const xmm = std::span<M128A const> { &context.Xmm0, 16 };
         for (auto const [index, saved]: core::views::enumerate(xmm))
             frame.floats[static_cast<std::size_t>(index)] = { saved.Low, static_cast<uint64_t>(saved.High) };
         return frame;
@@ -102,30 +103,11 @@ namespace
         context.EFlags |= static_cast<DWORD>(TrapFlag);
         return EXCEPTION_CONTINUE_EXECUTION;
     }
-
-    /// The filter: continues @p code, counting it; searches on for any other.
-    [[nodiscard]] int continueIf(DWORD raised, DWORD code, uint32_t& taken) noexcept
-    {
-        if (raised != code)
-            return EXCEPTION_CONTINUE_SEARCH;
-        ++taken;
-        return EXCEPTION_CONTINUE_EXECUTION;
-    }
 } // namespace
 
 VirtualUnwinding virtualUnwinding() noexcept
 {
     return VirtualUnwinding::Supported;
-}
-
-HostSystem hostSystem() noexcept
-{
-    static auto const system = [] {
-        auto* const ntdll = GetModuleHandleW(L"ntdll.dll");
-        return ntdll != nullptr && GetProcAddress(ntdll, "wine_get_version") != nullptr ? HostSystem::Wine
-                                                                                        : HostSystem::Native;
-    }();
-    return system;
 }
 
 __declspec(noinline) std::vector<UnwoundFrame> unwindFromHere(uint64_t stopAt, std::size_t maximumFrames)
@@ -158,24 +140,6 @@ std::vector<SteppedBoundary> recordSteps(
         RemoveVectoredExceptionHandler(handler);
     steppingOfThisThread = nullptr;
     return std::move(stepping.recorded);
-}
-
-uint32_t runUnderContinuingHandler(void (*body)(void*), void* context, uint32_t code)
-{
-    auto taken = uint32_t { 0 };
-    __try
-    {
-        body(context);
-    }
-    __except (continueIf(GetExceptionCode(), static_cast<DWORD>(code), taken))
-    {
-    }
-    return taken;
-}
-
-void raiseContinuable(uint32_t code)
-{
-    RaiseException(static_cast<DWORD>(code), 0, 0, nullptr);
 }
 
 } // namespace isoline::platform::testing
