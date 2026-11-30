@@ -27,10 +27,14 @@
 #include <isoline/api/Types.hpp>
 #include <isoline/api/testing/EngineRows.hpp>
 #include <isoline/binary/ByteReader.hpp>
+#include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/Encoder.hpp>
 #include <isoline/binary/Module.hpp>
+#include <isoline/binary/TypeCanon.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/text/ModuleWriter.hpp>
+#include <isoline/validate/Validator.hpp>
 
 namespace
 {
@@ -309,6 +313,59 @@ void encoderOfUngroupedType()
     module.types.push_back(isoline::binary::SubType {});
     auto const bytes = isoline::binary::encodeModule(module);
     std::println("binary::encodeModule() of a type in no recursion group returned ({} bytes)", bytes.size());
+}
+
+/// A module whose recursion groups leave a type out: the text writer requires the groups to partition the
+/// types, or it would write a module without it.
+void writerOfUngroupedType()
+{
+    auto module = isoline::binary::Module {};
+    module.types.push_back(isoline::binary::SubType {});
+    auto const text = isoline::text::ModuleWriter { isoline::text::WriterOptions {} }.write(module);
+    std::println("text::ModuleWriter::write() of a type in no recursion group returned ({})",
+                 text.has_value());
+}
+
+/// A module whose recursion groups leave a type out: validateModule() requires the groups to partition
+/// the types, as the decoder and the text reader make them, or it would validate a type section without it.
+void validatorOfUngroupedType()
+{
+    auto module = isoline::binary::Module {};
+    module.types.push_back(isoline::binary::SubType {});
+    auto const result = isoline::validate::validateModule(module, FeatureSet::wasm3());
+    std::println("validate::validateModule() of a type in no recursion group returned ({})",
+                 result.has_value());
+}
+
+/// Recursion groups that leave a type out: canonicalTypeIds() requires them to partition the types, or a
+/// type would get no id.
+void canonOfUngroupedType()
+{
+    auto const types = std::to_array({ isoline::binary::SubType {} });
+    auto const ids = isoline::binary::canonicalTypeIds(types, {});
+    std::println("binary::canonicalTypeIds() of a type in no recursion group returned ({} ids)", ids.size());
+}
+
+/// A br_on_cast whose source nullability is no Nullable enumerator: the encoder requires a flags row for
+/// every pair of nullabilities, and so finds none for it.
+void encoderOfCastWithoutFlags()
+{
+    // (func ref.null any br_on_cast 0 anyref anyref drop), decoded with GC.
+    auto builder = isoline::binary::testing::ModuleBuilder {};
+    builder.type(FuncType {}).function(0, {}, { 0xD0, 0x6E, 0xFB, 0x18, 0x03, 0x00, 0x6E, 0x6E, 0x1A });
+    auto const bytes = builder.build();
+    auto module = isoline::binary::decodeModule(bytes, FeatureSet::wasm3());
+    if (!module)
+    {
+        std::println("binary::decodeModule() refused the br_on_cast module");
+        return;
+    }
+    auto& cast = module->code.front().body[1];
+    auto source = cast.castSource();
+    source.nullable = static_cast<isoline::binary::Nullable>(2);
+    cast.packCastSource(source);
+    auto const encoded = isoline::binary::encodeModule(*module);
+    std::println("binary::encodeModule() of a br_on_cast without flags returned ({} bytes)", encoded.size());
 }
 
 /// Store::define() of no host function (api/Store.cpp).

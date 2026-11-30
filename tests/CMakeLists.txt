@@ -255,7 +255,7 @@ if(ISOLINE_CONTRACTS_PATH STREQUAL "native")
     set_target_properties(isoline_canary_check_positions PROPERTIES CXX_CLANG_TIDY "")
 endif()
 add_executable(isoline_require_canary canary/RequireCanary.cpp)
-target_link_libraries(isoline_require_canary PRIVATE isoline_canary_check_positions isoline::core)
+target_link_libraries(isoline_require_canary PRIVATE isoline_canary_check_positions isoline::core isoline::text)
 isoline_apply_target_policy(isoline_require_canary TEST)
 target_link_libraries(isoline_require_canary PRIVATE Catch2::Catch2) # testing/EngineRows.hpp's StringMaker
 # Where contracts are native, the same canary with a violation handler that throws
@@ -269,7 +269,7 @@ if(ISOLINE_CONTRACTS_PATH STREQUAL "native")
     add_executable(isoline_require_canary_throwing_handler canary/RequireCanary.cpp)
     target_link_libraries(isoline_require_canary_throwing_handler
                           PRIVATE isoline_canary_throwing_handler isoline_canary_check_positions isoline::core
-                                  Catch2::Catch2)
+                                  isoline::text Catch2::Catch2)
     isoline_apply_target_policy(isoline_require_canary_throwing_handler TEST)
     # The same, its calls compiled with the compiler's caller-side checking of declaration contracts, which a
     # consumer may turn on: a caller-side `pre` must still end the process, not let the handler's exception
@@ -283,7 +283,7 @@ if(ISOLINE_CONTRACTS_PATH STREQUAL "native")
             add_executable(isoline_require_canary_client_check canary/RequireCanary.cpp)
             target_link_libraries(isoline_require_canary_client_check
                                   PRIVATE isoline_canary_throwing_handler isoline_canary_check_positions isoline::core
-                                          Catch2::Catch2)
+                                          isoline::text Catch2::Catch2)
             target_compile_options(isoline_require_canary_client_check PRIVATE ${clientCheckFlag})
             isoline_apply_target_policy(isoline_require_canary_client_check TEST)
         endif()
