@@ -6,13 +6,14 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
-#include <iterator>
 #include <memory_resource>
 #include <print>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 #include <isoline/Features.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
@@ -35,8 +36,13 @@ using isoline::runtime::ExecutionMode;
 [[nodiscard]] bool printDigests(std::string const& path)
 {
     auto file = std::ifstream { path, std::ios::binary };
-    auto const text =
-        std::string { std::istreambuf_iterator<char> { file }, std::istreambuf_iterator<char> {} };
+    auto size = std::error_code {};
+    auto const bytesInFile = std::filesystem::file_size(path, size);
+    // Sized and read at once, not through istreambuf_iterator: GCC 14 at -O3 reads the iterator's buffer
+    // pointers as possible null dereferences (-Wnull-dereference).
+    auto text = std::string(size ? 0 : static_cast<std::size_t>(bytesInFile), '\0');
+    if (!file || size || !file.read(text.data(), static_cast<std::streamsize>(text.size())))
+        return false;
     auto const bytes = isoline::text::compileText(text, isoline::text::TextLimits {});
     if (!bytes)
         return false;

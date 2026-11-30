@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <expected>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <iterator>
@@ -172,10 +173,15 @@ struct Arguments
 [[nodiscard]] std::expected<std::vector<std::byte>, std::string> moduleBytesOf(std::string const& path)
 {
     auto file = std::ifstream { path, std::ios::binary };
-    if (!file)
+    auto size = std::error_code {};
+    auto const bytesInFile = std::filesystem::file_size(path, size);
+    if (!file || size)
         return std::unexpected { std::format("{}: cannot be read", path) };
-    auto const contents =
-        std::string { std::istreambuf_iterator<char> { file }, std::istreambuf_iterator<char> {} };
+    // Sized and read at once, not through istreambuf_iterator: GCC 14 at -O3 reads the iterator's buffer
+    // pointers as possible null dereferences (-Wnull-dereference).
+    auto contents = std::string(static_cast<std::size_t>(bytesInFile), '\0');
+    if (!file.read(contents.data(), static_cast<std::streamsize>(contents.size())))
+        return std::unexpected { std::format("{}: cannot be read", path) };
     if (!path.ends_with(".wat"))
     {
         auto const bytes = std::as_bytes(std::span { contents });
