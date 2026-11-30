@@ -100,6 +100,11 @@ class ITarget
     /// @param machineOpcode An opcode of the target's (Require).
     [[nodiscard]] virtual std::span<OperandConstraint const> constraints(uint16_t machineOpcode) const = 0;
 
+    /// Whether @p machineOpcode copies its second operand's register into its first: the allocator prefers
+    /// one register for both, so that the copy becomes a self-copy the encoder may leave out.
+    /// @param machineOpcode An opcode of the target's.
+    [[nodiscard]] virtual bool copiesRegister(uint16_t machineOpcode) const noexcept = 0;
+
     /// Selects machine instructions for @p function: its blocks in machine terms, with critical edges
     /// split, so that no block is added after selection.
     /// @param function A verified, optimized function.

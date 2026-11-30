@@ -312,9 +312,10 @@ struct Shape
               return builder;
           },
           every },
-        // 1'000 loops, each swapping 8 pairs of 16 live locals before its back-edge: the edge moves and
-        // their parallel moves.
-        { "many loops of swaps", [] { return loopsOfSwaps(1'000); }, every },
+        // 2'000 loops, each swapping 8 pairs of 16 live locals before its back-edge: the edge moves and
+        // their parallel moves. The allocator coalesces the moves between one loop and the next (partner
+        // hints), so it takes 2'000 for the encoding's to pass a poll interval.
+        { "many loops of swaps", [] { return loopsOfSwaps(2'000); }, every },
         // 6'000 such loops: their parallel moves' sequentialization, a move at a time, past an interval of
         // its own (96'000 moves), so that a question lands in it whatever the walks before it count. It comes
         // last in an allocation, whose sweep stops at only its last 8 questions.

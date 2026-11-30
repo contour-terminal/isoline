@@ -47,6 +47,8 @@ class X64Target final: public machine::ITarget
     [[nodiscard]] std::span<machine::OperandConstraint const> constraints(
         uint16_t machineOpcode) const override;
 
+    [[nodiscard]] bool copiesRegister(uint16_t machineOpcode) const noexcept override;
+
     /// Selects @p function (Require: the compile's target is this one's description).
     [[nodiscard]] std::expected<machine::MachineFunction, CompileError> select(
         intermediate::Function const& function, machine::SelectionContext const& context) const override;

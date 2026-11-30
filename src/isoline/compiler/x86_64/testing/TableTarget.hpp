@@ -84,6 +84,10 @@ class TableTarget final: public machine::ITarget
     {
         return _inner.constraints(machineOpcode);
     }
+    [[nodiscard]] bool copiesRegister(uint16_t machineOpcode) const noexcept override
+    {
+        return _inner.copiesRegister(machineOpcode);
+    }
 
     /// Selects @p function by the table, and adds the rows it selected to statistics().
     [[nodiscard]] std::expected<machine::MachineFunction, CompileError> select(

@@ -110,6 +110,18 @@ std::span<machine::PhysicalRegister const> X64Target::allocatable(
     return AllocatableFloat;
 }
 
+namespace
+{
+    /// The register copies: their result is their source's value, so the allocator prefers one register for
+    /// both. Mov32RR is one, though it is no whole-register copy: it clears the upper half.
+    constexpr auto RegisterCopies =
+        std::to_array<Mnemonic>({ Mnemonic::Mov64RR, Mnemonic::MovapsRR, Mnemonic::Mov32RR });
+
+    /// The copies of a whole register: one whose source is its destination changes nothing, so it is not
+    /// encoded. Mov32RR is not one: it clears the upper half, which a 32-bit value may rely on.
+    constexpr auto WholeRegisterCopies = std::to_array<Mnemonic>({ Mnemonic::Mov64RR, Mnemonic::MovapsRR });
+} // namespace
+
 std::span<machine::OperandConstraint const> X64Target::constraints(uint16_t machineOpcode) const
 {
     if (auto const mnemonic = mnemonicOf(machineOpcode))
@@ -117,6 +129,12 @@ std::span<machine::OperandConstraint const> X64Target::constraints(uint16_t mach
     auto const pseudo = pseudoOf(machineOpcode);
     Require(pseudo.has_value());
     return pseudoRowsOf(_host)[static_cast<std::size_t>(*pseudo)];
+}
+
+bool X64Target::copiesRegister(uint16_t machineOpcode) const noexcept
+{
+    auto const mnemonic = mnemonicOf(machineOpcode);
+    return mnemonic && std::ranges::contains(RegisterCopies, *mnemonic);
 }
 
 CallConventions X64Target::conventions() const noexcept
@@ -178,9 +196,6 @@ namespace
             assembler.emit(Mnemonic::Pop64M, { slotOperand(move.to) });
         }
     }
-    /// The copies of a whole register: one whose source is its destination changes nothing, so it is not
-    /// encoded. Mov32RR is not one: it clears the upper half, which a 32-bit value may rely on.
-    constexpr auto WholeRegisterCopies = std::to_array<Mnemonic>({ Mnemonic::Mov64RR, Mnemonic::MovapsRR });
 
     /// Whether @p mnemonic with @p operands copies a whole register onto itself.
     [[nodiscard]] bool isSelfCopy(Mnemonic mnemonic,

@@ -18,6 +18,7 @@
 #include <optional>
 #include <span>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include <isoline/compiler/intermediate/Dominators.hpp>
@@ -430,6 +431,13 @@ class BasicFakeTarget final: public ITarget
     {
         Require(machineOpcode < FakeConstraints<File>::Table.size());
         return FakeConstraints<File>::Table[machineOpcode].operands;
+    }
+
+    /// Copy and CopyFloat.
+    [[nodiscard]] bool copiesRegister(uint16_t machineOpcode) const noexcept override
+    {
+        return machineOpcode == std::to_underlying(FakeOpcode::Copy)
+               || machineOpcode == std::to_underlying(FakeOpcode::CopyFloat);
     }
 
     /// Selects nothing: an empty function. Tests build machine functions by hand.

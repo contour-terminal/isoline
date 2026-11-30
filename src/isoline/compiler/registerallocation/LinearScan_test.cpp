@@ -973,6 +973,71 @@ TEST_CASE("LinearScan.edgeMovesAreParallel")
     }
 }
 
+TEST_CASE("LinearScan.prefersAPartnersRegister")
+{
+    // A value copied from another (a register copy, or an edge's argument and its parameter) prefers the
+    // other's register when it has taken none itself, so that the copy is onto itself and the edge needs no
+    // move: the two-address copies and loop-entry shuffles the compiled code paid for. In each, a value
+    // stored just before frees the first register, which the copy would take on the register order alone.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    using isoline::compiler::machine::RegisterOperand;
+    SECTION("a copy of a value that dies at it")
+    {
+        auto copyAt = uint32_t { 0 };
+        auto const allocation = allocateAndCheck(
+            [&](Builder& b) {
+                auto& f = b.function();
+                auto const entry = f.createBlock(Hotness::Normal);
+                auto const stored = b.general();
+                auto const source = b.general();
+                auto const copy = b.general();
+                auto const out = b.general();
+                b.constant(entry, stored, 1);
+                b.constant(entry, source, 2);
+                b.store(entry, stored);
+                copyAt = b.append(entry, FakeOpcode::Copy, { def(f, copy), use(f, source) });
+                b.add(entry, out, copy, copy);
+                b.ret(entry, out);
+            },
+            memory);
+        REQUIRE(allocation.frame.has_value());
+        auto const operands = allocation.after.operands(copyAt);
+        CHECK(std::get<RegisterOperand>(operands[0]).name == std::get<RegisterOperand>(operands[1]).name);
+    }
+    SECTION("a loop's entry argument")
+    {
+        auto entryJump = uint32_t { 0 };
+        auto const allocation = allocateAndCheck(
+            [&](Builder& b) {
+                auto& f = b.function();
+                auto const entry = f.createBlock(Hotness::Normal);
+                auto const header = f.createBlock(Hotness::Normal);
+                auto const latch = f.createBlock(Hotness::Normal);
+                auto const exit = f.createBlock(Hotness::Normal);
+                auto const stored = b.general();
+                auto const initial = b.general();
+                b.constant(entry, stored, 1);
+                b.constant(entry, initial, 2);
+                b.store(entry, stored);
+                b.jump(entry, header, { initial });
+                entryJump = f.instructionCount() - 1;
+                auto const counter = b.general();
+                f.setParameters(header, std::to_array({ counter }));
+                b.branch(header, counter, latch, exit);
+                auto const next = b.general();
+                b.add(latch, next, counter, counter);
+                b.jump(latch, header, { next });
+                // Returned through a sum, so that the return register's fixed use does not end the counter.
+                auto const out = b.general();
+                b.add(exit, out, counter, counter);
+                b.ret(exit, out);
+            },
+            memory);
+        REQUIRE(allocation.frame.has_value());
+        CHECK(allocation.after.movesBefore(entryJump).empty());
+    }
+}
+
 TEST_CASE("LinearScan.spillsAndReloadsAroundPollsAndTraps")
 {
     auto memory = std::pmr::monotonic_buffer_resource {};
@@ -1519,6 +1584,10 @@ class ForwardingTarget: public isoline::compiler::machine::ITarget
         uint16_t machineOpcode) const override
     {
         return _fake.constraints(machineOpcode);
+    }
+    [[nodiscard]] bool copiesRegister(uint16_t machineOpcode) const noexcept override
+    {
+        return _fake.copiesRegister(machineOpcode);
     }
     [[nodiscard]] std::expected<MachineFunction, CompileError> select(
         isoline::compiler::intermediate::Function const& function,

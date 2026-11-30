@@ -301,7 +301,8 @@ namespace
             fixed { memory },
             copiesIn { &memory },
             copiesOut { &memory },
-            classes { &memory }
+            classes { &memory },
+            partners { &memory }
         {
         }
 
@@ -311,7 +312,10 @@ namespace
         std::pmr::vector<FixedCopy> copiesIn;    ///< Before an instruction, sorted by gap.
         std::pmr::vector<FixedCopy> copiesOut;   ///< After an instruction, sorted by (register, gap).
         std::pmr::vector<RegisterClass> classes; ///< Per virtual register, its class.
-        RegisterSet written {};                  ///< Physical registers fixed and physical operands write.
+        /// Per virtual register, the one it is copied from or to (a register copy, or an edge's argument and
+        /// its parameter), or None: the register it prefers when it has taken none itself.
+        std::pmr::vector<uint32_t> partners;
+        RegisterSet written {}; ///< Physical registers fixed and physical operands write.
     };
 
     /// The constraint row of operand @p position among @p rows: the last row for a variadic tail.
@@ -354,6 +358,7 @@ namespace
             _facts.classes.reserve(registers);
             for (auto const reg: std::views::iota(uint32_t { 0 }, registers))
                 _facts.classes.push_back(_function.registerClass(machine::VirtualRegister { reg }));
+            _facts.partners.assign(registers, None);
             for (auto const slot: std::views::iota(uint32_t { 0 }, _layout.blockCount()))
             {
                 _openSince.fill(None);
@@ -365,6 +370,16 @@ namespace
                         return std::unexpected { polled.error() };
                     if (!readInstruction(instruction))
                         return refused();
+                }
+                for (auto const& edge: _function.edges(_layout.block(slot)))
+                {
+                    auto const arguments = _function.arguments(edge);
+                    auto const parameters = _function.parameters(edge.target);
+                    if (auto polled = _poll.step(1 + arguments.size()); !polled)
+                        return std::unexpected { polled.error() };
+                    for (auto const index:
+                         std::views::iota(std::size_t { 0 }, std::min(arguments.size(), parameters.size())))
+                        pair(std::to_underlying(arguments[index]), std::to_underlying(parameters[index]));
                 }
                 for (auto const index: std::views::iota(uint32_t { 0 }, RegisterIndexCount))
                     if (_openSince[index] != None)
@@ -421,9 +436,34 @@ namespace
                 physicalRead(name.physicalRegister(), position);
         }
 
+        /// Makes @p a and @p b each other's partner, where neither has one yet: the first pairing stays.
+        void pair(uint32_t a, uint32_t b) noexcept
+        {
+            if (a == b)
+                return;
+            if (_facts.partners[a] == None)
+                _facts.partners[a] = b;
+            if (_facts.partners[b] == None)
+                _facts.partners[b] = a;
+        }
+
+        /// Pairs a register copy's virtual result with its virtual source.
+        void readCopy(uint32_t instruction)
+        {
+            auto const operands = _function.operands(instruction);
+            if (operands.size() < 2 || !_target.copiesRegister(_function.instruction(instruction).opcode))
+                return;
+            auto const* to = std::get_if<RegisterOperand>(&operands.front());
+            auto const* from = std::get_if<RegisterOperand>(&operands[1]);
+            if (to != nullptr && from != nullptr && to->name.kind == RegisterKind::Virtual
+                && from->name.kind == RegisterKind::Virtual)
+                pair(to->name.number, from->name.number);
+        }
+
         /// Reads one instruction: its reads first, then its writes, as it does them.
         [[nodiscard]] bool readInstruction(uint32_t instruction)
         {
+            readCopy(instruction);
             auto const position = _live.instructionPositions[instruction];
             auto const operands = _function.operands(instruction);
             auto const rows = _target.constraints(_function.instruction(instruction).opcode);
@@ -983,7 +1023,8 @@ namespace
             auto const reg = _children[child].reg;
             auto const registers = _target.allocatable(_facts.classes[reg]);
             auto const use = firstUse(reg, position, _children[child].to);
-            auto const hint = _hints[reg];
+            auto const partner = _facts.partners[reg];
+            auto const hint = _hints[reg] != None || partner == None ? _hints[reg] : _hints[partner];
             auto best = std::optional<PhysicalRegister> {};
             auto bestFree = uint32_t { 0 };
             auto whole = std::optional<PhysicalRegister> {};
