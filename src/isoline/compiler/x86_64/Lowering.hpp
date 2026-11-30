@@ -703,7 +703,7 @@ struct GuardedAddress
 /// @p delta as a displacement, with no select. The bytes its dominating check covered contain the moved
 /// access (guardCovers()), clamped or not, and so does the minimum that check's clamp was chosen by.
 /// @param delta At most the dominating access's width (guardCovers()).
-[[nodiscard]] GuardedAddress movedOn(GuardedAddress address, uint64_t delta);
+[[nodiscard]] GuardedAddress movedOn(GuardedAddress address, uint64_t delta) noexcept;
 
 /// checkMemory of a 32-bit memory, the index zero-extended (unless its high half is known Zero).
 /// MemoryClamp::Pointer: end = index + offset + size (no overflow in 64 bits), `cmp end, bound; ja trap`,

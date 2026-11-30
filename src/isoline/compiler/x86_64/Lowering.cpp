@@ -372,7 +372,7 @@ VirtualRegister Writer::boundLess(VirtualRegister bound, uint64_t size) const
     if (found != _boundsLess.end())
         return (*found)->reg;
     // An access is at most 8 bytes wide (16 with SIMD): its size is a displacement.
-    ISOLINE_INVARIANT(size <= Int32Maximum);
+    Require(size <= Int32Maximum);
     auto const reg = general();
     emit(Mnemonic::Lea64RM, { def(reg), at(bound, -static_cast<int64_t>(size)) });
     _boundsLess[_nextBoundLess] = BoundLess { .bound = bound, .size = size, .reg = reg };
@@ -926,7 +926,7 @@ VirtualRegister pointerOf(Writer const& writer, GuardedAddress const& address)
     return pointer;
 }
 
-GuardedAddress movedOn(GuardedAddress address, uint64_t delta)
+GuardedAddress movedOn(GuardedAddress address, uint64_t delta) noexcept
 {
     ISOLINE_INVARIANT(address.index.has_value());
     ISOLINE_INVARIANT(delta <= Int32Maximum);

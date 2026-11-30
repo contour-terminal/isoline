@@ -112,7 +112,6 @@ TEST_CASE("Guards.indexClampOnlyWithinTheMinimum")
         std::optional<uint64_t> minimum;
         MemoryClamp clamp;
     };
-    constexpr auto All = std::numeric_limits<uint64_t>::max();
     auto const rows = std::to_array<Row>({
         { 0, 4, 65'536, MemoryClamp::Index },
         { 65'532, 4, 65'536, MemoryClamp::Index },
