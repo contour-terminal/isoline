@@ -8,9 +8,9 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <initializer_list>
 #include <expected>
 #include <functional>
+#include <initializer_list>
 #include <memory_resource>
 #include <optional>
 #include <ranges>
