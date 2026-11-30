@@ -988,7 +988,13 @@ GuardedAddress checkMemory32(Writer const& writer, MemoryCheck const& check)
     // An I32 index is its low 32 bits, zero-extended (Guards.hpp); index + offset + size < 2^34 never wraps.
     auto const index = zeroExtended(writer, check.index);
     if (check.clamp == intermediate::MemoryClamp::Index)
-        return clampReach(writer, check, effectiveAddress(writer, index, std::nullopt, check.offset));
+    {
+        // Without an offset, reach is a copy of the index (clampReach's cmova writes it): a whole copy, which
+        // the allocator may coalesce and the encoder then leaves out, not a lea of the register alone.
+        auto const reach = check.offset == 0 ? copyInteger(writer, IntegerWidth::Bits64, index)
+                                             : effectiveAddress(writer, index, std::nullopt, check.offset);
+        return clampReach(writer, check, reach);
+    }
     auto const end = effectiveAddress(writer, index, std::nullopt, check.offset + check.size);
     auto const pointer = effectiveAddress(writer, check.base, index, check.offset);
     auto const zero =

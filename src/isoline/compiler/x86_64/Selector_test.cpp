@@ -1021,6 +1021,33 @@ TEST_CASE("Selector.indexClampFollowsTheMinimum")
     }
 }
 
+TEST_CASE("Selector.anIndexClampWithoutOffsetCopiesTheIndexWhole")
+{
+    // An index-clamped check's reach is index + offset, which its cmova writes: without an offset, a whole
+    // copy of the index (Mov64RR), which the allocator may coalesce and the encoder then leaves out, not a
+    // lea of the index alone; with one, the lea that adds it. The bound less the access's size takes a lea
+    // either way, and the entry copies the three arguments.
+    auto const i32 = isoline::binary::I32;
+    for (auto const& [name, offset, lea]:
+         { std::tuple { "at offset 0", 0U, false }, std::tuple { "at offset 8", 8U, true } })
+    {
+        INFO(name);
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType { .params = { i32, i32, i32 }, .results = {} });
+        builder.function(0, {}, code({ localGet(2), memoryAccess(0x28, 2, offset), { 0x1A } }));
+        builder.memory(isoline::binary::MemoryType {
+            .limits = isoline::binary::Limits {
+                .min = 1, .max = std::nullopt, .addressType = isoline::binary::AddressType::I32 } });
+        auto const selected = selectOf(
+            builder,
+            SelectionOptions { .optimization = isoline::compiler::x86_64::testing::Optimization::Passes });
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(std::ranges::count(names, std::string_view { "Lea64RM" }) == (lea ? 2 : 1));
+        CHECK(std::ranges::count(names, std::string_view { "Mov64RR" }) == (lea ? 3 : 4));
+    }
+}
+
 TEST_CASE("Selector.storesAConstantAsAnImmediate")
 {
     // A store of a constant writes it as the store's immediate (sieve's mov byte ptr [p], 0), so that it
