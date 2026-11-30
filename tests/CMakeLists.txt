@@ -873,47 +873,45 @@ function(isolineAddHostileTest name spec seconds)
     math(EXPR timeout "${seconds} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
     set_tests_properties(${name} PROPERTIES LABELS unit TIMEOUT ${timeout})
 endfunction()
-# The compiler's hostile cases (src/isoline/compiler/Hostile_test.cpp), each a compile of millions of body
-# units, run an entry each, side by side: one row per case, its name and its seconds. The last entry takes
-# every other [.hostile] case.
-set(isolineCompilerHostileCases
-    "compilesLargeOrdinaryFunctionsUnderTheDefaultBudget|300"
-    "hostileShapesStayWithinTheBudget|900"
-    "manyTinyFunctionsStayWithinTheArtifactCap|600"
-    "refusesPastTheMemoryBudget|300"
-    "refusesTheLargestBodyPastTheDefaultBudget|300"
-    "specFunctionsStayWithinTheirReservation|900")
-set(isolineOtherHostile "[.hostile]")
-foreach(row IN LISTS isolineCompilerHostileCases)
-    string(REPLACE "|" ";" fields "${row}")
-    list(GET fields 0 case)
-    list(GET fields 1 seconds)
-    isolineAddHostileTest(isoline_hostile.${case} "Hostile.${case}" ${seconds})
-    string(APPEND isolineOtherHostile " ~\"Hostile.${case}\"")
-endforeach()
+# The hostile cases, each a compile or translation of millions of body units, run an entry each, side by side:
+# one row per case, its name and its seconds; the entry is named after the case, less a "Hostile." prefix.
+set(isolineHostileCases
+    "Hostile.compilesLargeOrdinaryFunctionsUnderTheDefaultBudget|300"
+    "Hostile.hostileShapesStayWithinTheBudget|900"
+    "Hostile.liveInEntriesStayWithinTheReservation|300"
+    "Hostile.manyTinyFunctionsStayWithinTheArtifactCap|600"
+    "Hostile.refusesPastTheMemoryBudget|300"
+    "Hostile.refusesTheLargestBodyPastTheDefaultBudget|300"
+    "Hostile.specFunctionsStayWithinTheirReservation|900"
+    "LoopAssignments.refusesPastTheTotalCap|300"
+    "MemoryTranslation.wideIndirectCallsRefuseAtThePoolCap|300"
+    "Translator.branchArgumentsAreCharged|300")
 # Hostile.eachWeightClassStaysWithinItsWeight, one case per weight class (Hostile_test.cpp registers one per
-# row of CompileWeights): an entry each, side by side, named after the row's name, read from the table itself.
+# row of CompileWeights), named after the row's name, read from the table itself.
 set(isolineWeightTable "${PROJECT_SOURCE_DIR}/src/isoline/compiler/Compiler.hpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${isolineWeightTable}")
 file(STRINGS "${isolineWeightTable}" isolineWeightRows REGEX "^ *\\.name = \"[^\"]+\",$")
-set(isolineWeightCases "")
 foreach(row IN LISTS isolineWeightRows)
     string(REGEX REPLACE "^ *\\.name = \"([^\"]+)\",$" "\\1" weightClass "${row}")
     string(REPLACE " " "_" weightClass "${weightClass}")
-    set(weightCase "Hostile.eachWeightClassStaysWithinItsWeight.${weightClass}")
-    list(APPEND isolineWeightCases "${weightCase}")
-    isolineAddHostileTest(isoline_hostile.eachWeightClassStaysWithinItsWeight.${weightClass} "${weightCase}" 1200)
+    list(APPEND isolineHostileCases "Hostile.eachWeightClassStaysWithinItsWeight.${weightClass}|1200")
 endforeach()
-string(APPEND isolineOtherHostile " ~\"Hostile.eachWeightClassStaysWithinItsWeight.*\"")
-isolineAddHostileTest(isoline_hostile "${isolineOtherHostile}" 300)
-# Every weight class's case has its entry, and every entry a case: a table row the parse above missed would
-# never run.
-string(REPLACE ";" "," isolineWeightCaseList "${isolineWeightCases}")
-add_test(NAME hostile-weight-rows-complete
+set(isolineHostileNames "")
+foreach(row IN LISTS isolineHostileCases)
+    string(REPLACE "|" ";" fields "${row}")
+    list(GET fields 0 case)
+    list(GET fields 1 seconds)
+    list(APPEND isolineHostileNames "${case}")
+    string(REGEX REPLACE "^Hostile\\." "" entry "${case}")
+    isolineAddHostileTest(isoline_hostile.${entry} "${case}" ${seconds})
+endforeach()
+# Every [.hostile] case has its entry, and every entry a case: a case without one would never run.
+string(REPLACE ";" "," isolineHostileCaseList "${isolineHostileNames}")
+add_test(NAME hostile-rows-complete
          COMMAND ${CMAKE_COMMAND} -DTEST_BINARY=$<TARGET_FILE:isoline_test> "-DTEST_EMULATOR=${isolineTestEmulator}"
-                 "-DSPEC=Hostile.eachWeightClassStaysWithinItsWeight.*" "-DEXPECTED=${isolineWeightCaseList}"
+                 "-DSPEC=[.hostile]" "-DEXPECTED=${isolineHostileCaseList}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckContractRows.cmake")
-set_tests_properties(hostile-weight-rows-complete PROPERTIES LABELS unit)
+set_tests_properties(hostile-rows-complete PROPERTIES LABELS unit)
 
 # The time-bound cases of the unit tests: each case tagged [.timing] in isoline_test pins a ratio of
 # times on a shape that a quadratic pass would blow up, so it runs alone, serially, with a generous
