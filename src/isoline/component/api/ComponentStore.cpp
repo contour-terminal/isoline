@@ -581,17 +581,17 @@ std::optional<runtime::DirectPlan> ComponentInstance::planDirect(ComponentFuncti
     return plan;
 }
 
-std::expected<runtime::ComponentStore*, ComponentCallError> ComponentInstance::directStore(
+std::expected<runtime::ComponentStore*, ComponentCallFailure> ComponentInstance::directStore(
     ComponentFunction const& function, runtime::DirectPlan const& plan) const noexcept
 {
     auto* const state = live();
     if (state == nullptr)
-        return std::unexpected { callError(ComponentCallFailure::StoreDeleted) };
+        return std::unexpected { ComponentCallFailure::StoreDeleted };
     if (function._serial != _serial)
-        return std::unexpected { callError(ComponentCallFailure::ForeignFunction) };
+        return std::unexpected { ComponentCallFailure::ForeignFunction };
     auto& store = state->runtime;
     if (store.state() == runtime::StoreState::LockedDown)
-        return std::unexpected { callError(ComponentCallFailure::LockedDown) };
+        return std::unexpected { ComponentCallFailure::LockedDown };
     // The plan names the function it was made for, which it calls without looking it up again.
     auto const* const lifted = std::get_if<runtime::LiftedRef>(&function._function);
     ISOLINE_PRECONDITION(lifted != nullptr && plan.store() == &store && plan.lifted().index == lifted->index);

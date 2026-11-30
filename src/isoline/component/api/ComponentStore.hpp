@@ -323,7 +323,7 @@ class ComponentInstance
     {
         auto const store = directStore(function, plan);
         if (!store)
-            return std::unexpected { store.error() };
+            return std::unexpected { callError(store.error()) };
         if (auto called = runtime::canonLiftDirect(**store, plan, values, lower, lift); !called)
             return std::unexpected { directFailure(std::move(called.error())) };
         return {};
@@ -376,8 +376,8 @@ class ComponentInstance
 
     /// callDirect()'s refusals before anything runs: a store that is gone, a function of another store, a
     /// locked-down store; and its precondition (checked) that @p plan is @p function's, in this store.
-    /// @return The runtime store to call in; or the refusal.
-    [[nodiscard]] ISOLINE_HOT std::expected<runtime::ComponentStore*, ComponentCallError> directStore(
+    /// @return The runtime store to call in; or the refusal, its error built only where it is taken.
+    [[nodiscard]] ISOLINE_HOT std::expected<runtime::ComponentStore*, ComponentCallFailure> directStore(
         ComponentFunction const& function, runtime::DirectPlan const& plan) const noexcept;
 
     /// What a direct call that failed past its refusals fails with, the store's pending failure first.

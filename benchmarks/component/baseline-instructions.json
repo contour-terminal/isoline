@@ -3,9 +3,9 @@
   "tolerance": 0.002,
   "instructions": {
     "interpreter": {
-      "load": { "typed": 78535, "hand-written": 78825 },
-      "update": { "typed": 4934.3, "hand-written": 5017.6 },
-      "render": { "typed": 3668.3, "hand-written": 3649.7 }
+      "load": { "typed": 78520, "hand-written": 78825 },
+      "update": { "typed": 4919.3, "hand-written": 5017.6 },
+      "render": { "typed": 3653.3, "hand-written": 3649.7 }
     }
   }
 }
