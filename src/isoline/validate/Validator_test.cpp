@@ -3163,6 +3163,12 @@ TEST_CASE("Validator.constantGlobalGetSeesEarlierGlobals")
                                0,
                                std::nullopt,
                                Feature::GarbageCollection });
+    // A mutable one GC would refuse as well, so GC is not named.
+    auto const mutableWithoutGarbageCollection =
+        globals({ 0x23, 0x00 }, Mutability::Var, FeatureSet::wasm3().without(Feature::GarbageCollection));
+    REQUIRE_FALSE(mutableWithoutGarbageCollection.has_value());
+    CHECK(mutableWithoutGarbageCollection.error()
+          == ValidationError { ValidationErrorCode::UnknownGlobal, NoFunction, NoInstruction, 0 });
 
     // A data segment's offset reads a defined global with GC only.
     auto data = ModuleBuilder {};

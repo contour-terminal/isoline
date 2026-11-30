@@ -2122,7 +2122,10 @@ namespace
                     continue;
                 if (instruction.a >= visible.count)
                 {
-                    auto const admitted = instruction.a < visible.withGarbageCollection;
+                    // GC is the fix only for a global it would let the expression read: one it sees,
+                    // immutable.
+                    auto const admitted = instruction.a < visible.withGarbageCollection
+                                          && _context.globals[instruction.a].mutability == Mutability::Const;
                     return fail(Fault { .code = ValidationErrorCode::UnknownGlobal,
                                         .subject = instruction.a,
                                         .mismatch = std::nullopt,
