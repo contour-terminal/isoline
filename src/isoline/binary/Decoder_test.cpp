@@ -1829,7 +1829,8 @@ std::vector<uint8_t> instructionOf(isoline::binary::OpcodeInfo const& row)
         case ImmediateKind::SelectTypes: bytes.insert(bytes.end(), { 0x01, 0x7F }); break;
         case ImmediateKind::V128Const:
         case ImmediateKind::Shuffle: bytes.insert(bytes.end(), 16, 0x00); break;
-        case ImmediateKind::LaneIndex: bytes.push_back(0x00); break;
+        case ImmediateKind::LaneIndex:
+        case ImmediateKind::ReservedByte: bytes.push_back(0x00); break;
         case ImmediateKind::MemArgLane: bytes.insert(bytes.end(), { 0x00, 0x00, 0x00 }); break;
     }
     return bytes;
@@ -1856,6 +1857,24 @@ std::vector<std::byte> moduleWithInstruction(std::span<uint8_t const> instructio
 }
 
 } // namespace
+
+TEST_CASE("Decoder.fenceReservedByteMustBeZero")
+{
+    // atomic.fence is 0xFE 0x03 and one reserved byte, which must be zero: a byte, not an index, so an
+    // overlong zero is malformed too.
+    auto const threads = FeatureSet::none().with(Feature::Threads);
+    auto const fence = std::to_array<uint8_t>({ 0xFE, 0x03, 0x00 });
+    CHECK_FALSE(errorOf(moduleWithInstruction(fence), threads).has_value());
+    CHECK(decoded(moduleWithInstruction(fence), threads).code.at(0).body.at(0).opcode == Opcode::AtomicFence);
+    for (auto const reserved:
+         { std::to_array<uint8_t>({ 0xFE, 0x03, 0x01 }), std::to_array<uint8_t>({ 0xFE, 0x03, 0xFF }) })
+        CHECK(errorOf(moduleWithInstruction(reserved), threads) == DecodeErrorCode::ZeroByteExpected);
+    auto const overlong = std::to_array<uint8_t>({ 0xFE, 0x03, 0x80, 0x00 });
+    CHECK(errorOf(moduleWithInstruction(overlong), threads) == DecodeErrorCode::ZeroByteExpected);
+    // Without threads the prefix names no instruction the decoder takes.
+    CHECK(errorOf(moduleWithInstruction(fence), FeatureSet::wasm3()) == DecodeErrorCode::IllegalOpcode);
+    CHECK(disabledOf(moduleWithInstruction(fence), FeatureSet::wasm3()) == Feature::Threads);
+}
 
 TEST_CASE("Decoder.refusesAFeatureSetMissingAPrerequisite")
 {

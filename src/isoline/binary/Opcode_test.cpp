@@ -48,9 +48,9 @@ TEST_CASE("Opcode.knownEncodings")
     CHECK(opcodeInfo(Opcode::I8x16Shuffle).immediate == isoline::binary::ImmediateKind::Shuffle);
     CHECK(opcodeInfo(Opcode::V128Store64Lane).immediate == isoline::binary::ImmediateKind::MemArgLane);
     CHECK(opcodeInfo(Opcode::I16x8ExtractLaneU).immediate == isoline::binary::ImmediateKind::LaneIndex);
-    // 471 opcodes do not fit a byte.
+    // 538 opcodes do not fit a byte.
     STATIC_CHECK(std::is_same_v<std::underlying_type_t<Opcode>, uint16_t>);
-    CHECK(isoline::binary::OpcodeCount == 471);
+    CHECK(isoline::binary::OpcodeCount == 538);
 }
 
 TEST_CASE("Opcode.typedFunctionReferenceEncodings")
@@ -228,6 +228,41 @@ TEST_CASE("Opcode.unknownEncodings")
     CHECK_FALSE(lookupOpcode(0xFD, 0x9A).has_value());  // a gap in the SIMD encodings
     CHECK_FALSE(lookupOpcode(0xFD, 0x114).has_value()); // past the last relaxed SIMD encoding
     CHECK_FALSE(lookupOpcode(0xFB, 0).has_value());     // not a prefix
+    CHECK_FALSE(lookupOpcode(0xFE, 0x04).has_value());  // between atomic.fence and the atomic loads
+    CHECK_FALSE(lookupOpcode(0xFE, 0x4F).has_value());  // past the last cmpxchg
+}
+
+TEST_CASE("Opcode.atomicPrefixHas67Rows")
+{
+    // The threads proposal's 0xFE rows: notify, wait32, wait64 and the fence at 0x00..0x03, then seven
+    // loads, seven stores and seven forms each of seven read-modify-writes at 0x10..0x4E.
+    using isoline::Feature;
+    using isoline::binary::ImmediateKind;
+    auto atomicRows = OpcodeTable | std::views::filter([](auto const& row) { return row.prefix == 0xFE; });
+    CHECK(std::ranges::distance(atomicRows) == 67);
+    for (auto const& row: atomicRows)
+    {
+        INFO(row.text);
+        CHECK(row.proposal == Feature::Threads);
+        CHECK(row.required == isoline::FeatureSet::none().with(Feature::Threads));
+        CHECK(((row.code <= 0x03) || (0x10 <= row.code && row.code <= 0x4E)));
+        CHECK(row.immediate
+              == (row.opcode == Opcode::AtomicFence ? ImmediateKind::ReservedByte : ImmediateKind::MemArg));
+    }
+    CHECK(std::ranges::count(OpcodeTable, Feature::Threads, &isoline::binary::OpcodeInfo::proposal) == 67);
+    CHECK(lookupOpcode(0xFE, 0x00) == Opcode::MemoryAtomicNotify);
+    CHECK(lookupOpcode(0xFE, 0x01) == Opcode::MemoryAtomicWait32);
+    CHECK(lookupOpcode(0xFE, 0x02) == Opcode::MemoryAtomicWait64);
+    CHECK(lookupOpcode(0xFE, 0x03) == Opcode::AtomicFence);
+    CHECK(lookupOpcode(0xFE, 0x10) == Opcode::I32AtomicLoad);
+    CHECK(lookupOpcode(0xFE, 0x16) == Opcode::I64AtomicLoad32U);
+    CHECK(lookupOpcode(0xFE, 0x17) == Opcode::I32AtomicStore);
+    CHECK(lookupOpcode(0xFE, 0x1E) == Opcode::I32AtomicReadModifyWriteAdd);
+    CHECK(lookupOpcode(0xFE, 0x41) == Opcode::I32AtomicReadModifyWriteExchange);
+    CHECK(lookupOpcode(0xFE, 0x4E) == Opcode::I64AtomicReadModifyWrite32CompareExchangeU);
+    CHECK(opcodeInfo(Opcode::I32AtomicReadModifyWrite8CompareExchangeU).text == "i32.atomic.rmw8.cmpxchg_u");
+    CHECK(opcodeInfo(Opcode::I64AtomicReadModifyWrite16SubU).text == "i64.atomic.rmw16.sub_u");
+    CHECK(opcodeInfo(Opcode::AtomicFence).signature == OpcodeSignature::None);
 }
 
 TEST_CASE("Opcode.tableHasNoDuplicates")
@@ -449,6 +484,8 @@ TEST_CASE("Opcode.encodingRanges")
         { .prefix = 0xFD, .first = 0xE3, .last = 0xED },
         { .prefix = 0xFD, .first = 0xEF, .last = 0xFF },
         { .prefix = 0xFD, .first = 0x100, .last = 0x113 }, // relaxed SIMD
+        { .prefix = 0xFE, .first = 0x00, .last = 0x03 },   // notify, wait32, wait64, atomic.fence
+        { .prefix = 0xFE, .first = 0x10, .last = 0x4E },   // atomic loads, stores, read-modify-writes
     });
     auto const inRange = [&](uint8_t prefix, uint32_t code) {
         return std::ranges::any_of(ranges, [&](EncodingRange const& range) {
@@ -462,7 +499,7 @@ TEST_CASE("Opcode.encodingRanges")
     CHECK(expectedCount == isoline::binary::OpcodeCount);
 
     // Every code of each prefix up to one past the largest in use, plus the u32 extreme.
-    for (auto const prefix: { uint8_t { 0x00 }, uint8_t { 0xFC }, uint8_t { 0xFD } })
+    for (auto const prefix: { uint8_t { 0x00 }, uint8_t { 0xFC }, uint8_t { 0xFD }, uint8_t { 0xFE } })
     {
         for (auto const code: std::views::iota(uint32_t { 0 }, uint32_t { 0x115 }))
         {
@@ -508,6 +545,9 @@ TEST_CASE("Opcode.proposals")
         { .opcode = Opcode::ReturnCall, .proposal = Feature::TailCall },
         { .opcode = Opcode::ReturnCallIndirect, .proposal = Feature::TailCall },
         { .opcode = Opcode::ReturnCallRef, .proposal = Feature::TailCall },
+        { .opcode = Opcode::MemoryAtomicNotify, .proposal = Feature::Threads },
+        { .opcode = Opcode::AtomicFence, .proposal = Feature::Threads },
+        { .opcode = Opcode::I64AtomicReadModifyWrite32CompareExchangeU, .proposal = Feature::Threads },
     });
     for (auto const& row: rows)
     {

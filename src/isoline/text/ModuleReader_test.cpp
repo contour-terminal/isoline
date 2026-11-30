@@ -1868,6 +1868,7 @@ std::string_view immediateText(isoline::binary::ImmediateKind kind)
     switch (kind)
     {
         case None:
+        case ReservedByte:
         case MemArg: return "";
         case I32Const:
         case I64Const:
