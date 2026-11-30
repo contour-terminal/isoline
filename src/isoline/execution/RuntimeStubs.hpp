@@ -151,7 +151,11 @@ compiler::StubResult memoryFill(compiler::ExecutionState* state,
                                 uint64_t value,
                                 uint64_t count) noexcept;
 
-/// MemoryCopy: memory.copy (runtime::copyItems()).
+/// MemoryCopy: memory.copy (runtime::copyItems()). A copy of one granule at most (1 to BulkPollBytes bytes),
+/// within both memories, with a step left in the lease and no interrupt raised, takes its granule's step
+/// from the lease in place and copies without settling it (copyOneGranule()): the same check, poll and copy
+/// in the same order, as a loop's poll takes its step inline. Every other copy settles and copies by
+/// copyItems().
 compiler::StubResult memoryCopy(compiler::ExecutionState* state,
                                 compiler::InstanceContext const* context,
                                 uint64_t destinationMemory,

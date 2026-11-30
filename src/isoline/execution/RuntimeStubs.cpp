@@ -6,9 +6,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <new>
 #include <optional>
@@ -306,6 +308,71 @@ StubResult memoryFill(ExecutionState* state,
                                           poll));
 }
 
+namespace
+{
+    /// What memory.copy's one-granule path did.
+    enum class GranuleCopy : uint8_t
+    {
+        Settle, ///< Nothing: the copy needs the settled path (copyItems()).
+        Copied, ///< The copy, and its granule's step taken from the lease.
+    };
+
+    /// memory.copy of one granule without settling the lease: what copyItems() does for it, in its order.
+    /// Both ranges are checked first (an out-of-bounds copy settles, so that copyItems() traps it before
+    /// it polls), then the granule's poll as generated code's fast path takes it (the interrupt word read as
+    /// a hint, one step taken from the lease, an observed store lending none), then the copy. The count is
+    /// masked as copyItems() masks it, so that code ahead of a mispredicted check copies nothing.
+    [[nodiscard]] GranuleCopy copyOneGranule(ExecutionState& state,
+                                             InstanceContext const& context,
+                                             uint64_t destinationMemory,
+                                             uint64_t sourceMemory,
+                                             uint64_t destination,
+                                             uint64_t source,
+                                             uint64_t count) noexcept
+    {
+        if (count - 1 >= runtime::BulkPollBytes || state.stepsLeft == 0
+            || state.interruptFlag->load(std::memory_order_relaxed) != 0)
+            return GranuleCopy::Settle;
+        auto const& to = *context.memories[destinationMemory];
+        auto const& from = *context.memories[sourceMemory];
+        auto const checked = runtime::checkedRanges<runtime::RangeWidth::Wide>(
+            std::array { runtime::ItemRange { source, count, from.bytes },
+                         runtime::ItemRange { destination, count, to.bytes } });
+        if (checked.left < 0)
+            return GranuleCopy::Settle;
+        state.stepsLeft -= 1;
+        std::memmove(to.base + (destination & checked.mask),
+                     from.base + (source & checked.mask),
+                     static_cast<std::size_t>(count & checked.mask));
+        return GranuleCopy::Copied;
+    }
+} // namespace
+
+namespace
+{
+    /// memory.copy with the lease settled: every copy copyOneGranule() leaves (copyItems()).
+    ISOLINE_RUNTIME_COLD StubResult copySettled(ExecutionState* state,
+                                                InstanceContext const* context,
+                                                uint64_t destinationMemory,
+                                                uint64_t sourceMemory,
+                                                uint64_t destination,
+                                                uint64_t source,
+                                                uint64_t count) noexcept
+    {
+        auto const call = StubCall { *state, RuntimeStub::MemoryCopy };
+        auto poll = call.granulePoll();
+        auto& to = memoryAt(call, *context, destinationMemory);
+        auto const& from = memoryAt(call, *context, sourceMemory);
+        return call.finish(runtime::copyItems(std::span<std::byte const> { from.bytes() },
+                                              source,
+                                              to.bytes(),
+                                              destination,
+                                              count,
+                                              runtime::TrapCode::OutOfBoundsMemoryAccess,
+                                              poll));
+    }
+} // namespace
+
 StubResult memoryCopy(ExecutionState* state,
                       InstanceContext const* context,
                       uint64_t destinationMemory,
@@ -314,17 +381,10 @@ StubResult memoryCopy(ExecutionState* state,
                       uint64_t source,
                       uint64_t count) noexcept
 {
-    auto const call = StubCall { *state, RuntimeStub::MemoryCopy };
-    auto poll = call.granulePoll();
-    auto& to = memoryAt(call, *context, destinationMemory);
-    auto const& from = memoryAt(call, *context, sourceMemory);
-    return call.finish(runtime::copyItems(std::span<std::byte const> { from.bytes() },
-                                          source,
-                                          to.bytes(),
-                                          destination,
-                                          count,
-                                          runtime::TrapCode::OutOfBoundsMemoryAccess,
-                                          poll));
+    if (copyOneGranule(*state, *context, destinationMemory, sourceMemory, destination, source, count)
+        == GranuleCopy::Copied)
+        return StubCall::done();
+    return copySettled(state, context, destinationMemory, sourceMemory, destination, source, count);
 }
 
 StubResult memoryInit(ExecutionState* state,

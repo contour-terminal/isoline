@@ -9,6 +9,7 @@
 #include <expected>
 #include <set>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -351,6 +352,107 @@ TEST_CASE("RuntimeStubs.bulkFillPollsPerGranule")
         CHECK(polls.count(PollSite::BulkGranule) == referencePolls.count(PollSite::BulkGranule));
         CHECK(polls.count(PollSite::FunctionEntry) == referencePolls.count(PollSite::FunctionEntry));
         CHECK(instance->store().used(isoline::runtime::Limit::Steps) == reference.steps);
+    }
+}
+
+TEST_CASE("RuntimeStubs.copyOfOneGranuleTakesItsStepInPlace")
+{
+    // memory.copy of one granule, in bounds, with a step lent and no interrupt: the copy and one step taken
+    // from the lease in place. Everything else takes the settled path, in copyItems()'s order: the bounds
+    // before the poll, the interrupt before the step limit, an observer's poll, a granule per poll.
+    auto const limited =
+        InstanceOptions { .limits = harnessLimitsWith([](StoreLimits& limits) { limits.maxSteps = 10; }) };
+    /// Copies 4 bytes from 0 to 100 of a memory holding "abcd" at 0, its lease's countdown at @p stepsLeft.
+    struct Copied
+    {
+        uint64_t status = 0;
+        uint64_t stepsLeft = 0; ///< The countdown after the stub.
+        std::string at100;      ///< The 4 bytes at 100 after it.
+    };
+    auto const copy = [](CompiledInstance& instance, std::optional<uint64_t> stepsLeft, uint64_t count) {
+        auto& store = instance.store();
+        auto const bytes = store.memory(store.moduleInstance(0).memories[0]).bytes();
+        std::ranges::copy(std::string_view { "abcd" }, reinterpret_cast<char*>(bytes.data()));
+        auto copied = Copied {};
+        instance.lent([&](ExecutionState& state, InstanceContext const& context) {
+            if (stepsLeft)
+                state.stepsLeft = *stepsLeft;
+            auto const words = std::array<uint64_t, 5> { 0, 0, 100, 0, count };
+            copied.status = callStub(rowOf(RuntimeStub::MemoryCopy).entry, state, context, words).status;
+            copied.stepsLeft = state.stepsLeft;
+        });
+        copied.at100 = std::string { reinterpret_cast<char const*>(bytes.data()) + 100, 4 };
+        return copied;
+    };
+    SECTION("in place: copied, one step from the countdown, the lease never settled")
+    {
+        auto instance = instanceOf(StubModule, limited);
+        auto const copied = copy(*instance, 6, 4);
+        CHECK(copied.status == StubSucceeded);
+        CHECK(copied.stepsLeft == 5);
+        CHECK(copied.at100 == "abcd");
+        // Settled at the lease's end: the 4 steps generated code took before the stub, and the granule's.
+        CHECK(instance->store().used(isoline::runtime::Limit::Steps) == 5);
+    }
+    SECTION("no step left: the step limit, nothing copied")
+    {
+        auto instance = instanceOf(StubModule, limited);
+        auto const copied = copy(*instance, 0, 4);
+        CHECK(copied.status == Pending);
+        CHECK(pendingTrapOf(*instance) == TrapCode::StepLimitExceeded);
+        CHECK(copied.at100 != "abcd");
+    }
+    SECTION("out of bounds, no step left: the bounds trap first")
+    {
+        auto instance = instanceOf(StubModule, limited);
+        auto copied = Copied {};
+        instance->lent([&](ExecutionState& state, InstanceContext const& context) {
+            state.stepsLeft = 0;
+            auto const words = std::array<uint64_t, 5> { 0, 0, 65'534, 0, 4 };
+            copied.status = callStub(rowOf(RuntimeStub::MemoryCopy).entry, state, context, words).status;
+        });
+        CHECK(copied.status == Pending);
+        CHECK(pendingTrapOf(*instance) == TrapCode::OutOfBoundsMemoryAccess);
+    }
+    SECTION("out of bounds, steps lent: the bounds trap, no step taken")
+    {
+        auto instance = instanceOf(StubModule, limited);
+        auto copied = Copied {};
+        instance->lent([&](ExecutionState& state, InstanceContext const& context) {
+            state.stepsLeft = 6;
+            auto const words = std::array<uint64_t, 5> { 0, 0, 65'534, 0, 4 };
+            copied.status = callStub(rowOf(RuntimeStub::MemoryCopy).entry, state, context, words).status;
+            copied.stepsLeft = state.stepsLeft;
+        });
+        CHECK(copied.status == Pending);
+        CHECK(pendingTrapOf(*instance) == TrapCode::OutOfBoundsMemoryAccess);
+        CHECK(copied.stepsLeft == 6);
+    }
+    SECTION("interrupted: Interrupted, nothing copied")
+    {
+        auto instance = instanceOf(StubModule, limited);
+        instance->store().interrupter()->interrupt();
+        auto const copied = copy(*instance, 6, 4);
+        CHECK(copied.status == Pending);
+        CHECK(pendingTrapOf(*instance) == TrapCode::Interrupted);
+        CHECK(copied.at100 != "abcd");
+    }
+    SECTION("observed: the store's poll, once")
+    {
+        auto polls = PollCounter {};
+        auto instance = instanceOf(StubModule, InstanceOptions { .observer = &polls });
+        auto const instantiation = polls.count(PollSite::BulkGranule); // its element item evaluation
+        auto const copied = copy(*instance, std::nullopt, 4);
+        CHECK(copied.status == StubSucceeded);
+        CHECK(copied.at100 == "abcd");
+        CHECK(polls.count(PollSite::BulkGranule) == instantiation + 1);
+    }
+    SECTION("nothing to copy: no poll, no step")
+    {
+        auto instance = instanceOf(StubModule, limited);
+        auto const copied = copy(*instance, 6, 0);
+        CHECK(copied.status == StubSucceeded);
+        CHECK(copied.stepsLeft == 6);
     }
 }
 
