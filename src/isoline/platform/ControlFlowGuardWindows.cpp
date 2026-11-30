@@ -41,10 +41,13 @@ namespace
     /// @param setValidCallTargets SetProcessValidCallTargets.
     /// @param code The region whose call targets are marked.
     /// @param targets Its call targets, relative to @p code's base.
+    /// Never inlined, so that an optimized /guard:cf build cannot fold the unchecked call into its checked
+    /// caller (where the caller's attribute, not this one's, would decide whether it is checked).
     /// @return What SetProcessValidCallTargets returned.
-    __declspec(guard(nocf)) BOOL callUnchecked(SetProcessValidCallTargetsFunction setValidCallTargets,
-                                               Region code,
-                                               std::span<CFG_CALL_TARGET_INFO> targets) noexcept
+    __declspec(noinline) __declspec(guard(nocf)) BOOL
+    callUnchecked(SetProcessValidCallTargetsFunction setValidCallTargets,
+                  Region code,
+                  std::span<CFG_CALL_TARGET_INFO> targets) noexcept
     {
         return setValidCallTargets(GetCurrentProcess(),
                                    code.base,
