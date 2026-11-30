@@ -52,7 +52,8 @@ inline constexpr auto AllFeatures = machine::CpuFeatures {}
                                         .with(machine::CpuFeature::Sse41)
                                         .with(machine::CpuFeature::Popcnt)
                                         .with(machine::CpuFeature::Lzcnt)
-                                        .with(machine::CpuFeature::Bmi1);
+                                        .with(machine::CpuFeature::Bmi1)
+                                        .with(machine::CpuFeature::Bmi2);
 
 /// Whether a test optimizes a function before selecting it.
 enum class Optimization : uint8_t

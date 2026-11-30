@@ -35,10 +35,6 @@ namespace
     /// The longest instruction x86-64 has.
     constexpr auto MaximumInstructionBytes = std::size_t { 15 };
 
-    /// The byte each Prefix column value is, by enumerator; None's is never read.
-    constexpr auto PrefixBytes = std::to_array<uint8_t>({ 0x00, 0x66, 0xf2, 0xf3 });
-    static_assert(PrefixBytes.size() == static_cast<std::size_t>(Prefix::HexF3) + 1);
-
     /// The REX bits.
     constexpr auto RexBitW = uint8_t { 0b1000 };
     constexpr auto RexBitR = uint8_t { 0b0100 };
@@ -158,7 +154,7 @@ namespace
         return row.slots[static_cast<std::size_t>(found - fields.begin())];
     }
 
-    /// What precedes an opcode: its legacy prefix and its REX.
+    /// What precedes an opcode: its prefix and its REX (a VEX's R, X, B and W read as the REX it stands for).
     struct Prefixes
     {
         Prefix prefix = Prefix::None;
@@ -166,14 +162,43 @@ namespace
         std::size_t opcodeStart = 0;
     };
 
+    /// A three-byte VEX at the start of @p bytes as the PrefixTable row of its pp and map, with the REX of
+    /// its R, X, B and W; one that ends inside its three bytes as nothing but them (Truncated); none when no
+    /// row has its fields, or vvvv or L is used (no row uses either).
+    [[nodiscard]] std::optional<Prefixes> vexPrefixOf(std::span<uint8_t const> bytes) noexcept
+    {
+        constexpr auto VexBytes = std::size_t { 3 };
+        if (bytes.empty() || bytes[0] != VexThreeBytes)
+            return std::nullopt;
+        if (bytes.size() < VexBytes)
+            return Prefixes { .prefix = Prefix::None, .rex = std::nullopt, .opcodeStart = bytes.size() };
+        auto const fields = bytes[1];
+        auto const last = bytes[2];
+        auto const map = static_cast<uint8_t>(fields & 0x1fU);
+        auto const pp = static_cast<uint8_t>(last & 0x03U);
+        if ((last & 0x7cU) != 0x78U) // vvvv = 1111, L = 0
+            return std::nullopt;
+        auto const row = std::ranges::find_if(PrefixTable, [&](PrefixRow const& candidate) {
+            return candidate.kind == PrefixKind::Vex && candidate.vexMap == map && candidate.vexPp == pp;
+        });
+        if (row == PrefixTable.end())
+            return std::nullopt;
+        auto const rex = static_cast<uint8_t>(
+            0x40U | ((last & 0x80U) != 0 ? RexBitW : 0U) | ((fields & 0x80U) == 0 ? RexBitR : 0U)
+            | ((fields & 0x40U) == 0 ? RexBitX : 0U) | ((fields & 0x20U) == 0 ? RexBitB : 0U));
+        return Prefixes { .prefix = row->prefix, .rex = rex, .opcodeStart = VexBytes };
+    }
+
     [[nodiscard]] Prefixes prefixesOf(std::span<uint8_t const> bytes) noexcept
     {
+        if (auto const vex = vexPrefixOf(bytes))
+            return *vex;
         auto prefixes = Prefixes {};
         if (!bytes.empty())
-            for (auto const prefix: { Prefix::Hex66, Prefix::HexF2, Prefix::HexF3 })
-                if (bytes[0] == PrefixBytes[static_cast<std::size_t>(prefix)])
+            for (auto const& row: PrefixTable)
+                if (row.kind == PrefixKind::Legacy && bytes[0] == row.legacy)
                 {
-                    prefixes.prefix = prefix;
+                    prefixes.prefix = row.prefix;
                     prefixes.opcodeStart = 1;
                 }
         if (prefixes.opcodeStart < bytes.size() && (bytes[prefixes.opcodeStart] & 0xf0U) == 0x40U)

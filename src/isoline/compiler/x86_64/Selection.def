@@ -10,7 +10,7 @@
 // - RootOperation: the intermediate::Operation it selects.
 // - Pattern: what it asks of the operands (Pattern): Any, RhsConst32, RhsNonZeroConst, StoredConst,
 //   RhsSingleUseLoad, AddressAddConst, CompareIntoBranch, CompareIntoSelect.
-// - Requires: the CPU feature the row needs (Sse41, Popcnt, Lzcnt, Bmi1), or Baseline. Every operation's last
+// - Requires: the CPU feature the row needs (Sse41, Popcnt, Lzcnt, Bmi1, Bmi2), or Baseline. Every operation's last
 //   row is its baseline: Baseline and Any, which every gated or folding row falls back to.
 // - Cost: about how many instructions it emits, for the statistics.
 // - Emitter: what emits it (an Emission): an EmitterKind with the forms, condition and parameter it reads.
@@ -114,8 +114,10 @@ ISOLINE_SELECTION(I32ShrSImmediate,  I32ShrS,           RhsConst32,        Basel
 ISOLINE_SELECTION(I32ShrS,           I32ShrS,           Any,               Baseline, 2,  of(Shift, Sar32RCl))
 ISOLINE_SELECTION(I32ShrUImmediate,  I32ShrU,           RhsConst32,        Baseline, 2,  of(ShiftImmediate, Shr32RI8))
 ISOLINE_SELECTION(I32ShrU,           I32ShrU,           Any,               Baseline, 2,  of(Shift, Shr32RCl))
+ISOLINE_SELECTION(I32RotlRorx,       I32Rotl,           RhsConst32,        Bmi2,     1,  rotateImmediate(Rorx32RRI, Left))
 ISOLINE_SELECTION(I32RotlImmediate,  I32Rotl,           RhsConst32,        Baseline, 2,  of(ShiftImmediate, Rol32RI8))
 ISOLINE_SELECTION(I32Rotl,           I32Rotl,           Any,               Baseline, 2,  of(Shift, Rol32RCl))
+ISOLINE_SELECTION(I32RotrRorx,       I32Rotr,           RhsConst32,        Bmi2,     1,  rotateImmediate(Rorx32RRI, Right))
 ISOLINE_SELECTION(I32RotrImmediate,  I32Rotr,           RhsConst32,        Baseline, 2,  of(ShiftImmediate, Ror32RI8))
 ISOLINE_SELECTION(I32Rotr,           I32Rotr,           Any,               Baseline, 2,  of(Shift, Ror32RCl))
 ISOLINE_SELECTION(I64ClzLzcnt,       I64Clz,            Any,               Lzcnt,    1,  of(Unary, Lzcnt64RR))
@@ -152,8 +154,10 @@ ISOLINE_SELECTION(I64ShrSImmediate,  I64ShrS,           RhsConst32,        Basel
 ISOLINE_SELECTION(I64ShrS,           I64ShrS,           Any,               Baseline, 2,  of(Shift, Sar64RCl))
 ISOLINE_SELECTION(I64ShrUImmediate,  I64ShrU,           RhsConst32,        Baseline, 2,  of(ShiftImmediate, Shr64RI8))
 ISOLINE_SELECTION(I64ShrU,           I64ShrU,           Any,               Baseline, 2,  of(Shift, Shr64RCl))
+ISOLINE_SELECTION(I64RotlRorx,       I64Rotl,           RhsConst32,        Bmi2,     1,  rotateImmediate(Rorx64RRI, Left))
 ISOLINE_SELECTION(I64RotlImmediate,  I64Rotl,           RhsConst32,        Baseline, 2,  of(ShiftImmediate, Rol64RI8))
 ISOLINE_SELECTION(I64Rotl,           I64Rotl,           Any,               Baseline, 2,  of(Shift, Rol64RCl))
+ISOLINE_SELECTION(I64RotrRorx,       I64Rotr,           RhsConst32,        Bmi2,     1,  rotateImmediate(Rorx64RRI, Right))
 ISOLINE_SELECTION(I64RotrImmediate,  I64Rotr,           RhsConst32,        Baseline, 2,  of(ShiftImmediate, Ror64RI8))
 ISOLINE_SELECTION(I64Rotr,           I64Rotr,           Any,               Baseline, 2,  of(Shift, Ror64RCl))
 ISOLINE_SELECTION(F32Abs,            F32Abs,            Any,               Baseline, 3,  sequence(FloatAbs))

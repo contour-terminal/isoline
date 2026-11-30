@@ -151,10 +151,12 @@ std::vector<Example> examples()
         if (!isInteger)
             continue;
         auto const constant = operands[0] == OperandType::I32 ? i32Const(7) : i64Const(-7);
-        result.push_back(
-            Example { .name = name + " of a constant",
-                      .module = moduleOf(type, type, code({ localGet(0), constant, op, { 0x1A } })),
-                      .options = {} });
+        // Without and with every feature: a gated row may fold the constant (rorx).
+        for (auto const features: { MachineCpuFeatures {}, AllFeatures })
+            result.push_back(
+                Example { .name = name + " of a constant",
+                          .module = moduleOf(type, type, code({ localGet(0), constant, op, { 0x1A } })),
+                          .options = SelectionOptions { .features = features } });
         if (isoline::compiler::intermediate::operationRow(*operation).result
             == isoline::compiler::intermediate::ResultRule::I32)
         {
@@ -701,6 +703,49 @@ TEST_CASE("Selector.dividendsAZeroExtendingFormWroteAreNotExtendedAgain")
     }
 }
 
+TEST_CASE("Selector.rotatesByAConstantTakeThreeAddressesWithBmi2")
+{
+    // A rotate by a constant with BMI2 is one rorx into a register of its own: its source, which stays live,
+    // is not copied first (ratelimit's SipHash: mov r11, r10; rol r11, 16). Without BMI2 it is rol or ror on
+    // a copy: one register copy more, the rest of the function (the entry's, the xor's) alike.
+    // Lowering.rotatesByAConstantMatchTheReference runs both.
+    auto const i32 = isoline::binary::I32;
+    auto const i64 = isoline::binary::I64;
+    struct Row
+    {
+        std::string_view name;
+        ValueType type;
+        Bytes rotate;              ///< The constant and the rotate.
+        uint8_t xorOpcode;         ///< The type's xor, which reads the source after the rotate.
+        std::string_view baseline; ///< The form without BMI2.
+        std::string_view rorx;     ///< The form with it.
+    };
+    auto const rows = std::to_array<Row>({
+        { "i32.rotl", i32, code({ i32Const(13), { 0x77 } }), 0x73, "Rol32RI8", "Rorx32RRI" },
+        { "i32.rotr", i32, code({ i32Const(13), { 0x78 } }), 0x73, "Ror32RI8", "Rorx32RRI" },
+        { "i64.rotl", i64, code({ i64Const(13), { 0x89 } }), 0x85, "Rol64RI8", "Rorx64RRI" },
+        { "i64.rotr", i64, code({ i64Const(13), { 0x8A } }), 0x85, "Ror64RI8", "Rorx64RRI" },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        auto const body = code({ localGet(0), row.rotate, localGet(0), { row.xorOpcode }, { 0x1A } });
+        auto const namesWith = [&](MachineCpuFeatures features) {
+            return namesOf(
+                *selectOf(moduleOf(row.type, row.type, body), SelectionOptions { .features = features })
+                     ->function);
+        };
+        auto const baseline = namesWith(MachineCpuFeatures {});
+        auto const rorx = namesWith(AllFeatures);
+        INFO(joined(baseline) << " / " << joined(rorx));
+        CHECK(std::ranges::count(baseline, row.baseline) == 1);
+        CHECK(std::ranges::count(rorx, row.rorx) == 1);
+        CHECK_FALSE(std::ranges::contains(rorx, row.baseline));
+        CHECK(std::ranges::count(rorx, std::string_view { "Mov64RR" })
+              == std::ranges::count(baseline, std::string_view { "Mov64RR" }) - 1);
+    }
+}
+
 TEST_CASE("Selector.floatOrderingsFoldIntoTheirBranchAndSelect")
 {
     // A float ordering (lt, gt, le, ge) a branch or a select reads alone is folded into it: ucomiss or
@@ -1030,6 +1075,7 @@ std::vector<Emission> emissionsAtRunTime()
     using enum isoline::compiler::x86_64::ConditionCode;
     using enum isoline::compiler::x86_64::Sequence;
     using enum isoline::compiler::x86_64::OperandOrder;
+    using enum isoline::compiler::x86_64::RotateDirection;
     using enum isoline::compiler::x86_64::RoundingMode;
     using enum isoline::compiler::FloatRoundOperation;
     auto emissions = std::vector<Emission> {};

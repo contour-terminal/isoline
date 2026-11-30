@@ -57,13 +57,19 @@ namespace
 
 constexpr auto Deterministic = isoline::runtime::ExecutionMode::Deterministic;
 
-/// The feature sets a lowering runs under on this CPU: the baseline, and SSE4.1 where the CPU has it, so that
-/// both the inline roundss/roundsd rows and their FloatRound fallback run.
+/// The features whose rows a lowering test runs both with and without: SSE4.1 (the inline roundss/roundsd
+/// rows against their FloatRound fallback) and BMI2 (rorx against rol and ror).
+constexpr auto GatedFeatures = std::to_array<CpuFeature>({ CpuFeature::Sse41, CpuFeature::Bmi2 });
+
+/// The feature sets a lowering runs under on this CPU: the baseline, and each of GatedFeatures the CPU has,
+/// alone, so that both a gated row and its fallback run.
 [[nodiscard]] std::vector<CpuFeatures> featureSetsOfThisCpu()
 {
     auto sets = std::vector<CpuFeatures> { CpuFeatures {} };
-    if (isoline::execution::HostCpuFeatureProbe {}.features().contains(CpuFeature::Sse41))
-        sets.push_back(CpuFeatures {}.with(CpuFeature::Sse41));
+    auto const host = isoline::execution::HostCpuFeatureProbe {}.features();
+    for (auto const feature: GatedFeatures)
+        if (host.contains(feature))
+            sets.push_back(CpuFeatures {}.with(feature));
     return sets;
 }
 
@@ -256,6 +262,74 @@ TEST_CASE("Lowering.unsignedDivisionsByConstantsMatchTheDivide")
             CHECK(resultOf(instance, function + 1, arguments)
                   == Value { I32 { .bits = dividend % divisor } });
         }
+    }
+}
+
+TEST_CASE("Lowering.rotatesByAConstantMatchTheReference")
+{
+    // i32/i64.rotl and rotr by a constant, executed under every feature set of this CPU (rorx with BMI2, rol
+    // and ror without): every count a row's arithmetic treats apart (0, 1, the width − 1, the width, past it,
+    // and a negative one, all modulo the width), the source live after the rotate (xor'd back in), over
+    // values whose bits tell a left from a right rotate.
+    if (!hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    constexpr auto Counts = std::to_array<int64_t>({ 0, 1, 7, 13, 31, 32, 33, 63, 64, 65, -1 });
+    constexpr auto Values = std::to_array<uint64_t>({ 0,
+                                                      1,
+                                                      0x8000'0000'0000'0001U,
+                                                      0x0123'4567'89ab'cdefU,
+                                                      0xffff'ffff'ffff'ffffU,
+                                                      0xf000'0000'8000'000fU });
+    struct Row
+    {
+        std::string_view type;      ///< i32 or i64.
+        std::string_view operation; ///< rotl or rotr.
+    };
+    constexpr auto Rows =
+        std::to_array<Row>({ { "i32", "rotl" }, { "i32", "rotr" }, { "i64", "rotl" }, { "i64", "rotr" } });
+    auto wat = std::string { "(module" };
+    for (auto const& row: Rows)
+        for (auto const count: Counts)
+            wat +=
+                std::format(" (func (param {0}) (result {0}) ({0}.xor ({0}.{1} (local.get 0) ({0}.const {2}))"
+                            " (local.get 0)))",
+                            row.type,
+                            row.operation,
+                            count);
+    wat += ")";
+    for (auto const features: featureSetsOfThisCpu())
+    {
+        CAPTURE(features.contains(CpuFeature::Bmi2));
+        auto created = CompiledInstance::create(
+            moduleOf(wat), hostConfig(isoline::runtime::ExecutionMode::Production, features));
+        REQUIRE(created.has_value());
+        auto& instance = **created;
+        auto function = uint32_t { 0 };
+        for (auto const& row: Rows)
+            for (auto const count: Counts)
+            {
+                for (auto const value: Values)
+                {
+                    CAPTURE(row.type, row.operation, count, value);
+                    auto const left = row.operation == "rotl";
+                    if (row.type == "i32")
+                    {
+                        auto const bits = static_cast<uint32_t>(value);
+                        auto const shift = static_cast<int>(count % 32);
+                        auto const rotated = left ? std::rotl(bits, shift) : std::rotr(bits, shift);
+                        CHECK(resultOf(instance, function, { I32 { .bits = bits } })
+                              == Value { I32 { .bits = rotated ^ bits } });
+                    }
+                    else
+                    {
+                        auto const shift = static_cast<int>(count % 64);
+                        auto const rotated = left ? std::rotl(value, shift) : std::rotr(value, shift);
+                        CHECK(resultOf(instance, function, { I64 { .bits = value } })
+                              == Value { I64 { .bits = rotated ^ value } });
+                    }
+                }
+                ++function;
+            }
     }
 }
 

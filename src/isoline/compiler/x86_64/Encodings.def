@@ -8,9 +8,10 @@
 //
 // - Form: where the explicit operands go (FormTable): ModRM.reg, ModRM.rm, the opcode's low three bits, an
 //   immediate, a rel32, or a condition code added to the opcode's last byte.
-// - Prefix: the mandatory or operand-size prefix (Hex66, HexF2, HexF3), emitted before REX.
+// - Prefix: the mandatory or operand-size prefix (Hex66, HexF2, HexF3), emitted before REX; or a VEX prefix
+//   (VexF20F3A), which stands for REX and the escape bytes (PrefixTable).
 // - RexW: W1 for a 64-bit operand size.
-// - Opcode: one to three bytes, escapes included.
+// - Opcode: one to three bytes, escapes included (a VEX row's map is its prefix's).
 // - ModRm: Register when ModRM.reg holds an operand, DigitN for an opcode extension /N, None without ModRM.
 // - Immediate: the width of the immediate field (Bits8, Bits32, Bits64), or Relative32 for a rel32.
 // - Roles: the explicit operands, in the Form's order, each with its kind and what the instruction does
@@ -138,6 +139,10 @@ ISOLINE_ENCODING(Ror64RCl, ModRmOnly,      None, W1, (0xd3), Digit1, None,  (use
 ISOLINE_ENCODING(Ror32RCl, ModRmOnly,      None, W0, (0xd3), Digit1, None,  (useDef(G32), implicitUse(Gpr::Rcx)), "ror {0}, cl")
 ISOLINE_ENCODING(Ror64RI8, ModRmImmediate, None, W1, (0xc1), Digit1, Bits8, (useDef(G64), use(U8)),               "ror {0}, {1}")
 ISOLINE_ENCODING(Ror32RI8, ModRmImmediate, None, W0, (0xc1), Digit1, Bits8, (useDef(G32), use(U8)),               "ror {0}, {1}")
+// rorx (BMI2): a rotate right by an immediate into a register of its own, so that a source that stays live
+// is not copied first; a VEX prefix, the opcode in the 0F 3A map.
+ISOLINE_ENCODING(Rorx64RRI, RegisterModRmImmediate, VexF20F3A, W1, (0xf0), Register, Bits8, (def(G64), use(G64), use(U8)), "rorx {0}, {1}, {2}")
+ISOLINE_ENCODING(Rorx32RRI, RegisterModRmImmediate, VexF20F3A, W0, (0xf0), Register, Bits8, (def(G32), use(G32), use(U8)), "rorx {0}, {1}, {2}")
 
 // Bit counts: lzcnt (LZCNT), tzcnt (BMI1) and popcnt (POPCNT), and the baseline bsr and bsf their fallback
 // rows use.

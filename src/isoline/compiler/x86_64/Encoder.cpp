@@ -294,10 +294,6 @@ namespace
         return ImmediateFieldBytes[static_cast<std::size_t>(immediate)];
     }
 
-    /// The legacy prefix byte of each Prefix, by enumerator; Prefix::None emits none.
-    constexpr auto PrefixBytes = std::to_array<uint8_t>({ 0x00, 0x66, 0xf2, 0xf3 });
-    static_assert(PrefixBytes.size() == static_cast<std::size_t>(Prefix::HexF3) + 1);
-
     /// Reads @p operands into an Assembly, field by field of @p row's form.
     std::expected<Assembly, EncodeError> assemble(EncodingRow const& row,
                                                   std::span<MachineOperand const> operands,
@@ -423,9 +419,24 @@ std::expected<void, EncodeError> encode(Mnemonic mnemonic,
     if (!assembly)
         return std::unexpected { assembly.error() };
 
-    if (row.prefix != Prefix::None)
-        buffer.emitLittleEndian(PrefixBytes[static_cast<std::size_t>(row.prefix)], 1);
-    if (assembly->rex.needed())
+    auto const& prefix = prefixRow(row.prefix);
+    switch (prefix.kind)
+    {
+        case PrefixKind::None: break;
+        case PrefixKind::Legacy: buffer.emitLittleEndian(prefix.legacy, 1); break;
+        case PrefixKind::Vex: {
+            // C4, then ~R ~X ~B and the map, then W, ~vvvv (unused: 1111), L = 0 and pp. A VEX row names no
+            // 8-bit register (Encoder.hpp checks), so no byte operand asks for a REX of its own.
+            auto const& rex = assembly->rex;
+            buffer.emitLittleEndian(VexThreeBytes, 1);
+            buffer.emitLittleEndian(static_cast<uint8_t>(((~rex.r & 1U) << 7U) | ((~rex.x & 1U) << 6U)
+                                                         | ((~rex.b & 1U) << 5U) | prefix.vexMap),
+                                    1);
+            buffer.emitLittleEndian(static_cast<uint8_t>((rex.w << 7U) | (0b1111U << 3U) | prefix.vexPp), 1);
+        }
+        break;
+    }
+    if (prefix.kind != PrefixKind::Vex && assembly->rex.needed())
         buffer.emitLittleEndian(assembly->rex.byte(), 1);
     auto const opcode = std::span { row.opcode.bytes }.first(row.opcode.count);
     buffer.emit(opcode.first(opcode.size() - 1));

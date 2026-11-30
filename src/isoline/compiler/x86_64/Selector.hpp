@@ -70,6 +70,7 @@ enum class EmitterKind : uint8_t
     MultiplyImmediate, ///< imul r, r, imm32.
     Shift,             ///< A shift by cl.
     ShiftImmediate,    ///< A shift by an immediate count, masked to the width.
+    RotateImmediate,   ///< rorx: a rotate by an immediate into a register of its own, in its RotateDirection.
     Compare,           ///< cmp, setcc, movzx.
     CompareImmediate,  ///< cmp with an immediate (form, alternate for imm8), setcc, movzx.
     TestZero,          ///< test, sete, movzx: eqz.
@@ -161,6 +162,13 @@ enum class OperandOrder : uint8_t
     Swapped, ///< ucomis b, a: lt and le as gt and ge.
 };
 
+/// The direction a RotateImmediate row's operation rotates in; its form (rorx) rotates right.
+enum class RotateDirection : uint8_t
+{
+    Right, ///< rotr: the count as it is.
+    Left,  ///< rotl: the width less the count, modulo the width.
+};
+
 /// The Emitter column: what interprets a row, and the data it is given.
 struct Emission
 {
@@ -168,7 +176,8 @@ struct Emission
     Mnemonic form = Mnemonic::Ud2;                     ///< Its main instruction form.
     Mnemonic alternate = Mnemonic::Ud2;                ///< A second form: an imm8 variant.
     ConditionCode condition = ConditionCode::Overflow; ///< A comparison's condition.
-    uint8_t parameter = 0; ///< A Sequence, an OperandOrder, a RoundingMode or a FloatRoundOperation.
+    uint8_t parameter = 0; ///< A Sequence, an OperandOrder, a RotateDirection, a RoundingMode or a
+                           ///< FloatRoundOperation.
 
     /// Whether both emit alike.
     [[nodiscard]] constexpr bool operator==(Emission const&) const noexcept = default;
@@ -232,6 +241,14 @@ namespace emitters
                           .parameter = static_cast<uint8_t>(order) };
     }
 
+    /// RotateImmediate of @p form, rotating in @p direction.
+    constexpr Emission rotateImmediate(Mnemonic form, RotateDirection direction) noexcept
+    {
+        return Emission { .kind = EmitterKind::RotateImmediate,
+                          .form = form,
+                          .parameter = static_cast<uint8_t>(direction) };
+    }
+
     /// Rounding of @p form in @p mode.
     constexpr Emission rounding(Mnemonic form, RoundingMode mode) noexcept
     {
@@ -261,6 +278,7 @@ namespace requirements
     inline constexpr auto Popcnt = std::optional { machine::CpuFeature::Popcnt }; ///< POPCNT.
     inline constexpr auto Lzcnt = std::optional { machine::CpuFeature::Lzcnt };   ///< LZCNT.
     inline constexpr auto Bmi1 = std::optional { machine::CpuFeature::Bmi1 };     ///< BMI1.
+    inline constexpr auto Bmi2 = std::optional { machine::CpuFeature::Bmi2 };     ///< BMI2.
 } // namespace requirements
 
 /// A row of the selection table: one enumerator per row of Selection.def, in its order.
@@ -298,6 +316,7 @@ inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
                        using enum ConditionCode;                                          \
                        using enum x86_64::Sequence;                                       \
                        using enum OperandOrder;                                           \
+                       using enum RotateDirection;                                        \
                        using enum RoundingMode;                                           \
                        using enum FloatRoundOperation;                                    \
                        return rowEmitter;                                                 \

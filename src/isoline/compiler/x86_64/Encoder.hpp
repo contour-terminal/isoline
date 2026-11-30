@@ -9,6 +9,7 @@
 // targets as CodeBuffer fixups, and the immediate. What it refuses, it refuses by EncodeError, never by
 // emitting something else.
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -115,14 +116,62 @@ static_assert(
     return FormTable[static_cast<std::size_t>(form)];
 }
 
-/// The prefix a row emits before REX: the Prefix column.
+/// The prefix a row emits before its opcode: the Prefix column. A legacy one goes before REX; a VEX one
+/// stands in for REX and the opcode's escape bytes.
 enum class Prefix : uint8_t
 {
-    None,  ///< None.
-    Hex66, ///< 0x66: the operand-size override, or SSE's mandatory 66.
-    HexF2, ///< 0xF2: SSE's scalar-double prefix.
-    HexF3, ///< 0xF3: SSE's scalar-single prefix, and lzcnt's, tzcnt's and popcnt's.
+    None,      ///< None.
+    Hex66,     ///< 0x66: the operand-size override, or SSE's mandatory 66.
+    HexF2,     ///< 0xF2: SSE's scalar-double prefix.
+    HexF3,     ///< 0xF3: SSE's scalar-single prefix, and lzcnt's, tzcnt's and popcnt's.
+    VexF20F3A, ///< A three-byte VEX of the implied F2 and the 0F 3A opcode map (BMI2's rorx).
 };
+
+/// What a Prefix is made of.
+enum class PrefixKind : uint8_t
+{
+    None,   ///< Nothing.
+    Legacy, ///< One legacy byte before REX.
+    Vex,    ///< A three-byte VEX (C4) in place of REX and the escape bytes; vvvv unused, L = 0.
+};
+
+/// One Prefix: its bytes, or its VEX fields.
+struct PrefixRow
+{
+    Prefix prefix;      ///< The prefix; equal to the row's index.
+    PrefixKind kind;    ///< What it is made of.
+    uint8_t legacy = 0; ///< A Legacy one's byte.
+    uint8_t vexPp = 0;  ///< A Vex one's implied legacy prefix (pp: 0 none, 1 66, 2 F3, 3 F2).
+    uint8_t vexMap = 0; ///< A Vex one's opcode map (m-mmmm: 1 0F, 2 0F 38, 3 0F 3A).
+};
+
+/// Every Prefix, in enumerator order.
+inline constexpr auto PrefixTable = std::to_array<PrefixRow>({
+    { .prefix = Prefix::None, .kind = PrefixKind::None },
+    { .prefix = Prefix::Hex66, .kind = PrefixKind::Legacy, .legacy = 0x66 },
+    { .prefix = Prefix::HexF2, .kind = PrefixKind::Legacy, .legacy = 0xf2 },
+    { .prefix = Prefix::HexF3, .kind = PrefixKind::Legacy, .legacy = 0xf3 },
+    { .prefix = Prefix::VexF20F3A, .kind = PrefixKind::Vex, .vexPp = 3, .vexMap = 3 },
+});
+
+static_assert(
+    [] {
+        auto index = std::size_t { 0 };
+        for (auto const& row: PrefixTable)
+            if (static_cast<std::size_t>(row.prefix) != index++)
+                return false;
+        return index == static_cast<std::size_t>(Prefix::VexF20F3A) + 1;
+    }(),
+    "PrefixTable must hold one row per Prefix, at the index of its enumerator");
+
+/// The row of @p prefix.
+[[nodiscard]] constexpr PrefixRow const& prefixRow(Prefix prefix) noexcept
+{
+    return PrefixTable[static_cast<std::size_t>(prefix)];
+}
+
+/// The first byte of a three-byte VEX: what is LES outside 64-bit mode.
+inline constexpr auto VexThreeBytes = uint8_t { 0xc4 };
 
 /// The REX.W bit a row sets: the RexW column.
 enum class RexW : uint8_t
@@ -329,6 +378,15 @@ inline constexpr auto EncodingTable = std::to_array<EncodingRow>({
 #include <isoline/compiler/x86_64/Encodings.def>
 #undef ISOLINE_ENCODING
 });
+
+static_assert(std::ranges::none_of(EncodingTable,
+                                   [](EncodingRow const& row) {
+                                       return prefixRow(row.prefix).kind == PrefixKind::Vex
+                                              && std::ranges::any_of(row.slots, [](OperandSlot const& slot) {
+                                                     return slot.kind == OperandKind::General8;
+                                                 });
+                                   }),
+              "a VEX row names no 8-bit register: VEX has no form of spl, bpl, sil and dil's bare REX");
 
 /// How many rows the encoding table has: one per Mnemonic.
 inline constexpr auto MnemonicCount = EncodingTable.size();

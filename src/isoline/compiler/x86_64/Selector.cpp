@@ -1075,6 +1075,22 @@ namespace
                 define(index, result);
             }
                 return;
+            case EmitterKind::RotateImmediate: {
+                // Three-address: the result is a register of its own, so a source that stays live is not
+                // copied first. The form rotates right; a left rotate by k is a right one by width − k.
+                auto const width = type == Type::I32 ? uint64_t { 32 } : uint64_t { 64 };
+                auto const count = static_cast<uint64_t>(immediateOperand(operands[1], type)) & (width - 1);
+                auto const right = static_cast<RotateDirection>(emitter.parameter) == RotateDirection::Left
+                                       ? (width - count) & (width - 1)
+                                       : count;
+                auto const result = _writer.general();
+                _writer.emit(emitter.form,
+                             { _writer.def(result),
+                               _writer.use(registerOf(operands[0])),
+                               immediate(static_cast<int64_t>(right)) });
+                define(index, result);
+            }
+                return;
             case EmitterKind::Compare:
                 _writer.emit(emitter.form,
                              { _writer.use(registerOf(operands[0])), _writer.use(registerOf(operands[1])) });
