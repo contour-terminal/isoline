@@ -1063,3 +1063,30 @@ TEST_CASE("Engine.threadsInstructionsAreRefusedNotRun")
         }
     }
 }
+
+TEST_CASE("Engine.sharedMemoryIsRefusedNotInstantiated")
+{
+    // (memory 1 1 shared), defined or imported, decodes under all(); load refuses it on every engine with a
+    // validation error naming threads, so it never reaches the store, whose addMemory requires an unshared
+    // memory.
+    using isoline::binary::MemoryType;
+    using isoline::binary::Sharing;
+    using isoline::binary::testing::ModuleBuilder;
+    auto const shared = MemoryType { .limits = { .min = 1, .max = 1 }, .sharing = Sharing::Shared };
+    auto defined = ModuleBuilder {};
+    defined.memory(shared);
+    auto imported = ModuleBuilder {};
+    imported.importMemory("host", "memory", shared);
+    for (auto const engineKind: { ExecutionEngine::Reference, ExecutionEngine::Interpreter })
+        for (auto const* builder: { &defined, &imported })
+        {
+            auto const engine =
+                Engine { EngineConfig { .features = FeatureSet::all(), .engine = engineKind } };
+            auto const loaded = engine.load(builder->build());
+            REQUIRE_FALSE(loaded.has_value());
+            auto const* invalid = std::get_if<isoline::validate::ValidationError>(&loaded.error());
+            REQUIRE(invalid != nullptr);
+            CHECK(invalid->code == isoline::validate::ValidationErrorCode::UnsupportedSharedMemory);
+            CHECK_FALSE(isoline::api::isImplementationLimit(loaded.error()));
+        }
+}

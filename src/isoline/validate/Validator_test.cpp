@@ -530,7 +530,8 @@ TEST_CASE("Validator.implementationLimitsAreDistinguishable")
         CHECK(isImplementationLimit(row.code)
               == (row.code == ValidationErrorCode::OperandStackLimitExceeded));
         // A valid module of a proposal no engine runs yet is neither invalid nor past a limit.
-        auto const unsupported = row.code == ValidationErrorCode::UnsupportedInstruction;
+        auto const unsupported = row.code == ValidationErrorCode::UnsupportedInstruction
+                                 || row.code == ValidationErrorCode::UnsupportedSharedMemory;
         CHECK(isoline::validate::isUnsupported(row.code) == unsupported);
         CHECK((row.kind == isoline::validate::ValidationErrorKind::Invalid)
               == (!unsupported && row.code != ValidationErrorCode::OperandStackLimitExceeded));
@@ -2461,4 +2462,62 @@ TEST_CASE("Validator.threadsInstructionsAreUnsupported")
     }
     CHECK(refused == 67);
     CHECK(isoline::validate::UnvalidatedProposals == FeatureSet::none().with(Feature::Threads));
+}
+
+TEST_CASE("Validator.sharedMemoryNeedsMaximum")
+{
+    // valid.ml: a shared memory must declare a maximum, checked after its limits; an invalid module,
+    // whether or not an engine could run it, so the error is the spec's, not Isoline's refusal.
+    auto const threads = FeatureSet::all();
+    auto const sharedOf = [](Limits limits) {
+        return MemoryType { .limits = limits, .sharing = isoline::binary::Sharing::Shared };
+    };
+    auto defined = ModuleBuilder {};
+    defined.memory(sharedOf(atLeast(1)));
+    auto const result = validated(defined, threads);
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().code == ValidationErrorCode::SharedMemoryMustHaveMaximum);
+    CHECK(result.error().function == NoFunction);
+    CHECK(specMessage(result.error()) == "shared memory must have maximum");
+    CHECK_FALSE(isoline::validate::isUnsupported(result.error().code));
+    auto imported = ModuleBuilder {};
+    imported.importMemory("m", "mem", sharedOf(atLeast(1)));
+    CHECK(errorOf(imported, threads) == ValidationErrorCode::SharedMemoryMustHaveMaximum);
+    // The limits come first: a minimum past the bound is that error, not this one.
+    auto tooLarge = ModuleBuilder {};
+    tooLarge.memory(sharedOf(atLeast(70000)));
+    CHECK(errorOf(tooLarge, threads) == ValidationErrorCode::MemorySizeMustBeAtMost);
+    auto inverted = ModuleBuilder {};
+    inverted.memory(sharedOf(between(2, 1)));
+    CHECK(errorOf(inverted, threads) == ValidationErrorCode::SizeMinimumMustNotBeGreaterThanMaximum);
+}
+
+TEST_CASE("Validator.sharedMemoryIsUnsupported")
+{
+    // A valid shared memory, defined or imported, of every address type and page size, is refused with an
+    // error naming threads until a store can hold one (UnvalidatedProposals), so that guest input never
+    // reaches runtime::Store::addMemory's precondition.
+    auto const threads = FeatureSet::all();
+    for (auto const addressType: { isoline::binary::AddressType::I32, isoline::binary::AddressType::I64 })
+        for (auto const pageSizeLog2: { isoline::binary::DefaultPageSizeLog2, uint8_t { 0 } })
+        {
+            auto const type = MemoryType { .limits = { .min = 1, .max = 2, .addressType = addressType },
+                                           .pageSizeLog2 = pageSizeLog2,
+                                           .sharing = isoline::binary::Sharing::Shared };
+            auto defined = ModuleBuilder {};
+            defined.memory(type);
+            auto const result = validated(defined, threads);
+            REQUIRE_FALSE(result.has_value());
+            CHECK(result.error().code == ValidationErrorCode::UnsupportedSharedMemory);
+            CHECK(result.error().subject == static_cast<uint32_t>(Feature::Threads));
+            CHECK(specMessage(result.error()) == "unsupported shared memory of proposal threads");
+            CHECK(isoline::validate::isUnsupported(result.error().code));
+            auto imported = ModuleBuilder {};
+            imported.importMemory("m", "mem", type);
+            CHECK(errorOf(imported, threads) == ValidationErrorCode::UnsupportedSharedMemory);
+        }
+    // The same memory unshared is valid.
+    auto unshared = ModuleBuilder {};
+    unshared.memory(between(1, 2));
+    CHECK_FALSE(errorOf(unshared, threads).has_value());
 }

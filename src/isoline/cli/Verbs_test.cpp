@@ -522,3 +522,23 @@ TEST_CASE("Verbs.threadsInstructionsAreRefusedNotRun")
     CHECK(text.contains("i32.atomic.load"));
     CHECK_FALSE(text.contains("align="));
 }
+
+TEST_CASE("Verbs.sharedMemoryIsRefusedNotRun")
+{
+    // A shared memory is refused, never handed to a store: text declaring one does not compile, and a
+    // binary holding (memory 1 1 shared) is disassembled as one.
+    auto harness = Harness {};
+    harness.files.add("a.wat", "(module (memory 1 1 shared))");
+    CHECK(harness.compile() == ExitCode::InputRejected);
+    INFO(harness.diagnostics.str());
+    // Until the text format reads `shared` (P21 Task 4) the parser refuses it; then validation does.
+    CHECK(harness.diagnostics.str().starts_with("a.wat:"));
+    CHECK(harness.diagnostics.str().contains("error: "));
+    CHECK_FALSE(harness.files.files.contains("a.wasm"));
+
+    harness.diagnostics.str({});
+    harness.files.add("b.wasm", std::string_view { "\0asm\x01\0\0\0\x05\x04\x01\x03\x01\x01", 14 });
+    CHECK(harness.disassemble("b.wasm", "b.wat") == ExitCode::Success);
+    INFO(harness.diagnostics.str());
+    CHECK(harness.files.text("b.wat").contains("(memory 1 1 shared)"));
+}
