@@ -123,7 +123,7 @@ namespace
     });
 
     /// The StoreFormTable row of a store of @p type and @p size.
-    [[nodiscard]] constexpr StoreForm const& storeFormOf(Type type, uint8_t size)
+    [[nodiscard]] constexpr StoreForm const& storeFormOf(Type type, uint8_t size) noexcept
     {
         auto const form = std::ranges::find_if(StoreFormTable, [&](StoreForm const& candidate) {
             return candidate.type == type && candidate.size == size;
@@ -1161,7 +1161,7 @@ namespace
                 auto const& form =
                     storeFormOf(_function.typeOf(operands[1]), static_cast<uint8_t>(immediates[1]));
                 auto const value = storedImmediateOf(form, *constantOf(operands[1]));
-                ISOLINE_INVARIANT(value.has_value()); // StoredConst matched it
+                Require(value.has_value()); // StoredConst matched it
                 _writer.emit(form.immediateForm, { _writer.at(registerOf(operands[0])), immediate(*value) });
             }
                 return;
@@ -1567,10 +1567,10 @@ namespace
                         _writer, integerWidthOf(type), DivisionResult::Remainder, a, second());
                 case Sequence::DivUnsignedConst:
                 case Sequence::RemUnsignedConst: {
-                    ISOLINE_INVARIANT(type == Type::I32); // only I32 rows name these sequences
+                    Require(type == Type::I32); // only I32 rows name these sequences
                     auto const plan =
                         machine::unsignedDivision32(static_cast<uint32_t>(*constantOf(operands[1])));
-                    ISOLINE_INVARIANT(plan.has_value()); // RhsNonZeroConst matched a nonzero divisor
+                    Require(plan.has_value()); // RhsNonZeroConst matched a nonzero divisor
                     return divideUnsignedByConstant(_writer,
                                                     *plan,
                                                     sequence == Sequence::DivUnsignedConst
