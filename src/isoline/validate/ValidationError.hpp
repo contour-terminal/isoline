@@ -145,6 +145,7 @@ enum class ValidationErrorKind : uint8_t
 {
     Invalid,             ///< Invalid under any limits: the spec's validation refuses it.
     ImplementationLimit, ///< Past a binary::DecodeLimits value: a module a raised limit may accept.
+    Unsupported,         ///< Valid, but of a proposal no engine of this build runs yet; no limit admits it.
 };
 
 /// One row of ValidationErrorTable: an error and the message the spec test suite expects for it.
@@ -242,7 +243,8 @@ inline constexpr auto ValidationErrorTable = std::to_array<ValidationErrorRow>({
     // UnvalidatedProposals); the spec suite has no such error.
     { .code = ValidationErrorCode::UnsupportedInstruction,
       .specMessage = "unsupported instruction of proposal",
-      .detail = MessageDetail::Proposal },
+      .detail = MessageDetail::Proposal,
+      .kind = ValidationErrorKind::Unsupported },
 });
 
 static_assert(
@@ -397,6 +399,15 @@ struct ValidationError
 {
     return ValidationErrorTable[static_cast<std::size_t>(code)].kind
            == ValidationErrorKind::ImplementationLimit;
+}
+
+/// Whether @p code refuses a valid module because no engine of this build runs its proposal yet
+/// (UnvalidatedProposals), not an invalid one and not one past a limit.
+/// @param code The error.
+/// @return Whether its row's kind is Unsupported.
+[[nodiscard]] constexpr bool isUnsupported(ValidationErrorCode code) noexcept
+{
+    return ValidationErrorTable[static_cast<std::size_t>(code)].kind == ValidationErrorKind::Unsupported;
 }
 
 /// The message the reference interpreter reports for @p error: its row's message, followed by what

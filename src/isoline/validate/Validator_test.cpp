@@ -529,6 +529,11 @@ TEST_CASE("Validator.implementationLimitsAreDistinguishable")
         INFO("error: " << row.specMessage);
         CHECK(isImplementationLimit(row.code)
               == (row.code == ValidationErrorCode::OperandStackLimitExceeded));
+        // A valid module of a proposal no engine runs yet is neither invalid nor past a limit.
+        auto const unsupported = row.code == ValidationErrorCode::UnsupportedInstruction;
+        CHECK(isoline::validate::isUnsupported(row.code) == unsupported);
+        CHECK((row.kind == isoline::validate::ValidationErrorKind::Invalid)
+              == (!unsupported && row.code != ValidationErrorCode::OperandStackLimitExceeded));
     }
     auto const two = validated(multiValueCalls(2), FeatureSet::wasm3());
     REQUIRE_FALSE(two.has_value());
