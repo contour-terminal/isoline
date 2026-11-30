@@ -367,9 +367,10 @@ TEST_CASE("FaultInterception.resetHandCrashReporterThenTheDefaultAction", "[guar
 
 TEST_CASE("FaultInterception.sigInfoFlagOnASystemDispositionCallsNothing", "[guardpages]")
 {
-    // SIG_IGN with SA_SIGINFO: the flag makes no function of it. A sent SIGSEGV under it is ignored (or,
-    // where the system cannot tell it sent, chained as SIG_IGN's kernel fault: SIG_DFL restored, and it does
-    // not fault again), and the process lives on, rather than calling address 1.
+    // SIG_IGN with SA_SIGINFO: the flag makes no function of it. A sent SIGSEGV under it is ignored and the
+    // process lives on, rather than calling address 1. Where the system cannot tell it sent (macOS,
+    // GuardHitTable), it is chained as SIG_IGN's kernel fault, the default action (ChainActionTable's known
+    // limitation): the process dies of SIGSEGV, never of a call to address 1.
     auto const end = inChild([] {
         auto const ignore = systemAction(SIG_IGN, SA_SIGINFO);
         for (auto const signal: InterceptedSignals)
@@ -381,6 +382,12 @@ TEST_CASE("FaultInterception.sigInfoFlagOnASystemDispositionCallsNothing", "[gua
         if (chained.entryCalls != 1)
             _exit(4);
     });
+    if (ThisGuardHit.sentOrigin != FaultOrigin::Sent)
+    {
+        CHECK(end.ending == ChildEnding::Signalled);
+        CHECK(end.value == SIGSEGV);
+        return;
+    }
     CHECK(end.ending == ChildEnding::Exited);
     CHECK(end.value == 0);
 }

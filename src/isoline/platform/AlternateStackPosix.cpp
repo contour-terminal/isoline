@@ -68,7 +68,10 @@ namespace
 
         [[nodiscard]] std::expected<void, int> disable() noexcept override
         {
+            // POSIX ignores the area of a disabling stack_t, but macOS refuses one smaller than MINSIGSTKSZ
+            // (ENOMEM) all the same: it is given the system's minimum.
             auto stack = stack_t {};
+            stack.ss_size = static_cast<std::size_t>(_minimumBytes);
             stack.ss_flags = SS_DISABLE;
             if (sigaltstack(&stack, nullptr) != 0)
                 return std::unexpected { errno }; // uncovered(sigaltstack-disable-refused)
