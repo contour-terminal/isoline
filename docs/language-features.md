@@ -690,6 +690,9 @@ and one that deletes a registered table's row, which must fail.
 - `text/InstructionReader.cpp`: `ConstantRows`, keyed by ImmediateKind, a subset; its rows name the file's literal parsers
 - `validate/Validator.cpp`: `ConstantTable`, keyed by Opcode, a subset: the constant instructions, read by the validator alone
 - `validate/Validator.cpp`: `LaneTable`, keyed by Opcode, a subset: the lane instructions, read by the validator alone
+- `validate/Validator.cpp`: `FixedReferenceTable`, keyed by Opcode, a subset: the GC instructions of a fixed type, read by the validator alone
+- `validate/Validator.cpp`: `ConversionTable`, keyed by Opcode, a subset: any.convert_extern and extern.convert_any, read by the validator alone
+- `validate/Validator.cpp`: `ReadTable`, keyed by Opcode, a subset: struct.get and array.get with their extending forms, read by the validator alone
 - `compiler/CodeDump.cpp`: `DisassemblerRows`, keyed by Architecture, one row per architecture with a disassembler; its rows name each one's entry point, which only the file's dump calls
 - `compiler/FeatureSupport.cpp`: `PositionFeatureTable`, indexed by Position, whose rows name the feature a module holding it needs; read by the file's feature check alone
 - `compiler/FeatureSupport.cpp`: `TypeFeatureTable`, keyed by ValueKind, a subset in the order checkValueType() tries them; read by the file's feature check alone

@@ -146,6 +146,19 @@ TEST_CASE("ErrorDetails.ValidationErrorCodeIsPinned", "[c-api]")
                     { 34, validate::ValidationErrorCode::FinalSupertype },
                     { 35, validate::ValidationErrorCode::SubtypeMismatch },
                     { 36, validate::ValidationErrorCode::SubtypeHierarchyTooDeep },
+                    { 37, validate::ValidationErrorCode::NonStructType },
+                    { 38, validate::ValidationErrorCode::NonArrayType },
+                    { 39, validate::ValidationErrorCode::UnknownField },
+                    { 40, validate::ValidationErrorCode::PackedField },
+                    { 41, validate::ValidationErrorCode::UnpackedField },
+                    { 42, validate::ValidationErrorCode::ImmutableField },
+                    { 43, validate::ValidationErrorCode::NonDefaultableField },
+                    { 44, validate::ValidationErrorCode::PackedArray },
+                    { 45, validate::ValidationErrorCode::UnpackedArray },
+                    { 46, validate::ValidationErrorCode::ImmutableArray },
+                    { 47, validate::ValidationErrorCode::NonDefaultableArray },
+                    { 48, validate::ValidationErrorCode::NonNumericArray },
+                    { 49, validate::ValidationErrorCode::ArrayTypesDoNotMatch },
                 }));
 }
 

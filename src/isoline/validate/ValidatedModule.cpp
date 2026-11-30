@@ -2,20 +2,25 @@
 #include <isoline/validate/ValidatedModule.hpp>
 
 #include <core/Assert.hpp>
+#include <core/Utils.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/Features.hpp>
 #include <isoline/binary/DecodeError.hpp>
 #include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/Module.hpp>
+#include <isoline/binary/Opcode.hpp>
 #include <isoline/validate/ValidationError.hpp>
 #include <isoline/validate/Validator.hpp>
 
@@ -41,6 +46,56 @@ namespace
                             + function.localCount + frame.maxOperands + frame.maxLabels + 1);
         }
         return costs;
+    }
+
+    /// The index of the first GC instruction of @p instructions, if they hold one.
+    [[nodiscard]] std::optional<uint32_t> firstGarbageCollectionInstruction(
+        std::span<binary::Instruction const> instructions) noexcept
+    {
+        auto const found = std::ranges::find_if(instructions, [](binary::Instruction const& instruction) {
+            return binary::opcodeInfo(instruction.opcode).proposal == Feature::GarbageCollection;
+        });
+        if (found == instructions.end())
+            return std::nullopt;
+        return static_cast<uint32_t>(found - instructions.begin());
+    }
+
+    /// Refuses a valid module that holds a GC instruction, in a body or a constant expression, which no
+    /// engine executes yet: UnsupportedGarbageCollection at the first body instruction, or outside every
+    /// body for a constant expression. P20 Task 11 evaluates GC's constant expressions, Task 12 gives the
+    /// reference interpreter GC and Task 15 the fast interpreter; this goes once they have.
+    /// @param module A module validateModule() accepted.
+    /// @return Nothing, or the refusal.
+    [[nodiscard]] std::expected<void, ValidationError> refuseGarbageCollectionInstructions(
+        binary::Module const& module)
+    {
+        auto const refusal = [](uint32_t function, uint32_t instruction) {
+            return std::unexpected { ValidationError {
+                ValidationErrorCode::UnsupportedGarbageCollection, function, instruction } };
+        };
+        auto const importedFunctions = static_cast<uint32_t>(
+            std::ranges::count(module.imports, binary::ExternKind::Func, &binary::Import::kind));
+        for (auto const [index, function]: core::views::enumerate(module.code))
+            if (auto const instruction = firstGarbageCollectionInstruction(function.body))
+                return refusal(importedFunctions + static_cast<uint32_t>(index), *instruction);
+        auto expressions = std::vector<std::span<binary::Instruction const>> {};
+        for (auto const& global: module.globals)
+            expressions.emplace_back(global.init);
+        for (auto const& table: module.tables)
+            expressions.emplace_back(table.init);
+        for (auto const& segment: module.elements)
+        {
+            expressions.emplace_back(segment.offset);
+            if (auto const* items = std::get_if<std::vector<binary::ConstExpr>>(&segment.items))
+                expressions.insert(expressions.end(), items->begin(), items->end());
+        }
+        for (auto const& segment: module.data)
+            expressions.emplace_back(segment.offset);
+        if (std::ranges::any_of(expressions, [](std::span<binary::Instruction const> expression) {
+                return firstGarbageCollectionInstruction(expression).has_value();
+            }))
+            return refusal(NoFunction, NoInstruction);
+        return {};
     }
 } // namespace
 
@@ -71,6 +126,8 @@ std::expected<std::shared_ptr<ValidatedModule const>, ModuleError> ValidatedModu
             auto shape = validateModule(module, features, limits, order);
             if (!shape)
                 return std::unexpected { ModuleError { std::move(shape.error()) } };
+            if (auto const executable = refuseGarbageCollectionInstructions(module); !executable)
+                return std::unexpected { ModuleError { executable.error() } };
             return std::make_shared<ValidatedModule const>(
                 Key {}, std::move(module), features, std::move(*shape));
         });

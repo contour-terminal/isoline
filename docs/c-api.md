@@ -287,6 +287,19 @@ Reported with `ISOLINE_ERROR_VALIDATION`.
 | 34 | `FinalSupertype` |
 | 35 | `SubtypeMismatch` |
 | 36 | `SubtypeHierarchyTooDeep` |
+| 37 | `NonStructType` |
+| 38 | `NonArrayType` |
+| 39 | `UnknownField` |
+| 40 | `PackedField` |
+| 41 | `UnpackedField` |
+| 42 | `ImmutableField` |
+| 43 | `NonDefaultableField` |
+| 44 | `PackedArray` |
+| 45 | `UnpackedArray` |
+| 46 | `ImmutableArray` |
+| 47 | `NonDefaultableArray` |
+| 48 | `NonNumericArray` |
+| 49 | `ArrayTypesDoNotMatch` |
 
 <a id="details-limit"></a>
 ### Details: Limit

@@ -61,10 +61,23 @@ enum class ValidationErrorCode : uint8_t
     FinalSupertype,
     SubtypeMismatch,
     SubtypeHierarchyTooDeep,
+    NonStructType,
+    NonArrayType,
+    UnknownField,
+    PackedField,
+    UnpackedField,
+    ImmutableField,
+    NonDefaultableField,
+    PackedArray,
+    UnpackedArray,
+    ImmutableArray,
+    NonDefaultableArray,
+    NonNumericArray,
+    ArrayTypesDoNotMatch,
 };
 
 /// The last ValidationErrorCode enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastValidationErrorCode = ValidationErrorCode::SubtypeHierarchyTooDeep;
+inline constexpr auto LastValidationErrorCode = ValidationErrorCode::ArrayTypesDoNotMatch;
 
 /// What the reference interpreter appends to an error's message.
 enum class MessageDetail : uint8_t
@@ -240,8 +253,9 @@ inline constexpr auto ValidationErrorTable = std::to_array<ValidationErrorRow>({
     { .code = ValidationErrorCode::NonFunctionType,
       .specMessage = "non-function type",
       .detail = MessageDetail::Index },
-    // GC, Isoline's own and temporary: an instruction the validator has no typing rule for yet. P20
-    // Task 5 retires the row.
+    // GC, Isoline's own and temporary: a valid module holding a GC instruction, which no engine executes
+    // yet; ValidatedModule::load() refuses it. P20 Tasks 11 (constant expressions), 12 (the reference
+    // interpreter) and 15 (the fast interpreter) give the engines GC, and the row goes once they have.
     { .code = ValidationErrorCode::UnsupportedGarbageCollection, .specMessage = "unsupported GC construct" },
     // GC: a sub type listing more than one supertype (the binary admits several, validation one).
     { .code = ValidationErrorCode::MultipleSupertypes, .specMessage = "multiple supertypes" },
@@ -265,6 +279,38 @@ inline constexpr auto ValidationErrorTable = std::to_array<ValidationErrorRow>({
     { .code = ValidationErrorCode::SubtypeHierarchyTooDeep,
       .specMessage = "sub type hierarchy too deep",
       .kind = ValidationErrorKind::ImplementationLimit },
+    // GC: a struct instruction's type index names a function or array type; the subject is the index.
+    { .code = ValidationErrorCode::NonStructType,
+      .specMessage = "non-structure type",
+      .detail = MessageDetail::Index },
+    // GC: an array instruction's type index names a function or struct type; the subject is the index.
+    { .code = ValidationErrorCode::NonArrayType,
+      .specMessage = "non-array type",
+      .detail = MessageDetail::Index },
+    // GC: a struct.get or struct.set field index past the struct's fields; the subject is the field index.
+    { .code = ValidationErrorCode::UnknownField,
+      .specMessage = "unknown field",
+      .detail = MessageDetail::Index },
+    // GC: struct.get of a packed field, which only struct.get_s and struct.get_u read.
+    { .code = ValidationErrorCode::PackedField, .specMessage = "field is packed" },
+    // GC: struct.get_s or struct.get_u of a field that is not packed.
+    { .code = ValidationErrorCode::UnpackedField, .specMessage = "field is unpacked" },
+    // GC: struct.set of an immutable field.
+    { .code = ValidationErrorCode::ImmutableField, .specMessage = "field is immutable" },
+    // GC: struct.new_default of a struct with a field of a non-null reference type.
+    { .code = ValidationErrorCode::NonDefaultableField, .specMessage = "field type is not defaultable" },
+    // GC: array.get of a packed array, which only array.get_s and array.get_u read.
+    { .code = ValidationErrorCode::PackedArray, .specMessage = "array is packed" },
+    // GC: array.get_s or array.get_u of an array that is not packed.
+    { .code = ValidationErrorCode::UnpackedArray, .specMessage = "array is unpacked" },
+    // GC: array.set, array.fill, array.copy, array.init_data or array.init_elem into an immutable array.
+    { .code = ValidationErrorCode::ImmutableArray, .specMessage = "array is immutable" },
+    // GC: array.new_default of an array of a non-null reference type.
+    { .code = ValidationErrorCode::NonDefaultableArray, .specMessage = "array type is not defaultable" },
+    // GC: array.new_data or array.init_data of an array of references, which bytes cannot make.
+    { .code = ValidationErrorCode::NonNumericArray, .specMessage = "array type is not numeric or vector" },
+    // GC: array.copy from an array whose elements do not match the destination's.
+    { .code = ValidationErrorCode::ArrayTypesDoNotMatch, .specMessage = "array types do not match" },
 });
 
 static_assert(

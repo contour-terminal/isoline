@@ -82,27 +82,16 @@ namespace
         return isHeapSubtype(sub.heap, super.heap, context);
     }
 
-    /// Whether a field or element stored as @p sub may stand where one stored as @p super is read:
-    /// packed types when equal, value types by subtyping.
-    [[nodiscard]] bool storageMatches(binary::StorageType const& sub,
-                                      binary::StorageType const& super,
-                                      ITypeContext const& context) noexcept
-    {
-        if (sub.packed != binary::PackedType::None || super.packed != binary::PackedType::None)
-            return sub.packed == super.packed;
-        return isSubtype(sub.value, super.value, context);
-    }
-
     /// Whether field @p sub matches field @p super: equal mutabilities, the storage types matching one
     /// way for an immutable field and both ways for a mutable one, which may be written through either.
     [[nodiscard]] bool fieldMatches(binary::FieldType const& sub,
                                     binary::FieldType const& super,
                                     ITypeContext const& context) noexcept
     {
-        if (sub.mutability != super.mutability || !storageMatches(sub.storage, super.storage, context))
+        if (sub.mutability != super.mutability || !isStorageSubtype(sub.storage, super.storage, context))
             return false;
         return sub.mutability == binary::Mutability::Const
-               || storageMatches(super.storage, sub.storage, context);
+               || isStorageSubtype(super.storage, sub.storage, context);
     }
 
     /// Whether composite type @p sub matches @p super, as valid.ml's match_comptype decides.
@@ -212,6 +201,15 @@ bool isEquivalent(ValueType first, ValueType second, ITypeContext const& context
     return first.heap.kind != AbstractHeapType::Concrete
            || (context.isConcreteSubtype(first.heap.typeIndex, second.heap.typeIndex)
                && context.isConcreteSubtype(second.heap.typeIndex, first.heap.typeIndex));
+}
+
+bool isStorageSubtype(binary::StorageType const& sub,
+                      binary::StorageType const& super,
+                      ITypeContext const& context) noexcept
+{
+    if (sub.packed != binary::PackedType::None || super.packed != binary::PackedType::None)
+        return sub.packed == super.packed;
+    return isSubtype(sub.value, super.value, context);
 }
 
 bool isAbstractSubtype(ValueType sub, ValueType super) noexcept

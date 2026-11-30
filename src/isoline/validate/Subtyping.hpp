@@ -329,6 +329,17 @@ class ModuleTypeContext final: public ITypeContext
                                 binary::ValueType second,
                                 ITypeContext const& context) noexcept;
 
+/// Whether a field or element stored as @p sub may stand where one stored as @p super is read, as
+/// valid.ml's match_storagetype decides: two packed types when equal, two value types by subtyping, and a
+/// packed type never with a value type.
+/// @param sub The storage type a field or element has.
+/// @param super The storage type required of it.
+/// @param context What their concrete type indices name.
+/// @return Whether @p sub matches @p super.
+[[nodiscard]] bool isStorageSubtype(binary::StorageType const& sub,
+                                    binary::StorageType const& super,
+                                    ITypeContext const& context) noexcept;
+
 /// As isSubtype() for two types that name no concrete type, which need no context.
 ///
 /// Precondition (checked): neither names a concrete type.

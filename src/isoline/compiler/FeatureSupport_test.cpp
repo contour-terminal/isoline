@@ -179,6 +179,26 @@ TEST_CASE("FeatureSupport.refusesAConcreteHeapInAnImportedGlobal")
     CHECK(checked.error() == unsupported(Feature::TypedFunctionReferences, std::nullopt));
 }
 
+TEST_CASE("FeatureSupport.refusesGarbageCollectionTypes")
+{
+    // A type only GC declares, though no instruction uses it: a struct, an array, a function type open to
+    // subtypes, and a final one declaring a supertype, whose call_indirect would need the subtype check.
+    auto const checkTypes = [](std::initializer_list<std::vector<uint8_t>> entries) {
+        auto builder = ModuleBuilder {};
+        for (auto const& entry: entries)
+            builder.typeEntry(entry);
+        return checkModule(*validated(builder));
+    };
+    auto const garbageCollection = std::unexpected { unsupported(Feature::GarbageCollection, std::nullopt) };
+    CHECK(checkTypes({ { 0x5F, 0x00 } }) == garbageCollection);                   // (struct)
+    CHECK(checkTypes({ { 0x5E, 0x7F, 0x00 } }) == garbageCollection);             // (array i32)
+    CHECK(checkTypes({ { 0x50, 0x00, 0x60, 0x00, 0x00 } }) == garbageCollection); // (sub (func))
+    CHECK(checkTypes({ { 0x50, 0x00, 0x60, 0x00, 0x00 }, { 0x4F, 0x01, 0x00, 0x60, 0x00, 0x00 } })
+          == garbageCollection); // (sub final 0 (func)) after its open supertype
+    // A final function type of no supertype, written as a sub type, is the MVP's.
+    CHECK(checkTypes({ { 0x4F, 0x00, 0x60, 0x00, 0x00 } }).has_value());
+}
+
 TEST_CASE("FeatureSupport.checksEveryTypePosition")
 {
     // One row per type position: each module uses a deferred feature there and nowhere else, so a

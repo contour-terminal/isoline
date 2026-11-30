@@ -321,6 +321,17 @@ struct StorageType
     auto operator<=>(StorageType const&) const = default;
 };
 
+/// The value type a field or element stored as @p storage is read and written as: a packed type's i32,
+/// any other its own value type (valid.ml's unpacked_storagetype).
+/// @param storage The storage type.
+/// @return Its unpacked value type.
+[[nodiscard]] constexpr ValueType unpackedType(StorageType const& storage) noexcept
+{
+    if (storage.packed != PackedType::None)
+        return I32;
+    return storage.value;
+}
+
 /// A struct field or an array element: its storage type and whether it can be assigned to.
 struct FieldType
 {
