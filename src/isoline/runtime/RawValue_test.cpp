@@ -56,8 +56,9 @@ constexpr Ref refOf(RefKind kind, AbstractHeapType heap, uint32_t address)
 }
 
 /// One sample per kind, the words written as literals: RefKind Null 0, Func 1, Extern 2, Exn 3 in bits 0
-/// to 7; the heap's kind, Func 0, Extern 1, Exn 2, NoFunc 3, NoExtern 4, NoExn 5, in bits 8 to 15; its type
-/// index in bits 32 to 63. A null is stored as its hierarchy's bottom, as every engine stores it.
+/// to 7; the heap's kind, Func 0, Extern 1, Exn 2, NoFunc 3, NoExtern 4, NoExn 5, in bits 8 to 15,
+/// Concrete's spelled by its enumerator (it moves as heaps are added before it); its type index in bits
+/// 32 to 63. A null is stored as its hierarchy's bottom, as every engine stores it.
 constexpr auto Samples = std::to_array<Sample>({
     { .value = I32 { .bits = 0xFFFF'FFFF },
       .type = isoline::binary::I32,

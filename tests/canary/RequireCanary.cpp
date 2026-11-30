@@ -282,6 +282,15 @@ void normalizeAnchorOutOfRange()
                  normalized.customs.size());
 }
 
+/// The function type past the type section: Module::funcType() requires an index below the type count.
+void moduleFuncTypeOutOfRange()
+{
+    auto module = isoline::binary::Module {};
+    module.types.push_back(isoline::binary::SubType {});
+    auto const& type = module.funcType(1);
+    std::println("binary::Module::funcType() past the last type returned ({} params)", type.params.size());
+}
+
 /// The function type of a struct type: Module::funcType() requires a func type at the index, and a
 /// struct's has none (Module.funcTypeOfStructIsRefused).
 void moduleFuncTypeOfStruct()

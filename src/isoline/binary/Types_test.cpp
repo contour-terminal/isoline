@@ -2,7 +2,9 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <cstdint>
 #include <variant>
+#include <vector>
 
 #include <isoline/binary/Types.hpp>
 #include <isoline/validate/Subtyping.hpp>
@@ -10,13 +12,18 @@
 using isoline::binary::AbstractHeapType;
 using isoline::binary::ArrayType;
 using isoline::binary::asFuncType;
+using isoline::binary::concreteRef;
 using isoline::binary::Finality;
+using isoline::binary::forEachTypeIndex;
 using isoline::binary::FuncType;
 using isoline::binary::I32;
+using isoline::binary::mapTypeIndices;
 using isoline::binary::Mutability;
+using isoline::binary::Nullable;
 using isoline::binary::PackedType;
 using isoline::binary::StructType;
 using isoline::binary::SubType;
+using isoline::binary::ValueType;
 
 namespace
 {
@@ -78,4 +85,96 @@ TEST_CASE("Types.asFuncTypeIsNullForStructAndArray")
 TEST_CASE("Types.heapTableHasEveryGcHeap")
 {
     STATIC_CHECK(heapTableHasEveryGarbageCollectionHeap());
+}
+
+namespace
+{
+
+/// A field storing @p value, mutable.
+isoline::binary::FieldType fieldOf(isoline::binary::ValueType value)
+{
+    return isoline::binary::FieldType { .storage = { .packed = PackedType::None, .value = value },
+                                        .mutability = Mutability::Var };
+}
+
+/// A packed i8 field whose unused value names type @p index: what a mapping must leave alone.
+isoline::binary::FieldType packedFieldNaming(uint32_t index)
+{
+    return isoline::binary::FieldType { .storage = { .packed = PackedType::I8,
+                                                     .value = concreteRef(index, Nullable::Yes) },
+                                        .mutability = Mutability::Const };
+}
+
+/// Maps every type index to itself plus 100.
+constexpr auto PlusHundred = [](uint32_t index) {
+    return index + 100;
+};
+
+} // namespace
+
+TEST_CASE("Types.mapTypeIndicesOfSubType")
+{
+    SECTION("supertype")
+    {
+        auto const mapped =
+            mapTypeIndices(SubType { .finality = Finality::Open, .supertype = 3 }, PlusHundred);
+        CHECK(mapped.supertype == 103);
+        CHECK(mapped.finality == Finality::Open);
+        CHECK_FALSE(mapTypeIndices(SubType {}, PlusHundred).supertype.has_value());
+    }
+    SECTION("function")
+    {
+        auto const mapped =
+            mapTypeIndices(SubType { .composite = FuncType { .params = { concreteRef(1, Nullable::No), I32 },
+                                                             .results = { concreteRef(2, Nullable::Yes) } } },
+                           PlusHundred);
+        REQUIRE(asFuncType(mapped) != nullptr);
+        CHECK(asFuncType(mapped)->params == std::vector<ValueType> { concreteRef(101, Nullable::No), I32 });
+        CHECK(asFuncType(mapped)->results == std::vector<ValueType> { concreteRef(102, Nullable::Yes) });
+    }
+    SECTION("struct")
+    {
+        auto const mapped = mapTypeIndices(
+            SubType { .composite = StructType { .fields = { fieldOf(concreteRef(4, Nullable::No)),
+                                                            packedFieldNaming(5),
+                                                            fieldOf(I32) } } },
+            PlusHundred);
+        auto const& fields = std::get<StructType>(mapped.composite).fields;
+        REQUIRE(fields.size() == 3);
+        CHECK(fields[0] == fieldOf(concreteRef(104, Nullable::No)));
+        CHECK(fields[1] == packedFieldNaming(5)); // packed: its value is unused, so never mapped
+        CHECK(fields[2] == fieldOf(I32));
+    }
+    SECTION("array")
+    {
+        auto const mapped = mapTypeIndices(
+            SubType { .composite = ArrayType { .element = fieldOf(concreteRef(6, Nullable::Yes)) } },
+            PlusHundred);
+        CHECK(std::get<ArrayType>(mapped.composite).element == fieldOf(concreteRef(106, Nullable::Yes)));
+        auto const packed = mapTypeIndices(
+            SubType { .composite = ArrayType { .element = packedFieldNaming(7) } }, PlusHundred);
+        CHECK(std::get<ArrayType>(packed.composite).element == packedFieldNaming(7));
+    }
+}
+
+TEST_CASE("Types.forEachTypeIndexOfSubType")
+{
+    auto const named = [](SubType const& type) {
+        auto indices = std::vector<uint32_t> {};
+        forEachTypeIndex(type, [&](uint32_t index) { indices.push_back(index); });
+        return indices;
+    };
+    CHECK(named(SubType {}).empty());
+    CHECK(named(SubType { .finality = Finality::Open,
+                          .supertype = 9,
+                          .composite = FuncType { .params = { concreteRef(1, Nullable::No), I32 },
+                                                  .results = { concreteRef(2, Nullable::Yes) } } })
+          == std::vector<uint32_t> { 9, 1, 2 });
+    CHECK(named(SubType { .composite = StructType { .fields = { fieldOf(concreteRef(4, Nullable::No)),
+                                                                packedFieldNaming(5),
+                                                                fieldOf(I32) } } })
+          == std::vector<uint32_t> { 4 });
+    CHECK(named(SubType { .composite = ArrayType { .element = fieldOf(concreteRef(6, Nullable::Yes)) } })
+          == std::vector<uint32_t> { 6 });
+    CHECK(named(SubType { .composite = ArrayType { .element = packedFieldNaming(7) } }).empty());
 }
