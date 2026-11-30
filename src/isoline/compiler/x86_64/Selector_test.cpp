@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -53,6 +54,7 @@ using isoline::compiler::x86_64::SelectionRowCount;
 using isoline::compiler::x86_64::SelectionRowId;
 using isoline::compiler::x86_64::SelectionTable;
 using isoline::compiler::x86_64::testing::AllFeatures;
+using isoline::compiler::x86_64::testing::findRun;
 using isoline::compiler::x86_64::testing::joined;
 using isoline::compiler::x86_64::testing::namesOf;
 using isoline::compiler::x86_64::testing::Optimization;
@@ -568,6 +570,39 @@ TEST_CASE("Selector.dividesByANonZeroConstantWithoutADivide")
         INFO(joined(zeroNames));
         CHECK(zero->statistics.hitsOf(row.divideRow) == 1);
         CHECK(std::ranges::contains(zeroNames, std::string_view { "Div32R" }));
+    }
+}
+
+TEST_CASE("Selector.twoAddressCopiesMoveTheWholeRegister")
+{
+    // A two-address I32 operation copies its first operand and rewrites the copy with a 32-bit form, which
+    // writes all 64 bits: the copy is mov r64, which the encoder leaves out where the allocator puts it onto
+    // its source (base64's mov r32, r32 before every 32-bit operation). Each emitter kind that copies.
+    auto const i32 = isoline::binary::I32;
+    struct Case
+    {
+        std::string_view name; ///< The operation.
+        Bytes body;            ///< Its function body.
+        std::string_view form; ///< The form that rewrites the copy.
+    };
+    using Names = std::vector<std::string_view>;
+    auto const cases = std::to_array<Case>({
+        { "i32.add of two locals", code({ localGet(0), localGet(1), { 0x6A, 0x1A } }), "Add32RR" },
+        { "i32.xor of a constant", code({ localGet(0), i32Const(-1), { 0x73, 0x1A } }), "Xor32RI8" },
+        { "i32.shl of a local", code({ localGet(0), localGet(1), { 0x74, 0x1A } }), "Shl32RCl" },
+        { "i32.shr_u of a constant", code({ localGet(0), i32Const(8), { 0x76, 0x1A } }), "Shr32RI8" },
+        { "i32.add of a load",
+          code({ localGet(0), localGet(1), memoryAccess(0x28, 0, 0), { 0x6A, 0x1A } }),
+          "Add32RM" },
+    });
+    for (auto const& row: cases)
+    {
+        INFO(row.name);
+        auto const selected = selectOf(moduleOf(i32, i32, row.body));
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(findRun(names, Names { "Mov64RR", row.form }).has_value());
+        CHECK_FALSE(findRun(names, Names { "Mov32RR", row.form }).has_value());
     }
 }
 

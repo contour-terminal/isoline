@@ -593,6 +593,18 @@ namespace
         }
 
         /// A General copy of @p value at @p width, for a two-address form.
+        /// A two-address operation's copy of its first operand, which the operation then rewrites whole: a
+        /// 32-bit form writes all 64 bits (zero-extended), so the copy moves the whole register (mov r64), and
+        /// one the allocator puts onto its source is left out (encodeFunction()).
+        [[nodiscard]] VirtualRegister twoAddressCopyOf(ValueId value)
+        {
+            auto const copy = _writer.general();
+            _writer.emit(Mnemonic::Mov64RR, { _writer.def(copy), _writer.use(registerOf(value)) });
+            return copy;
+        }
+
+        /// A copy of @p value of @p type in a register of its own: an I32's low 32 bits zero-extended (mov
+        /// r32), for a reader of the whole register.
         [[nodiscard]] VirtualRegister copyOf(ValueId value, Type type)
         {
             auto const copy = _writer.general();
@@ -874,13 +886,13 @@ namespace
                 define(index, materializeFloat(_writer, floatWidthOf(type), immediates[0]));
                 return;
             case EmitterKind::Binary: {
-                auto const result = copyOf(operands[0], type);
+                auto const result = twoAddressCopyOf(operands[0]);
                 _writer.emit(emitter.form, { _writer.useDef(result), _writer.use(registerOf(operands[1])) });
                 define(index, result);
             }
                 return;
             case EmitterKind::BinaryImmediate: {
-                auto const result = copyOf(operands[0], type);
+                auto const result = twoAddressCopyOf(operands[0]);
                 auto const value = immediateOperand(operands[1], type);
                 _writer.emit(fitsByte(value) ? emitter.alternate : emitter.form,
                              { _writer.useDef(result), immediate(value) });
@@ -888,7 +900,7 @@ namespace
             }
                 return;
             case EmitterKind::BinaryMemory: {
-                auto const result = copyOf(operands[0], type);
+                auto const result = twoAddressCopyOf(operands[0]);
                 _writer.emit(emitter.form, { _writer.useDef(result), foldedLoadAt(index, 1) });
                 define(index, result);
             }
@@ -911,13 +923,13 @@ namespace
             }
                 return;
             case EmitterKind::Shift: {
-                auto const result = copyOf(operands[0], type);
+                auto const result = twoAddressCopyOf(operands[0]);
                 _writer.emit(emitter.form, { _writer.useDef(result), _writer.use(registerOf(operands[1])) });
                 define(index, result);
             }
                 return;
             case EmitterKind::ShiftImmediate: {
-                auto const result = copyOf(operands[0], type);
+                auto const result = twoAddressCopyOf(operands[0]);
                 auto const mask = type == Type::I32 ? 31 : 63;
                 _writer.emit(
                     emitter.form,
