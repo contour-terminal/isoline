@@ -120,7 +120,10 @@ class ICodeExecutor
     /// ends; and reach guest code only from here.
     /// @param store The store holding it.
     /// @param function Its address.
-    /// @param args Its arguments, matching its parameter types.
+    /// @param args Its arguments, matching its parameter types, already in stored form: every null its
+    ///             hierarchy's bottom (isStoredForm()), as runtime::invokeChecked() makes them. A caller that
+    ///             bypasses invokeChecked() (a compiled engine's own entry, say) must normalize them first
+    ///             (normalizeNulls()).
     /// @param results Receives its results; sized to its result types.
     /// @return Nothing, or how execution ended abruptly: the trap, or the exception it threw and no
     ///         handler caught.

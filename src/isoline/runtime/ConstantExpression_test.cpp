@@ -243,8 +243,8 @@ TEST_CASE("ConstantExpression.vectorConstant")
 
 TEST_CASE("ConstantExpression.references")
 {
-    // ref.func names the instance's function by its store address; ref.null of an abstract heap is
-    // the null of that heap.
+    // ref.func names the instance's function by its store address; ref.null of any heap is the null of
+    // its hierarchy, stored as the bottom.
     auto fixture = Fixture { moduleWithGlobal(0) };
     auto const function =
         fixture.evaluate(ConstExpr { instruction(Opcode::RefFunc), instruction(Opcode::End) });
@@ -257,13 +257,13 @@ TEST_CASE("ConstantExpression.references")
     auto const value = fixture.evaluate(ConstExpr { null, instruction(Opcode::End) });
     REQUIRE(std::holds_alternative<Ref>(value));
     CHECK(std::get<Ref>(value).kind == RefKind::Null);
-    CHECK(std::get<Ref>(value).heap.kind == AbstractHeapType::Extern);
+    CHECK(std::get<Ref>(value).heap.kind == AbstractHeapType::NoExtern);
 }
 
-TEST_CASE("ConstantExpression.nullOfAConcreteTypeNamesItsTypeId")
+TEST_CASE("ConstantExpression.nullOfAConcreteTypeIsTheBottom")
 {
-    // Types 0 and 1 are equal, so they share TypeId 0, and type 2 gets TypeId 1: ref.null 2 names the
-    // TypeId, not the module's index.
+    // Types 0 and 1 are equal, so they share TypeId 0, and type 2 gets TypeId 1: ref.null 2 names neither
+    // the TypeId nor the module's index, but the bottom of its hierarchy, nofunc, with type index 0.
     auto builder = ModuleBuilder {};
     builder.type(FuncType {})
         .type(FuncType {})
@@ -276,6 +276,6 @@ TEST_CASE("ConstantExpression.nullOfAConcreteTypeNamesItsTypeId")
     auto const value = fixture.evaluate(ConstExpr { null, instruction(Opcode::End) });
     REQUIRE(std::holds_alternative<Ref>(value));
     CHECK(std::get<Ref>(value).kind == RefKind::Null);
-    CHECK(std::get<Ref>(value).heap.kind == AbstractHeapType::Concrete);
-    CHECK(std::get<Ref>(value).heap.typeIndex == 1);
+    CHECK(std::get<Ref>(value).heap.kind == AbstractHeapType::NoFunc);
+    CHECK(std::get<Ref>(value).heap.typeIndex == 0);
 }

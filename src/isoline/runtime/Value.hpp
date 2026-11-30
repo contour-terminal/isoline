@@ -11,6 +11,7 @@
 #include <variant>
 
 #include <isoline/binary/Types.hpp>
+#include <isoline/validate/Subtyping.hpp>
 
 namespace isoline::runtime
 {
@@ -95,14 +96,62 @@ enum class RefKind : uint8_t
 inline constexpr auto LastRefKind = RefKind::Exn;
 
 /// A reference value.
+///
+/// Every engine stores a null as the bottom of its hierarchy (bottomOf()): nofunc, noextern or noexn, with
+/// type index 0. A null's static type is erased at run time, so nothing but its hierarchy is kept of it, and
+/// a non-null reference's heap depends only on its kind: a reference is the same value whichever path made
+/// it.
 struct Ref
 {
     RefKind kind = RefKind::Null; ///< What it refers to.
-    binary::HeapType heap {};     ///< The heap it belongs to; a null reference keeps its type's heap.
+    binary::HeapType heap {};     ///< The heap it belongs to; a null's is its hierarchy's bottom.
     uint32_t address = 0;         ///< The referent's address; meaningful unless kind is Null.
 
     bool operator==(Ref const&) const = default;
 };
+
+/// The bottom of @p heap's hierarchy (validate::HeapTable's bottom column): the heap a null of @p heap is
+/// stored as.
+///
+/// A heap no enumerator names, which a host may claim, is given back as it is: checkValues() refuses it.
+/// @param heap Any heap.
+/// @return NoFunc, NoExtern or NoExn with type index 0; bot for bot, which belongs to no hierarchy; and
+///         @p heap itself when no enumerator names its kind.
+[[nodiscard]] constexpr binary::HeapType bottomOf(binary::HeapType heap) noexcept
+{
+    auto const index = static_cast<std::size_t>(heap.kind);
+    if (index >= validate::HeapTable.size())
+        return heap;
+    return binary::HeapType { .kind = validate::HeapTable[index].bottom, .typeIndex = 0 };
+}
+
+/// The null reference of @p heap's hierarchy, as every engine stores it: its heap the bottom (bottomOf()).
+/// @param heap Any heap of the hierarchy, as a type names it.
+/// @return The null reference.
+[[nodiscard]] constexpr Ref nullReference(binary::HeapType heap) noexcept
+{
+    return Ref { .kind = RefKind::Null, .heap = bottomOf(heap), .address = 0 };
+}
+
+/// Whether @p reference is in the form every engine stores: not null, or the null of its hierarchy's bottom
+/// with type index 0 and address 0 (nullReference()).
+/// @param reference Any reference.
+/// @return Whether it is stored as it is.
+[[nodiscard]] constexpr bool isStoredForm(Ref const& reference) noexcept
+{
+    return reference.kind != RefKind::Null || reference == nullReference(reference.heap);
+}
+
+/// @p reference as every engine stores it: a null as its hierarchy's bottom (nullReference()), anything else
+/// as it is. What a reference from a host becomes on entry.
+/// @param reference Any reference.
+/// @return Its stored form.
+[[nodiscard]] constexpr Ref normalizedNull(Ref const& reference) noexcept
+{
+    if (reference.kind == RefKind::Null)
+        return nullReference(reference.heap);
+    return reference;
+}
 
 /// A WebAssembly value.
 using Value = std::variant<I32, I64, F32, F64, V128, Ref>;
@@ -144,7 +193,8 @@ using Value = std::variant<I32, I64, F32, F64, V128, Ref>;
     return std::ranges::equal(values, types, {}, kindOf, &binary::ValueType::kind);
 }
 
-/// The value a local or a table slot of @p type starts with: zero, or the null reference.
+/// The value a local or a table slot of @p type starts with: zero, or the null reference of its hierarchy
+/// (nullReference()).
 /// @param type The value's type.
 /// @return Its default value.
 [[nodiscard]] constexpr Value defaultValue(binary::ValueType const& type) noexcept
@@ -158,7 +208,27 @@ using Value = std::variant<I32, I64, F32, F64, V128, Ref>;
         case binary::ValueKind::V128: return V128 {};
         case binary::ValueKind::Ref: break;
     }
-    return Ref { .kind = RefKind::Null, .heap = type.heap, .address = 0 };
+    return nullReference(type.heap);
+}
+
+/// Whether @p value is in the form every engine stores: a number or a vector, or a reference isStoredForm()
+/// accepts.
+/// @param value Any value.
+/// @return Whether it is stored as it is.
+[[nodiscard]] constexpr bool isStoredForm(Value const& value) noexcept
+{
+    auto const* const reference = std::get_if<Ref>(&value);
+    return reference == nullptr || isStoredForm(*reference);
+}
+
+/// Makes every null reference of @p values its hierarchy's bottom (normalizedNull()), in place: what values
+/// from a host become on entry, once checkValues() accepted them.
+/// @param values Any values.
+constexpr void normalizeNulls(std::span<Value> values) noexcept
+{
+    for (auto& value: values)
+        if (auto* const reference = std::get_if<Ref>(&value))
+            *reference = normalizedNull(*reference);
 }
 
 } // namespace isoline::runtime

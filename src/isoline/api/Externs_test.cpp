@@ -222,10 +222,10 @@ Ref externRef(uint32_t address)
     return Ref { .kind = RefKind::Extern, .heap = { .kind = AbstractHeapType::Extern }, .address = address };
 }
 
-/// The null funcref.
+/// The null funcref, as every engine stores it: its hierarchy's bottom, nofunc.
 Ref nullFunc()
 {
-    return Ref { .kind = RefKind::Null, .heap = { .kind = AbstractHeapType::Func }, .address = 0 };
+    return Ref { .kind = RefKind::Null, .heap = { .kind = AbstractHeapType::NoFunc }, .address = 0 };
 }
 
 } // namespace

@@ -74,6 +74,23 @@ TEST_CASE("SpecCheck.referencesCompareByReferent")
     CHECK_FALSE(matches(pattern(Pattern::AnyFunctionRef), nullFunc));
 }
 
+TEST_CASE("SpecCheck.nullMatchesByHierarchy")
+{
+    // Every engine stores a null as its hierarchy's bottom, so the suite's ref.null func, extern or exn must
+    // match an actual nofunc, noextern or noexn, and nothing of another hierarchy.
+    using isoline::binary::AbstractHeapType;
+    auto const nullOf = [](AbstractHeapType heap) {
+        return Ref { .kind = RefKind::Null, .heap = { .kind = heap }, .address = 0 };
+    };
+    CHECK(matches(exactly(nullOf(AbstractHeapType::Func)), nullOf(AbstractHeapType::NoFunc)));
+    CHECK(matches(exactly(nullOf(AbstractHeapType::Extern)), nullOf(AbstractHeapType::NoExtern)));
+    CHECK(matches(exactly(nullOf(AbstractHeapType::Exn)), nullOf(AbstractHeapType::NoExn)));
+    CHECK(matches(pattern(Pattern::AnyNullRef), nullOf(AbstractHeapType::NoFunc)));
+    CHECK_FALSE(matches(exactly(nullOf(AbstractHeapType::Extern)), nullOf(AbstractHeapType::NoFunc)));
+    CHECK_FALSE(matches(exactly(nullOf(AbstractHeapType::Func)), nullOf(AbstractHeapType::NoExtern)));
+    CHECK_FALSE(matches(exactly(nullOf(AbstractHeapType::Exn)), nullOf(AbstractHeapType::NoFunc)));
+}
+
 TEST_CASE("SpecCheck.canonicalNan")
 {
     CHECK(matches(pattern(Pattern::CanonicalNan32), F32 { 0x7fc0'0000 }));

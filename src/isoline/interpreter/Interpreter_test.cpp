@@ -743,11 +743,11 @@ TEST_CASE("Interpreter.runsTheDispatchItWasMadeFor")
     }
 }
 
-TEST_CASE("Interpreter.nullLocalsNameTheRunningInstancesTypes")
+TEST_CASE("Interpreter.nullLocalsAreTheirBottom")
 {
     // Type 1 repeats type 0, so the store interns both as one TypeId and type index 1 is not its TypeId: a
-    // (ref null 1) local starts as the null of that TypeId, which a code shared by every store cannot bake
-    // in.
+    // (ref null 1) local still starts as nofunc, which names neither, so code shared by every store holds it
+    // as it is.
     auto const engine = interpreterOfEachDispatch();
     auto const concrete =
         ValueType { .kind = ValueKind::Ref,
@@ -764,9 +764,8 @@ TEST_CASE("Interpreter.nullLocalsNameTheRunningInstancesTypes")
     auto const result = harness.result(0);
     CHECK(result == reference.result(0));
     CHECK(result
-          == Value { Ref { .kind = RefKind::Null,
-                           .heap = HeapType { .kind = AbstractHeapType::Concrete, .typeIndex = typeId },
-                           .address = 0 } });
+          == Value { Ref {
+              .kind = RefKind::Null, .heap = HeapType { .kind = AbstractHeapType::NoFunc }, .address = 0 } });
 }
 
 TEST_CASE("Interpreter.brTableTakesTheDefaultPastTheLabels")

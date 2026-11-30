@@ -367,6 +367,7 @@ if(ISOLINE_TESTING)
         "FixedText"
         "FloatEnvironment"
         "HeapMemoryAllocator"
+        "HostBoundary|interpreter"
         "HostCall"
         "HostFunction"
         "Imports"
@@ -384,6 +385,7 @@ if(ISOLINE_TESTING)
         "Module"
         "ModuleEquality"
         "NameSection"
+        "NullNormalization|interpreter"
         "Numerics"
         "Opcode"
         "OpcodeNames"
@@ -412,6 +414,7 @@ if(ISOLINE_TESTING)
         "Validator"
         "Value"
         "ValueCheck"
+        "ValueWords"
         "Version")
     set(isolineTestAreaNames)
     foreach(row IN LISTS isolineTestAreas)

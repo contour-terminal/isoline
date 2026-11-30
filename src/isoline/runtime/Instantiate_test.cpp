@@ -790,8 +790,11 @@ TEST_CASE("Value.defaults")
     CHECK(defaultValue(isoline::binary::F64) == Value { isoline::runtime::F64 {} });
     CHECK(defaultValue(isoline::binary::V128) == Value { isoline::runtime::V128 {} });
     CHECK(isoline::runtime::V128 { .lanes = { 1, 2 } } != isoline::runtime::V128 { .lanes = { 1, 3 } });
+    // A reference's default is the null of its hierarchy, stored as the bottom.
     CHECK(defaultValue(isoline::binary::ExternRef)
-          == Value { Ref { .kind = RefKind::Null, .heap = isoline::binary::ExternRef.heap, .address = 0 } });
+          == Value { Ref { .kind = RefKind::Null,
+                           .heap = { .kind = isoline::binary::AbstractHeapType::NoExtern },
+                           .address = 0 } });
 }
 
 TEST_CASE("Trap.specMessages")

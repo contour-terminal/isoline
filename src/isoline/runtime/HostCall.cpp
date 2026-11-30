@@ -40,6 +40,10 @@ std::expected<void, Abrupt> callHostFunction(Store& store,
     store.releaseFrame(cost);
     if (auto const polled = store.poll(PollSite::HostReturn); !polled)
         return std::unexpected { Abrupt { polled.error() } };
+    // A host's null result enters as its hierarchy's bottom, as every engine stores it: checked first, so
+    // its heap is one checkValues() accepts.
+    if (done)
+        normalizeNulls(results);
     return done;
 }
 

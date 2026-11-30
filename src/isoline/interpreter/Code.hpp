@@ -435,14 +435,14 @@ enum class LocalInit : uint8_t
 /// One run of a function's declared locals, all initialized alike when a frame is entered.
 ///
 /// Derived from the module's run-length local declarations, so a function has O(declarations) runs.
-/// The heap is the module's: a concrete heap names a type index of the module, which frame entry maps
-/// through the running instance (nullSlots()), never a TypeId baked into code shared by every store.
+/// A Null run's heap is the bottom of its locals' hierarchy (runtime::bottomOf()), which names no type, so
+/// code shared by every store holds it as it is (nullSlots()).
 struct LocalInitRun
 {
     uint32_t slotBase = 0;            ///< The run's first slot.
     uint32_t slotCount = 0;           ///< The slots it covers; two per local for a Null run.
     LocalInit kind = LocalInit::Zero; ///< What its slots start as.
-    binary::HeapType heap {};         ///< The null's heap, as the module names it; Null runs only.
+    binary::HeapType heap {};         ///< The bottom of the nulls' hierarchy; Null runs only.
 };
 
 /// The most code words lowering emits per decoded body unit (bodyUnits()), amortized over the function.

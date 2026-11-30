@@ -82,9 +82,7 @@ TEST_CASE("SlotCodec.roundTripsEveryValueKind")
         F32 { 0x7FA0'0001 },
         F64 { 0x8000'0000'0000'0000 },
         V128 { .lanes = { 1, 2 } },
-        Ref { .kind = RefKind::Null,
-              .heap = { .kind = AbstractHeapType::Concrete, .typeIndex = 0xDEAD'BEEF },
-              .address = 0 },
+        Ref { .kind = RefKind::Null, .heap = { .kind = AbstractHeapType::NoFunc }, .address = 0 },
         Ref { .kind = RefKind::Func, .heap = { .kind = AbstractHeapType::Func }, .address = 7 },
         Ref { .kind = RefKind::Func,
               .heap = { .kind = AbstractHeapType::Concrete, .typeIndex = 0xFFFF'FFFF },
@@ -123,22 +121,18 @@ TEST_CASE("SlotCodec.narrowValuesAreZeroExtended")
     CHECK(slotsOf(F32 { 0xFFC0'0000 })[0] == 0x0000'0000'FFC0'0000);
 }
 
-TEST_CASE("SlotCodec.nullSlotsMapConcreteHeapsThroughTheInstance")
+TEST_CASE("SlotCodec.nullSlotsAreTheBottom")
 {
-    // A local's null keeps its own heap. A concrete heap names the module's type index, which the
-    // instance's types map to the store's TypeId: two instances of one module may map it differently.
-    auto const instanceTypes = std::to_array<uint32_t>({ 10, 11, 10 });
+    // A null's slots are its hierarchy's bottom, with type index 0, whichever heap of the hierarchy names it:
+    // a concrete type, which no instance needs to map, as much as an abstract heap.
     auto const concrete = HeapType { .kind = AbstractHeapType::Concrete, .typeIndex = 2 };
-    auto const mapped = loadValue(binary::concreteRef(10, Nullable::Yes), nullSlots(concrete, instanceTypes));
-    CHECK(mapped
-          == Value { Ref { .kind = RefKind::Null,
-                           .heap = { .kind = AbstractHeapType::Concrete, .typeIndex = 10 },
-                           .address = 0 } });
-
-    // An abstract heap names no type index, so it maps to itself.
-    auto const abstract = HeapType { .kind = AbstractHeapType::Extern };
-    CHECK(loadValue(binary::ExternRef, nullSlots(abstract, instanceTypes))
-          == Value { Ref { .kind = RefKind::Null, .heap = abstract, .address = 0 } });
+    CHECK(loadValue(binary::concreteRef(10, Nullable::Yes), nullSlots(concrete))
+          == Value {
+              Ref { .kind = RefKind::Null, .heap = { .kind = AbstractHeapType::NoFunc }, .address = 0 } });
+    CHECK(loadValue(binary::ExternRef, nullSlots(HeapType { .kind = AbstractHeapType::Extern }))
+          == Value {
+              Ref { .kind = RefKind::Null, .heap = { .kind = AbstractHeapType::NoExtern }, .address = 0 } });
+    CHECK(nullSlots(concrete) == nullSlots(HeapType { .kind = AbstractHeapType::NoFunc }));
 }
 
 // The contract tests below end the process at a failed Require, so they are hidden from the unit run:
@@ -159,12 +153,4 @@ TEST_CASE("Contract.SlotCodec.loadFromItsWidth", "[.contract]")
     auto const slots = std::array<Slot, 1> {};
     std::ignore = loadValue(binary::FuncRef, slots);
     FAIL("SURVIVED: a reference was loaded from one slot");
-}
-
-TEST_CASE("Contract.SlotCodec.nullHeapIsTheInstances", "[.contract]")
-{
-    isoline::runtime::testing::endAtContractViolation();
-    auto const instanceTypes = std::to_array<uint32_t>({ 10 });
-    std::ignore = nullSlots(HeapType { .kind = AbstractHeapType::Concrete, .typeIndex = 1 }, instanceTypes);
-    FAIL("SURVIVED: a concrete heap outside the instance's types was mapped");
 }

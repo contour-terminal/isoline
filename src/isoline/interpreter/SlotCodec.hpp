@@ -99,18 +99,13 @@ void storeValue(runtime::Value const& value, std::span<Slot> slots) noexcept;
 /// @param slots Its two slots.
 void storeReference(runtime::Ref const& reference, std::span<Slot, 2> slots) noexcept;
 
-/// The slots of the null reference of @p moduleHeap, as the module names the heap, in an instance whose
-/// type section maps to @p instanceTypes: how a reference local starts, and what ref.null makes.
+/// The slots of the null reference of @p heap's hierarchy, stored as its bottom (runtime::nullReference()):
+/// how a reference local starts, and what ref.null makes.
 ///
-/// A concrete heap names a type index of its module, which each instance maps to its store's TypeId;
-/// lowered code is shared by every instance of a module in every store, so it keeps the module's index
-/// and the null is made through the running instance. An abstract heap maps to itself.
-///
-/// Precondition (checked): a concrete heap's type index is an index of @p instanceTypes.
-/// @param moduleHeap The null's heap, as its module names it.
-/// @param instanceTypes The running instance's TypeIds, by the module's type index.
+/// The bottom names no type index, so lowered code, which every instance of a module in every store shares,
+/// holds it as it is: no instance maps it.
+/// @param heap Any heap of the null's hierarchy; lowering passes the bottom.
 /// @return The null reference's two slots.
-[[nodiscard]] std::array<Slot, 2> nullSlots(binary::HeapType moduleHeap,
-                                            std::span<uint32_t const> instanceTypes) noexcept;
+[[nodiscard]] std::array<Slot, 2> nullSlots(binary::HeapType heap) noexcept;
 
 } // namespace isoline::interpreter

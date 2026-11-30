@@ -1428,8 +1428,8 @@ template <OperationId Id>
     }
     else if constexpr (Id == OperationId::RefNull)
     {
-        // A concrete heap names a type of the module, which the running instance maps to its store's TypeId.
-        auto const null = nullSlots(heapOf(immediateOperand<Id, 0>(pc)), state.context->instance->types);
+        // The immediate is the bottom of the null's hierarchy, which names no type (lowerRefNull()).
+        auto const null = nullSlots(heapOf(immediateOperand<Id, 0>(pc)));
         std::ranges::copy(null, fp + slotOperand<0>(pc));
         return next<Id>(state);
     }

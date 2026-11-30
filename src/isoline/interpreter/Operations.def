@@ -218,8 +218,8 @@ ISOLINE_INTERPRETER_OPERATION(TableGet, "table.get", Special, 2, 1, Variable, Un
 ISOLINE_INTERPRETER_OPERATION(TableSet, "table.set", Special, 2, 1, Variable, Unforwardable)
 ISOLINE_INTERPRETER_OPERATION(TableSize, "table.size", Special, 1, 1, Variable, Unforwardable)
 ISOLINE_INTERPRETER_OPERATION(TableGrow, "table.grow", Special, 3, 1, Variable, Unforwardable)
-// ref.null: the destination slot and the heap as the module names it (heapWord()), which the running
-// instance maps to its store's TypeId (nullSlots()). ref.func: the destination slot and the function's index.
+// ref.null: the destination slot and the bottom of the null's hierarchy (heapWord()), which names no type
+// (nullSlots()). ref.func: the destination slot and the function's index.
 ISOLINE_INTERPRETER_OPERATION(RefNull, "ref.null", Special, 1, 1, Variable, Unforwardable)
 ISOLINE_INTERPRETER_OPERATION(RefFunc, "ref.func", Special, 1, 1, Variable, Unforwardable)
 // ref.is_null: the destination slot and the reference's. ref.as_non_null: the destination slots and the

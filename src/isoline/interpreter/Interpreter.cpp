@@ -840,7 +840,7 @@ class Invocation final: public runtime::IExceptionRoots
                                   .returnPc = returnPc,
                                   .chunk = chunk });
         ++_interpreter->_depth;
-        initializeLocals(*callee.instance, function, fp);
+        initializeLocals(function, fp);
         _context.instance = callee.instance;
         _context.code = function.code.data();
         return fp;
@@ -925,10 +925,8 @@ class Invocation final: public runtime::IExceptionRoots
     }
 
     /// Sets @p function's declared locals to their defaults: a Zero run's slots to zero, a Null run's
-    /// pairs to the null of its heap, which nullSlots() maps through @p instance's TypeIds once per run.
-    ISOLINE_INTERPRETER_BODY static void initializeLocals(ModuleInstance const& instance,
-                                                          LoweredFunction const& function,
-                                                          Slot* fp)
+    /// pairs to the null of its heap, a bottom (nullSlots()).
+    ISOLINE_INTERPRETER_BODY static void initializeLocals(LoweredFunction const& function, Slot* fp)
     {
         for (auto const& run: function.localInit)
         {
@@ -936,7 +934,7 @@ class Invocation final: public runtime::IExceptionRoots
             switch (run.kind)
             {
                 case LocalInit::Zero: zeroSlots(slots); break;
-                case LocalInit::Null: fillPairs(slots, nullSlots(run.heap, instance.types)); break;
+                case LocalInit::Null: fillPairs(slots, nullSlots(run.heap)); break;
             }
         }
     }

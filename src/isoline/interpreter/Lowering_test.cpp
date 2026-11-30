@@ -596,7 +596,7 @@ TEST_CASE("Lowering.carriesTheFrameCost")
     }
 }
 
-TEST_CASE("Lowering.refLocalsStartAsTypedNull")
+TEST_CASE("Lowering.refLocalsStartAsTheirBottom")
 {
     auto const concrete =
         ValueType { .kind = ValueKind::Ref,
@@ -613,17 +613,16 @@ TEST_CASE("Lowering.refLocalsStartAsTypedNull")
                                                        binary::F64 },
                                                      {})));
     auto const& runs = module->functions()[0].localInit;
-    // Adjacent locals that start alike share a run; each reference heap its own.
+    // Adjacent locals that start alike share a run; each reference hierarchy its own, so a concrete function
+    // type's nulls and funcref's are one run of nofunc.
     auto const expected = std::to_array<std::tuple<uint32_t, uint32_t, LocalInit, ValueType>>({
         { 1, 1, LocalInit::Zero, binary::I32 },
-        { 2, 2, LocalInit::Null, concrete },
-        { 4, 4, LocalInit::Null, binary::FuncRef },
+        { 2, 6, LocalInit::Null, concrete },
         { 8, 2, LocalInit::Null, binary::ExternRef },
         { 10, 2, LocalInit::Null, binary::ExnRef },
         { 12, 3, LocalInit::Zero, binary::V128 },
     });
     REQUIRE(runs.size() == expected.size());
-    auto const instanceTypes = std::to_array<uint32_t>({ 0 });
     for (auto const index: std::views::iota(std::size_t { 0 }, expected.size()))
     {
         auto const& [slotBase, slotCount, kind, type] = expected[index];
@@ -632,10 +631,12 @@ TEST_CASE("Lowering.refLocalsStartAsTypedNull")
         CHECK(runs[index].kind == kind);
         if (kind == LocalInit::Null)
         {
-            auto const slots = nullSlots(runs[index].heap, instanceTypes);
-            auto const value = isoline::interpreter::loadValue(type, slots);
+            // A run's heap is its locals' bottom, and its null that bottom's.
+            CHECK(runs[index].heap == runtime::bottomOf(type.heap));
+            auto const value = isoline::interpreter::loadValue(type, nullSlots(runs[index].heap));
             CHECK(value
-                  == runtime::Value { runtime::Ref { .kind = runtime::RefKind::Null, .heap = type.heap } });
+                  == runtime::Value { runtime::Ref { .kind = runtime::RefKind::Null,
+                                                     .heap = runtime::bottomOf(type.heap) } });
         }
     }
 }

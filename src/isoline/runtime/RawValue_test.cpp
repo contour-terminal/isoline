@@ -53,8 +53,8 @@ constexpr Ref refOf(RefKind kind, AbstractHeapType heap, uint32_t address)
 }
 
 /// One sample per kind, the words written as literals: RefKind Null 0, Func 1, Extern 2, Exn 3 in bits 0
-/// to 7; the heap's kind, Func 0, Extern 1, Exn 2, Concrete 7, in bits 8 to 15; its type index in bits 32
-/// to 63.
+/// to 7; the heap's kind, Func 0, Extern 1, Exn 2, NoFunc 3, NoExtern 4, NoExn 5, in bits 8 to 15; its type
+/// index in bits 32 to 63. A null is stored as its hierarchy's bottom, as every engine stores it.
 constexpr auto Samples = std::to_array<Sample>({
     { .value = I32 { .bits = 0xFFFF'FFFF },
       .type = isoline::binary::I32,
@@ -69,12 +69,12 @@ constexpr auto Samples = std::to_array<Sample>({
     { .value = V128 { .lanes = { 0x0706'0504'0302'0100, 0x0F0E'0D0C'0B0A'0908 } },
       .type = isoline::binary::V128,
       .words = { 0x0706'0504'0302'0100, 0x0F0E'0D0C'0B0A'0908 } },
-    { .value = refOf(RefKind::Null, AbstractHeapType::Func, 0),
+    { .value = refOf(RefKind::Null, AbstractHeapType::NoFunc, 0),
       .type = isoline::binary::FuncRef,
-      .words = { 0x0000, 0 } },
-    { .value = refOf(RefKind::Null, AbstractHeapType::Extern, 0),
+      .words = { 0x0300, 0 } },
+    { .value = refOf(RefKind::Null, AbstractHeapType::NoExtern, 0),
       .type = isoline::binary::ExternRef,
-      .words = { 0x0100, 0 } },
+      .words = { 0x0400, 0 } },
     { .value = refOf(RefKind::Func, AbstractHeapType::Func, 7),
       .type = isoline::binary::FuncRef,
       .words = { 0x0001, 7 } },
@@ -84,11 +84,14 @@ constexpr auto Samples = std::to_array<Sample>({
     { .value = refOf(RefKind::Exn, AbstractHeapType::Exn, 5),
       .type = isoline::binary::ExnRef,
       .words = { 0x0203, 5 } },
-    { .value = Ref { .kind = RefKind::Null,
+    { .value = refOf(RefKind::Null, AbstractHeapType::NoExn, 0),
+      .type = isoline::binary::ExnRef,
+      .words = { 0x0500, 0 } },
+    { .value = Ref { .kind = RefKind::Func,
                      .heap = { .kind = AbstractHeapType::Concrete, .typeIndex = 0x1234'5678 },
-                     .address = 0 },
+                     .address = 4 },
       .type = isoline::binary::FuncRef,
-      .words = { 0x1234'5678'0000'0700, 0 } },
+      .words = { 0x1234'5678'0000'0701, 4 } },
 });
 
 } // namespace
@@ -215,7 +218,8 @@ TEST_CASE("RawValue.globalCellsHoldTheirValue")
         .type = { .type = isoline::binary::ExternRef, .mutability = isoline::binary::Mutability::Var },
         .cell = encodeValue(refOf(RefKind::Null, AbstractHeapType::Extern, 0)),
     };
-    CHECK(global.value() == Value { refOf(RefKind::Null, AbstractHeapType::Extern, 0) });
+    // A null is stored as its hierarchy's bottom.
+    CHECK(global.value() == Value { refOf(RefKind::Null, AbstractHeapType::NoExtern, 0) });
     global.assign(refOf(RefKind::Extern, AbstractHeapType::Extern, 9));
     CHECK(global.cell == RawValue { .words = { 0x0102, 9 } });
     CHECK(global.value() == Value { refOf(RefKind::Extern, AbstractHeapType::Extern, 9) });
