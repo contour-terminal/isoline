@@ -3,8 +3,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory_resource>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -17,6 +19,7 @@
 #include <isoline/compiler/registerallocation/testing/AssignmentChecker.hpp>
 #include <isoline/compiler/testing/AllocationArena.hpp>
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
+#include <isoline/compiler/x86_64/Disassembler.hpp>
 #include <isoline/compiler/x86_64/Instructions.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
@@ -162,6 +165,69 @@ TEST_CASE("Target.encodesAJumpFromTheLastBlockOfTheLayout")
     auto const trace = isoline::compiler::x86_64::testing::encodedOf(*selected);
     CHECK(std::ranges::any_of(
         trace, [](auto const& entry) { return entry.mnemonic == isoline::compiler::x86_64::Mnemonic::Jmp; }));
+}
+
+TEST_CASE("Target.fallsThroughBlocksThatEmitNothing")
+{
+    // An if whose then-arm stores, in a loop: the arm jumps to the join past the block of the other edge,
+    // whose moves resolved to none and which emits nothing. The arm falls through instead: no jump lands on
+    // the instruction right after it.
+    auto builder = isoline::compiler::translation::testing::ModuleBuilder {};
+    builder.type(isoline::binary::FuncType { .params = { isoline::binary::I32 }, .results = {} });
+    builder.memory(isoline::binary::Limits { .min = 1, .max = std::nullopt });
+    builder.function(
+        0, { isoline::binary::I32 }, { 0x03, 0x40,                                     // loop
+                                       0x02, 0x40,                                     //   block
+                                       0x20, 0x00, 0x28, 0x02, 0x00, 0x41, 0x09, 0x4B, //     i32.load p > 9
+                                       0x0D, 0x00,                                     //     br_if 0
+                                       0x20, 0x00, 0x41, 0x01, 0x36, 0x02, 0x00,       //     i32.store p 1
+                                       0x0B,                                           //   end
+                                       0x20, 0x00, 0x41, 0x01, 0x6B, 0x22, 0x00,       //   p = p - 1
+                                       0x0D, 0x00,                                     //   br_if 0 (while p)
+                                       0x0B });
+    auto selected = selectOf(builder);
+    auto& memory = selected->translated->memory;
+    auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
+    auto const frame =
+        isoline::compiler::registerallocation::LinearScanAllocator {
+            isoline::compiler::CompileLimits {}
+        }.allocate(*selected->function,
+                   *selected->target,
+                   selected->translated->module->frameCost(0),
+                   isoline::compiler::x86_64::testing::neverInterrupted,
+                   *allocationArena);
+    REQUIRE(frame.has_value());
+    auto buffer = CodeBuffer { memory };
+    auto const functions = std::vector<CodeLabel> { buffer.createLabel(), buffer.createLabel() };
+    auto const labels = ModuleLabels { .functions = functions, .trapExit = buffer.createLabel() };
+    // The module's labels before the function, so that only its own jumps can land right after themselves.
+    for (auto const label: functions)
+        buffer.bind(label);
+    buffer.bind(labels.trapExit);
+    REQUIRE(selected->target
+                ->encode(*selected->function,
+                         *frame,
+                         labels,
+                         buffer,
+                         isoline::compiler::x86_64::testing::neverInterrupted)
+                .has_value());
+    REQUIRE(buffer.resolve().has_value());
+    auto const bytes = buffer.bytes();
+    auto jumps = 0;
+    auto offset = std::size_t { 0 };
+    while (offset < bytes.size())
+    {
+        auto const decoded = isoline::compiler::x86_64::decodeInstruction(bytes.subspan(offset));
+        REQUIRE(decoded.has_value());
+        if (decoded->mnemonic == isoline::compiler::x86_64::Mnemonic::Jmp)
+        {
+            ++jumps;
+            INFO("jmp at " << offset);
+            CHECK(decoded->relative != 0);
+        }
+        offset += decoded->length;
+    }
+    CHECK(jumps > 0);
 }
 
 TEST_CASE("Target.selectsThroughItsSelector")

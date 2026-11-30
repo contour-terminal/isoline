@@ -211,6 +211,43 @@ namespace
         return std::get<machine::RegisterOperand>(operands[0]).name
                == std::get<machine::RegisterOperand>(operands[1]).name;
     }
+
+    /// The block a Jmp of @p operands jumps to.
+    [[nodiscard]] machine::BlockId jumpTargetOf(std::span<machine::MachineOperand const> operands) noexcept
+    {
+        return std::get<machine::LabelOperand>(operands[0]).block;
+    }
+
+    /// Per block, where its code starts in @p layout: at the block itself, or, for one that emits nothing
+    /// (a jump to the block after it in the layout, no move before it), where that block's does. A jump to a
+    /// block that starts where the next block's code starts falls through, however many such blocks lie
+    /// between: a block that only passes an edge on, its moves resolved to none.
+    /// @param function The machine function, allocated.
+    /// @param layout Its blocks in their order.
+    /// @param memory What the result allocates from.
+    /// @return Per block, the layout position its code starts at; layout.size() past its end.
+    [[nodiscard]] std::pmr::vector<std::size_t> codeStartsOf(machine::MachineFunction const& function,
+                                                             std::span<machine::BlockId const> layout,
+                                                             std::pmr::memory_resource& memory)
+    {
+        auto const emitsNothing = [&](std::size_t position) {
+            auto const instructions = function.instructions(layout[position]);
+            if (instructions.size() != 1 || position + 1 >= layout.size()
+                || !function.movesBefore(instructions.front()).empty()
+                || mnemonicOf(function.instruction(instructions.front()).opcode) != Mnemonic::Jmp)
+                return false;
+            return jumpTargetOf(function.operands(instructions.front())) == layout[position + 1];
+        };
+        auto starts = std::pmr::vector<std::size_t>(function.blockCount(), layout.size(), &memory);
+        auto start = layout.size();
+        for (auto const position: std::views::iota(std::size_t { 0 }, layout.size()) | std::views::reverse)
+        {
+            if (!emitsNothing(position))
+                start = position;
+            starts[std::to_underlying(layout[position])] = start;
+        }
+        return starts;
+    }
 } // namespace
 
 std::expected<void, CompileError> encodeFunction(machine::MachineFunction const& function,
@@ -242,6 +279,7 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
     auto emitter = FunctionEmitter { assembler, function, frame, conventions, labels, memory };
     emitter.prologue();
     auto const blocks = order->blocks();
+    auto const codeStarts = codeStartsOf(function, blocks, memory);
     for (auto const [position, block]: core::views::enumerate(blocks))
     {
         auto const next = static_cast<std::size_t>(position) + 1 < blocks.size()
@@ -264,9 +302,10 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
                 continue;
             }
             auto const operands = function.operands(index);
-            // A jump to the next block in the layout falls through.
+            // A jump to a block whose code starts where the next block's does falls through.
             if (*mnemonic == Mnemonic::Jmp && next
-                && std::get<machine::LabelOperand>(operands[0]).block == *next)
+                && codeStarts[std::to_underlying(jumpTargetOf(operands))]
+                       == codeStarts[std::to_underlying(*next)])
                 continue;
             if (isSelfCopy(*mnemonic, operands))
                 continue;
