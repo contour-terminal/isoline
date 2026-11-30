@@ -131,12 +131,13 @@ namespace
     [[nodiscard]] std::optional<GuestMemory> memoryOf(ComponentStore& store,
                                                       ResolvedOptions const& options,
                                                       ComponentInstanceState& instance,
-                                                      MemoryViewing viewing)
+                                                      MemoryViewing viewing,
+                                                      isoline::api::MemoryBytes const* bytes = nullptr)
     {
         if (!options.memory)
             return std::nullopt;
-        return std::optional<GuestMemory> { std::in_place,   store,    *options.memory,
-                                            options.realloc, instance, viewing };
+        return std::make_optional<GuestMemory>(
+            store, *options.memory, options.realloc, instance, viewing, bytes);
     }
 
     /// Hands @p values to @p consumer, which lowers them: the one undo every lowering path shares. When
@@ -334,19 +335,15 @@ std::expected<void, CallError> recheckFailure(ComponentStore& store)
     return std::unexpected { CallError { trapOf(TrapCode::CannotEnter) } };
 }
 
-namespace
+std::optional<isoline::api::MemoryBytes> memoryBytesOf(ComponentStore& store,
+                                                       ResolvedOptions const& options) noexcept
 {
-    /// Where the memory of @p options is read from, when they give one (DirectPlan::memory).
-    [[nodiscard]] std::optional<isoline::api::MemoryBytes> memoryBytesOf(
-        ComponentStore& store, ResolvedOptions const& options) noexcept
-    {
-        if (!options.memory)
-            return std::nullopt;
-        auto bytes = store.coreStore().memoryBytes(*options.memory);
-        ISOLINE_INVARIANT(bytes.has_value()); // the options' memory is the store's
-        return *bytes;
-    }
-} // namespace
+    if (!options.memory)
+        return std::nullopt;
+    auto bytes = store.coreStore().memoryBytes(*options.memory);
+    ISOLINE_INVARIANT(bytes.has_value()); // the options' memory is the store's
+    return *bytes;
+}
 
 std::optional<DirectPlan> directPlanOf(ComponentStore& store,
                                        LiftedRef function,
@@ -576,8 +573,12 @@ std::expected<void, CallError> LoweredFunction::runDirect(std::span<isoline::api
     // direct route's type holds no handle: its subtask lends none, so it has no lends to end.
     auto const active = ActiveCall { *_store };
     auto handles = NoHandleOps {};
-    auto memory = memoryOf(*_store, _options, _store->instanceState(_caller.instance), MemoryViewing::Whole);
-    // The arguments are lifted from it first: one look-up now, rather than one through the first access.
+    auto memory = memoryOf(*_store,
+                           _options,
+                           _store->instanceState(_caller.instance),
+                           MemoryViewing::Whole,
+                           _memoryBytes ? &*_memoryBytes : nullptr);
+    // The arguments are lifted from it first: one view now, rather than one through the first access.
     if (memory)
         memory->renewView();
     auto context = canonical::LiftContext { .arena = *_caller.arena,

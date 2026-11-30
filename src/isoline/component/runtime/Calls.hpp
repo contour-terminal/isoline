@@ -466,6 +466,14 @@ template <typename Lower, typename Lift>
     return outcome;
 }
 
+/// Where the memory of @p options is read from, when they give one: the store's memoryBytes() of it, looked
+/// up once for a caller that renews its views from it (DirectPlan::memory, LoweredFunction's direct route).
+/// @param store The store whose memory it is (checked).
+/// @param options The canonical options.
+/// @return Its bytes; none when the options give no memory.
+[[nodiscard]] std::optional<isoline::api::MemoryBytes> memoryBytesOf(ComponentStore& store,
+                                                                     ResolvedOptions const& options) noexcept;
+
 /// The core function `canon lower` makes of a component function (definitions.py's canon_lower,
 /// synchronous): a host function of the core store. It traps CannotEnter in a locked-down store and
 /// CannotLeave while its caller's `may_leave` is cleared; it starts a Subtask, lifts its arguments from
@@ -496,6 +504,7 @@ class LoweredFunction final: public isoline::api::IHostFunction
         _directCap { _direct == nullptr
                          ? std::nullopt
                          : std::get<std::shared_ptr<IHostCallee>>(_callee)->maxArgumentBytes() },
+        _memoryBytes { _direct == nullptr ? std::nullopt : memoryBytesOf(store, _options) },
         _result { resultPassing(caller, type) }
     {
     }
@@ -543,7 +552,10 @@ class LoweredFunction final: public isoline::api::IHostFunction
     /// lifted callee, or one the Values route reaches.
     IDirectHostCallee* _direct;
     std::optional<uint64_t> _directCap; ///< The direct route's IHostCallee::maxArgumentBytes(), asked once.
-    Passing _result;                    ///< How the results pass back (resultPassing()), decided once.
+    /// Where the direct route renews its view of the caller's memory from, looked up once: none for no
+    /// memory, or off the direct route.
+    std::optional<isoline::api::MemoryBytes> _memoryBytes;
+    Passing _result; ///< How the results pass back (resultPassing()), decided once.
 };
 
 /// The error of a store that locked down or holds a pending trap after guest or host code returned: what a
