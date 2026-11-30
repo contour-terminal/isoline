@@ -31040,6 +31040,518 @@ c6 05 00 00 01 00 7f	mov byte ptr [rip + 65536], 127	Mov8MI
 4e 8d 7c 8a 80	lea r15, [rdx + 4*r9 - 128]	Lea64RM
 4f 8d 7c db 80	lea r15, [r11 + 8*r11 - 128]	Lea64RM
 4e 8d 7c 75 7f	lea r15, [rbp + 2*r14 + 127]	Lea64RM
+8d 00	lea eax, [rax]	Lea32RM
+8d 48 08	lea ecx, [rax + 8]	Lea32RM
+8d 50 80	lea edx, [rax - 128]	Lea32RM
+8d 58 7f	lea ebx, [rax + 127]	Lea32RM
+8d a0 80 00 00 00	lea esp, [rax + 128]	Lea32RM
+8d a8 7f ff ff ff	lea ebp, [rax - 129]	Lea32RM
+8d b0 ff ff ff 7f	lea esi, [rax + 2147483647]	Lea32RM
+8d b8 00 00 00 80	lea edi, [rax - 2147483648]	Lea32RM
+44 8d 01	lea r8d, [rcx]	Lea32RM
+44 8d 49 08	lea r9d, [rcx + 8]	Lea32RM
+44 8d 51 80	lea r10d, [rcx - 128]	Lea32RM
+44 8d 59 7f	lea r11d, [rcx + 127]	Lea32RM
+44 8d a1 80 00 00 00	lea r12d, [rcx + 128]	Lea32RM
+44 8d a9 7f ff ff ff	lea r13d, [rcx - 129]	Lea32RM
+44 8d b1 ff ff ff 7f	lea r14d, [rcx + 2147483647]	Lea32RM
+44 8d b9 00 00 00 80	lea r15d, [rcx - 2147483648]	Lea32RM
+8d 02	lea eax, [rdx]	Lea32RM
+8d 4a 08	lea ecx, [rdx + 8]	Lea32RM
+8d 52 80	lea edx, [rdx - 128]	Lea32RM
+8d 5a 7f	lea ebx, [rdx + 127]	Lea32RM
+8d a2 80 00 00 00	lea esp, [rdx + 128]	Lea32RM
+8d aa 7f ff ff ff	lea ebp, [rdx - 129]	Lea32RM
+8d b2 ff ff ff 7f	lea esi, [rdx + 2147483647]	Lea32RM
+8d ba 00 00 00 80	lea edi, [rdx - 2147483648]	Lea32RM
+44 8d 03	lea r8d, [rbx]	Lea32RM
+44 8d 4b 08	lea r9d, [rbx + 8]	Lea32RM
+44 8d 53 80	lea r10d, [rbx - 128]	Lea32RM
+44 8d 5b 7f	lea r11d, [rbx + 127]	Lea32RM
+44 8d a3 80 00 00 00	lea r12d, [rbx + 128]	Lea32RM
+44 8d ab 7f ff ff ff	lea r13d, [rbx - 129]	Lea32RM
+44 8d b3 ff ff ff 7f	lea r14d, [rbx + 2147483647]	Lea32RM
+44 8d bb 00 00 00 80	lea r15d, [rbx - 2147483648]	Lea32RM
+8d 04 24	lea eax, [rsp]	Lea32RM
+8d 4c 24 08	lea ecx, [rsp + 8]	Lea32RM
+8d 54 24 80	lea edx, [rsp - 128]	Lea32RM
+8d 5c 24 7f	lea ebx, [rsp + 127]	Lea32RM
+8d a4 24 80 00 00 00	lea esp, [rsp + 128]	Lea32RM
+8d ac 24 7f ff ff ff	lea ebp, [rsp - 129]	Lea32RM
+8d b4 24 ff ff ff 7f	lea esi, [rsp + 2147483647]	Lea32RM
+8d bc 24 00 00 00 80	lea edi, [rsp - 2147483648]	Lea32RM
+44 8d 45 00	lea r8d, [rbp]	Lea32RM
+44 8d 4d 08	lea r9d, [rbp + 8]	Lea32RM
+44 8d 55 80	lea r10d, [rbp - 128]	Lea32RM
+44 8d 5d 7f	lea r11d, [rbp + 127]	Lea32RM
+44 8d a5 80 00 00 00	lea r12d, [rbp + 128]	Lea32RM
+44 8d ad 7f ff ff ff	lea r13d, [rbp - 129]	Lea32RM
+44 8d b5 ff ff ff 7f	lea r14d, [rbp + 2147483647]	Lea32RM
+44 8d bd 00 00 00 80	lea r15d, [rbp - 2147483648]	Lea32RM
+8d 06	lea eax, [rsi]	Lea32RM
+8d 4e 08	lea ecx, [rsi + 8]	Lea32RM
+8d 56 80	lea edx, [rsi - 128]	Lea32RM
+8d 5e 7f	lea ebx, [rsi + 127]	Lea32RM
+8d a6 80 00 00 00	lea esp, [rsi + 128]	Lea32RM
+8d ae 7f ff ff ff	lea ebp, [rsi - 129]	Lea32RM
+8d b6 ff ff ff 7f	lea esi, [rsi + 2147483647]	Lea32RM
+8d be 00 00 00 80	lea edi, [rsi - 2147483648]	Lea32RM
+44 8d 07	lea r8d, [rdi]	Lea32RM
+44 8d 4f 08	lea r9d, [rdi + 8]	Lea32RM
+44 8d 57 80	lea r10d, [rdi - 128]	Lea32RM
+44 8d 5f 7f	lea r11d, [rdi + 127]	Lea32RM
+44 8d a7 80 00 00 00	lea r12d, [rdi + 128]	Lea32RM
+44 8d af 7f ff ff ff	lea r13d, [rdi - 129]	Lea32RM
+44 8d b7 ff ff ff 7f	lea r14d, [rdi + 2147483647]	Lea32RM
+44 8d bf 00 00 00 80	lea r15d, [rdi - 2147483648]	Lea32RM
+41 8d 00	lea eax, [r8]	Lea32RM
+41 8d 48 08	lea ecx, [r8 + 8]	Lea32RM
+41 8d 50 80	lea edx, [r8 - 128]	Lea32RM
+41 8d 58 7f	lea ebx, [r8 + 127]	Lea32RM
+41 8d a0 80 00 00 00	lea esp, [r8 + 128]	Lea32RM
+41 8d a8 7f ff ff ff	lea ebp, [r8 - 129]	Lea32RM
+41 8d b0 ff ff ff 7f	lea esi, [r8 + 2147483647]	Lea32RM
+41 8d b8 00 00 00 80	lea edi, [r8 - 2147483648]	Lea32RM
+45 8d 01	lea r8d, [r9]	Lea32RM
+45 8d 49 08	lea r9d, [r9 + 8]	Lea32RM
+45 8d 51 80	lea r10d, [r9 - 128]	Lea32RM
+45 8d 59 7f	lea r11d, [r9 + 127]	Lea32RM
+45 8d a1 80 00 00 00	lea r12d, [r9 + 128]	Lea32RM
+45 8d a9 7f ff ff ff	lea r13d, [r9 - 129]	Lea32RM
+45 8d b1 ff ff ff 7f	lea r14d, [r9 + 2147483647]	Lea32RM
+45 8d b9 00 00 00 80	lea r15d, [r9 - 2147483648]	Lea32RM
+41 8d 02	lea eax, [r10]	Lea32RM
+41 8d 4a 08	lea ecx, [r10 + 8]	Lea32RM
+41 8d 52 80	lea edx, [r10 - 128]	Lea32RM
+41 8d 5a 7f	lea ebx, [r10 + 127]	Lea32RM
+41 8d a2 80 00 00 00	lea esp, [r10 + 128]	Lea32RM
+41 8d aa 7f ff ff ff	lea ebp, [r10 - 129]	Lea32RM
+41 8d b2 ff ff ff 7f	lea esi, [r10 + 2147483647]	Lea32RM
+41 8d ba 00 00 00 80	lea edi, [r10 - 2147483648]	Lea32RM
+45 8d 03	lea r8d, [r11]	Lea32RM
+45 8d 4b 08	lea r9d, [r11 + 8]	Lea32RM
+45 8d 53 80	lea r10d, [r11 - 128]	Lea32RM
+45 8d 5b 7f	lea r11d, [r11 + 127]	Lea32RM
+45 8d a3 80 00 00 00	lea r12d, [r11 + 128]	Lea32RM
+45 8d ab 7f ff ff ff	lea r13d, [r11 - 129]	Lea32RM
+45 8d b3 ff ff ff 7f	lea r14d, [r11 + 2147483647]	Lea32RM
+45 8d bb 00 00 00 80	lea r15d, [r11 - 2147483648]	Lea32RM
+41 8d 04 24	lea eax, [r12]	Lea32RM
+41 8d 4c 24 08	lea ecx, [r12 + 8]	Lea32RM
+41 8d 54 24 80	lea edx, [r12 - 128]	Lea32RM
+41 8d 5c 24 7f	lea ebx, [r12 + 127]	Lea32RM
+41 8d a4 24 80 00 00 00	lea esp, [r12 + 128]	Lea32RM
+41 8d ac 24 7f ff ff ff	lea ebp, [r12 - 129]	Lea32RM
+41 8d b4 24 ff ff ff 7f	lea esi, [r12 + 2147483647]	Lea32RM
+41 8d bc 24 00 00 00 80	lea edi, [r12 - 2147483648]	Lea32RM
+45 8d 45 00	lea r8d, [r13]	Lea32RM
+45 8d 4d 08	lea r9d, [r13 + 8]	Lea32RM
+45 8d 55 80	lea r10d, [r13 - 128]	Lea32RM
+45 8d 5d 7f	lea r11d, [r13 + 127]	Lea32RM
+45 8d a5 80 00 00 00	lea r12d, [r13 + 128]	Lea32RM
+45 8d ad 7f ff ff ff	lea r13d, [r13 - 129]	Lea32RM
+45 8d b5 ff ff ff 7f	lea r14d, [r13 + 2147483647]	Lea32RM
+45 8d bd 00 00 00 80	lea r15d, [r13 - 2147483648]	Lea32RM
+41 8d 06	lea eax, [r14]	Lea32RM
+41 8d 4e 08	lea ecx, [r14 + 8]	Lea32RM
+41 8d 56 80	lea edx, [r14 - 128]	Lea32RM
+41 8d 5e 7f	lea ebx, [r14 + 127]	Lea32RM
+41 8d a6 80 00 00 00	lea esp, [r14 + 128]	Lea32RM
+41 8d ae 7f ff ff ff	lea ebp, [r14 - 129]	Lea32RM
+41 8d b6 ff ff ff 7f	lea esi, [r14 + 2147483647]	Lea32RM
+41 8d be 00 00 00 80	lea edi, [r14 - 2147483648]	Lea32RM
+45 8d 07	lea r8d, [r15]	Lea32RM
+45 8d 4f 08	lea r9d, [r15 + 8]	Lea32RM
+45 8d 57 80	lea r10d, [r15 - 128]	Lea32RM
+45 8d 5f 7f	lea r11d, [r15 + 127]	Lea32RM
+45 8d a7 80 00 00 00	lea r12d, [r15 + 128]	Lea32RM
+45 8d af 7f ff ff ff	lea r13d, [r15 - 129]	Lea32RM
+45 8d b7 ff ff ff 7f	lea r14d, [r15 + 2147483647]	Lea32RM
+45 8d bf 00 00 00 80	lea r15d, [r15 - 2147483648]	Lea32RM
+8d 04 00	lea eax, [rax + rax]	Lea32RM
+8d 0c 41	lea ecx, [rcx + 2*rax]	Lea32RM
+8d 14 82	lea edx, [rdx + 4*rax]	Lea32RM
+8d 1c c3	lea ebx, [rbx + 8*rax]	Lea32RM
+8d 24 0c	lea esp, [rsp + rcx]	Lea32RM
+8d 6c 4d 00	lea ebp, [rbp + 2*rcx]	Lea32RM
+8d 34 8e	lea esi, [rsi + 4*rcx]	Lea32RM
+8d 3c cf	lea edi, [rdi + 8*rcx]	Lea32RM
+45 8d 04 10	lea r8d, [r8 + rdx]	Lea32RM
+45 8d 0c 51	lea r9d, [r9 + 2*rdx]	Lea32RM
+45 8d 14 92	lea r10d, [r10 + 4*rdx]	Lea32RM
+45 8d 1c d3	lea r11d, [r11 + 8*rdx]	Lea32RM
+45 8d 24 1c	lea r12d, [r12 + rbx]	Lea32RM
+45 8d 6c 5d 00	lea r13d, [r13 + 2*rbx]	Lea32RM
+45 8d 34 9e	lea r14d, [r14 + 4*rbx]	Lea32RM
+45 8d 3c df	lea r15d, [r15 + 8*rbx]	Lea32RM
+8d 44 28 08	lea eax, [rax + rbp + 8]	Lea32RM
+8d 4c 69 08	lea ecx, [rcx + 2*rbp + 8]	Lea32RM
+8d 54 aa 08	lea edx, [rdx + 4*rbp + 8]	Lea32RM
+8d 5c eb 08	lea ebx, [rbx + 8*rbp + 8]	Lea32RM
+8d 64 34 08	lea esp, [rsp + rsi + 8]	Lea32RM
+8d 6c 75 08	lea ebp, [rbp + 2*rsi + 8]	Lea32RM
+8d 74 b6 08	lea esi, [rsi + 4*rsi + 8]	Lea32RM
+8d 7c f7 08	lea edi, [rdi + 8*rsi + 8]	Lea32RM
+45 8d 44 38 08	lea r8d, [r8 + rdi + 8]	Lea32RM
+45 8d 4c 79 08	lea r9d, [r9 + 2*rdi + 8]	Lea32RM
+45 8d 54 ba 08	lea r10d, [r10 + 4*rdi + 8]	Lea32RM
+45 8d 5c fb 08	lea r11d, [r11 + 8*rdi + 8]	Lea32RM
+47 8d 64 04 08	lea r12d, [r12 + r8 + 8]	Lea32RM
+47 8d 6c 45 08	lea r13d, [r13 + 2*r8 + 8]	Lea32RM
+47 8d 74 86 08	lea r14d, [r14 + 4*r8 + 8]	Lea32RM
+47 8d 7c c7 08	lea r15d, [r15 + 8*r8 + 8]	Lea32RM
+42 8d 44 08 80	lea eax, [rax + r9 - 128]	Lea32RM
+42 8d 4c 49 80	lea ecx, [rcx + 2*r9 - 128]	Lea32RM
+42 8d 54 8a 80	lea edx, [rdx + 4*r9 - 128]	Lea32RM
+42 8d 5c cb 80	lea ebx, [rbx + 8*r9 - 128]	Lea32RM
+42 8d 64 14 80	lea esp, [rsp + r10 - 128]	Lea32RM
+42 8d 6c 55 80	lea ebp, [rbp + 2*r10 - 128]	Lea32RM
+42 8d 74 96 80	lea esi, [rsi + 4*r10 - 128]	Lea32RM
+42 8d 7c d7 80	lea edi, [rdi + 8*r10 - 128]	Lea32RM
+47 8d 44 18 80	lea r8d, [r8 + r11 - 128]	Lea32RM
+47 8d 4c 59 80	lea r9d, [r9 + 2*r11 - 128]	Lea32RM
+47 8d 54 9a 80	lea r10d, [r10 + 4*r11 - 128]	Lea32RM
+47 8d 5c db 80	lea r11d, [r11 + 8*r11 - 128]	Lea32RM
+47 8d 64 24 80	lea r12d, [r12 + r12 - 128]	Lea32RM
+47 8d 6c 65 80	lea r13d, [r13 + 2*r12 - 128]	Lea32RM
+47 8d 74 a6 80	lea r14d, [r14 + 4*r12 - 128]	Lea32RM
+47 8d 7c e7 80	lea r15d, [r15 + 8*r12 - 128]	Lea32RM
+42 8d 44 28 7f	lea eax, [rax + r13 + 127]	Lea32RM
+42 8d 4c 69 7f	lea ecx, [rcx + 2*r13 + 127]	Lea32RM
+42 8d 54 aa 7f	lea edx, [rdx + 4*r13 + 127]	Lea32RM
+42 8d 5c eb 7f	lea ebx, [rbx + 8*r13 + 127]	Lea32RM
+42 8d 64 34 7f	lea esp, [rsp + r14 + 127]	Lea32RM
+42 8d 6c 75 7f	lea ebp, [rbp + 2*r14 + 127]	Lea32RM
+42 8d 74 b6 7f	lea esi, [rsi + 4*r14 + 127]	Lea32RM
+42 8d 7c f7 7f	lea edi, [rdi + 8*r14 + 127]	Lea32RM
+47 8d 44 38 7f	lea r8d, [r8 + r15 + 127]	Lea32RM
+47 8d 4c 79 7f	lea r9d, [r9 + 2*r15 + 127]	Lea32RM
+47 8d 54 ba 7f	lea r10d, [r10 + 4*r15 + 127]	Lea32RM
+47 8d 5c fb 7f	lea r11d, [r11 + 8*r15 + 127]	Lea32RM
+44 8d 25 00 00 00 00	lea r12d, [rip]	Lea32RM
+44 8d 2d 08 00 00 00	lea r13d, [rip + 8]	Lea32RM
+44 8d 35 00 00 01 00	lea r14d, [rip + 65536]	Lea32RM
+8d 40 08	lea eax, [rax + 8]	Lea32RM
+8d 41 08	lea eax, [rcx + 8]	Lea32RM
+8d 42 7f	lea eax, [rdx + 127]	Lea32RM
+8d 83 80 00 00 00	lea eax, [rbx + 128]	Lea32RM
+8d 84 24 ff ff ff 7f	lea eax, [rsp + 2147483647]	Lea32RM
+8d 85 00 00 00 80	lea eax, [rbp - 2147483648]	Lea32RM
+8d 47 08	lea eax, [rdi + 8]	Lea32RM
+41 8d 40 80	lea eax, [r8 - 128]	Lea32RM
+41 8d 81 80 00 00 00	lea eax, [r9 + 128]	Lea32RM
+41 8d 82 7f ff ff ff	lea eax, [r10 - 129]	Lea32RM
+41 8d 83 00 00 00 80	lea eax, [r11 - 2147483648]	Lea32RM
+41 8d 45 00	lea eax, [r13]	Lea32RM
+41 8d 46 80	lea eax, [r14 - 128]	Lea32RM
+41 8d 47 7f	lea eax, [r15 + 127]	Lea32RM
+8d 44 4d 00	lea eax, [rbp + 2*rcx]	Lea32RM
+41 8d 04 9e	lea eax, [r14 + 4*rbx]	Lea32RM
+41 8d 44 38 08	lea eax, [r8 + rdi + 8]	Lea32RM
+42 8d 44 49 80	lea eax, [rcx + 2*r9 - 128]	Lea32RM
+43 8d 44 db 80	lea eax, [r11 + 8*r11 - 128]	Lea32RM
+42 8d 44 34 7f	lea eax, [rsp + r14 + 127]	Lea32RM
+8d 05 00 00 01 00	lea eax, [rip + 65536]	Lea32RM
+8d 09	lea ecx, [rcx]	Lea32RM
+8d 4a 80	lea ecx, [rdx - 128]	Lea32RM
+8d 4b 7f	lea ecx, [rbx + 127]	Lea32RM
+8d 8c 24 7f ff ff ff	lea ecx, [rsp - 129]	Lea32RM
+8d 8d 00 00 00 80	lea ecx, [rbp - 2147483648]	Lea32RM
+8d 0f	lea ecx, [rdi]	Lea32RM
+41 8d 48 80	lea ecx, [r8 - 128]	Lea32RM
+41 8d 49 7f	lea ecx, [r9 + 127]	Lea32RM
+41 8d 8a 7f ff ff ff	lea ecx, [r10 - 129]	Lea32RM
+41 8d 8b ff ff ff 7f	lea ecx, [r11 + 2147483647]	Lea32RM
+41 8d 4d 00	lea ecx, [r13]	Lea32RM
+41 8d 4e 80	lea ecx, [r14 - 128]	Lea32RM
+41 8d 4f 7f	lea ecx, [r15 + 127]	Lea32RM
+8d 0c 0c	lea ecx, [rsp + rcx]	Lea32RM
+41 8d 0c 9e	lea ecx, [r14 + 4*rbx]	Lea32RM
+8d 4c f7 08	lea ecx, [rdi + 8*rsi + 8]	Lea32RM
+42 8d 4c 8a 80	lea ecx, [rdx + 4*r9 - 128]	Lea32RM
+43 8d 4c 9a 80	lea ecx, [r10 + 4*r11 - 128]	Lea32RM
+42 8d 4c 34 7f	lea ecx, [rsp + r14 + 127]	Lea32RM
+8d 0d 08 00 00 00	lea ecx, [rip + 8]	Lea32RM
+8d 11	lea edx, [rcx]	Lea32RM
+8d 52 08	lea edx, [rdx + 8]	Lea32RM
+8d 53 7f	lea edx, [rbx + 127]	Lea32RM
+8d 94 24 80 00 00 00	lea edx, [rsp + 128]	Lea32RM
+8d 95 ff ff ff 7f	lea edx, [rbp + 2147483647]	Lea32RM
+8d 96 00 00 00 80	lea edx, [rsi - 2147483648]	Lea32RM
+41 8d 50 08	lea edx, [r8 + 8]	Lea32RM
+41 8d 51 80	lea edx, [r9 - 128]	Lea32RM
+41 8d 92 80 00 00 00	lea edx, [r10 + 128]	Lea32RM
+41 8d 93 ff ff ff 7f	lea edx, [r11 + 2147483647]	Lea32RM
+41 8d 94 24 00 00 00 80	lea edx, [r12 - 2147483648]	Lea32RM
+41 8d 56 08	lea edx, [r14 + 8]	Lea32RM
+41 8d 57 80	lea edx, [r15 - 128]	Lea32RM
+8d 14 0c	lea edx, [rsp + rcx]	Lea32RM
+41 8d 54 5d 00	lea edx, [r13 + 2*rbx]	Lea32RM
+8d 54 f7 08	lea edx, [rdi + 8*rsi + 8]	Lea32RM
+42 8d 54 08 80	lea edx, [rax + r9 - 128]	Lea32RM
+43 8d 54 9a 80	lea edx, [r10 + 4*r11 - 128]	Lea32RM
+42 8d 54 eb 7f	lea edx, [rbx + 8*r13 + 127]	Lea32RM
+8d 15 08 00 00 00	lea edx, [rip + 8]	Lea32RM
+8d 98 00 00 00 80	lea ebx, [rax - 2147483648]	Lea32RM
+8d 5a 08	lea ebx, [rdx + 8]	Lea32RM
+8d 5b 80	lea ebx, [rbx - 128]	Lea32RM
+8d 9c 24 80 00 00 00	lea ebx, [rsp + 128]	Lea32RM
+8d 9d 7f ff ff ff	lea ebx, [rbp - 129]	Lea32RM
+8d 9e 00 00 00 80	lea ebx, [rsi - 2147483648]	Lea32RM
+41 8d 18	lea ebx, [r8]	Lea32RM
+41 8d 59 80	lea ebx, [r9 - 128]	Lea32RM
+41 8d 9a 80 00 00 00	lea ebx, [r10 + 128]	Lea32RM
+41 8d 9b 7f ff ff ff	lea ebx, [r11 - 129]	Lea32RM
+41 8d 9c 24 ff ff ff 7f	lea ebx, [r12 + 2147483647]	Lea32RM
+41 8d 1e	lea ebx, [r14]	Lea32RM
+41 8d 5f 08	lea ebx, [r15 + 8]	Lea32RM
+8d 1c 0c	lea ebx, [rsp + rcx]	Lea32RM
+41 8d 5c 5d 00	lea ebx, [r13 + 2*rbx]	Lea32RM
+8d 5c b6 08	lea ebx, [rsi + 4*rsi + 8]	Lea32RM
+42 8d 5c 08 80	lea ebx, [rax + r9 - 128]	Lea32RM
+43 8d 5c 59 80	lea ebx, [r9 + 2*r11 - 128]	Lea32RM
+42 8d 5c 34 7f	lea ebx, [rsp + r14 + 127]	Lea32RM
+8d 1d 00 00 00 00	lea ebx, [rip]	Lea32RM
+8d a0 00 00 00 80	lea esp, [rax - 2147483648]	Lea32RM
+8d 22	lea esp, [rdx]	Lea32RM
+8d 63 80	lea esp, [rbx - 128]	Lea32RM
+8d 64 24 7f	lea esp, [rsp + 127]	Lea32RM
+8d a5 7f ff ff ff	lea esp, [rbp - 129]	Lea32RM
+8d a6 ff ff ff 7f	lea esp, [rsi + 2147483647]	Lea32RM
+41 8d 20	lea esp, [r8]	Lea32RM
+41 8d 61 08	lea esp, [r9 + 8]	Lea32RM
+41 8d 62 7f	lea esp, [r10 + 127]	Lea32RM
+41 8d a3 80 00 00 00	lea esp, [r11 + 128]	Lea32RM
+41 8d a4 24 ff ff ff 7f	lea esp, [r12 + 2147483647]	Lea32RM
+41 8d a5 00 00 00 80	lea esp, [r13 - 2147483648]	Lea32RM
+41 8d 67 08	lea esp, [r15 + 8]	Lea32RM
+8d 24 82	lea esp, [rdx + 4*rax]	Lea32RM
+41 8d 24 1c	lea esp, [r12 + rbx]	Lea32RM
+8d 64 75 08	lea esp, [rbp + 2*rsi + 8]	Lea32RM
+43 8d 64 c7 08	lea esp, [r15 + 8*r8 + 8]	Lea32RM
+43 8d 64 18 80	lea esp, [r8 + r11 - 128]	Lea32RM
+42 8d 64 aa 7f	lea esp, [rdx + 4*r13 + 127]	Lea32RM
+8d 25 00 00 00 00	lea esp, [rip]	Lea32RM
+8d a8 ff ff ff 7f	lea ebp, [rax + 2147483647]	Lea32RM
+8d 2a	lea ebp, [rdx]	Lea32RM
+8d 6b 08	lea ebp, [rbx + 8]	Lea32RM
+8d 6c 24 7f	lea ebp, [rsp + 127]	Lea32RM
+8d ad 80 00 00 00	lea ebp, [rbp + 128]	Lea32RM
+8d ae ff ff ff 7f	lea ebp, [rsi + 2147483647]	Lea32RM
+8d af 00 00 00 80	lea ebp, [rdi - 2147483648]	Lea32RM
+41 8d 69 08	lea ebp, [r9 + 8]	Lea32RM
+41 8d 6a 80	lea ebp, [r10 - 128]	Lea32RM
+41 8d ab 80 00 00 00	lea ebp, [r11 + 128]	Lea32RM
+41 8d ac 24 ff ff ff 7f	lea ebp, [r12 + 2147483647]	Lea32RM
+41 8d ad 00 00 00 80	lea ebp, [r13 - 2147483648]	Lea32RM
+41 8d 2f	lea ebp, [r15]	Lea32RM
+8d 2c 82	lea ebp, [rdx + 4*rax]	Lea32RM
+41 8d 2c d3	lea ebp, [r11 + 8*rdx]	Lea32RM
+8d 6c b6 08	lea ebp, [rsi + 4*rsi + 8]	Lea32RM
+43 8d 6c 86 08	lea ebp, [r14 + 4*r8 + 8]	Lea32RM
+43 8d 6c 18 80	lea ebp, [r8 + r11 - 128]	Lea32RM
+42 8d 6c 69 7f	lea ebp, [rcx + 2*r13 + 127]	Lea32RM
+43 8d 6c fb 7f	lea ebp, [r11 + 8*r15 + 127]	Lea32RM
+8d b0 7f ff ff ff	lea esi, [rax - 129]	Lea32RM
+8d b1 00 00 00 80	lea esi, [rcx - 2147483648]	Lea32RM
+8d 33	lea esi, [rbx]	Lea32RM
+8d 74 24 80	lea esi, [rsp - 128]	Lea32RM
+8d b5 80 00 00 00	lea esi, [rbp + 128]	Lea32RM
+8d b6 7f ff ff ff	lea esi, [rsi - 129]	Lea32RM
+8d b7 00 00 00 80	lea esi, [rdi - 2147483648]	Lea32RM
+41 8d 31	lea esi, [r9]	Lea32RM
+41 8d 72 80	lea esi, [r10 - 128]	Lea32RM
+41 8d 73 7f	lea esi, [r11 + 127]	Lea32RM
+41 8d b4 24 7f ff ff ff	lea esi, [r12 - 129]	Lea32RM
+41 8d b5 ff ff ff 7f	lea esi, [r13 + 2147483647]	Lea32RM
+41 8d 37	lea esi, [r15]	Lea32RM
+8d 34 41	lea esi, [rcx + 2*rax]	Lea32RM
+41 8d 34 d3	lea esi, [r11 + 8*rdx]	Lea32RM
+8d 74 34 08	lea esi, [rsp + rsi + 8]	Lea32RM
+43 8d 74 86 08	lea esi, [r14 + 4*r8 + 8]	Lea32RM
+42 8d 74 d7 80	lea esi, [rdi + 8*r10 - 128]	Lea32RM
+42 8d 74 69 7f	lea esi, [rcx + 2*r13 + 127]	Lea32RM
+43 8d 74 ba 7f	lea esi, [r10 + 4*r15 + 127]	Lea32RM
+8d b8 7f ff ff ff	lea edi, [rax - 129]	Lea32RM
+8d b9 ff ff ff 7f	lea edi, [rcx + 2147483647]	Lea32RM
+8d 3b	lea edi, [rbx]	Lea32RM
+8d 7c 24 08	lea edi, [rsp + 8]	Lea32RM
+8d 7d 7f	lea edi, [rbp + 127]	Lea32RM
+8d be 80 00 00 00	lea edi, [rsi + 128]	Lea32RM
+8d bf ff ff ff 7f	lea edi, [rdi + 2147483647]	Lea32RM
+41 8d 39	lea edi, [r9]	Lea32RM
+41 8d 7a 08	lea edi, [r10 + 8]	Lea32RM
+41 8d 7b 7f	lea edi, [r11 + 127]	Lea32RM
+41 8d bc 24 80 00 00 00	lea edi, [r12 + 128]	Lea32RM
+41 8d bd ff ff ff 7f	lea edi, [r13 + 2147483647]	Lea32RM
+41 8d 3f	lea edi, [r15]	Lea32RM
+8d 3c 41	lea edi, [rcx + 2*rax]	Lea32RM
+41 8d 3c 92	lea edi, [r10 + 4*rdx]	Lea32RM
+8d 7c 34 08	lea edi, [rsp + rsi + 8]	Lea32RM
+43 8d 7c 45 08	lea edi, [r13 + 2*r8 + 8]	Lea32RM
+43 8d 7c 18 80	lea edi, [r8 + r11 - 128]	Lea32RM
+42 8d 7c 28 7f	lea edi, [rax + r13 + 127]	Lea32RM
+43 8d 7c ba 7f	lea edi, [r10 + 4*r15 + 127]	Lea32RM
+44 8d 80 80 00 00 00	lea r8d, [rax + 128]	Lea32RM
+44 8d 81 ff ff ff 7f	lea r8d, [rcx + 2147483647]	Lea32RM
+44 8d 82 00 00 00 80	lea r8d, [rdx - 2147483648]	Lea32RM
+44 8d 44 24 08	lea r8d, [rsp + 8]	Lea32RM
+44 8d 45 80	lea r8d, [rbp - 128]	Lea32RM
+44 8d 86 80 00 00 00	lea r8d, [rsi + 128]	Lea32RM
+44 8d 87 7f ff ff ff	lea r8d, [rdi - 129]	Lea32RM
+45 8d 80 00 00 00 80	lea r8d, [r8 - 2147483648]	Lea32RM
+45 8d 02	lea r8d, [r10]	Lea32RM
+45 8d 43 80	lea r8d, [r11 - 128]	Lea32RM
+45 8d 44 24 7f	lea r8d, [r12 + 127]	Lea32RM
+45 8d 85 7f ff ff ff	lea r8d, [r13 - 129]	Lea32RM
+45 8d 86 00 00 00 80	lea r8d, [r14 - 2147483648]	Lea32RM
+44 8d 04 00	lea r8d, [rax + rax]	Lea32RM
+45 8d 04 92	lea r8d, [r10 + 4*rdx]	Lea32RM
+44 8d 44 eb 08	lea r8d, [rbx + 8*rbp + 8]	Lea32RM
+47 8d 44 45 08	lea r8d, [r13 + 2*r8 + 8]	Lea32RM
+46 8d 44 96 80	lea r8d, [rsi + 4*r10 - 128]	Lea32RM
+46 8d 44 28 7f	lea r8d, [rax + r13 + 127]	Lea32RM
+47 8d 44 79 7f	lea r8d, [r9 + 2*r15 + 127]	Lea32RM
+44 8d 88 80 00 00 00	lea r9d, [rax + 128]	Lea32RM
+44 8d 89 7f ff ff ff	lea r9d, [rcx - 129]	Lea32RM
+44 8d 8a 00 00 00 80	lea r9d, [rdx - 2147483648]	Lea32RM
+44 8d 0c 24	lea r9d, [rsp]	Lea32RM
+44 8d 4d 80	lea r9d, [rbp - 128]	Lea32RM
+44 8d 4e 7f	lea r9d, [rsi + 127]	Lea32RM
+44 8d 8f 7f ff ff ff	lea r9d, [rdi - 129]	Lea32RM
+45 8d 88 ff ff ff 7f	lea r9d, [r8 + 2147483647]	Lea32RM
+45 8d 0a	lea r9d, [r10]	Lea32RM
+45 8d 4b 80	lea r9d, [r11 - 128]	Lea32RM
+45 8d 4c 24 7f	lea r9d, [r12 + 127]	Lea32RM
+45 8d 8d 80 00 00 00	lea r9d, [r13 + 128]	Lea32RM
+45 8d 8e ff ff ff 7f	lea r9d, [r14 + 2147483647]	Lea32RM
+45 8d 8f 00 00 00 80	lea r9d, [r15 - 2147483648]	Lea32RM
+45 8d 0c 92	lea r9d, [r10 + 4*rdx]	Lea32RM
+44 8d 4c aa 08	lea r9d, [rdx + 4*rbp + 8]	Lea32RM
+47 8d 4c 04 08	lea r9d, [r12 + r8 + 8]	Lea32RM
+46 8d 4c 96 80	lea r9d, [rsi + 4*r10 - 128]	Lea32RM
+47 8d 4c e7 80	lea r9d, [r15 + 8*r12 - 128]	Lea32RM
+47 8d 4c ba 7f	lea r9d, [r10 + 4*r15 + 127]	Lea32RM
+44 8d 50 7f	lea r10d, [rax + 127]	Lea32RM
+44 8d 91 7f ff ff ff	lea r10d, [rcx - 129]	Lea32RM
+44 8d 92 ff ff ff 7f	lea r10d, [rdx + 2147483647]	Lea32RM
+44 8d 14 24	lea r10d, [rsp]	Lea32RM
+44 8d 55 08	lea r10d, [rbp + 8]	Lea32RM
+44 8d 56 7f	lea r10d, [rsi + 127]	Lea32RM
+44 8d 97 80 00 00 00	lea r10d, [rdi + 128]	Lea32RM
+45 8d 90 ff ff ff 7f	lea r10d, [r8 + 2147483647]	Lea32RM
+45 8d 91 00 00 00 80	lea r10d, [r9 - 2147483648]	Lea32RM
+45 8d 53 08	lea r10d, [r11 + 8]	Lea32RM
+45 8d 54 24 80	lea r10d, [r12 - 128]	Lea32RM
+45 8d 95 80 00 00 00	lea r10d, [r13 + 128]	Lea32RM
+45 8d 96 7f ff ff ff	lea r10d, [r14 - 129]	Lea32RM
+45 8d 97 00 00 00 80	lea r10d, [r15 - 2147483648]	Lea32RM
+45 8d 14 10	lea r10d, [r8 + rdx]	Lea32RM
+44 8d 54 aa 08	lea r10d, [rdx + 4*rbp + 8]	Lea32RM
+45 8d 54 fb 08	lea r10d, [r11 + 8*rdi + 8]	Lea32RM
+46 8d 54 55 80	lea r10d, [rbp + 2*r10 - 128]	Lea32RM
+47 8d 54 a6 80	lea r10d, [r14 + 4*r12 - 128]	Lea32RM
+47 8d 54 38 7f	lea r10d, [r8 + r15 + 127]	Lea32RM
+44 8d 58 80	lea r11d, [rax - 128]	Lea32RM
+44 8d 99 80 00 00 00	lea r11d, [rcx + 128]	Lea32RM
+44 8d 9a ff ff ff 7f	lea r11d, [rdx + 2147483647]	Lea32RM
+44 8d 9b 00 00 00 80	lea r11d, [rbx - 2147483648]	Lea32RM
+44 8d 5d 08	lea r11d, [rbp + 8]	Lea32RM
+44 8d 5e 80	lea r11d, [rsi - 128]	Lea32RM
+44 8d 9f 80 00 00 00	lea r11d, [rdi + 128]	Lea32RM
+45 8d 98 7f ff ff ff	lea r11d, [r8 - 129]	Lea32RM
+45 8d 99 00 00 00 80	lea r11d, [r9 - 2147483648]	Lea32RM
+45 8d 1b	lea r11d, [r11]	Lea32RM
+45 8d 5c 24 80	lea r11d, [r12 - 128]	Lea32RM
+45 8d 9d 80 00 00 00	lea r11d, [r13 + 128]	Lea32RM
+45 8d 9e 7f ff ff ff	lea r11d, [r14 - 129]	Lea32RM
+45 8d 9f ff ff ff 7f	lea r11d, [r15 + 2147483647]	Lea32RM
+45 8d 1c 10	lea r11d, [r8 + rdx]	Lea32RM
+44 8d 5c 69 08	lea r11d, [rcx + 2*rbp + 8]	Lea32RM
+47 8d 5c 04 08	lea r11d, [r12 + r8 + 8]	Lea32RM
+46 8d 5c 14 80	lea r11d, [rsp + r10 - 128]	Lea32RM
+47 8d 5c a6 80	lea r11d, [r14 + 4*r12 - 128]	Lea32RM
+46 8d 5c f7 7f	lea r11d, [rdi + 8*r14 + 127]	Lea32RM
+44 8d 60 80	lea r12d, [rax - 128]	Lea32RM
+44 8d 61 7f	lea r12d, [rcx + 127]	Lea32RM
+44 8d a2 7f ff ff ff	lea r12d, [rdx - 129]	Lea32RM
+44 8d a3 ff ff ff 7f	lea r12d, [rbx + 2147483647]	Lea32RM
+44 8d 65 00	lea r12d, [rbp]	Lea32RM
+44 8d 66 08	lea r12d, [rsi + 8]	Lea32RM
+44 8d 67 7f	lea r12d, [rdi + 127]	Lea32RM
+45 8d a0 7f ff ff ff	lea r12d, [r8 - 129]	Lea32RM
+45 8d a1 ff ff ff 7f	lea r12d, [r9 + 2147483647]	Lea32RM
+45 8d 23	lea r12d, [r11]	Lea32RM
+45 8d 64 24 08	lea r12d, [r12 + 8]	Lea32RM
+45 8d 65 7f	lea r12d, [r13 + 127]	Lea32RM
+45 8d a6 80 00 00 00	lea r12d, [r14 + 128]	Lea32RM
+45 8d a7 ff ff ff 7f	lea r12d, [r15 + 2147483647]	Lea32RM
+44 8d 24 cf	lea r12d, [rdi + 8*rcx]	Lea32RM
+44 8d 64 69 08	lea r12d, [rcx + 2*rbp + 8]	Lea32RM
+45 8d 64 ba 08	lea r12d, [r10 + 4*rdi + 8]	Lea32RM
+46 8d 64 14 80	lea r12d, [rsp + r10 - 128]	Lea32RM
+47 8d 64 65 80	lea r12d, [r13 + 2*r12 - 128]	Lea32RM
+46 8d 64 f7 7f	lea r12d, [rdi + 8*r14 + 127]	Lea32RM
+44 8d 68 08	lea r13d, [rax + 8]	Lea32RM
+44 8d 69 7f	lea r13d, [rcx + 127]	Lea32RM
+44 8d aa 80 00 00 00	lea r13d, [rdx + 128]	Lea32RM
+44 8d ab ff ff ff 7f	lea r13d, [rbx + 2147483647]	Lea32RM
+44 8d ac 24 00 00 00 80	lea r13d, [rsp - 2147483648]	Lea32RM
+44 8d 6e 08	lea r13d, [rsi + 8]	Lea32RM
+44 8d 6f 80	lea r13d, [rdi - 128]	Lea32RM
+45 8d a8 80 00 00 00	lea r13d, [r8 + 128]	Lea32RM
+45 8d a9 ff ff ff 7f	lea r13d, [r9 + 2147483647]	Lea32RM
+45 8d aa 00 00 00 80	lea r13d, [r10 - 2147483648]	Lea32RM
+45 8d 2c 24	lea r13d, [r12]	Lea32RM
+45 8d 6d 80	lea r13d, [r13 - 128]	Lea32RM
+45 8d ae 80 00 00 00	lea r13d, [r14 + 128]	Lea32RM
+45 8d af ff ff ff 7f	lea r13d, [r15 + 2147483647]	Lea32RM
+44 8d 2c cf	lea r13d, [rdi + 8*rcx]	Lea32RM
+44 8d 6c 28 08	lea r13d, [rax + rbp + 8]	Lea32RM
+45 8d 6c ba 08	lea r13d, [r10 + 4*rdi + 8]	Lea32RM
+46 8d 6c cb 80	lea r13d, [rbx + 8*r9 - 128]	Lea32RM
+47 8d 6c a6 80	lea r13d, [r14 + 4*r12 - 128]	Lea32RM
+46 8d 6c b6 7f	lea r13d, [rsi + 4*r14 + 127]	Lea32RM
+44 8d 70 08	lea r14d, [rax + 8]	Lea32RM
+44 8d 71 80	lea r14d, [rcx - 128]	Lea32RM
+44 8d b2 80 00 00 00	lea r14d, [rdx + 128]	Lea32RM
+44 8d b3 7f ff ff ff	lea r14d, [rbx - 129]	Lea32RM
+44 8d b4 24 00 00 00 80	lea r14d, [rsp - 2147483648]	Lea32RM
+44 8d 36	lea r14d, [rsi]	Lea32RM
+44 8d 77 80	lea r14d, [rdi - 128]	Lea32RM
+45 8d 70 7f	lea r14d, [r8 + 127]	Lea32RM
+45 8d b1 7f ff ff ff	lea r14d, [r9 - 129]	Lea32RM
+45 8d b2 ff ff ff 7f	lea r14d, [r10 + 2147483647]	Lea32RM
+45 8d 34 24	lea r14d, [r12]	Lea32RM
+45 8d 75 08	lea r14d, [r13 + 8]	Lea32RM
+45 8d 76 7f	lea r14d, [r14 + 127]	Lea32RM
+45 8d b7 80 00 00 00	lea r14d, [r15 + 128]	Lea32RM
+44 8d 34 8e	lea r14d, [rsi + 4*rcx]	Lea32RM
+45 8d 34 df	lea r14d, [r15 + 8*rbx]	Lea32RM
+45 8d 74 79 08	lea r14d, [r9 + 2*rdi + 8]	Lea32RM
+46 8d 74 cb 80	lea r14d, [rbx + 8*r9 - 128]	Lea32RM
+47 8d 74 24 80	lea r14d, [r12 + r12 - 128]	Lea32RM
+46 8d 74 b6 7f	lea r14d, [rsi + 4*r14 + 127]	Lea32RM
+44 8d 38	lea r15d, [rax]	Lea32RM
+44 8d 79 80	lea r15d, [rcx - 128]	Lea32RM
+44 8d 7a 7f	lea r15d, [rdx + 127]	Lea32RM
+44 8d bb 7f ff ff ff	lea r15d, [rbx - 129]	Lea32RM
+44 8d bc 24 ff ff ff 7f	lea r15d, [rsp + 2147483647]	Lea32RM
+44 8d 3e	lea r15d, [rsi]	Lea32RM
+44 8d 7f 08	lea r15d, [rdi + 8]	Lea32RM
+45 8d 78 7f	lea r15d, [r8 + 127]	Lea32RM
+45 8d b9 80 00 00 00	lea r15d, [r9 + 128]	Lea32RM
+45 8d ba ff ff ff 7f	lea r15d, [r10 + 2147483647]	Lea32RM
+45 8d 3c 24	lea r15d, [r12]	Lea32RM
+45 8d 7d 08	lea r15d, [r13 + 8]	Lea32RM
+45 8d 7e 80	lea r15d, [r14 - 128]	Lea32RM
+45 8d bf 80 00 00 00	lea r15d, [r15 + 128]	Lea32RM
+44 8d 7c 4d 00	lea r15d, [rbp + 2*rcx]	Lea32RM
+44 8d 7c 28 08	lea r15d, [rax + rbp + 8]	Lea32RM
+45 8d 7c 38 08	lea r15d, [r8 + rdi + 8]	Lea32RM
+46 8d 7c 8a 80	lea r15d, [rdx + 4*r9 - 128]	Lea32RM
+47 8d 7c db 80	lea r15d, [r11 + 8*r11 - 128]	Lea32RM
+46 8d 7c 75 7f	lea r15d, [rbp + 2*r14 + 127]	Lea32RM
 0f b6 c0	movzx eax, al	Movzx32R8
 0f b6 c1	movzx eax, cl	Movzx32R8
 0f b6 c2	movzx eax, dl	Movzx32R8

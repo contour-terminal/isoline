@@ -593,12 +593,14 @@ TEST_CASE("Selector.dividesByANonZeroConstantWithoutADivide")
 TEST_CASE("Selector.addsOfTwoRegistersTakeThreeAddresses")
 {
     // An add of two registers is lea dst, [a + b]: its result is a register of its own, so an operand that
-    // stays live is not copied first (heapsort's and matrix's mov rdx, rcx; add edx, edi).
+    // stays live is not copied first (heapsort's and matrix's mov rdx, rcx; add edx, edi). An I32's lea is
+    // the 32-bit form, which zero-extends the sum.
     auto const i32 = isoline::binary::I32;
     auto const i64 = isoline::binary::I64;
-    for (auto const& [name, type, add]: std::to_array<std::tuple<std::string_view, ValueType, uint8_t>>({
-             { "i32.add", i32, 0x6A },
-             { "i64.add", i64, 0x7C },
+    for (auto const& [name, type, add, lea]:
+         std::to_array<std::tuple<std::string_view, ValueType, uint8_t, std::string_view>>({
+             { "i32.add", i32, 0x6A, "Lea32RM" },
+             { "i64.add", i64, 0x7C, "Lea64RM" },
          }))
     {
         INFO(name);
@@ -608,9 +610,51 @@ TEST_CASE("Selector.addsOfTwoRegistersTakeThreeAddresses")
         auto const selected = selectOf(moduleOf(type, type, body));
         auto const names = namesOf(*selected->function);
         INFO(joined(names));
-        CHECK(std::ranges::count(names, std::string_view { "Lea64RM" }) == 3);
+        CHECK(std::ranges::count(names, lea) == 3);
         CHECK_FALSE(std::ranges::contains(names, std::string_view { "Add32RR" }));
         CHECK_FALSE(std::ranges::contains(names, std::string_view { "Add64RR" }));
+    }
+}
+
+TEST_CASE("Selector.indicesAZeroExtendingFormWroteAreNotExtendedAgain")
+{
+    // An I32 index is zero-extended before its bounds check (mov r32, r32), unless the block last wrote it
+    // with a 32-bit form, which zero-extends already: an i32.add's lea, a shift. A parameter, a select (cmov
+    // r64), and a value written in another block keep the copy.
+    auto const i32 = isoline::binary::I32;
+    auto const load = memoryAccess(0x28, 2, 0);
+    struct Row
+    {
+        std::string_view name;
+        Bytes body;
+        std::ptrdiff_t extensions;
+    };
+    auto const rows = std::to_array<Row>({
+        { "an i32.add's sum", code({ localGet(0), localGet(1), { 0x6A }, load, { 0x1A } }), 0 },
+        { "an i32.shl's result", code({ localGet(0), i32Const(3), { 0x74 }, load, { 0x1A } }), 0 },
+        { "a parameter", code({ localGet(0), load, { 0x1A } }), 1 },
+        { "a select's choice", code({ localGet(0), localGet(1), localGet(2), { 0x1B }, load, { 0x1A } }), 1 },
+        { "a sum from the block before",
+          code({ localGet(0),
+                 localGet(1),
+                 { 0x6A },
+                 { 0x21, 0x00 }, // local.set 0
+                 { 0x02, 0x40 }, // block: br_if ends the sum's block
+                 localGet(2),
+                 { 0x0D, 0x00 },
+                 { 0x0B },
+                 localGet(0),
+                 load,
+                 { 0x1A } }),
+          1 },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        auto const selected = selectOf(moduleOf(i32, i32, row.body));
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(std::ranges::count(names, std::string_view { "Mov32RR" }) == row.extensions);
     }
 }
 

@@ -115,6 +115,13 @@ namespace
         return copy;
     }
 
+    /// @p a with its high half zero: @p a itself when the block last wrote it with a 32-bit form
+    /// (Writer::highHalfOf()), else a zero-extending copy.
+    VirtualRegister zeroExtended(Writer const& writer, VirtualRegister a)
+    {
+        return writer.highHalfOf(a) == HighHalf::Zero ? a : copyInteger(writer, IntegerWidth::Bits32, a);
+    }
+
     /// A copy of @p a in a new Float register.
     VirtualRegister copyFloat(Writer const& writer, VirtualRegister a)
     {
@@ -267,16 +274,58 @@ MachineOperand Writer::indexed(VirtualRegister base,
                                     .displacement = displacement };
 }
 
+void RecentZeroExtensions::wrote(VirtualRegister reg, HighHalf high) noexcept
+{
+    auto const known = std::ranges::find(_zero, std::optional { reg });
+    if (high == HighHalf::Zero)
+    {
+        if (known != _zero.end())
+            return;
+        _zero[_next] = reg;
+        _next = (_next + 1) % Capacity;
+    }
+    else if (known != _zero.end())
+        known->reset();
+}
+
+HighHalf RecentZeroExtensions::highHalfOf(VirtualRegister reg) const noexcept
+{
+    return std::ranges::contains(_zero, std::optional { reg }) ? HighHalf::Zero : HighHalf::Unknown;
+}
+
+void RecentZeroExtensions::clear() noexcept
+{
+    _zero.fill(std::nullopt);
+    _next = 0;
+}
+
+void Writer::noteWrites(std::span<MachineOperand const> operands, std::span<OperandSlot const> slots) const
+{
+    for (auto const [position, operand]: core::views::enumerate(operands))
+    {
+        auto const* reg = std::get_if<machine::RegisterOperand>(&operand);
+        if (reg == nullptr || reg->role == machine::OperandRole::Use
+            || reg->name.kind != machine::RegisterKind::Virtual)
+            continue;
+        auto const index = static_cast<std::size_t>(position);
+        auto const zeroExtends = index < slots.size() && slots[index].kind == OperandKind::General32;
+        _highHalves.wrote(reg->name.virtualRegister(), zeroExtends ? HighHalf::Zero : HighHalf::Unknown);
+    }
+}
+
 void Writer::emit(Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) const
 {
     Require(operands.size() == constraintsOf(mnemonic).size());
-    std::ignore =
-        _function->append(_block, opcodeOf(mnemonic), std::span { operands.begin(), operands.size() });
+    auto const written = std::span { operands.begin(), operands.size() };
+    std::ignore = _function->append(_block, opcodeOf(mnemonic), written);
+    noteWrites(written, encodingRow(mnemonic).slots);
 }
 
 uint32_t Writer::append(Pseudo pseudo, std::span<MachineOperand const> operands) const
 {
-    return _function->append(_block, opcodeOf(pseudo), operands);
+    auto const index = _function->append(_block, opcodeOf(pseudo), operands);
+    noteWrites(operands, {});
+    return index;
 }
 
 void Writer::emit(Pseudo pseudo, std::span<MachineOperand const> operands) const
@@ -815,7 +864,7 @@ VirtualRegister canonicalizeNan(Writer const& writer, FloatWidth width, VirtualR
 VirtualRegister checkMemory32(Writer const& writer, MemoryCheck const& check)
 {
     // An I32 index is its low 32 bits, zero-extended (Guards.hpp); index + offset + size < 2^34 never wraps.
-    auto const index = copyInteger(writer, IntegerWidth::Bits32, check.index);
+    auto const index = zeroExtended(writer, check.index);
     auto const end = effectiveAddress(writer, index, std::nullopt, check.offset + check.size);
     auto const pointer = effectiveAddress(writer, check.base, index, check.offset);
     auto const zero =
@@ -873,7 +922,7 @@ namespace
     /// The guarded index of an index of @p type: an I32's low 32 bits zero-extended, an I64 as it is.
     VirtualRegister guardedIndex(Writer const& writer, Type type, VirtualRegister index)
     {
-        return type == Type::I32 ? copyInteger(writer, IntegerWidth::Bits32, index) : index;
+        return type == Type::I32 ? zeroExtended(writer, index) : index;
     }
 
     /// A branch to a trap site of @p code on @p condition, naming @p subject when the code has one.

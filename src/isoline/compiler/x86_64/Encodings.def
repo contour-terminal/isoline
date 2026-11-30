@@ -170,6 +170,8 @@ ISOLINE_ENCODING(Mov8MI,    ModRmImmediate,          None,  W0, (0xc6), Digit0, 
 // lea; with a rip-relative address, the jump-table sequence's first instruction:
 // lea table, [rip + table]; movsxd offset, dword ptr [table + 4*index]; add table, offset; jmp table.
 ISOLINE_ENCODING(Lea64RM,   RegisterModRm,           None,  W1, (0x8d), Register, None,  (def(G64), use(Address)), "lea {0}, {1}")
+// An i32.add's lea: the 32-bit sum of a 64-bit address, its high half zero (Writer::isZeroExtended()).
+ISOLINE_ENCODING(Lea32RM,   RegisterModRm,           None,  W0, (0x8d), Register, None,  (def(G32), use(Address)), "lea {0}, {1}")
 
 // Zero and sign extension, from registers and from memory.
 ISOLINE_ENCODING(Movzx32R8,   RegisterModRm, None, W0, (0x0f, 0xb6), Register, None, (def(G32), use(G8)),  "movzx {0}, {1}")

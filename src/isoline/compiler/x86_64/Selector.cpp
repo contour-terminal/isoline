@@ -49,6 +49,12 @@ namespace
         return type == Type::I32 ? IntegerWidth::Bits32 : IntegerWidth::Bits64;
     }
 
+    /// The lea that adds two values of integer @p type: an I32's 32-bit form, which zero-extends its sum.
+    [[nodiscard]] constexpr Mnemonic leaOf(Type type) noexcept
+    {
+        return type == Type::I32 ? Mnemonic::Lea32RM : Mnemonic::Lea64RM;
+    }
+
     /// The width of a float type.
     [[nodiscard]] constexpr FloatWidth floatWidthOf(Type type) noexcept
     {
@@ -990,7 +996,7 @@ namespace
                 return;
             case EmitterKind::AddImmediate: {
                 auto const result = _writer.general();
-                _writer.emit(Mnemonic::Lea64RM,
+                _writer.emit(leaOf(type),
                              { _writer.def(result),
                                _writer.at(registerOf(operands[0]), immediateOperand(operands[1], type)) });
                 define(index, result);
@@ -998,9 +1004,10 @@ namespace
                 return;
             case EmitterKind::AddRegisters: {
                 // lea rather than add: the result is a register of its own, so an operand that stays live
-                // needs no copy (an I32's low half is the sum; its high half is not read).
+                // needs no copy. An I32's is the 32-bit form, its high half zero, so an index it makes needs
+                // no zero-extension.
                 auto const result = _writer.general();
-                _writer.emit(Mnemonic::Lea64RM,
+                _writer.emit(leaOf(type),
                              { _writer.def(result),
                                _writer.indexed(registerOf(operands[0]), registerOf(operands[1]), 1) });
                 define(index, result);
@@ -1335,8 +1342,7 @@ namespace
                                                                            .role = role } };
                     };
                     auto const emit = [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> list) {
-                        std::ignore = _machine.append(
-                            _writer.block(), opcodeOf(mnemonic), std::span { list.begin(), list.size() });
+                        _writer.emit(mnemonic, list);
                     };
                     if (isLoad)
                         refWordFromCell(emit, reg, _writer.at(cell), _writer.at(cell, 8));

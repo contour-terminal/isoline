@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <limits>
 #include <optional>
 #include <ranges>
@@ -291,6 +292,48 @@ TEST_CASE("Lowering.storesOfConstantsWriteTheirBytes")
     {
         CAPTURE(row.store);
         CHECK(resultOf(instance, static_cast<uint32_t>(index), {}) == Value { I64 { .bits = row.word } });
+    }
+}
+
+TEST_CASE("Lowering.indicesThatWrapAddressTheirLowHalf")
+{
+    // An I32 index is its low 32 bits: each operation below wraps past 2^32 to address 8, where a marker is
+    // stored, executed. The ones a 32-bit form wrote (the lea of an add, a shift, a sub, a multiply) are not
+    // zero-extended again before the bounds check, so a high half left in the register would address past the
+    // memory and trap.
+    if (!hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    struct Row
+    {
+        std::string_view load; ///< The load, of parameters 0 and 1.
+        uint32_t first;        ///< Parameter 0.
+        uint32_t second;       ///< Parameter 1.
+    };
+    constexpr auto Rows = std::to_array<Row>({
+        { "(i64.load (i32.add (local.get 0) (local.get 1)))", 0xffff'ffffU, 9 },
+        { "(i64.load (i32.add (local.get 0) (i32.const 9)))", 0xffff'ffffU, 0 },
+        { "(i64.load offset=4 (i32.add (local.get 0) (local.get 1)))", 0xffff'ffffU, 5 },
+        { "(i64.load (i32.shl (local.get 0) (local.get 1)))", 0x4000'0002U, 2 },
+        { "(i64.load (i32.sub (local.get 0) (local.get 1)))", 3, 0xffff'fffbU },
+        { "(i64.load (i32.mul (local.get 0) (local.get 1)))", 0x8000'0004U, 2 },
+    });
+    constexpr auto Marker = uint64_t { 0x1122'3344'5566'7788U };
+    auto wat = std::string { "(module (memory 1)" };
+    for (auto const& row: Rows)
+        wat += std::format(" (func (param i32 i32) (result i64) (i64.store (i32.const 8) (i64.const {})) {})",
+                           Marker,
+                           row.load);
+    wat += ")";
+    auto created =
+        CompiledInstance::create(moduleOf(wat), hostConfig(isoline::runtime::ExecutionMode::Production, {}));
+    REQUIRE(created.has_value());
+    auto& instance = **created;
+    for (auto const [index, row]: core::views::enumerate(Rows))
+    {
+        CAPTURE(row.load);
+        auto const arguments = std::vector<Value> { I32 { .bits = row.first }, I32 { .bits = row.second } };
+        CHECK(resultOf(instance, static_cast<uint32_t>(index), arguments)
+              == Value { I64 { .bits = Marker } });
     }
 }
 

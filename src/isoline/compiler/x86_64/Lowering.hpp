@@ -18,6 +18,7 @@
 // Every instruction either kind emits is a row of the encoding table (Encodings.def), which the llvm-mc
 // oracle checks.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -313,6 +314,36 @@ void refWordToCell(Emit const& emit,
     return static_cast<ConditionCode>(static_cast<uint8_t>(condition) ^ 1U);
 }
 
+/// What a General register's high half is known to hold.
+enum class HighHalf : uint8_t
+{
+    Unknown, ///< Anything: an I32 in it is its low half alone.
+    Zero,    ///< Zero: its last write in the block was a 32-bit form, which zero-extends.
+};
+
+/// The General virtual registers a block last wrote with a 32-bit form (a G32 definition), so that their high
+/// halves are zero: the most recent Capacity of them. A register it forgot is only zero-extended again where
+/// a zero high half is needed, never wrongly trusted.
+class RecentZeroExtensions
+{
+  public:
+    /// How many registers it remembers.
+    static constexpr std::size_t Capacity = 16;
+
+    /// @p reg written, its high half @p high from now on.
+    void wrote(machine::VirtualRegister reg, HighHalf high) noexcept;
+
+    /// What @p reg's high half holds as far as the block's writes so far show.
+    [[nodiscard]] HighHalf highHalfOf(machine::VirtualRegister reg) const noexcept;
+
+    /// Forgets every register: a new block, whose predecessors need not have written them.
+    void clear() noexcept;
+
+  private:
+    std::array<std::optional<machine::VirtualRegister>, Capacity> _zero {}; ///< A ring of the Zero ones.
+    std::size_t _next = 0;                                                  ///< The ring's next slot.
+};
+
 /// Appends machine instructions to a block of a function during selection, over virtual registers.
 class Writer
 {
@@ -334,6 +365,7 @@ class Writer
     {
         _block = block;
         _clampZero.reset(); // defined in the block left, which need not dominate this one
+        _highHalves.clear();
     }
 
     /// A new General virtual register.
@@ -396,12 +428,26 @@ class Writer
     /// stores (trapsStore()), if one is named.
     void emitTrap(Pseudo pseudo, std::initializer_list<machine::MachineOperand> operands) const;
 
+    /// What @p reg's high half holds after the instructions written to the block so far: Zero when the last
+    /// of them that wrote it was a 32-bit form (RecentZeroExtensions).
+    [[nodiscard]] HighHalf highHalfOf(machine::VirtualRegister reg) const noexcept
+    {
+        return _highHalves.highHalfOf(reg);
+    }
+
   private:
+    /// Records what the instruction just appended with @p operands wrote into each virtual register it
+    /// defines: Zero through a G32 slot of @p slots, Unknown otherwise (a pseudo-instruction has none).
+    void noteWrites(std::span<machine::MachineOperand const> operands,
+                    std::span<OperandSlot const> slots) const;
+
     machine::MachineFunction* _function;
     machine::BlockId _block;
     std::optional<machine::VirtualRegister> _trapCountdown {}; ///< What trapsStore() named.
     /// clampZero()'s register in the current block, once materialized: a cache, hence mutable.
     mutable std::optional<machine::VirtualRegister> _clampZero {};
+    /// What the block's writes so far left in each register's high half: a record, hence mutable.
+    mutable RecentZeroExtensions _highHalves {};
 };
 
 /// What the call and poll sequences need of the target beyond the function: its conventions.
@@ -577,9 +623,10 @@ struct MemoryCheck
     SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the pointer is clamped.
 };
 
-/// checkMemory of a 32-bit memory: the index zero-extended, end = index + offset + size (no overflow in 64
-/// bits), `cmp end, bound; ja trap`, then under SpectreGuard::Enabled `cmova` replacing the effective pointer
-/// base + index + offset by 0. An offset past INT32_MAX takes mov imm64 + add instead of lea.
+/// checkMemory of a 32-bit memory: the index zero-extended (unless its high half is known Zero), end = index
+/// + offset + size (no overflow in 64 bits), `cmp end, bound; ja trap`, then under SpectreGuard::Enabled
+/// `cmova` replacing the effective pointer base + index + offset by 0. An offset past INT32_MAX takes mov
+/// imm64 + add instead of lea.
 /// @return The guarded pointer.
 [[nodiscard]] machine::VirtualRegister checkMemory32(Writer const& writer, MemoryCheck const& check);
 
