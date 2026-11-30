@@ -2060,6 +2060,138 @@ void pollSlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
     assembler.jumpTo(path.resume);
 }
 
+namespace
+{
+    /// The registers Pseudo::CopyMemory's constraints fix its operands to.
+    constexpr auto CopyDestination = Gpr::R10;
+    constexpr auto CopySource = Gpr::R11;
+    constexpr auto CopyCount = Gpr::Rax;
+
+    /// [@p base + @p index], on physical registers.
+    [[nodiscard]] constexpr MachineOperand sumOf(Gpr base, Gpr index) noexcept
+    {
+        return machine::MemoryOperand { .base = machine::RegisterName::of(physical(base)),
+                                        .index = machine::RegisterName::of(physical(index)) };
+    }
+
+    /// The host convention's @p position-th integer argument register.
+    [[nodiscard]] Gpr hostArgument(FunctionEmitter& emitter, std::size_t position)
+    {
+        return static_cast<Gpr>(emitter.conventions().host.integerArguments[position].number);
+    }
+
+    /// Loads the MemoryView of memory @p memory into @p view: memory 0's straight from the instance, any
+    /// other's through its views.
+    void loadMemoryView(Assembler& assembler, uint64_t memory, Gpr view)
+    {
+        if (memory == 0)
+        {
+            assembler.emit(Mnemonic::Mov64RM,
+                           { gpr(view), at(Gpr::R14, offsetOf(InstanceContextField::Memory0)) });
+            return;
+        }
+        assembler.emit(Mnemonic::Mov64RM,
+                       { gpr(view), at(Gpr::R14, offsetOf(InstanceContextField::Memories)) });
+        assembler.emit(Mnemonic::Mov64RM,
+                       { gpr(view), at(view, static_cast<int64_t>(memory * sizeof(void const*))) });
+    }
+} // namespace
+
+void copyMemory(FunctionEmitter& emitter, uint32_t instruction)
+{
+    // Every register the host convention clobbers but the operands' is free here: the instruction is a call.
+    // The checks use its integer argument registers, which the call then takes.
+    auto& assembler = emitter.assembler();
+    auto const operands = emitter.function().operands(instruction);
+    auto const destinationMemory = static_cast<uint64_t>(immediateOf(operands[0]));
+    auto const sourceMemory = static_cast<uint64_t>(immediateOf(operands[1]));
+    auto const spectre = static_cast<SpectreGuard>(immediateOf(operands[2]));
+    auto const slow = assembler.label();
+    auto const resume = assembler.label();
+    auto const exhausted = assembler.label();
+    auto const scratch = hostArgument(emitter, 0);
+    auto const zero = hostArgument(emitter, 1);
+    auto const sourceView = hostArgument(emitter, 2);
+    auto const destinationView = hostArgument(emitter, 3);
+    // One granule: count - 1 below BulkPollBytes (a count of 0 wraps past it).
+    assembler.emit(Mnemonic::Lea64RM, { gpr(scratch), at(CopyCount, -1) });
+    assembler.emit(Mnemonic::Cmp64RI,
+                   { gpr(scratch), immediate(static_cast<int64_t>(runtime::BulkPollBytes - 1)) });
+    assembler.jumpTo(slow, ConditionCode::Above);
+    assembler.emit(Mnemonic::Mov64RM,
+                   { gpr(scratch), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
+    assembler.emit(Mnemonic::Cmp8MI, { at(scratch), immediate(0) });
+    assembler.jumpTo(slow, ConditionCode::NotEqual);
+    // Both ranges, each end below 2^33: offsets and count are zero-extended I32s.
+    // A copy within one memory reads its one view for both ranges and both bases.
+    auto const isWithinOne = sourceMemory == destinationMemory;
+    loadMemoryView(assembler, destinationMemory, destinationView);
+    if (!isWithinOne)
+        loadMemoryView(assembler, sourceMemory, sourceView);
+    auto const fromView = isWithinOne ? destinationView : sourceView;
+    if (spectre == SpectreGuard::Enabled)
+        assembler.emit(Mnemonic::Mov32RI, { gpr(zero), immediate(0) });
+    for (auto const& [offset, view]:
+         { std::pair { CopyDestination, destinationView }, std::pair { CopySource, fromView } })
+    {
+        assembler.emit(Mnemonic::Lea64RM, { gpr(scratch), sumOf(offset, CopyCount) });
+        assembler.emit(Mnemonic::Cmp64RM, { gpr(scratch), at(view, offsetOf(MemoryViewField::Bytes)) });
+        assembler.jumpTo(slow, ConditionCode::Above);
+        if (spectre == SpectreGuard::Enabled)
+            assembler.emit(Mnemonic::Cmovcc64RR,
+                           { conditionOperand(ConditionCode::Above), gpr(CopyCount), gpr(zero) });
+    }
+    // The granule's step, last: a countdown of 0 borrows, and the out-of-line path undoes the borrow.
+    chargeStoredCountdown(assembler, exhausted);
+    // copyBytes(destination base + destination, source base + source, count), in the host's argument order.
+    auto const to = hostArgument(emitter, 0);
+    auto const from = hostArgument(emitter, 1);
+    auto const count = hostArgument(emitter, 2);
+    assembler.emit(Mnemonic::Mov64RM, { gpr(from), at(fromView, offsetOf(MemoryViewField::Base)) });
+    if (isWithinOne)
+        assembler.emit(Mnemonic::Lea64RM, { gpr(to), sumOf(from, CopyDestination) });
+    else
+    {
+        assembler.emit(Mnemonic::Mov64RM, { gpr(to), at(destinationView, offsetOf(MemoryViewField::Base)) });
+        assembler.emit(Mnemonic::Add64RR, { gpr(to), gpr(CopyDestination) });
+    }
+    assembler.emit(Mnemonic::Add64RR, { gpr(from), gpr(CopySource) });
+    assembler.emit(Mnemonic::Mov64RR, { gpr(count), gpr(CopyCount) });
+    assembler.emit(Mnemonic::Call64M, { at(Gpr::R15, offsetOf(ExecutionStateField::CopyBytes)) });
+    assembler.bind(resume);
+    emitter.defer(OutOfLinePath { .kind = OutOfLinePath::Kind::CopyMemory,
+                                  .label = slow,
+                                  .resume = resume,
+                                  .exhausted = exhausted,
+                                  .instruction = instruction });
+}
+
+void copyMemorySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
+{
+    auto& assembler = emitter.assembler();
+    auto const operands = emitter.function().operands(path.instruction);
+    undoStoredCountdown(assembler, path.exhausted);
+    assembler.bind(path.label);
+    // The stub's operands, in RuntimeStub::MemoryCopy's order: the memories, then the destination, the
+    // source and the count, which the out-of-line call reads from the execution state.
+    auto const operand = [](std::size_t index) {
+        return at(Gpr::R15,
+                  offsetOf(ExecutionStateField::StubOperands)
+                      + static_cast<int64_t>(index * sizeof(uint64_t)));
+    };
+    assembler.emit(Mnemonic::Mov64MI32, { operand(0), operands[0] });
+    assembler.emit(Mnemonic::Mov64MI32, { operand(1), operands[1] });
+    assembler.emit(Mnemonic::Mov64MR, { operand(2), gpr(CopyDestination) });
+    assembler.emit(Mnemonic::Mov64MR, { operand(3), gpr(CopySource) });
+    assembler.emit(Mnemonic::Mov64MR, { operand(4), gpr(CopyCount) });
+    assembler.emit(Mnemonic::Mov64RR, { gpr(hostArgument(emitter, 0)), gpr(Gpr::R15) });
+    assembler.emit(Mnemonic::Mov64RR, { gpr(hostArgument(emitter, 1)), gpr(Gpr::R14) });
+    assembler.emit(Mnemonic::Call64M, { at(Gpr::R15, offsetOf(ExecutionStateField::CopyStored)) });
+    assembler.emit(Mnemonic::Test64RR, { gpr(Gpr::Rax), gpr(Gpr::Rax) });
+    assembler.jumpTo(emitter.pendingExit(), ConditionCode::NotEqual);
+    assembler.jumpTo(path.resume);
+}
+
 void trapSite(FunctionEmitter& emitter,
               TrapCode code,
               std::optional<PhysicalRegister> subject,
@@ -2374,6 +2506,7 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
         case Pseudo::RestoreInstanceContext:
             assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::R14), operands[0] });
             return;
+        case Pseudo::CopyMemory: copyMemory(*this, instruction); return;
     }
 }
 
@@ -2391,6 +2524,7 @@ std::expected<void, CompileError> FunctionEmitter::finish(CancellationPoll& poll
                 trapSite(*this, path.code, path.reg, path.countdown);
                 break;
             case OutOfLinePath::Kind::PollSlow: pollSlowPath(*this, path); break;
+            case OutOfLinePath::Kind::CopyMemory: copyMemorySlowPath(*this, path); break;
             case OutOfLinePath::Kind::EntryPoll: entrySlowPath(*this, path); break;
             case OutOfLinePath::Kind::HostCall: hostCallPath(*this, path); break;
             case OutOfLinePath::Kind::JumpTable: {

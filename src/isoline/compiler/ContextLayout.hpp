@@ -53,6 +53,13 @@ struct PendingAbrupt
     uint64_t subjectBits = 0; ///< The subject, zero-extended: an element index, for one.
 };
 
+struct InstanceContext;
+
+/// How many operand words a stub that generated code calls out of line reads from
+/// ExecutionState::stubOperands: memory.copy's (destination memory, source memory, destination, source,
+/// count).
+inline constexpr auto StubOperandWords = std::size_t { 5 };
+
 /// A store's execution as generated code sees it: one per store and executor, shared by the
 /// invocations host functions nest, pointed at by a pinned register (r15 on x86-64).
 struct ExecutionState
@@ -75,6 +82,15 @@ struct ExecutionState
     /// The executor's per-store record: the store, the executor, the poll gate, a stub's full Abrupt,
     /// the lease and the per-invocation saves. Stubs reach the store only through it.
     void* executorState = nullptr;
+    /// memmove, which memory.copy's fast path in generated code calls with the copy's checks passed inline:
+    /// one granule of memory 0-style memories, the step taken from the lease, no interrupt pending.
+    void* (*copyBytes)(void*, void const*, std::size_t) noexcept = nullptr;
+    /// memory.copy's out-of-line path: the MemoryCopy stub on the operands stubOperands holds, its status
+    /// returned alone (StubResult::status), so that its result is one word under every host convention.
+    uint64_t (*copyStored)(ExecutionState*, InstanceContext const*) noexcept = nullptr;
+    /// The operands of a stub generated code calls out of line (copyStored), each one word, in the stub's
+    /// RuntimeStub order.
+    std::array<uint64_t, StubOperandWords> stubOperands {};
 };
 
 /// One instance as generated code sees it, pointed at by a pinned register (r14 on x86-64) and by its
@@ -203,6 +219,9 @@ enum class ExecutionStateField : uint8_t
     HostScratch,
     HostScratchCapacity,
     ExecutorState,
+    CopyBytes,
+    CopyStored,
+    StubOperands,
 };
 
 /// A field of InstanceContext, in declaration order.
@@ -353,6 +372,21 @@ inline constexpr auto ExecutionStateLayout = std::to_array<ContextLayoutRow<Exec
       .offset = offsetof(ExecutionState, executorState),
       .size = sizeof(decltype(ExecutionState::executorState)),
       .alignment = alignof(decltype(ExecutionState::executorState)) },
+    { .field = ExecutionStateField::CopyBytes,
+      .name = "copyBytes",
+      .offset = offsetof(ExecutionState, copyBytes),
+      .size = sizeof(decltype(ExecutionState::copyBytes)),
+      .alignment = alignof(decltype(ExecutionState::copyBytes)) },
+    { .field = ExecutionStateField::CopyStored,
+      .name = "copyStored",
+      .offset = offsetof(ExecutionState, copyStored),
+      .size = sizeof(decltype(ExecutionState::copyStored)),
+      .alignment = alignof(decltype(ExecutionState::copyStored)) },
+    { .field = ExecutionStateField::StubOperands,
+      .name = "stubOperands",
+      .offset = offsetof(ExecutionState, stubOperands),
+      .size = sizeof(decltype(ExecutionState::stubOperands)),
+      .alignment = alignof(decltype(ExecutionState::stubOperands)) },
 });
 
 /// InstanceContext's fields.

@@ -164,6 +164,19 @@ compiler::StubResult memoryCopy(compiler::ExecutionState* state,
                                 uint64_t source,
                                 uint64_t count) noexcept;
 
+/// ExecutionState::copyBytes: memmove, the copy memory.copy's fast path in generated code makes once its
+/// checks passed inline (memoryCopy()'s one-granule path, the same checks in the same order).
+/// @param to Where the bytes go.
+/// @param from Where they come from; the ranges may overlap.
+/// @param count How many.
+/// @return @p to.
+void* copyBytes(void* to, void const* from, std::size_t count) noexcept;
+
+/// ExecutionState::copyStored: memoryCopy() on the five operands ExecutionState::stubOperands holds, which
+/// generated code stores where its inline checks send the copy out of line.
+/// @return The stub's status alone (StubResult::status): StubSucceeded, or its Abrupt left pending.
+uint64_t memoryCopyStored(compiler::ExecutionState* state, compiler::InstanceContext const* context) noexcept;
+
 /// MemoryInit: memory.init (runtime::copySegment()); a dropped segment is empty.
 compiler::StubResult memoryInit(compiler::ExecutionState* state,
                                 compiler::InstanceContext const* context,

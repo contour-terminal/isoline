@@ -49,6 +49,9 @@ enum class Pattern : uint8_t
     ScaledIndexAdd,    ///< An add of a shl by 1, 2 or 3 of one use, in the block: lea with the index scaled.
     CompareIntoBranch, ///< A branch on an integer comparison of one use, in the block: cmp and jcc.
     CompareIntoSelect, ///< A select on an integer comparison of one use, in the block: cmp and cmovcc.
+    /// A MemoryCopy stub call between 32-bit memories: its memories constants, its offsets and count I32s
+    /// translation zero-extended, the extensions of one use folded.
+    NarrowMemoryCopy,
     /// The function's entry: the FunctionEntry poll first in the entry block, or the frame's charge first or
     /// right after it. Both run in the prologue, before the frame is allocated (enterFrame()).
     FunctionEntry,
@@ -118,6 +121,7 @@ enum class EmitterKind : uint8_t
     CallIndirect,      ///< callIndirect().
     CallImport,        ///< callImport().
     CallStub,          ///< callStub().
+    CopyMemory,        ///< Pseudo::CopyMemory: memory.copy's checks inline, its stub out of line.
     TrapIf,            ///< test, a trap on non-zero.
     TrapIfSubject,     ///< test, a trap on non-zero naming the element index.
     Jump,              ///< jmp, its arguments the edge's.

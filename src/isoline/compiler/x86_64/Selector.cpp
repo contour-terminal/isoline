@@ -529,6 +529,10 @@ namespace
         {
             std::optional<uint32_t> folded {};   ///< A load or comparison emitted by this row.
             std::optional<ValueId> immediate {}; ///< A constant read as an immediate.
+            /// NarrowMemoryCopy's: the zero-extensions it reads the I32s of, those of one use.
+            std::array<std::optional<uint32_t>, 3> widenings {};
+            /// NarrowMemoryCopy's: its memories, read as immediates.
+            std::array<std::optional<ValueId>, 2> memories {};
         };
 
         /// Whether @p pattern matches the instruction at @p index, and what it folds.
@@ -580,6 +584,18 @@ namespace
                     if (compareOperands.size() == 2
                         && fitsImmediate(compareOperands[1], _function.typeOf(compareOperands[0])))
                         match.immediate = compareOperands[1];
+                    return match;
+                }
+                case Pattern::NarrowMemoryCopy: {
+                    if (static_cast<RuntimeStub>(_function.immediates(instruction.immediates)[0])
+                            != RuntimeStub::MemoryCopy
+                        || !copiesThirtyTwoBit(operands))
+                        return std::nullopt;
+                    auto match = Match { .memories = { operands[0], operands[1] } };
+                    for (auto const [position, value]: core::views::enumerate(operands.subspan(2)))
+                        if (auto const widening = wideningOf(value);
+                            widening && _uses[std::to_underlying(value)] == 1)
+                            match.widenings[static_cast<std::size_t>(position)] = widening;
                     return match;
                 }
                 case Pattern::FunctionEntry:
@@ -643,6 +659,12 @@ namespace
                             _coverage[*match->folded] = Coverage::Folded;
                         if (match->immediate)
                             ++_foldedUses[std::to_underlying(*match->immediate)];
+                        for (auto const widening: match->widenings)
+                            if (widening)
+                                _coverage[*widening] = Coverage::Folded;
+                        for (auto const memory: match->memories)
+                            if (memory)
+                                ++_foldedUses[std::to_underlying(*memory)];
                         break;
                     }
                     Require(_rows[index] != intermediate::Unnumbered); // every operation has a baseline row
@@ -1012,6 +1034,57 @@ namespace
                 Mnemonic::Mov64RM,
                 { _writer.def(view), _writer.at(tables, static_cast<int64_t>(table * sizeof(void*))) });
             return view;
+        }
+
+        /// The I32 @p value is, or an I64 zero-extends (translation widens every stub operand to a word), or
+        /// an I64 constant below 2^32 (the widening folded): what holds it below 2^32; none for a value that
+        /// may reach past.
+        [[nodiscard]] std::optional<ValueId> narrowOf(ValueId value) const noexcept
+        {
+            if (_function.typeOf(value) == Type::I32)
+                return value;
+            if (auto const bits = constantOf(value); bits && *bits <= std::numeric_limits<uint32_t>::max())
+                return value;
+            return wideningOf(value).transform([this](uint32_t widening) {
+                return _function.operands(_function.instruction(widening).operands)[0];
+            });
+        }
+
+        /// The I64ExtendI32U instruction that defines @p value; none for any other definition.
+        [[nodiscard]] std::optional<uint32_t> wideningOf(ValueId value) const noexcept
+        {
+            auto const definition = definitionOf(value);
+            if (!definition || _function.instruction(*definition).operation != Operation::I64ExtendI32U)
+                return std::nullopt;
+            return definition;
+        }
+
+        /// Whether a MemoryCopy stub call of @p operands (destination memory, source memory, destination,
+        /// source, count) copies between 32-bit memories: its memories constants, its offsets and count below
+        /// 2^32.
+        [[nodiscard]] bool copiesThirtyTwoBit(std::span<ValueId const> operands) const noexcept
+        {
+            return constantOf(operands[0]).has_value() && constantOf(operands[1]).has_value()
+                   && std::ranges::all_of(operands.subspan(2),
+                                          [this](ValueId value) { return narrowOf(value).has_value(); });
+        }
+
+        /// memory.copy between 32-bit memories, as Pseudo::CopyMemory: the destination, source and count
+        /// zero-extended into the registers its constraints fix, its fast path's call and its out-of-line
+        /// stub call a call site of the host convention.
+        void copyMemory(std::span<ValueId const> operands)
+        {
+            auto const copy = std::array {
+                immediate(static_cast<int64_t>(*constantOf(operands[0]))),
+                immediate(static_cast<int64_t>(*constantOf(operands[1]))),
+                immediate(static_cast<int64_t>(std::to_underlying(_context.config.spectre))),
+                _writer.use(copyOf(*narrowOf(operands[2]), Type::I32)),
+                _writer.use(copyOf(*narrowOf(operands[3]), Type::I32)),
+                _writer.use(copyOf(*narrowOf(operands[4]), Type::I32)),
+                MachineOperand { machine::ClobberOperand { .convention = _conventions.host.convention } },
+            };
+            auto const call = _writer.append(Pseudo::CopyMemory, copy);
+            _machine.addCallSite(call, stubOutgoingBytes(_conventions.host, 1, _memory));
         }
 
         /// The MemoryView of memory @p memory of the instance.
@@ -1799,6 +1872,7 @@ namespace
                                      callArguments(index, 0),
                                      resultTypesOf(index)));
                 return;
+            case EmitterKind::CopyMemory: copyMemory(operands); return;
             case EmitterKind::CallStub: {
                 auto stubOperands = std::pmr::vector<VirtualRegister> { &_memory };
                 for (auto const value: operands)

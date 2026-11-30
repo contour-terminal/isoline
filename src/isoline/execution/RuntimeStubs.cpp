@@ -387,6 +387,17 @@ StubResult memoryCopy(ExecutionState* state,
     return copySettled(state, context, destinationMemory, sourceMemory, destination, source, count);
 }
 
+void* copyBytes(void* to, void const* from, std::size_t count) noexcept
+{
+    return std::memmove(to, from, count);
+}
+
+uint64_t memoryCopyStored(ExecutionState* state, InstanceContext const* context) noexcept
+{
+    auto const& operands = state->stubOperands;
+    return memoryCopy(state, context, operands[0], operands[1], operands[2], operands[3], operands[4]).status;
+}
+
 StubResult memoryInit(ExecutionState* state,
                       InstanceContext const* context,
                       uint64_t segment,

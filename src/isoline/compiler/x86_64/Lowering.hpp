@@ -991,6 +991,7 @@ struct OutOfLinePath
     {
         TrapSubject, ///< A trap site that also stores a subject register.
         PollSlow,    ///< A poll's slow path.
+        CopyMemory,  ///< memory.copy's out-of-line path: the stub on the stored operands.
         HostCall,    ///< A dispatched call's host-call path.
         JumpTable,   ///< A switch's jump table.
         EntryPoll,   ///< The FunctionEntry poll's slow path, before the frame.
@@ -1134,6 +1135,18 @@ void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<machine:
 /// A poll's slow path: the countdown stored, callStub(PollSlow) with the poll site, a failed status to the
 /// trap exit, the countdown reloaded, back to the fast path's end.
 void pollSlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
+
+/// memory.copy of 32-bit memories (Pseudo::CopyMemory): its count of 1 to BulkPollBytes bytes, no interrupt
+/// raised, both ranges within their memories, then its granule's step taken from the stored countdown, and
+/// the copy through ExecutionState::copyBytes; the same checks in the same order as the MemoryCopy stub's
+/// one-granule path, which every copy that fails one of them takes out of line (copyMemorySlowPath()). Under
+/// SpectreGuard::Enabled a mispredicted range check copies no bytes: the count is clamped to 0.
+void copyMemory(FunctionEmitter& emitter, uint32_t instruction);
+
+/// memory.copy's out-of-line path: the borrow of an exhausted countdown undone, the stub's operands stored
+/// in ExecutionState::stubOperands, ExecutionState::copyStored called, a failed status to the trap exit,
+/// back to the fast path's end.
+void copyMemorySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 
 /// A trap site: the step countdown stored when the site names it, PendingAbrupt's kind, code and subject
 /// presence written in one store, the subject's bits when it has one, then a jump to the trap exit. A site

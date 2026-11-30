@@ -87,7 +87,9 @@ CompiledExecutor::StoreBinding::StoreBinding(runtime::Store& store, CompiledExec
     state { .interruptFlag = store.interrupter()->flagForGeneratedCode(),
             .stubs = stubEntries().data(),
             .dispatch = &store.dispatchView(),
-            .executorState = &record }
+            .executorState = &record,
+            .copyBytes = &copyBytes,
+            .copyStored = &memoryCopyStored }
 {
     coverHostFunctions(state, record);
 }

@@ -19,6 +19,9 @@ ExecutionState pending 64 16
 ExecutionState hostScratch 80 8
 ExecutionState hostScratchCapacity 88 4
 ExecutionState executorState 96 8
+ExecutionState copyBytes 104 8
+ExecutionState copyStored 112 8
+ExecutionState stubOperands 120 40
 InstanceContext memory0 0 8
 InstanceContext memories 8 8
 InstanceContext tables 16 8

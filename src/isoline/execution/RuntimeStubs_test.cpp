@@ -651,3 +651,110 @@ TEST_CASE("RuntimeStubs.callHostPollsAsTheReference")
         CHECK(instance->store().chargedStackValues() == 0);
     }
 }
+
+TEST_CASE("RuntimeStubs.compiledCopyTakesTheStubsChecks")
+{
+    // memory.copy in compiled code: a copy of one granule within both memories, with a step lent and no
+    // interrupt raised, copies inline (Pseudo::CopyMemory); every other copy takes the stub out of line.
+    // Either way it ends as the reference does, with the same steps, unobserved (a store lends steps, the
+    // inline path runs) and observed (it lends none, every copy goes out of line, every poll counted).
+    struct Row
+    {
+        std::string_view name; ///< What it copies.
+        std::string_view wat;  ///< The module: run() copies, then sums two words of memory 0.
+        StoreLimits limits = isoline::execution::testing::HarnessLimits; ///< The store's limits.
+        isoline::execution::testing::Interruption interruption =
+            isoline::execution::testing::Interruption::None;
+    };
+    auto const fewSteps = harnessLimitsWith([](StoreLimits& limits) { limits.maxSteps = 200; });
+    auto const rows = std::to_array<Row>({
+        { .name = "forward, overlapping",
+          .wat = R"((module (memory 1) (data (i32.const 0) "0123456789abcdefghijklmnopqrstuv")
+  (func (export "run") (result i64)
+    (memory.copy (i32.const 4) (i32.const 0) (i32.const 12))
+    (i64.add (i64.load (i32.const 0)) (i64.load (i32.const 8)))))
+)" },
+        { .name = "backward, overlapping",
+          .wat = R"((module (memory 1) (data (i32.const 0) "0123456789abcdefghijklmnopqrstuv")
+  (func (export "run") (result i64)
+    (memory.copy (i32.const 0) (i32.const 4) (i32.const 12))
+    (i64.add (i64.load (i32.const 0)) (i64.load (i32.const 8)))))
+)" },
+        { .name = "no bytes", .wat = R"((module (memory 1) (data (i32.const 0) "0123456789abcdef")
+  (func (export "run") (result i64)
+    (memory.copy (i32.const 8) (i32.const 0) (i32.const 0))
+    (i64.add (i64.load (i32.const 0)) (i64.load (i32.const 8)))))
+)" },
+        { .name = "one granule, to the memory's end",
+          .wat = R"((module (memory 2) (data (i32.const 0) "0123456789abcdef")
+  (func (export "run") (result i64)
+    (memory.copy (i32.const 65536) (i32.const 0) (i32.const 65536))
+    (i64.add (i64.load (i32.const 65536)) (i64.load (i32.const 131064)))))
+)" },
+        { .name = "past one granule", .wat = R"((module (memory 3) (data (i32.const 0) "0123456789abcdef")
+  (func (export "run") (result i64)
+    (memory.copy (i32.const 1) (i32.const 0) (i32.const 65537))
+    (i64.add (i64.load (i32.const 0)) (i64.load (i32.const 65536)))))
+)" },
+        { .name = "destination past the end", .wat = R"((module (memory 1)
+  (func (export "run") (result i64)
+    (memory.copy (i32.const 65534) (i32.const 0) (i32.const 4))
+    (i64.const 0)))
+)" },
+        { .name = "source past the end", .wat = R"((module (memory 1)
+  (func (export "run") (result i64)
+    (memory.copy (i32.const 0) (i32.const 65533) (i32.const 4))
+    (i64.const 0)))
+)" },
+        { .name = "copies in a loop until the step limit",
+          .wat = R"((module (memory 1) (data (i32.const 0) "0123456789abcdef")
+  (func (export "run") (result i64) (local i32)
+    (loop $l
+      (memory.copy (i32.add (i32.const 16) (local.get 0)) (local.get 0) (i32.const 8))
+      (br_if $l (i32.lt_u (local.tee 0 (i32.add (local.get 0) (i32.const 1))) (i32.const 1000))))
+    (i64.add (i64.load (i32.const 16)) (i64.load (i32.const 24)))))
+)",
+          .limits = fewSteps },
+        { .name = "interrupted",
+          .wat = R"((module (memory 1) (data (i32.const 0) "0123456789abcdef")
+  (func (export "run") (result i64)
+    (memory.copy (i32.const 4) (i32.const 0) (i32.const 8))
+    (i64.load (i32.const 0))))
+)",
+          .interruption = isoline::execution::testing::Interruption::Pending },
+        { .name = "from another memory",
+          .wat = R"((module (memory 1) (memory $m 1) (data (memory $m) (i32.const 0) "0123456789abcdef")
+  (func (export "run") (result i64)
+    (memory.copy 0 1 (i32.const 8) (i32.const 0) (i32.const 16))
+    (i64.add (i64.load (i32.const 8)) (i64.load (i32.const 16)))))
+)" },
+        { .name = "of a 64-bit memory, through the stub",
+          .wat = R"((module (memory i64 1) (data (i64.const 0) "0123456789abcdef")
+  (func (export "run") (result i64)
+    (memory.copy (i64.const 4) (i64.const 0) (i64.const 8))
+    (i64.load (i64.const 4))))
+)" },
+    });
+    if (!hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        auto const module = moduleOf(row.wat);
+        auto options = InstanceOptions { .limits = row.limits, .interruption = row.interruption };
+        auto const reference = runReference(module, 0, {}, options);
+        auto instance = instanceOf(row.wat, options);
+        CHECK(instance->call(0, {}) == reference.outcome);
+        CHECK(instance->store().used(isoline::runtime::Limit::Steps) == reference.steps);
+        auto referencePolls = PollCounter {};
+        auto polls = PollCounter {};
+        auto observed = options;
+        observed.observer = &referencePolls;
+        auto const observedReference = runReference(module, 0, {}, observed);
+        observed.observer = &polls;
+        auto observedInstance = instanceOf(row.wat, observed);
+        CHECK(observedInstance->call(0, {}) == observedReference.outcome);
+        for (auto const site: { PollSite::FunctionEntry, PollSite::LoopBackEdge, PollSite::BulkGranule })
+            CHECK(polls.count(site) == referencePolls.count(site));
+    }
+}

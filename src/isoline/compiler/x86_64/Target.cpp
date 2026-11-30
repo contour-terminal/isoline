@@ -53,6 +53,7 @@ namespace
         { Pseudo::CallDispatched, "call-dispatched" },
         { Pseudo::CallStub, "call-stub" },
         { Pseudo::RestoreInstanceContext, "restore-instance-context" },
+        { Pseudo::CopyMemory, "copy-memory" },
         { Pseudo::Entry, "entry" },
     });
 

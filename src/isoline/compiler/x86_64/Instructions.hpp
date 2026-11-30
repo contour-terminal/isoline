@@ -61,6 +61,11 @@ enum class Pseudo : uint8_t
     CallStub,            ///< A call of a runtime stub, by its row (an Immediate), under the host
                          ///< convention.
     RestoreInstanceContext, ///< r14 from its Use, after a call that may have set another instance's.
+    /// memory.copy of 32-bit memories: its destination and source memory and its SpectreGuard (Immediates),
+    /// then its destination (r10), source (r11) and count (rax), the host convention's clobbers. A copy of
+    /// one granule within both memories, a step left and no interrupt raised copies through
+    /// ExecutionState::copyBytes inline; every other goes out of line, through copyStored.
+    CopyMemory,
     /// The function's entry, first in its entry block, read by the prologue (enterFrame()), which expands it
     /// before the frame is allocated: whether the FunctionEntry poll runs (an Immediate, 0 or 1), whether the
     /// frame is charged (0 or 1), and its cost. It emits nothing where it stands.
@@ -371,6 +376,14 @@ struct PseudoConstraints
         return rows;
     }();
     static constexpr auto Entry = std::to_array({ detail::NotRead, detail::NotRead, detail::NotRead });
+    static constexpr auto CopyMemory =
+        std::to_array({ detail::NotRead,
+                        detail::NotRead,
+                        detail::NotRead,
+                        detail::fixedTo(machine::OperandRole::Use, physical(Gpr::R10)),
+                        detail::fixedTo(machine::OperandRole::Use, physical(Gpr::R11)),
+                        detail::fixedTo(machine::OperandRole::Use, physical(Gpr::Rax)),
+                        detail::ClobberRow });
     static constexpr auto RestoreInstanceContext =
         std::to_array({ detail::general(machine::OperandRole::Use) });
 
@@ -393,6 +406,7 @@ struct PseudoConstraints
         CallDispatched,
         CallStub,
         RestoreInstanceContext,
+        CopyMemory,
         Entry,
     });
     static_assert(Table.size() == PseudoCount, "PseudoConstraints::Table must hold one row per Pseudo");
