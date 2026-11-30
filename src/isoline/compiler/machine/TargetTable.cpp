@@ -35,7 +35,7 @@ namespace
               });
           } },
         { .architecture = Architecture::Arm64,
-          .engine = EngineOffer::Withheld,
+          .engine = EngineOffer::Offered,
           .frameRule = arm64::FrameRuleRow,
           .create = [](TargetDescription const& description) -> TargetOutcome {
               return arm64::Arm64Target::create(description).transform([](arm64::Arm64Target target) {

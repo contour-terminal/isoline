@@ -223,7 +223,9 @@ namespace
     {
         auto const hostProbe = execution::HostCpuFeatureProbe {};
         auto const& probe = config.cpuProbe != nullptr ? *config.cpuProbe : hostProbe;
-        if (auto const host = checkCompiledHost(config, HostArchitecture, probe.features()); !host)
+        if (auto const host =
+                checkCompiledHost(config, HostArchitecture, HostFloatEnvironmentPinning, probe.features());
+            !host)
             return std::unexpected { LoadError { host.error() } };
         return compiler::machine::createTarget(
                    compiler::machine::TargetDescription { .architecture = *HostArchitecture,
@@ -388,10 +390,13 @@ LoadError loadErrorOf(compiler::CompileError const& error) noexcept
 std::expected<void, EngineUnavailable> checkCompiledHost(
     EngineConfig const& config,
     std::optional<compiler::machine::Architecture> architecture,
+    runtime::FloatEnvironmentPinning pinning,
     compiler::machine::CpuFeatures cpu) noexcept
 {
     if (compiler::machine::offeredTargetRowOf(architecture) == nullptr)
         return std::unexpected { EngineUnavailable { EngineUnavailableReason::NoBackendForHost } };
+    if (pinning != runtime::FloatEnvironmentPinning::Pinned)
+        return std::unexpected { EngineUnavailable { EngineUnavailableReason::FloatEnvironmentUnpinned } };
     if (!config.cpuFeatures)
         return std::unexpected { EngineUnavailable { EngineUnavailableReason::CpuFeaturesNotGiven } };
     if (!cpu.containsAll(*config.cpuFeatures))
@@ -400,12 +405,13 @@ std::expected<void, EngineUnavailable> checkCompiledHost(
 }
 
 ExecutionEngineChoice bestExecutionEngineFor(std::optional<compiler::machine::Architecture> architecture,
+                                             runtime::FloatEnvironmentPinning pinning,
                                              compiler::machine::CpuFeatures cpu) noexcept
 {
     auto const compiled = EngineConfig { .features = compiler::compiledFeatures(),
                                          .engine = ExecutionEngine::Compiled,
                                          .cpuFeatures = cpu };
-    auto const usable = checkCompiledHost(compiled, architecture, cpu);
+    auto const usable = checkCompiledHost(compiled, architecture, pinning, cpu);
     if (usable)
         return ExecutionEngineChoice { .engine = ExecutionEngine::Compiled,
                                        .compiledUnavailable = std::nullopt };

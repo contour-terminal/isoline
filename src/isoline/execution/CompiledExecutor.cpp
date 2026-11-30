@@ -19,6 +19,7 @@
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/InlineCells.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/ValueCheck.hpp>
@@ -79,6 +80,12 @@ std::optional<compiler::machine::FrameRule> hostFrameRule() noexcept
 {
     // A host of an architecture the compiler does not describe has no backend either.
     return HostArchitecture.and_then(frameRuleOf);
+}
+
+bool hostRunsCompiledCode() noexcept
+{
+    return hostFrameRule().has_value()
+           && HostFloatEnvironmentPinning == runtime::FloatEnvironmentPinning::Pinned;
 }
 
 CompiledExecutor::StoreBinding::StoreBinding(runtime::Store& store, CompiledExecutor& executor):

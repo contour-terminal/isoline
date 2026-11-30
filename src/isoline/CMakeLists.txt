@@ -53,6 +53,14 @@ else()
         set(isolineFloatControl runtime/FloatControlPortable.cpp)
     endif()
 endif()
+# Whether the float row pins the control register (runtime::FloatEnvironmentPinning): every row but the
+# portable one. The compiled engine refuses a host whose row is portable (EngineUnavailable's
+# FloatEnvironmentUnpinned), because its code would run under a control register the host chose.
+if(isolineFloatControl STREQUAL "runtime/FloatControlPortable.cpp")
+    set(isolineFloatEnvironmentPinning Portable)
+else()
+    set(isolineFloatEnvironmentPinning Pinned)
+endif()
 # __APPLE__ before __linux__/__FreeBSD__, none of which an Apple target defines.
 check_cxx_symbol_exists(_WIN32 "" ISOLINE_TARGET_WINDOWS)
 check_cxx_symbol_exists(__APPLE__ "" ISOLINE_TARGET_APPLE)
@@ -71,13 +79,18 @@ else()
     set(ISOLINE_HOST_ARCHITECTURE "std::nullopt")
 endif()
 set(ISOLINE_HOST_OPERATING_SYSTEM_ABI "compiler::machine::OperatingSystemAbi::${isolineHostAbi}")
+set(ISOLINE_HOST_FLOAT_ENVIRONMENT_PINNING "runtime::FloatEnvironmentPinning::${isolineFloatEnvironmentPinning}")
 configure_file(HostTarget.hpp.in "${PROJECT_BINARY_DIR}/include/isoline/HostTarget.hpp" @ONLY)
 # The architectures a compiled backend generates code for: compiler/machine/TargetTable.cpp's rows, which
-# TargetTable.rowsAreTheBuildsBackends checks this list against (P6 appends Arm64). The other directories
-# register the compiled engine's tests (tests/spec's spec.compiled.*) only where the host is among them.
-set(isolineCompiledArchitectures X64)
+# TargetTable.rowsAreTheBuildsBackends checks this list against. The other directories register the
+# compiled engine's tests (tests/spec's spec.compiled.*) only where the host is among them and its float
+# row is pinned, which is where the compiled engine loads (execution::hostRunsCompiledCode()).
+set(isolineCompiledArchitectures X64 Arm64)
 set_property(GLOBAL PROPERTY ISOLINE_COMPILED_ARCHITECTURES ${isolineCompiledArchitectures})
-if(isolineHostArchitecture IN_LIST isolineCompiledArchitectures)
+# The host's architecture (a machine::Architecture enumerator's name, empty where none is the host's), for the
+# tests whose expectation depends on it, such as tests/inspect's assembly dump.
+set_property(GLOBAL PROPERTY ISOLINE_HOST_ARCHITECTURE "${isolineHostArchitecture}")
+if(isolineHostArchitecture IN_LIST isolineCompiledArchitectures AND isolineFloatEnvironmentPinning STREQUAL "Pinned")
     set_property(GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE ON)
 else()
     set_property(GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE OFF)
@@ -108,7 +121,7 @@ endif()
 message(STATUS "[isoline] platform row: ${ISOLINE_PLATFORM_SYSTEM}, ${ISOLINE_PLATFORM_ARCHITECTURE}")
 # For the directories that register tests by platform row (tests/faults: the branch-target probe's rows).
 set_property(GLOBAL PROPERTY ISOLINE_PLATFORM_ROW "${ISOLINE_PLATFORM_SYSTEM}|${ISOLINE_PLATFORM_ARCHITECTURE}")
-message(STATUS "[isoline] float control row: ${isolineFloatControl}")
+message(STATUS "[isoline] float control row: ${isolineFloatControl} (${isolineFloatEnvironmentPinning})")
 message(STATUS "[isoline] host target: ${ISOLINE_HOST_ARCHITECTURE}, ${ISOLINE_HOST_OPERATING_SYSTEM_ABI}")
 add_library(isoline::core ALIAS isoline_core)
 

@@ -83,6 +83,13 @@ enum class ExecutorError : uint8_t
 /// @return The rule; nullopt where no backend is offered (compiler::machine::offeredTargetRowOf()).
 [[nodiscard]] std::optional<compiler::machine::FrameRule> hostFrameRule() noexcept;
 
+/// Whether compiled code runs on this host: the compiled engine offers a backend for its architecture
+/// (hostFrameRule()) and its float row pins the control register (HostFloatEnvironmentPinning), which code
+/// that never writes the register needs. Where it does not, the compiled engine refuses every load
+/// (api's EngineUnavailable), and no suite executes compiled code through the engine.
+/// @return Whether both hold.
+[[nodiscard]] bool hostRunsCompiledCode() noexcept;
+
 /// Runs compiled code (CompiledModuleCode) behind runtime::ICodeExecutor, with the published contract of
 /// every engine: polls at every PollSiteTable site in row order, the callee's entry as FunctionEntry poll →
 /// depth check (one count over every invocation in progress) → stack charge, and the same traps, steps and

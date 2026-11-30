@@ -35,6 +35,19 @@ struct FloatControlLayout
     /// all zero is round-to-nearest-even. A scope then reads the C library's rounding mode only where these
     /// bits say the host rounds otherwise (hostRoundingMode()). 0 where the register carries none (portable).
     FloatControlWord rounding = 0;
+    /// The bits that change what an operation returns other than by rounding or flushing results, a
+    /// subset of cleared: arm64's default-NaN mode (FPCR.DN) and its alternate floating-point behaviour
+    /// (FEAT_AFP's AH, FIZ and NEP, which read as zero on cores without it); 0 where the target has none.
+    FloatControlWord alternate = 0;
+};
+
+/// Whether a build's float row pins the control register (hostFloatControlLayout()): what the compiled
+/// engine requires, since its code never writes the register and so runs under whatever it holds.
+/// HostTarget.hpp's HostFloatEnvironmentPinning names the build's, which CMake chooses with the row.
+enum class FloatEnvironmentPinning : uint8_t
+{
+    Portable, ///< The portable row: only the C library's rounding mode is pinned, not the register.
+    Pinned,   ///< A row of the target's control register: the IEEE defaults are established in it.
 };
 
 /// The control bits of @p word that @p layout governs, the sticky exception flags and every other bit

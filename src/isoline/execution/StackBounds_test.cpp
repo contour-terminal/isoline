@@ -316,7 +316,7 @@ TEST_CASE("StackBounds.unknownBoundsRefuseTheEntry")
     SECTION("at an entry: refused before any poll, with a reason of its own")
     {
         if (!hostRunsCompiledCode())
-            SKIP("the code is x86-64's");
+            SKIP("the compiled engine runs no code on this host");
         auto const unknown = UnknownStack { 1 };
         auto created =
             CompiledInstance::create(moduleOf("(module (func))"),

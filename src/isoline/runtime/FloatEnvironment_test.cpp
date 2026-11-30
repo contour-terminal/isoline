@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <isoline/Features.hpp>
+#include <isoline/HostTarget.hpp>
 #include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
@@ -63,6 +64,9 @@ constexpr auto CanonicalNan = uint32_t { 0x7FC0'0000 };
 /// f32 1.0.
 constexpr auto One = uint32_t { 0x3F80'0000 };
 
+/// f32 -0.0.
+constexpr auto NegativeZero = uint32_t { 0x8000'0000 };
+
 /// f32 2^-30: added to 1.0, it rounds to 1.0 to nearest and to the next float up upward.
 constexpr auto Tiny = uint32_t { 0x3080'0000 };
 
@@ -72,8 +76,8 @@ FloatControlWord governed(FloatControlWord word)
     return governedBits(hostFloatControlLayout(), word);
 }
 
-/// A module of f32.add (function 0), f32x4.eq (function 1) and f32.div (function 2), instantiated in a store
-/// of its own.
+/// A module of f32.add (function 0), f32x4.eq (function 1), f32.div (function 2), f32.min (function 3) and
+/// f32.max (function 4), instantiated in a store of its own.
 class FloatModule
 {
   public:
@@ -86,7 +90,9 @@ class FloatModule
             .type(FuncType { .params = { TypeV128, TypeV128 }, .results = { TypeV128 } })
             .function(0, {}, code({ localGet(0), localGet(1), { 0x92 } }))           // f32.add
             .function(1, {}, code({ localGet(0), localGet(1), { 0xFD }, { 0x41 } })) // f32x4.eq
-            .function(0, {}, code({ localGet(0), localGet(1), { 0x95 } }));          // f32.div
+            .function(0, {}, code({ localGet(0), localGet(1), { 0x95 } }))           // f32.div
+            .function(0, {}, code({ localGet(0), localGet(1), { 0x96 } }))           // f32.min
+            .function(0, {}, code({ localGet(0), localGet(1), { 0x97 } }));          // f32.max
         auto validated = isoline::validate::ValidatedModule::load(
             builder.build(), isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
         REQUIRE(validated.has_value());
@@ -105,6 +111,18 @@ class FloatModule
     [[nodiscard]] uint32_t divide(uint32_t lhs, uint32_t rhs)
     {
         return std::get<F32>(call(2, F32 { lhs }, F32 { rhs })).bits;
+    }
+
+    /// f32.min of @p lhs and @p rhs, as the guest computes it.
+    [[nodiscard]] uint32_t minimum(uint32_t lhs, uint32_t rhs)
+    {
+        return std::get<F32>(call(3, F32 { lhs }, F32 { rhs })).bits;
+    }
+
+    /// f32.max of @p lhs and @p rhs, as the guest computes it.
+    [[nodiscard]] uint32_t maximum(uint32_t lhs, uint32_t rhs)
+    {
+        return std::get<F32>(call(4, F32 { lhs }, F32 { rhs })).bits;
     }
 
     /// f32x4.eq of @p lhs and @p rhs, splatted to every lane, as the guest computes it: its lowest lane.
@@ -148,6 +166,44 @@ TEST_CASE("FloatEnvironment.layoutRowIsConsistent")
     CHECK((layout.traps & ~(layout.cleared | layout.set)) == 0);
     CHECK((layout.flags & (layout.cleared | layout.set)) == 0);
     CHECK((layout.rounding & ~layout.cleared) == 0);
+    CHECK((layout.alternate & ~layout.cleared) == 0);
+    CHECK((layout.alternate & (layout.flushes | layout.traps)) == 0);
+}
+
+TEST_CASE("FloatEnvironment.pinningNamesTheRow")
+{
+    // CMake chooses HostFloatEnvironmentPinning with the row: Portable exactly for the portable one, the row
+    // of zeros that governs no bit of a register.
+    auto const& layout = hostFloatControlLayout();
+    CHECK((isoline::HostFloatEnvironmentPinning == isoline::runtime::FloatEnvironmentPinning::Pinned)
+          == ((layout.cleared | layout.set) != 0));
+}
+
+TEST_CASE("FloatEnvironment.pinsTheAlternateFloatingPointBits")
+{
+    // The host turns on what changes results besides rounding and flushing (arm64's DN, and FEAT_AFP's AH,
+    // FIZ and NEP), flushes, and rounds upward: inside the scope none of it is set, and the guest's f32.min
+    // and f32.max of signed zeros and NaN, and its sum of subnormals, are IEEE 754's. A core without
+    // FEAT_AFP (Cortex-A53, Neoverse N2, Apple M1) reads AH and FIZ back as zero, and x86-64 has none.
+    auto module = FloatModule {};
+    auto const host = HostFloatEnvironment {};
+    auto const& layout = hostFloatControlLayout();
+    departFromIeeeDefaults();
+    auto const departed = readFloatControl();
+    if (layout.alternate == 0 || (departed & layout.alternate) != layout.alternate)
+        SKIP("this core holds none, or not all, of its row's alternate floating-point bits");
+    {
+        auto const scope = FloatEnvironmentScope { libraryRoundingMode() };
+        CHECK((readFloatControl() & (layout.alternate | layout.flushes)) == 0);
+    }
+    CHECK(module.minimum(NegativeZero, 0) == NegativeZero);
+    CHECK(module.minimum(0, NegativeZero) == NegativeZero);
+    CHECK(module.maximum(NegativeZero, 0) == 0);
+    CHECK(module.maximum(CanonicalNan, One) == CanonicalNan);
+    CHECK(module.maximum(One, CanonicalNan) == CanonicalNan);
+    CHECK(module.add(SmallestSubnormal, SmallestSubnormal) == 2 * SmallestSubnormal);
+    CHECK(module.add(One, Tiny) == One);
+    CHECK(governed(readFloatControl()) == governed(departed));
 }
 
 TEST_CASE("FloatEnvironment.scopeRestoresTheHostEnvironment")

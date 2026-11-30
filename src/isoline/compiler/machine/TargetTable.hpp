@@ -28,7 +28,7 @@ using TargetOutcome = std::expected<std::unique_ptr<ITarget const>, CompileError
 /// compiles, and its own suites execute its code, but an engine on its host reports no backend.
 enum class EngineOffer : uint8_t
 {
-    Withheld, ///< Not offered yet: arm64 until P6 Task 13, while Task 11 adds the last operations.
+    Withheld, ///< Not offered yet: a backend still selecting its last operations.
     Offered,  ///< The compiled engine uses it on its host.
 };
 
@@ -45,7 +45,7 @@ struct TargetRow
     TargetOutcome (*create)(TargetDescription const& description) = nullptr;
 };
 
-/// Every compiled backend, in Architecture order: x86-64's (P5), arm64's (P6, Withheld until Task 13).
+/// Every compiled backend, in Architecture order: x86-64's (P5) and arm64's (P6), both offered.
 /// @return The rows.
 [[nodiscard]] std::span<TargetRow const> targetRows() noexcept;
 

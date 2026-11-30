@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <ranges>
 #include <set>
 #include <span>
 #include <string>
@@ -21,6 +22,7 @@
 #include <isoline/compiler/machine/HostBoundary.hpp>
 #include <isoline/compiler/translation/MemoryTranslation.hpp>
 #include <isoline/execution/RuntimeStubs.hpp>
+#include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/numerics/Float.hpp>
 #include <isoline/runtime/HostFunction.hpp>
@@ -44,6 +46,7 @@ using isoline::execution::StubEntry;
 using isoline::execution::StubStatus;
 using isoline::execution::testing::callStub;
 using isoline::execution::testing::CompiledInstance;
+using isoline::execution::testing::HarnessLimits;
 using isoline::execution::testing::hostConfig;
 using isoline::execution::testing::hostRunsCompiledCode;
 using isoline::execution::testing::InstanceOptions;
@@ -223,7 +226,7 @@ TEST_CASE("RuntimeStubs.trappingStubsReturn")
     SECTION("compiled code: a failing host and an out-of-bounds fill end the call, nothing left charged")
     {
         if (!hostRunsCompiledCode())
-            SKIP("the code is x86-64's");
+            SKIP("the compiled engine runs no code on this host");
         constexpr auto Failing = std::string_view { R"((module
   (import "host" "fail" (func $fail (param i32) (result i32)))
   (memory 1)
@@ -347,7 +350,7 @@ TEST_CASE("RuntimeStubs.bulkFillPollsPerGranule")
     SECTION("compiled code: the same polls and steps as the reference")
     {
         if (!hostRunsCompiledCode())
-            SKIP("the code is x86-64's");
+            SKIP("the compiled engine runs no code on this host");
         auto polls = PollCounter {};
         auto instance = instanceOf(Fill, InstanceOptions { .observer = &polls });
         REQUIRE(instance->call(0, {}).has_value());
@@ -575,7 +578,7 @@ TEST_CASE("RuntimeStubs.callHostPollsAsTheReference")
     // A host call from compiled code: the callee's FunctionEntry poll, then the host frame and its HostReturn
     // poll, its arguments and results through the scratch, the steps the reference takes.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     constexpr auto Calling = std::string_view { R"((module
   (import "host" "twice" (func $twice (param i64 f32) (result f32 i64)))
   (func (param i64) (result i64)
@@ -831,5 +834,65 @@ TEST_CASE("RuntimeStubs.compiledCopyTakesTheStubsChecks")
         CHECK(observedInstance->call(0, {}) == observedReference.outcome);
         for (auto const site: { PollSite::FunctionEntry, PollSite::LoopBackEdge, PollSite::BulkGranule })
             CHECK(polls.count(site) == referencePolls.count(site));
+    }
+}
+
+TEST_CASE("RuntimeStubs.nestedInvocationFitsItsBytes")
+{
+    // A host function that invokes the guest again takes the host stack of one nested invocation below its
+    // caller's frames: the host call's stub, the host function, the entry, the trampoline and the adapter,
+    // and the callee's own frame. Each level's step, measured where every host call starts, stays within the
+    // published NestedInvocationBytes, the bound requiredNativeStack() counts per nesting, on every target
+    // and in both modes.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Nesting = std::string_view { R"((module
+  (import "host" "nest" (func $nest (param i32) (result i32)))
+  (func (param i32) (result i32) (call $nest (local.get 0))))
+)" };
+    constexpr auto Levels = HarnessLimits.maxNestedInvocations - 1;
+    auto addresses = std::vector<std::uintptr_t> {};
+    auto const importsOf = [&addresses](isoline::runtime::Store& store) {
+        auto const address = store.addHostFunction(
+            isoline::binary::FuncType { .params = { isoline::binary::I32 },
+                                        .results = { isoline::binary::I32 } },
+            isoline::runtime::makeHostFunction(
+                [&addresses](isoline::runtime::HostContext& context,
+                             std::span<Value const> arguments,
+                             std::span<Value> results) noexcept -> std::expected<void, Abrupt> {
+                    addresses.push_back(isoline::execution::currentStackAddress());
+                    auto const remaining = std::get<isoline::runtime::I32>(arguments[0]).bits;
+                    results[0] = isoline::runtime::I32 { .bits = remaining };
+                    if (remaining == 0)
+                        return {};
+                    auto const& caller = context.store().moduleInstance(*context.callerInstance());
+                    auto const deeper =
+                        std::array<Value, 1> { isoline::runtime::I32 { .bits = remaining - 1 } };
+                    return context.invoke(caller.functions[1], deeper, results);
+                }));
+        REQUIRE(address.has_value());
+        return std::vector { isoline::runtime::ExternValue { .kind = isoline::binary::ExternKind::Func,
+                                                             .address = *address } };
+    };
+    for (auto const mode:
+         { isoline::runtime::ExecutionMode::Production, isoline::runtime::ExecutionMode::Deterministic })
+    {
+        CAPTURE(mode);
+        addresses.clear();
+        auto created = CompiledInstance::create(
+            moduleOf(Nesting), hostConfig(mode, {}), InstanceOptions { .imports = importsOf });
+        REQUIRE(created.has_value());
+        auto const arguments = std::array<Value, 1> { isoline::runtime::I32 { .bits = Levels } };
+        auto const called = (*created)->call(0, arguments);
+        REQUIRE(called.has_value());
+        REQUIRE(addresses.size() == std::size_t { Levels } + 1);
+        auto deepest = std::uintptr_t { 0 };
+        for (auto const level: std::views::iota(std::size_t { 1 }, addresses.size()))
+        {
+            REQUIRE(addresses[level] < addresses[level - 1]);
+            deepest = std::max(deepest, addresses[level - 1] - addresses[level]);
+        }
+        INFO("one nested invocation took " << deepest << " bytes of host stack");
+        CHECK(deepest <= isoline::execution::NestedInvocationBytes);
     }
 }

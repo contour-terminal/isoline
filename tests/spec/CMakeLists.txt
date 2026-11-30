@@ -125,7 +125,8 @@ foreach(entry IN LISTS specCompiledSkipRows)
     set("specCompiledSkips_${CMAKE_MATCH_1}/${CMAKE_MATCH_2}" "${CMAKE_MATCH_3}")
     list(APPEND specCompiledSkipFiles "${CMAKE_MATCH_1}/${CMAKE_MATCH_2}")
 endforeach()
-# The compiled engine's tests run where a backend generates code for the host (src/isoline/CMakeLists.txt).
+# The compiled engine's tests run where a backend generates code for the host and its float row pins the
+# control register (src/isoline/CMakeLists.txt).
 get_property(specHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
 set(specCompiledModes production deterministic)
 

@@ -33,6 +33,7 @@
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/machine/testing/ForwardingTarget.hpp>
 #include <isoline/compiler/optimization/PassTable.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/testing/CodeDigest.hpp>
 #include <isoline/compiler/translation/Translator.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
@@ -89,9 +90,9 @@ constexpr auto Mixed = std::string_view { R"((module
                                                                   isoline::runtime::ICountingArena& arena,
                                                                   CompileCancellation const& cancellation)
 {
-    auto const target = isoline::compiler::x86_64::X64Target::create(config.target);
+    auto const target = isoline::compiler::machine::createTarget(config.target);
     REQUIRE(target.has_value());
-    return Compiler { config, *target, arena, cancellation }.compile(*moduleOf(wat));
+    return Compiler { config, **target, arena, cancellation }.compile(*moduleOf(wat));
 }
 
 /// A compile of @p wat for @p config on a large budget.
@@ -643,11 +644,11 @@ TEST_CASE("Compiler.reservationSumsItsUnitsWeights")
         return CompileWeights[static_cast<std::size_t>(weightClass)].bytesPerUnit;
     };
     auto const config = hostConfig(ExecutionMode::Production, {});
-    auto const target = isoline::compiler::x86_64::X64Target::create(config.target);
+    auto const target = isoline::compiler::machine::createTarget(config.target);
     REQUIRE(target.has_value());
     auto arena = CountingArena { LargeBudget, *std::pmr::new_delete_resource() };
     auto const cancellation = CompileCancellation {};
-    CHECK(Compiler { config, *target, arena, cancellation }.config() == config);
+    CHECK(Compiler { config, **target, arena, cancellation }.config() == config);
     auto const module = moduleOf(R"((module
         (type $t (func))
         (memory 1)

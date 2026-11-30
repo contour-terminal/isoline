@@ -66,10 +66,10 @@ TEST_CASE("TargetTable.oneRowPerArchitecture")
         CHECK(isoline::execution::frameRuleOf(row.architecture)
               == (offered ? std::optional { row.frameRule } : std::nullopt));
     }
-    // Arm64's backend compiles, and its suites run its code, but the engine withholds it until P6 Task 13.
+    // Both backends are offered: the engine runs arm64's code as it runs x86-64's.
     REQUIRE(targetRowOf(Architecture::Arm64) != nullptr);
-    CHECK(targetRowOf(Architecture::Arm64)->engine == EngineOffer::Withheld);
-    CHECK(offeredTargetRowOf(Architecture::Arm64) == nullptr);
+    CHECK(targetRowOf(Architecture::Arm64)->engine == EngineOffer::Offered);
+    CHECK(offeredTargetRowOf(Architecture::Arm64) == targetRowOf(Architecture::Arm64));
     CHECK(targetRowOf(std::nullopt) == nullptr);
     CHECK(offeredTargetRowOf(std::nullopt) == nullptr);
     // A description its row's backend cannot serve is refused by the backend.

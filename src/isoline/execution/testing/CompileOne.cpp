@@ -189,11 +189,6 @@ compiler::CompileConfig guardConfig(runtime::ExecutionMode mode, runtime::Memory
     };
 }
 
-bool hostRunsCompiledCode() noexcept
-{
-    return compiler::machine::offeredTargetRowOf(HostArchitecture) != nullptr;
-}
-
 bool hostRuns(compiler::machine::Architecture architecture) noexcept
 {
     return HostArchitecture == architecture;

@@ -15,7 +15,21 @@ if(isolineHostRunsCompiledCode AND NOT CMAKE_CROSSCOMPILING)
         "map|--dump=map|00000000  16        pad            -      pad.*function       1      square\n.*trap exit      -      trap exit.*entry adapter  3      switch \\(entry adapter\\)"
         "map-of-the-function-an-index-names|--dump=map|--function=3|  function       3      switch\n$"
         "hex-of-one-function|--dump=hex|--function=switch|^switch \\(function, 0x[0-9a-f]+, [0-9]+ bytes\\):\n  [0-9a-f]+  "
-        "asm-of-one-function|--dump=asm|--function=square|^square \\(function, .*\n  [0-9a-f]+  .*imul ")
+    )
+    # The instruction square's assembly dump shows, per architecture that has a disassembler
+    # (compiler/CodeDump.cpp's DisassemblerRows): the asm row runs where the host's architecture has one, and
+    # elsewhere the dump is checked to be refused.
+    set(isolineInspectMultiplyX64 "imul")
+    get_property(isolineHostArchitecture GLOBAL PROPERTY ISOLINE_HOST_ARCHITECTURE)
+    if(DEFINED isolineInspectMultiply${isolineHostArchitecture})
+        list(APPEND isolineInspectTests
+             "asm-of-one-function|--dump=asm|--function=square|^square \\(function, .*\n  [0-9a-f]+  .*${isolineInspectMultiply${isolineHostArchitecture}} ")
+    else()
+        add_test(NAME inspect-refuses-asm-without-a-disassembler
+                 COMMAND isoline_inspect "${CMAKE_CURRENT_SOURCE_DIR}/named.wat" --dump=asm --function=square)
+        set_tests_properties(inspect-refuses-asm-without-a-disassembler PROPERTIES
+                             LABELS unit PASS_REGULAR_EXPRESSION "has no disassembler")
+    endif()
     foreach(row IN LISTS isolineInspectTests)
         string(REPLACE "|" ";" fields "${row}")
         list(POP_FRONT fields name)

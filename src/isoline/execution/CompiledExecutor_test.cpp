@@ -20,12 +20,12 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/arm64/Registers.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/registerallocation/testing/AssignmentChecker.hpp>
 #include <isoline/compiler/testing/AllocationArena.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
-#include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/PlatformCodeMemory.hpp>
@@ -316,7 +316,7 @@ TEST_CASE("Contract.pollsMatchTheReference")
     // With an observer every poll goes through the store: the compiled code's sequence of sites is the
     // reference's, as are its results and steps.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     for (auto const& program: contractPrograms())
     {
         INFO(program.name);
@@ -376,7 +376,7 @@ TEST_CASE("Contract.exhaustsAtTheSamePointAsTheReference")
     // Review Focus 1: every limit cuts off where the reference's does, ties included: a call refused for its
     // stack or its depth in the same poll that spends the last step.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     struct Row
     {
         std::string_view name;
@@ -411,7 +411,7 @@ TEST_CASE("Contract.depthSpansNestedInvocations")
     // maxCallDepth counts the Wasm frames of every invocation in progress: a recursion through a host import
     // that invokes the guest again ends at the reference's depth and step, not once per invocation.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     constexpr auto Reentering = std::string_view { R"((module
   (import "host" "f" (func $reenter (param i32)))
   (func $f (param i32 i32)
@@ -457,7 +457,7 @@ TEST_CASE("Contract.outerTrapAfterNestedTrap")
     // A → host → B traps deep in its frames; the host absorbs it and returns; A then traps itself. The outer
     // trap exit resets to A's own entry, and the depth and stack B's dropped frames held are given back.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     constexpr auto Nesting = std::string_view { R"((module
   (import "host" "f" (func $nested))
   (func $a (call $nested) unreachable)
@@ -495,19 +495,29 @@ TEST_CASE("Contract.outerTrapAfterNestedTrap")
     CHECK(instance->call(3, {}) == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(7) } });
 }
 
+namespace
+{
+
+/// The frame rule of the host's backend, x86-64's where it has none: what a grant is computed from.
+[[nodiscard]] isoline::compiler::machine::FrameRule hostRule() noexcept
+{
+    return isoline::execution::hostFrameRule().value_or(isoline::compiler::x86_64::X64FrameRule);
+}
+
+} // namespace
+
 TEST_CASE("Contract.nativeStackBoundHolds")
 {
     // Under a grant of requiredNativeStack() the static limits always fire first; under a small Production
     // grant the native limit does, and traps rather than crashes.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     SECTION("Deterministic, grant = requiredNativeStack: the reference's limit, at its step")
     {
         auto limits = HarnessLimits;
         limits.maxCallDepth = 3'000;
         limits.maxStackValues = uint64_t { 1 } << 16;
-        auto const grant =
-            isoline::execution::requiredNativeStack(isoline::compiler::x86_64::X64FrameRule, limits);
+        auto const grant = isoline::execution::requiredNativeStack(hostRule(), limits);
         auto const options = InstanceOptions { .limits = limits, .nativeStackBytes = grant };
         auto const ran = isoline::runtime::testing::runOnSmallStack(
             static_cast<std::size_t>(grant) + (std::size_t { 2 } << 20),
@@ -533,8 +543,7 @@ TEST_CASE("Contract.nativeStackBoundHolds")
 TEST_CASE("Contract.deterministicRefusesASmallGrant")
 {
     auto const bounds = isoline::execution::ThreadStackBounds {};
-    auto const required =
-        isoline::execution::requiredNativeStack(isoline::compiler::x86_64::X64FrameRule, HarnessLimits);
+    auto const required = isoline::execution::requiredNativeStack(hostRule(), HarnessLimits);
     if (!isoline::execution::hostFrameRule())
     {
         auto const created = CompiledExecutor::create(
@@ -559,9 +568,8 @@ TEST_CASE("Contract.deterministicRefusesAThreadWithoutTheGrant")
     // An outermost Deterministic invocation on a thread with less than its grant left is refused before any
     // poll: otherwise the native limit could fire before a static one.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
-    auto const grant =
-        isoline::execution::requiredNativeStack(isoline::compiler::x86_64::X64FrameRule, HarnessLimits);
+        SKIP("the compiled engine runs no code on this host");
+    auto const grant = isoline::execution::requiredNativeStack(hostRule(), HarnessLimits);
     auto const tooLittle = BoundsBelowHere { grant / 2 };
     auto polls = PollCounter {};
     auto instance = compiled("(module (func))", InstanceOptions { .observer = &polls, .bounds = &tooLittle });
@@ -578,12 +586,13 @@ TEST_CASE("Contract.entryChecksTheNativeLimit")
     // reserve fit above the native limit: a wide signature's adapter would otherwise run past it before the
     // first prologue checks. Refused before any poll.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     constexpr auto Values = std::size_t { 1'000 };
     auto const wide = "(module (func (param" + repeated("i64", Values) + ") (result" + repeated("i64", Values)
                       + ")" + repeated("(local.get 0)", Values) + ") (func))";
-    auto const area = isoline::compiler::x86_64::X64Target::create(hostConfig(Production, {}).target)
-                          ->entryAdapterAreaBytes(moduleOf(wide)->module().types[0]);
+    auto const target = isoline::compiler::machine::createTarget(hostConfig(Production, {}).target);
+    REQUIRE(target.has_value());
+    auto const area = (*target)->entryAdapterAreaBytes(moduleOf(wide)->module().types[0]);
     REQUIRE(area >= Values * 8);
     // Room for a narrow entry and the stub reserve twice over, not for the wide adapter's area.
     auto const room =
@@ -608,7 +617,7 @@ TEST_CASE("Contract.interruptStopsCompiledLoops", "[threading]")
     // Review Focus 4: an endless loop, a br_table loop and a recursion in a loop each stop within one poll of
     // an interrupt from another thread.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     struct Row
     {
         std::string_view name;
@@ -650,7 +659,7 @@ TEST_CASE("Contract.growthOutsideTheExecutorIsSeen")
     // Review Focus 3: a memory grown by Store::growMemory between two compiled calls, or by another instance,
     // is seen by the next access: the new page reads, one past it traps.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     constexpr auto Reader = std::string_view { R"((module (memory (export "m") 1)
   (func (param i32) (result i32) (i32.load (local.get 0))))
 )" };
@@ -701,7 +710,7 @@ TEST_CASE("Contract.hostInstantiatesMidCall")
     // A host function instantiates a module while compiled code waits on it and puts its function into the
     // caller's table: the caller's call_indirect reaches it through the store's dispatch rows.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     constexpr auto Caller = std::string_view { R"((module
   (import "host" "f" (func $make))
   (type $t (func (result i32)))
@@ -738,7 +747,7 @@ TEST_CASE("Contract.hostCallsReachAWiderHostFunction")
     // before generated code marshals the next call, and a call of more values than the stub keeps inline
     // takes its own buffer.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     constexpr auto Values = std::size_t { 24 };
     auto const wat =
         R"((module (import "host" "f" (func $add)) (type $wide (func (param)" + repeated("i32", Values)
@@ -778,7 +787,7 @@ TEST_CASE("Contract.indirectCallsHostAndGuest")
     // call_indirect reaches a guest function and a host function alike, and traps as the reference does on a
     // type mismatch, a null element and an index past the table.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     constexpr auto Indirect = std::string_view { R"((module
   (import "host" "f" (func $host (param i32) (result i32)))
   (type $t (func (param i32) (result i32)))
@@ -809,7 +818,7 @@ TEST_CASE("Contract.invokesAHostFunctionDirectly")
     // The embedder invokes an imported host function through the compiled executor: the callee's
     // FunctionEntry poll first, then the host frame, as every engine does.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     auto calls = std::make_shared<int>(0);
     auto const host = [calls](HostContext&, std::span<Value const>, std::span<Value> results) -> HostOutcome {
         ++*calls;
@@ -849,7 +858,7 @@ TEST_CASE("Contract.noSweepSeesACompiledFrame")
     // A host function creates exceptions up to the store's cap while a compiled frame is active: no sweep
     // runs under a host call, so none charges a step or visits a frame the compiler keeps no roots of.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     constexpr auto Calling = std::string_view { R"((module
   (import "host" "f" (func $make))
   (func (result i32) (local i32) (call $make) (local.set 0 (i32.const 3)) (call $make) (local.get 0)))
@@ -978,8 +987,10 @@ TEST_CASE("Contract.executorDescribesItself")
     REQUIRE(rule.has_value());
     CHECK(rule->bytesPerStackValue == isoline::compiler::x86_64::X64FrameRule.bytesPerStackValue);
     CHECK(rule->frameOverhead == isoline::compiler::x86_64::X64FrameRule.frameOverhead);
-    // A backend the engine withholds has none (Arm64's, until P6 Task 13 offers it).
-    CHECK_FALSE(isoline::execution::frameRuleOf(isoline::compiler::machine::Architecture::Arm64).has_value());
+    // Arm64's backend is offered too, with its own row.
+    auto const arm64 = isoline::execution::frameRuleOf(isoline::compiler::machine::Architecture::Arm64);
+    REQUIRE(arm64.has_value());
+    CHECK(*arm64 == isoline::compiler::arm64::FrameRuleRow);
     class RefusingCodeMemory final: public isoline::execution::ICodeMemory
     {
       public:
