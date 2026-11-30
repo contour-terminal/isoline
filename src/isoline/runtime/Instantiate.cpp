@@ -195,7 +195,9 @@ namespace
                     if (isNew)
                     {
                         next += group.count;
-                        _newTypeUnits += Store::typeUnits(entry->first);
+                        auto const depths = _store.subtypeDepths(entry->first, _pendingDepths);
+                        _newTypeUnits += Store::typeUnits(entry->first, depths);
+                        _pendingDepths.insert(_pendingDepths.end(), depths.begin(), depths.end());
                         for (auto const& type: entry->first)
                             _pendingKinds.push_back(binary::compositeKindOf(type.composite));
                     }
@@ -623,6 +625,8 @@ namespace
         uint64_t _newTypeUnits = 0; ///< The type units of the types the store does not hold yet.
         /// The composite kind of each type the store does not hold yet, from TypeId typeCount() on.
         std::vector<binary::CompositeKind> _pendingKinds;
+        /// The subtyping depth of each type the store does not hold yet, from TypeId typeCount() on.
+        std::vector<uint32_t> _pendingDepths;
         uint32_t _address = 0;
     };
 

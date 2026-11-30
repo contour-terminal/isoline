@@ -114,9 +114,10 @@ struct StoreLimits
     /// ExceptionLimitExceeded.
     uint64_t maxExceptionValues = uint64_t { 1 } << 20;
 
-    /// The type units the store's interned function types may take together: each type, interned once
-    /// however many modules use it, takes 1 + its params + its results, so a wide type costs what it
-    /// holds.
+    /// The type units the store's interned types may take together: each type, interned once however many
+    /// modules use it, takes its params and results (a function type), its fields (a struct type) or 1 (an
+    /// array type), plus its supertype display's depth + 1 TypeIds (Store::typeUnits()), so a wide or a
+    /// deep type costs what it holds. A display is at most binary::MaxSubtypeDepth + 1 TypeIds long.
     uint64_t maxTypes = 1'000'000;
 
     /// How many tags the store may hold.

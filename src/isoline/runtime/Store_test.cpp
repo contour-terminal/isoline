@@ -1939,11 +1939,11 @@ TEST_CASE("Store.groupChargesTypeUnits")
     auto const array = SubType { .composite = ArrayType {} };
     auto const function = SubType { .composite = FuncType { .params = { isoline::binary::I32 },
                                                             .results = { isoline::binary::I32 } } };
-    CHECK(Store::typeUnits(structure) == 4);
-    CHECK(Store::typeUnits(array) == 2);
-    CHECK(Store::typeUnits(function) == 3);
+    CHECK(Store::typeUnits(structure, 0) == 4);
+    CHECK(Store::typeUnits(array, 0) == 2);
+    CHECK(Store::typeUnits(function, 0) == 3);
     auto const group = std::vector { structure, array, function };
-    CHECK(Store::typeUnits(group) == 9);
+    CHECK(Store::typeUnits(group, std::vector<uint32_t>(3, 0)) == 9);
 
     // A new group charges all its types at once; a group the store holds already charges nothing.
     auto allocator = HeapMemoryAllocator {};
@@ -1978,6 +1978,55 @@ TEST_CASE("Store.groupChargesTypeUnits")
     REQUIRE(roomy.instantiate(builder).has_value());
     CHECK(roomy.store().used(Limit::Types) == 6);
     CHECK(roomy.store().typeCount() == 2);
+}
+
+TEST_CASE("Store.displayDepthChargesTypeUnits")
+{
+    using isoline::binary::Finality;
+    using isoline::binary::intraGroupReference;
+    using isoline::binary::StructType;
+    using isoline::binary::SubType;
+    // A type's display holds depth + 1 TypeIds, and costs them (D10): (sub (struct)) 1, each sub type below
+    // it one more than its supertype, whether that one is of its group, of the store, or of a group an
+    // instantiation adds before it.
+    auto const open = SubType { .finality = Finality::Open, .composite = StructType {} };
+    auto const below = [&](uint32_t supertype) {
+        auto type = open;
+        type.supertype = supertype;
+        return type;
+    };
+    CHECK(Store::typeUnits(open, 0) == 1);
+    CHECK(Store::typeUnits(open, 5) == 6);
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    // (rec t0 (sub t0) (sub t1)): depths 0, 1, 2.
+    auto const chain = std::vector { open, below(intraGroupReference(0)), below(intraGroupReference(1)) };
+    CHECK(store.subtypeDepths(chain) == std::vector<uint32_t> { 0, 1, 2 });
+    REQUIRE(store.internRecursionGroup(chain) == 0U);
+    CHECK(store.used(Limit::Types) == 1 + 2 + 3);
+    for (auto const id: { 0U, 1U, 2U })
+        CHECK(store.display(id).ancestors.size() == store.display(id).depth + 1);
+    // (sub 2) of the store, then a type below a pending TypeId 4, at depth 3 + 1.
+    auto const next = std::vector { below(2) };
+    CHECK(store.subtypeDepths(next) == std::vector<uint32_t> { 3 });
+    CHECK(store.subtypeDepths(std::vector { below(4) }, std::vector<uint32_t> { 7, 3 })
+          == std::vector<uint32_t> { 4 });
+    REQUIRE(store.internRecursionGroup(next) == 3U);
+    CHECK(store.used(Limit::Types) == 6 + 4);
+    CHECK(store.display(3).depth == 3);
+
+    // Instantiation charges the same: (type (sub (struct))) (type (sub 0 (struct))) (type (sub 1 (struct)))
+    // costs 1 + 2 + 3, each its own group, the later ones below types it has not interned yet.
+    constexpr auto Root = std::to_array<uint8_t>({ 0x50, 0x00, 0x5F, 0x00 });
+    constexpr auto BelowRoot = std::to_array<uint8_t>({ 0x50, 0x01, 0x00, 0x5F, 0x00 });
+    constexpr auto BelowThat = std::to_array<uint8_t>({ 0x50, 0x01, 0x01, 0x5F, 0x00 });
+    auto const builder = moduleOfTypes({ Root, BelowRoot, BelowThat });
+    auto limited = LimitedStore { StoreLimits { .maxTypes = 5 } };
+    CHECK(limitOf(limited.instantiate(builder)) == LimitExceeded { Limit::Types });
+    CHECK(limited.store().typeCount() == 0);
+    auto roomy = LimitedStore { StoreLimits { .maxTypes = 6 } };
+    REQUIRE(roomy.instantiate(builder).has_value());
+    CHECK(roomy.store().used(Limit::Types) == 6);
 }
 
 namespace
@@ -2088,28 +2137,84 @@ TEST_CASE("Store.displayCheckMatchesChainWalk")
 
 TEST_CASE("Store.displaysStableAcrossReentrantIntern")
 {
-    // A display's address, and its ancestors', stay put while 10 000 more groups are interned, as a
-    // re-entrant instantiation does while a frame holds a pointer into the displays.
+    // A host function the guest calls instantiates a module of 10 000 new types below one of its caller's:
+    // a re-entrant intern, while the caller's frame runs. A display's address, taken in the host function
+    // before, and its ancestors' storage, stay put across it.
+    using isoline::binary::Nullable;
+    using isoline::binary::testing::encodeValueType;
     auto allocator = HeapMemoryAllocator {};
     auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
-    auto const root = isoline::binary::SubType { .finality = isoline::binary::Finality::Open,
-                                                 .supertype = std::nullopt,
-                                                 .composite = isoline::binary::StructType {} };
-    REQUIRE(store.internRecursionGroup(std::array { root }) == 0U);
-    REQUIRE(store.internRecursionGroup(std::array { openStructNaming(0, 0) }) == 1U);
-    auto const* const display = &store.display(1);
-    auto const* const ancestors = display->ancestors.data();
-    auto const before = display->ancestors;
-    // Each new type is below type 1, distinct by the type its field names.
-    for (auto const named: std::views::iota(uint32_t { 1 }, uint32_t { 10'001 }))
-        REQUIRE(store.internRecursionGroup(std::array { openStructNaming(named, 1) }) == named + 1);
-    CHECK(store.typeCount() == 10'002);
-    CHECK(&store.display(1) == display);
-    CHECK(store.display(1).ancestors.data() == ancestors);
-    CHECK(display->ancestors == before);
-    CHECK(display->depth == 1);
-    CHECK(store.display(10'001).ancestors == std::vector<isoline::runtime::TypeId> { 0, 1, 10'001 });
-    CHECK(store.isTypeSubtype(10'001, 0));
+    auto interpreter = isoline::reference::ReferenceInterpreter {};
+    constexpr auto Root = std::to_array<uint8_t>({ 0x50, 0x00, 0x5F, 0x00 });
+    constexpr auto BelowRoot = std::to_array<uint8_t>({ 0x50, 0x01, 0x00, 0x5F, 0x00 });
+    constexpr auto NewTypes = uint32_t { 10'000 };
+    // The host function's (func) is TypeId 0, so Root and BelowRoot get 1 and 2, the inner types 3 on.
+    constexpr auto RootId = isoline::runtime::TypeId { 1 };
+    constexpr auto BelowRootId = isoline::runtime::TypeId { 2 };
+    // The inner module: Root and BelowRoot, the TypeIds of its caller's, then types 2 … 10 001, each
+    // (sub 1 (struct (field (ref null <the one before>)))).
+    auto inner = moduleOfTypes({ Root, BelowRoot });
+    for (auto const index: std::views::iota(uint32_t { 2 }, NewTypes + 2))
+    {
+        auto entry = std::vector<uint8_t> { 0x50, 0x01, 0x01, 0x5F, 0x01 };
+        auto const field = encodeValueType(isoline::binary::concreteRef(index - 1, Nullable::Yes));
+        entry.insert(entry.end(), field.begin(), field.end());
+        entry.push_back(0x00); // immutable
+        inner.typeEntry(std::move(entry));
+    }
+    auto const innerModule = isoline::validate::ValidatedModule::load(
+        inner.build(), isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
+    REQUIRE(innerModule.has_value());
+
+    struct Observed
+    {
+        isoline::runtime::TypeDisplay const* display = nullptr;
+        isoline::runtime::TypeId const* ancestors = nullptr;
+        std::vector<isoline::runtime::TypeId> before;
+        bool isInstantiated = false;
+    };
+    auto observed = Observed {};
+    auto const reenter =
+        [&](isoline::runtime::HostContext&,
+            std::span<isoline::runtime::Value const>,
+            std::span<isoline::runtime::Value>) noexcept -> std::expected<void, isoline::runtime::Abrupt> {
+        observed.display = &store.display(BelowRootId);
+        observed.ancestors = observed.display->ancestors.data();
+        observed.before = observed.display->ancestors;
+        observed.isInstantiated =
+            isoline::runtime::instantiate(store, interpreter, *innerModule, {}).has_value();
+        return {};
+    };
+    auto const host = store.addHostFunction(FuncType {}, isoline::runtime::makeHostFunction(reenter));
+    REQUIRE(host.has_value());
+    // The caller: Root, BelowRoot and (func); its function 1 calls the imported host function.
+    auto outer = moduleOfTypes({ Root, BelowRoot });
+    outer.type(FuncType {}).importFunction("host", "reenter", 2).function(2, {}, { 0x10, 0x00 });
+    auto const outerModule = isoline::validate::ValidatedModule::load(
+        outer.build(), isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
+    REQUIRE(outerModule.has_value());
+    auto const caller = isoline::runtime::instantiate(
+        store,
+        interpreter,
+        *outerModule,
+        std::vector { isoline::runtime::ExternValue { .kind = ExternKind::Func, .address = *host } });
+    REQUIRE(caller.has_value());
+    REQUIRE(store.typeCount() == 3);
+    REQUIRE(store.moduleInstance(*caller).types.at(0) == RootId);
+    REQUIRE(store.moduleInstance(*caller).types.at(1) == BelowRootId);
+
+    auto const outcome = isoline::runtime::invokeChecked(
+        store, interpreter, store.moduleInstance(*caller).functions.at(1), {}, {});
+    REQUIRE(outcome.outcome.has_value());
+    REQUIRE(observed.isInstantiated);
+    CHECK(store.typeCount() == NewTypes + 3);
+    CHECK(&store.display(BelowRootId) == observed.display);
+    CHECK(store.display(BelowRootId).ancestors.data() == observed.ancestors);
+    CHECK(observed.display->ancestors == observed.before);
+    CHECK(observed.display->depth == 1);
+    CHECK(store.display(NewTypes + 2).ancestors
+          == std::vector<isoline::runtime::TypeId> { RootId, BelowRootId, NewTypes + 2 });
+    CHECK(store.isTypeSubtype(NewTypes + 2, RootId));
 }
 
 TEST_CASE("Store.finalityOrASupertypeSeparatesTypeIds")
@@ -2183,7 +2288,7 @@ TEST_CASE("Store.groupLookupsStayLinearithmic")
 TEST_CASE("Contract.Store.supertypeBeforeItsSubtype", "[.contract]")
 {
     // A supertype is interned before its sub type, as validation's forward-use check makes it: a group
-    // whose first type names its second as its supertype has no display to extend.
+    // whose first type names its second as its supertype has no depth, and no display, to extend.
     isoline::runtime::testing::endAtContractViolation();
     auto allocator = HeapMemoryAllocator {};
     auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };

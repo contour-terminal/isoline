@@ -595,6 +595,13 @@ of the call that reached it. The default is no limit.
 `binary::DecodeLimits` (function body size, locals, operand height and the rest), so that what loading
 holds is linear in the module's size.
 
+A type's units against `maxTypes` are what it holds (its params and results, its fields, or an array's one
+element type) plus its supertype display: depth + 1 TypeIds, where a type without a declared supertype is at
+depth 0 and a sub type one deeper than its supertype. `DecodeLimits::maxSubtypeDepth` (63, wasm-tools'
+limit) refuses a deeper chain with `SubtypeHierarchyTooDeep`; an embedder may lower it but never raise it,
+as a larger value reads as the ceiling `binary::MaxSubtypeDepth` (63). So a type's display costs at most 64
+units, and the store's displays together at most `maxTypes`.
+
 Validating a body takes time linear in its size times the widest signature it names: an instruction that
 takes or gives a whole signature's operands (a call, a block's params, a branch) costs time in its arity,
 which `maxParams` and `maxResults` bound. Branches check their label's operands in place, never popping

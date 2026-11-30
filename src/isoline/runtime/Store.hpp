@@ -523,16 +523,35 @@ class Store
         return superDepth <= lower.depth && lower.ancestors[superDepth] == super;
     }
 
-    /// What interning @p type anew charges against StoreLimits::maxTypes.
+    /// What interning @p type anew charges against StoreLimits::maxTypes: what it holds, and its supertype
+    /// display (D10, D11), depth + 1 TypeIds. A display is bounded by binary::MaxSubtypeDepth, so the
+    /// charge is too.
     /// @param type The type.
-    /// @return 1 + its params + its results for a function type, 1 + its fields for a struct type, and
-    ///         2 for an array type, its one element type counted as a field.
-    [[nodiscard]] static uint64_t typeUnits(binary::SubType const& type) noexcept;
+    /// @param depth Its subtyping depth (subtypeDepths()): 0 for a type without a supertype.
+    /// @return depth + 1, plus its params and results for a function type, its fields for a struct type,
+    ///         and 1 for an array type, its one element type counted as a field.
+    [[nodiscard]] static uint64_t typeUnits(binary::SubType const& type, uint32_t depth) noexcept;
 
     /// What interning recursion group @p group anew charges against StoreLimits::maxTypes.
+    ///
+    /// Precondition (checked): @p depths holds one depth per type of @p group.
     /// @param group The group's types.
+    /// @param depths Their subtyping depths, position by position (subtypeDepths()).
     /// @return The sum of their typeUnits().
-    [[nodiscard]] static uint64_t typeUnits(std::span<binary::SubType const> group) noexcept;
+    [[nodiscard]] static uint64_t typeUnits(std::span<binary::SubType const> group,
+                                            std::span<uint32_t const> depths) noexcept;
+
+    /// The subtyping depth of each type of recursion group @p group: 0 for a type without a supertype,
+    /// one more than its supertype's otherwise, as its display will have it once interned.
+    ///
+    /// Precondition (checked): @p group is in group form (internRecursionGroup()), and each supertype in
+    /// it is interned, pending, or a type before it in the group.
+    /// @param group The group's types, in order, in group form.
+    /// @param pending The depths of the types to be interned before @p group, from TypeId typeCount() on,
+    ///                as an instantiation hands their TypeIds out before it interns them.
+    /// @return One depth per type of @p group.
+    [[nodiscard]] std::vector<uint32_t> subtypeDepths(std::span<binary::SubType const> group,
+                                                      std::span<uint32_t const> pending = {}) const;
 
     /// The type with TypeId @p id. Precondition (checked): it exists.
     /// @param id The type's identity.
@@ -1124,10 +1143,19 @@ class Store
         std::vector<binary::SubType> types; ///< Its types, every reference a TypeId (resolveGroupForm()).
     };
 
-    /// Appends the display of @p type, interned at TypeId _displays.size(), its supertype already
-    /// interned.
+    /// The display of @p type, to be interned at TypeId @p id with the group that starts at TypeId @p first.
+    ///
+    /// Precondition (checked): its supertype lies before it: interned, or at a TypeId of the group below
+    /// @p id, whose display @p group holds.
     /// @param type The type, in store form.
-    void appendDisplay(binary::SubType const& type);
+    /// @param id Its TypeId.
+    /// @param first The TypeId of its group's first type.
+    /// @param group The displays of its group's types before it.
+    /// @return Its display: its supertype's ancestors, then @p id.
+    [[nodiscard]] TypeDisplay displayOf(binary::SubType const& type,
+                                        TypeId id,
+                                        TypeId first,
+                                        std::span<TypeDisplay const> group) const;
 
     /// Every two types the group lookups compared (groupComparisons()); the order counts through a
     /// pointer to it, so a const lookup counts too.
@@ -1162,7 +1190,10 @@ class StoreTypeContext final: public validate::ITypeContext
     /// of the pending types.
     [[nodiscard]] binary::CompositeKind compositeKind(uint32_t index) const noexcept override;
 
-    /// Whether the type with TypeId @p sub is @p super or declared below it; a pending type only is itself.
+    /// Whether the type with TypeId @p sub is @p super or declared below it. Exact for an interned @p sub,
+    /// as instantiation asks it (what an import binds to is in the store): no interned type lies below a
+    /// pending one. A pending type's declared supertypes are not known here, only its kind, so for a
+    /// pending @p sub it answers whether it is @p super, and no where it is declared below another.
     [[nodiscard]] bool isConcreteSubtype(uint32_t sub, uint32_t super) const noexcept override;
 
   private:

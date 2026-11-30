@@ -19,6 +19,7 @@
 #include <expected>
 #include <iterator>
 #include <memory>
+#include <new>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -40,6 +41,7 @@
 #include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/NameSection.hpp>
+#include <isoline/binary/TypeCanon.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
@@ -1007,4 +1009,78 @@ TEST_CASE("TypeMatching.diagonalChainsLinearMemory")
     auto const single = peakOf(10'000);
     auto const twice = peakOf(20'000);
     CHECK(twice * 10 <= single * 22);
+}
+
+TEST_CASE("MemoryBounds.internRefusedMidwayLeavesTheTypesWhole", "[host-memory]")
+{
+    // Interning a group allocates: its depths, its resolved types, their displays, the group's map node,
+    // the types' room, and the displays' own storage, which grows by blocks and by doubling, so the store
+    // starts at every size up to past those boundaries. A refusal at any of them leaves the store's types,
+    // displays and groups as they were, so another group interned next gets the same TypeId and its own
+    // display there, not one the refused group left behind.
+    using isoline::binary::FieldType;
+    using isoline::binary::Finality;
+    using isoline::binary::StructType;
+    using isoline::binary::SubType;
+    auto const root = SubType { .finality = Finality::Open, .composite = StructType {} };
+    // (struct (field i32) × count): one distinct final type per count.
+    auto const filler = [](std::size_t count) {
+        return SubType { .composite = StructType {
+                             .fields = std::vector(count, FieldType { .storage = { .value = I32 } }) } };
+    };
+    auto belowRoot = root;
+    belowRoot.supertype = 0;
+    auto belowThat = root;
+    belowThat.supertype = isoline::binary::intraGroupReference(0);
+    // (rec (sub 0 (struct)) (sub <its first> (struct))): depths 1 and 2.
+    auto const refused = std::vector { belowRoot, belowThat };
+    // (struct (field i64)): depth 0, unlike every filler.
+    auto const other = std::vector { SubType {
+        .composite =
+            StructType { .fields = { FieldType { .storage = { .value = isoline::binary::I64 } } } } } };
+
+    auto refusals = 0;
+    for (auto const held: std::views::iota(uint32_t { 1 }, uint32_t { 40 }))
+    {
+        auto internedWithin = std::optional<std::size_t> {};
+        for (auto budget = std::size_t { 0 }; budget <= std::size_t { 64 } << 10; budget += 8)
+        {
+            auto allocator = isoline::runtime::HeapMemoryAllocator {};
+            auto store =
+                isoline::runtime::Store { isoline::runtime::StoreLimits {},
+                                          isoline::runtime::StoreServices { .allocator = allocator } };
+            REQUIRE(store.internRecursionGroup(std::array { root }) == 0U);
+            for (auto const count: std::views::iota(uint32_t { 1 }, held))
+                REQUIRE(store.internRecursionGroup(std::array { filler(count) }) == count);
+            auto const isInterned = [&] {
+                try
+                {
+                    auto const limit = AllocationLimit { budget };
+                    return store.internRecursionGroup(refused).has_value();
+                }
+                catch (std::bad_alloc const&)
+                {
+                    return false;
+                }
+            }();
+            if (isInterned)
+            {
+                internedWithin = budget;
+                break;
+            }
+            CAPTURE(held, budget);
+            ++refusals;
+            CHECK(store.typeCount() == held);
+            CHECK(store.findRecursionGroup(refused) == std::nullopt);
+            REQUIRE(store.internRecursionGroup(other) == held);
+            CHECK(store.typeCount() == held + 1);
+            CHECK(store.display(held).depth == 0);
+            CHECK(store.display(held).ancestors == std::vector<isoline::runtime::TypeId> { held });
+            CHECK_FALSE(store.isTypeSubtype(held, 0));
+        }
+        CAPTURE(held);
+        CHECK(internedWithin.has_value());
+    }
+    CAPTURE(refusals);
+    CHECK(refusals > 0);
 }

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/runtime/Store.hpp>
 
+#include <core/Utils.hpp>
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -265,41 +267,91 @@ std::expected<TypeId, LimitExceeded> Store::internRecursionGroup(std::span<binar
     Require(std::ranges::all_of(group, inGroupForm));
     if (auto const found = _groups.find(group); found != _groups.end())
         return found->second.first;
-    auto const units = typeUnits(group);
+    auto const units = typeUnits(group, subtypeDepths(group));
     if (units > _limits.maxTypes - used(Limit::Types))
         return std::unexpected { LimitExceeded { .limit = Limit::Types } };
     // TypeIds stay below the mark, so a reference in group form is a TypeId or a position, never both.
     Require(count < binary::IntraGroupReferenceMark - next);
-    auto const entry =
-        _groups
-            .emplace(std::vector(group.begin(), group.end()),
-                     InternedGroup { .first = next, .types = binary::resolveGroupForm(group, next) })
-            .first;
-    for (auto const& type: entry->second.types)
+    // Whatever may throw runs before the store changes, or is undone: _types and _displays stay one
+    // entry per TypeId, and _groups holds a group only with its types.
+    auto types = binary::resolveGroupForm(group, next);
+    auto displays = std::vector<TypeDisplay> {};
+    displays.reserve(types.size());
+    for (auto const [position, type]: core::views::enumerate(types))
+        displays.push_back(displayOf(type, next + static_cast<TypeId>(position), next, displays));
+    // Grown geometrically, as StableVector::append() does: reserving exactly what each group adds would
+    // copy every pointer on every intern.
+    if (_types.capacity() - _types.size() < types.size())
+        _types.reserve(std::max(_types.size() + types.size(), 2 * _types.capacity()));
+    auto const entry = _groups
+                           .emplace(std::vector(group.begin(), group.end()),
+                                    InternedGroup { .first = next, .types = std::move(types) })
+                           .first;
+    try
     {
-        _types.push_back(&type);
-        appendDisplay(type);
+        for (auto& display: displays)
+            _displays.append(std::move(display));
     }
+    catch (std::bad_alloc const&)
+    {
+        _displays.truncate(next);
+        _groups.erase(entry);
+        throw;
+    }
+    // Reserved above: these cannot fail.
+    for (auto const& type: entry->second.types)
+        _types.push_back(&type);
     _typeUnits += units;
     return next;
 }
 
-void Store::appendDisplay(binary::SubType const& type)
+TypeDisplay Store::displayOf(binary::SubType const& type,
+                             TypeId id,
+                             TypeId first,
+                             std::span<TypeDisplay const> group) const
 {
-    auto const id = static_cast<TypeId>(_displays.size());
     if (!type.supertype)
-    {
-        _displays.append(TypeDisplay { .depth = 0, .ancestors = { id } });
-        return;
-    }
+        return TypeDisplay { .depth = 0, .ancestors = { id } };
     // Validation makes a supertype a type before its sub type, so its display is in place already.
-    Require(*type.supertype < id);
-    auto const& above = _displays[*type.supertype];
+    auto const supertype = *type.supertype;
+    Require(supertype < id && (supertype < first || supertype - first < group.size()));
+    auto const& above = supertype < first ? _displays[supertype] : group[supertype - first];
     auto ancestors = std::vector<TypeId> {};
     ancestors.reserve(above.ancestors.size() + 1);
     ancestors.assign(above.ancestors.begin(), above.ancestors.end());
     ancestors.push_back(id);
-    _displays.append(TypeDisplay { .depth = above.depth + 1, .ancestors = std::move(ancestors) });
+    return TypeDisplay { .depth = above.depth + 1, .ancestors = std::move(ancestors) };
+}
+
+std::vector<uint32_t> Store::subtypeDepths(std::span<binary::SubType const> group,
+                                           std::span<uint32_t const> pending) const
+{
+    auto const interned = typeCount();
+    auto depths = std::vector<uint32_t> {};
+    depths.reserve(group.size());
+    for (auto const& type: group)
+    {
+        if (!type.supertype)
+        {
+            depths.push_back(0);
+            continue;
+        }
+        auto const reference = *type.supertype;
+        auto const position = reference & ~binary::IntraGroupReferenceMark;
+        if (reference >= binary::IntraGroupReferenceMark)
+        {
+            Require(position < depths.size());
+            depths.push_back(depths[position] + 1);
+        }
+        else if (reference < interned)
+            depths.push_back(_displays[reference].depth + 1);
+        else
+        {
+            Require(reference - interned < pending.size());
+            depths.push_back(pending[reference - interned] + 1);
+        }
+    }
+    return depths;
 }
 
 binary::CompositeKind StoreTypeContext::compositeKind(uint32_t index) const noexcept
@@ -313,6 +365,7 @@ binary::CompositeKind StoreTypeContext::compositeKind(uint32_t index) const noex
 
 bool StoreTypeContext::isConcreteSubtype(uint32_t sub, uint32_t super) const noexcept
 {
+    // A pending type's supertypes are unknown here (isConcreteSubtype()'s doc): only identity shows.
     if (sub >= _store->typeCount())
         return sub == super;
     return _store->isTypeSubtype(sub, super);
@@ -340,7 +393,7 @@ std::optional<TypeId> Store::findType(binary::FuncType const& type) const
     return findRecursionGroup(std::span(&function, 1));
 }
 
-uint64_t Store::typeUnits(binary::SubType const& type) noexcept
+uint64_t Store::typeUnits(binary::SubType const& type, uint32_t depth) noexcept
 {
     auto const slots = [](binary::CompositeType const& composite) -> uint64_t {
         if (auto const* const function = std::get_if<binary::FuncType>(&composite))
@@ -349,14 +402,16 @@ uint64_t Store::typeUnits(binary::SubType const& type) noexcept
             return uint64_t { structure->fields.size() };
         return 1; // An array type's element type.
     };
-    return 1 + slots(type.composite);
+    // The display's depth + 1 TypeIds stand for the type itself where it has no supertype.
+    return uint64_t { depth } + 1 + slots(type.composite);
 }
 
-uint64_t Store::typeUnits(std::span<binary::SubType const> group) noexcept
+uint64_t Store::typeUnits(std::span<binary::SubType const> group, std::span<uint32_t const> depths) noexcept
 {
+    ISOLINE_PRECONDITION(depths.size() == group.size());
     auto units = uint64_t { 0 };
-    for (auto const& type: group)
-        units += typeUnits(type);
+    for (auto const [position, type]: core::views::enumerate(group))
+        units += typeUnits(type, depths[position]);
     return units;
 }
 
