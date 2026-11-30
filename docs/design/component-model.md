@@ -130,33 +130,45 @@ updates and renders after 100 of each) are the primary result, being determinist
 time is the median of paired t(W + N) − t(W) on one pinned core, run twice for its A/A spread.
 
 <!-- component-benchmark:begin -->
-Measured on x86_64 Linux with clang-release, callgrind valgrind-3.27.1; wall time pinned to core 5, 6 pairs per series, twice (A/A).
+Measured on x86_64 Linux with clang-release, callgrind valgrind-3.27.1; wall time pinned to core 6, 10 pairs per series, twice (A/A).
 
 | engine | phase | N | dynamic | typed | hand-written | dynamic / hand-written | typed / hand-written |
 |---|---|---:|---:|---:|---:|---:|---:|
-| reference | load | 1 | 427,509 | 288,784 | 290,707 | 1.47 | 0.99 |
-| reference | update | 1,000 | 39,691 | 26,451 | 26,588 | 1.49 | 0.99 |
-| reference | render | 1,000 | 30,751 | 19,776 | 19,798 | 1.55 | 1.00 |
+| reference | load | 1,000 | 406,441 | 275,644 | 278,154 | 1.46 | 0.99 |
+| reference | update | 1,000 | 39,287 | 25,856 | 26,137 | 1.50 | 0.99 |
+| reference | render | 1,000 | 30,215 | 19,176 | 19,333 | 1.56 | 0.99 |
+| interpreter | load | 1,000 | 207,455 | 76,282 | 78,762 | 2.63 | 0.97 |
+| interpreter | update | 1,000 | 18,167 | 4,736 | 5,017 | 3.62 | 0.94 |
+| interpreter | render | 1,000 | 14,531 | 3,492 | 3,649 | 3.98 | 0.96 |
 
-Instructions per call (callgrind, N calls less none, over N).
+Instructions per call (callgrind, W + N calls less W, over N; W the phase's warm-up).
 
 | engine | phase | dynamic | typed | hand-written | worst A/A |
 |---|---|---:|---:|---:|---:|
-| reference | load | 38.36 µs | 25.71 µs | 25.12 µs | 5.90 % (not quiet) |
-| reference | update | 3.78 µs | 2.33 µs | 2.25 µs | 6.54 % (not quiet) |
-| reference | render | 3.06 µs | 1.76 µs | 1.76 µs | 1.42 % |
+| reference | load | 26.86 µs | 17.08 µs | 17.04 µs | 3.20 % (not quiet) |
+| reference | update | 2.68 µs | 1.53 µs | 1.48 µs | 1.67 % |
+| reference | render | 2.05 µs | 1.11 µs | 1.08 µs | 1.81 % |
+| interpreter | load | 18.01 µs | 6.28 µs | 6.18 µs | 6.88 % (not quiet) |
+| interpreter | update | 1.56 µs | 0.37 µs | 0.35 µs | 3.65 % (not quiet) |
+| interpreter | render | 1.26 µs | 0.26 µs | 0.25 µs | 11.83 % (not quiet) |
 
-Wall time per call (median of t(N) − t(0) over N, N calibrated per path).
+Wall time per call (median of t(W + N) − t(W) over N, N calibrated per path).
 
 The merge bar on reference, in instructions: typed / hand-written at most 1.00; every phase within it. Cycles are judged apart (The merge bar, below).
+The merge bar on interpreter, in instructions: typed / hand-written at most 1.00; every phase within it. Cycles are judged apart (The merge bar, below).
+
+load's first call on reference (I(1) − I(0), the one-time set-up included, not judged by the bar): typed 278,258, hand-written 282,372, typed / hand-written 0.985.
+
+load's first call on interpreter (I(1) − I(0), the one-time set-up included, not judged by the bar): typed 74,583, hand-written 78,981, typed / hand-written 0.944.
 <!-- component-benchmark:end -->
 
 The ratios are of the codec and the call machinery alone, and so an upper bound on what P9 pays: Contour's
 `Instance::guarded()` arms and disarms the watchdog's deadline around every call, which P9 keeps on either path,
-and neither path here does it. Only the reference interpreter is on this branch, so its rows are the only ones:
-the plan's Interpreter (P4) and Compiled (P7) rows join `Engines` when those engines land, and `measure.py run`
-measures them unchanged. A faster engine shrinks the guest's share, which is the same on every path, and makes
-the ratios larger.
+and neither path here does it. The reference and the fast interpreter (P4) are the rows; the Compiled engine
+(P7) joins `Engines` when it lands, and `measure.py run` measures it unchanged. A faster engine shrinks the
+guest's share, which is the same on every path, and makes the ratios larger: the interpreter's are the ones the
+bar judges. The block's wall times were taken while a fuzz campaign held twelve other cores, so most of their
+A/A spreads say the core was not quiet; the cycles the bar is judged by are window 9's (The merge bar, below).
 
 **The direct route (Task 23b).** D7's rule triggered at 1.59 on `render`, and by the owner's ruling typed /
 hand-written at most 1.00 on every phase blocks P11's merge. A typed signature whose values hold no handle
@@ -223,9 +235,13 @@ the host through the shim, a forwarder that calls one element of the shim's tabl
 because the function the element holds is lowered with the main module's memory and so exists only once the
 main module does; the fixup fills the table afterwards. On the fast interpreter that is a frame, a poll and a
 call_indirect more per host call, some 420 instructions each and 2 950 per load. A plan now proves from the
-core modules' code (`runtime::planForwarding()`) when no core code can change such a table once the plan has
-run: the module defining it writes it with no instruction (`runtime::writesTable()`), and every other
-instance the plan hands it to imports it into a module of the component that neither writes nor exports it.
+core modules' code (`component::runtime::planForwarding()`) when no core code can change such a table once the
+plan has run: the module defining it writes it with no instruction (`runtime::writtenTables()`), and every
+other instance the plan hands it to imports it into a module of the component that neither writes nor exports
+it. The bytes are untrusted, so the proof is one forward pass over each plan with no recursion, each module's
+code scanned once, and its work charged to what validation left of `maxCoreMatchingSteps`; past it, nothing
+is forwarded. A bound import skips the forwarder's frame: its poll at entry (one step of `maxSteps` per call),
+its call depth and stack, and a host function sees the importer as its caller.
 When the plan's run ends, each such import is bound to the element's function itself
 (`api::Store::bindForwarder()`, keyed to the component runtime), so a host call through the shim costs what
 a direct import's does. An element left empty, or filled with a function of another type, keeps its
@@ -237,16 +253,20 @@ block above.
 
 ### The merge bar
 
-**Status: met in instructions on the fast interpreter; cycles pending a quiet window.** The owner's bar
-(2026-11-28) is typed / hand-written at most 1.00 on load, update and render before P11 merges, in real
-performance: callgrind instructions, and cycles that agree, on the fast interpreter (ruling of 2026-11-29),
-in the steady state (`Phases`' warm-up, above). The pinned check (`measure.py check`) holds every phase to
-0.99 in instructions.
+**Status: met (window 9, fbe2009c, 2026-11-30), in instructions and in cycles on the fast interpreter.** The
+owner's bar (2026-11-28) is typed / hand-written at most 1.00 on load, update and render before P11 merges, in
+real performance: callgrind instructions, and cycles that agree, on the fast interpreter (ruling of
+2026-11-29), in the steady state (`Phases`' warm-up, above). The pinned check (`measure.py check`) holds every
+phase to 0.99 in instructions on any Release tree with valgrind, and pins the counts on Clang 22's.
 
 | measure (fast interpreter) | load | update | render | within 1.00 |
 |---|---:|---:|---:|---|
-| instructions (callgrind), the six layouts | 0.968 to 0.969 | 0.942 to 0.943 | 0.957 | yes |
-| cycles, the six layouts (`perf stat -e cycles:u`) | pending | pending | pending | pending |
+| instructions (callgrind), the six layouts | 0.968 | 0.941 | 0.957 | yes |
+| cycles, the six layouts (`perf stat -e cycles:u`), window 9 | 0.890 to 0.966 | 0.891 to 0.922 | 0.946 to 0.977 | yes |
+
+Window 9 measured all 18 cells (three phases on six layouts) at or below 1.00 in cycles, the highest render
+on the plain layout at 0.977, each with an A/A spread under 2 % on core 6 (its SMT sibling idle, both 2–3 %
+busy). The window's raw output is kept with the plan's ledger, not in the tree.
 
 The layouts are one build's (-ffunction-sections, lld: plain, functions and loops aligned to 64, and four
 `--shuffle-sections` seeds); a shuffle moves no instruction, the alignment a few. Cycles are measured as
