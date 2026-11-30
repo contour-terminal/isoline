@@ -567,17 +567,15 @@ Passing LoweredFunction::resultPassing(InstanceSide const& caller, types::Functi
 }
 
 std::expected<void, CallError> LoweredFunction::runDirect(std::span<isoline::api::Value const> args,
-                                                          std::span<isoline::api::Value> results)
+                                                          std::span<isoline::api::Value> results,
+                                                          ComponentInstanceState& caller)
 {
     // callComponentFunction()'s guard of a host callee, and run()'s side, without a canonical::Values. A
     // direct route's type holds no handle: its subtask lends none, so it has no lends to end.
     auto const active = ActiveCall { *_store };
     auto handles = NoHandleOps {};
-    auto memory = memoryOf(*_store,
-                           _options,
-                           _store->instanceState(_caller.instance),
-                           MemoryViewing::Whole,
-                           _memoryBytes ? &*_memoryBytes : nullptr);
+    auto memory =
+        memoryOf(*_store, _options, caller, MemoryViewing::Whole, _memoryBytes ? &*_memoryBytes : nullptr);
     // The arguments are lifted from it first: one view now, rather than one through the first access.
     if (memory)
         memory->renewView();
@@ -610,16 +608,17 @@ std::expected<void, CallError> LoweredFunction::run(std::span<isoline::api::Valu
     // Guest code runs only in a call or an instantiation, which a lockdown ends at once.
     if (_store->state() == StoreState::LockedDown)
         return std::unexpected { CallError { trapOf(TrapCode::CannotEnter) } }; // uncovered(defence)
-    if (_store->instanceState(_caller.instance).mayLeave == MayLeave::No)
+    auto& caller = _store->instanceState(_caller.instance);
+    if (caller.mayLeave == MayLeave::No)
         return std::unexpected { CallError { trapOf(TrapCode::CannotLeave) } };
     if (_direct != nullptr)
-        return runDirect(args, results);
+        return runDirect(args, results, caller);
 
     auto& resources = _store->resources();
     auto const& type = (*_caller.arena)[_type];
     auto lends = SubtaskInProgress { resources.instances() };
     auto handles = ResourceOperations { resources, _caller.instance, *_caller.bindings, &lends.subtask };
-    auto memory = memoryOf(*_store, _options, _store->instanceState(_caller.instance), MemoryViewing::None);
+    auto memory = memoryOf(*_store, _options, caller, MemoryViewing::None);
     auto const budget = argumentBudget();
     auto context = canonical::LiftContext { .arena = *_caller.arena,
                                             .layouts = _caller.layouts->all(),

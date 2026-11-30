@@ -517,9 +517,11 @@ class LoweredFunction final: public isoline::api::IHostFunction
   private:
     [[nodiscard]] std::expected<void, CallError> run(std::span<isoline::api::Value const> args,
                                                      std::span<isoline::api::Value> results);
-    /// run() for a host callee's direct route.
+    /// run() for a host callee's direct route, given the state of @p caller, the calling instance, which
+    /// run() looked up for its own check.
     [[nodiscard]] std::expected<void, CallError> runDirect(std::span<isoline::api::Value const> args,
-                                                           std::span<isoline::api::Value> results);
+                                                           std::span<isoline::api::Value> results,
+                                                           ComponentInstanceState& caller);
     /// The direct route of @p callee for a caller of @p type on @p caller: a host callee's, or null. A call
     /// that keeps a Task (needsTaskOf()) takes the Values route, which pushes one: the direct route pushes
     /// none, so a type P12 makes need one leaves it here alone.
