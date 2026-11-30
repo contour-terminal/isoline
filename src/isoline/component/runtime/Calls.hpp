@@ -431,7 +431,7 @@ class DirectCall
     /// way as the plan says). Every host function of the store re-checks after its host returns, and every
     /// realloc after itself, so a core call that succeeded left the store as it found it.
     /// @return Nothing, or the trap or host failure it ended in.
-    [[nodiscard]] std::expected<void, CallError> callCallee(DirectValues values);
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE std::expected<void, CallError> callCallee(DirectValues values);
 
     /// How the core call of the callee failed, for the caller: arguments the caller's lower wrote that are
     /// not of the plan's core types are the caller's ArgumentMismatch, which
@@ -441,7 +441,25 @@ class DirectCall
     /// Ends the call once its results are lifted: resolves the task, re-checks the store (the lift is the
     /// caller's code), and runs `post-return` with @p values, re-checking after it.
     /// @return Nothing, or the trap it ended in.
-    [[nodiscard]] std::expected<void, CallError> finish(DirectValues values);
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE std::expected<void, CallError> finish(DirectValues values);
+
+    /// Runs the call's steps in order: @p lower, the callee with @p values, @p lift and finish(), up to
+    /// the first that fails. One straight run, each failure a branch away from it (Task 23b: the lines a
+    /// call fetches, not only the instructions it runs, set its cycles).
+    /// @return Nothing, or the first step's error.
+    template <typename Lower, typename Lift>
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE std::expected<void, CallError> run(DirectValues values,
+                                                                           Lower& lower,
+                                                                           Lift& lift)
+    {
+        if (auto lowered = runCallerCode(lower); !lowered) [[unlikely]]
+            return lowered;
+        if (auto called = callCallee(values); !called) [[unlikely]]
+            return called;
+        if (auto lifted = runCallerCode(lift); !lifted) [[unlikely]]
+            return lifted;
+        return finish(values);
+    }
 
     /// Locks the store down, as a failed canon_lift does.
     void lockDown() noexcept;
@@ -476,11 +494,8 @@ template <typename Lower, typename Lift>
     ComponentStore& store, DirectPlan const& plan, DirectValues values, Lower& lower, Lift& lift) noexcept
 {
     auto call = DirectCall { store, plan };
-    auto outcome = call.runCallerCode(lower)
-                       .and_then([&] { return call.callCallee(values); })
-                       .and_then([&] { return call.runCallerCode(lift); })
-                       .and_then([&] { return call.finish(values); });
-    if (!outcome)
+    auto outcome = call.run(values, lower, lift);
+    if (!outcome) [[unlikely]]
         call.lockDown();
     return outcome;
 }
