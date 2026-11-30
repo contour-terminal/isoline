@@ -66,6 +66,7 @@ enum class EmitterKind : uint8_t
     BinaryImmediate,   ///< Two-address op of a register and an immediate: form, or alternate for imm8.
     BinaryMemory,      ///< Two-address op of a register and the folded load's memory operand.
     AddImmediate,      ///< lea of a register plus a constant.
+    AddRegisters,      ///< lea of a register plus a register: three-address, no copy of a live operand.
     MultiplyImmediate, ///< imul r, r, imm32.
     Shift,             ///< A shift by cl.
     ShiftImmediate,    ///< A shift by an immediate count, masked to the width.

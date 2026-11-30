@@ -11,6 +11,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -526,7 +527,7 @@ TEST_CASE("Selector.foldsSingleUseLoadOnlyAcrossAllowedEffects")
         INFO(joined(names));
         CHECK_FALSE(std::ranges::contains(names, std::string_view { "Add32RM" }));
         CHECK(std::ranges::contains(names, std::string_view { "Mov32RM" }));
-        CHECK(std::ranges::contains(names, std::string_view { "Add32RR" }));
+        CHECK(std::ranges::contains(names, std::string_view { "Lea64RM" })); // the add of two registers
     }
     SECTION("a call between (Call): a separate load")
     {
@@ -589,6 +590,30 @@ TEST_CASE("Selector.dividesByANonZeroConstantWithoutADivide")
     }
 }
 
+TEST_CASE("Selector.addsOfTwoRegistersTakeThreeAddresses")
+{
+    // An add of two registers is lea dst, [a + b]: its result is a register of its own, so an operand that
+    // stays live is not copied first (heapsort's and matrix's mov rdx, rcx; add edx, edi).
+    auto const i32 = isoline::binary::I32;
+    auto const i64 = isoline::binary::I64;
+    for (auto const& [name, type, add]: std::to_array<std::tuple<std::string_view, ValueType, uint8_t>>({
+             { "i32.add", i32, 0x6A },
+             { "i64.add", i64, 0x7C },
+         }))
+    {
+        INFO(name);
+        // Both operands stay live: each is added again after.
+        auto const body =
+            code({ localGet(0), localGet(1), { add }, localGet(0), { add }, localGet(1), { add }, { 0x1A } });
+        auto const selected = selectOf(moduleOf(type, type, body));
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(std::ranges::count(names, std::string_view { "Lea64RM" }) == 3);
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "Add32RR" }));
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "Add64RR" }));
+    }
+}
+
 TEST_CASE("Selector.twoAddressCopiesMoveTheWholeRegister")
 {
     // A two-address I32 operation copies its first operand and rewrites the copy with a 32-bit form, which
@@ -603,7 +628,7 @@ TEST_CASE("Selector.twoAddressCopiesMoveTheWholeRegister")
     };
     using Names = std::vector<std::string_view>;
     auto const cases = std::to_array<Case>({
-        { "i32.add of two locals", code({ localGet(0), localGet(1), { 0x6A, 0x1A } }), "Add32RR" },
+        { "i32.sub of two locals", code({ localGet(0), localGet(1), { 0x6B, 0x1A } }), "Sub32RR" },
         { "i32.xor of a constant", code({ localGet(0), i32Const(-1), { 0x73, 0x1A } }), "Xor32RI8" },
         { "i32.shl of a local", code({ localGet(0), localGet(1), { 0x74, 0x1A } }), "Shl32RCl" },
         { "i32.shr_u of a constant", code({ localGet(0), i32Const(8), { 0x76, 0x1A } }), "Shr32RI8" },

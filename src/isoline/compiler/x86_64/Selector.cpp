@@ -996,6 +996,16 @@ namespace
                 define(index, result);
             }
                 return;
+            case EmitterKind::AddRegisters: {
+                // lea rather than add: the result is a register of its own, so an operand that stays live
+                // needs no copy (an I32's low half is the sum; its high half is not read).
+                auto const result = _writer.general();
+                _writer.emit(Mnemonic::Lea64RM,
+                             { _writer.def(result),
+                               _writer.indexed(registerOf(operands[0]), registerOf(operands[1]), 1) });
+                define(index, result);
+            }
+                return;
             case EmitterKind::MultiplyImmediate: {
                 auto const result = _writer.general();
                 _writer.emit(emitter.form,

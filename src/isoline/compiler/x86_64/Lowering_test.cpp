@@ -347,8 +347,8 @@ TEST_CASE("Lowering.loopsCarryTheirValuesWithoutMoves")
                               localGet(0),
                               { 0x49 },
                               brIf(0) })),
-          // The two-address add of the address: the base stays live.
-          .copies = 1 },
+          // The address's add is a lea: the base, which stays live, is not copied.
+          .copies = 0 },
         { .name = "a loop summing its counter",
           .body = code({ loop(code({ localGet(Sum),
                                      localGet(I),
