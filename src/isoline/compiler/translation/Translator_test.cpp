@@ -89,7 +89,8 @@ TEST_CASE("Translator.entryPollsThenEntersTheFrame")
 {
     // The callee's entry in the reference's order: the poll, the frame, then the three context values,
     // then each declared local's zero, a reference local the null of its own heap (extern is heap 1,
-    // func heap 0). The exit stores the countdown and leaves the frame before returning.
+    // func heap 0). The exit leaves the frame before returning; the countdown is the one the execution state
+    // holds, so it stores nothing.
     auto builder = oneFunction(FuncType { .params = { I32 }, .results = { I32 } },
                                { I64, ExternRef, isoline::binary::FuncRef, I64 },
                                localGet(0));
@@ -108,11 +109,51 @@ TEST_CASE("Translator.entryPollsThenEntersTheFrame")
                    "  v4 = i64.const [value=0]\n"
                    "  v5 = ref.null [heap=1]\n"
                    "  v6 = ref.null [heap=0]\n"
-                   "  store_context v1 [field=step_countdown]\n"
                    "  leave_frame [frame_cost="
                  + cost
                  + "]\n"
                    "  return v0\n");
+}
+
+TEST_CASE("Translator.returnsStoreTheCountdownOnlyWhenItChanged")
+{
+    // A return stores the countdown for its caller only when the execution state may hold another: after a
+    // loop's polls counted it down, or past a merge of paths; not where it holds the one loaded at the entry
+    // or reloaded after a call (which stored it before).
+    struct Row
+    {
+        std::string_view name;
+        Bytes body;
+        std::ptrdiff_t stores;
+    };
+    auto const rows = std::to_array<Row>({
+        { "straight-line", code({ localGet(0) }), 0 },
+        { "after a call", code({ localGet(0), call(0) }), 0 },
+        { "after a loop", code({ { 0x03, 0x40 }, localGet(0), { 0x0D, 0x00, 0x0B }, localGet(0) }), 1 },
+        { "after an if/else",
+          code({ localGet(0), { 0x04, 0x7F }, localGet(0), { 0x05 }, i32Const(1), { 0x0B } }),
+          1 },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        auto const translated =
+            translateOf(oneFunction(FuncType { .params = { I32 }, .results = { I32 } }, {}, row.body));
+        auto const text = translated->text();
+        INFO(text);
+        // The returns that store: a leave_frame whose line follows a store_context's.
+        auto stores = std::ptrdiff_t { 0 };
+        for (auto at = text.find("  leave_frame"); at != std::string::npos;
+             at = text.find("  leave_frame", at + 1))
+        {
+            auto const previous = text.rfind('\n', at - 2); // at − 1 ends the line before
+            auto const line =
+                text.substr(previous == std::string::npos ? 0 : previous + 1, at - previous - 1);
+            if (line.starts_with("  store_context"))
+                ++stores;
+        }
+        CHECK(stores == row.stores);
+    }
 }
 
 TEST_CASE("Translator.loopHeaderHasParametersOnlyForAssignedLocals")

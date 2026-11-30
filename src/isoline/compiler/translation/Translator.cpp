@@ -1602,7 +1602,9 @@ namespace
     void Translation::emitReturn()
     {
         auto const results = _frames.front().resultCount;
-        storeCountdown();
+        // The caller reads the countdown from the execution state: stored unless it holds this one already.
+        if (_storedCountdown != _context[0])
+            storeCountdown();
         emitEffect(Operation::LeaveFrame, {}, std::array { _frameCost });
         _builder.ret(top(results));
     }
