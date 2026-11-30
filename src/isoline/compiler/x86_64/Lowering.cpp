@@ -2164,6 +2164,7 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
             branchTo(assembler, ConditionCode::NotEqual, operands[1], operands[2], next);
             return;
         case Pseudo::CompareBranch:
+        case Pseudo::FloatCompareBranch:
             assembler.emit(static_cast<Mnemonic>(immediateOf(operands[0])), { operands[2], operands[3] });
             branchTo(assembler,
                      static_cast<ConditionCode>(immediateOf(operands[1])),

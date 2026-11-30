@@ -337,6 +337,73 @@ TEST_CASE("Lowering.indicesThatWrapAddressTheirLowHalf")
     }
 }
 
+TEST_CASE("Lowering.foldedFloatOrderingsBranchAndSelectAsCompared")
+{
+    // Each float comparison read by a branch (if) and by a select, executed on ordered, equal, signed-zero
+    // and NaN operands: the folded ucomis and condition give what the comparison gives, false for every
+    // ordering with a NaN, eq and ne (not folded) alike.
+    if (!hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    struct Row
+    {
+        std::string_view name; ///< The comparison, as the text format spells it without its type.
+        bool (*compare)(double, double);
+    };
+    constexpr auto Rows = std::to_array<Row>({
+        { "lt", [](double a, double b) { return a < b; } },
+        { "gt", [](double a, double b) { return a > b; } },
+        { "le", [](double a, double b) { return a <= b; } },
+        { "ge", [](double a, double b) { return a >= b; } },
+        { "eq", [](double a, double b) { return a == b; } },
+        { "ne", [](double a, double b) { return a != b; } },
+    });
+    constexpr auto Nan = std::numeric_limits<double>::quiet_NaN();
+    constexpr auto Pairs = std::to_array<std::pair<double, double>>({ { 1.0, 2.0 },
+                                                                      { 2.0, 1.0 },
+                                                                      { 1.5, 1.5 },
+                                                                      { -0.0, 0.0 },
+                                                                      { Nan, 1.0 },
+                                                                      { 1.0, Nan },
+                                                                      { Nan, Nan } });
+    auto wat = std::string { "(module" };
+    for (auto const type: { "f32", "f64" })
+        for (auto const& row: Rows)
+            wat += std::format(" (func (param {0} {0}) (result i32) (if (result i32) ({0}.{1} (local.get 0) "
+                               "(local.get 1)) (then (i32.const 1)) (else (i32.const 0))))"
+                               " (func (param {0} {0}) (result i32) (select (i32.const 1) (i32.const 0) "
+                               "({0}.{1} (local.get 0) (local.get 1))))",
+                               type,
+                               row.name);
+    wat += ")";
+    auto created =
+        CompiledInstance::create(moduleOf(wat), hostConfig(isoline::runtime::ExecutionMode::Production, {}));
+    REQUIRE(created.has_value());
+    auto& instance = **created;
+    auto function = uint32_t { 0 };
+    for (auto const isSingle: { true, false })
+        for (auto const& row: Rows)
+        {
+            for (auto const user: { "if", "select" })
+                for (auto const& [a, b]: Pairs)
+                {
+                    CAPTURE(isSingle, row.name, user, a, b);
+                    auto const arguments =
+                        isSingle
+                            ? std::vector<Value> { F32 { .bits =
+                                                             std::bit_cast<uint32_t>(static_cast<float>(a)) },
+                                                   F32 { .bits = std::bit_cast<uint32_t>(
+                                                             static_cast<float>(b)) } }
+                            : std::vector<Value> { F64 { .bits = std::bit_cast<uint64_t>(a) },
+                                                   F64 { .bits = std::bit_cast<uint64_t>(b) } };
+                    auto const expected = I32 { .bits = row.compare(a, b) ? 1U : 0U };
+                    CHECK(resultOf(
+                              instance, function + (std::string_view { user } == "if" ? 0U : 1U), arguments)
+                          == Value { expected });
+                }
+            function += 2;
+        }
+}
+
 TEST_CASE("Lowering.switchTakesEveryIndexToItsTarget")
 {
     // A br_table of 2'000 entries, its first to one block, the 1'998 between to another (one edge, which they

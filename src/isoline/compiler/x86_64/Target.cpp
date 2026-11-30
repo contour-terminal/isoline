@@ -36,6 +36,7 @@ namespace
     constexpr auto PseudoNameTable = std::to_array<PseudoName>({
         { Pseudo::Branch, "branch" },
         { Pseudo::CompareBranch, "compare-branch" },
+        { Pseudo::FloatCompareBranch, "float-compare-branch" },
         { Pseudo::Switch, "switch" },
         { Pseudo::Return, "return" },
         { Pseudo::Trap, "trap" },

@@ -658,6 +658,59 @@ TEST_CASE("Selector.indicesAZeroExtendingFormWroteAreNotExtendedAgain")
     }
 }
 
+TEST_CASE("Selector.floatOrderingsFoldIntoTheirBranchAndSelect")
+{
+    // A float ordering (lt, gt, le, ge) a branch or a select reads alone is folded into it: ucomiss or
+    // ucomisd, then the branch or the cmov on its condition, with no setcc of a flag in between. eq and ne,
+    // whose results combine two flags, keep theirs.
+    auto const f32 = isoline::binary::F32;
+    auto const f64 = isoline::binary::F64;
+    struct Row
+    {
+        std::string_view name;
+        ValueType type;
+        uint8_t opcode;
+        std::string_view compare;
+        std::ptrdiff_t setccs; ///< The setcc each user keeps.
+    };
+    auto const rows = std::to_array<Row>({
+        { "f32.lt", f32, 0x5D, "UcomissRR", 0 },
+        { "f32.gt", f32, 0x5E, "UcomissRR", 0 },
+        { "f32.le", f32, 0x5F, "UcomissRR", 0 },
+        { "f32.ge", f32, 0x60, "UcomissRR", 0 },
+        { "f64.lt", f64, 0x63, "UcomisdRR", 0 },
+        { "f64.gt", f64, 0x64, "UcomisdRR", 0 },
+        { "f64.le", f64, 0x65, "UcomisdRR", 0 },
+        { "f64.ge", f64, 0x66, "UcomisdRR", 0 },
+        { "f64.eq", f64, 0x61, "UcomisdRR", 2 },
+        { "f64.ne", f64, 0x62, "UcomisdRR", 2 },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        // if (a <op> b) { drop } : a branch on the comparison.
+        auto const branch = selectOf(moduleOf(
+            row.type, row.type, code({ localGet(0), localGet(1), { row.opcode }, { 0x04, 0x40, 0x0B } })));
+        auto const branchNames = namesOf(*branch->function);
+        INFO(joined(branchNames));
+        // Folded, the comparison is the pseudo-instruction's own.
+        CHECK(std::ranges::count(branchNames, row.compare) == (row.setccs == 0 ? 0 : 1));
+        CHECK(std::ranges::count(branchNames, std::string_view { "Setcc8R" }) == row.setccs);
+        CHECK(std::ranges::contains(branchNames, std::string_view { "float-compare-branch" })
+              == (row.setccs == 0));
+        // select(1, 0, a <op> b): a cmov on the comparison.
+        auto const select = selectOf(moduleOf(
+            row.type,
+            row.type,
+            code(
+                { i32Const(1), i32Const(0), localGet(0), localGet(1), { row.opcode }, { 0x1B }, { 0x1A } })));
+        auto const selectNames = namesOf(*select->function);
+        INFO(joined(selectNames));
+        CHECK(std::ranges::count(selectNames, row.compare) == 1);
+        CHECK(std::ranges::count(selectNames, std::string_view { "Setcc8R" }) == row.setccs);
+    }
+}
+
 TEST_CASE("Selector.twoAddressCopiesMoveTheWholeRegister")
 {
     // A two-address I32 operation copies its first operand and rewrites the copy with a 32-bit form, which

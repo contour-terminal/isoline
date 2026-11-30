@@ -41,6 +41,8 @@ enum class Pseudo : uint8_t
     CompareBranch,       ///< Terminator: cmp (an Immediate naming the form) of a Use and a Use or an
                          ///< Immediate, then on a condition (an Immediate) to the first label, else the
                          ///< second.
+    FloatCompareBranch,  ///< Terminator: CompareBranch's, of two Float Uses: ucomiss or ucomisd, then the
+                         ///< condition.
     Switch,              ///< Terminator: on an I32 Use, through a jump table to one of its labels (the
                          ///< fallback first), two Early scratch registers, the count, the Spectre guard.
     Return,              ///< Terminator: the epilogue and ret, reading the internal result registers.
@@ -302,6 +304,15 @@ struct PseudoConstraints
                                                           detail::general(machine::OperandRole::Use),
                                                           detail::NotRead,
                                                           detail::NotRead });
+    static constexpr auto FloatCompareBranch =
+        std::to_array({ detail::NotRead,
+                        detail::NotRead,
+                        machine::OperandConstraint { .role = machine::OperandRole::Use,
+                                                     .registerClass = machine::RegisterClass::Float },
+                        machine::OperandConstraint { .role = machine::OperandRole::Use,
+                                                     .registerClass = machine::RegisterClass::Float },
+                        detail::NotRead,
+                        detail::NotRead });
     static constexpr auto Switch = std::to_array({ detail::general(machine::OperandRole::Use),
                                                    detail::general(machine::OperandRole::Early),
                                                    detail::general(machine::OperandRole::Early),
@@ -367,6 +378,7 @@ struct PseudoConstraints
     static constexpr auto Table = std::to_array<std::span<machine::OperandConstraint const>>({
         Branch,
         CompareBranch,
+        FloatCompareBranch,
         Switch,
         Return,
         Trap,

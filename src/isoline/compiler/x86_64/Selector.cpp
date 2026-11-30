@@ -160,14 +160,16 @@ namespace
         return std::nullopt;
     }
 
-    /// Whether @p operation's baseline row in @p table emits an integer comparison, which CompareIntoBranch
-    /// and CompareIntoSelect fold.
-    [[nodiscard]] constexpr bool isIntegerComparison(std::span<SelectionRow const> table,
-                                                     Operation operation) noexcept
+    /// Whether @p operation's baseline row in @p table emits a comparison whose result is one condition,
+    /// which CompareIntoBranch and CompareIntoSelect fold: an integer compare or zero test, or a float
+    /// ordering (not eq or ne, whose results combine two flags).
+    [[nodiscard]] constexpr bool isFoldableComparison(std::span<SelectionRow const> table,
+                                                      Operation operation) noexcept
     {
         auto const& range = RowsByOperation[static_cast<std::size_t>(operation)];
         auto const kind = table[range.end - 1].emitter.kind;
-        return kind == EmitterKind::Compare || kind == EmitterKind::TestZero;
+        return kind == EmitterKind::Compare || kind == EmitterKind::TestZero
+               || kind == EmitterKind::FloatCompare;
     }
 
     /// Whether an instruction of @p effect is one a load may be moved across: one that writes nothing and
@@ -372,7 +374,7 @@ namespace
             if (!definition || _uses[std::to_underlying(value)] != 1)
                 return std::nullopt;
             auto const& compare = _function.instruction(*definition);
-            if (!isIntegerComparison(_table, compare.operation) || _blockOf[*definition] != _blockOf[user])
+            if (!isFoldableComparison(_table, compare.operation) || _blockOf[*definition] != _blockOf[user])
                 return std::nullopt;
             return definition;
         }
@@ -694,31 +696,67 @@ namespace
         }
 
         /// The comparison at @p compare emitted as its cmp or test: its condition.
-        [[nodiscard]] ConditionCode compareFolded(uint32_t compare)
+        /// A comparison folded into its user: the form, the condition its result is, and its two operands.
+        struct FoldedComparison
+        {
+            Mnemonic form {};           ///< cmp, test, ucomiss or ucomisd.
+            ConditionCode condition {}; ///< True exactly when the comparison is.
+            MachineOperand left {};     ///< A register.
+            MachineOperand right {};    ///< A register, or an immediate.
+            RegisterClass operands {};  ///< The class of its registers.
+        };
+
+        /// The comparison at @p compare, as its user emits it (isFoldableComparison()): a zero test of its
+        /// register, a float ordering in its row's operand order, or an integer compare with an immediate
+        /// where the right one fits.
+        [[nodiscard]] FoldedComparison foldedComparisonOf(uint32_t compare)
         {
             auto const& instruction = _function.instruction(compare);
             auto const operands = operandsOf(compare);
             auto const& range = RowsByOperation[static_cast<std::size_t>(instruction.operation)];
             auto const& baseline = _table[range.end - 1].emitter;
             auto const type = _function.typeOf(operands[0]);
-            if (baseline.kind == EmitterKind::TestZero)
+            auto const operandOf = [&](ValueId value) {
+                return _writer.use(registerOf(value));
+            };
+            auto folded = FoldedComparison { .form = baseline.form,
+                                             .condition = baseline.condition,
+                                             .left = operandOf(operands[0]),
+                                             .right = {},
+                                             .operands = machine::registerClassOf(type) };
+            switch (baseline.kind)
             {
-                auto const reg = registerOf(operands[0]);
-                _writer.emit(baseline.form, { _writer.use(reg), _writer.use(reg) });
-                return baseline.condition;
+                case EmitterKind::TestZero: folded.right = folded.left; return folded;
+                case EmitterKind::FloatCompare: {
+                    auto const swapped =
+                        static_cast<OperandOrder>(baseline.parameter) == OperandOrder::Swapped;
+                    folded.left = operandOf(operands[swapped ? 1 : 0]);
+                    folded.right = operandOf(operands[swapped ? 0 : 1]);
+                    return folded;
+                }
+                default: break;
             }
-            if (fitsImmediate(operands[1], type))
+            Require(baseline.kind == EmitterKind::Compare);
+            if (!fitsImmediate(operands[1], type))
             {
-                auto const& immediateRow = _table[range.begin].emitter;
-                Require(immediateRow.kind == EmitterKind::CompareImmediate);
-                auto const value = immediateOperand(operands[1], type);
-                _writer.emit(fitsByte(value) ? immediateRow.alternate : immediateRow.form,
-                             { _writer.use(registerOf(operands[0])), immediate(value) });
+                folded.right = operandOf(operands[1]);
+                return folded;
             }
-            else
-                _writer.emit(baseline.form,
-                             { _writer.use(registerOf(operands[0])), _writer.use(registerOf(operands[1])) });
-            return baseline.condition;
+            auto const& immediateRow = _table[range.begin].emitter;
+            Require(immediateRow.kind == EmitterKind::CompareImmediate);
+            auto const value = immediateOperand(operands[1], type);
+            folded.form = fitsByte(value) ? immediateRow.alternate : immediateRow.form;
+            folded.right = immediate(value);
+            return folded;
+        }
+
+        /// Emits the comparison at @p compare for its user, a select's cmov.
+        /// @return The condition its result is.
+        [[nodiscard]] ConditionCode compareFolded(uint32_t compare)
+        {
+            auto const folded = foldedComparisonOf(compare);
+            _writer.emit(folded.form, { folded.left, folded.right });
+            return folded.condition;
         }
 
         /// The register views of table @p table of the instance.
@@ -1510,32 +1548,14 @@ namespace
             case EmitterKind::CompareBranch: {
                 auto const compare = definitionOf(operands[0]);
                 Require(compare.has_value());
-                auto const& compareInstruction = _function.instruction(*compare);
-                auto const compareOperands = operandsOf(*compare);
-                auto const& range = RowsByOperation[static_cast<std::size_t>(compareInstruction.operation)];
-                auto const& baseline = _table[range.end - 1].emitter;
-                auto const compareType = _function.typeOf(compareOperands[0]);
-                auto form = baseline.form;
-                auto left = _writer.use(registerOf(compareOperands[0]));
-                auto right = left;
-                if (baseline.kind == EmitterKind::CompareImmediate || baseline.kind == EmitterKind::Compare)
-                {
-                    if (fitsImmediate(compareOperands[1], compareType))
-                    {
-                        auto const& immediateRow = _table[range.begin].emitter;
-                        auto const value = immediateOperand(compareOperands[1], compareType);
-                        form = fitsByte(value) ? immediateRow.alternate : immediateRow.form;
-                        right = immediate(value);
-                    }
-                    else
-                        right = _writer.use(registerOf(compareOperands[1]));
-                }
+                auto const folded = foldedComparisonOf(*compare);
                 auto const labels = edgesOf(index);
-                _writer.emit(Pseudo::CompareBranch,
-                             { immediate(std::to_underlying(form)),
-                               conditionOperand(baseline.condition),
-                               left,
-                               right,
+                _writer.emit(folded.operands == RegisterClass::Float ? Pseudo::FloatCompareBranch
+                                                                     : Pseudo::CompareBranch,
+                             { immediate(std::to_underlying(folded.form)),
+                               conditionOperand(folded.condition),
+                               folded.left,
+                               folded.right,
                                machine::LabelOperand { .block = labels[0] },
                                machine::LabelOperand { .block = labels[1] } });
             }
