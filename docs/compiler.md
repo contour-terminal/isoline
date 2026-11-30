@@ -31,7 +31,7 @@ The published constants (checked against the code by `PublishedLimits.compilerCo
 - `CompileWeights br_table label`: 192 bytes per unit, the compile memory a unit of the class reserves, measured on br_tables of 1'000 labels.
 - `CompileWeights declared local`: 24 bytes per unit, the compile memory a unit of the class reserves, measured on 49'000 declared locals.
 - `CompileWeights memory access`: 3585 bytes per unit, the compile memory a unit of the class reserves, measured on loads and stores of a 32-bit, a 64-bit and another memory, and chained loads.
-- `CompileWeights checked arithmetic`: 8199 bytes per unit, the compile memory a unit of the class reserves, measured on trapping and saturating conversions, divisions and remainders.
+- `CompileWeights checked arithmetic`: 11274 bytes per unit, the compile memory a unit of the class reserves, measured on trapping and saturating conversions, divisions and remainders.
 - `CompileWeights runtime stub call`: 7037 bytes per unit, the compile memory a unit of the class reserves, measured on data.drop, elem.drop, memory.fill, memory.copy, memory.init, memory.grow, table.get of an import, table.set, table.fill, table.copy, table.init and table.grow.
 - `CompileWeights call`: 4707 bytes per unit, the compile memory a unit of the class reserves, measured on calls of none, two and twenty arguments.
 - `CompileWeights call_indirect`: 32391 bytes per unit, the compile memory a unit of the class reserves, measured on call_indirects of none and two arguments.
@@ -64,7 +64,7 @@ and Deterministic alike, Spectre guard on (2026-11-29):
 | br_table label | `br_table`s of 1'000 labels | 128 | 192 |
 | declared local | 49'000 unused `i64` locals | 16 | 24 |
 | memory access | loads and stores of a 32-bit, a 64-bit and another memory; chained loads | 2'390 (chained loads) | 3'585 |
-| checked arithmetic | trapping conversions and divisions; remainders and saturating conversions; signed remainders and unsigned divisions | 5'466 | 8'199 |
+| checked arithmetic | trapping conversions and divisions; remainders and saturating conversions; signed remainders and unsigned divisions | 7'516 | 11'274 |
 | runtime stub call | `data.drop`, `elem.drop`, `memory.fill`/`copy`/`init`/`grow` (of locals and of constants), `table.get` of an import, `table.set`/`fill`/`copy`/`init`/`grow` | 4'691 (`table.init`) | 7'037 |
 | call | calls of none, two and twenty arguments | 3'138 (none) | 4'707 |
 | call_indirect | `call_indirect`s of none and two arguments | 21'594 (none) | 32'391 |

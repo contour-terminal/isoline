@@ -698,7 +698,8 @@ std::vector<WeightProbe> const& weightProbes()
           20'000 },
         { CompileWeightClass::MemoryAccess,
           "loads and stores",
-          "local.get 0 local.get 0 i32.load offset=4 i32.store offset=8 local.get 0 i64.load32_u local.set 2",
+          "local.get 0 local.get 0 i32.load offset=4 i32.store offset=8 local.get 2 local.get 0 i64.load32_u "
+          "i64.add local.set 2",
           20'000 },
         { CompileWeightClass::MemoryAccess,
           "chained loads",
@@ -744,7 +745,8 @@ std::vector<WeightProbe> const& weightProbes()
           20'000 },
         { CompileWeightClass::CheckedArithmetic,
           "trapping conversions and divisions",
-          "local.get 3 i32.trunc_f64_s local.get 2 i64.const 3 i64.div_s i32.wrap_i64 i32.add local.set 0",
+          "local.get 0 local.get 3 i32.trunc_f64_s i32.add local.get 2 i64.const 3 i64.div_s i32.wrap_i64 "
+          "i32.add local.set 0",
           5'000 },
         { CompileWeightClass::CheckedArithmetic,
           "remainders and saturating conversions",
@@ -981,8 +983,22 @@ static_assert(
 }
 
 /// The copies selectionHitsOf() compiles of a probe's piece to see each one compiled: from the second on,
-/// every copy adds the same selections, so that one the passes removed shows as a copy that adds fewer.
-constexpr auto ProbeCopies = std::to_array<std::size_t>({ 1, 2, 3 });
+/// every copy adds the same selections, so that one the passes removed shows as a copy that adds fewer; the
+/// first (from none) adds at least as much, and may add more: the work a function does once for all its
+/// copies (its memory context loaded, a bounds check a later access shares). That the passes thin out no
+/// copy in part, as they would a piece whose written local nothing reads, is
+/// everyWeightProbeReadsWhatItWrites'.
+constexpr auto ProbeCopies = std::to_array<std::size_t>({ 0, 1, 2, 3 });
+
+/// The words of @p piece, a weight probe's text, in order.
+[[nodiscard]] std::vector<std::string_view> wordsOf(std::string_view piece)
+{
+    auto words = std::vector<std::string_view> {};
+    for (auto const word: std::views::split(piece, ' '))
+        if (!word.empty())
+            words.emplace_back(word.begin(), word.end());
+    return words;
+}
 
 } // namespace
 
@@ -1009,19 +1025,21 @@ TEST_CASE("Hostile.everyWeightProbeReachesItsSequences")
                     && selection.emitter.parameter == std::to_underlying(row.sequence))
                     sequenceHits[index] += hits[static_cast<std::size_t>(selection.row)];
         }
-        CHECK(sequenceHits[0] > 0);
-        CHECK(sequenceHits[1] > sequenceHits[0]);
-        CHECK(sequenceHits[2] - sequenceHits[1] == sequenceHits[1] - sequenceHits[0]);
+        auto const perCopy = sequenceHits[2] - sequenceHits[1];
+        CHECK(perCopy > 0);
+        CHECK(sequenceHits[1] - sequenceHits[0] >= perCopy);
+        for (auto const copy: std::views::iota(std::size_t { 3 }, ProbeCopies.size()))
+            CHECK(sequenceHits[copy] - sequenceHits[copy - 1] == perCopy);
     }
 }
 
 TEST_CASE("Hostile.everyWeightProbeCompilesEveryCopy")
 {
     // A weight probe measures its allocation against all its copies' units, so every copy must reach the
-    // selector: per selection row, the third copy of a probe's piece adds exactly the selections the second
-    // did, and those are some (but for a piece of blocks alone). A piece whose result nothing reads, the
-    // passes remove from all copies but the last, and one computed from constants they fold: its copies then
-    // add nothing.
+    // selector: per selection row, each copy of a probe's piece from the second on adds exactly the
+    // selections the second did, and those are some (but for a piece of blocks alone); the first adds no
+    // fewer. A piece whose result nothing reads, the passes remove from all copies but the last, and one
+    // computed from constants they fold: its copies then add nothing.
     for (auto const& probe: weightProbes())
     {
         if (probe.repetitions == 0)
@@ -1035,11 +1053,42 @@ TEST_CASE("Hostile.everyWeightProbeCompilesEveryCopy")
         {
             auto const row = static_cast<std::size_t>(selection.row);
             INFO(selection.name);
-            CHECK(hits[2][row] - hits[1][row] == hits[1][row] - hits[0][row]);
-            added += hits[2][row] - hits[1][row];
+            auto const perCopy = hits[2][row] - hits[1][row];
+            CHECK(hits[1][row] - hits[0][row] >= perCopy);
+            for (auto const copy: std::views::iota(std::size_t { 3 }, ProbeCopies.size()))
+                CHECK(hits[copy][row] - hits[copy - 1][row] == perCopy);
+            added += perCopy;
         }
         if (probe.reach == ProbeReach::Selections)
             CHECK(added > 0);
+    }
+}
+
+TEST_CASE("Hostile.everyWeightProbeReadsWhatItWrites")
+{
+    // A local a piece writes, the piece itself reads, before (so that the copy before it feeds it) or after
+    // the write. Otherwise the next copy overwrites the value unread, and the passes remove what computed it
+    // from every copy but the last, which then measures part of a copy's code against all copies' units: the
+    // selection counts cannot tell that from work a function shares between copies.
+    for (auto const& probe: weightProbes())
+    {
+        INFO(probe.name);
+        auto const words = wordsOf(probe.piece);
+        auto const localAfter = [&](std::size_t position) {
+            return position + 1 < words.size() ? words[position + 1] : std::string_view {};
+        };
+        for (auto const position: std::views::iota(std::size_t { 0 }, words.size()))
+        {
+            if (words[position] != "local.set" && words[position] != "local.tee")
+                continue;
+            auto const local = localAfter(position);
+            auto const isRead =
+                std::ranges::any_of(std::views::iota(std::size_t { 0 }, words.size()), [&](std::size_t at) {
+                    return words[at] == "local.get" && localAfter(at) == local;
+                });
+            INFO("local " << local);
+            CHECK(isRead);
+        }
     }
 }
 
@@ -1552,55 +1601,6 @@ TEST_CASE("Hostile.cancelsALargeFunctionPromptly", "[.perf]")
     }
 }
 
-TEST_CASE("Hostile.specFunctionsStayWithinTheirReservation", "[.hostile]")
-{
-    // Every function of every committed spec binary the compiler compiles: what it allocates from its
-    // reservation on stays within the bound it reserved, besides the artifact built so far (the Decision's
-    // "one function's temporaries plus the artifact"): the code buffer, which doubles, may hold twice the
-    // code built through the function at the moment it grows.
-    auto const config = hostConfig(ExecutionMode::Production, {});
-    auto binaries = std::vector<std::filesystem::path> {};
-    for (auto const& entry: std::filesystem::recursive_directory_iterator {
-             std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "spec" })
-    {
-        if (entry.is_regular_file() && entry.path().extension() == ".wasm")
-            binaries.push_back(entry.path());
-    }
-    std::ranges::sort(binaries);
-    auto functions = std::size_t { 0 };
-    auto worstPerUnit = uint64_t { 0 };
-    auto worstTemporaries = uint64_t { 0 };
-    for (auto const& path: binaries)
-    {
-        auto stream = std::ifstream { path, std::ios::binary };
-        auto const bytes = std::vector<char>(std::istreambuf_iterator<char> { stream }, {});
-        auto const loaded = ValidatedModule::load(
-            std::as_bytes(std::span { bytes }), isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
-        if (!loaded)
-            continue;
-        auto arena = MeasuringArena { LargeBudget, AllocationTracking::EachAllocation };
-        auto const compiled = compileOn(**loaded, config, arena, CompileCancellation {});
-        if (!compiled)
-            continue;
-        auto const& offsets = compiled->functionOffsets;
-        auto const windows = arena.windows();
-        REQUIRE(windows.size() == offsets.size());
-        for (auto const [function, window]: core::views::enumerate(windows))
-        {
-            auto const next = static_cast<std::size_t>(function) + 1;
-            auto const allocated = window.peak - window.baseline;
-            // What the artifact's containers took: measured where the next window closes this one; for the
-            // last, at most a doubling of everything the module held when it opened and of the code it adds
-            // (the trampoline and the adapters too).
-            auto const codeAdded = compiled->code.size() - offsets[static_cast<std::size_t>(function)];
-            auto const artifact = next < windows.size() ? window.kept : 2 * (window.baseline + codeAdded);
-            INFO(path.string() << ": function " << function << ", reservation " << window.reservation
-                               << ", allocated " << allocated << ", artifact " << artifact);
-            CHECK(allocated <= window.reservation + artifact);
-            auto const& source = (*loaded)->module().code[static_cast<std::size_t>(function)];
-            auto const temporaries = allocated > artifact ? allocated - artifact : 0;
-            auto const overhead = isoline::compiler::CompileFunctionOverheadBytes;
-            if (next < windows.size() && temporaries > overhead)
 TEST_CASE("Hostile.cancelsAfterTheScanPromptly", "[.perf]")
 {
     // The function of loads at CompileLimits::maxFunctionInstructions, selected, then allocated and cancelled
@@ -1740,6 +1740,55 @@ TEST_CASE("Hostile.cancelsAfterTheScanPromptly", "[.perf]")
     }
 }
 
+TEST_CASE("Hostile.specFunctionsStayWithinTheirReservation", "[.hostile]")
+{
+    // Every function of every committed spec binary the compiler compiles: what it allocates from its
+    // reservation on stays within the bound it reserved, besides the artifact built so far (the Decision's
+    // "one function's temporaries plus the artifact"): the code buffer, which doubles, may hold twice the
+    // code built through the function at the moment it grows.
+    auto const config = hostConfig(ExecutionMode::Production, {});
+    auto binaries = std::vector<std::filesystem::path> {};
+    for (auto const& entry: std::filesystem::recursive_directory_iterator {
+             std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "spec" })
+    {
+        if (entry.is_regular_file() && entry.path().extension() == ".wasm")
+            binaries.push_back(entry.path());
+    }
+    std::ranges::sort(binaries);
+    auto functions = std::size_t { 0 };
+    auto worstPerUnit = uint64_t { 0 };
+    auto worstTemporaries = uint64_t { 0 };
+    for (auto const& path: binaries)
+    {
+        auto stream = std::ifstream { path, std::ios::binary };
+        auto const bytes = std::vector<char>(std::istreambuf_iterator<char> { stream }, {});
+        auto const loaded = ValidatedModule::load(
+            std::as_bytes(std::span { bytes }), isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
+        if (!loaded)
+            continue;
+        auto arena = MeasuringArena { LargeBudget, AllocationTracking::EachAllocation };
+        auto const compiled = compileOn(**loaded, config, arena, CompileCancellation {});
+        if (!compiled)
+            continue;
+        auto const& offsets = compiled->functionOffsets;
+        auto const windows = arena.windows();
+        REQUIRE(windows.size() == offsets.size());
+        for (auto const [function, window]: core::views::enumerate(windows))
+        {
+            auto const next = static_cast<std::size_t>(function) + 1;
+            auto const allocated = window.peak - window.baseline;
+            // What the artifact's containers took: measured where the next window closes this one; for the
+            // last, at most a doubling of everything the module held when it opened and of the code it adds
+            // (the trampoline and the adapters too).
+            auto const codeAdded = compiled->code.size() - offsets[static_cast<std::size_t>(function)];
+            auto const artifact = next < windows.size() ? window.kept : 2 * (window.baseline + codeAdded);
+            INFO(path.string() << ": function " << function << ", reservation " << window.reservation
+                               << ", allocated " << allocated << ", artifact " << artifact);
+            CHECK(allocated <= window.reservation + artifact);
+            auto const& source = (*loaded)->module().code[static_cast<std::size_t>(function)];
+            auto const temporaries = allocated > artifact ? allocated - artifact : 0;
+            auto const overhead = isoline::compiler::CompileFunctionOverheadBytes;
+            if (next < windows.size() && temporaries > overhead)
                 worstPerUnit = std::max(worstPerUnit,
                                         (temporaries - overhead)
                                             / std::max(isoline::binary::bodyUnits(source), uint64_t { 1 }));
