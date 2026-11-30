@@ -64,3 +64,96 @@ The benchmark harness (benchmarks/) includes third-party code:
   (https://github.com/contour-terminal/contour, Apache-2.0) and apply to WAMR
   (https://github.com/bytecodealliance/wasm-micro-runtime, Apache-2.0 WITH LLVM-exception), which the WAMR
   runners download and build; WAMR itself is not part of this repository.
+
+The QuickJS guests (tests/guests/quickjs/quickjs.wasm and benchmarks/guests/js-*.wasm, built by
+tests/guests/quickjs/build-guest.sh) are compiled from third-party code, none of it kept in this repository
+as source; benchmarks/sources/PROVENANCE.md lists each part, its pin and the archive members linked:
+
+- QuickJS-ng 0.18.0 (https://github.com/quickjs-ng/quickjs, the release's quickjs-amalgam.zip), under the MIT
+  licence, below: Copyright (c) 2016-2026 Fabrice Bellard, Copyright (c) 2017-2025 Charlie Gordon, Copyright
+  (c) 2023-2026 Ben Noordhuis, Copyright (c) 2023-2026 Saúl Ibarra Corretgé, Copyright (c) 2023 Marcin
+  Kolny. Its Unicode tables are under the Unicode License v3 (Copyright (c) 1991-2026 Unicode, Inc.), whose
+  notice is reproduced below.
+
+- Members of wasi-sdk 34's wasi-libc libc.a (https://github.com/WebAssembly/wasi-libc): musl's stdio,
+  string, number-parsing, time and libm functions, under the MIT licence, below (Copyright (c) 2005-2020 Rich
+  Felker, et al.); among them the libm functions derived from FreeBSD's msun, under Sun Microsystems'
+  notice, below, and the exp, log, log2 and pow cores of Arm's optimized-routines (Copyright (c) 2018-2019,
+  Arm Limited, MIT); dlmalloc (Doug Lea, released to the public domain, CC0); and wasi-libc's own sbrk and
+  startup helpers (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT).
+
+- Octane's Richards and Splay (https://github.com/chromium/octane, commit 570ad1cc, richards.js and
+  splay.js), Copyright 2006-2009 the V8 project authors, under the BSD-3-Clause licence, below. Splay is
+  modified: run at 2,000 nodes instead of 8,000 (benchmarks/sources/PROVENANCE.md).
+
+    MIT License
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+    associated documentation files (the "Software"), to deal in the Software without restriction, including
+    without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the
+    following conditions:
+
+    The above copyright notice and this permission notice shall be included in all copies or substantial
+    portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+    LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO
+    EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+    IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR
+    THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+    Sun Microsystems (the msun-derived libm functions)
+
+    Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+    Developed at SunPro, a Sun Microsystems, Inc. business. Permission to use, copy, modify, and distribute
+    this software is freely granted, provided that this notice is preserved.
+
+    BSD-3-Clause (Octane's Richards and Splay)
+
+    Copyright 2006-2009 the V8 project authors. All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without modification, are permitted provided
+    that the following conditions are met:
+
+    - Redistributions of source code must retain the above copyright notice, this list of conditions and the
+      following disclaimer.
+    - Redistributions in binary form must reproduce the above copyright notice, this list of conditions and
+      the following disclaimer in the documentation and/or other materials provided with the distribution.
+    - Neither the name of Google Inc. nor the names of its contributors may be used to endorse or promote
+      products derived from this software without specific prior written permission.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED
+    WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+    PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY
+    DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+    PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+    HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+    NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+    POSSIBILITY OF SUCH DAMAGE.
+
+    Unicode License v3 (QuickJS-ng's Unicode tables)
+
+    Copyright (c) 1991-2026 Unicode, Inc.
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy of data files and any
+    associated documentation (the "Data Files") or software and any associated documentation (the
+    "Software") to deal in the Data Files or Software without restriction, including without limitation the
+    rights to use, copy, modify, merge, publish, distribute, and/or sell copies of the Data Files or Software,
+    and to permit persons to whom the Data Files or Software are furnished to do so, provided that either (a)
+    this copyright and permission notice appear with all copies of the Data Files or Software, or (b) this
+    copyright and permission notice appear in associated Documentation.
+
+    THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+    INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+    NONINFRINGEMENT OF THIRD PARTY RIGHTS.
+
+    IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE BE LIABLE FOR ANY CLAIM, OR ANY
+    SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES, OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR
+    PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
+    CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA FILES OR SOFTWARE.
+
+    Except as contained in this notice, the name of a copyright holder shall not be used in advertising or
+    otherwise to promote the sale, use or other dealings in these Data Files or Software without prior
+    written authorization of the copyright holder.

@@ -1,6 +1,9 @@
 {
   "isoline-interpreter-switch": {
     "host-to-guest-call": 1596,
+    "js-json": 408454740,
+    "js-richards": 759019953,
+    "js-splay": 355620882,
     "micro-call": 43000400,
     "micro-call_indirect": 59476558,
     "micro-float": 11175476,
@@ -85,6 +88,9 @@
   },
   "isoline-interpreter-tailcall": {
     "host-to-guest-call": 1491,
+    "js-json": 336752349,
+    "js-richards": 596436625,
+    "js-splay": 286613966,
     "micro-call": 39900360,
     "micro-call_indirect": 55128747,
     "micro-float": 8700461,
@@ -141,6 +147,9 @@
   },
   "isoline-interpreter-threaded": {
     "host-to-guest-call": 1536,
+    "js-json": 358915158,
+    "js-richards": 640167533,
+    "js-splay": 307212499,
     "micro-call": 39600392,
     "micro-call_indirect": 55526469,
     "micro-float": 9150481,
@@ -253,6 +262,9 @@
   },
   "wamr-classic": {
     "host-to-guest-call": 2830,
+    "js-json": 4946815847,
+    "js-richards": 225884108477,
+    "js-splay": 41870069608,
     "micro-call": 93799701,
     "micro-call_indirect": 91368130,
     "micro-float": 14899349,
@@ -280,6 +292,9 @@
   },
   "wamr-contour": {
     "host-to-guest-call": 1962,
+    "js-json": 690986673,
+    "js-richards": 1310170439,
+    "js-splay": 574370438,
     "micro-call": 60100536,
     "micro-call_indirect": 59176663,
     "micro-float": 6925579,

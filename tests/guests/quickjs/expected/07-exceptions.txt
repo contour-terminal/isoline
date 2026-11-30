@@ -1,0 +1,13 @@
+0 TypeError:t
+1 RangeError:r
+2 string:plain
+3 TypeError:cannot read property 'x' of null
+4 ReferenceError:f is not defined
+depth 300
+overflow RangeError Maximum call stack size exceeded 388
+inner finally,caught 1,outer
+MyError mine true true MyError: mine
+2 both
+cause ok
+stack has frame true
+status: ok

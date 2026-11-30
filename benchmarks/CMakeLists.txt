@@ -35,8 +35,14 @@ if(ISOLINE_TESTING)
     target_compile_definitions(isoline_benchmark_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     isoline_apply_target_policy(isoline_benchmark_test TEST)
     math(EXPR isolineBenchmarkTimeout "600 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
-    add_test(NAME isoline_benchmark_test COMMAND isoline_benchmark_test)
+    add_test(NAME isoline_benchmark_test COMMAND isoline_benchmark_test "~[javascript]")
     set_tests_properties(isoline_benchmark_test PROPERTIES LABELS benchmark TIMEOUT ${isolineBenchmarkTimeout})
+    # The QuickJS guests' checksums: a run of their own, as each is a JavaScript engine running an Octane
+    # benchmark, minutes on every dispatch under a sanitizer.
+    math(EXPR isolineBenchmarkJavaScriptTimeout "900 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
+    add_test(NAME isoline_benchmark_javascript_test COMMAND isoline_benchmark_test "[javascript]")
+    set_tests_properties(isoline_benchmark_javascript_test PROPERTIES LABELS benchmark
+                         TIMEOUT ${isolineBenchmarkJavaScriptTimeout})
     # wamr-classic's options (wamr/ClassicOptions.cmake): Contour's with the fast interpreter off, and a
     # refusal where there is no fast interpreter row to turn off.
     add_test(NAME wamr-classic-options

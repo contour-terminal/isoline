@@ -86,6 +86,21 @@ wamr.commit = 25bd7eb63e828e4bd242cc9b38d260b4b31c6605
 wamr.source.url = https://github.com/bytecodealliance/wasm-micro-runtime/archive/{commit}.tar.gz
 wamr.source.sha256 = 4ea552d9d979f3c3d5f9e298a1594150820d2b76e8328ad68779578edea7a873
 
+# The JavaScript engine of the QuickJS guests (tests/guests/quickjs/build-guest.sh): QuickJS-ng's release
+# amalgamation, a source archive like WAMR's, so no `.version` row. The SHA-256 equals the digest GitHub
+# reports for the release asset (tag v0.18.0, commit d7215b0a).
+quickjs.release = 0.18.0
+quickjs.source.url = https://github.com/quickjs-ng/quickjs/releases/download/v{release}/quickjs-amalgam.zip
+quickjs.source.sha256 = 6c05066a6b62b483e2ba0f83d7a16688c6958182b214bfd693529434cef84a9e
+
+# The Octane benchmarks the QuickJS benchmark guests run (benchmarks/guests/js-*.wasm), one file each from
+# the repository's last commit (Octane 2.0 is retired; the sources are final). Each is BSD-3-Clause, by its own
+# header: Isoline ships no GPL code, so a benchmark whose file is GPL-licensed is not among them.
+octane.commit = 570ad1ccfe86e3eecba0636c8f932ac08edec517
+octane.source.url = https://raw.githubusercontent.com/chromium/octane/{commit}/{file}
+octane.richards.sha256 = 1246a64a24b931158bf01c24640343259fa74b0226e73bad630bd1f686aa0fa7
+octane.splay.sha256 = f9a6a60d8f205908f5542ad1180abc1902dcdab3dcb4278017c5ce179ee123f7
+
 # The spec suites scripts/import-spec-tests.py imports, one source per name that tests/spec/files.txt
 # rows start with: `source.<name>.repository` and the `source.<name>.commit` imported.
 

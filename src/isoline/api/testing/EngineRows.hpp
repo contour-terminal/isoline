@@ -26,20 +26,33 @@
 namespace isoline::api::testing
 {
 
-/// An engine an api case runs on: its name, the execution engine, its dispatch and the features it is
-/// configured with.
+/// What an engine costs to run a heavy workload on: a suite whose cases differ in cost by orders of magnitude
+/// (a JavaScript engine running a benchmark) runs its heaviest cases on the fast engines alone.
+enum class EngineCost : uint8_t
+{
+    Fast, ///< An engine meant to run guests: the interpreter under each dispatch, later the compiled engine.
+    Oracle, ///< The reference interpreter: the oracle, an order of magnitude or two slower than the
+            ///< interpreter.
+};
+
+/// An engine an api case runs on: its name, the execution engine, its dispatch, the features it is
+/// configured with and its cost.
 struct EngineRow
 {
     std::string_view name;                               ///< How a case's report names the row.
     ExecutionEngine engine = ExecutionEngine::Reference; ///< The engine that runs the code.
     Dispatch dispatch = Dispatch::Switch;      ///< The interpreter's dispatch; the reference ignores it.
     FeatureSet features = FeatureSet::wasm3(); ///< The features modules load with.
+    EngineCost cost = EngineCost::Fast;        ///< What it costs to run a heavy workload on.
 };
 
 /// Every engine row, in the order the cases run them: the reference engine, then the interpreter under each
 /// dispatch; a build runs those it compiled (engineRows()).
 inline constexpr auto EngineRowTable = std::to_array<EngineRow>({
-    { .name = "reference", .engine = ExecutionEngine::Reference, .features = FeatureSet::wasm3() },
+    { .name = "reference",
+      .engine = ExecutionEngine::Reference,
+      .features = FeatureSet::wasm3(),
+      .cost = EngineCost::Oracle },
     { .name = "interpreter-switch",
       .engine = ExecutionEngine::Interpreter,
       .dispatch = Dispatch::Switch,

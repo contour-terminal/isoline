@@ -1,0 +1,9 @@
+map 10000 49995000
+weak true
+keys 2,10,b,a [["2","y"],["10","x"],["b",2],["a",1]]
+proxy HELLO
+sym 1 Symbol(s)
+frozen TypeError
+typed 0,1.5,3,4.5,6,7.5,9,10.5 4,3,2,1
+sort 1,10,2,4,5 1,2,4,5,10
+status: ok

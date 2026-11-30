@@ -24,7 +24,8 @@ The bar (the owner's ruling, Task 19b): every blocking row, the dispatch a build
 and GCC 15+, the threaded dispatch under GCC 14; RUNNERS), is strictly below 1.00 over wamr-contour on each of
 the 19 shootout guests, a cell counting only where its ratio plus its A/A spread is; and so is its host→guest
 round trip. The other dispatch rows are published only. The micro-kernels are reported apart, and the SIMD
-guest has no WAMR column.
+guest has no WAMR column. The JavaScript guests (QuickJS running Splay, Richards and a JSON round trip)
+are information only, run where --guests names them (`--guests javascript`), and counted by cachegrind (GUEST_GROUPS).
 
 Every C and C++ build of the runners takes the one flag table (FLAG_TABLE), recorded in benchmark.json with
 the compilers' versions; `build` configures the trees with it.
@@ -355,8 +356,46 @@ def readLock(path):
 
 
 @dataclasses.dataclass(frozen=True)
+class GuestGroup:
+    """A group of guests, by their files' prefix: the title of its report table, whether a run takes it unasked
+    (default) or only where --guests names the group or its guests (on-request: an information-only group too
+    slow for every run, which --pinned-n then needs no N for), the valgrind tool that counts its
+    instructions where valgrind counts a build's (Build.counter callgrind), and its standing: verdict (its A/A
+    spreads decide whether a run is repeated, and a failure of one of its guests keeps a lane from the bar) or
+    information (neither)."""
+    name: str
+    prefix: str
+    title: str
+    selection: str
+    valgrindTool: str
+    standing: str = "verdict"
+
+
+# The guest groups. Adding a group is adding a row. The bar is the shootout's alone (barVerdict()). The
+# JavaScript guests (QuickJS running Octane's Splay and Richards and a JSON round trip,
+# tests/guests/quickjs/build-guest.sh) are information only, and counted by cachegrind: callgrind's shadow call
+# stack grew by ~700 MB/s on the tail-call dispatch running QuickJS's interpreter loop (5.7 GB in 7 s), and
+# cachegrind counts the same instructions without the call graph.
+GUEST_GROUPS = (
+    GuestGroup("shootout", "shootout-", "Shootout guests", "default", "callgrind"),
+    GuestGroup("micro", "micro-", "Micro-kernels", "default", "callgrind"),
+    GuestGroup("javascript", "js-", "JavaScript guests (QuickJS; information only)", "on-request", "cachegrind",
+               "information"),
+)
+
+
+def guestGroupOf(file):
+    """The group of the guest @p file, by its prefix; Refused for a file no group's prefix starts."""
+    for group in GUEST_GROUPS:
+        if file.startswith(group.prefix):
+            return group
+    raise Refused(f"{file} is in no guest group: its name starts with none of "
+                  f"{', '.join(group.prefix for group in GUEST_GROUPS)}")
+
+
+@dataclasses.dataclass(frozen=True)
 class Guest:
-    """A guest of the lock: its file, its group (shootout or micro), its features, whether it uses SIMD."""
+    """A guest of the lock: its file, its group (GUEST_GROUPS), its features, whether it uses SIMD."""
     file: str
     sha256: str
     features: str
@@ -367,7 +406,7 @@ class Guest:
 
     @property
     def group(self):
-        return "shootout" if self.file.startswith("shootout-") else "micro"
+        return guestGroupOf(self.file).name
 
     @property
     def simd(self):
@@ -392,6 +431,7 @@ def checkGuests(lock=GUESTS_LOCK, directory=GUESTS):
         if actual != value:
             raise Refused(f"{path} is not the guest {lock} pins: its SHA-256 is {actual}, not {value}; "
                           "rebuild it with benchmarks/build-guests.sh")
+        guestGroupOf(key)
         guests.append(Guest(key, value, features))
     named = {guest.file for guest in guests}
     for path in sorted(pathlib.Path(directory).glob("*.wasm")):
@@ -460,10 +500,24 @@ def aaVerdict(spreads):
     return verdicts
 
 
+def groupNamed(name):
+    """The guest group named @p name (GUEST_GROUPS)."""
+    return next(group for group in GUEST_GROUPS if group.name == name)
+
+
+def hasVerdictStanding(guest):
+    """Whether the guest named @p guest (a name or a file) counts towards a run's verdicts (GuestGroup.standing):
+    a guest of an information-only group does not, and one of no group (not of the lock) does."""
+    return all(group.standing == "verdict" for group in GUEST_GROUPS if guest.startswith(group.prefix))
+
+
 def spreadsOf(kernels, runners):
-    """{runner: [A/A spread per guest it ran]} of the kernels of a run."""
+    """{runner: [A/A spread per guest it ran]} of the kernels of a run, the guests of a verdict-standing group
+    alone: an information-only guest's spread never asks for a repeat."""
     return {r.name: [e["runners"][r.name]["aa_spread"] for e in kernels.values()
-                     if r.name in e["runners"] and "aa_spread" in e["runners"][r.name]] for r in runners}
+                     if groupNamed(e["group"]).standing == "verdict" and r.name in e["runners"]
+                     and "aa_spread" in e["runners"][r.name]]
+            for r in runners}
 
 
 def worstSpread(kernel):
@@ -826,7 +880,10 @@ def instructionsMarkdown(instructions, baseline):
     its ratio over @p baseline's where that runner counted the guest."""
     runners = sorted(instructions)
     guests = sorted({guest for counts in instructions.values() for guest in counts})
-    lines = ["### Instructions", "", "callgrind's instruction count of one run() iteration (1 iteration less 0), "
+    others = [f"{group.valgrindTool} for the {group.name} guests" for group in GUEST_GROUPS
+              if group.valgrindTool != "callgrind"]
+    counted = "callgrind's" + (f" ({'; '.join(others)})" if others else "")
+    lines = ["### Instructions", "", f"{counted} instruction count of one run() iteration (1 iteration less 0), "
              f"and its ratio over {baseline}'s: deterministic, whatever the machine's load "
              "(`benchmark.py instructions`).", "",
              "| guest | " + " | ".join(runners) + " |", "|---|" + "---:|" * len(runners)]
@@ -885,11 +942,13 @@ def reportMarkdown(result, instructions=None):
         lines.append(f"**No bar verdict**: {refusal}.")
     lines += ["", "Each cell is the median time per iteration (the median of t(N) - t(0), over the runner's own N, "
               f"in parentheses), and its ratio over {baseline}'s.", ""]
-    for group, title in (("shootout", "Shootout guests"), ("micro", "Micro-kernels")):
-        lines += [f"### {title}", "", "| guest | " + " | ".join(runners) + " |", "|---|" + "---:|" * len(runners)]
-        for guest, entry in sorted(kernels.items()):
-            if entry["group"] != group:
-                continue
+    for group in GUEST_GROUPS:
+        members = {guest: entry for guest, entry in kernels.items() if entry["group"] == group.name}
+        if not members and group.selection != "default":
+            continue
+        lines += [f"### {group.title}", "", "| guest | " + " | ".join(runners) + " |",
+                  "|---|" + "---:|" * len(runners)]
+        for guest, entry in sorted(members.items()):
             cells = []
             for runner in runners:
                 row = entry["runners"].get(runner)
@@ -981,9 +1040,23 @@ class Counter:
 INSTRUCTION_COUNTERS = {
     "callgrind": Counter(("valgrind", "--tool=callgrind", "--callgrind-out-file={out}"), callgrindInstructions,
                          INSTRUCTION_ITERATIONS),
+    # The same instruction count without the call graph (and, with --cache-sim=no, without the cache model),
+    # for a guest group whose call stack callgrind cannot keep (GuestGroup.valgrindTool): its out file's
+    # summary line is the count, as callgrind's is.
+    "cachegrind": Counter(("valgrind", "--tool=cachegrind", "--cache-sim=no", "--cachegrind-out-file={out}"),
+                          callgrindInstructions, INSTRUCTION_ITERATIONS),
     "perf": Counter(("perf", "stat", "--no-inherit", "-x,", "-e", "instructions:u", "-o", "{out}"), perfInstructions,
                     10),
 }
+
+
+def counterFor(build, guest):
+    """The counter of @p guest's processes on @p build: the build's (Build.counter), or, where that is
+    callgrind, the guest group's valgrind tool."""
+    name = build.counter
+    if name == "callgrind":
+        name = guestGroupOf(guest.file).valgrindTool
+    return INSTRUCTION_COUNTERS[name]
 
 
 def callInstructions(atMany, atOne, invocations=CALL_INSTRUCTION_INVOCATIONS):
@@ -1067,10 +1140,14 @@ def wasmtimePath():
 
 
 def selected(arguments, guests):
+    """The runners and guests a command runs: --runners by name (default: every one), and --guests by name, file
+    or group name (default: the guests of every default group, GUEST_GROUPS)."""
     runners = [runnerNamed(name) for name in arguments.runners.split(",")] if arguments.runners else list(RUNNERS)
     if arguments.guests:
         wanted = set(arguments.guests.split(","))
-        guests = [guest for guest in guests if guest.name in wanted or guest.file in wanted]
+        guests = [guest for guest in guests if wanted & {guest.name, guest.file, guest.group}]
+    else:
+        guests = [guest for guest in guests if guestGroupOf(guest.file).selection == "default"]
     return runners, guests
 
 
@@ -1270,7 +1347,8 @@ def combineLanes(lanes):
     for name, lane in lanes.items():
         bar = lane.get("bar") or {}
         problems += [f"{name}: {refusal}" for refusal in bar.get("refused", [])]
-        problems += [f"{name}: {guest} failed: {reason}" for guest, reason in (lane.get("failed") or {}).items()]
+        problems += [f"{name}: {guest} failed: {reason}" for guest, reason in (lane.get("failed") or {}).items()
+                     if hasVerdictStanding(guest)]
         problems += [f"{name}: {error}" for error in lane.get("errors", [])]
         roundTrip = bar.get("round_trip") or lane.get("round_trip") or {}
         for runner, row in (bar.get("rows") or {}).items():
@@ -1348,14 +1426,43 @@ def instructionMatrix(counts, runners):
     return rows, misses
 
 
-def mergedInstructions(baseline, measured):
-    """@p baseline with the runners of @p measured replaced by their new counts."""
-    return {**baseline, **measured}
+def mergedInstructions(baseline, measured, known):
+    """@p baseline with the counts of @p measured: each measured runner's guests replaced by their new counts, its
+    other guests kept, so that measuring some guests (--guests) leaves the others' counts as they were; and every
+    row that is not in @p known (the lock's guest names and CALL_INSTRUCTION_ROW) dropped, so that a guest removed
+    from the lock leaves the baseline too."""
+    merged = {runner: dict(counts) for runner, counts in baseline.items()}
+    for runner, counts in measured.items():
+        merged.setdefault(runner, {}).update(counts)
+    return {runner: {row: count for row, count in counts.items() if row in known} for runner, counts in merged.items()}
+
+
+def instructionRows(runners, guests, commandOf):
+    """The counted processes of `instructions`, as a table: the runners of INSTRUCTION_KINDS among @p runners, and
+    a row (runner, row, combine, counter, its two points (count, command)) per runner and guest of @p guests, at
+    the counter's iterations and at 0, plus the round trip's row (CALL_INSTRUCTION_ROW, CALL_INSTRUCTION_INVOCATIONS
+    + 1 calls and one) where @p guests include CALLS_GUEST, so that counting another group (--guests javascript)
+    leaves the round trip's count as it was. Each point is its own process, so that --jobs runs them side by side."""
+    rows = []
+    runners = [runner for runner in runners
+               if runner.kind in INSTRUCTION_KINDS and runner.name not in INSTRUCTION_EXCLUDED]
+    callsGuest = next((guest for guest in guests if guest.file == CALLS_GUEST), None)
+    for runner in runners:
+        build = buildNamed(runner.build)
+        for guest in [g for g in guests if runner.simd or not g.simd]:
+            counter = counterFor(build, guest)
+            rows.append((runner, guest.name, functools.partial(kernelInstructions, iterations=counter.iterations),
+                         counter, [(points, commandOf(runner, guest, points, 1)) for points in (counter.iterations, 0)]))
+        if callsGuest is not None:
+            rows.append((runner, CALL_INSTRUCTION_ROW, callInstructions, counterFor(build, callsGuest),
+                         [(invocations, commandOf(runner, callsGuest, 0, invocations))
+                          for invocations in (CALL_INSTRUCTION_INVOCATIONS + 1, 1)]))
+    return runners, rows
 
 
 def commandInstructions(arguments):
-    """callgrind on every runner of INSTRUCTION_KINDS and guest at INSTRUCTION_ITERATIONS less at 0, --jobs
-    processes at once: --update writes the measured runners into the baseline, --compare fails on a kernel that
+    """valgrind (counterFor()) on every runner of INSTRUCTION_KINDS and guest at INSTRUCTION_ITERATIONS less at 0,
+    --jobs processes at once: --update writes the measured runners into the baseline, --compare fails on a kernel that
     moved by more than the tolerance; --matrix measures nothing and prints the blocking rows' ratios
     (instructionMatrix())."""
     if arguments.matrix:
@@ -1366,45 +1473,30 @@ def commandInstructions(arguments):
         for runner, guest, ratio in misses:
             print(f"at or above {INSTRUCTION_TARGET:.2f}: {runner} {guest} {ratio:.3f}")
         return 1 if misses else 0
-    guests = checkGuests()
-    guestsByFile = {guest.file: guest for guest in guests}
-    runners, guests = selected(arguments, guests)
+    runners, guests = selected(arguments, checkGuests())
     commandOf = commandFactory(treesOf(arguments), None)
     scratch = ROOT / "out" / "benchmark-callgrind"
     scratch.mkdir(parents=True, exist_ok=True)
-    # Every callgrind process is one job of a table: (runner, row, its two points (count, command)). The kernel
-    # rows run at INSTRUCTION_ITERATIONS and at 0, the call row at CALL_INSTRUCTION_INVOCATIONS + 1 calls and
-    # at one; each point is its own process, so that --jobs runs them side by side.
-    rows = []
-    runners = [runner for runner in runners
-               if runner.kind in INSTRUCTION_KINDS and runner.name not in INSTRUCTION_EXCLUDED]
-    for runner in runners:
-        iterations = INSTRUCTION_COUNTERS[buildNamed(runner.build).counter].iterations
-        for guest in [g for g in guests if runner.simd or not g.simd]:
-            rows.append((runner, guest.name, functools.partial(kernelInstructions, iterations=iterations),
-                         [(points, commandOf(runner, guest, points, 1)) for points in (iterations, 0)]))
-        rows.append((runner, CALL_INSTRUCTION_ROW, callInstructions,
-                     [(invocations, commandOf(runner, guestsByFile[CALLS_GUEST], 0, invocations))
-                      for invocations in (CALL_INSTRUCTION_INVOCATIONS + 1, 1)]))
+    runners, rows = instructionRows(runners, guests, commandOf)
     startSessions(treesOf(arguments), runners)
 
-    def count(runner, row, point, command):
-        counter = INSTRUCTION_COUNTERS[buildNamed(runner.build).counter]
+    def count(runner, row, counter, point, command):
         out = scratch / f"{runner.name}.{row}.{point}.count"
         subprocess.run([*(part.replace("{out}", str(out)) for part in counter.command), *command],
                        capture_output=True, check=True)
         return counter.read(out.read_text())
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, arguments.jobs)) as pool:
-        futures = [(runner, row, combine, [pool.submit(count, runner, row, point, command)
+        futures = [(runner, row, combine, [pool.submit(count, runner, row, counter, point, command)
                                            for point, command in points])
-                   for runner, row, combine, points in rows]
+                   for runner, row, combine, counter, points in rows]
         measured = {}
         for runner, row, combine, counts in futures:
             measured.setdefault(runner.name, {})[row] = combine(*(future.result() for future in counts))
     if arguments.update:
         baseline = json.loads(INSTRUCTIONS_BASELINE.read_text()) if INSTRUCTIONS_BASELINE.is_file() else {}
-        INSTRUCTIONS_BASELINE.write_text(json.dumps(mergedInstructions(baseline, measured), indent=2,
+        known = {guest.name for guest in checkGuests()} | {CALL_INSTRUCTION_ROW}
+        INSTRUCTIONS_BASELINE.write_text(json.dumps(mergedInstructions(baseline, measured, known), indent=2,
                                                     sort_keys=True) + "\n")
         print(f"wrote {INSTRUCTIONS_BASELINE}")
         return 0
@@ -1477,7 +1569,8 @@ def main(argv=None):
 
     def common(command):
         command.add_argument("--runners", default="")
-        command.add_argument("--guests", default="")
+        command.add_argument("--guests", default="", help="guests by name, file or group (default: every default "
+                             "group's, GUEST_GROUPS)")
         command.add_argument("--tree", action="append", help="BUILD=DIR: take BUILD's binaries from DIR")
 
     run = commands.add_parser("run", help="time the runners")
@@ -1504,7 +1597,7 @@ def main(argv=None):
                        help="the core each call's process is pinned to, as run pins it (default: none)")
     calls.add_argument("--json", default=str(DEFAULT_JSON), help="adds the rows to this benchmark.json, or writes it")
 
-    instructions = commands.add_parser("instructions", help="callgrind instruction counts of isoline-benchmark")
+    instructions = commands.add_parser("instructions", help="valgrind instruction counts of isoline-benchmark")
     common(instructions)
     instructions.add_argument("--jobs", type=int, default=os.cpu_count() or 1,
                               help="how many callgrind processes run at once (default: one per CPU)")

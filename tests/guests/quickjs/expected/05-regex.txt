@@ -1,0 +1,8 @@
+30.11.2026 and 02.01.1999
+key:value,other:thing
+true 42 true true
+a|b|c| 2 true
+true 6
+words 10000
+["-","_"] [^] gi
+status: ok
