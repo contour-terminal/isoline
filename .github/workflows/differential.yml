@@ -10,6 +10,10 @@ on:
         description: "Lane 2 and the oracle replay the seeds divisible by this; lane 1 replays every seed"
         type: number
         required: true
+      runner:
+        description: "The runner: ubuntu-24.04 (x86-64) or ubuntu-24.04-arm (arm64, whose compiled participant is arm64's)"
+        type: string
+        default: ubuntu-24.04
 
 permissions:
   contents: read
@@ -20,8 +24,8 @@ env:
 
 jobs:
   replay:
-    name: Replay (sample 1/${{ inputs.sample }})
-    runs-on: ubuntu-24.04
+    name: Replay (sample 1/${{ inputs.sample }}, ${{ inputs.runner }})
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

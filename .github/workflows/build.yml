@@ -609,8 +609,6 @@ jobs:
       - name: Interrupt latency
         run: out/clang-release/src/isoline/isoline_test "Latency.interruptToReturnP99"
 
-  # The differential corpus on every engine (differential.yml): on a pull request lane 1 replays every
-  # module and lane 2 and the Wasmtime oracle an eighth; the nightly run (differential-nightly.yml) all.
   # The guest suites (tests/guests/, label guest): non-blocking while they settle, so a failure here shows
   # without failing the run. Every build compiles them; the test presets leave the label out. They become
   # blocking when the label leaves isoline-test-common's exclude list (CMakePresets.json), so that every lane's
@@ -640,8 +638,17 @@ jobs:
         # Not through the test preset, whose filter leaves the label out.
         run: ctest --test-dir out/clang-asan --label-regex '^guest$' --parallel "$(nproc)" --output-on-failure --no-tests=error
 
+  # The differential corpus on every engine (differential.yml): on a pull request lane 1 replays every
+  # module and lane 2 and the Wasmtime oracle an eighth; the nightly run (differential-nightly.yml) all.
+  # arm64's row replays it on a Cobalt 100 runner, with arm64's compiled code as the compiled participant.
   linux-clang-differential:
-    name: Linux Clang (differential corpus, Wasmtime oracle)
+    name: Linux Clang (differential corpus, Wasmtime oracle)${{ matrix.suffix }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, suffix: "" }
+          - { runner: ubuntu-24.04-arm, suffix: " arm64" }
     uses: ./.github/workflows/differential.yml
     with:
       sample: ${{ fromJSON(inputs.differential-sample || '8') }}
@@ -821,6 +828,21 @@ jobs:
         run: cmake --build --preset clang-release --target isoline_encoding_samples isoline_arm64_samples
       - name: Check every encoding of both tables against llvm-mc
         run: ctest --test-dir out/clang-release -L "^oracle$" --no-tests=error --output-on-failure
+
+  # Five minutes per fuzz target and lane (fuzz.yml), on x86-64 and on arm64, whose differential runs compare
+  # arm64's compiled code. A campaign dispatches fuzz.yml itself, for hours.
+  linux-clang-fuzz-smoke:
+    name: Linux Clang (fuzz smoke, libFuzzer + ASan)${{ matrix.suffix }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, suffix: "" }
+          - { runner: ubuntu-24.04-arm, suffix: " arm64" }
+    uses: ./.github/workflows/fuzz.yml
+    with:
+      runner: ${{ matrix.runner }}
+      seconds: 300
 
   # arm64 from an x86-64 host, as a developer runs it locally (docs/cross-compiling.md): the cross toolchain
   # and sysroot, and the suite under qemu on the baseline ARMv8.0 core, where PAC and BTI are NOPs. The

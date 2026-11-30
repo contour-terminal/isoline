@@ -292,14 +292,16 @@ CompileInput splitCompileInput(std::span<std::byte const> input) noexcept
     auto const isSet = [flags](unsigned bit) {
         return ((flags >> bit) & 1U) != 0;
     };
-    // Every feature of the x86-64 target the fuzzer compiles for: another architecture's would be refused.
-    auto const features = isSet(2) ? compiler::machine::featuresOf(compiler::machine::Architecture::X64)
-                                   : compiler::machine::CpuFeatures {};
+    auto const architecture = CompileArchitectures[isSet(4) ? 1 : 0];
+    // Every feature of the architecture compiled for: another architecture's would be refused.
+    auto const features =
+        isSet(2) ? compiler::machine::featuresOf(architecture) : compiler::machine::CpuFeatures {};
     return CompileInput {
         .source = isSet(0) ? CompileSource::Raw : CompileSource::Generated,
         .mode = isSet(1) ? runtime::ExecutionMode::Deterministic : runtime::ExecutionMode::Production,
         .features = features,
         .nans = isSet(3) ? NanPolicy::Canonicalize : NanPolicy::Raw,
+        .architecture = architecture,
         .moduleBytes = input.subspan(1),
     };
 }
@@ -323,12 +325,10 @@ std::expected<CompileVerdict, std::string> runCompile(std::span<std::byte const>
             return std::unexpected { std::string { "a generated module does not validate" } };
         return CompileVerdict::Invalid;
     }
-    auto const target = compiler::machine::createTarget(
-        compiler::machine::TargetDescription { .architecture = compiler::machine::Architecture::X64,
-                                               .abi = HostOperatingSystemAbi,
-                                               .features = request.features });
+    auto const target = compiler::machine::createTarget(compiler::machine::TargetDescription {
+        .architecture = request.architecture, .abi = HostOperatingSystemAbi, .features = request.features });
     if (!target)
-        return std::unexpected { std::string { "the x86-64 target refused its description" } };
+        return std::unexpected { std::string { "the target refused its description" } };
     auto arena = runtime::CountingArena { CompileFuzzBudget, *std::pmr::new_delete_resource() };
     auto const cancellation = compiler::CompileCancellation {};
     auto const config = compiler::CompileConfig { (*target)->description(), request.mode };
