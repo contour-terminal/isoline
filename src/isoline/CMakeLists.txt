@@ -563,6 +563,7 @@ if(ISOLINE_TESTING)
         "Simd|300|interpreter"
         "SimdKernels"
         "SlotCodec|interpreter"
+        "SlotCopies"
         "SmallStackThread"
         "SpillSlots"
         "StableVector"
