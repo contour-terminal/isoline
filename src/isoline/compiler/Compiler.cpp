@@ -359,8 +359,9 @@ namespace
         }(),
         "CompileWeightImmediates must hold one row per ImmediateKind, at the index of its enumerator");
 
-    /// Whether CompileWeightOpcodes has a row for @p opcode.
-    [[nodiscard]] consteval bool hasWeightRow(binary::Opcode opcode) noexcept
+    /// Whether CompileWeightOpcodes has a row for @p opcode. constexpr, not consteval: MSVC refuses an
+    /// immediate call inside the static_assert's lambda as not a constant expression (C7595).
+    [[nodiscard]] constexpr bool hasWeightRow(binary::Opcode opcode) noexcept
     {
         return std::ranges::any_of(CompileWeightOpcodes,
                                    [&](CompileWeightOpcode const& row) { return row.opcode == opcode; });
