@@ -388,6 +388,12 @@ using LoadError = std::variant<ModuleTooLarge,
 ///         is one (binary::isImplementationLimit(), validate::isImplementationLimit()).
 [[nodiscard]] bool isImplementationLimit(LoadError const& error) noexcept;
 
+/// Whether @p error refuses a valid module only because it uses a proposal no engine of this build runs yet
+/// (validate::UnvalidatedProposals): neither malformed nor invalid, and no LoadLimits admit it.
+/// @param error Why the module was refused.
+/// @return Whether a validation error whose row is unsupported (validate::isUnsupported()).
+[[nodiscard]] bool isUnsupported(LoadError const& error) noexcept;
+
 /// The feature an engine must enable to get past @p error, when the module uses one it lacks.
 /// @param error Why the module was refused.
 /// @return The feature, for a decode or validation error that names the disabled proposal which would

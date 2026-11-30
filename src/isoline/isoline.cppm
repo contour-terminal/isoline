@@ -176,6 +176,7 @@ using isoline::api::isAvailable;
 using isoline::api::ISealedCode;
 using isoline::api::isImplementationLimit;
 using isoline::api::IStackBounds;
+using isoline::api::isUnsupported;
 using isoline::api::IThreadResource;
 using isoline::api::IVirtualMemory;
 using isoline::api::LastCallFailure;

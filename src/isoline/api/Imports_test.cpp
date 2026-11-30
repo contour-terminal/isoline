@@ -16,6 +16,7 @@
 #include <isoline/api/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/validate/Subtyping.hpp>
 
 using isoline::api::Abrupt;
 using isoline::api::Engine;
@@ -250,6 +251,29 @@ TEST_CASE("Imports.tablesMemoriesAndTagsResolveByTypeButSize")
                            Linkage::Satisfied,
                            Linkage::Unsatisfied,
                            Linkage::Satisfied });
+}
+
+TEST_CASE("Imports.sharedDoesNotMatchUnshared")
+{
+    // Threads: a memory's sharing must match exactly, at link time (Imports::resolve()) and at
+    // instantiation alike, which both decide by validate::memoryTypeFitsButSize(): a shared memory never
+    // stands for an unshared one, nor the reverse. No store holds a shared memory yet, so the decision is
+    // checked on the types.
+    using isoline::binary::MemoryType;
+    using isoline::binary::Sharing;
+    using isoline::validate::memoryTypeFitsButSize;
+    auto const limits = Limits { .min = 1, .max = 2, .addressType = AddressType::I32 };
+    auto const shared = MemoryType { .limits = limits, .sharing = Sharing::Shared };
+    auto const unshared = MemoryType { .limits = limits, .sharing = Sharing::Unshared };
+    CHECK_FALSE(memoryTypeFitsButSize(shared, unshared));
+    CHECK_FALSE(memoryTypeFitsButSize(unshared, shared));
+    CHECK(memoryTypeFitsButSize(shared, shared));
+    CHECK(memoryTypeFitsButSize(unshared, unshared));
+    // The limits still match by subtyping on a shared memory: a smaller maximum fits a larger one.
+    auto const wider = MemoryType { .limits = { .min = 1, .max = 4, .addressType = AddressType::I32 },
+                                    .sharing = Sharing::Shared };
+    CHECK(memoryTypeFitsButSize(shared, wider));
+    CHECK_FALSE(memoryTypeFitsButSize(wider, shared));
 }
 
 TEST_CASE("Imports.storeFunctionsResolveByType")

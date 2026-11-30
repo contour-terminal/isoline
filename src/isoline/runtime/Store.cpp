@@ -383,8 +383,9 @@ std::expected<MemAddr, AllocationError> Store::addMemory(binary::MemoryType type
 {
     requireUnobserved();
     Require(type.pageSizeLog2 < binary::PageSizeLog2Limit);
-    // A shared memory needs SharedLinearMemory (P21 Task 7); until then no caller may ask for one, and the
-    // decoder reads no shared flag.
+    // A shared memory needs SharedLinearMemory (P21 Task 7); until then no caller may ask for one: validation
+    // refuses a module with one (validate::UnvalidatedProposals), and api::Store::defineMemory() states it as
+    // its host's precondition.
     Require(type.sharing == binary::Sharing::Unshared);
     if (_memories.size() >= _limits.maxMemories)
         return std::unexpected { LimitExceeded { .limit = Limit::Memories } };
