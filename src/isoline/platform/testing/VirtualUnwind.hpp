@@ -49,11 +49,21 @@ struct SteppedBoundary
     UnwoundFrame caller {}; ///< One unwind step from them (RtlVirtualUnwind, or a leaf's).
 };
 
+/// Whose system the test runs on: the operating system's own, or wine's reimplementation of it.
+enum class HostSystem : uint8_t
+{
+    Native, ///< The system's own (every platform but wine).
+    Wine,   ///< Wine (ntdll exports wine_get_version), whose exception delivery is its own.
+};
+
 /// The trap flag (EFLAGS.TF): set, the processor stops after every instruction.
 inline constexpr auto TrapFlag = uint64_t { 0x100 };
 
 /// Whether this platform's unwinder can be driven.
 [[nodiscard]] VirtualUnwinding virtualUnwinding() noexcept;
+
+/// Whose system runs the test (probed once: ntdll's wine_get_version on Windows; Native elsewhere).
+[[nodiscard]] HostSystem hostSystem() noexcept;
 
 /// Runs @p body while a vectored handler records single steps: whatever @p body calls sets the trap flag
 /// (a SentinelThunk stepping its call), and from then on every instruction boundary whose rip lies in

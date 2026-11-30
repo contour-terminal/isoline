@@ -118,6 +118,16 @@ VirtualUnwinding virtualUnwinding() noexcept
     return VirtualUnwinding::Supported;
 }
 
+HostSystem hostSystem() noexcept
+{
+    static auto const system = [] {
+        auto* const ntdll = GetModuleHandleW(L"ntdll.dll");
+        return ntdll != nullptr && GetProcAddress(ntdll, "wine_get_version") != nullptr ? HostSystem::Wine
+                                                                                        : HostSystem::Native;
+    }();
+    return system;
+}
+
 __declspec(noinline) std::vector<UnwoundFrame> unwindFromHere(uint64_t stopAt, std::size_t maximumFrames)
 {
     auto context = CONTEXT {};
