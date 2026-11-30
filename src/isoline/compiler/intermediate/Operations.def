@@ -222,9 +222,12 @@ ISOLINE_OPERATION(LoadGlobal, "load_global", None, FromImmediate, ReadsMemory, G
 ISOLINE_OPERATION(StoreGlobal, "store_global", Wasm, None, WritesMemory, Global)
 
 // The context values (the step countdown, memory 0's base and bound): loaded at entry and after every
-// call or stub, the countdown stored back before every call, stub, exit and trap site.
+// call or stub, the countdown stored back before every call, stub and exit. A trap site's countdown is
+// stored only when it traps: trapCountdown names it to the block's trap sites after it, which store it on
+// their trap paths, out of line.
 ISOLINE_OPERATION(LoadContext, "load_context", None, FromImmediate, ReadsContext, ContextType)
 ISOLINE_OPERATION(StoreContext, "store_context", Any, None, Poll, Context)
+ISOLINE_OPERATION(TrapCountdown, "trap_countdown", I64, None, Poll, None)
 
 // The execution budget: poll(countdown) at a PollSite returns the countdown after it; pollStored polls
 // the countdown the execution state holds, where a function's entry finds it (its caller stored it before

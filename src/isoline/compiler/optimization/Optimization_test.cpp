@@ -676,7 +676,7 @@ TEST_CASE("Optimization.foldsWithReferenceSemantics")
         auto const& instructions = function.block(BlockId { *holder }).instructions;
         REQUIRE(instructions.size() >= 2);
         CHECK(function.instruction(instructions[instructions.size() - 2]).operation
-              == Operation::StoreContext);
+              == Operation::TrapCountdown);
         CHECK(pollsAt(function, PollSite::LoopBackEdge) == 1);
     }
     SECTION("i32.div_s(1, 0) translated folds to a trap of IntegerDivideByZero")

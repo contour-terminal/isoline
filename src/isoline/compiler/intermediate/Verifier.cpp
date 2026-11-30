@@ -656,7 +656,10 @@ namespace
         /// Whether the live step countdown is the one the execution state holds.
         enum class Countdown : uint8_t
         {
-            Stored,   ///< It is: a trap here exits with the right countdown.
+            Stored, ///< It is: a trap here exits with the right countdown.
+            /// Not, but the block's trap sites here store it as they trap (trapCountdown): a trap here exits
+            /// with the right countdown, a call or a read of the state would not. It ends with the block.
+            StoredByTraps,
             Unstored, ///< A poll changed it since it was stored.
         };
 
@@ -756,7 +759,7 @@ namespace
                             return fault(VerifierErrorCode::CountdownNotStored, block, index);
                         break;
                     case CountdownRule::Call:
-                        if (state.stored == Countdown::Unstored && report == Report::Yes)
+                        if (state.stored != Countdown::Stored && report == Report::Yes)
                             return fault(VerifierErrorCode::CountdownNotStored, block, index);
                         state.live = LiveCountdowns { .extent = LiveExtent::Known };
                         break;
@@ -780,6 +783,17 @@ namespace
                             break;
                         state.stored = Countdown::Stored;
                         state.live = LiveCountdowns::only(_function.operands(instruction.results)[0]);
+                        break;
+                    case CountdownRule::TrapsStore:
+                        if (!state.live.admits(_function.operands(instruction.operands)[0])
+                            && report == Report::Yes)
+                            return fault(VerifierErrorCode::CountdownNotStored, block, index);
+                        if (state.stored == Countdown::Unstored)
+                            state.stored = Countdown::StoredByTraps;
+                        break;
+                    case CountdownRule::ReadsStored:
+                        if (state.stored != Countdown::Stored && report == Report::Yes)
+                            return fault(VerifierErrorCode::CountdownNotStored, block, index);
                         break;
                 }
             }
@@ -834,8 +848,9 @@ namespace
                 _function.forEachTarget(_function.instruction(*terminator), [&](BranchTarget const& target) {
                     Require(std::to_underlying(target.block) != 0);
                     auto& entry = entries[std::to_underlying(target.block)];
+                    // What the trap sites store ends with the block: its successors find it unstored.
                     auto const fallen = CountdownState {
-                        .stored = exit.stored == Countdown::Unstored ? Countdown::Unstored : entry.stored,
+                        .stored = exit.stored != Countdown::Stored ? Countdown::Unstored : entry.stored,
                         .live = entry.live.intersect(liveAlong(exit.live, target)),
                     };
                     if (fallen == entry)

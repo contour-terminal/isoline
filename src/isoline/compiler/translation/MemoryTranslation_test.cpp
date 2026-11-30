@@ -576,8 +576,9 @@ TEST_CASE("MemoryTranslation.tablesOfDeferredTypesAreRefused")
 
 TEST_CASE("MemoryTranslation.trapSitesStoreTheCountdown")
 {
-    // In a loop the countdown is the header's parameter, not the stored one: a load's checkMemory, a
-    // table.get's checkTable and a call_indirect's checkTable each follow a store of it.
+    // In a loop the countdown is the header's parameter, not the stored one: a load's checkMemory and a
+    // table.get's checkTable each follow a trapCountdown naming it to their trap paths; a call_indirect's
+    // checkTable follows the store its call needs.
     auto const firstIn = [](Bytes const& access) {
         auto builder = oneFunction(FuncType { .params = { I32 }, .results = {} },
                                    {},
@@ -591,16 +592,22 @@ TEST_CASE("MemoryTranslation.trapSitesStoreTheCountdown")
     {
         Bytes access;
         Operation check;
+        Operation before; ///< What names or stores the countdown right before the check.
     };
     for (auto const& row: std::to_array<Row>({
-             { code({ localGet(0), access(Opcode::I32Load, 0, 0), drop() }), Operation::CheckMemory },
-             { code({ localGet(0), withIndices(Opcode::TableGet, { 0 }), drop() }), Operation::CheckTable },
-             { code({ localGet(0), { 0x11, 0x01, 0x00 } }), Operation::CheckTable },
+             { code({ localGet(0), access(Opcode::I32Load, 0, 0), drop() }),
+               Operation::CheckMemory,
+               Operation::TrapCountdown },
+             { code({ localGet(0), withIndices(Opcode::TableGet, { 0 }), drop() }),
+               Operation::CheckTable,
+               Operation::TrapCountdown },
+             // call_indirect stores it for its call before its first trap site.
+             { code({ localGet(0), { 0x11, 0x01, 0x00 } }), Operation::CheckTable, Operation::StoreContext },
          }))
     {
         auto const translated = firstIn(row.access);
         auto const& function = *translated->function;
         auto const check = onlyOf(function, row.check);
-        CHECK(function.instruction(check - 1).operation == Operation::StoreContext);
+        CHECK(function.instruction(check - 1).operation == row.before);
     }
 }

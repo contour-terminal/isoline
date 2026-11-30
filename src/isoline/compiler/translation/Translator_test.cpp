@@ -250,8 +250,9 @@ TEST_CASE("Translator.stepCountdownIsALoopParameter")
 TEST_CASE("Translator.anEdgeStoresTheCountdownForItselfAlone")
 {
     // (loop (br_if 1 (local.get 0)) (unreachable)): the taken br_if returns, in an edge block of its own
-    // whose return stores the countdown; the continuation's trap stores it again, as the edge's store is no
-    // store on the continuation's path. (Found by the spec suite on compiled code: multi-memory/store2.)
+    // whose return stores the countdown; the continuation's trap names it to its trap path, as the edge's
+    // store is no store on the continuation's path. (Found by the spec suite on compiled code:
+    // multi-memory/store2.)
     auto builder = ModuleBuilder {};
     builder.type(FuncType { .params = { I32 }, .results = {} })
         .function(0, {}, loop(code({ localGet(0), brIf(1), unreachable() })));
@@ -259,7 +260,7 @@ TEST_CASE("Translator.anEdgeStoresTheCountdownForItselfAlone")
     auto const text = translated->text();
     INFO(text);
     CHECK(text.contains("b2():\n"
-                        "  store_context v2 [field=step_countdown]\n"
+                        "  trap_countdown v2\n"
                         "  trap [trap=0]\n"));
 }
 
@@ -313,8 +314,8 @@ TEST_CASE("Translator.divisionChecks")
     }
     SECTION("a trap site stores a countdown a loop's poll changed, once")
     {
-        // In the loop body the countdown is the header's parameter: the first trap site stores it, the
-        // second finds it stored.
+        // In the loop body the countdown is the header's parameter: each trap site names it to its trap
+        // path, which stores it as it traps; the exit stores it.
         auto const translated = translateOf(oneFunction(FuncType { .params = { I32, I32 }, .results = {} },
                                                         {},
                                                         loop(code({ localGet(0),
@@ -325,7 +326,8 @@ TEST_CASE("Translator.divisionChecks")
                                                                     localGet(1),
                                                                     { 0x6E },
                                                                     drop() }))));
-        CHECK(countOf(translated->text(), "store_context") == 2); // the trap site's, and the exit's
+        CHECK(countOf(translated->text(), "trap_countdown") == 2);
+        CHECK(countOf(translated->text(), "store_context") == 1); // the exit's
     }
 }
 
@@ -558,8 +560,9 @@ TEST_CASE("Translator.deadCodeEmitsNothing")
     INFO(text);
     CHECK(countOf(text, "i32.const") == 0);
     CHECK(text.contains("  trap [trap=0]\n"));
-    // The trap site after the block's merge stores the countdown: the merge knows nothing stored.
-    CHECK(text.contains("  store_context v0 [field=step_countdown]\n  trap [trap=0]\n"));
+    // The trap site after the block's merge names the countdown to its trap path: the merge knows nothing
+    // stored.
+    CHECK(text.contains("  trap_countdown v0\n  trap [trap=0]\n"));
 }
 
 TEST_CASE("Translator.branchHintsMakeTheUnlikelySuccessorCold")

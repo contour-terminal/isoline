@@ -215,6 +215,18 @@ std::vector<Example> examples()
         Example { .name = "a loop",
                   .module = moduleOf(i32, i32, code({ { 0x03, 0x40 }, localGet(0), { 0x0D, 0x00, 0x0B } })),
                   .options = {} });
+    // A division in a loop: its trap site comes after the poll changed the countdown, which it names to its
+    // trap path (trapCountdown).
+    result.push_back(Example { .name = "a trap site in a loop",
+                               .module = moduleOf(i32,
+                                                  i32,
+                                                  code({ { 0x03, 0x40 },
+                                                         localGet(0),
+                                                         localGet(0),
+                                                         { 0x6E, 0x1A },
+                                                         localGet(0),
+                                                         { 0x0D, 0x00, 0x0B } })),
+                               .options = {} });
     auto const f32 = isoline::binary::F32;
     result.push_back(Example {
         .name = "a Deterministic f32.add",

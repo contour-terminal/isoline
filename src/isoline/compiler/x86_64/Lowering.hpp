@@ -376,9 +376,21 @@ class Writer
     /// @return Its index: what a call site is recorded by.
     [[nodiscard]] uint32_t append(Pseudo pseudo, std::span<machine::MachineOperand const> operands) const;
 
+    /// Names the step countdown the trap sites written from now on store as they trap (trapCountdown); none
+    /// once the execution state holds the live one, or the block ends.
+    void trapsStore(std::optional<machine::VirtualRegister> countdown) noexcept
+    {
+        _trapCountdown = countdown;
+    }
+
+    /// Appends a trap site, Trap, TrapIf or TrapIfSubject, with @p operands, then the countdown its trap path
+    /// stores (trapsStore()), if one is named.
+    void emitTrap(Pseudo pseudo, std::initializer_list<machine::MachineOperand> operands) const;
+
   private:
     machine::MachineFunction* _function;
     machine::BlockId _block;
+    std::optional<machine::VirtualRegister> _trapCountdown {}; ///< What trapsStore() named.
 };
 
 /// What the call and poll sequences need of the target beyond the function: its conventions.
@@ -804,6 +816,7 @@ struct OutOfLinePath
     uint32_t instruction = 0;                        ///< The instruction it belongs to.
     runtime::TrapCode code {};                       ///< TrapSubject: its trap.
     std::optional<machine::PhysicalRegister> reg {}; ///< TrapSubject: the subject; PollSlow: the countdown.
+    std::optional<machine::PhysicalRegister> countdown {}; ///< TrapSubject: the countdown it stores first.
 };
 
 /// What the encode-time sequences of one function share.
@@ -825,7 +838,10 @@ class FunctionEmitter
     [[nodiscard]] machine::FrameLayout const& frame() const noexcept { return *_frame; }
 
     /// The label of a trap site of @p code without a subject, shared within the function.
-    [[nodiscard]] machine::CodeLabel trapSiteOf(runtime::TrapCode code);
+    /// @param countdown The register of the step countdown the site stores first; none when the execution
+    ///        state holds it.
+    [[nodiscard]] machine::CodeLabel trapSiteOf(runtime::TrapCode code,
+                                                std::optional<machine::PhysicalRegister> countdown);
 
     /// The label every failed stub branches to: straight to the trap exit.
     [[nodiscard]] machine::CodeLabel pendingExit() const noexcept { return _pendingExit; }
@@ -863,7 +879,14 @@ class FunctionEmitter
     CallConventions _conventions;
     machine::ModuleLabels const* _labels;
     std::pmr::memory_resource* _memory;
-    std::pmr::vector<std::pair<runtime::TrapCode, machine::CodeLabel>> _trapSites;
+    /// A shared trap site: its code, the countdown it stores, its label.
+    struct SharedTrapSite
+    {
+        runtime::TrapCode code {};
+        std::optional<machine::PhysicalRegister> countdown {};
+        machine::CodeLabel label {};
+    };
+    std::pmr::vector<SharedTrapSite> _trapSites;
     std::pmr::vector<OutOfLinePath> _deferred;
     machine::CodeLabel _pendingExit;
 };
@@ -924,13 +947,15 @@ void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<machine:
 /// trap exit, the countdown reloaded, back to the fast path's end.
 void pollSlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 
-/// A trap site: PendingAbrupt's kind, code and subject presence written in one store, the subject's bits
-/// when it has one, then a jump to the trap exit. The step countdown is already stored: every trap site is
-/// preceded by the IR's storeContext (VerifierErrorCode::CountdownNotStored), and a prologue's trap comes
-/// before the function changed it.
+/// A trap site: the step countdown stored when the site names it, PendingAbrupt's kind, code and subject
+/// presence written in one store, the subject's bits when it has one, then a jump to the trap exit. A site
+/// that names no countdown finds it stored: every trap site is preceded by the IR's storeContext or
+/// trapCountdown (VerifierErrorCode::CountdownNotStored), and a prologue's trap comes before the function
+/// changed it.
 void trapSite(FunctionEmitter& emitter,
               runtime::TrapCode code,
-              std::optional<machine::PhysicalRegister> subject);
+              std::optional<machine::PhysicalRegister> subject,
+              std::optional<machine::PhysicalRegister> countdown);
 
 /// The jump table of a switch: a cmp and jae to the fallback, or under SpectreGuard::Enabled a cmovae of the
 /// index to the fallback's entry (the last of count + 1), then lea of the table, movsxd of the entry, add and

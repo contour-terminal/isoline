@@ -338,6 +338,57 @@ TEST_CASE("Lowering.switchTakesEveryIndexToItsTarget")
     }
 }
 
+TEST_CASE("Lowering.trapsInLoopsChargeTheReferenceSteps")
+{
+    // A trap site stores the step countdown only as it traps (trapCountdown): each trap below comes after the
+    // loop's polls changed the countdown, so a site that stored a stale one, or none, would charge the store
+    // other steps than the reference does.
+    if (!hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    struct Row
+    {
+        std::string_view name;
+        std::string_view wat;
+        Trap trap;
+    };
+    for (auto const& [name, wat, trap]: std::to_array<Row>({
+             { "a store past the memory's end",
+               "(module (memory 1) (func (local i32) (loop (i32.store (local.get 0) (i32.const 1))"
+               " (local.set 0 (i32.add (local.get 0) (i32.const 4096))) (br 0))))",
+               Trap { TrapCode::OutOfBoundsMemoryAccess } },
+             { "a division by zero",
+               "(module (func (local i32) (loop (drop (i32.div_u (i32.const 7) (i32.sub (i32.const 50)"
+               " (local.get 0)))) (local.set 0 (i32.add (local.get 0) (i32.const 1))) (br 0))))",
+               Trap { TrapCode::IntegerDivideByZero } },
+             { "an undefined element",
+               "(module (type $t (func)) (table 2 funcref) (elem (i32.const 0) $g $g) (func $f (local i32)"
+               " (loop (call_indirect (type $t) (local.get 0)) (local.set 0 (i32.add (local.get 0)"
+               " (i32.const 1))) (br 0))) (func $g))",
+               Trap { TrapCode::UndefinedElement, 2 } },
+             { "unreachable after the loop",
+               "(module (func (local i32) (loop (local.set 0 (i32.add (local.get 0) (i32.const 1)))"
+               " (br_if 0 (i32.lt_u (local.get 0) (i32.const 30)))) unreachable))",
+               Trap { TrapCode::Unreachable } },
+         }))
+    {
+        for (auto const mode: { isoline::runtime::ExecutionMode::Production, Deterministic })
+        {
+            CAPTURE(name, mode);
+            auto const module = moduleOf(wat);
+            auto created = CompiledInstance::create(module, hostConfig(mode, {}));
+            REQUIRE(created.has_value());
+            auto& instance = **created;
+            auto const compiled = instance.call(0, {});
+            REQUIRE_FALSE(compiled.has_value());
+            CHECK(compiled.error() == Abrupt { trap });
+            auto const reference = runReference(module, 0, {});
+            REQUIRE_FALSE(reference.outcome.has_value());
+            CHECK(reference.outcome.error() == compiled.error());
+            CHECK(instance.store().used(isoline::runtime::Limit::Steps) == reference.steps);
+        }
+    }
+}
+
 TEST_CASE("Lowering.entryTrapsAsTheReferenceDoes")
 {
     // A function calling one of 5'000 locals under 1'000 stack values, in Deterministic mode, its native

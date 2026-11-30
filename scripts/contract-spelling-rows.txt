@@ -80,6 +80,7 @@ compiler/x86_64/Disassembler.cpp | disassembleAt | 1 | a throwing interface
 compiler/x86_64/EncodingSamples.cpp | encodeSample | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/InstructionText.cpp | instructionText | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Lowering.cpp | Writer::emit | 1 | calls a function that may throw
+compiler/x86_64/Lowering.cpp | Writer::emitTrap | 2 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | floatSign | 1 | a throwing interface
 compiler/x86_64/Lowering.cpp | truncateChecked | 1 | a throwing interface
 compiler/x86_64/Lowering.cpp | truncateSaturating | 1 | a throwing interface

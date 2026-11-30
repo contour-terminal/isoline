@@ -159,7 +159,7 @@ namespace
     /// A branch to a trap site of @p code on @p condition.
     void trapIf(Writer const& writer, ConditionCode condition, TrapCode code)
     {
-        writer.emit(
+        writer.emitTrap(
             Pseudo::TrapIf,
             { conditionOperand(condition), immediate(static_cast<int64_t>(std::to_underlying(code))) });
     }
@@ -287,6 +287,21 @@ void Writer::emit(Pseudo pseudo, std::span<MachineOperand const> operands) const
 void Writer::emit(Pseudo pseudo, std::initializer_list<MachineOperand> operands) const
 {
     emit(pseudo, std::span { operands.begin(), operands.size() });
+}
+
+void Writer::emitTrap(Pseudo pseudo, std::initializer_list<MachineOperand> operands) const
+{
+    Require(pseudo == Pseudo::Trap || pseudo == Pseudo::TrapIf || pseudo == Pseudo::TrapIfSubject);
+    if (!_trapCountdown)
+    {
+        emit(pseudo, operands);
+        return;
+    }
+    auto withCountdown = std::array<MachineOperand, 4> {};
+    Require(operands.size() < withCountdown.size());
+    std::ranges::copy(operands, withCountdown.begin());
+    withCountdown[operands.size()] = use(*_trapCountdown);
+    emit(pseudo, std::span { withCountdown }.first(operands.size() + 1));
 }
 
 // --- Selection-time sequences -----------------------------------------------------------------------------
@@ -1349,13 +1364,14 @@ FunctionEmitter::FunctionEmitter(Assembler& assembler,
 {
 }
 
-CodeLabel FunctionEmitter::trapSiteOf(TrapCode code)
+CodeLabel FunctionEmitter::trapSiteOf(TrapCode code, std::optional<PhysicalRegister> countdown)
 {
-    for (auto const& [siteCode, label]: _trapSites)
-        if (siteCode == code)
-            return label;
-    _trapSites.emplace_back(code, _assembler->label());
-    return _trapSites.back().second;
+    for (auto const& site: _trapSites)
+        if (site.code == code && site.countdown == countdown)
+            return site.label;
+    _trapSites.push_back(
+        SharedTrapSite { .code = code, .countdown = countdown, .label = _assembler->label() });
+    return _trapSites.back().label;
 }
 
 void FunctionEmitter::prologue()
@@ -1666,7 +1682,7 @@ void enterFrame(FunctionEmitter& emitter)
     auto const body = bodyBytesOf(emitter.frame());
     assembler.emit(Mnemonic::Push64R, { gpr(Gpr::Rbp) });
     assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::Rbp), gpr(Gpr::Rsp) });
-    auto const exhausted = emitter.trapSiteOf(TrapCode::CallStackExhausted);
+    auto const exhausted = emitter.trapSiteOf(TrapCode::CallStackExhausted, std::nullopt);
     // The callee's entry in the reference's order: the FunctionEntry poll, the call depth, the stack values,
     // and only then the native stack (P5 Decision "Native stack limit"). Until the frame is allocated they
     // run on the StubReserveBytes every caller's native check kept free below its own frame
@@ -1768,9 +1784,15 @@ void pollSlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
     assembler.jumpTo(path.resume);
 }
 
-void trapSite(FunctionEmitter& emitter, TrapCode code, std::optional<PhysicalRegister> subject)
+void trapSite(FunctionEmitter& emitter,
+              TrapCode code,
+              std::optional<PhysicalRegister> subject,
+              std::optional<PhysicalRegister> countdown)
 {
     auto& assembler = emitter.assembler();
+    if (countdown)
+        assembler.emit(Mnemonic::Mov64MR,
+                       { at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)), operandOf(*countdown) });
     // kind, code and subject presence are one byte each within PendingAbrupt's first word: one store.
     constexpr auto Pending = offsetOf(ExecutionStateField::Pending);
     constexpr auto KindAt = layoutOf(PendingAbruptField::Kind).offset;
@@ -1990,6 +2012,16 @@ namespace
     {
         return static_cast<TrapCode>(immediateOf(operand));
     }
+
+    /// The step countdown a trap site's trap path stores: its operand at @p position when it has one
+    /// (Writer::trapsStore()); none, the execution state holding it, when not.
+    [[nodiscard]] std::optional<PhysicalRegister> trapCountdownOf(std::span<MachineOperand const> operands,
+                                                                  std::size_t position)
+    {
+        if (operands.size() <= position)
+            return std::nullopt;
+        return registerOf(operands[position]);
+    }
 } // namespace
 
 void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockId> next)
@@ -2014,9 +2046,11 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
             return;
         case Pseudo::Switch: switchTable(*this, instruction); return;
         case Pseudo::Return: leaveFrame(*this); return;
-        case Pseudo::Trap: assembler.jumpTo(trapSiteOf(trapCodeOf(operands[0]))); return;
+        case Pseudo::Trap:
+            assembler.jumpTo(trapSiteOf(trapCodeOf(operands[0]), trapCountdownOf(operands, 1)));
+            return;
         case Pseudo::TrapIf:
-            assembler.jumpTo(trapSiteOf(trapCodeOf(operands[1])),
+            assembler.jumpTo(trapSiteOf(trapCodeOf(operands[1]), trapCountdownOf(operands, 2)),
                              static_cast<ConditionCode>(immediateOf(operands[0])));
             return;
         case Pseudo::TrapIfSubject: {
@@ -2025,7 +2059,8 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
                                   .label = site,
                                   .instruction = instruction,
                                   .code = trapCodeOf(operands[1]),
-                                  .reg = registerOf(operands[2]) });
+                                  .reg = registerOf(operands[2]),
+                                  .countdown = trapCountdownOf(operands, 3) });
             assembler.jumpTo(site, static_cast<ConditionCode>(immediateOf(operands[0])));
         }
             return;
@@ -2074,7 +2109,7 @@ std::expected<void, CompileError> FunctionEmitter::finish(CancellationPoll& poll
         {
             case OutOfLinePath::Kind::TrapSubject:
                 assembler.bind(path.label);
-                trapSite(*this, path.code, path.reg);
+                trapSite(*this, path.code, path.reg, path.countdown);
                 break;
             case OutOfLinePath::Kind::PollSlow: pollSlowPath(*this, path); break;
             case OutOfLinePath::Kind::EntryPoll: entrySlowPath(*this, path); break;
@@ -2102,10 +2137,10 @@ std::expected<void, CompileError> FunctionEmitter::finish(CancellationPoll& poll
             }
         }
     }
-    for (auto const& [code, label]: _trapSites)
+    for (auto const& site: _trapSites)
     {
-        assembler.bind(label);
-        trapSite(*this, code, std::nullopt);
+        assembler.bind(site.label);
+        trapSite(*this, site.code, std::nullopt, site.countdown);
     }
     assembler.bind(_pendingExit);
     assembler.jumpTo(_labels->trapExit);

@@ -931,12 +931,15 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
                   == x64::physical(reg));
         }
     }
-    SECTION("trap sites write pending in one store")
+    SECTION("trap sites write pending in one store, after the countdown a site names")
     {
         auto harness = EncodeHarness {};
-        x64::trapSite(harness.emitter, TrapCode::Unreachable, std::nullopt);
-        x64::trapSite(harness.emitter, TrapCode::UndefinedElement, x64::physical(x64::Gpr::Rcx));
-        CHECK(harness.names() == Names { "Mov32MI", "Jmp", "Mov32MI", "Mov64MR", "Jmp" });
+        x64::trapSite(harness.emitter, TrapCode::Unreachable, std::nullopt, std::nullopt);
+        x64::trapSite(
+            harness.emitter, TrapCode::UndefinedElement, x64::physical(x64::Gpr::Rcx), std::nullopt);
+        x64::trapSite(harness.emitter, TrapCode::Unreachable, std::nullopt, x64::physical(x64::Gpr::Rdx));
+        CHECK(harness.names()
+              == Names { "Mov32MI", "Jmp", "Mov32MI", "Mov64MR", "Jmp", "Mov64MR", "Mov32MI", "Jmp" });
     }
 }
 

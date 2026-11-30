@@ -123,6 +123,11 @@ enum class CountdownRule : uint8_t
     Changes, ///< Defines a new live countdown that is not stored (poll).
     Stores,  ///< Stores the live countdown, when its `field` is the step countdown (storeContext).
     Reloads, ///< Loads the stored countdown as the live one, when its `field` is it (loadContext).
+    /// Names the live countdown to the block's trap sites after it, which store it as they trap
+    /// (trapCountdown): a trap site there exits with the right countdown, a call or a read of the state not.
+    TrapsStore,
+    /// Reads the stored countdown as its own (pollStored): a trap site whose countdown must be stored.
+    ReadsStored,
 };
 
 /// One operation whose CountdownRule its effect does not give.
@@ -136,10 +141,11 @@ struct CountdownRuleRow
 /// a Call; of the rest, these.
 inline constexpr auto CountdownRuleTable = std::to_array<CountdownRuleRow>({
     { .operation = Operation::Trap, .rule = CountdownRule::TrapSite },
-    { .operation = Operation::PollStored, .rule = CountdownRule::TrapSite },
+    { .operation = Operation::PollStored, .rule = CountdownRule::ReadsStored },
     { .operation = Operation::EnterFrame, .rule = CountdownRule::TrapSite },
     { .operation = Operation::Poll, .rule = CountdownRule::Changes },
     { .operation = Operation::StoreContext, .rule = CountdownRule::Stores },
+    { .operation = Operation::TrapCountdown, .rule = CountdownRule::TrapsStore },
     { .operation = Operation::LoadContext, .rule = CountdownRule::Reloads },
 });
 

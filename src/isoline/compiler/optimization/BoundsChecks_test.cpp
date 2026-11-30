@@ -449,6 +449,7 @@ class Evaluator
                 define(instruction, _memories[static_cast<std::size_t>(immediates[0])].bytes.size());
                 return {};
             case Operation::StoreContext:
+            case Operation::TrapCountdown:
             case Operation::PollStored:
             case Operation::EnterFrame:
             case Operation::LeaveFrame: return {};

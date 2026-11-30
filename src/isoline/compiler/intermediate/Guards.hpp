@@ -401,9 +401,11 @@ struct MemoryMotionRow
 
 /// The operations whose MemoryMotion is not their effect's. Every Call operation (a call, an import, a stub:
 /// memory.grow is one) and every Poll one (a poll's slow path may run the store's observer, host code) may
-/// move a memory; of those, storeContext only writes a field of the execution state.
+/// move a memory; of those, storeContext only writes a field of the execution state, and trapCountdown
+/// writes nothing.
 inline constexpr auto MemoryMotionTable = std::to_array<MemoryMotionRow>({
     { .operation = Operation::StoreContext, .motion = MemoryMotion::None },
+    { .operation = Operation::TrapCountdown, .motion = MemoryMotion::None },
 });
 
 /// Whether @p operation may grow or move a memory.

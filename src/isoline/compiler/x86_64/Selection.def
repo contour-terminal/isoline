@@ -263,6 +263,7 @@ ISOLINE_SELECTION(LoadGlobal,        LoadGlobal,        Any,               Basel
 ISOLINE_SELECTION(StoreGlobal,       StoreGlobal,       Any,               Baseline, 2,  special(StoreGlobal))
 ISOLINE_SELECTION(LoadContext,       LoadContext,       Any,               Baseline, 2,  special(LoadContext))
 ISOLINE_SELECTION(StoreContext,      StoreContext,      Any,               Baseline, 2,  special(StoreContext))
+ISOLINE_SELECTION(TrapCountdown,     TrapCountdown,     Any,               Baseline, 0,  special(TrapCountdown))
 ISOLINE_SELECTION(Poll,              Poll,              Any,               Baseline, 7,  special(Poll))
 ISOLINE_SELECTION(PollStoredAtEntry,PollStored,        FunctionEntry,     Baseline, 0,  special(EntryPoll))
 ISOLINE_SELECTION(PollStored,        PollStored,        Any,               Baseline, 8,  special(PollStored))

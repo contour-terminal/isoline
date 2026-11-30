@@ -104,6 +104,7 @@ enum class EmitterKind : uint8_t
     LoadGlobal,        ///< A global's cell read.
     StoreGlobal,       ///< A global's cell written.
     LoadContext,       ///< A context value: the step countdown, memory 0's base or bound.
+    TrapCountdown,     ///< The step countdown named to the trap sites after it (Writer::trapsStore()).
     StoreContext,      ///< The step countdown stored.
     Poll,              ///< The Poll pseudo-instruction on a copy of the countdown.
     PollStored,        ///< The PollStored pseudo-instruction.

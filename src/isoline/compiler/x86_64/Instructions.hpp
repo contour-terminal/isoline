@@ -44,7 +44,9 @@ enum class Pseudo : uint8_t
     Switch,              ///< Terminator: on an I32 Use, through a jump table to one of its labels (the
                          ///< fallback first), two Early scratch registers, the count, the Spectre guard.
     Return,              ///< Terminator: the epilogue and ret, reading the internal result registers.
-    Trap,                ///< Terminator: jumps to a trap site of its code (an Immediate).
+    Trap,                ///< Terminator: jumps to a trap site of its code (an Immediate); a last Use is
+                         ///< the step countdown the site stores first (Writer::trapsStore()), as for the
+                         ///< next two.
     TrapIf,              ///< On a condition (an Immediate), jumps to a trap site of its code.
     TrapIfSubject,       ///< TrapIf, the site also storing its Use as the trap's subject, zero-extended.
     TrapIfPending,       ///< On a condition, leaves through the trap exit: a stub left its Abrupt pending.
@@ -312,10 +314,16 @@ struct PseudoConstraints
         detail::fixedTo(machine::OperandRole::Use, WasmInternalConvention.floatResults[0]),
         detail::fixedTo(machine::OperandRole::Use, WasmInternalConvention.floatResults[1]),
     });
-    static constexpr auto Trap = std::to_array({ detail::NotRead });
-    static constexpr auto TrapIf = std::to_array({ detail::NotRead, detail::NotRead });
-    static constexpr auto TrapIfSubject =
+    // A trap site's last row: the step countdown its trap path stores, when the selection named one
+    // (Writer::trapsStore()); a site without it has the row's operands but that one.
+    static constexpr auto Trap =
+        std::to_array({ detail::NotRead, detail::general(machine::OperandRole::Use) });
+    static constexpr auto TrapIf =
         std::to_array({ detail::NotRead, detail::NotRead, detail::general(machine::OperandRole::Use) });
+    static constexpr auto TrapIfSubject = std::to_array({ detail::NotRead,
+                                                          detail::NotRead,
+                                                          detail::general(machine::OperandRole::Use),
+                                                          detail::general(machine::OperandRole::Use) });
     static constexpr auto TrapIfPending = std::to_array({ detail::NotRead });
     static constexpr auto LoadIncomingGeneral =
         std::to_array({ detail::general(machine::OperandRole::Def), detail::NotRead });

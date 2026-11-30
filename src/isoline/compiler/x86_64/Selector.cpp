@@ -539,6 +539,7 @@ namespace
             {
                 auto const id = BlockId { block };
                 _writer.moveTo(blockOf(id));
+                _writer.trapsStore(std::nullopt); // what a trapCountdown names ends with its block
                 auto parameters = std::pmr::vector<VirtualRegister> { &_memory };
                 for (auto const parameter: _function.operands(_function.block(id).parameters))
                     parameters.push_back(registerOf(parameter));
@@ -870,6 +871,30 @@ namespace
             return labels;
         }
 
+        /// Whether instruction @p index ends what a trapCountdown named to the trap sites after it: a poll
+        /// changes the countdown, and a call, or a store or reload of it, leaves the state holding the live
+        /// one.
+        [[nodiscard]] bool endsTrapCountdown(uint32_t index) const noexcept
+        {
+            auto const& instruction = _function.instruction(index);
+            auto const isCountdown = [&] {
+                return _function.immediates(instruction.immediates)[0]
+                       == std::to_underlying(intermediate::ContextValue::StepCountdown);
+            };
+            switch (intermediate::countdownRuleOf(instruction.operation))
+            {
+                case intermediate::CountdownRule::Changes:
+                case intermediate::CountdownRule::Call: return true;
+                case intermediate::CountdownRule::Stores:
+                case intermediate::CountdownRule::Reloads: return isCountdown();
+                case intermediate::CountdownRule::Neutral:
+                case intermediate::CountdownRule::TrapSite:
+                case intermediate::CountdownRule::TrapsStore:
+                case intermediate::CountdownRule::ReadsStored: return false;
+            }
+            return false;
+        }
+
         void emitRow(SelectionRow const& row, uint32_t index);
         void emitArithmetic(SelectionRow const& row, uint32_t index);
         void emitMemory(SelectionRow const& row, uint32_t index);
@@ -915,6 +940,8 @@ namespace
         // The emitters by group, each a switch of its own: values, then memory and tables, then the state the
         // runtime keeps, then control and calls.
         auto const kind = row.emitter.kind;
+        if (endsTrapCountdown(index))
+            _writer.trapsStore(std::nullopt);
         if (kind <= EmitterKind::Sequence)
             emitArithmetic(row, index);
         else if (kind <= EmitterKind::TableSize)
@@ -1341,6 +1368,7 @@ namespace
                 }
             }
                 return;
+            case EmitterKind::TrapCountdown: _writer.trapsStore(registerOf(operands[0])); return;
             case EmitterKind::StoreContext:
                 Require(static_cast<intermediate::ContextValue>(immediates[0])
                         == intermediate::ContextValue::StepCountdown);
@@ -1435,7 +1463,7 @@ namespace
                 _writer.emit(Mnemonic::Test32RR, { _writer.use(condition), _writer.use(condition) });
                 auto const code = immediate(static_cast<int64_t>(immediates[0]));
                 if (emitter.kind == EmitterKind::TrapIf)
-                    _writer.emit(Pseudo::TrapIf, { conditionOperand(ConditionCode::NotEqual), code });
+                    _writer.emitTrap(Pseudo::TrapIf, { conditionOperand(ConditionCode::NotEqual), code });
                 else
                 {
                     auto const subjectValue = operands[1];
@@ -1443,8 +1471,9 @@ namespace
                                              ? copyOf(subjectValue, Type::I32)
                                              : registerOf(subjectValue);
                     // The zero-extension's mov keeps the flags: test's condition reaches the branch.
-                    _writer.emit(Pseudo::TrapIfSubject,
-                                 { conditionOperand(ConditionCode::NotEqual), code, _writer.use(subject) });
+                    _writer.emitTrap(
+                        Pseudo::TrapIfSubject,
+                        { conditionOperand(ConditionCode::NotEqual), code, _writer.use(subject) });
                 }
             }
                 return;
@@ -1519,7 +1548,7 @@ namespace
                 return;
             case EmitterKind::Trap:
                 _machine.setEdges(_writer.block(), {});
-                _writer.emit(Pseudo::Trap, { immediate(static_cast<int64_t>(immediates[0])) });
+                _writer.emitTrap(Pseudo::Trap, { immediate(static_cast<int64_t>(immediates[0])) });
                 return;
             default: Require(false); // uncovered(kind-of-another-group)
         }

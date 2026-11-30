@@ -948,6 +948,9 @@ namespace
         if (auto reserved = reserve(type.params.size() + type.results.size() + 1, 0); !reserved)
             return reserved;
         auto const index = pop();
+        // Stored once for the call, before its trap sites, which then store nothing.
+        if (_storedCountdown != _context[0])
+            storeCountdown();
         auto const element = checkTable(table, index, runtime::TrapCode::UndefinedElement);
         auto const reference = emitValue(
             Operation::LoadTableElement, Type::Ref, std::array { element }, tableElementImmediates(table));
@@ -969,7 +972,7 @@ namespace
         _arguments.push_back(row);
         auto const passed = top(arguments);
         _arguments.insert(_arguments.end(), passed.begin(), passed.end());
-        // The countdown was stored at checkTable, the first trap site, and has not changed since.
+        // The countdown was stored before checkTable, the first trap site, and has not changed since.
         auto const results = _builder.emit(Operation::CallIndirect,
                                            _resultScratch,
                                            _arguments,
@@ -1744,8 +1747,10 @@ namespace
 
     void Translation::storeCountdownForTrap()
     {
+        // Stored only on the trap path: the trap sites after it in the block store the countdown it names as
+        // they trap, and the state stays unstored for the calls, stubs and exits, which store it themselves.
         if (_storedCountdown != _context[0])
-            storeCountdown();
+            emitEffect(Operation::TrapCountdown, std::array { _context[0] }, {});
     }
 
     void Translation::trapIf(ValueId condition, runtime::TrapCode code)
