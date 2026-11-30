@@ -143,13 +143,16 @@ struct CompileError
     std::string_view pass {};
     /// InternalVerificationFailed: the verifier's rule the function broke; none otherwise.
     std::optional<intermediate::VerifierErrorCode> rule {};
+    /// InternalVerificationFailed by a check of the generated code (a backend's "landing-pads"): the
+    /// offending word's offset from the function's first byte; none otherwise.
+    std::optional<uint64_t> codeOffset {};
 
     /// Whether both describe the same failure.
     [[nodiscard]] bool operator==(CompileError const&) const = default;
 };
 
 /// A one-line description of @p error: its row's text, then the feature, the function, what was requested of
-/// which limit, and the pass and the verifier's rule, each where the error names it.
+/// which limit, the pass, the verifier's rule and the code offset, each where the error names it.
 /// @param error The error.
 /// @return The description.
 [[nodiscard]] std::string describe(CompileError const& error);

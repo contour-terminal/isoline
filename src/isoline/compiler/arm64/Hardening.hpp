@@ -13,12 +13,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <memory_resource>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <utility>
 
 #include <isoline/compiler/arm64/Encoder.hpp>
+#include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 
 namespace isoline::compiler::arm64
@@ -206,18 +208,40 @@ static_assert(
 /// @return It; none where the row places nothing.
 [[nodiscard]] std::optional<Mnemonic> placementOf(OsHardeningRow const& row, HardeningSite site) noexcept;
 
-/// Checks @p code against @p row (Require: each target's offset is a word of @p code). Under LandingPads::Bti
-/// every indirect-branch target starts with a pad that accepts its branch (paciasp counts as bti c). Under a
-/// signing scheme every call target, each a frame's entry, starts with the scheme's signing instruction, and
-/// every ret is immediately preceded by its authenticating one. A ret is found as its word: no other word of
-/// generated code can equal it (a jump-table entry is an offset within the 128 MiB a module spans).
+/// Checks @p code against @p row (Require: each target's and label's offset is a word of @p code). Under
+/// LandingPads::Bti every indirect-branch target starts with a pad that accepts its branch (paciasp counts as
+/// bti c). Under a signing scheme every call target, each a frame's entry, starts with the scheme's signing
+/// instruction, every ret is immediately preceded by its authenticating one, and no label is bound at a ret:
+/// a direct branch there would return without authenticating. A ret is found as its word: no other word of
+/// generated code can equal it (a jump-table entry is an offset within the 128 MiB a module spans). The check
+/// is of the code's shape and its labels, not of its flow: what reaches a ret other than by falling into it
+/// from its autiasp is a label, so every way in is covered.
 /// @param code The code of one function, adapter or trampoline, from its start.
 /// @param targets Each target's offset in @p code and kind.
+/// @param labels The offset in @p code of every label bound in it: where a direct branch may land.
 /// @param row The OS's row: under LandingPads::None and ReturnAddressSigning::None nothing is asked.
 /// @return Nothing; or the first failure, naming the word's offset in @p code.
 [[nodiscard]] std::expected<void, HardeningFailure> verifyLandingPads(
     std::span<std::byte const> code,
     std::span<std::pair<uint32_t, IndirectTarget> const> targets,
+    std::span<uint32_t const> labels,
     OsHardeningRow const& row);
+
+/// verifyLandingPads() of what was emitted into @p buffer from @p start to its end, the targets and labels
+/// given as offsets into the buffer (Require: each at or past @p start).
+/// @param buffer The buffer.
+/// @param start Where the code begins: a function's, adapter's or the trampoline's first byte.
+/// @param targets Each target's offset in @p buffer and kind.
+/// @param labels The offset in @p buffer of every label bound past @p start.
+/// @param row The row checked against.
+/// @param memory What the offsets from @p start are kept in.
+/// @return Nothing; or the first failure, its offset from @p start.
+[[nodiscard]] std::expected<void, HardeningFailure> verifyEmittedHardening(
+    machine::CodeBuffer const& buffer,
+    uint64_t start,
+    std::span<std::pair<uint64_t, IndirectTarget> const> targets,
+    std::span<uint64_t const> labels,
+    OsHardeningRow const& row,
+    std::pmr::memory_resource& memory);
 
 } // namespace isoline::compiler::arm64

@@ -24,6 +24,8 @@ std::string describe(CompileError const& error)
         std::format_to(std::back_inserter(text),
                        ": {}",
                        intermediate::VerifierErrorTable[std::to_underlying(*error.rule)].text);
+    if (error.codeOffset)
+        std::format_to(std::back_inserter(text), " at code offset {}", *error.codeOffset);
     return text;
 }
 

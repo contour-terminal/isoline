@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <cstring>
+#include <memory_resource>
 #include <ranges>
+#include <vector>
 
 namespace isoline::compiler::arm64
 {
@@ -65,6 +67,7 @@ std::optional<Mnemonic> placementOf(OsHardeningRow const& row, HardeningSite sit
 std::expected<void, HardeningFailure> verifyLandingPads(
     std::span<std::byte const> code,
     std::span<std::pair<uint32_t, IndirectTarget> const> targets,
+    std::span<uint32_t const> labels,
     OsHardeningRow const& row)
 {
     auto const fail = [](HardeningError error, std::size_t offset) {
@@ -98,7 +101,37 @@ std::expected<void, HardeningFailure> verifyLandingPads(
             wordAt(code, offset) == wordOf(Mnemonic::Ret)
             && (offset == 0 || wordAt(code, offset - 4) != wordOf(*authenticate)))
             return fail(HardeningError::UnsignedReturn, offset);
+    // A label at a ret: the branch to it skips the autiasp before it. A label at the code's end binds no
+    // word.
+    for (auto const label: labels)
+        if (label < code.size() && wordAt(code, label) == wordOf(Mnemonic::Ret))
+            return fail(HardeningError::UnsignedReturn, label);
     return {};
+}
+
+std::expected<void, HardeningFailure> verifyEmittedHardening(
+    machine::CodeBuffer const& buffer,
+    uint64_t start,
+    std::span<std::pair<uint64_t, IndirectTarget> const> targets,
+    std::span<uint64_t const> labels,
+    OsHardeningRow const& row,
+    std::pmr::memory_resource& memory)
+{
+    Require(start <= buffer.offset());
+    auto const relative = [start](uint64_t offset) {
+        Require(offset >= start);
+        return static_cast<uint32_t>(offset - start);
+    };
+    auto relativeTargets = std::pmr::vector<std::pair<uint32_t, IndirectTarget>> { &memory };
+    relativeTargets.reserve(targets.size());
+    for (auto const& [offset, kind]: targets)
+        relativeTargets.emplace_back(relative(offset), kind);
+    auto relativeLabels = std::pmr::vector<uint32_t> { &memory };
+    relativeLabels.reserve(labels.size());
+    for (auto const offset: labels)
+        relativeLabels.push_back(relative(offset));
+    return verifyLandingPads(
+        std::as_bytes(buffer.bytes()).subspan(start), relativeTargets, relativeLabels, row);
 }
 
 } // namespace isoline::compiler::arm64

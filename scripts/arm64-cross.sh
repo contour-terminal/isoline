@@ -11,7 +11,8 @@
 #              hundreds; cortex-a53 is a baseline ARMv8.0 core, on which the hint-space instructions are NOPs
 #   --preset   the configure, build and test preset (default clang-aarch64-cross-release)
 #
-# Prints the qemu version, QEMU_CPU and the guest's AT_HWCAP and AT_HWCAP2, then exits with ctest's status.
+# Prints the qemu version, QEMU_CPU, ISOLINE_EXPECT_ARM64_HARDENING and the guest's AT_HWCAP and AT_HWCAP2,
+# then exits with ctest's status.
 # Programs a test starts itself run through the kernel's binfmt registration, which honours the exported
 # QEMU_CPU and QEMU_LD_PREFIX, so the script refuses to run without it. ctest runs under a 6 GiB
 # address-space cap.
@@ -29,15 +30,17 @@ while [ $# -gt 0 ]; do
         --cpu) [ $# -ge 2 ] || { echo "arm64-cross: --cpu needs a value" >&2; exit 2; }; cpu="$2"; shift 2 ;;
         --preset) [ $# -ge 2 ] || { echo "arm64-cross: --preset needs a value" >&2; exit 2; }; preset="$2"; shift 2 ;;
         --) shift; break ;;
-        -h|--help) sed -n '4,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '4,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "arm64-cross: unknown option $1" >&2; exit 2 ;;
     esac
 done
 
-# The emulated CPUs, one row each: the name the script takes, and qemu's QEMU_CPU for it.
+# The emulated CPUs, one row each: the name the script takes, qemu's QEMU_CPU for it, and what the arm64
+# hardening tests may require of it (ISOLINE_EXPECT_ARM64_HARDENING): max PAC and enforced BTI, cortex-a53
+# neither, so that a lane whose PAC or BTI went missing fails rather than skips.
 case "$cpu" in
-    max) qemuCpu="max,pauth-impdef=on" ;;
-    cortex-a53) qemuCpu="cortex-a53" ;;
+    max) qemuCpu="max,pauth-impdef=on"; hardening="pac-bti" ;;
+    cortex-a53) qemuCpu="cortex-a53"; hardening="none" ;;
     *) echo "arm64-cross: unknown CPU $cpu (max or cortex-a53)" >&2; exit 2 ;;
 esac
 
@@ -57,9 +60,10 @@ sysroot="${ISOLINE_AARCH64_SYSROOT:-$HOME/.cache/isoline/sysroot-aarch64-trixie}
 export ISOLINE_AARCH64_SYSROOT="$sysroot"
 export QEMU_LD_PREFIX="$sysroot"
 export QEMU_CPU="$qemuCpu"
+export ISOLINE_EXPECT_ARM64_HARDENING="$hardening"
 
 echo "arm64-cross: $("$qemu" --version | head -n 1)"
-echo "arm64-cross: QEMU_CPU=$QEMU_CPU"
+echo "arm64-cross: QEMU_CPU=$QEMU_CPU ISOLINE_EXPECT_ARM64_HARDENING=$ISOLINE_EXPECT_ARM64_HARDENING"
 # The guest's hardware capabilities, as glibc's loader reports them for any program of the sysroot.
 LD_SHOW_AUXV=1 "$qemu" "$sysroot/usr/bin/true" | grep -E '^AT_HWCAP2?:' | sed 's/^/arm64-cross: /'
 

@@ -388,12 +388,20 @@ FunctionLowering::FunctionLowering(machine::MachineFunction const& function,
     _trapSites { &memory },
     _deferred { &memory }
 {
+    for (auto const target: jumpTableTargetsOf(function, memory))
+        _blockEntries[std::to_underlying(target)] = BlockEntry::JumpTableTarget;
+}
+
+std::pmr::vector<machine::BlockId> jumpTableTargetsOf(machine::MachineFunction const& function,
+                                                      std::pmr::memory_resource& memory)
+{
+    auto targets = std::pmr::vector<machine::BlockId> { &memory };
     // A switch's operands: the index, the count, the guard, then the fallback's and each target's label.
     for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
         if (function.instruction(index).opcode == opcodeOf(Pseudo::Switch))
             for (auto const& target: function.operands(index).subspan(3))
-                _blockEntries[std::to_underlying(std::get<machine::LabelOperand>(target).block)] =
-                    BlockEntry::JumpTableTarget;
+                targets.push_back(std::get<machine::LabelOperand>(target).block);
+    return targets;
 }
 
 void placeHardening(IAssembler& assembler, OsHardeningRow const& row, HardeningSite site)

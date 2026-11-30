@@ -373,3 +373,40 @@ every checked access, table index and dispatch row under `SpectreGuard::Enabled`
 numbers state this difference beside them (spec §10). Against Wasmtime on explicit bounds checks, each
 checked access costs Isoline two instructions more than Cranelift emits: the `csel` and the `csdb`. With
 `SpectreGuard::Disabled`, both emit a branch only.
+
+## arm64: landing pads and return-address signing
+
+Each OS's arm64 code is hardened by the row `compiler/arm64/Hardening.hpp`'s `OsHardeningTable` gives its
+ABI (P6 Task 12):
+
+| ABI | Landing pads | Return-address signing |
+|---|---|---|
+| SystemV (Linux, FreeBSD) | `bti c` at every call target, `bti j` at every `br_table` target | `paciasp` first, `autiasp` before every `ret` |
+| Windows | none | none |
+| Apple (arm64) | none | none |
+
+SystemV's row matches distribution toolchains' `-mbranch-protection=standard`. `paciasp` is an implicit
+`bti c`, so a signed frame's first instruction is its landing pad too. Every one of these instructions is in
+HINT space: a NOP on a core without BTI or PAC, so the rows depend on the OS alone, never on the CPU.
+
+`verifyLandingPads` checks what every `encode` emitted, and the trampoline and each entry adapter as they are
+emitted. Every indirect-branch target must start with a pad that accepts its branch. Under signing, every
+frame's entry must sign, every `ret` must follow its `autiasp`, and no label may be bound at a `ret`, where a
+direct branch would return unauthenticated. A function that fails is refused with
+`InternalVerificationFailed` after the pass `landing-pads`, naming the offending word's code offset. The
+trampoline and adapters are the same for every module, so their failure is a `Require`.
+
+Proof that the hardening executes, under qemu (`scripts/arm64-cross.sh`, which exports
+`ISOLINE_EXPECT_ARM64_HARDENING` so that the `max` lane requires `HWCAP_PACA` and enforced BTI, and the
+`cortex-a53` lane their absence):
+
+- **BTI:** `isoline_hardening_helper padless` runs a `br_table` program sealed with `PROT_BTI` with its
+  `bti j` pads stripped. It dies under `-cpu max`, and runs padded.
+- **PAC:** `isoline_hardening_helper mis-signed` replaces every `paciasp` by `paciaz`, which signs against
+  0, not `sp`. It dies under `-cpu max` (`SIGILL` with FEAT_FPAC, else `SIGSEGV` at the poisoned `ret`), and
+  runs to completion under `-cpu cortex-a53`, where every hint is a NOP.
+
+**arm64e is unsupported.** Apple's arm64e ABI signs more than return addresses. It would need signed
+pointers to the runtime stubs, a signed trampoline pointer handed to the host, and `blraa` (an
+authenticating indirect call) in place of every `blr`. None of this exists: Isoline targets Apple's plain
+arm64 ABI, whose processes neither sign nor enforce BTI.

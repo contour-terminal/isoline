@@ -240,8 +240,9 @@ void SizingAssembler::tableEntryTo(machine::BlockId /*block*/, LocalLabel /*anch
 }
 
 BufferAssembler::BufferAssembler(machine::CodeBuffer& buffer,
-                                 std::span<machine::CodeLabel const> blockLabels) noexcept:
-    _buffer { &buffer }, _blockLabels { blockLabels }
+                                 std::span<machine::CodeLabel const> blockLabels,
+                                 std::pmr::memory_resource& memory) noexcept:
+    _buffer { &buffer }, _blockLabels { blockLabels }, _boundOffsets { &memory }
 {
 }
 
@@ -275,11 +276,13 @@ LocalLabel BufferAssembler::label()
 
 void BufferAssembler::bind(LocalLabel label)
 {
+    _boundOffsets.push_back(_buffer->offset());
     _buffer->bind(machine::CodeLabel { std::to_underlying(label) });
 }
 
 void BufferAssembler::bindBlock(machine::BlockId block)
 {
+    _boundOffsets.push_back(_buffer->offset());
     _buffer->bind(_blockLabels[std::to_underlying(block)]);
 }
 

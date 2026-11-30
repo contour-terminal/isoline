@@ -301,12 +301,28 @@ namespace
                                .functionSlot = functionSlot,
                                .frameBytes = roundUp(functionSlot + WordBytes) };
     }
+
+    /// Checks the trampoline or an entry adapter, emitted into @p buffer from @p start with the labels at
+    /// @p bound, against @p row, as encode() checks a function: its entry is a target of @p kind. Their code
+    /// is the same for every module, so a failure is the backend's own bug, never the input's: a Require, not
+    /// a refusal.
+    void verifyFixedHardening(machine::CodeBuffer const& buffer,
+                              uint64_t start,
+                              IndirectTarget kind,
+                              std::span<uint64_t const> bound,
+                              OsHardeningRow const& row,
+                              std::pmr::memory_resource& memory)
+    {
+        auto const entry = std::to_array({ std::pair { start, kind } });
+        Require(verifyEmittedHardening(buffer, start, entry, bound, row, memory).has_value());
+    }
 } // namespace
 
 void Arm64Target::emitEntryTrampoline(machine::CodeBuffer& buffer, machine::CodeLabel trapExit) const
 {
     auto memory = std::pmr::unsynchronized_pool_resource {};
-    auto assembler = BufferAssembler { buffer, {} };
+    auto const start = buffer.offset();
+    auto assembler = BufferAssembler { buffer, {}, memory };
     auto const hostSaves = hostSavesOf(memory);
     auto const saves = savedAt(hostSaves, memory);
     auto const frame = trampolineFrameBytes(hostSaves);
@@ -322,12 +338,15 @@ void Arm64Target::emitEntryTrampoline(machine::CodeBuffer& buffer, machine::Code
         emitStep(assembler, step, frame, saves, hardening, memory);
     auto const jump = std::to_array({ MachineOperand { machine::LabelOperand {} } });
     assembler.branchTo(Mnemonic::B, jump, restore);
+    verifyFixedHardening(
+        buffer, start, IndirectTarget::Trampoline, assembler.boundOffsets(), _hardening, memory);
 }
 
 void Arm64Target::emitEntryAdapter(binary::FuncType const& type, machine::CodeBuffer& buffer) const
 {
     auto memory = std::pmr::unsynchronized_pool_resource {};
-    auto assembler = BufferAssembler { buffer, {} };
+    auto const start = buffer.offset();
+    auto assembler = BufferAssembler { buffer, {}, memory };
     auto const layout = adapterLayoutOf(type, memory);
     auto const& assignment = layout.assignment;
     auto const hidden = assignment.arguments.locations.size() - layout.parameters.size();
@@ -432,6 +451,8 @@ void Arm64Target::emitEntryAdapter(binary::FuncType const& type, machine::CodeBu
            at(GeneralRegister::StackPointer, static_cast<int64_t>(FrameRecordBytes)) });
     placeHardening(assembler, hardening, HardeningSite::BeforeReturn);
     emit(assembler, Mnemonic::Ret, {});
+    verifyFixedHardening(
+        buffer, start, IndirectTarget::EntryAdapter, assembler.boundOffsets(), _hardening, memory);
 }
 
 uint64_t Arm64Target::entryAdapterAreaBytes(binary::FuncType const& type) const
