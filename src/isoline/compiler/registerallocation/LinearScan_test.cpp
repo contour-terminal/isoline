@@ -206,16 +206,25 @@ class Builder
 
     /// Adds every value of @p values into one, in order, and stores each running sum: keeps them all live up
     /// to their use.
+    /// @param values At least one.
     VirtualRegister sum(BlockId block, std::span<VirtualRegister const> values)
     {
-        auto total = values.front();
-        for (auto const value: values.subspan(1))
+        // Folded over an optional, not values.front(): GCC 14 at -O2 reads front() of a span it cannot
+        // prove non-empty as a possible null dereference (-Wnull-dereference).
+        auto total = std::optional<VirtualRegister> {};
+        for (auto const value: values)
         {
+            if (!total)
+            {
+                total = value;
+                continue;
+            }
             auto const next = general();
-            add(block, next, total, value);
+            add(block, next, *total, value);
             total = next;
         }
-        return total;
+        REQUIRE(total.has_value());
+        return *total;
     }
 
     MachineFunction& function() { return _function; }
