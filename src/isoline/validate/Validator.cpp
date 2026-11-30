@@ -929,6 +929,11 @@ namespace
         [[nodiscard]] Check step(Body const& body, Instruction const& instruction)
         {
             auto const& info = binary::opcodeInfo(instruction.opcode);
+            // An instruction of a proposal no engine runs yet is refused before it is typed, so that it
+            // never reaches one (UnvalidatedProposals).
+            if (info.proposal && UnvalidatedProposals.has(*info.proposal))
+                return failNaming(ValidationErrorCode::UnsupportedInstruction,
+                                  static_cast<uint32_t>(*info.proposal));
             if (info.signature != OpcodeSignature::Special)
                 return checkLanes(instruction).and_then([&] {
                     return applySignature(binary::signatureInfo(info.signature));
