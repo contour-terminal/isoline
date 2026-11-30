@@ -1,0 +1,3 @@
+FAIL deliberate failure is reported Test262Error: Expected SameValue(«1», «2») to be true: this case must fail
+test262-style 15 passed 1 failed
+status: ok

@@ -1,0 +1,8 @@
+counter 10
+adders 10,11,12,13,14
+compose 14
+fib 0 1 1 2 3 5 8 13 21 34 55 89 144 233 377 610 987
+fact30 265252859812191058636308480000000
+Rex makes a sound (woof) animal
+microtasks sync|then 1|async
+status: ok

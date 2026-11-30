@@ -1,0 +1,2 @@
+kept 10 o0,o7,o14,o21,o28
+status: ok

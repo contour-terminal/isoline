@@ -14,6 +14,8 @@ endif()
 add_subdirectory(differential)
 # The module generator and the fuzz targets, on the differential harness.
 add_subdirectory(fuzz)
+# The guest suites: real programs compiled to WebAssembly, run on every engine (docs/javascript-guests.md).
+add_subdirectory(guests/quickjs)
 
 # The spec runner's self-test: a script with wrong assertions the runner must report and fail on.
 # Two are wrong in their values (1 + 2 is not 4, and dividing by zero is no overflow). The rest pin

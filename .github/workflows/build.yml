@@ -316,6 +316,35 @@ jobs:
 
   # The differential corpus on every engine (differential.yml): on a pull request lane 1 replays every
   # module and lane 2 and the Wasmtime oracle an eighth; the nightly run (differential-nightly.yml) all.
+  # The guest suites (tests/guests/, label guest): non-blocking while they settle, so a failure here shows
+  # without failing the run. Every build compiles them; the test presets leave the label out. They become
+  # blocking when the label leaves isoline-test-common's exclude list (CMakePresets.json), so that every lane's
+  # ctest runs it, and this job is removed (docs/javascript-guests.md).
+  linux-clang-guests:
+    name: Linux Clang (guest suites, ASan + UBSan, non-blocking)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
+        uses: ./.github/actions/install-llvm
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          packages: clang-tidy-${{ env.LLVM_VERSION }} ninja-build
+      - name: Configure
+        run: >
+          cmake --preset clang-asan
+          -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
+          -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
+          -DISOLINE_CLANG_TIDY_EXE="/usr/bin/clang-tidy-$LLVM_VERSION"
+          -DISOLINE_FETCH_DEPS=ON
+      - name: Build
+        run: cmake --build --preset clang-asan --target isoline_quickjs_guest_test
+      - name: Test
+        # Not through the test preset, whose filter leaves the label out.
+        run: ctest --test-dir out/clang-asan --label-regex '^guest$' --parallel "$(nproc)" --output-on-failure --no-tests=error
+
   linux-clang-differential:
     name: Linux Clang (differential corpus, Wasmtime oracle)
     uses: ./.github/workflows/differential.yml
