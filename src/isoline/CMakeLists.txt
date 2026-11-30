@@ -541,6 +541,7 @@ if(ISOLINE_TESTING)
         "Optimization|300"
         "ParallelMoves"
         "PollGate"
+        "PolledGrowth"
         "Profiler"
         "ProvidedMemoryAllocator"
         "PublishedLimits"
