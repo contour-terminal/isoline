@@ -105,12 +105,15 @@ class RecordingSink final: public IProfilerSink
     std::atomic<uint64_t> _nextCodeIndex { 0 };
 };
 
-/// @p bytes' little-endian value of @p count bytes at @p offset.
+/// @p bytes' value of @p count bytes at @p offset, in the host's byte order (the jitdump's).
 [[nodiscard]] uint64_t valueAt(std::span<std::byte const> bytes, std::size_t offset, std::size_t count)
 {
     auto value = uint64_t { 0 };
     for (auto const index: std::views::iota(std::size_t { 0 }, count))
-        value |= std::to_integer<uint64_t>(bytes[offset + index]) << (8 * index);
+    {
+        auto const at = std::endian::native == std::endian::little ? index : count - 1 - index;
+        value |= std::to_integer<uint64_t>(bytes[offset + at]) << (8 * index);
+    }
     return value;
 }
 

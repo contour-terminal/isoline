@@ -33,18 +33,19 @@ namespace
     constexpr auto RecordHeaderBytes = std::size_t { 16 };
     constexpr auto CodeLoadFieldBytes = std::size_t { 40 };
 
-    static_assert(std::endian::native == std::endian::little,
-                  "a jitdump is written in the host's byte order, which perf's x86-64 and arm64 hosts share");
-
-    /// Appends @p value's @p bytes low bytes, least significant first.
-    void appendLittleEndian(std::vector<std::byte>& out, uint64_t value, std::size_t bytes)
+    /// Appends @p value's @p bytes low bytes in the host's byte order, the jitdump's (perf tells it by the
+    /// magic).
+    void appendHostOrder(std::vector<std::byte>& out, uint64_t value, std::size_t bytes)
     {
         // Grown once and written in place: GCC 14's release build reads a push_back() per byte here as a
         // delete at an offset into the vector (-Wfree-nonheap-object).
         auto const start = out.size();
         out.resize(start + bytes);
         for (auto const index: std::views::iota(std::size_t { 0 }, bytes))
-            out[start + index] = static_cast<std::byte>((value >> (8 * index)) & 0xffU);
+        {
+            auto const at = std::endian::native == std::endian::little ? index : bytes - 1 - index;
+            out[start + at] = static_cast<std::byte>((value >> (8 * index)) & 0xffU);
+        }
     }
 
     [[nodiscard]] bool isProfiled(compiler::CodeRegion const& region) noexcept
@@ -78,14 +79,14 @@ std::expected<std::vector<std::byte>, ProfilerError> jitDumpHeaderOf(
         return std::unexpected { ProfilerError::NoElfMachine };
     auto header = std::vector<std::byte> {};
     header.reserve(JitDumpHeaderBytes);
-    appendLittleEndian(header, JitDumpMagic, 4);
-    appendLittleEndian(header, JitDumpVersion, 4);
-    appendLittleEndian(header, JitDumpHeaderBytes, 4);
-    appendLittleEndian(header, machine->elfMachine, 4);
-    appendLittleEndian(header, 0, 4); // pad1
-    appendLittleEndian(header, processId, 4);
-    appendLittleEndian(header, timestamp, 8);
-    appendLittleEndian(header, 0, 8); // flags: timestamps are the clock's, not the architecture's
+    appendHostOrder(header, JitDumpMagic, 4);
+    appendHostOrder(header, JitDumpVersion, 4);
+    appendHostOrder(header, JitDumpHeaderBytes, 4);
+    appendHostOrder(header, machine->elfMachine, 4);
+    appendHostOrder(header, 0, 4); // pad1
+    appendHostOrder(header, processId, 4);
+    appendHostOrder(header, timestamp, 8);
+    appendHostOrder(header, 0, 8); // flags: timestamps are the clock's, not the architecture's
     return header;
 }
 
@@ -99,15 +100,15 @@ std::expected<std::vector<std::byte>, ProfilerError> jitDumpCodeLoadHeadOf(CodeL
         return std::unexpected { ProfilerError::RecordTooLarge };
     auto head = std::vector<std::byte> {};
     head.reserve(headBytes);
-    appendLittleEndian(head, JitCodeLoad, 4);
-    appendLittleEndian(head, headBytes + codeBytes, 4);
-    appendLittleEndian(head, load.timestamp, 8);
-    appendLittleEndian(head, load.processId, 4);
-    appendLittleEndian(head, load.threadId, 4);
-    appendLittleEndian(head, load.address, 8); // vma
-    appendLittleEndian(head, load.address, 8); // code_addr
-    appendLittleEndian(head, codeBytes, 8);
-    appendLittleEndian(head, load.codeIndex, 8);
+    appendHostOrder(head, JitCodeLoad, 4);
+    appendHostOrder(head, headBytes + codeBytes, 4);
+    appendHostOrder(head, load.timestamp, 8);
+    appendHostOrder(head, load.processId, 4);
+    appendHostOrder(head, load.threadId, 4);
+    appendHostOrder(head, load.address, 8); // vma
+    appendHostOrder(head, load.address, 8); // code_addr
+    appendHostOrder(head, codeBytes, 8);
+    appendHostOrder(head, load.codeIndex, 8);
     for (auto const character: name)
         head.push_back(static_cast<std::byte>(character));
     head.push_back(std::byte { 0 });
