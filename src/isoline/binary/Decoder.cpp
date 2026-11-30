@@ -1025,6 +1025,7 @@ namespace
         switch (opcodeInfo(instruction.opcode).immediate)
         {
             case ImmediateKind::None: return {};
+            case ImmediateKind::ReservedByte: return expectZeroByte();
             case ImmediateKind::BlockType: return readBlockType(instruction);
             case ImmediateKind::LabelIndex:
             case ImmediateKind::FunctionIndex:

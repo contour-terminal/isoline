@@ -195,6 +195,8 @@ class CutSourcesTest(unittest.TestCase):
         lock = importer.loadFetchTools().readLock(SCRIPT.parent / "tools.lock")
         self.assertNotIn("cut.exempt", lock)
         self.assertIn("-gc", lock["cut.features"].split(","))
+        # wasm-tools' wasm3 group includes threads, so the cut states Isoline's stance on it explicitly.
+        self.assertTrue({"threads", "-threads"} & set(lock["cut.features"].split(",")))
 
 
 class CutTest(unittest.TestCase):

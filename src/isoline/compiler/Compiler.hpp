@@ -278,6 +278,7 @@ inline constexpr auto CompileWeightImmediates = std::to_array<CompileWeightImmed
     { .immediate = binary::ImmediateKind::Shuffle, .weight = ImmediateWeight::Plain },
     { .immediate = binary::ImmediateKind::LaneIndex, .weight = ImmediateWeight::Plain },
     { .immediate = binary::ImmediateKind::MemArgLane, .weight = ImmediateWeight::MemoryAccess },
+    { .immediate = binary::ImmediateKind::ReservedByte, .weight = ImmediateWeight::Plain },
 });
 
 /// The weight class of @p opcode's instructions: its CompileWeightOpcodes row's; else its immediate's

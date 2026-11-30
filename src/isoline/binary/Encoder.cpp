@@ -516,6 +516,7 @@ namespace
         switch (opcodeInfo(instruction.opcode).immediate)
         {
             case ImmediateKind::None: return;
+            case ImmediateKind::ReservedByte: writeByte(out, ReservedZeroByte); return;
             case ImmediateKind::BlockType: writeBlockType(out, instruction); return;
             case ImmediateKind::LabelIndex:
             case ImmediateKind::FunctionIndex:

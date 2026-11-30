@@ -209,7 +209,15 @@ inline constexpr auto ValidPageSizesLog2 = std::to_array<uint8_t>({ 0, DefaultPa
 /// refuses a larger exponent as malformed, and runtime::Store::addMemory requires it of a host's memory.
 inline constexpr auto PageSizeLog2Limit = uint8_t { 64 };
 
-/// A memory's type: its size bounds and its page size.
+/// Whether a memory may be accessed by several agents (threads) at once, as the threads proposal
+/// declares it. Shared memories never move and must declare a maximum.
+enum class Sharing : uint8_t
+{
+    Unshared, ///< One agent's memory: every memory without the `shared` flag.
+    Shared,   ///< Shared between agents: declared `shared`, under the threads proposal only.
+};
+
+/// A memory's type: its size bounds, its page size and whether it is shared.
 struct MemoryType
 {
     Limits limits; ///< Its size bounds, in pages.
@@ -218,7 +226,10 @@ struct MemoryType
     /// The decoder admits values below PageSizeLog2Limit; the validator only 0 and 16.
     uint8_t pageSizeLog2 = DefaultPageSizeLog2;
 
-    /// Two memory types are equal when their limits and page sizes are.
+    /// Whether other agents may access it at once: Unshared unless threads declares it shared.
+    Sharing sharing = Sharing::Unshared;
+
+    /// Two memory types are equal when their limits, page sizes and sharing are.
     bool operator==(MemoryType const&) const = default;
 };
 

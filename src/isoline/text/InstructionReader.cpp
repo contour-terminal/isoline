@@ -17,7 +17,7 @@
 #include <utility>
 #include <vector>
 
-#include <isoline/binary/MemoryAccess.hpp>
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
@@ -440,7 +440,8 @@ Outcome InstructionReader::readImmediates(Cursor& cursor, NodeId node, Instructi
     // are indices only.
     switch (auto const kind = binary::opcodeInfo(instruction.opcode).immediate)
     {
-        case ImmediateKind::None: return {};
+        case ImmediateKind::None:
+        case ImmediateKind::ReservedByte: return {}; // The text format spells no reserved byte.
         case ImmediateKind::BlockType:
         case ImmediateKind::TryTable: return readBlock(cursor, node, instruction);
         case ImmediateKind::LabelIndex:
@@ -608,9 +609,10 @@ Outcome InstructionReader::readOffsetAndAlignment(Cursor& cursor, Instruction& i
         return _fields.isAtom(cursor.peek(), TokenKind::Keyword)
                && _tree.textOf(cursor.peek()).starts_with(prefix);
     };
-    auto const* access = binary::memoryAccessOf(instruction.opcode);
-    Require(access != nullptr); // Every MemArg and MemArgLane instruction is a row of MemoryAccessTable.
-    instruction.a = access->naturalAlignment();
+    auto const natural = binary::naturalAlignmentOf(instruction.opcode);
+    // Every MemArg and MemArgLane instruction is a row of MemoryAccessTable or of AtomicAccess.hpp's tables.
+    Require(natural.has_value());
+    instruction.a = *natural;
     // An offset is a u64 whatever the memory's address type; the validator refuses a too large one.
     if (isPrefixed(OffsetPrefix))
     {
