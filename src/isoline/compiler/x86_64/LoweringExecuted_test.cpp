@@ -333,6 +333,68 @@ TEST_CASE("Lowering.rotatesByAConstantMatchTheReference")
     }
 }
 
+TEST_CASE("Lowering.addsOfAShiftedIndexMatchTheReference")
+{
+    // An add of a shl by 1, 2 or 3 as one lea with a scaled index (ScaledIndexAdd), executed, the shl either
+    // operand: the sum wraps in its width as the add and the shift would, the high bits of an i32's operands
+    // shifted out, and an i32's result zero-extended.
+    if (!hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    struct Row
+    {
+        std::string_view type; ///< i32 or i64.
+        uint32_t count;        ///< The shl's count.
+        bool shiftFirst;       ///< Whether the shl is the add's first operand.
+    };
+    constexpr auto Rows = std::to_array<Row>({ { "i32", 1, false },
+                                               { "i32", 2, true },
+                                               { "i32", 3, false },
+                                               { "i32", 35, false },
+                                               { "i64", 1, true },
+                                               { "i64", 3, false },
+                                               { "i64", 66, false } });
+    auto wat = std::string { "(module" };
+    for (auto const& row: Rows)
+    {
+        auto const shifted = std::format("({0}.shl (local.get 1) ({0}.const {1}))", row.type, row.count);
+        wat += std::format(" (func (param {0} {0}) (result {0}) ({0}.add {1} {2}))",
+                           row.type,
+                           row.shiftFirst ? shifted : std::string { "(local.get 0)" },
+                           row.shiftFirst ? std::string { "(local.get 0)" } : shifted);
+    }
+    wat += ")";
+    auto created =
+        CompiledInstance::create(moduleOf(wat), hostConfig(isoline::runtime::ExecutionMode::Production, {}));
+    REQUIRE(created.has_value());
+    auto& instance = **created;
+    constexpr auto Values = std::to_array<uint64_t>(
+        { 0, 1, 0x7fff'ffffU, 0x8000'0001U, 0xffff'ffffU, 0x0123'4567'89ab'cdefU, 0xffff'ffff'ffff'ffffU });
+    for (auto const [function, row]: core::views::enumerate(Rows))
+        for (auto const a: Values)
+            for (auto const b: Values)
+            {
+                CAPTURE(row.type, row.count, row.shiftFirst, a, b);
+                if (row.type == "i32")
+                {
+                    auto const sum =
+                        static_cast<uint32_t>(a) + (static_cast<uint32_t>(b) << (row.count % 32));
+                    CHECK(resultOf(instance,
+                                   static_cast<uint32_t>(function),
+                                   { I32 { .bits = static_cast<uint32_t>(a) },
+                                     I32 { .bits = static_cast<uint32_t>(b) } })
+                          == Value { I32 { .bits = sum } });
+                }
+                else
+                {
+                    auto const sum = a + (b << (row.count % 64));
+                    CHECK(resultOf(instance,
+                                   static_cast<uint32_t>(function),
+                                   { I64 { .bits = a }, I64 { .bits = b } })
+                          == Value { I64 { .bits = sum } });
+                }
+            }
+}
+
 TEST_CASE("Lowering.storesOfConstantsWriteTheirBytes")
 {
     // A store of a constant through its immediate form, executed: each writes exactly its bytes of the

@@ -379,6 +379,52 @@ namespace
             return definition;
         }
 
+        /// A shl an add folds as its lea's scaled index (ScaledIndexAdd).
+        struct ScaledIndex
+        {
+            std::size_t position; ///< The add's operand the shl defines.
+            uint32_t shift;       ///< The shl.
+            ValueId index;        ///< What the shl shifts: the lea's index.
+            ValueId count;        ///< Its constant count.
+            uint8_t scale;        ///< 2, 4 or 8: two to the count, modulo the width.
+        };
+
+        /// The shl the add at @p user folds as a scaled index: an operand, the second tried first, that a shl
+        /// of the add's type by a constant of 1, 2 or 3 (modulo the width) defines, with that one use,
+        /// earlier in the block. A shl is Pure: it moves to its user.
+        [[nodiscard]] std::optional<ScaledIndex> scaledIndexOf(uint32_t user) const noexcept
+        {
+            auto const& add = _function.instruction(user);
+            auto const operands = _function.operands(add.operands);
+            if (operands.size() != 2)
+                return std::nullopt;
+            auto const shl = add.type == Type::I32 ? Operation::I32Shl : Operation::I64Shl;
+            auto const widthMask = add.type == Type::I32 ? uint64_t { 31 } : uint64_t { 63 };
+            for (auto const position: { std::size_t { 1 }, std::size_t { 0 } })
+            {
+                auto const definition = definitionOf(operands[position]);
+                if (!definition || _uses[std::to_underlying(operands[position])] != 1
+                    || _blockOf[*definition] != _blockOf[user])
+                    continue;
+                auto const& shift = _function.instruction(*definition);
+                if (shift.operation != shl)
+                    continue;
+                auto const shifted = _function.operands(shift.operands);
+                auto const count = constantOf(shifted[1]);
+                if (!count)
+                    continue;
+                auto const masked = *count & widthMask;
+                if (masked < 1 || masked > 3)
+                    continue;
+                return ScaledIndex { .position = position,
+                                     .shift = *definition,
+                                     .index = shifted[0],
+                                     .count = shifted[1],
+                                     .scale = static_cast<uint8_t>(1U << masked) };
+            }
+            return std::nullopt;
+        }
+
         /// The instruction a pattern folds into @p index, and the constant it reads as an immediate.
         struct Match
         {
@@ -415,6 +461,10 @@ namespace
                 case Pattern::RhsNonZeroConst:
                     if (operands.size() >= 2 && isNonZeroConstant(operands[1]))
                         return Match { .immediate = operands[1] };
+                    return std::nullopt;
+                case Pattern::ScaledIndexAdd:
+                    if (auto const scaled = scaledIndexOf(index))
+                        return Match { .folded = scaled->shift, .immediate = scaled->count };
                     return std::nullopt;
                 case Pattern::RhsSingleUseLoad:
                     if (auto const load = foldableLoad(index, operands[1], instruction.type))
@@ -1048,6 +1098,20 @@ namespace
                 _writer.emit(leaOf(type),
                              { _writer.def(result),
                                _writer.indexed(registerOf(operands[0]), registerOf(operands[1]), 1) });
+                define(index, result);
+            }
+                return;
+            case EmitterKind::ScaledAdd: {
+                // lea dst, [a + b × scale]: the folded shl's index scaled in the address, with no shl and no
+                // copy.
+                auto const scaled = scaledIndexOf(index);
+                Require(scaled.has_value()); // ScaledIndexAdd matched it
+                auto const other = operands[1 - scaled->position];
+                auto const result = _writer.general();
+                _writer.emit(
+                    leaOf(type),
+                    { _writer.def(result),
+                      _writer.indexed(registerOf(other), registerOf(scaled->index), scaled->scale) });
                 define(index, result);
             }
                 return;

@@ -203,6 +203,16 @@ std::vector<Example> examples()
                                                          memoryAccess(0x2D, 0, 2),
                                                          { 0x1A } })),
                                .options = SelectionOptions { .optimization = Optimization::Passes } });
+    // An add of a shl by 3 of one use: lea with the index scaled (ScaledIndexAdd), in both widths.
+    for (auto const& [type, shift, shl, add]: std::to_array<std::tuple<ValueType, Bytes, uint8_t, uint8_t>>({
+             { i32, i32Const(3), 0x74, 0x6A },
+             { isoline::binary::I64, i64Const(3), 0x86, 0x7C },
+         }))
+        result.push_back(Example {
+            .name = "an add of a scaled index",
+            .module =
+                moduleOf(type, type, code({ localGet(0), localGet(1), shift, { shl }, { add }, { 0x1A } })),
+            .options = {} });
     result.push_back(
         Example { .name = "a store of a constant",
                   .module = moduleOf(i32, i32, code({ localGet(2), i32Const(7), memoryAccess(0x36, 0, 0) })),
@@ -743,6 +753,64 @@ TEST_CASE("Selector.rotatesByAConstantTakeThreeAddressesWithBmi2")
         CHECK_FALSE(std::ranges::contains(rorx, row.baseline));
         CHECK(std::ranges::count(rorx, std::string_view { "Mov64RR" })
               == std::ranges::count(baseline, std::string_view { "Mov64RR" }) - 1);
+    }
+}
+
+TEST_CASE("Selector.addsOfAShiftedIndexScaleItInTheirLea")
+{
+    // An add of a shl by 1, 2 or 3 (modulo the width) of one use, in the block, is one lea with the index
+    // scaled by 2, 4 or 8: heapsort's mov r11, r10; shl r11d, 3; lea ecx, [rdi + r11] is lea ecx, [rdi + r10
+    // × 8], as Cranelift's is. The shl may be either operand. A shl by another count, or one of a second use,
+    // stays.
+    auto const i32 = isoline::binary::I32;
+    auto const i64 = isoline::binary::I64;
+    struct Row
+    {
+        std::string_view name;
+        ValueType type;
+        Bytes body;            ///< Its instructions, the result dropped.
+        std::ptrdiff_t scaled; ///< How many adds take a scaled index.
+        std::ptrdiff_t shifts; ///< How many shl it keeps.
+    };
+    auto const shl32 = [](int32_t count) {
+        return code({ i32Const(count), { 0x74 } });
+    };
+    auto const shl64 = [](int64_t count) {
+        return code({ i64Const(count), { 0x86 } });
+    };
+    auto const rows = std::to_array<Row>({
+        { "i32: a + (b << 3)", i32, code({ localGet(0), localGet(1), shl32(3), { 0x6A }, { 0x1A } }), 1, 0 },
+        { "i32: (b << 1) + a", i32, code({ localGet(1), shl32(1), localGet(0), { 0x6A }, { 0x1A } }), 1, 0 },
+        { "i32: a + (b << 34), modulo 32",
+          i32,
+          code({ localGet(0), localGet(1), shl32(34), { 0x6A }, { 0x1A } }),
+          1,
+          0 },
+        { "i64: a + (b << 2)", i64, code({ localGet(0), localGet(1), shl64(2), { 0x7C }, { 0x1A } }), 1, 0 },
+        { "i32: a + (b << 4)", i32, code({ localGet(0), localGet(1), shl32(4), { 0x6A }, { 0x1A } }), 0, 1 },
+        { "i32: a + (b << 3), the shift used again",
+          i32,
+          code({ localGet(0),
+                 localGet(1),
+                 shl32(3),
+                 { 0x22, 0x01 },
+                 { 0x6A },
+                 localGet(1),
+                 { 0x6A },
+                 { 0x1A } }),
+          0,
+          1 },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        auto const selected = selectOf(moduleOf(row.type, row.type, row.body));
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        auto const scaledRow = row.type == i32 ? SelectionRowId::I32AddScaled : SelectionRowId::I64AddScaled;
+        CHECK(std::cmp_equal(selected->statistics.hitsOf(scaledRow), row.scaled));
+        auto const shl = row.type == i32 ? std::string_view { "Shl32RI8" } : std::string_view { "Shl64RI8" };
+        CHECK(std::ranges::count(names, shl) == row.shifts);
     }
 }
 

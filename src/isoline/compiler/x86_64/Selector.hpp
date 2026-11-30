@@ -46,6 +46,7 @@ enum class Pattern : uint8_t
     StoredConst,       ///< A store's value a constant its immediate form holds (StoreFormTable).
     RhsSingleUseLoad,  ///< The second operand a full-width load of one use, in the block, foldable here.
     AddressAddConst,   ///< An add of a 32-bit constant, as lea: the result in a register of its own.
+    ScaledIndexAdd,    ///< An add of a shl by 1, 2 or 3 of one use, in the block: lea with the index scaled.
     CompareIntoBranch, ///< A branch on an integer comparison of one use, in the block: cmp and jcc.
     CompareIntoSelect, ///< A select on an integer comparison of one use, in the block: cmp and cmovcc.
     /// The function's entry: the FunctionEntry poll first in the entry block, or the frame's charge first or
@@ -59,14 +60,15 @@ inline constexpr auto LastPattern = Pattern::FunctionEntry;
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t
 {
-    Nothing,           ///< Emits nothing: a removed instruction.
-    Constant,          ///< An integer constant: the shortest mov.
-    FloatConstant,     ///< A float constant: its bits through a General register.
-    Binary,            ///< Two-address op of two registers: mov, then form.
-    BinaryImmediate,   ///< Two-address op of a register and an immediate: form, or alternate for imm8.
-    BinaryMemory,      ///< Two-address op of a register and the folded load's memory operand.
-    AddImmediate,      ///< lea of a register plus a constant.
-    AddRegisters,      ///< lea of a register plus a register: three-address, no copy of a live operand.
+    Nothing,         ///< Emits nothing: a removed instruction.
+    Constant,        ///< An integer constant: the shortest mov.
+    FloatConstant,   ///< A float constant: its bits through a General register.
+    Binary,          ///< Two-address op of two registers: mov, then form.
+    BinaryImmediate, ///< Two-address op of a register and an immediate: form, or alternate for imm8.
+    BinaryMemory,    ///< Two-address op of a register and the folded load's memory operand.
+    AddImmediate,    ///< lea of a register plus a constant.
+    AddRegisters,    ///< lea of a register plus a register: three-address, no copy of a live operand.
+    ScaledAdd, ///< lea of a register plus a register times 2, 4 or 8: the folded shl's (ScaledIndexAdd).
     MultiplyImmediate, ///< imul r, r, imm32.
     Shift,             ///< A shift by cl.
     ShiftImmediate,    ///< A shift by an immediate count, masked to the width.
