@@ -1290,7 +1290,9 @@ subnormals there changes subnormal results.
   NEP are not pinned there yet, and nothing carries the FPSR flags across a flag-clearing C library.
   Compiled code never writes FPCR, so the compiled engine refuses every load on a build of the portable
   row (`EngineUnavailable{FloatEnvironmentUnpinned}`, chosen by CMake with the row as
-  `HostFloatEnvironmentPinning`): Windows arm64 runs the interpreters until a P3 follow-up gives MSVC an
+  `HostFloatEnvironmentPinning`). A universal build, which takes the portable row too, is refused
+  `NoBackendForHost` first: it names no host architecture, and the backend is asked before the float row.
+  Windows arm64 runs the interpreters until a P3 follow-up gives MSVC an
   `_M_ARM64` row of its own, through `_ReadStatusReg(ARM64_FPCR)` and `_WriteStatusReg`.
 - The environment belongs to a thread. An executor that resumes guest code on another thread (none does
   today) must establish the defaults there too.
