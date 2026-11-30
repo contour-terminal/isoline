@@ -367,6 +367,9 @@ std::expected<MemAddr, AllocationError> Store::addMemory(binary::MemoryType type
 {
     requireUnobserved();
     Require(type.pageSizeLog2 < binary::PageSizeLog2Limit);
+    // A shared memory needs SharedLinearMemory (P21 Task 7); until then no caller may ask for one, and the
+    // decoder reads no shared flag.
+    Require(type.sharing == binary::Sharing::Unshared);
     if (_memories.size() >= _limits.maxMemories)
         return std::unexpected { LimitExceeded { .limit = Limit::Memories } };
     auto const pageBytes = binary::pageSize(type);
