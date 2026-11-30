@@ -21,6 +21,7 @@
 #include <isoline/compiler/x86_64/Instructions.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/compiler/x86_64/Selector.hpp>
+#include <isoline/compiler/x86_64/SlotCopies.hpp>
 
 namespace isoline::compiler::x86_64
 {
@@ -369,12 +370,14 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
     emitter.prologue();
     auto const blocks = latchesBeforeHeaders(function, graph, order->blocks(), memory);
     auto const codeStarts = codeStartsOf(function, blocks, memory);
+    auto copies = SlotCopies {};
     for (auto const [position, block]: core::views::enumerate(blocks))
     {
         auto const next = static_cast<std::size_t>(position) + 1 < blocks.size()
                               ? std::optional { blocks[static_cast<std::size_t>(position) + 1] }
                               : std::nullopt;
         assembler.bind(blockLabels[std::to_underlying(block)]);
+        copies.forget();
         for (auto const index: function.instructions(block))
         {
             if (auto polled =
@@ -382,12 +385,19 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
                 !polled)
                 return polled;
             for (auto const& move: function.movesBefore(index))
+            {
+                if (copies.isRedundant(move))
+                    continue;
                 emitMove(assembler, move);
+                copies.observe(move);
+            }
             auto const opcode = function.instruction(index).opcode;
             auto const mnemonic = mnemonicOf(opcode);
             if (!mnemonic)
             {
                 emitter.expand(index, next);
+                if (!std::ranges::contains(BranchOnlyPseudos, pseudoOf(function.instruction(index).opcode)))
+                    copies.forget();
                 continue;
             }
             auto const operands = function.operands(index);
@@ -398,6 +408,7 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
                 continue;
             if (isSelfCopy(*mnemonic, operands))
                 continue;
+            copies.observe(*mnemonic, operands);
             assembler.emit(
                 *mnemonic, operands.first(formRow(encodingRow(*mnemonic).form).count), constantLabels);
         }

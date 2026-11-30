@@ -111,6 +111,7 @@ target_sources(isoline_core
             x86_64/Registers.hpp
             x86_64/Selection.def
             x86_64/Selector.hpp
+            x86_64/SlotCopies.hpp
             x86_64/Target.hpp)
 
 # When a compile verifies its functions (optimization::Verification, Compiler.cpp's BuildVerification): after
