@@ -193,18 +193,30 @@ namespace
                LiveIntervals const& live,
                intermediate::LoopNesting const& loops,
                std::pmr::memory_resource& memory):
-            _blocks { &memory }, _starts { &memory }, _ends { &memory }, _depths { &memory }
+            _blocks { &memory },
+            _starts { &memory },
+            _ends { &memory },
+            _depths { &memory },
+            _heads { &memory },
+            _parentHeads { &memory }
         {
             // Per block, how many loops hold it: a header's is its parent's and one, and a parent's header
             // comes first in the layout (contiguous loops, each from its header on).
             auto headerDepths = std::pmr::vector<uint32_t>(live.blockRanges.size(), 0, &memory);
+            // Per block, its layout slot once laid out: a header's is known before any block of its loop.
+            auto slots = std::pmr::vector<uint32_t>(live.blockRanges.size(), None, &memory);
+            auto const slotOfBlock = [&](std::optional<BlockId> block) {
+                return block ? slots[std::to_underlying(*block)] : None;
+            };
             for (auto const block: order.blocks())
             {
                 auto const range = live.blockRanges[std::to_underlying(block)];
+                slots[std::to_underlying(block)] = static_cast<uint32_t>(_blocks.size());
                 _blocks.push_back(block);
                 _starts.push_back(range.start);
                 _ends.push_back(range.end);
-                if (loops.isHeader(block))
+                auto const isHeader = loops.isHeader(block);
+                if (isHeader)
                 {
                     auto const parent = loops.parentLoop(block);
                     headerDepths[std::to_underlying(block)] =
@@ -212,6 +224,8 @@ namespace
                 }
                 auto const loop = loops.innermostLoop(block);
                 _depths.push_back(loop ? headerDepths[std::to_underlying(*loop)] : 0);
+                _heads.push_back(slotOfBlock(loop));
+                _parentHeads.push_back(isHeader ? slotOfBlock(loops.parentLoop(block)) : None);
             }
         }
 
@@ -222,6 +236,14 @@ namespace
 
         /// How many loops hold the block at @p slot: 0 outside every loop.
         [[nodiscard]] uint32_t loopDepth(uint32_t slot) const noexcept { return _depths[slot]; }
+
+        /// The layout slot of the header of the innermost loop holding the block at @p slot; None outside
+        /// every loop. A loop is contiguous from its header on.
+        [[nodiscard]] uint32_t loopHead(uint32_t slot) const noexcept { return _heads[slot]; }
+
+        /// The layout slot of the header of the loop around the one whose header is at @p head; None for an
+        /// outermost loop.
+        [[nodiscard]] uint32_t parentLoopHead(uint32_t head) const noexcept { return _parentHeads[head]; }
 
         /// The position of the block's terminator, or its entry for a block without instructions.
         [[nodiscard]] uint32_t terminator(uint32_t slot) const noexcept
@@ -282,7 +304,9 @@ namespace
         std::pmr::vector<BlockId> _blocks;
         std::pmr::vector<uint32_t> _starts;
         std::pmr::vector<uint32_t> _ends;
-        std::pmr::vector<uint32_t> _depths; ///< Per slot, loopDepth().
+        std::pmr::vector<uint32_t> _depths;      ///< Per slot, loopDepth().
+        std::pmr::vector<uint32_t> _heads;       ///< Per slot, loopHead().
+        std::pmr::vector<uint32_t> _parentHeads; ///< Per header slot, parentLoopHead(); None elsewhere.
     };
 
     /// What an instruction does with a value it needs in a register.
@@ -1006,7 +1030,10 @@ namespace
         void spill(uint32_t child) { _children[child].placement = Placement::Slot; }
 
         /// Where an eviction at @p position cuts @p holder: the split point before its first live position at
-        /// or after @p position.
+        /// or after @p position; or, where that is inside loops the holder enters with its value and reads or
+        /// writes nowhere in from their headers up to the cut, the entry of the outermost of them. A value a
+        /// loop carries through without touching then rests in its slot for the whole loop, stored once on
+        /// the way in, not stored in every iteration and reloaded at its back edge.
         [[nodiscard]] uint32_t evictionCut(uint32_t holder, uint32_t position) const
         {
             auto resume = None;
@@ -1017,7 +1044,21 @@ namespace
                 return false;
             });
             Require(resume != None);
-            return std::max(_layout.splitBefore(resume), _children[holder].from);
+            auto cut = std::max(_layout.splitBefore(resume), _children[holder].from);
+            auto const& child = _children[holder];
+            auto const uses = _facts.uses.of(child.reg);
+            for (auto head = _layout.loopHead(_layout.slotOf(cut)); head != None;
+                 head = _layout.parentLoopHead(head))
+            {
+                auto const entry = _layout.start(head);
+                if (entry <= child.from || entry >= cut)
+                    break;
+                auto const first = std::ranges::lower_bound(uses, entry, {}, &UseSite::position);
+                if (first != uses.end() && first->position < cut)
+                    break;
+                cut = entry;
+            }
+            return cut;
         }
 
         /// Takes @p reg from @p holder from @p cut on: that part goes to the stack slot, with a window child

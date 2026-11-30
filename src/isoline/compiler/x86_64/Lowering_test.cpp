@@ -361,6 +361,94 @@ TEST_CASE("Lowering.loopValuesStayInRegistersAcrossThePoll")
     CHECK(slotMoves == 0);
 }
 
+TEST_CASE("Lowering.innerLoopsLeaveTheValuesTheyDoNotTouchInTheirSlots")
+{
+    // An outer loop carries six i64 values that its inner loop neither reads nor writes; halfway through each
+    // inner iteration five temporaries are live at once, with the inner loop's counter, bound, address and
+    // countdown and the memory's base and bound. The six are evicted there, and an eviction inside a loop
+    // that does not touch the value cuts it at the loop's entry: it rests in its slot for the whole inner
+    // loop, stored once on the way in (base64's decoder stored six such values in every iteration and
+    // reloaded them at the back edge). No move the allocator places in the inner loop's blocks touches a
+    // slot.
+    using namespace isoline::binary::testing;
+    constexpr auto Values = uint32_t { 6 };
+    constexpr auto Temporaries = uint32_t { 5 };
+    constexpr auto Outer = uint32_t { 3 }; // past the three i32 parameters
+    constexpr auto Counter = Outer + Values;
+    auto initial = Bytes {};
+    auto outerStep = Bytes {};
+    auto sum = code({ i32Const(0), localGet(Outer) });
+    for (auto const index: std::views::iota(uint32_t { 0 }, Values))
+    {
+        initial = code({ initial, i64Const(Outer + index), localSet(Outer + index) });
+        outerStep =
+            code({ outerStep, localGet(Outer + index), i64Const(1), { 0x7C }, localSet(Outer + index) });
+        if (index != 0)
+            sum = code({ sum, localGet(Outer + index), { 0x7C } });
+    }
+    // The address, then the temporaries pushed together (counter × 3, × 5, …) and summed: all live at once.
+    auto temporaries = code({ localGet(2) });
+    for (auto const index: std::views::iota(uint32_t { 0 }, Temporaries))
+        temporaries = code({ temporaries,
+                             localGet(Counter),
+                             i32Const(static_cast<int32_t>((2 * index) + 3)),
+                             { 0x6C } }); // i32.mul
+    for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 1 }, Temporaries))
+        temporaries = code({ temporaries, { 0x6A } });
+    auto const innerLoop = loop(code({ temporaries,
+                                       memoryAccess(0x36, 2, 0), // i32.store
+                                       localGet(Counter),
+                                       i32Const(1),
+                                       { 0x6A },
+                                       localSet(Counter),
+                                       localGet(Counter),
+                                       localGet(1),
+                                       { 0x49 }, // i32.lt_u
+                                       brIf(0) }));
+    auto const outerLoop =
+        loop(code({ i32Const(0), localSet(Counter), innerLoop, outerStep, localGet(0), brIf(0) }));
+    auto locals = std::vector<isoline::binary::ValueType>(Values, isoline::binary::I64);
+    locals.push_back(isoline::binary::I32);
+    auto builder = ModuleBuilder {};
+    auto const i32 = isoline::binary::I32;
+    builder.type(FuncType { .params = { i32, i32, i32 }, .results = {} });
+    builder.function(0, std::move(locals), code({ initial, outerLoop, sum, memoryAccess(0x37, 3, 0) }));
+    builder.memory(isoline::binary::MemoryType {
+        .limits = isoline::binary::Limits {
+            .min = 1, .max = std::nullopt, .addressType = isoline::binary::AddressType::I32 } });
+    auto const selected = allocatedOf(builder);
+    auto const& function = *selected->function;
+    // The inner loop: the polling block whose back edge enters the latest header, and the blocks from that
+    // header to it (a loop is laid out contiguously from its header).
+    auto header = std::optional<uint32_t> {};
+    auto latch = uint32_t { 0 };
+    for (auto const index: std::views::iota(uint32_t { 0 }, function.blockCount()))
+    {
+        auto const block = BlockId { index };
+        auto const polls = std::ranges::any_of(function.instructions(block), [&](uint32_t instruction) {
+            return function.instruction(instruction).opcode == x64::opcodeOf(x64::Pseudo::Poll);
+        });
+        if (!polls)
+            continue;
+        for (auto const& edge: function.edges(block))
+            if (auto const target = std::to_underlying(edge.target);
+                target <= index && (!header || target > *header))
+            {
+                header = target;
+                latch = index;
+            }
+    }
+    REQUIRE(header.has_value());
+    auto slotMoves = std::size_t { 0 };
+    for (auto const index: std::views::iota(*header, latch + 1))
+        for (auto const instruction: function.instructions(BlockId { index }))
+            for (auto const& move: function.movesBefore(instruction))
+                if (move.from.kind == isoline::compiler::machine::LocationKind::Slot
+                    || move.to.kind == isoline::compiler::machine::LocationKind::Slot)
+                    ++slotMoves;
+    CHECK(slotMoves == 0);
+}
+
 TEST_CASE("Lowering.loopsCarryTheirValuesWithoutMoves")
 {
     // A loop's values, its step countdown among them, take registers that last the whole iteration: no move
