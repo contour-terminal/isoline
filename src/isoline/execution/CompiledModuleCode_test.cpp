@@ -327,3 +327,24 @@ TEST_CASE("Contract.CompiledModuleCode.unwindTableLiesWithinTheCode", "[.contrac
                                    nullptr);
     FAIL("SURVIVED");
 }
+
+TEST_CASE("CompiledModuleCode.registersOnlyTheHostArchitecturesUnwindTable")
+{
+    // An unwind table is in its architecture's layout and describes code only that architecture runs: sealed
+    // on a host of another (x86-64 code a test compiles on Windows arm64), it is not registered.
+    using isoline::compiler::machine::Architecture;
+    auto config = isoline::execution::testing::hostConfig(isoline::runtime::ExecutionMode::Production, {});
+    config.target.abi = isoline::compiler::machine::OperatingSystemAbi::Windows;
+    auto const module = isoline::execution::testing::moduleOf("(module (func (result i32) (i32.const 7)))");
+    if (isoline::platform::ThisPlatform.codeMemory == isoline::platform::CodeMemoryKind::Unavailable)
+        SKIP("no code can be sealed on this platform");
+    auto const sealed = isoline::execution::testing::compileModule(*module, config);
+    REQUIRE(sealed.has_value());
+    auto const& code = (*sealed)->compiled();
+    REQUIRE(code.unwindTableBytes != 0);
+    auto const table = isoline::execution::registeredUnwindTableOf(code, code.code, Architecture::X64);
+    CHECK(table.data() == code.code.data() + code.unwindTableOffset);
+    CHECK(table.size() == code.unwindTableBytes);
+    CHECK(isoline::execution::registeredUnwindTableOf(code, code.code, Architecture::Arm64).empty());
+    CHECK(isoline::execution::registeredUnwindTableOf(code, code.code, std::nullopt).empty());
+}

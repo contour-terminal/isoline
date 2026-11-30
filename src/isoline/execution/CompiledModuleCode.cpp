@@ -12,6 +12,7 @@
 #include <span>
 #include <utility>
 
+#include <isoline/HostTarget.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
 
 namespace isoline::execution
@@ -20,6 +21,16 @@ namespace isoline::execution
 bool needsRegistration(compiler::CompiledCode const& code) noexcept
 {
     return code.config.boundsMode == compiler::BoundsMode::GuardPages && !code.faultSites.empty();
+}
+
+std::span<std::byte const> registeredUnwindTableOf(
+    compiler::CompiledCode const& compiled,
+    std::span<std::byte const> code,
+    std::optional<compiler::machine::Architecture> host) noexcept
+{
+    if (host != compiled.config.target.architecture)
+        return {};
+    return code.subspan(compiled.unwindTableOffset, compiled.unwindTableBytes);
 }
 
 SealRequest sealRequestOf(compiler::CompiledCode const& compiled, std::span<std::byte const> code)
@@ -35,7 +46,7 @@ SealRequest sealRequestOf(compiler::CompiledCode const& compiled, std::span<std:
     Require(uint64_t { compiled.unwindTableOffset } + compiled.unwindTableBytes <= code.size());
     return SealRequest { .code = code,
                          .callTargets = compiled.callTargets,
-                         .unwindTable = code.subspan(compiled.unwindTableOffset, compiled.unwindTableBytes),
+                         .unwindTable = registeredUnwindTableOf(compiled, code, HostArchitecture),
                          .branchTargets = compiled.branchTargets };
 }
 
