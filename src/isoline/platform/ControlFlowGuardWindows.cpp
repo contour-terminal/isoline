@@ -67,6 +67,10 @@ namespace
         [[nodiscard]] std::expected<void, int> markCallTargets(
             Region code, std::span<uint32_t const> offsets) noexcept override
         {
+            // No target: every address of the pages is already invalid (PAGE_TARGETS_INVALID), so there is
+            // nothing to mark, and native Windows refuses a call with no offsets (code with no entry, CI).
+            if (offsets.empty())
+                return {};
             // Resolved where it is called: only an enforcing process ever calls it, and an older system or
             // wine may lack it.
             auto* const module = GetModuleHandleW(L"kernelbase.dll");
