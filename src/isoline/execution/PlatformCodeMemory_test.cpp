@@ -772,13 +772,17 @@ TEST_CASE("PlatformCodeMemory.sealedCodeRunsAndIsNotWritable")
     code.insert(code.end(), body.begin(), body.end());
     constexpr auto Entry = std::to_array<uint32_t>({ isoline::platform::testing::FirstFunctionOffset });
     // The region's current protection, as the kernel records it (/proc/self/maps; mach_vm_region's
-    // `protection`, not its `max_protection`). Every row seals to r-x, but behind the toggle (macOS arm64):
-    // there the region is mapped MAP_JIT read-write-execute and stays so, since the per-thread toggle
-    // (pthread_jit_write_protect_np) switches each thread's view between writable and executable without
-    // changing the region's protection. That the sealing thread's view is executable, never writable, is
-    // what fault.writeToSealedCodeFaults proves on every row, this one included, by a write that must fault.
+    // `protection`, not its `max_protection`), by the row sealing actually runs. Every row seals to r-x, but
+    // behind the toggle (macOS arm64 where the system has it): there the region is mapped MAP_JIT
+    // read-write-execute and stays so, since the per-thread toggle (pthread_jit_write_protect_np) switches
+    // each thread's view between writable and executable without changing the region's protection. Without
+    // the toggle (a macOS virtual machine) page protection seals it r-x. That the sealing thread's view is
+    // executable, never writable, is what fault.writeToSealedCodeFaults proves on every row, by a write that
+    // must fault.
+    auto const sealedAs = isoline::execution::sealingKind(
+        ThisPlatform.codeMemory, isoline::platform::SystemJitMemory {}.threadWriteProtection());
     auto const expectedProtection =
-        isoline::platform::togglesJitPerThread(ThisPlatform.codeMemory) ? std::string { "rwx" } : "r-x";
+        isoline::platform::togglesJitPerThread(sealedAs) ? std::string { "rwx" } : "r-x";
     SECTION("it runs, readable and executable")
     {
         auto const sealed = (*memory)->seal(SealRequest { .code = code, .callTargets = Entry });
@@ -1082,5 +1086,16 @@ TEST_CASE("PlatformCodeMemory.withoutTheThreadToggleSealsByPageProtection")
                      == CodeMemoryKind::MapJitWithProtection);
         STATIC_CHECK(sealStepRow(CodeMemoryKind::MapJitWithThreadToggle).withoutThreadToggle
                      == CodeMemoryKind::MapJitWithProtection);
+    }
+    SECTION("the kind sealing runs: the toggling kind falls back only without its toggle")
+    {
+        using isoline::execution::sealingKind;
+        using isoline::platform::CapabilityState;
+        STATIC_CHECK(sealingKind(CodeMemoryKind::MapJitWithThreadToggle, CapabilityState::Unsupported)
+                     == CodeMemoryKind::MapJitWithProtection);
+        STATIC_CHECK(sealingKind(CodeMemoryKind::MapJitWithThreadToggle, CapabilityState::Supported)
+                     == CodeMemoryKind::MapJitWithThreadToggle);
+        STATIC_CHECK(sealingKind(CodeMemoryKind::ReserveWriteThenExecute, CapabilityState::Unsupported)
+                     == CodeMemoryKind::ReserveWriteThenExecute);
     }
 }

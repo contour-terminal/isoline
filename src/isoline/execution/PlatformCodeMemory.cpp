@@ -178,14 +178,10 @@ std::expected<std::unique_ptr<PlatformCodeMemory>, CodeMemoryError> PlatformCode
 {
     if (row.codeMemory == platform::CodeMemoryKind::Unavailable)
         return std::unexpected { CodeMemoryError::Unavailable };
-    // A per-thread toggle the system lacks (a macOS virtual machine) is no protection at all: the pages
-    // would be writable and executable to every thread. Page protection seals them instead.
-    auto kind = row.codeMemory;
-    if (platform::togglesJitPerThread(kind)
-        && services.jitMemory.threadWriteProtection() == platform::CapabilityState::Unsupported)
-        kind = sealStepRow(kind).withoutThreadToggle;
     return std::unique_ptr<PlatformCodeMemory> { new PlatformCodeMemory {
-        kind, row.branchTargets, services } };
+        sealingKind(row.codeMemory, services.jitMemory.threadWriteProtection()),
+        row.branchTargets,
+        services } };
 }
 
 std::expected<std::unique_ptr<ISealedCode>, CodeMemoryError> PlatformCodeMemory::seal(

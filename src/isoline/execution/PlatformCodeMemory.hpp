@@ -187,6 +187,21 @@ static_assert(std::ranges::all_of(SealStepTable,
     return SealStepTable[std::to_underlying(kind)];
 }
 
+/// The kind a code memory of @p kind seals as, where the system's per-thread MAP_JIT toggle is
+/// @p threadToggle. A toggle the system lacks (a macOS virtual machine) is no protection at all: the pages
+/// would be writable and executable to every thread, so page protection seals them instead
+/// (SealStepRow::withoutThreadToggle).
+/// @param kind The platform row's kind.
+/// @param threadToggle IJitMemory::threadWriteProtection().
+/// @return The kind whose steps sealing runs.
+[[nodiscard]] constexpr platform::CodeMemoryKind sealingKind(platform::CodeMemoryKind kind,
+                                                             platform::CapabilityState threadToggle) noexcept
+{
+    if (platform::togglesJitPerThread(kind) && threadToggle == platform::CapabilityState::Unsupported)
+        return sealStepRow(kind).withoutThreadToggle;
+    return kind;
+}
+
 /// What sealing does when the final protection is refused as unsupported.
 enum class BranchTargetFallback : uint8_t
 {
