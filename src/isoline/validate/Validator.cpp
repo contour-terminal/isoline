@@ -274,7 +274,20 @@ namespace
         return checkLimits(memory.limits,
                            binary::maxPages(memory),
                            ValidationErrorCode::MemorySizeMustBeAtMost,
-                           memoryBoundRow(memory.limits.addressType, memory.pageSizeLog2));
+                           memoryBoundRow(memory.limits.addressType, memory.pageSizeLog2))
+            .and_then([&] {
+                // valid.ml checks the limits first, then that a shared memory declares a maximum.
+                return check(memory.sharing == binary::Sharing::Unshared || memory.limits.max.has_value(),
+                             ValidationErrorCode::SharedMemoryMustHaveMaximum);
+            })
+            .and_then([&]() -> Check {
+                // A valid shared memory no store holds yet is refused here, so that it never reaches
+                // runtime::Store::addMemory, whose precondition it is (UnvalidatedProposals).
+                if (memory.sharing == binary::Sharing::Shared && UnvalidatedProposals.has(Feature::Threads))
+                    return failNaming(ValidationErrorCode::UnsupportedSharedMemory,
+                                      static_cast<uint32_t>(Feature::Threads));
+                return {};
+            });
     }
 
     /// The largest memarg offset a memory of i32 addresses admits.

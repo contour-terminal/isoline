@@ -83,8 +83,9 @@ namespace
     };
 
     /// The grammar limits follow under @p features: WebAssembly 3.0's when a proposal a
-    /// LimitsFlagTable row needs is on (memory64 or custom-page-sizes, which build on 3.0). Otherwise,
-    /// as for 2.0 and for 3.0 without memory64, 2.0's, which memory64 widened to 3.0's.
+    /// LimitsFlagTable row needs is on (memory64 or custom-page-sizes, which build on 3.0, or threads,
+    /// whose interpreter reads the flags as a byte too). Otherwise, as for 2.0 and for 3.0 without
+    /// memory64, 2.0's, which memory64 widened to 3.0's.
     [[nodiscard]] constexpr LimitsGrammar limitsGrammarOf(FeatureSet features) noexcept
     {
         auto const widened = std::ranges::any_of(LimitsFlagTable, [features](LimitsFlagRow const& row) {
@@ -98,7 +99,17 @@ namespace
     {
         Limits limits;                              ///< The bounds and address type.
         uint8_t pageSizeLog2 = DefaultPageSizeLog2; ///< The page size's base-2 logarithm.
+        Sharing sharing = Sharing::Unshared;        ///< Whether a memory is shared (threads).
     };
+
+    /// Whether limits of @p of may take @p row's flags: a table's admit no page size and no sharing,
+    /// which are a memory's (shared tables belong to shared-everything threads, which Isoline does not
+    /// decode).
+    [[nodiscard]] constexpr bool admits(LimitsOf of, LimitsFlagRow const& row) noexcept
+    {
+        return of == LimitsOf::Memory
+               || (row.pageSize == PageSizeField::Default && row.sharing == Sharing::Unshared);
+    }
 
     /// Where a memarg's malformed flags are reported; the two interpreters' memop differ.
     enum class FlagsErrorPosition : uint8_t
@@ -375,8 +386,7 @@ namespace
         [[nodiscard]] std::optional<Feature> limitsFlagFeature(uint8_t flags, LimitsOf of) const noexcept
         {
             auto const row = std::ranges::find(LimitsFlagTable, flags, &LimitsFlagRow::flags);
-            if (row == LimitsFlagTable.end()
-                || (of == LimitsOf::Table && row->pageSize != PageSizeField::Default))
+            if (row == LimitsFlagTable.end() || !admits(of, *row))
                 return std::nullopt;
             return firstMissingFeature(row->required);
         }
@@ -733,15 +743,14 @@ namespace
     std::expected<EncodedLimits, DecodeError> ModuleDecoder::readLimits3(LimitsOf of)
     {
         // The flags are a byte, a row of LimitsFlagTable whose proposals are on, and that a table
-        // admits only without a page size; the bounds are u64s whatever the address type, which the
-        // validator bounds (decode.ml's `limits u64`).
+        // admits only without a page size and unshared; the bounds are u64s whatever the address type,
+        // which the validator bounds (decode.ml's `limits u64`).
         auto const flagsOffset = _reader.offset();
         auto const flags = readByte();
         if (!flags)
             return std::unexpected { flags.error() };
         auto admitted = LimitsFlagTable | std::views::filter([this, of](LimitsFlagRow const& row) {
-                            return _features.includes(row.required)
-                                   && (of == LimitsOf::Memory || row.pageSize == PageSizeField::Default);
+                            return _features.includes(row.required) && admits(of, row);
                         });
         auto const row = std::ranges::find(admitted, *flags, &LimitsFlagRow::flags);
         if (row == admitted.end())
@@ -753,9 +762,9 @@ namespace
         if (!limits)
             return std::unexpected { limits.error() };
         if (row->pageSize == PageSizeField::Default)
-            return EncodedLimits { .limits = *limits };
+            return EncodedLimits { .limits = *limits, .sharing = row->sharing };
         return readPageSizeLog2().transform([&](uint8_t pageSizeLog2) {
-            return EncodedLimits { .limits = *limits, .pageSizeLog2 = pageSizeLog2 };
+            return EncodedLimits { .limits = *limits, .pageSizeLog2 = pageSizeLog2, .sharing = row->sharing };
         });
     }
 
@@ -836,7 +845,9 @@ namespace
     std::expected<MemoryType, DecodeError> ModuleDecoder::readMemoryType()
     {
         return readLimits(LimitsOf::Memory).transform([](EncodedLimits const& encoded) {
-            return MemoryType { .limits = encoded.limits, .pageSizeLog2 = encoded.pageSizeLog2 };
+            return MemoryType { .limits = encoded.limits,
+                                .pageSizeLog2 = encoded.pageSizeLog2,
+                                .sharing = encoded.sharing };
         });
     }
 

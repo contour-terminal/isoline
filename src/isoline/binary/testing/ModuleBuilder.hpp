@@ -151,14 +151,18 @@ inline constexpr auto AbstractHeapCodes = std::to_array<AbstractHeapCode>({
     return bytes;
 }
 
-/// The binary encoding of @p type: its limits, with the custom-page-sizes flag (0x08) and the page
-/// size's exponent after the bounds when the page size is not the default 64 KiB.
+/// The binary encoding of @p type: its limits, with the threads flag (0x02) when it is shared, and with
+/// the custom-page-sizes flag (0x08) and the page size's exponent after the bounds when the page size is
+/// not the default 64 KiB.
 /// @param type The memory type to encode.
 /// @return Its bytes.
 [[nodiscard]] inline std::vector<uint8_t> encodeMemoryType(MemoryType const& type)
 {
+    constexpr auto SharedMemory = uint8_t { 0x02 };
     constexpr auto CustomPageSize = uint8_t { 0x08 };
     auto bytes = encodeLimits(type.limits);
+    if (type.sharing == Sharing::Shared)
+        bytes.front() |= SharedMemory;
     if (type.pageSizeLog2 == DefaultPageSizeLog2)
         return bytes;
     bytes.front() |= CustomPageSize;

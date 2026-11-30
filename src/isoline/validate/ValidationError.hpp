@@ -55,14 +55,17 @@ enum class ValidationErrorCode : uint8_t
     NonEmptyTagResultType,
     OperandStackLimitExceeded,
     UnsupportedInstruction,
+    SharedMemoryMustHaveMaximum,
+    UnsupportedSharedMemory,
 };
 
 /// The last ValidationErrorCode enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastValidationErrorCode = ValidationErrorCode::UnsupportedInstruction;
+inline constexpr auto LastValidationErrorCode = ValidationErrorCode::UnsupportedSharedMemory;
 
-/// The proposals whose instructions the decoder reads but validation refuses, with
-/// ValidationErrorCode::UnsupportedInstruction naming the proposal: no engine can run them yet, so a
-/// module using one must fail as an error, never reach an engine and end the process.
+/// The proposals whose instructions and types the decoder reads but validation refuses, with
+/// ValidationErrorCode::UnsupportedInstruction or UnsupportedSharedMemory naming the proposal: no engine
+/// can run them yet, so a module using one must fail as an error, never reach an engine or a store and end
+/// the process.
 ///
 /// Threads: narrowed by P21 Task 3 to a fallible lowering/instantiation refusal, removed by Tasks 9/12.
 inline constexpr auto UnvalidatedProposals = FeatureSet::none().with(Feature::Threads);
@@ -243,6 +246,15 @@ inline constexpr auto ValidationErrorTable = std::to_array<ValidationErrorRow>({
     // UnvalidatedProposals); the spec suite has no such error.
     { .code = ValidationErrorCode::UnsupportedInstruction,
       .specMessage = "unsupported instruction of proposal",
+      .detail = MessageDetail::Proposal,
+      .kind = ValidationErrorKind::Unsupported },
+    // Threads: a shared memory must declare its maximum; valid.ml's text.
+    { .code = ValidationErrorCode::SharedMemoryMustHaveMaximum,
+      .specMessage = "shared memory must have maximum" },
+    // Isoline's own: a shared memory, which no store holds yet (UnvalidatedProposals); the spec suite has
+    // no such error.
+    { .code = ValidationErrorCode::UnsupportedSharedMemory,
+      .specMessage = "unsupported shared memory of proposal",
       .detail = MessageDetail::Proposal,
       .kind = ValidationErrorKind::Unsupported },
 });

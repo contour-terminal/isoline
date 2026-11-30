@@ -656,6 +656,24 @@ TEST_CASE("ModuleWriter.pageSizeNotWritable")
     CHECK(compiled(written31) == largest);
 }
 
+TEST_CASE("ModuleWriter.writesSharedMemories")
+{
+    // The threads proposal's `shared` follows the limits and precedes a custom page size, so that a
+    // decoded shared memory is written as one, not silently as an unshared memory.
+    auto module = oneFunction({});
+    module.memories.push_back(isoline::binary::MemoryType { .limits = { .min = 1, .max = 2 },
+                                                            .sharing = isoline::binary::Sharing::Shared });
+    CHECK(written(decoded(encodeModule(module))).contains("(memory 1 2 shared)"));
+    module.memories.front() = isoline::binary::MemoryType {
+        .limits = { .min = 1, .max = 2, .addressType = isoline::binary::AddressType::I64 },
+        .pageSizeLog2 = 0,
+        .sharing = isoline::binary::Sharing::Shared,
+    };
+    CHECK(written(decoded(encodeModule(module))).contains("(memory i64 1 2 shared (pagesize 1))"));
+    module.memories.front().sharing = isoline::binary::Sharing::Unshared;
+    CHECK_FALSE(written(decoded(encodeModule(module))).contains("shared"));
+}
+
 TEST_CASE("ModuleWriter.namesAcrossScopes")
 {
     auto const local = [](uint32_t function, std::vector<NameAssoc> names) {

@@ -139,6 +139,8 @@ TEST_CASE("ErrorDetails.ValidationErrorCodeIsPinned", "[c-api]")
                     { 28, validate::ValidationErrorCode::NonEmptyTagResultType },
                     { 29, validate::ValidationErrorCode::OperandStackLimitExceeded },
                     { 30, validate::ValidationErrorCode::UnsupportedInstruction },
+                    { 31, validate::ValidationErrorCode::SharedMemoryMustHaveMaximum },
+                    { 32, validate::ValidationErrorCode::UnsupportedSharedMemory },
                 }));
 }
 
