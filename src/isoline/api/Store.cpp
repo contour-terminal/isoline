@@ -618,7 +618,8 @@ std::expected<void, GlobalAccessError> Store::setGlobal(Global const& global, Va
         return std::unexpected { GlobalAccessError::Immutable };
     if (!checkValue(value, instance.type.type))
         return std::unexpected { GlobalAccessError::ValueMismatch };
-    instance.assign(value);
+    // A null as its hierarchy's bottom, as every engine stores it.
+    instance.assign(runtime::normalizedNull(value, runtime::StoreKinds { &_runtime }));
     return {};
 }
 
@@ -660,7 +661,8 @@ std::expected<void, TableAccessError> Store::tableSet(Table const& table, uint64
     if (!checkValue(value, instance.type.element))
         return std::unexpected { TableAccessError::ValueMismatch };
     // A null as its hierarchy's bottom, as every engine stores it.
-    instance.elements()[static_cast<std::size_t>(index)] = runtime::normalizedNull(value);
+    instance.elements()[static_cast<std::size_t>(index)] =
+        runtime::normalizedNull(value, runtime::StoreKinds { &_runtime });
     return {};
 }
 

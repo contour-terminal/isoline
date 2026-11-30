@@ -153,7 +153,7 @@ InvocationResult invokeChecked(Store& store,
     if (!std::ranges::all_of(args, [](Value const& value) { return isStoredForm(value); }))
     {
         stored.assign(args.begin(), args.end());
-        normalizeNulls(stored);
+        normalizeNulls(stored, StoreKinds { &store });
         entryArgs = stored;
     }
     // Initializers run in order, so the record is read after the invocation, while the scope holds it.

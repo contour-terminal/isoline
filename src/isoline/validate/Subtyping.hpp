@@ -49,9 +49,9 @@ struct HeapRow
 /// the walk up from it through `above` to the top. A concrete type belongs to the hierarchy its
 /// composite kind names and walks up from that kind's heap (CompositeTopTable); two concrete types are
 /// subtypes when one is the other or declared below it (ITypeContext). A bottom's `above` is its top,
-/// never walked, as a bottom is decided by its rank. Concrete's bottom is its composite kind's
-/// (CompositeTopTable); the row names a function type's, which is what the runtime stores a concrete null
-/// as until the engines execute GC (P20 Task 11 passes the composite kind there).
+/// never walked, as a bottom is decided by its rank. Concrete's bottom is its composite kind's:
+/// the bottom column of the row of the heap CompositeTopTable names for that kind, which is where
+/// runtime::bottomOf() reads it; Concrete's own bottom cell names a function type's only to fill the column.
 inline constexpr auto HeapTable = std::to_array<HeapRow>({
     { .kind = binary::AbstractHeapType::Func,
       .top = binary::AbstractHeapType::Func,

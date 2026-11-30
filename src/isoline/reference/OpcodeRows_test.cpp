@@ -91,7 +91,12 @@ TEST_CASE("Opcode.everyRowDecodes")
         REQUIRE(instance.has_value());
         auto const function = store.moduleInstance(*instance).functions.at(1);
         auto args = std::vector<isoline::runtime::Value> {};
-        std::ranges::transform(fixture.params, std::back_inserter(args), isoline::runtime::defaultValue);
+        // The params name the module's types: a null of one is its composite kind's.
+        auto const kinds = isoline::runtime::SectionKinds { store.moduleInstance(*instance).module->types };
+        std::ranges::transform(
+            fixture.params, std::back_inserter(args), [&kinds](isoline::binary::ValueType const& type) {
+                return isoline::runtime::defaultValue(type, kinds);
+            });
         auto results = std::vector<isoline::runtime::Value>(fixture.results.size());
         // Its arguments are its params' defaults, so the call always enters and the row runs.
         CHECK(isoline::runtime::invokeChecked(store, interpreter, function, args, results).entry

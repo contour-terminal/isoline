@@ -343,7 +343,10 @@ namespace
             _values.resize(_values.size() - static_cast<std::size_t>(paramCount));
             // A reference local starts as the null of its hierarchy, its bottom, as ref.null's (nullOf()).
             for (auto const& run: code.locals)
-                _locals.insert(_locals.end(), run.count, runtime::defaultValue(run.type));
+                _locals.insert(
+                    _locals.end(),
+                    run.count,
+                    runtime::defaultValue(run.type, runtime::SectionKinds { owner.module->types }));
             _frames.push_back(Frame { .instance = &owner,
                                       .instanceAddress = function.moduleInstance,
                                       .code = &code,
@@ -1129,7 +1132,7 @@ namespace
                 case Opcode::DataDrop: instance().data.at(instruction.a).reset(); return {};
 
                 // References
-                case Opcode::RefNull: push(nullOf(instruction)); return {};
+                case Opcode::RefNull: push(nullOf(instruction, instance().module->types)); return {};
                 case Opcode::RefIsNull: push(I32 { popRef().kind == RefKind::Null ? 1U : 0U }); return {};
                 case Opcode::RefFunc: push(functionReference(instance(), instruction.a)); return {};
                 case Opcode::RefAsNonNull:

@@ -951,7 +951,9 @@ TEST_CASE("Instantiate.i64DataOffset")
 
 TEST_CASE("Value.defaults")
 {
-    using isoline::runtime::defaultValue;
+    auto const defaultValue = [](isoline::binary::ValueType const& type) {
+        return isoline::runtime::defaultValue(type, isoline::runtime::AbstractHeapsOnly {});
+    };
     CHECK(defaultValue(isoline::binary::I32) == Value { I32 {} });
     CHECK(defaultValue(isoline::binary::F64) == Value { isoline::runtime::F64 {} });
     CHECK(defaultValue(isoline::binary::V128) == Value { isoline::runtime::V128 {} });

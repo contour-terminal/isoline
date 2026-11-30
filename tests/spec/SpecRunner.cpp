@@ -1173,7 +1173,7 @@ namespace
             auto const& type = _store.functionType(target->address);
             auto results = std::vector<Value> {};
             for (auto const& resultType: type.results)
-                results.push_back(runtime::defaultValue(resultType));
+                results.push_back(runtime::defaultValue(resultType, runtime::StoreKinds { &_store }));
             auto const invoked =
                 runtime::invokeChecked(_store, *_executor, target->address, action.args, results);
             if (invoked.entry == runtime::Entry::Refused)

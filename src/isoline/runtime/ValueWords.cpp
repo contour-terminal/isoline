@@ -48,8 +48,10 @@ void encodeWords(Value const& value, std::span<uint64_t, 2> words) noexcept
         words[1] = vector->lanes[1];
         return;
     }
-    // A null as its hierarchy's bottom, the one form every engine stores (normalizedNull()).
-    auto const reference = normalizedNull(std::get<Ref>(value));
+    // A null as its hierarchy's bottom, the one form every engine stores (normalizedNull()). A null naming a
+    // concrete type needs its composite kind to find that bottom, so it is normalized where a value enters,
+    // never here (checked).
+    auto const reference = normalizedNull(std::get<Ref>(value), AbstractHeapsOnly {});
     words[0] = tagOf(reference);
     words[1] = reference.address;
 }

@@ -31,7 +31,9 @@ std::expected<void, Abrupt> callHostFunction(Store& store,
         return std::unexpected { Abrupt { charged.error() } };
     for (auto const& arg: args)
         store.markEscaped(arg);
-    std::ranges::transform(type.results, results.begin(), defaultValue);
+    std::ranges::transform(type.results, results.begin(), [&store](binary::ValueType const& result) {
+        return defaultValue(result, StoreKinds { &store });
+    });
     auto const done = [&] {
         auto const scope = HostCallScope { store };
         auto context = HostContext { store, executor, caller };
@@ -43,7 +45,7 @@ std::expected<void, Abrupt> callHostFunction(Store& store,
     // A host's null result enters as its hierarchy's bottom, as every engine stores it: checked first, so
     // its heap is one checkValues() accepts.
     if (done)
-        normalizeNulls(results);
+        normalizeNulls(results, StoreKinds { &store });
     return done;
 }
 

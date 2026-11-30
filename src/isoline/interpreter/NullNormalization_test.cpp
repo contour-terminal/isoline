@@ -21,7 +21,7 @@
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
 
-// Every null is stored as its hierarchy's bottom, nofunc, noextern or noexn with type index 0, on every
+// Every null is stored as its hierarchy's bottom, nofunc, noextern, noexn or none with type index 0, on every
 // engine: whatever made it (ref.null of any heap, a default, table.grow and table.fill, a host, an exception
 // payload) and whichever path carried it (a block parameter, select, a local, a call, a table, a global, the
 // host boundary). ref.null nofunc and noextern are GC's encodings, which no module here may use yet.
@@ -419,8 +419,6 @@ TEST_CASE("HostBoundary.hostNullIsNormalized")
     auto const global =
         store.addGlobal(GlobalType { .type = binary::FuncRef, .mutability = Mutability::Var }, HostNull);
     CHECK(isBottomNull(store.global(global).value(), AbstractHeapType::NoFunc));
-    store.global(global).assign(HostNull);
-    CHECK(isBottomNull(store.global(global).value(), AbstractHeapType::NoFunc));
     auto const exception = store.addException(harness.instance().tags.at(0), { HostNull });
     REQUIRE(exception.has_value());
     CHECK(isBottomNull(store.exception(*exception).payload.front(), AbstractHeapType::NoFunc));
@@ -460,4 +458,170 @@ TEST_CASE("HostBoundary.hostCalleeSeesTheBottom")
     REQUIRE(seen.size() == 2);
     for (auto const& value: seen)
         CHECK(isBottomNull(value, AbstractHeapType::NoFunc));
+}
+
+namespace
+{
+
+/// anyref: a nullable reference to anything of any's hierarchy.
+inline constexpr auto AnyRef = binary::ValueType { .kind = binary::ValueKind::Ref,
+                                                   .nullable = Nullable::Yes,
+                                                   .heap = { .kind = AbstractHeapType::Any } };
+
+/// The types of structNullModule(), by index.
+enum class GcTypeIndex : uint8_t
+{
+    Struct,         ///< (struct): the concrete type of the nulls made.
+    Array,          ///< (array (mut i8))
+    ReturnsAnyRef,  ///< [] -> [anyref]
+    AnyRefToAnyRef, ///< [anyref] -> [anyref]: the host identity's.
+    TakesStruct,    ///< [(ref null $struct)] -> []: the tag's.
+    ReturnsStruct,  ///< [] -> [(ref null $struct)]
+};
+
+/// The functions of structNullModule(), by index: the imported host identity is 0, the imported host
+/// function that makes a null of the struct type up is 1.
+enum class GcFunctionIndex : uint8_t
+{
+    HostIdentity,
+    HostStructNull,
+    ThrowCaught,
+    HostRoundTrip,
+    DefaultedLocal,
+    DefaultedTableElement,
+    ArrayNull,
+    GlobalRoundTrip,
+    HostResult,
+};
+
+/// The index of @p type in structNullModule()'s type section.
+[[nodiscard]] constexpr uint8_t indexOf(GcTypeIndex type) noexcept
+{
+    return std::to_underlying(type);
+}
+
+/// The index of @p function in structNullModule()'s function index space.
+[[nodiscard]] constexpr uint8_t indexOf(GcFunctionIndex function) noexcept
+{
+    return std::to_underlying(function);
+}
+
+/// ref.null of the module's type @p index.
+[[nodiscard]] Bytes refNullOf(GcTypeIndex index)
+{
+    return { 0xD0, indexOf(index) };
+}
+
+/// A module whose functions, by GcFunctionIndex, each return a null of a struct or an array type, made or
+/// carried one way: none of them a GC instruction, so every engine runs them today.
+///
+/// Table 0 is of (ref null $struct), one element. Global 0 is an immutable (ref null $struct), global 1 a
+/// mutable anyref, both null. Tag 0 takes a (ref null $struct). The host imports are an identity of anyref
+/// and a function that returns a null naming the struct type's TypeId.
+[[nodiscard]] ModuleBuilder structNullModule()
+{
+    auto module = ModuleBuilder {};
+    module.typeEntry({ 0x5F, 0x00 });
+    module.typeEntry({ 0x5E, 0x78, 0x01 });
+    module.type(FuncType { .params = {}, .results = { AnyRef } });
+    module.type(FuncType { .params = { AnyRef }, .results = { AnyRef } });
+    auto const structType = binary::concreteRef(indexOf(GcTypeIndex::Struct), Nullable::Yes);
+    module.type(FuncType { .params = { structType }, .results = {} });
+    module.type(FuncType { .params = {}, .results = { structType } });
+    module.importFunction("env", "identity", indexOf(GcTypeIndex::AnyRefToAnyRef));
+    module.importFunction("env", "structNull", indexOf(GcTypeIndex::ReturnsAnyRef));
+    module.table(TableType { .element = structType, .limits = { .min = 1, .max = 1 } });
+    module.global(GlobalType { .type = structType, .mutability = Mutability::Const },
+                  refNullOf(GcTypeIndex::Struct));
+    module.global(GlobalType { .type = AnyRef, .mutability = Mutability::Var }, { 0xD0, 0x6E });
+    module.tag(indexOf(GcTypeIndex::TakesStruct));
+    module.exportEntity("structNull", binary::ExternKind::Global, 0);
+    module.exportEntity("any", binary::ExternKind::Global, 1);
+
+    // block (result (ref null $struct)) { try_table catch 0 0 { throw 0 of ref.null $struct } unreachable }
+    module.function(indexOf(GcTypeIndex::ReturnsStruct),
+                    {},
+                    code({ { 0x02 },
+                           encodeValueType(structType),
+                           { 0x1F, 0x40, 0x01, 0x00, 0x00, 0x00 },
+                           refNullOf(GcTypeIndex::Struct),
+                           { 0x08, 0x00, 0x0B, 0x00, 0x0B } }));
+    module.function(
+        indexOf(GcTypeIndex::ReturnsAnyRef),
+        {},
+        code({ refNullOf(GcTypeIndex::Struct), { 0x10, indexOf(GcFunctionIndex::HostIdentity) } }));
+    module.function(indexOf(GcTypeIndex::ReturnsStruct), { structType }, localGet(0));
+    module.function(indexOf(GcTypeIndex::ReturnsStruct), {}, code({ i32Const(0), { 0x25, 0x00 } }));
+    module.function(indexOf(GcTypeIndex::ReturnsAnyRef), {}, refNullOf(GcTypeIndex::Array));
+    // global.set 1 (global.get 0), then global.get 1.
+    module.function(indexOf(GcTypeIndex::ReturnsAnyRef), {}, { 0x23, 0x00, 0x24, 0x01, 0x23, 0x01 });
+    module.function(
+        indexOf(GcTypeIndex::ReturnsAnyRef), {}, { 0x10, indexOf(GcFunctionIndex::HostStructNull) });
+    return module;
+}
+
+} // namespace
+
+TEST_CASE("NullNormalization.structAndArrayNullsAreNone")
+{
+    // A struct or an array type's null is none on every engine, its composite kind's bottom: ref.null of the
+    // type, a defaulted local or table element, a global, an exception payload a try_table catches, and
+    // what crosses the host boundary both ways, from the guest and from a host that names the type.
+    auto const engine = referenceAndInterpreterOfEachDispatch();
+    auto seen = std::vector<Value> {};
+    // A null naming the struct type by its TypeId, as a host may make it up; known once instantiated.
+    auto hostNull = Ref {};
+    auto const imports = [&seen, &hostNull](Store& store) {
+        auto const identity = store.addHostFunction(
+            FuncType { .params = { AnyRef }, .results = { AnyRef } },
+            makeHostFunction([&seen](HostContext&,
+                                     std::span<Value const> args,
+                                     std::span<Value> results) noexcept -> std::expected<void, Abrupt> {
+                seen.push_back(args.front());
+                results.front() = args.front();
+                return {};
+            }));
+        auto const structNull = store.addHostFunction(
+            FuncType { .params = {}, .results = { AnyRef } },
+            makeHostFunction([&hostNull](HostContext&,
+                                         std::span<Value const>,
+                                         std::span<Value> results) noexcept -> std::expected<void, Abrupt> {
+                results.front() = hostNull;
+                return {};
+            }));
+        REQUIRE(identity.has_value());
+        REQUIRE(structNull.has_value());
+        return std::vector { ExternValue { .kind = binary::ExternKind::Func, .address = *identity },
+                             ExternValue { .kind = binary::ExternKind::Func, .address = *structNull } };
+    };
+    auto harness = Harness { structNullModule(), engine, imports };
+    auto const& instance = harness.instance();
+    hostNull = Ref { .kind = RefKind::Null,
+                     .heap = { .kind = AbstractHeapType::Concrete,
+                               .typeIndex = instance.types.at(indexOf(GcTypeIndex::Struct)) },
+                     .address = 0 };
+    for (auto const function: { GcFunctionIndex::ThrowCaught,
+                                GcFunctionIndex::HostRoundTrip,
+                                GcFunctionIndex::DefaultedLocal,
+                                GcFunctionIndex::DefaultedTableElement,
+                                GcFunctionIndex::ArrayNull,
+                                GcFunctionIndex::GlobalRoundTrip,
+                                GcFunctionIndex::HostResult })
+    {
+        CAPTURE(std::to_underlying(function));
+        CHECK(isBottomNull(harness.result(indexOf(function)), AbstractHeapType::None));
+    }
+    CHECK(harness.store().global(instance.globals.at(0)).cell == bottomCell(AbstractHeapType::None));
+    CHECK(isBottomNull(harness.store().table(instance.tables.at(0)).elements()[0], AbstractHeapType::None));
+
+    // A host's null naming the struct type by its TypeId enters as none: a host function's result (above),
+    // an argument the host calls the identity with directly, and an exception payload.
+    CHECK(isBottomNull(harness.result(indexOf(GcFunctionIndex::HostIdentity), { hostNull }),
+                       AbstractHeapType::None));
+    REQUIRE_FALSE(seen.empty());
+    for (auto const& value: seen)
+        CHECK(isBottomNull(value, AbstractHeapType::None));
+    auto const exception = harness.store().addException(instance.tags.at(0), { hostNull });
+    REQUIRE(exception.has_value());
+    CHECK(isBottomNull(harness.store().exception(*exception).payload.front(), AbstractHeapType::None));
 }

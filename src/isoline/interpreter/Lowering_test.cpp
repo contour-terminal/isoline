@@ -613,6 +613,10 @@ TEST_CASE("Lowering.refLocalsStartAsTheirBottom")
                                                        binary::F64 },
                                                      {})));
     auto const& runs = module->functions()[0].localInit;
+    // Type 0, the one concrete type named, is the function's.
+    auto const kinds = [](uint32_t) noexcept {
+        return binary::CompositeKind::Func;
+    };
     // Adjacent locals that start alike share a run; each reference hierarchy its own, so a concrete function
     // type's nulls and funcref's are one run of nofunc.
     auto const expected = std::to_array<std::tuple<uint32_t, uint32_t, LocalInit, ValueType>>({
@@ -632,11 +636,11 @@ TEST_CASE("Lowering.refLocalsStartAsTheirBottom")
         if (kind == LocalInit::Null)
         {
             // A run's heap is its locals' bottom, and its null that bottom's.
-            CHECK(runs[index].heap == runtime::bottomOf(type.heap));
+            CHECK(runs[index].heap == runtime::bottomOf(type.heap, kinds));
             auto const value = isoline::interpreter::loadValue(type, nullSlots(runs[index].heap));
             CHECK(value
                   == runtime::Value { runtime::Ref { .kind = runtime::RefKind::Null,
-                                                     .heap = runtime::bottomOf(type.heap) } });
+                                                     .heap = runtime::bottomOf(type.heap, kinds) } });
         }
     }
 }

@@ -105,14 +105,19 @@ inline constexpr auto EngineRowTable = std::to_array<EngineRow>({
 }
 
 /// Skips the case on @p row when its engine cannot be constructed with @p needed (the compiled engine defers
-/// exception handling, SIMD, tail calls, typed function references and wide arithmetic to P5b): what a case
-/// whose modules use one of them calls first.
+/// exception handling, SIMD, tail calls, typed function references and wide arithmetic to P5b, and garbage
+/// collection to P20b): what a case whose modules use one of them calls first.
 /// @param row The row.
 /// @param needed The features the case's modules use.
 inline void skipUnlessWithin(EngineRow const& row, FeatureSet needed)
 {
-    if (!row.widest.includes(needed))
-        SKIP(std::string { row.name } + " defers a feature the case's modules use (P5b)");
+    if (row.widest.includes(needed))
+        return;
+    auto const deferred = std::ranges::find_if(compiler::CompilerFeatureTable, [&](auto const& feature) {
+        return needed.has(feature.feature) && !row.widest.has(feature.feature);
+    });
+    SKIP(std::string { row.name } + " defers a feature the case's modules use ("
+         + std::string { deferred->plan } + ")");
 }
 
 namespace contract

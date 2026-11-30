@@ -410,7 +410,8 @@ namespace
             for (auto const& table: module().tables)
             {
                 auto const type = storeForm(table.type);
-                auto const address = _store.addTable(type, nullReference(type.element.heap));
+                auto const address = _store.addTable(
+                    type, nullReference(table.type.element.heap, SectionKinds { module().types }));
                 if (!address)
                     return std::unexpected { instantiationError(address.error()) };
                 pending.tables.push_back(*address);

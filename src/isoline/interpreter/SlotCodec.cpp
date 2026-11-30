@@ -47,7 +47,7 @@ void storeReference(runtime::Ref const& reference, std::span<Slot, 2> slots) noe
 std::array<Slot, 2> nullSlots(binary::HeapType heap) noexcept
 {
     auto slots = std::array<Slot, 2> {};
-    runtime::encodeWords(runtime::nullReference(heap), slots);
+    runtime::encodeWords(runtime::nullReference(heap, runtime::AbstractHeapsOnly {}), slots);
     return slots;
 }
 

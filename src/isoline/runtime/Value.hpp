@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <core/Assert.hpp>
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -97,10 +99,10 @@ inline constexpr auto LastRefKind = RefKind::Exn;
 
 /// A reference value.
 ///
-/// Every engine stores a null as the bottom of its hierarchy (bottomOf()): nofunc, noextern or noexn, with
-/// type index 0. A null's static type is erased at run time, so nothing but its hierarchy is kept of it, and
-/// a non-null reference's heap depends only on its kind: a reference is the same value whichever path made
-/// it.
+/// Every engine stores a null as the bottom of its hierarchy (bottomOf()): nofunc, noextern, noexn or none,
+/// with type index 0. A null's static type is erased at run time, so nothing but its hierarchy is kept of it,
+/// and a non-null reference's heap depends only on its kind: a reference is the same value whichever path
+/// made it.
 struct Ref
 {
     RefKind kind = RefKind::Null; ///< What it refers to.
@@ -110,46 +112,92 @@ struct Ref
     bool operator==(Ref const&) const = default;
 };
 
-/// The bottom of @p heap's hierarchy (validate::HeapTable's bottom column): the heap a null of @p heap is
-/// stored as.
+/// Looks up the composite kind of the concrete type an index names: a module's type section by type index
+/// (SectionKinds), or a store's interned types by TypeId (StoreKinds in Store.hpp). It is what the bottom of
+/// a concrete type's hierarchy needs (bottomOf()), and only that.
+template <typename Lookup>
+concept CompositeKindLookup = std::is_nothrow_invocable_r_v<binary::CompositeKind, Lookup const&, uint32_t>;
+
+/// The composite kinds of a module's type section, by type index: the lookup for heaps in module form.
+struct SectionKinds
+{
+    std::span<binary::SubType const> types; ///< The type section.
+
+    /// The composite kind of type @p index. Precondition (checked): the section holds it.
+    /// @param index A type index.
+    /// @return Its kind.
+    [[nodiscard]] binary::CompositeKind operator()(uint32_t index) const noexcept
+    {
+        Require(index < types.size());
+        return binary::compositeKindOf(types[index].composite);
+    }
+};
+
+/// The lookup for heaps that name no concrete type: a null's stored bottom, or a heap a caller has
+/// established is abstract. Asked for a composite kind, it is a contract violation.
+struct AbstractHeapsOnly
+{
+    /// Never called (checked).
+    /// @return Nothing; it does not return.
+    [[nodiscard]] binary::CompositeKind operator()(uint32_t /*index*/) const noexcept
+    {
+        Require(false);
+        return binary::CompositeKind::Func;
+    }
+};
+
+/// The bottom of @p heap's hierarchy: validate::HeapTable's bottom column, read at @p heap's own row, or for
+/// a concrete type at the row of the abstract heap its composite kind lies below (CompositeTopTable): the
+/// heap a null of @p heap is stored as.
 ///
 /// A heap no enumerator names, which a host may claim, is given back as it is: checkValues() refuses it.
 /// @param heap Any heap.
-/// @return NoFunc, NoExtern or NoExn with type index 0; bot for bot, which belongs to no hierarchy; and
-///         @p heap itself when no enumerator names its kind.
-[[nodiscard]] constexpr binary::HeapType bottomOf(binary::HeapType heap) noexcept
+/// @param kinds What a concrete @p heap's type index names; asked only for a concrete heap.
+/// @return NoFunc, NoExtern, NoExn or None with type index 0; bot for bot, which belongs to no hierarchy;
+///         and @p heap itself when no enumerator names its kind.
+template <CompositeKindLookup Kinds>
+[[nodiscard]] constexpr binary::HeapType bottomOf(binary::HeapType heap, Kinds const& kinds) noexcept
 {
-    auto const index = static_cast<std::size_t>(heap.kind);
-    if (index >= validate::HeapTable.size())
+    if (static_cast<std::size_t>(heap.kind) >= validate::HeapTable.size())
         return heap;
-    return binary::HeapType { .kind = validate::HeapTable[index].bottom, .typeIndex = 0 };
+    auto const row = heap.kind == binary::AbstractHeapType::Concrete
+                         ? validate::compositeTopRow(kinds(heap.typeIndex)).heap
+                         : heap.kind;
+    return binary::HeapType { .kind = validate::heapRow(row).bottom, .typeIndex = 0 };
 }
 
 /// The null reference of @p heap's hierarchy, as every engine stores it: its heap the bottom (bottomOf()).
 /// @param heap Any heap of the hierarchy, as a type names it.
+/// @param kinds What a concrete @p heap's type index names.
 /// @return The null reference.
-[[nodiscard]] constexpr Ref nullReference(binary::HeapType heap) noexcept
+template <CompositeKindLookup Kinds>
+[[nodiscard]] constexpr Ref nullReference(binary::HeapType heap, Kinds const& kinds) noexcept
 {
-    return Ref { .kind = RefKind::Null, .heap = bottomOf(heap), .address = 0 };
+    return Ref { .kind = RefKind::Null, .heap = bottomOf(heap, kinds), .address = 0 };
 }
 
 /// Whether @p reference is in the form every engine stores: not null, or the null of its hierarchy's bottom
-/// with type index 0 and address 0 (nullReference()).
+/// with type index 0 and address 0 (nullReference()). A null naming a concrete type never is.
 /// @param reference Any reference.
 /// @return Whether it is stored as it is.
 [[nodiscard]] constexpr bool isStoredForm(Ref const& reference) noexcept
 {
-    return reference.kind != RefKind::Null || reference == nullReference(reference.heap);
+    if (reference.kind != RefKind::Null)
+        return true;
+    return reference.heap.kind != binary::AbstractHeapType::Concrete
+           && reference == nullReference(reference.heap, AbstractHeapsOnly {});
 }
 
 /// @p reference as every engine stores it: a null as its hierarchy's bottom (nullReference()), anything else
 /// as it is. What a reference from a host becomes on entry.
 /// @param reference Any reference.
+/// @param kinds What a concrete heap of a null @p reference names.
 /// @return Its stored form.
-[[nodiscard]] constexpr Ref normalizedNull(Ref const& reference) noexcept
+template <CompositeKindLookup Kinds>
+[[nodiscard]] constexpr Ref normalizedNull(Ref const& reference, Kinds const& kinds) noexcept
 {
     if (reference.kind == RefKind::Null)
-        return nullReference(reference.heap);
+        return nullReference(reference.heap, kinds);
     return reference;
 }
 
@@ -196,8 +244,10 @@ using Value = std::variant<I32, I64, F32, F64, V128, Ref>;
 /// The value a local or a table slot of @p type starts with: zero, or the null reference of its hierarchy
 /// (nullReference()).
 /// @param type The value's type.
+/// @param kinds What a concrete heap of @p type names.
 /// @return Its default value.
-[[nodiscard]] constexpr Value defaultValue(binary::ValueType const& type) noexcept
+template <CompositeKindLookup Kinds>
+[[nodiscard]] constexpr Value defaultValue(binary::ValueType const& type, Kinds const& kinds) noexcept
 {
     switch (type.kind)
     {
@@ -208,7 +258,7 @@ using Value = std::variant<I32, I64, F32, F64, V128, Ref>;
         case binary::ValueKind::V128: return V128 {};
         case binary::ValueKind::Ref: break;
     }
-    return nullReference(type.heap);
+    return nullReference(type.heap, kinds);
 }
 
 /// Whether @p value is in the form every engine stores: a number or a vector, or a reference isStoredForm()
@@ -221,14 +271,28 @@ using Value = std::variant<I32, I64, F32, F64, V128, Ref>;
     return reference == nullptr || isStoredForm(*reference);
 }
 
+/// @p value as every engine stores it: a null reference as its hierarchy's bottom (normalizedNull()),
+/// anything else as it is.
+/// @param value Any value.
+/// @param kinds What a concrete heap of a null @p value names.
+/// @return Its stored form.
+template <CompositeKindLookup Kinds>
+[[nodiscard]] constexpr Value normalizedNull(Value const& value, Kinds const& kinds) noexcept
+{
+    auto const* const reference = std::get_if<Ref>(&value);
+    return reference == nullptr ? value : Value { normalizedNull(*reference, kinds) };
+}
+
 /// Makes every null reference of @p values its hierarchy's bottom (normalizedNull()), in place: what values
 /// from a host become on entry, once checkValues() accepted them.
 /// @param values Any values.
-constexpr void normalizeNulls(std::span<Value> values) noexcept
+/// @param kinds What a concrete heap of a null among @p values names.
+template <CompositeKindLookup Kinds>
+constexpr void normalizeNulls(std::span<Value> values, Kinds const& kinds) noexcept
 {
     for (auto& value: values)
         if (auto* const reference = std::get_if<Ref>(&value))
-            *reference = normalizedNull(*reference);
+            *reference = normalizedNull(*reference, kinds);
 }
 
 } // namespace isoline::runtime

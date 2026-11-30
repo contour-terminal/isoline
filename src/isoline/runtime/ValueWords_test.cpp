@@ -16,9 +16,12 @@
 
 using isoline::binary::AbstractHeapType;
 using isoline::binary::HeapType;
+using isoline::runtime::AbstractHeapsOnly;
 using isoline::runtime::bottomOf;
 using isoline::runtime::decodeValue;
 using isoline::runtime::encodeValue;
+using isoline::runtime::isStoredForm;
+using isoline::runtime::normalizedNull;
 using isoline::runtime::RawValue;
 using isoline::runtime::Ref;
 using isoline::runtime::RefKind;
@@ -47,15 +50,18 @@ constexpr auto TypeIndices = std::to_array<uint32_t>({ 0, 3, 0xFFFF'FFFF });
 
 TEST_CASE("ValueWords.nullDecodesAsTheBottom")
 {
-    // A null of any heap encodes as its hierarchy's bottom (validate::HeapTable's bottom column), with type
-    // index 0 and address 0, and those words decode as that bottom's null: encodeWords() is the one point
-    // that normalizes, decodeWords() only reads the stored form back.
+    // A null of any abstract heap encodes as its hierarchy's bottom (validate::HeapTable's bottom column),
+    // with type index 0 and address 0, and those words decode as that bottom's null: encodeWords()
+    // normalizes, decodeWords() only reads the stored form back. A concrete null is normalized where it
+    // enters, with its composite kind (ValueWords.concreteNullTakesItsCompositeKindsBottom).
     for (auto const& row: isoline::validate::HeapTable)
         for (auto const typeIndex: TypeIndices)
         {
+            if (row.kind == AbstractHeapType::Concrete)
+                continue;
             auto const heap = HeapType { .kind = row.kind, .typeIndex = typeIndex };
             CAPTURE(std::to_underlying(row.kind), typeIndex);
-            CHECK(bottomOf(heap) == HeapType { .kind = row.bottom, .typeIndex = 0 });
+            CHECK(bottomOf(heap, AbstractHeapsOnly {}) == HeapType { .kind = row.bottom, .typeIndex = 0 });
             auto const typed = Ref { .kind = RefKind::Null, .heap = heap, .address = 0 };
             auto const raw = encodeValue(typed);
             CHECK(raw == RawValue { .words = { nullTag({ .kind = row.bottom }), 0 } });
@@ -87,7 +93,33 @@ TEST_CASE("ValueWords.unknownHeapIsKeptForTheCheck")
 {
     // A heap no enumerator names is given back as it is, for checkValues() to refuse.
     auto const unknown = HeapType { .kind = static_cast<AbstractHeapType>(0xFF), .typeIndex = 5 };
-    CHECK(bottomOf(unknown) == unknown);
+    CHECK(bottomOf(unknown, AbstractHeapsOnly {}) == unknown);
+}
+
+TEST_CASE("ValueWords.concreteNullTakesItsCompositeKindsBottom")
+{
+    // A concrete type's null is its composite kind's: nofunc below a function type, none below a struct or
+    // an array type, whatever its type index; it is never stored naming the type.
+    using isoline::binary::CompositeKind;
+    auto const expected = std::to_array<std::pair<CompositeKind, AbstractHeapType>>({
+        { CompositeKind::Func, AbstractHeapType::NoFunc },
+        { CompositeKind::Struct, AbstractHeapType::None },
+        { CompositeKind::Array, AbstractHeapType::None },
+    });
+    for (auto const& [composite, bottom]: expected)
+        for (auto const typeIndex: TypeIndices)
+        {
+            CAPTURE(std::to_underlying(composite), typeIndex);
+            auto const kinds = [composite](uint32_t) noexcept {
+                return composite;
+            };
+            auto const heap = HeapType { .kind = AbstractHeapType::Concrete, .typeIndex = typeIndex };
+            CHECK(bottomOf(heap, kinds) == HeapType { .kind = bottom, .typeIndex = 0 });
+            auto const typed = Ref { .kind = RefKind::Null, .heap = heap, .address = 0 };
+            CHECK_FALSE(isStoredForm(typed));
+            CHECK(normalizedNull(typed, kinds) == nullOf(bottom));
+            CHECK(isStoredForm(normalizedNull(typed, kinds)));
+        }
 }
 
 // The contract test below ends the process at a failed precondition, so it is hidden from the unit run:

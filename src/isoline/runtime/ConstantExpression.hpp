@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 
 #include <isoline/binary/Module.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -22,8 +23,10 @@ namespace isoline::runtime
 /// The null reference ref.null @p instruction pushes: the null of its heap's hierarchy, stored as the
 /// hierarchy's bottom (nullReference()), so it names no type index, of the module or of the store.
 /// @param instruction A ref.null.
+/// @param types The type section of the module whose code holds @p instruction: what a concrete heap names.
 /// @return The null of its heap's hierarchy.
-[[nodiscard]] Value nullOf(binary::Instruction const& instruction) noexcept;
+[[nodiscard]] Value nullOf(binary::Instruction const& instruction,
+                           std::span<binary::SubType const> types) noexcept;
 
 /// The reference ref.func pushes for function @p index of @p instance.
 /// @param instance The instance.

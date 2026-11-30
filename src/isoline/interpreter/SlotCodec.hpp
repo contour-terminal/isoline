@@ -104,7 +104,7 @@ void storeReference(runtime::Ref const& reference, std::span<Slot, 2> slots) noe
 ///
 /// The bottom names no type index, so lowered code, which every instance of a module in every store shares,
 /// holds it as it is: no instance maps it.
-/// @param heap Any heap of the null's hierarchy; lowering passes the bottom.
+/// @param heap Any abstract heap of the null's hierarchy (checked); lowering passes the bottom.
 /// @return The null reference's two slots.
 [[nodiscard]] std::array<Slot, 2> nullSlots(binary::HeapType heap) noexcept;
 

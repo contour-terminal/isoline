@@ -107,8 +107,7 @@ namespace
                     return std::unexpected { Refusal::HostMemory };
                 try
                 {
-                    // A host's null fills as its hierarchy's bottom, as every engine stores it.
-                    elements.resize(static_cast<std::size_t>(units), normalizedNull(fill));
+                    elements.resize(static_cast<std::size_t>(units), fill);
                 }
                 catch (std::bad_alloc const&)
                 {
@@ -487,10 +486,11 @@ std::expected<TableAddr, AllocationError> Store::addTable(binary::TableType type
     // Charged to a copy of the total, committed once the table is recorded, so that an append that
     // throws leaves no charge behind.
     auto total = _tableElements;
+    // A host's null fills as its hierarchy's bottom, as every engine stores it.
     return growElements(elements,
                         type.limits.min,
                         slotLimit(type),
-                        init,
+                        normalizedNull(init, StoreKinds { this }),
                         Budget { .total = total, .limit = _limits.maxTableElements, .unitCost = 1 })
         .transform_error(
             [](Refusal refusal) { return allocationError(refusal, ExternKind::Table, Limit::TableElements); })
@@ -553,8 +553,9 @@ GlobalAddr Store::addGlobal(binary::GlobalType type, Value value)
 {
     requireUnobserved();
     // Through assign(), whose check that the value is of the type's kind is the precondition.
+    // A host's null enters as its hierarchy's bottom, as every engine stores it.
     auto global = GlobalInstance { .type = type, .cell = {} };
-    global.assign(value);
+    global.assign(normalizedNull(value, StoreKinds { this }));
     return append(_globals, global);
 }
 
@@ -575,7 +576,7 @@ std::expected<ExnAddr, Trap> Store::addException(TagAddr tag, std::vector<Value>
     // what a handler pushes is read by the tag's params, and no forged funcref or exnref may enter.
     Require(checkValues(*this, payload, type(_tags[tag].typeId).params).has_value());
     // A host's null enters as its hierarchy's bottom, as every engine stores it.
-    normalizeNulls(payload);
+    normalizeNulls(payload, StoreKinds { this });
     if (!exceptionFits(payload.size()))
     {
         // A host function's locals are no roots: under one, the caps hold as they are.
@@ -1004,7 +1005,7 @@ std::expected<uint64_t, Refusal> Store::growTable(TableAddr address, uint64_t de
         growElements(instance._elements,
                      delta,
                      slotLimit(instance.type),
-                     init,
+                     normalizedNull(init, StoreKinds { this }),
                      Budget { .total = _tableElements, .limit = _limits.maxTableElements, .unitCost = 1 })
             .transform([oldSize] { return oldSize; });
     // A refused grow leaves the slots as they were; the view is refreshed whatever the outcome, from

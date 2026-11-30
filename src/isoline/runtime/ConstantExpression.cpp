@@ -118,9 +118,9 @@ std::optional<Value> constantOf(binary::Module const& module, binary::Instructio
     }
 }
 
-Value nullOf(binary::Instruction const& instruction) noexcept
+Value nullOf(binary::Instruction const& instruction, std::span<binary::SubType const> types) noexcept
 {
-    return nullReference(instruction.type.heap);
+    return nullReference(instruction.type.heap, SectionKinds { types });
 }
 
 Value functionReference(ModuleInstance const& instance, uint32_t index)
@@ -150,7 +150,7 @@ Value evaluateConstantExpression(Store const& store,
             case Opcode::GlobalGet:
                 stack.push_back(store.global(instance.globals.at(instruction.a)).value());
                 break;
-            case Opcode::RefNull: stack.push_back(nullOf(instruction)); break;
+            case Opcode::RefNull: stack.push_back(nullOf(instruction, instance.module->types)); break;
             case Opcode::RefFunc: stack.push_back(functionReference(instance, instruction.a)); break;
             default: applyArithmetic(instruction.opcode, stack); break;
         }

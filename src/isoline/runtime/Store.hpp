@@ -1201,6 +1201,21 @@ class StoreTypeContext final: public validate::ITypeContext
     std::span<binary::CompositeKind const> _pending;
 };
 
+/// The composite kinds of a store's interned types, by TypeId: the CompositeKindLookup for heaps in store
+/// form.
+struct StoreKinds
+{
+    Store const* store; ///< The store; must outlive this.
+
+    /// The composite kind of the type with TypeId @p id. Precondition (checked): it is interned.
+    /// @param id A TypeId.
+    /// @return Its kind.
+    [[nodiscard]] binary::CompositeKind operator()(TypeId id) const noexcept
+    {
+        return binary::compositeKindOf(store->subType(id).composite);
+    }
+};
+
 /// Scopes the store's growth record to one invocation: it saves the record, starts an empty one, and
 /// restores the saved one when it ends, so that a nested call's refused grows never leak into its
 /// caller's record and the caller's first refusal survives the nested call.

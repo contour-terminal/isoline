@@ -320,6 +320,36 @@ TEST_CASE("Externs.setImmutableGlobalRefused", "[api]")
     CHECK(type.mutability == Mutability::Const);
 }
 
+TEST_CASE("Externs.structNullGlobalWritesBackIntoAnyRef", "[api]")
+{
+    // An exported (ref null $struct) global's null is any's hierarchy's (none), so the embedder may write it
+    // into an anyref global, and the guest's type for it is what the store checks it against.
+    auto const row = GENERATE(from_range(engineRows()));
+    isoline::api::testing::skipUnlessWithin(
+        row, isoline::FeatureSet::none().with(isoline::Feature::GarbageCollection));
+    auto const anyRef = isoline::binary::ValueType { .kind = isoline::binary::ValueKind::Ref,
+                                                     .nullable = isoline::binary::Nullable::Yes,
+                                                     .heap = { .kind = AbstractHeapType::Any } };
+    auto module = ModuleBuilder {};
+    module.typeEntry({ 0x5F, 0x00 });
+    module.global(GlobalType { .type = isoline::binary::concreteRef(0, isoline::binary::Nullable::Yes),
+                               .mutability = Mutability::Const },
+                  { 0xD0, 0x00 });
+    module.global(GlobalType { .type = anyRef, .mutability = Mutability::Var }, { 0xD0, 0x6E });
+    module.exportEntity("structNull", isoline::binary::ExternKind::Global, 0);
+    module.exportEntity("any", isoline::binary::ExternKind::Global, 1);
+    auto fixture = Fixture { row };
+    auto const instance = fixture.instantiate(module);
+    auto const structNull = valueOf(fixture.store->globalValue(exported(instance.global("structNull"))));
+    auto const none = Value { Ref { .kind = RefKind::Null, .heap = { .kind = AbstractHeapType::None } } };
+    CHECK(structNull == none);
+    auto const any = exported(instance.global("any"));
+    REQUIRE(fixture.store->setGlobal(any, structNull).has_value());
+    CHECK(valueOf(fixture.store->globalValue(any)) == none);
+    // A funcref null is of another hierarchy.
+    CHECK(errorOf(fixture.store->setGlobal(any, Value { nullFunc() })) == GlobalAccessError::ValueMismatch);
+}
+
 TEST_CASE("Externs.setGlobalWrongKindRefused", "[api]")
 {
     auto const row = GENERATE(from_range(engineRows()));

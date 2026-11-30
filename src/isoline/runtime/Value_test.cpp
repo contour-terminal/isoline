@@ -31,7 +31,7 @@ TEST_CASE("Value.defaultValueIsOfItsKind")
                             isoline::binary::V128,
                             isoline::binary::FuncRef,
                             isoline::binary::ExternRef })
-        CHECK(kindOf(defaultValue(type)) == type.kind);
+        CHECK(kindOf(defaultValue(type, isoline::runtime::AbstractHeapsOnly {})) == type.kind);
 }
 
 TEST_CASE("Value.v128Bytes")
