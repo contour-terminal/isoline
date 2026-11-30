@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -175,8 +176,12 @@ TEST_CASE("AtomicAccess.naturalAlignmentOfEveryMemoryArgument")
     CHECK(naturalAlignmentOf(Opcode::I64Load) == 3U);
     CHECK_FALSE(naturalAlignmentOf(Opcode::AtomicFence).has_value());
     CHECK_FALSE(naturalAlignmentOf(Opcode::I32Add).has_value());
-    CHECK(
-        std::ranges::find(AtomicSynchronizationTable, Opcode::AtomicFence, &AtomicSynchronizationRow::opcode)
-            ->widthBytes
-        == 0);
+    // The fence takes no address, so it has no width, rather than a width of zero.
+    auto const fence =
+        std::ranges::find(AtomicSynchronizationTable, Opcode::AtomicFence, &AtomicSynchronizationRow::opcode);
+    REQUIRE(fence != AtomicSynchronizationTable.end());
+    CHECK_FALSE(fence->widthBytes.has_value());
+    for (auto const& row: AtomicSynchronizationTable)
+        if (row.opcode != Opcode::AtomicFence)
+            CHECK(row.widthBytes.has_value());
 }
