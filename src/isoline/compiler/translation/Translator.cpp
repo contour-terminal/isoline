@@ -916,18 +916,20 @@ namespace
                           result ? std::span<Type const> { &*result, 1 } : std::span<Type const> {},
                           std::span { arguments }.first(count),
                           std::array { immediateOf(row.stub) });
-        auto const value = results.empty() ? std::optional<ValueId> {} : std::optional { results.front() };
+        // Read before loadContext() emits more; a plain id (a result row's stub has its one result), not an
+        // optional, which GCC 14 at -O2 reads as maybe uninitialized (-Wmaybe-uninitialized).
+        auto const value = results.empty() ? ValueId {} : results.front();
         loadContext();
         switch (row.result)
         {
             case StubResult::None: break;
             case StubResult::MemoryAddress:
-                _stack.push_back(narrowed(*value, _input.index.memoryType(instruction.a).limits.addressType));
+                _stack.push_back(narrowed(value, _input.index.memoryType(instruction.a).limits.addressType));
                 break;
             case StubResult::TableAddress:
-                _stack.push_back(narrowed(*value, _input.index.tableType(instruction.a).limits.addressType));
+                _stack.push_back(narrowed(value, _input.index.tableType(instruction.a).limits.addressType));
                 break;
-            case StubResult::Reference: _stack.push_back(*value); break;
+            case StubResult::Reference: _stack.push_back(value); break;
         }
     }
 
