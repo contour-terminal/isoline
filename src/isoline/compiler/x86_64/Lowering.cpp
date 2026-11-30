@@ -289,6 +289,13 @@ void Writer::emit(Pseudo pseudo, std::initializer_list<MachineOperand> operands)
     emit(pseudo, std::span { operands.begin(), operands.size() });
 }
 
+VirtualRegister Writer::clampZero() const
+{
+    if (!_clampZero)
+        _clampZero = materializeInteger(*this, IntegerWidth::Bits64, 0);
+    return *_clampZero;
+}
+
 void Writer::emitTrap(Pseudo pseudo, std::initializer_list<MachineOperand> operands) const
 {
     Require(pseudo == Pseudo::Trap || pseudo == Pseudo::TrapIf || pseudo == Pseudo::TrapIfSubject);
@@ -811,9 +818,8 @@ VirtualRegister checkMemory32(Writer const& writer, MemoryCheck const& check)
     auto const index = copyInteger(writer, IntegerWidth::Bits32, check.index);
     auto const end = effectiveAddress(writer, index, std::nullopt, check.offset + check.size);
     auto const pointer = effectiveAddress(writer, check.base, index, check.offset);
-    auto const zero = check.spectre == SpectreGuard::Enabled
-                          ? std::optional { materializeInteger(writer, IntegerWidth::Bits64, 0) }
-                          : std::nullopt;
+    auto const zero =
+        check.spectre == SpectreGuard::Enabled ? std::optional { writer.clampZero() } : std::nullopt;
     writer.emit(Mnemonic::Cmp64RR, { writer.use(end), writer.use(check.bound) });
     trapIf(writer, ConditionCode::Above, TrapCode::OutOfBoundsMemoryAccess);
     if (zero)
@@ -834,9 +840,8 @@ VirtualRegister checkMemory64(Writer const& writer, MemoryCheck const& check)
     addConstant(writer, end, reach);
     auto const allOnes = materializeInteger(writer, IntegerWidth::Bits64, ~uint64_t { 0 });
     conditionalMove(writer, IntegerWidth::Bits64, ConditionCode::Below, end, allOnes);
-    auto const zero = check.spectre == SpectreGuard::Enabled
-                          ? std::optional { materializeInteger(writer, IntegerWidth::Bits64, 0) }
-                          : std::nullopt;
+    auto const zero =
+        check.spectre == SpectreGuard::Enabled ? std::optional { writer.clampZero() } : std::nullopt;
     writer.emit(Mnemonic::Cmp64RR, { writer.use(end), writer.use(check.bound) });
     trapIf(writer, ConditionCode::Above, TrapCode::OutOfBoundsMemoryAccess);
     if (zero)
@@ -894,9 +899,8 @@ VirtualRegister checkTable(Writer const& writer, TableCheck const& check)
     writer.emit(Mnemonic::Shl64RI8, { writer.useDef(scaled), immediate(std::countr_zero(RefBytes)) });
     auto const pointer = writer.general();
     writer.emit(Mnemonic::Lea64RM, { writer.def(pointer), writer.indexed(check.data, scaled, 1) });
-    auto const zero = check.spectre == SpectreGuard::Enabled
-                          ? std::optional { materializeInteger(writer, IntegerWidth::Bits64, 0) }
-                          : std::nullopt;
+    auto const zero =
+        check.spectre == SpectreGuard::Enabled ? std::optional { writer.clampZero() } : std::nullopt;
     writer.emit(Mnemonic::Cmp64RR, { writer.use(index), writer.use(check.size) });
     trapNaming(writer, ConditionCode::AboveOrEqual, check.code, index);
     if (zero)
@@ -933,9 +937,8 @@ VirtualRegister checkDispatch(Writer const& writer, DispatchCheck const& check)
     auto const address = copyInteger(writer, IntegerWidth::Bits64, check.reference);
     writer.emit(Mnemonic::Shr64RI8, { writer.useDef(address), immediate(intermediate::RefWordAddressShift) });
     auto const subject = guardedIndex(writer, check.indexType, check.index);
-    auto const zero = check.spectre == SpectreGuard::Enabled
-                          ? std::optional { materializeInteger(writer, IntegerWidth::Bits64, 0) }
-                          : std::nullopt;
+    auto const zero =
+        check.spectre == SpectreGuard::Enabled ? std::optional { writer.clampZero() } : std::nullopt;
     writer.emit(Mnemonic::Cmp64RR, { writer.use(address), writer.use(rows) });
     trapNaming(writer, ConditionCode::AboveOrEqual, check.code, subject);
     if (!zero)

@@ -622,6 +622,50 @@ TEST_CASE("Selector.twoAddressCopiesMoveTheWholeRegister")
     }
 }
 
+TEST_CASE("Selector.clampsOfABlockShareOneZero")
+{
+    // Under SpectreGuard::Enabled each checked access clamps its pointer with a cmov of 0: the accesses of a
+    // block share one register holding the 0 (Writer::clampZero()), each keeping its compare and cmov.
+    auto const i32 = isoline::binary::I32;
+    auto const load = [](uint32_t local) {
+        return code({ localGet(local), memoryAccess(0x28, 2, 0), { 0x1A } });
+    };
+    struct Case
+    {
+        std::string_view name;
+        Bytes body;
+        SpectreGuard spectre;
+        std::size_t zeros;  ///< 0s materialized.
+        std::size_t clamps; ///< cmovs.
+    };
+    for (auto const& row: std::to_array<Case>({
+             { "one load", load(0), SpectreGuard::Enabled, 1, 1 },
+             { "three loads", code({ load(0), load(1), load(2) }), SpectreGuard::Enabled, 1, 3 },
+             { "three loads, unguarded", code({ load(0), load(1), load(2) }), SpectreGuard::Disabled, 0, 0 },
+         }))
+    {
+        INFO(row.name);
+        auto const selected =
+            selectOf(moduleOf(i32, i32, row.body), SelectionOptions { .spectre = row.spectre });
+        auto const& function = *selected->function;
+        auto zeros = std::size_t { 0 };
+        auto clamps = std::size_t { 0 };
+        for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+            for (auto const instruction: function.instructions(isoline::compiler::machine::BlockId { block }))
+            {
+                auto const opcode = function.instruction(instruction).opcode;
+                auto const operands = function.operands(instruction);
+                if (opcode == isoline::compiler::x86_64::opcodeOf(Mnemonic::Cmovcc64RR))
+                    ++clamps;
+                if (opcode == isoline::compiler::x86_64::opcodeOf(Mnemonic::Mov32RI)
+                    && std::get<isoline::compiler::machine::Immediate>(operands[1]).value == 0)
+                    ++zeros;
+            }
+        CHECK(zeros == row.zeros);
+        CHECK(clamps == row.clamps);
+    }
+}
+
 TEST_CASE("Selector.storesAConstantAsAnImmediate")
 {
     // A store of a constant writes it as the store's immediate (sieve's mov byte ptr [p], 0), so that it

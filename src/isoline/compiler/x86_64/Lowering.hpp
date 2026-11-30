@@ -330,7 +330,11 @@ class Writer
     [[nodiscard]] machine::BlockId block() const noexcept { return _block; }
 
     /// Appends to @p block from now on.
-    void moveTo(machine::BlockId block) noexcept { _block = block; }
+    void moveTo(machine::BlockId block) noexcept
+    {
+        _block = block;
+        _clampZero.reset(); // defined in the block left, which need not dominate this one
+    }
 
     /// A new General virtual register.
     [[nodiscard]] machine::VirtualRegister general() const;
@@ -376,6 +380,11 @@ class Writer
     /// @return Its index: what a call site is recorded by.
     [[nodiscard]] uint32_t append(Pseudo pseudo, std::span<machine::MachineOperand const> operands) const;
 
+    /// A General register holding 0, the value a Spectre clamp's cmov puts in place of an out-of-bounds
+    /// pointer: materialized at the block's first clamp and shared by the clamps after it in the block. Only
+    /// the zero is shared; each clamp keeps its own compare and cmov.
+    [[nodiscard]] machine::VirtualRegister clampZero() const;
+
     /// Names the step countdown the trap sites written from now on store as they trap (trapCountdown); none
     /// once the execution state holds the live one, or the block ends.
     void trapsStore(std::optional<machine::VirtualRegister> countdown) noexcept
@@ -391,6 +400,8 @@ class Writer
     machine::MachineFunction* _function;
     machine::BlockId _block;
     std::optional<machine::VirtualRegister> _trapCountdown {}; ///< What trapsStore() named.
+    /// clampZero()'s register in the current block, once materialized: a cache, hence mutable.
+    mutable std::optional<machine::VirtualRegister> _clampZero {};
 };
 
 /// What the call and poll sequences need of the target beyond the function: its conventions.
