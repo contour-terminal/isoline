@@ -31,8 +31,8 @@ jobs:
   # differential entries over them: by the durations of 2026-11-30 (85 minutes of tests) 31, 28, 10 and 16
   # minutes, before the build's half hour. The third, the lightest, runs clang-tidy too, which doubles its
   # build. A shard must end well within the cap; when one nears it, add a shard rather than raise the cap.
-  # One row per Linux architecture and shard: x86-64, and arm64 natively on GitHub's Cobalt 100 runners (PAC,
-  # BTI; weak memory ordering and instruction-cache rules that qemu cannot show). clang-tidy runs on x86-64.
+  # One row per Linux architecture and shard: x86-64, and arm64 natively on GitHub's Cobalt 100 runners (PAC;
+  # weak memory ordering and instruction-cache rules that qemu cannot show). clang-tidy runs on x86-64.
   linux-clang-asan:
     name: Linux Clang (ASan + UBSan, shard ${{ matrix.shard }}/4${{ matrix.shard == matrix.platform.tidyShard && ', clang-tidy' || '' }})${{ matrix.platform.suffix }}
     runs-on: ${{ matrix.platform.runner }}
@@ -41,26 +41,27 @@ jobs:
       fail-fast: false
       matrix:
         platform:
-          - { runner: ubuntu-24.04, suffix: "", tidyShard: 3, hardening: "" }
-          # Cobalt 100 (Neoverse N2): PAC and BTI in silicon, so the Arm64Hardening cases must prove both here.
-          - { runner: ubuntu-24.04-arm, suffix: " arm64", tidyShard: 0, hardening: "pac-bti" }
+          - { runner: ubuntu-24.04, suffix: "", tidyShard: 3, hardening: "", features: "" }
+          # Cobalt 100 (Neoverse N2): the runner VM's kernel reports PAC (paca) but not BTI, so the
+          # Arm64Hardening cases must prove PAC on silicon here; BTI's proof is qemu max's (arm64-cross.sh).
+          - { runner: ubuntu-24.04-arm, suffix: " arm64", tidyShard: 0, hardening: "pac", features: "paca" }
         shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Require PAC and BTI (Arm64Hardening proves them on real hardware)
+      - name: Require the hardening the row promises (Arm64Hardening proves it on real hardware)
         if: matrix.platform.hardening != ''
         run: |
           # The kernel's Features line names HWCAP_PACA "paca" and HWCAP2_BTI "bti" (set only when it enforces
-          # BTI too): without both the PAC and BTI proofs cannot run here, and the row fails saying so instead of
-          # letting the cases relax.
+          # BTI too): without what the row promises its proofs cannot run here, and the row fails saying so
+          # instead of letting the cases relax.
           features=" $(sed -n 's/^Features[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -n 1) "
           echo "Features:$features"
           missing=""
-          for feature in paca bti; do
+          for feature in ${{ matrix.platform.features }}; do
             case "$features" in *" $feature "*) ;; *) missing="$missing $feature" ;; esac
           done
           if [ -n "$missing" ]; then
-            echo "::error::this arm64 runner's kernel does not report$missing: the Arm64Hardening PAC/BTI proofs cannot run on it"
+            echo "::error::this arm64 runner's kernel does not report$missing: the Arm64Hardening proofs it promises cannot run on it"
             exit 1
           fi
           echo "ISOLINE_EXPECT_ARM64_HARDENING=${{ matrix.platform.hardening }}" >> "$GITHUB_ENV"
@@ -468,6 +469,32 @@ jobs:
         run: cmake --build --preset clang-libcxx-hardened
       - name: Test
         run: ctest --preset clang-libcxx-hardened --output-on-failure --no-tests=error
+
+  # The interrupt latency (spec §10: p99 interrupt-to-return within 10 ms) of arm64's compiled code, natively
+  # in a release build: the one place it is measured on arm64 silicon. x86-64's is measured on a quiet
+  # machine (the clang-release-perf preset); a shared runner is not one, so only the latency case runs here.
+  linux-clang-release-perf-arm64:
+    name: Linux Clang (release, interrupt latency) arm64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
+        uses: ./.github/actions/install-llvm
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          packages: clang-tidy-${{ env.LLVM_VERSION }} ninja-build
+      - name: Configure
+        run: >
+          cmake --preset clang-release
+          -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
+          -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
+          -DISOLINE_CLANG_TIDY_EXE="/usr/bin/clang-tidy-$LLVM_VERSION"
+          -DISOLINE_FETCH_DEPS=ON
+      - name: Build
+        run: cmake --build --preset clang-release --target isoline_test
+      - name: Interrupt latency
+        run: ctest --preset clang-release-perf -R '^isoline_interrupt_latency$' --output-on-failure -V
 
   # The differential corpus on every engine (differential.yml): on a pull request lane 1 replays every
   # module and lane 2 and the Wasmtime oracle an eighth; the nightly run (differential-nightly.yml) all.

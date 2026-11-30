@@ -126,7 +126,8 @@ none of the CI hardware has it.
 Each CPU also exports `ISOLINE_EXPECT_ARM64_HARDENING`: `pac-bti` under `max`, `none` under `cortex-a53`
 (`scripts/arm64-podman.sh` passes the same). The `Arm64Hardening` cases then require what it promises, so a
 lane whose PAC or BTI went missing fails instead of skipping. Unset, as in a native run, they adapt to what
-the CPU reports.
+the CPU reports. The native arm64 CI row (GitHub's Cobalt 100 runners) exports `pac`: its VM's kernel reports
+PAC but not BTI, so PAC is proven on silicon there and BTI under `max` only.
 
 How each system reports CSSC (`execution/CpuFeatureProbe.hpp`'s `Arm64FeatureTable`) is proven unevenly.
 Linux's `HWCAP2_CSSC` bit is checked against the auxiliary vector under qemu `max` and `cortex-a53`. macOS's

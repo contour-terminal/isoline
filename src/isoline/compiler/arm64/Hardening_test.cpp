@@ -347,40 +347,47 @@ constexpr auto Hwcap2Bti = uint32_t { 17 };
 /// How long the hardening helper may run: a module compiled and five calls, under qemu.
 constexpr auto HelperDeadline = std::chrono::milliseconds { 60'000 };
 
-/// What the lane running the suite promises of the CPU: ISOLINE_EXPECT_ARM64_HARDENING, which
-/// scripts/arm64-cross.sh exports per emulated CPU. A promise turns what a case would only log into what it
-/// requires, so that a lane whose PAC or BTI silently went missing fails instead of passing vacuously.
-enum class LanePromise : uint8_t
+/// Whether a lane promises a hardware capability.
+enum class Promised : uint8_t
 {
-    Unstated,  ///< Nothing promised (unset): a native run, or a plain ctest; every case adapts.
-    PacAndBti, ///< "pac-bti": PAC (HWCAP_PACA) and BTI, enforced (qemu -cpu max).
-    Neither,   ///< "none": neither, every hint a NOP (qemu -cpu cortex-a53).
+    Absent,  ///< The lane's CPU lacks it.
+    Present, ///< The lane's CPU has it.
 };
 
-/// One spelling of ISOLINE_EXPECT_ARM64_HARDENING.
+/// What one lane running the suite promises of the CPU: ISOLINE_EXPECT_ARM64_HARDENING, which
+/// scripts/arm64-cross.sh exports per emulated CPU and the native CI row sets. A promise turns what a case
+/// would only log into what it requires, so that a lane whose PAC or BTI silently went missing fails instead
+/// of passing vacuously. Unset, nothing is promised (a native run, or a plain ctest), and every case adapts.
 struct LanePromiseRow
 {
     std::string_view spelling; ///< The variable's value.
-    LanePromise promise;       ///< What it promises.
+    Promised pac;              ///< PAC with key A (HWCAP_PACA).
+    Promised bti;              ///< BTI reported (HWCAP2_BTI) and enforced on PROT_BTI pages.
 };
 
-/// Every spelling scripts/arm64-cross.sh exports.
+/// Every spelling a lane exports.
 constexpr auto LanePromiseTable = std::to_array<LanePromiseRow>({
-    { .spelling = "pac-bti", .promise = LanePromise::PacAndBti },
-    { .spelling = "none", .promise = LanePromise::Neither },
+    // qemu -cpu max.
+    { .spelling = "pac-bti", .pac = Promised::Present, .bti = Promised::Present },
+    // GitHub's Cobalt 100 runners: the kernel reports paca, not bti (Neoverse N2 has BTI, the VM does not
+    // expose it), so PAC alone is proven on silicon there.
+    { .spelling = "pac", .pac = Promised::Present, .bti = Promised::Absent },
+    // qemu -cpu cortex-a53: every hint a NOP.
+    { .spelling = "none", .pac = Promised::Absent, .bti = Promised::Absent },
 });
 
-/// The promise @p environment states (Require: a spelling of LanePromiseTable, where it is set).
-[[nodiscard]] LanePromise lanePromiseOf(core::Environment const& environment)
+/// The row @p environment promises; none where it is unset (Require: a spelling of LanePromiseTable, where it
+/// is set).
+[[nodiscard]] std::optional<LanePromiseRow> lanePromiseOf(core::Environment const& environment)
 {
     auto const value = environment.get("ISOLINE_EXPECT_ARM64_HARDENING");
     if (!value)
-        return LanePromise::Unstated;
+        return std::nullopt;
     auto const row =
         std::ranges::find(LanePromiseTable, std::string_view { *value }, &LanePromiseRow::spelling);
     INFO("ISOLINE_EXPECT_ARM64_HARDENING=" << *value);
     REQUIRE(row != LanePromiseTable.end());
-    return row->promise;
+    return *row;
 }
 
 /// Whether the running system authenticates pointers with key A (HWCAP_PACA).
@@ -389,8 +396,8 @@ constexpr auto LanePromiseTable = std::to_array<LanePromiseRow>({
     return reportsHardwareCapability(HardwareCapabilityWord::Hwcap, HwcapPaca);
 }
 
-/// Requires what the lane promises (lanePromiseOf() of the process's environment): under PacAndBti PAC and
-/// enforced BTI, under Neither neither, under Unstated nothing.
+/// Requires what the lane promises (lanePromiseOf() of the process's environment): each capability present
+/// or absent as its row says, BTI's enforcement with its report; where nothing is promised, nothing.
 void requireLanePromise()
 {
     auto const promise = lanePromiseOf(core::LiveEnvironment {});
@@ -398,14 +405,13 @@ void requireLanePromise()
     auto const bti = reportsHardwareCapability(HardwareCapabilityWord::Hwcap2, Hwcap2Bti);
     auto const enforced =
         isoline::execution::testing::branchTargetEnforcement() == BranchTargetEnforcement::Enforced;
-    INFO("promise " << static_cast<int>(promise) << " PAC " << pac << " BTI " << bti << " enforced "
-                    << enforced);
-    if (promise == LanePromise::Unstated)
+    INFO("PAC " << pac << " BTI " << bti << " enforced " << enforced);
+    if (!promise)
         return;
-    auto const promised = promise == LanePromise::PacAndBti;
-    REQUIRE(pac == promised);
-    REQUIRE(bti == promised);
-    REQUIRE(enforced == promised);
+    INFO("promised " << promise->spelling);
+    REQUIRE(pac == (promise->pac == Promised::Present));
+    REQUIRE(bti == (promise->bti == Promised::Present));
+    REQUIRE(enforced == (promise->bti == Promised::Present));
 }
 
 /// Whether this build has the hardening helper (arm64 Linux): ISOLINE_HARDENING_HELPER names it.
@@ -415,6 +421,24 @@ void requireLanePromise()
 }
 
 } // namespace
+
+TEST_CASE("Arm64Hardening.padsLandTheirSitesBranches")
+{
+    // What each site's pad must accept, and which forms accept it: the rules the static check over the rows
+    // applies, asked at run time too.
+    using isoline::compiler::arm64::isPadFor;
+    using isoline::compiler::arm64::PadAccepts;
+    using isoline::compiler::arm64::padAcceptsAt;
+    CHECK(padAcceptsAt(HardeningSite::CallTarget) == PadAccepts::Calls);
+    CHECK(padAcceptsAt(HardeningSite::JumpTarget) == PadAccepts::Jumps);
+    CHECK_FALSE(padAcceptsAt(HardeningSite::BeforeReturn).has_value());
+    CHECK(isPadFor(Mnemonic::BtiC, PadAccepts::Calls));
+    CHECK(isPadFor(Mnemonic::Paciasp, PadAccepts::Calls));
+    CHECK(isPadFor(Mnemonic::BtiJ, PadAccepts::Jumps));
+    CHECK_FALSE(isPadFor(Mnemonic::BtiC, PadAccepts::Jumps));
+    CHECK_FALSE(isPadFor(Mnemonic::BtiJ, PadAccepts::Calls));
+    CHECK_FALSE(isPadFor(Mnemonic::Autiasp, PadAccepts::Calls));
+}
 
 TEST_CASE("Arm64Hardening.tableCoversEveryAbi")
 {
