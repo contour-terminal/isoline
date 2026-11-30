@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <isoline/api/CallError.hpp>
+#include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
@@ -109,6 +110,17 @@ namespace
 std::string_view nameOf(GuestRunError error) noexcept
 {
     return GuestRunErrorNames[static_cast<std::size_t>(error)];
+}
+
+api::EngineConfig configuredForEngine(api::EngineConfig config, compiler::machine::CpuFeatures cpu)
+{
+    auto const* const row = api::engines::rowOf(config.engine);
+    if (row != nullptr && row->compile == api::engines::CompileUse::Compiled)
+    {
+        config.features = api::compiledFeatures();
+        config.cpuFeatures = cpu;
+    }
+    return config;
 }
 
 std::expected<GuestRunResult, GuestRunFailure> runGuest(api::EngineConfig const& config,

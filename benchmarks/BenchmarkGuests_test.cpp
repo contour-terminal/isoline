@@ -233,8 +233,11 @@ TEST_CASE("BenchmarkGuests.lockPinsEveryCommittedGuest", "[benchmark]")
 
 TEST_CASE("BenchmarkGuests.checksumsAgreeAcrossEngines", "[benchmark]")
 {
-    // Every guest's run(3) returns the same checksum on every engine of the build as on the reference, but on
-    // an engine whose compiler defers a feature the guest uses (refusesForAFeatureItLacks()).
+    // Every guest's run(3) returns the same checksum on every engine of the build as on the reference, the
+    // compiled one included where the build has a backend for the host, but on an engine whose compiler
+    // defers a feature the guest uses (refusesForAFeatureItLacks()): only the SIMD guest, whose SIMD the
+    // compiled engine defers to P5b, so that the compiled row runs every other guest rather than passing over
+    // it.
     auto const guest = GENERATE(from_range(committedGuests()));
     CAPTURE(guest.file);
     auto const bytes = guestBytes(guest);
@@ -246,7 +249,10 @@ TEST_CASE("BenchmarkGuests.checksumsAgreeAcrossEngines", "[benchmark]")
     {
         CAPTURE(row);
         if (refusesForAFeatureItLacks(row, bytes))
+        {
+            CHECK(usesSimd(guest));
             continue;
+        }
         auto const outcome = runGuest(configOf(row), request, clock);
         if (!outcome)
             FAIL_CHECK(std::string { nameOf(outcome.error().error) } + ": " + outcome.error().detail);
@@ -277,6 +283,30 @@ TEST_CASE("BenchmarkGuests.validateUnderContoursWamrFeatures", "[benchmark]")
             CHECK(loaded.has_value());
     }
     CHECK(simdGuests == 1);
+}
+
+TEST_CASE("GuestRun.configuresAnEngineAsItsEmbedderWould", "[benchmark]")
+{
+    // The compiled engine is given the subset it compiles and the CPU features named, whatever they are (here
+    // a set no CPU need have, so that the case shows they are passed rather than probed); the interpreters
+    // take their configuration as it is, with no CPU features.
+    using isoline::compiler::machine::CpuFeature;
+    using isoline::compiler::machine::CpuFeatures;
+    auto const named = CpuFeatures {}.with(CpuFeature::Popcnt).with(CpuFeature::Bmi1);
+    auto compiled = EngineConfig {};
+    compiled.engine = isoline::api::ExecutionEngine::Compiled;
+    auto const configured = isoline::benchmarks::configuredForEngine(compiled, named);
+    CHECK(configured.cpuFeatures == named);
+    CHECK(configured.features == isoline::api::compiledFeatures());
+    for (auto const engine:
+         { isoline::api::ExecutionEngine::Interpreter, isoline::api::ExecutionEngine::Reference })
+    {
+        auto interpreter = EngineConfig {};
+        interpreter.engine = engine;
+        auto const asItIs = isoline::benchmarks::configuredForEngine(interpreter, named);
+        CHECK_FALSE(asItIs.cpuFeatures.has_value());
+        CHECK(asItIs.features == FeatureSet::wasm3());
+    }
 }
 
 TEST_CASE("GuestRun.timesItsPhasesByTheInjectedClock", "[benchmark]")

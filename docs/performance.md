@@ -1,7 +1,8 @@
 # Performance
 
 How fast Isoline's interpreter runs WebAssembly against the engine Contour ships today, WAMR's fast
-interpreter, and how that is measured. The numbers between the markers below are written by
+interpreter, how fast its compiled engine runs it against the fast interpreter and Wasmtime, and how that is
+measured. The numbers between the markers below are written by
 `scripts/benchmark.py report` from a `benchmark.json` that `scripts/benchmark.py run` measured; nothing
 else edits them.
 
@@ -18,8 +19,20 @@ The other dispatch rows (switch under Clang and GCC, threaded under Clang and GC
 and its worst cell. A row with ratios over fewer than all 19 guests (`BAR_MINIMUM_SHOOTOUT_GUESTS`) gets no
 verdict, only the reason. Every tree a run takes binaries from carries the commit it was built from
 (`benchmark.py build`'s stamp), which `run` checks against the checkout and records. The micro-kernels are
-reported apart, and the SIMD micro-kernel has no WAMR column. Wasmtime's numbers are information: being at or
-above Wasmtime is the compiler's bar, from P5.
+reported apart, and the SIMD micro-kernel has no WAMR column.
+
+The compiled engine (`isoline-compiled`, from P5) is held to two **engine bars**, both blocking, a table of their
+own (`ENGINE_BARS`, each decided by a rule of `BAR_RULES`):
+
+| bar | over | rule |
+|---|---|---|
+| floor | `isoline-interpreter-tailcall` | the geomean over the 19 shootout guests at or below 1.00, every cell valid |
+| Wasmtime bar | `wasmtime` | P4's rule: each shootout guest's ratio plus its A/A spread below 1.00 |
+
+The Wasmtime bar blocks the merge as the WAMR bar did (the owner's ruling, Task 19: match or beat each phase's
+reference before merging), where the plan had it published with a follow-up on a miss. A run's bar is met where
+every blocking row and every blocking engine bar it ran is; `combine` requires every one of both. The compiled
+engine compiles no SIMD before P5b, so it has no SIMD cell.
 
 ## The guests
 
@@ -45,10 +58,11 @@ A table in `scripts/benchmark.py` (`RUNNERS`):
 | `isoline-interpreter-tailcall`, `isoline-interpreter-switch` | `isoline-benchmark`, Clang, the interpreter under each dispatch |
 | `isoline-interpreter-switch-gcc` | `isoline-benchmark`, GCC, the Switch dispatch |
 | `isoline-reference` | `isoline-benchmark`, Clang, the reference interpreter (information) |
+| `isoline-compiled` | `isoline-benchmark --engine compiled`, Clang, the compiled engine in Production mode, Spectre guard on, given the running CPU's features (`HostCpuFeatureProbe`) as an embedder that runs its code where it compiles it names them |
 | `wamr-contour` | `isoline-benchmark-wamr`: WAMR 2.4.5 at 25bd7eb with Contour's two patches, built with exactly Contour's options |
 | `wamr-classic` | `isoline-benchmark-wamr`: Contour's WAMR with its classic interpreter instead of the fast one (information) |
 | `wamr-default` | `isoline-benchmark-wamr`: the same WAMR, unpatched, with WAMR's default options (information) |
-| `wasmtime` | the pinned Wasmtime's `wasmtime run --invoke` (information) |
+| `wasmtime` | the pinned Wasmtime's `wasmtime run -W timeout=86400s --invoke`, the engine bar's baseline |
 
 `wamr-contour` is what Contour ships: the fast interpreter alone, with the thread manager on, so that it
 checks for termination as Isoline polls its interrupt; no hardware bounds checks; bulk memory, reference
@@ -57,6 +71,11 @@ handling off (`benchmarks/wamr/ContourOptions.cmake`). Its patches are copied fr
 and the Contour commit they came from (`benchmarks/wamr/patches.lock`), and are refused if they differ. WAMR
 has no Spectre mitigation of its bounds checks; Isoline's explicit bounds checks select a zero address when
 out of bounds, which every Isoline number below pays for.
+
+Wasmtime runs like for like with the compiled engine's Production mode, whose loops and calls poll for an
+interrupt: with epoch interruption, armed by a timeout no guest reaches (its fuel would be Deterministic mode's
+counterpart), and with its default Spectre mitigations. Its compiled code is not cached between processes
+(`-C cache=n`), so `t(0)` includes its compilation as the compiled engine's does.
 
 Every C and C++ build of the runners takes one flag table (`FLAG_TABLE`): the release optimization flags
 (`-O2 -DNDEBUG`, LTO off, no `-march=native`) and Contour's production hardening of a Linux build (`-fPIE
@@ -74,22 +93,29 @@ goes first. Each runner has its own `N`, calibrated so that its `t(N) - t(0)` ta
 kernel's time is the median of the paired differences over `N`: the median time per iteration, which every
 table and every ratio uses, so that numbers compare across runs, runners and subsets of runners whatever
 their `N`. Before the pairs, every runner runs the guest at 3 iterations, and their checksums must agree.
+Wasmtime is timed with epoch interruption on (`-W timeout=86400s`, a deadline no guest reaches), like for like
+with the compiled engine's Production mode, whose loop back edges and calls poll for an interrupt: each engine
+pays for its interruption checks.
 
 `--write-pinned-n FILE` writes the `N` of every guest and runner, and `--pinned-n FILE` runs with those `N`
 instead of calibrating, refusing a guest or runner the file has none for. When the baseline is taken, its
 `N` are committed as `benchmarks/pinned-iterations.json`, so that a later run measures the same work.
 
-`t(0)` is the cold-start row: process start, load, lowering and instantiation, which Contour pays at every
-extension start. Every series is timed twice (A/A); a spread of 2 % or more between a runner's two medians
+`t(0)` is the cold-start row: process start, load, lowering or compilation, and instantiation, which Contour
+pays at every extension start. Every series is timed twice (A/A); a spread of 2 % or more between a runner's two medians
 means the machine was not quiet, and the run is repeated (exit status 3).
 
 `benchmark.py calls` measures the host→guest call round trip: `run(0)` of `micro-loop` called 100'000 times
 in one process, by the runner's own clock.
 
-`benchmark.py instructions --update|--compare` counts the instructions of `isoline-benchmark` and of
-`wamr-contour` and `wamr-classic` on every guest under callgrind (Wasmtime, whose count is mostly its
-compiler's, has no row, nor `wamr-default`, whose hardware bounds checks catch SIGSEGV, which valgrind does
-not pass on), at 1 iteration less at 0 (so the count is the kernel's, without the start, load and lowering),
+`benchmark.py instructions --update|--compare` counts the instructions of `isoline-benchmark`, of
+`wamr-contour` and `wamr-classic`, and of Wasmtime on every guest under callgrind (not `wamr-default`, whose
+hardware bounds checks catch SIGSEGV, which valgrind does not pass on), at 1 iteration less at 0 (so the count
+is the kernel's, without the start, load and lowering or compilation). Wasmtime is counted with its compiler on
+the calling thread (`-C parallel-compilation=n`: a pool's idle threads spin), its JIT code checked as written
+(`--smc-check=all-non-file`), and at as many iterations as make a kernel of 20 million instructions by the
+smallest count the baseline holds of the guest (at most 5'000), so that its start, which varies by thousands of
+instructions between processes, is lost in the kernel; it calls `run()` once, so it has no call row. Counts are
 kept in `benchmarks/baseline-instructions.json` and compared before a merge, with a tolerance of 1 % per
 kernel: counters, not hosted CI. Its `host-to-guest-call` row is the round trip itself: `run(0)` of
 `micro-loop` 1'001 calls less one, per call, so a cost every call pays fails the comparison.
