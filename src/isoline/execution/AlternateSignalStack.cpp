@@ -14,6 +14,7 @@
 #include <tuple>
 #include <utility>
 
+#include <isoline/meta/Check.hpp>
 #include <isoline/platform/ThisPlatform.hpp>
 
 namespace isoline::execution
@@ -111,7 +112,7 @@ AlternateSignalStack::AlternateSignalStack(ConstructionKey /*key*/,
 
 AlternateSignalStack::~AlternateSignalStack()
 {
-    Require(_stacks->currentThread() == _owner);
+    ISOLINE_INVARIANT(_stacks->currentThread() == _owner);
     if (_stacks->current().area == _area)
     {
         auto const restored =

@@ -144,8 +144,8 @@ void CompiledExecutor::prepareInstance(runtime::Store& store, uint32_t moduleIns
     ISOLINE_INVARIANT(mode == _config.mode);
     // Guard-page code relies on the layout it was compiled for: the store's (bindingOf()), checked.
     auto const& compiled = code->compiled().config;
-    Require(compiled.boundsMode != compiler::BoundsMode::GuardPages
-            || std::optional { compiled.layout } == _config.guardPageLayout);
+    ISOLINE_INVARIANT(compiled.boundsMode != compiler::BoundsMode::GuardPages
+                      || std::optional { compiled.layout } == _config.guardPageLayout);
     auto prepared = std::make_unique<InstanceBinding>();
     for (auto const address: instance.memories)
         prepared->memories.push_back(&store.memory(address).view());

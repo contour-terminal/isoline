@@ -8,6 +8,7 @@
 # noexcept, a lambda or a virtual override among them, though what it calls may not throw). A check in a
 # lambda is its enclosing function's. The rows were made by spelling every check as a contract and
 # building the native lane: its static_assert named each function below.
+api/ExecutionEngines.cpp | compileFor | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 api/Imports.cpp | Imports::define | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 api/Module.cpp | Module::describe | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 api/Store.cpp | Store::bindForwarder | 1 | calls a function that may throw
@@ -151,9 +152,15 @@ compiler/CodeDump.cpp | bytesOf | 1 | a throwing interface
 compiler/CodeMap.cpp | regionOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/CodeMap.cpp | codeMapOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/Compiler.cpp | narrowed | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/Compiler.cpp | ModuleCompile::unwindTableOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/Compiler.cpp | ModuleCompile::codeOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/Compiler.cpp | Compiler::Compiler | 1 | a throwing interface
 compiler/FunctionArena.cpp | FunctionArena::do_deallocate | 1 | a throwing interface
 compiler/FunctionArena.cpp | FunctionArena::bump | 1 | a throwing interface
+compiler/WindowsUnwind.cpp | columnOf | 1 | a throwing interface
+compiler/WindowsUnwind.cpp | appendCode | 4 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/WindowsUnwind.cpp | unwindInfoOf | 7 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/WindowsUnwind.cpp | encodeWindowsUnwindInfo | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Dominators.cpp | ControlFlowGraph::ControlFlowGraph | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Function.cpp | Function::removeBlocks | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Function.cpp | Function::compact | 3 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -163,6 +170,10 @@ compiler/intermediate/Function.cpp | Builder::append | 1 | allocates (std::bad_a
 compiler/intermediate/Verifier.cpp | Verification::singleResultType | 1 | a throwing interface
 compiler/intermediate/Verifier.cpp | Verification::checkCountdown | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Verifier.cpp | Verification::baseMemoriesOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/machine/CodeBuffer.cpp | CodeBuffer::recordFrame | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/machine/CodeBuffer.cpp | CodeBuffer::recordUnwind | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/machine/CodeBuffer.cpp | CodeBuffer::closeFrame | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/machine/CodeBuffer.cpp | CodeBuffer::recordFaultSite | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/CodeBuffer.cpp | CodeBuffer::createLabel | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/CodeBuffer.cpp | CodeBuffer::bind | 1 | a throwing interface
 compiler/machine/CodeBuffer.cpp | CodeBuffer::emitLittleEndian | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -209,9 +220,11 @@ compiler/x86_64/Lowering.cpp | floatSign | 1 | a throwing interface
 compiler/x86_64/Lowering.cpp | truncateChecked | 1 | a throwing interface
 compiler/x86_64/Lowering.cpp | truncateSaturating | 1 | a throwing interface
 compiler/x86_64/Lowering.cpp | truncSatF64ToU64 | 1 | a throwing interface
+compiler/x86_64/Lowering.cpp | indexedPointerOf | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | emitCall | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/x86_64/Lowering.cpp | forEachSavedRegister | 1 | a throwing interface
+compiler/x86_64/Lowering.cpp | savedRegistersOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Lowering.cpp | callStubNow | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Lowering.cpp | allocateStack | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | signatureOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Lowering.cpp | FunctionEmitter::expand | 2 | a throwing interface
 compiler/x86_64/Selector.cpp | FunctionSelection::readSignature | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -221,7 +234,7 @@ compiler/x86_64/Selector.cpp | FunctionSelection::emitEntry | 1 | allocates (std
 compiler/x86_64/Selector.cpp | FunctionSelection::foldedLoadAt | 1 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::compareFolded | 2 | a throwing interface
 compiler/x86_64/Selector.cpp | FunctionSelection::emitArithmetic | 3 | calls a function that may throw
-compiler/x86_64/Selector.cpp | FunctionSelection::emitMemory | 4 | calls a function that may throw
+compiler/x86_64/Selector.cpp | FunctionSelection::emitMemory | 5 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitState | 2 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitControl | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::emitSequence | 4 | calls a function that may throw
@@ -230,16 +243,23 @@ compiler/x86_64/Target.cpp | X64Target::conventionRow | 1 | a throwing interface
 compiler/x86_64/Target.cpp | X64Target::constraints | 1 | a throwing interface
 compiler/x86_64/Target.cpp | X64Target::select | 1 | a throwing interface
 compiler/x86_64/Target.cpp | emitMove | 1 | a throwing interface
-compiler/x86_64/Trampoline.cpp | X64Target::emitEntryTrampoline | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Trampoline.cpp | X64Target::emitEntryTrampoline | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Trampoline.cpp | X64Target::emitEntryAdapter | 2 | calls a function that may throw
+execution/AlternateSignalStack.cpp | AlternateSignalStack::create | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+execution/CodeRegistry.cpp | CodeRegistry::CodeRegistry | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+execution/CodeRegistry.cpp | CodeRegistry::add | 1 | a throwing interface
 execution/CompiledExecutor.cpp | abruptOf | 1 | a throwing interface
-execution/CompiledExecutor.cpp | CompiledExecutor::bindingOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+execution/CompiledExecutor.cpp | CompiledExecutor::bindingOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/CompiledExecutor.cpp | CompiledExecutor::enter | 6 | calls a function that may throw
-execution/CompiledModuleCode.cpp | CompiledModuleCode::create | 3 | allocates (std::bad_alloc reaches the P17 boundary)
-execution/CompiledModuleCode.cpp | CompiledModuleCode::CompiledModuleCode | 1 | a throwing interface
+execution/CompiledModuleCode.cpp | CompiledModuleCode::create | 4 | allocates (std::bad_alloc reaches the P17 boundary)
+execution/CompiledModuleCode.cpp | CompiledModuleCode::CompiledModuleCode | 2 | a throwing interface
 execution/CompiledModuleCode.cpp | CompiledModuleCode::function | 1 | a throwing interface
 execution/CompiledModuleCode.cpp | CompiledModuleCode::adapter | 1 | a throwing interface
 execution/CompiledModuleCode.cpp | CompiledModuleCode::at | 1 | a throwing interface
+execution/CompiledModuleCode.cpp | sealRequestOf | 3 | a throwing interface
+execution/PlatformCodeMemory.cpp | SystemCodeMemory::SystemCodeMemory | 1 | a throwing interface
+execution/PlatformCodeMemory.cpp | makeSystemCodeMemoryOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+execution/PlatformCodeMemory.cpp | PlatformCodeMemory::seal | 3 | a throwing interface
 interpreter/Code.cpp | publishedHeaderOperations | 1 | a throwing interface
 interpreter/Code.cpp | publishedHeaderWord | 1 | a throwing interface
 interpreter/Code.cpp | operationOfHeader | 1 | a throwing interface

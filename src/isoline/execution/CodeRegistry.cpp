@@ -7,6 +7,8 @@
 #include <ranges>
 #include <utility>
 
+#include <isoline/meta/Check.hpp>
+
 namespace isoline::execution
 {
 
@@ -88,7 +90,8 @@ std::expected<CodeRegistration, RegistryError> CodeRegistry::add(CodeRegion cons
 void CodeRegistry::remove(uint32_t index) noexcept
 {
     auto const lock = std::scoped_lock { _writers };
-    Require(index < _states.size() && _states[index] == SlotState::Occupied);
+    auto const& states = _states;
+    ISOLINE_INVARIANT(index < states.size() && states[index] == SlotState::Occupied);
     write(index, CodeRegion {});
     _states[index] = SlotState::Empty;
 }
