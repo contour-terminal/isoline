@@ -3170,6 +3170,18 @@ template <typename R>
     return dropped;
 }
 
+namespace detail
+{
+    /// A direct call's step that ended in @p trap, out of line and apart from the hot code, as every
+    /// failure of the direct route (TypedFunction's invalidArgument()).
+    /// @param trap The trap.
+    /// @return The step's error.
+    [[nodiscard]] ISOLINE_COLD inline std::expected<void, runtime::CallError> trapped(Trap&& trap)
+    {
+        return std::unexpected { runtime::CallError { std::move(trap) } };
+    }
+} // namespace detail
+
 /// A function an instance exports, called with C++ values: on the direct route
 /// (ComponentInstance::callDirect()) for a signature without handles, else ComponentInstance::call() through
 /// Values.
@@ -3336,18 +3348,15 @@ class TypedFunction<Result(Params...)>
         auto const valid = std::apply(
             [](auto const&... argument) { return (TypeOf<Params>::isValid(argument) && ...); }, arguments);
         if (!valid)
-            return std::unexpected { callError(
-                ComponentCallFailure::ArgumentMismatch,
-                canonical::ValueError { .code = canonical::ValueErrorCode::InvalidValue,
-                                        .path = {},
-                                        .detail = "an argument no value of its parameter's type is" }) };
+            return invalidArgument();
         auto coreArgs = std::array<isoline::api::Value, Traits::coreParameterCount()> {};
         auto coreResults = std::array<isoline::api::Value, Traits::coreResultCount()> {};
         // The steps are inlined into the call, which runs each once; each takes the canonical::LiftContext&.
         auto lower = [&] ISOLINE_ALWAYS_INLINE(auto& context) -> std::expected<void, runtime::CallError> {
             auto lowering = detail::Lowering { context };
-            return lowerArguments(lowering, plan, arguments, coreArgs)
-                .transform_error([](detail::Trap&& trap) { return runtime::CallError { std::move(trap) }; });
+            if (auto lowered = lowerArguments(lowering, plan, arguments, coreArgs); !lowered)
+                return detail::trapped(std::move(lowered.error()));
+            return {};
         };
         auto result = std::optional<std::conditional_t<Traits::HasResult, Result, Unit>> {};
         auto lift = [&] ISOLINE_ALWAYS_INLINE(
@@ -3358,9 +3367,9 @@ class TypedFunction<Result(Params...)>
                 lifting.count(TypeOf<Result>::valueBytes() + detail::RootBytes);
                 auto lifted = liftResult(lifting, plan, coreResults);
                 if (!lifted)
-                    return std::unexpected { runtime::CallError { std::move(lifted.error()) } };
+                    return detail::trapped(std::move(lifted.error()));
                 if (auto settled = lifting.settle(); !settled)
-                    return std::unexpected { runtime::CallError { std::move(settled.error()) } };
+                    return detail::trapped(std::move(settled.error()));
                 result.emplace(std::move(*lifted));
                 return {};
             }
@@ -3374,13 +3383,35 @@ class TypedFunction<Result(Params...)>
                                      lower,
                                      lift);
             !called)
-            return std::unexpected { std::move(called.error()) };
+            return failedCall(std::move(called.error()));
         if constexpr (Traits::HasResult)
             return std::move(*result);
         else if constexpr (std::is_void_v<Result>)
             return {};
         else
             return Result {};
+    }
+
+    /// The direct route's ArgumentMismatch for an argument no value of its parameter's type is. Out of line
+    /// and apart from the hot code, as every failure of the direct route: the lines a call fetches are its
+    /// own (Task 23b).
+    /// @return The error.
+    [[nodiscard]] ISOLINE_COLD static std::expected<Result, ComponentCallError> invalidArgument()
+    {
+        return std::unexpected { callError(
+            ComponentCallFailure::ArgumentMismatch,
+            canonical::ValueError { .code = canonical::ValueErrorCode::InvalidValue,
+                                    .path = {},
+                                    .detail = "an argument no value of its parameter's type is" }) };
+    }
+
+    /// The direct route's result for a call that failed with @p error, out of line as invalidArgument().
+    /// @param error How it failed.
+    /// @return The error.
+    [[nodiscard]] ISOLINE_COLD static std::expected<Result, ComponentCallError> failedCall(
+        ComponentCallError&& error)
+    {
+        return std::unexpected { std::move(error) };
     }
 
     /// Lowers @p arguments: flat, or as a tuple in a block the callee's `realloc` allocates, whose

@@ -245,13 +245,21 @@ in the steady state (`Phases`' warm-up, above). The pinned check (`measure.py ch
 
 | measure (fast interpreter) | load | update | render | within 1.00 |
 |---|---:|---:|---:|---|
-| instructions (callgrind), the six layouts | 0.973 to 0.974 | 0.973 to 0.974 | 0.982 | yes |
+| instructions (callgrind), the six layouts | 0.968 to 0.969 | 0.942 to 0.943 | 0.957 | yes |
 | cycles, the six layouts (`perf stat -e cycles:u`) | pending | pending | pending | pending |
 
 The layouts are one build's (-ffunction-sections, lld: plain, functions and loops aligned to 64, and four
 `--shuffle-sections` seeds); a shuffle moves no instruction, the alignment a few. Cycles are measured as
 instructions are, (t(W + N) − t(W)) / N, pinned to a core whose SMT sibling is idle, typed and hand-written
 interleaved in the same binary, five rounds, each series twice (A/A).
+
+Cycles follow the lines a call fetches, not only the instructions it runs. Windows 7 and 8 found update
+at 1.02–1.04 on the aligned layout alone, at 0.972 in instructions: there the typed path's hot lines
+oversubscribed three of the 64 sets of the L1i and the op cache (12, 9 and 9 lines in 8 ways), about 30
+op-cache misses a call more than the codec's, each line decoded again. The fix was fewer and denser hot lines
+(a direct call's steps in one run, its failures out of line, per-index steps as a chain of calls): about
+250 hot lines a call against the codec's 210, and at most one line over a set's ways in any of the six
+layouts, as the codec's.
 
 The last window before forwarded imports (f7ad149a, one call of load) found load at 1.013 in instructions
 over 10 000 calls where callgrind's one call said 0.987, and 1.047 and 1.015 in cycles on two layouts: one
