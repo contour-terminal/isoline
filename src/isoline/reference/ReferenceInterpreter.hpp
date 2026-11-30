@@ -73,7 +73,10 @@ class ReferenceInterpreter final: public runtime::ICodeExecutor
     /// exception the store does not hold, ends the invocation with a HostFailure.
     /// @param store The store holding it.
     /// @param function Its address.
-    /// @param args Its arguments.
+    /// @param args Its arguments, already in stored form: every null its hierarchy's bottom
+    ///             (runtime::isStoredForm()), as runtime::invokeChecked() makes them. This engine holds
+    ///             values as they come, so a caller that bypasses invokeChecked() must normalize them first
+    ///             (runtime::normalizeNulls()).
     /// @param results Receives its results.
     /// @return Nothing, or how execution ended abruptly: the trap; Thrown, the exception no handler
     ///         caught; or the HostFailure of a host function it called.

@@ -18,8 +18,8 @@ can rely on.
   then the operand stack, each entry's home slot fixed by the values below it; a function's results are written
   from its first slot. A number takes one slot, zero-extended where it is 32 bits wide; a `v128` takes two, lane 0's
   bits first; a reference takes two, its tag word (kind, heap) and then its address (`SlotClass`, `SlotWidths`).
-  Declared locals start as runs (`LocalInitRun`): zero, or the typed null of their heap, which names the heap as the
-  module does and maps it through the running instance, never by an index baked into the shared code.
+  Declared locals start as runs (`LocalInitRun`): zero, or the null of their hierarchy, stored as its bottom
+  (`nofunc`, `noextern`, `noexn`), which names no type, so the shared code holds it as it is.
 - **Lowering is one forward pass** over the body with an abstract operand stack whose entries are values in their
   slots, forwarded `local.get`s, constants not yet written, and runs of a block's or a call's values, one entry for
   all of them. A value is written to its slot only when something needs it there (a block boundary, a branch, a
@@ -519,11 +519,12 @@ the high bits hold, and `table.grow`'s and `table.size`'s results, like `memory.
 bits, `-1` included (`Tables.table32OperandsIgnoreTheSlotsHighBits`, `Bulk.memory32OperandsIgnoreTheSlotsHighBits`,
 which run code written by hand with high bits planted in those slots).
 
-**References keep their heap.** `ref.null` is never a constant: lowered code is shared by every instance in
-every store, while a concrete heap names a `TypeId` of the running instance's store, so the operation names the
-heap as the module does and maps it through the instance (`nullSlots()`), as a reference local's
-initialization does (`Tables.referencesKeepTheirHeap`, with a duplicate type so that the `TypeId` is not the
-type index). `ref.func` reads the instance's function address. `ref.is_null` and `ref.as_non_null` test the
+**A null is its hierarchy's bottom.** Every engine stores a null as `nofunc`, `noextern` or `noexn` with type
+index 0 (`runtime::bottomOf()`): a null's static type is erased at run time. So `ref.null` of any heap, a concrete
+one included, lowers with the bottom as its immediate, which names no `TypeId` and needs no instance to map it
+(`nullSlots()`), as a reference local's initialization does (`Tables.nullsAreTheirBottom`, with a duplicate
+type so that the `TypeId` is not the type index; `NullNormalization.everyEngineStoresTheBottom` over every
+source and path). `ref.func` reads the instance's function address. `ref.is_null` and `ref.as_non_null` test the
 reference's tag word. `data.drop` and `elem.drop` change the instance, which only the store hands out
 mutable (`dropDataSegment()`, `dropElementSegment()`, out of line).
 

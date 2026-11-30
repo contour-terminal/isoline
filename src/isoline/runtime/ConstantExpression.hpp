@@ -19,12 +19,11 @@ namespace isoline::runtime
 [[nodiscard]] std::optional<Value> constantOf(binary::Module const& module,
                                               binary::Instruction const& instruction);
 
-/// The null reference ref.null @p instruction of @p instance pushes, its heap in store form: a concrete
-/// type is named by its TypeId (ModuleInstance::types).
-/// @param instance The instance whose code holds @p instruction.
-/// @param instruction A ref.null of @p instance's module.
-/// @return The null of its heap.
-[[nodiscard]] Value nullOf(ModuleInstance const& instance, binary::Instruction const& instruction);
+/// The null reference ref.null @p instruction pushes: the null of its heap's hierarchy, stored as the
+/// hierarchy's bottom (nullReference()), so it names no type index, of the module or of the store.
+/// @param instruction A ref.null.
+/// @return The null of its heap's hierarchy.
+[[nodiscard]] Value nullOf(binary::Instruction const& instruction) noexcept;
 
 /// The reference ref.func pushes for function @p index of @p instance.
 /// @param instance The instance.

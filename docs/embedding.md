@@ -237,6 +237,16 @@ growing a table) belongs to that call: it is recorded in the call's `refusedGrow
 store's form, as `Function::type()` is: a concrete heap names a type of the store. An `exnref` that
 `globalValue()` or `tableGet()` returns is escaped (see *Exceptions*).
 
+**A null reference is its hierarchy's bottom.** A null's static type is erased at run time, so every engine
+stores a null as the bottom of its hierarchy, with type index 0: `NoFunc` for a function reference,
+`NoExtern` for an external one, `NoExn` for an exception reference. A null funcref therefore reads back
+with heap `NoFunc`, whether a guest made it (`ref.null func`, `ref.null $t`, a default) or a host passed
+it, from `globalValue()`, `tableGet()`, a call's results and an exception's payload alike. A null a host
+passes in, an argument, a host function's result, a table's, global's or payload's value, may name any
+heap of its hierarchy, `Func` or a concrete type included: it is checked as above, then stored as the
+bottom. Compare a null by its `kind` (`RefKind::Null`), or by `heap` against the bottom, never against the
+heap the host passed in.
+
 `growMemory()` is `memory.grow`'s path, as `growTable()` is `table.grow`'s: charged against
 `maxMemoryBytes`, refused alike (`TypeMaximum` past the memory's maximum or its address type's reach,
 `Limit`, or the memory's own `Embedder` or `HostMemory`), and a refusal during a call is recorded in its

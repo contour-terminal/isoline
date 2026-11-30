@@ -30,6 +30,7 @@
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Store.hpp>
+#include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/ValueCheck.hpp>
 
 namespace isoline::api
@@ -495,7 +496,8 @@ std::expected<void, TableAccessError> Store::tableSet(Table const& table, uint64
         return std::unexpected { TableAccessError::OutOfBounds };
     if (!checkValue(value, instance.type.element))
         return std::unexpected { TableAccessError::ValueMismatch };
-    instance.elements[static_cast<std::size_t>(index)] = value;
+    // A null as its hierarchy's bottom, as every engine stores it.
+    instance.elements[static_cast<std::size_t>(index)] = runtime::normalizedNull(value);
     return {};
 }
 

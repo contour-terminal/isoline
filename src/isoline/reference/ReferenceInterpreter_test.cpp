@@ -3508,10 +3508,10 @@ TEST_CASE("ReferenceInterpreter.keepsAnExceptionAHostReturned")
     CHECK(harness.store().liveExceptions() <= 16);
 }
 
-TEST_CASE("ReferenceInterpreter.uninitializedTypedLocalNamesItsTypeId")
+TEST_CASE("ReferenceInterpreter.uninitializedTypedLocalIsTheBottom")
 {
     // Types 0 and 1 are equal, so they share TypeId 0 and type 2 gets TypeId 1: a (ref null 2) local
-    // starts as the null of TypeId 1, as ref.null 2 does, not of type index 2.
+    // starts as nofunc with type index 0, as ref.null 2 does, naming neither the TypeId nor type index 2.
     using isoline::runtime::Ref;
     auto const nullableTo2 = isoline::binary::concreteRef(2, isoline::binary::Nullable::Yes);
     auto builder = ModuleBuilder {};
@@ -3524,6 +3524,7 @@ TEST_CASE("ReferenceInterpreter.uninitializedTypedLocalNamesItsTypeId")
     auto harness = Harness { builder };
     auto const local = harness.result(0);
     REQUIRE(std::holds_alternative<Ref>(local));
-    CHECK(std::get<Ref>(local).heap.typeIndex == 1);
+    CHECK(std::get<Ref>(local).heap.kind == isoline::binary::AbstractHeapType::NoFunc);
+    CHECK(std::get<Ref>(local).heap.typeIndex == 0);
     CHECK(local == harness.result(1));
 }

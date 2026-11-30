@@ -67,6 +67,7 @@ ISOLINE_KEYED_TABLE(interpreter::MultiplyAddTable, "one row per fused (mul, add)
 
 // isoline::runtime
 ISOLINE_ENUM_TABLE(runtime::NestedInvocationTable, runtime::LastExecutionEngine, runtime::NestedInvocationRow::engine)
+ISOLINE_ENUM_TABLE(runtime::HeapBottomTable, binary::LastAbstractHeapType, runtime::HeapBottomRow::heap)
 ISOLINE_ENUM_TABLE(runtime::LimitTable, runtime::LastLimit, runtime::LimitRow::limit)
 ISOLINE_ENUM_TABLE(runtime::LinkErrorTable, runtime::LastLinkErrorCode, runtime::LinkErrorRow::code)
 ISOLINE_ENUM_TABLE(runtime::PollSiteTable, runtime::LastPollSite, runtime::PollSiteRow::site)

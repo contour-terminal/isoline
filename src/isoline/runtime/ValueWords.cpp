@@ -45,7 +45,8 @@ void encodeWords(Value const& value, std::span<uint64_t, 2> words) noexcept
         words[1] = vector->lanes[1];
         return;
     }
-    auto const& reference = std::get<Ref>(value);
+    // A null as its hierarchy's bottom, the one form every engine stores (normalizedNull()).
+    auto const reference = normalizedNull(std::get<Ref>(value));
     words[0] = tagOf(reference);
     words[1] = reference.address;
 }
@@ -56,7 +57,7 @@ Value decodeWords(binary::ValueType const& type, std::span<uint64_t const, 2> wo
         return *std::move(number);
     if (type.kind == binary::ValueKind::V128)
         return V128 { .lanes = { words[0], words[1] } };
-    return referenceOf(words[0], words[1]);
+    return normalizedNull(referenceOf(words[0], words[1]));
 }
 
 } // namespace isoline::runtime

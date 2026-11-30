@@ -221,7 +221,9 @@ namespace
             // The caller's to check: arguments of the function's types, references in this store.
             Require(runtime::checkValues(_store, args, type.params).has_value());
             Require(results.size() == type.results.size());
+            // A host's null enters as its hierarchy's bottom, as every engine stores it.
             _values.assign(args.begin(), args.end());
+            runtime::normalizeNulls(_values);
             if (auto const entered = enterCallee(function, callerInstance()); !entered)
                 return entered;
             while (!_frames.empty())
@@ -333,12 +335,9 @@ namespace
             auto const localsBase = _locals.size();
             _locals.insert(_locals.end(), _values.end() - paramCount, _values.end());
             _values.resize(_values.size() - static_cast<std::size_t>(paramCount));
-            // A typed null local names its type by TypeId, in store form, as ref.null's does (nullOf()).
+            // A reference local starts as the null of its hierarchy, its bottom, as ref.null's (nullOf()).
             for (auto const& run: code.locals)
-                _locals.insert(_locals.end(),
-                               run.count,
-                               runtime::defaultValue(binary::mapTypeIndex(
-                                   run.type, [&](uint32_t index) { return owner.types.at(index); })));
+                _locals.insert(_locals.end(), run.count, runtime::defaultValue(run.type));
             _frames.push_back(Frame { .instance = &owner,
                                       .instanceAddress = function.moduleInstance,
                                       .code = &code,
@@ -1098,7 +1097,7 @@ namespace
                 case Opcode::DataDrop: instance().data.at(instruction.a).reset(); return {};
 
                 // References
-                case Opcode::RefNull: push(nullOf(instance(), instruction)); return {};
+                case Opcode::RefNull: push(nullOf(instruction)); return {};
                 case Opcode::RefIsNull: push(I32 { popRef().kind == RefKind::Null ? 1U : 0U }); return {};
                 case Opcode::RefFunc: push(functionReference(instance(), instruction.a)); return {};
                 case Opcode::RefAsNonNull:

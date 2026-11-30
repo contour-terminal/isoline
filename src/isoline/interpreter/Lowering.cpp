@@ -513,7 +513,7 @@ namespace
         void appendLocalInit(uint32_t slotBase, uint32_t slotCount, ValueType const& type)
         {
             auto const kind = slotClassOf(type) == SlotClass::Reference ? LocalInit::Null : LocalInit::Zero;
-            auto const heap = kind == LocalInit::Null ? type.heap : binary::HeapType {};
+            auto const heap = kind == LocalInit::Null ? runtime::bottomOf(type.heap) : binary::HeapType {};
             auto& runs = _function.localInit;
             if (!runs.empty() && runs.back().kind == kind && runs.back().heap == heap)
             {
@@ -1092,14 +1092,13 @@ namespace
             push(Entry { .type = tableAddressValueType(table) });
         }
 
-        /// Lowers ref.null of @p type into fresh slots: an operation that makes the null through the running
-        /// instance, never a constant, as a concrete heap names a TypeId of the instance's store
-        /// (nullSlots()).
+        /// Lowers ref.null of @p type into fresh slots: an operation that makes the null of its hierarchy,
+        /// its immediate the bottom, which names no type of the module or of a store (nullSlots()).
         void lowerRefNull(ValueType const& type)
         {
             auto const slot = _top;
             push(Entry { .type = type });
-            emit(OperationId::RefNull, { slot }, { heapWord(type.heap) });
+            emit(OperationId::RefNull, { slot }, { heapWord(runtime::bottomOf(type.heap)) });
         }
 
         /// Lowers ref.func of @p function into fresh slots.

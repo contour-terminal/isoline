@@ -32,8 +32,8 @@
 #include <isoline/runtime/testing/PollCounter.hpp>
 
 // Tables, references and the table bulk operations on the interpreter, against the reference: the same
-// results, traps, granules and partial writes; references that keep their heap; and the Spectre select of a
-// table index.
+// results, traps, granules and partial writes; nulls stored as their hierarchy's bottom; and the Spectre
+// select of a table index.
 
 using isoline::binary::AbstractHeapType;
 using isoline::binary::AddressType;
@@ -306,11 +306,11 @@ TEST_CASE("Tables.opsMatchReference")
     }
 }
 
-TEST_CASE("Tables.referencesKeepTheirHeap")
+TEST_CASE("Tables.nullsAreTheirBottom")
 {
     // R6: type 1 repeats type 0, so the store interns both as one TypeId and type index 1 is not its TypeId.
     // A (ref null 1) table is set from an uninitialized (ref null 1) local, and from ref.null 1, then read
-    // back: the null reaching the embedder, and the one the table holds, name the TypeId, as the reference's.
+    // back: the null reaching the embedder, and the one the table holds, are nofunc, as the reference's.
     auto const engine = interpreterOfEachDispatch();
     auto const concrete =
         ValueType { .kind = ValueKind::Ref,
@@ -338,10 +338,8 @@ TEST_CASE("Tables.referencesKeepTheirHeap")
     auto harness = Harness { module, engine };
     auto const typeId = harness.instance().types.at(1);
     REQUIRE(typeId != 1);
-    auto const typedNull =
-        Value { Ref { .kind = RefKind::Null,
-                      .heap = HeapType { .kind = AbstractHeapType::Concrete, .typeIndex = typeId },
-                      .address = 0 } };
+    auto const typedNull = Value { Ref {
+        .kind = RefKind::Null, .heap = HeapType { .kind = AbstractHeapType::NoFunc }, .address = 0 } };
     CHECK(harness.result(0) == typedNull);
     CHECK(harness.result(1) == typedNull);
     CHECK(reference.result(0) == typedNull);

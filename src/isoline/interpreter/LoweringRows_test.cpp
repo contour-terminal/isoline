@@ -261,11 +261,11 @@ struct SpecialRowCase
                                 {},
                                 code({ localGet(0), localGet(1), prefixed(15, { 1 }) }))),
         "table.grow s3, s0, s2, #1\nreturn s3\n");
-    // ref.null names its heap as the module does (heapWord()): extern, AbstractHeapType 1.
+    // ref.null names its hierarchy's bottom (heapWord()): ref.null extern's is noextern, AbstractHeapType 4.
     add(Opcode::RefNull,
         functionOf({}, { binary::ExternRef }, {}, { 0xD0, 0x6F }),
         std::format("ref.null s0, #{}\nreturn s0\n",
-                    heapWord(binary::HeapType { .kind = binary::AbstractHeapType::Extern })));
+                    heapWord(binary::HeapType { .kind = binary::AbstractHeapType::NoExtern })));
     add(Opcode::RefIsNull,
         functionOf({ binary::FuncRef }, { binary::I32 }, {}, code({ localGet(0), { 0xD1 } })),
         "ref.is_null s2, s0\nreturn s2\n");

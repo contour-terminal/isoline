@@ -88,8 +88,8 @@ namespace
         return added;
     }
 
-    /// Grows @p elements by @p delta slots holding @p fill, and charges them to @p budget; leaves
-    /// both unchanged on a refusal.
+    /// Grows @p elements by @p delta slots holding @p fill (a null as its hierarchy's bottom), and charges
+    /// them to @p budget; leaves both unchanged on a refusal.
     /// @return Nothing, or why it was refused: TypeMaximum past @p limit, Limit past the budget,
     ///         HostMemory when allocation fails.
     [[nodiscard]] std::expected<void, Refusal> growElements(
@@ -103,7 +103,8 @@ namespace
                     return std::unexpected { Refusal::HostMemory };
                 try
                 {
-                    elements.resize(static_cast<std::size_t>(units), fill);
+                    // A host's null fills as its hierarchy's bottom, as every engine stores it.
+                    elements.resize(static_cast<std::size_t>(units), normalizedNull(fill));
                 }
                 catch (std::bad_alloc const&)
                 {
@@ -338,6 +339,8 @@ std::expected<ExnAddr, Trap> Store::addException(TagAddr tag, std::vector<Value>
     // A host may allocate one, so its payload is checked as host results are, references included:
     // what a handler pushes is read by the tag's params, and no forged funcref or exnref may enter.
     Require(checkValues(*this, payload, type(_tags[tag].typeId).params).has_value());
+    // A host's null enters as its hierarchy's bottom, as every engine stores it.
+    normalizeNulls(payload);
     if (!exceptionFits(payload.size()))
     {
         // A host function's locals are no roots: under one, the caps hold as they are.

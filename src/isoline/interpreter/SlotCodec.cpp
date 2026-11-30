@@ -8,6 +8,7 @@
 #include <variant>
 
 #include <isoline/meta/Check.hpp>
+#include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/ValueWords.hpp>
 
 namespace isoline::interpreter
@@ -43,17 +44,10 @@ void storeReference(runtime::Ref const& reference, std::span<Slot, 2> slots) noe
     runtime::encodeWords(reference, slots);
 }
 
-std::array<Slot, 2> nullSlots(binary::HeapType moduleHeap, std::span<uint32_t const> instanceTypes) noexcept
+std::array<Slot, 2> nullSlots(binary::HeapType heap) noexcept
 {
-    auto const heap =
-        binary::mapTypeIndex(binary::ValueType { .kind = binary::ValueKind::Ref, .heap = moduleHeap },
-                             [instanceTypes](uint32_t typeIndex) {
-                                 Require(typeIndex < instanceTypes.size());
-                                 return instanceTypes[typeIndex];
-                             })
-            .heap;
     auto slots = std::array<Slot, 2> {};
-    runtime::encodeWords(runtime::Ref { .kind = runtime::RefKind::Null, .heap = heap, .address = 0 }, slots);
+    runtime::encodeWords(runtime::nullReference(heap), slots);
     return slots;
 }
 
