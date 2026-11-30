@@ -1179,9 +1179,14 @@ namespace
         std::pmr::vector<Type> _resultTypes;           ///< The function's results.
         std::pmr::vector<Type> _parameterTypes;        ///< The function's parameters.
         std::optional<VirtualRegister> _resultArea {}; ///< The caller's result area, when it passes one.
-        uint32_t _entryInstruction = 0;                ///< The Entry pseudo-instruction.
-        uint64_t _handled = 0;                         ///< The work done, every phase's (poll()).
-        uint64_t _nextPoll = CancellationInterval;     ///< The work at which poll() next asks.
+        /// Memory 0's view, loaded by the context load just emitted: the loads of one loadContext run (the
+        /// IR's loadContext() emits memory 0's base and bound in a row) share it. Kept only from one
+        /// LoadContext row to the next: any other row forgets it, a block's terminator among them, so that
+        /// every reader is dominated by its load.
+        std::optional<VirtualRegister> _memory0View {};
+        uint32_t _entryInstruction = 0;            ///< The Entry pseudo-instruction.
+        uint64_t _handled = 0;                     ///< The work done, every phase's (poll()).
+        uint64_t _nextPoll = CancellationInterval; ///< The work at which poll() next asks.
     };
 
     void FunctionSelection::emitRow(SelectionRow const& row, uint32_t index)
@@ -1189,6 +1194,8 @@ namespace
         // The emitters by group, each a switch of its own: values, then memory and tables, then the state the
         // runtime keeps, then control and calls.
         auto const kind = row.emitter.kind;
+        if (kind != EmitterKind::LoadContext)
+            _memory0View.reset();
         if (endsTrapCountdown(index))
             _writer.trapsStore(std::nullopt);
         if (kind <= EmitterKind::Sequence)
@@ -1651,10 +1658,16 @@ namespace
                     break;
                     case intermediate::ContextValue::Memory0Base:
                     case intermediate::ContextValue::Memory0Bound: {
-                        auto const view = _writer.general();
-                        _writer.emit(Mnemonic::Mov64RM,
-                                     { _writer.def(view),
-                                       at(Gpr::R14, layoutOf(InstanceContextField::Memory0).offset) });
+                        // The view's address is the instance's for good: the runtime rewrites what the view
+                        // holds when the memory grows, not where it is.
+                        if (!_memory0View)
+                        {
+                            _memory0View = _writer.general();
+                            _writer.emit(Mnemonic::Mov64RM,
+                                         { _writer.def(*_memory0View),
+                                           at(Gpr::R14, layoutOf(InstanceContextField::Memory0).offset) });
+                        }
+                        auto const view = *_memory0View;
                         auto const field = static_cast<intermediate::ContextValue>(immediates[0])
                                                    == intermediate::ContextValue::Memory0Base
                                                ? MemoryViewField::Base

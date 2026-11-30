@@ -13,15 +13,18 @@
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/testing/Code.hpp>
+#include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
 #include <isoline/compiler/translation/NumericRules.hpp>
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
+#include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/compiler/x86_64/Selector.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
 #include <isoline/compiler/x86_64/testing/TableTarget.hpp>
@@ -1228,6 +1231,31 @@ TEST_CASE("Selector.copiesAZeroHighHalfWhole")
         INFO(joined(names));
         CHECK(std::ranges::contains(names, std::string_view { "Mov32RR" }) == !widened);
     }
+}
+
+TEST_CASE("Selector.contextLoadsShareMemoryZerosView")
+{
+    // memory.grow reloads the context, memory 0's base and bound among it, and the load after it reads both:
+    // the two share one load of memory 0's view from the instance context (r14), as the function's entry
+    // does, so the function loads the view twice, not four times.
+    auto const body =
+        code({ localGet(2), { 0x40, 0x00, 0x1A }, localGet(2), memoryAccess(0x28, 2, 0), { 0x1A } });
+    auto const selected = selectOf(moduleOf(isoline::binary::I32, isoline::binary::I32, body));
+    auto const& function = *selected->function;
+    auto const memory0 = static_cast<int64_t>(
+        isoline::compiler::layoutOf(isoline::compiler::InstanceContextField::Memory0).offset);
+    auto const instanceContext = isoline::compiler::machine::RegisterName::of(
+        isoline::compiler::x86_64::physical(isoline::compiler::x86_64::Gpr::R14));
+    auto views = 0;
+    for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+        for (auto const index: function.instructions(isoline::compiler::machine::BlockId { block }))
+            for (auto const& operand: function.operands(index))
+                if (auto const* address = std::get_if<isoline::compiler::machine::MemoryOperand>(&operand);
+                    address != nullptr && address->base == instanceContext
+                    && address->displacement == memory0)
+                    ++views;
+    INFO(joined(namesOf(function)));
+    CHECK(views == 2);
 }
 
 TEST_CASE("Selector.pollsWhileItsMachineFunctionGrows")
