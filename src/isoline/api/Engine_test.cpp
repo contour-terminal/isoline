@@ -32,6 +32,7 @@
 #include <isoline/binary/DecodeError.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/binary/testing/OpcodeRowModules.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/CompiledModuleCode.hpp>
@@ -1399,5 +1400,30 @@ TEST_CASE("Engine.identityIgnoresLoadLimits")
         auto smaller = base;
         smaller.load.maxModuleBytes = 1;
         CHECK(smaller.identity() == base.identity());
+    }
+}
+
+TEST_CASE("Engine.threadsInstructionsAreRefusedNotRun")
+{
+    // Through the public API, on every engine: a module using any threads instruction, the fence included,
+    // is refused at load with a validation error, never handed to an engine that cannot run it.
+    using isoline::binary::OpcodeTable;
+    using isoline::binary::testing::fixtureOf;
+    using isoline::binary::testing::isThreadsRow;
+    using isoline::binary::testing::moduleOf;
+    for (auto const engineKind: { ExecutionEngine::Reference, ExecutionEngine::Interpreter })
+    {
+        auto const engine = Engine { EngineConfig { .features = FeatureSet::all(), .engine = engineKind } };
+        for (auto const& row: OpcodeTable)
+        {
+            if (!isThreadsRow(row.opcode))
+                continue;
+            INFO(row.text);
+            auto const loaded = engine.load(moduleOf(fixtureOf(row)).build());
+            REQUIRE_FALSE(loaded.has_value());
+            auto const* invalid = std::get_if<isoline::validate::ValidationError>(&loaded.error());
+            REQUIRE(invalid != nullptr);
+            CHECK(invalid->code == isoline::validate::ValidationErrorCode::UnsupportedInstruction);
+        }
     }
 }
