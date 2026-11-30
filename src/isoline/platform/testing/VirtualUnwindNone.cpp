@@ -30,4 +30,11 @@ void raiseContinuable(uint32_t /*code*/)
 {
 }
 
+std::vector<SteppedBoundary> recordSteps(
+    void (*body)(void*), void* context, uint64_t /*begin*/, uint64_t /*end*/, std::size_t /*maximum*/)
+{
+    body(context);
+    return {};
+}
+
 } // namespace isoline::platform::testing

@@ -28,6 +28,7 @@
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/LiveInCharge.hpp>
+#include <isoline/compiler/WindowsUnwind.hpp>
 #include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/machine/testing/ForwardingTarget.hpp>
@@ -856,4 +857,55 @@ TEST_CASE("Contract.Compiler.trampolineBindsTheTrapExit", "[.contract]")
     isoline::runtime::testing::endAtContractViolation();
     std::ignore = Compiler { config, target, arena, cancellation }.compile(*moduleOf("(module)"));
     FAIL("SURVIVED");
+}
+
+namespace
+{
+
+/// x86-64's target, described as another architecture under another ABI.
+class RedescribedTarget final: public isoline::compiler::machine::testing::ForwardingTarget
+{
+  public:
+    RedescribedTarget(isoline::compiler::machine::ITarget const& inner,
+                      isoline::compiler::machine::TargetDescription description) noexcept:
+        ForwardingTarget { inner }, _description { description }
+    {
+    }
+
+    [[nodiscard]] isoline::compiler::machine::TargetDescription const& description() const noexcept override
+    {
+        return _description;
+    }
+
+  private:
+    isoline::compiler::machine::TargetDescription _description;
+};
+
+} // namespace
+
+TEST_CASE("Compiler.refusesATargetWithoutItsUnwindTable")
+{
+    // Windows arm64's unwind table is P7 Task 5's: until it is written, a compile for it is refused cleanly,
+    // before any code, rather than generating code the system's unwinder cannot walk (or aborting in the
+    // encoder). The refusal comes from the (ABI, architecture) row, not from a backend.
+    using isoline::compiler::UnwindTableFormat;
+    using isoline::compiler::machine::Architecture;
+    using isoline::compiler::machine::OperatingSystemAbi;
+    using isoline::compiler::machine::TargetDescription;
+    auto const unsupported =
+        TargetDescription { .architecture = Architecture::Arm64, .abi = OperatingSystemAbi::Windows };
+    REQUIRE(isoline::compiler::unwindTableFormatOf(unsupported) == UnwindTableFormat::Unsupported);
+    auto config = hostConfig(ExecutionMode::Production, {});
+    auto const x64 = isoline::compiler::x86_64::X64Target::create(config.target);
+    REQUIRE(x64.has_value());
+    config.target = unsupported;
+    auto const target = RedescribedTarget { *x64, unsupported };
+    auto arena = CountingArena { LargeBudget, *std::pmr::new_delete_resource() };
+    auto const cancellation = CompileCancellation {};
+    auto const compiled = Compiler { config, target, arena, cancellation }.compile(
+        *moduleOf("(module (func (result i32) (i32.const 1)))"));
+    REQUIRE_FALSE(compiled.has_value());
+    CHECK(compiled.error().code == CompileErrorCode::UnsupportedTarget);
+    // Nothing was generated: the compile's arena was never charged.
+    CHECK(arena.peak() == 0);
 }

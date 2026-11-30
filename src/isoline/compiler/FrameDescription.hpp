@@ -72,7 +72,8 @@ struct UnwindRecord
 };
 
 /// One range of code that unwinds alike: a function, an out-of-line path entered with a frame of its own
-/// shape (x86-64's FunctionEntry poll slow path), an adapter, or the trampoline.
+/// shape (x86-64's pre-frame range: the FunctionEntry poll's slow path and the exits before the pushes), an
+/// adapter, or the trampoline. Frames are code ranges, not one per function (CompiledCode::frames).
 struct FrameDescription
 {
     uint32_t functionOffset = 0; ///< Where it starts in CompiledCode::code.

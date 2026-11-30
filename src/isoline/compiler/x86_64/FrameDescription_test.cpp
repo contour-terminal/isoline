@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <limits>
 #include <memory_resource>
 #include <new>
 #include <ranges>
@@ -27,6 +28,7 @@
 #include <isoline/compiler/x86_64/Lowering.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
+#include <isoline/compiler/x86_64/testing/CanonicalEpilogue.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
@@ -104,9 +106,8 @@ template <typename Emit>
     return { buffer.bytes().begin(), buffer.bytes().end() };
 }
 
-/// The canonical instruction of @p record, as x86-64 encodes it; none for an allocation past a page, which
-/// a probe loop makes (checked apart).
-[[nodiscard]] std::optional<std::vector<uint8_t>> instructionOf(UnwindRecord const& record)
+/// The canonical instruction of @p record, as x86-64 encodes it.
+[[nodiscard]] std::vector<uint8_t> instructionOf(UnwindRecord const& record)
 {
     auto const gpr = [](uint8_t number) {
         return x64::physicalOperand(static_cast<x64::Gpr>(number));
@@ -127,8 +128,9 @@ template <typename Emit>
             });
         case UnwindOperation::AllocateSmall:
         case UnwindOperation::AllocateLarge:
-            if (record.size > x64::ProbePageBytes)
-                return std::nullopt;
+            // One sub, whatever the size: a probe loop before it walks a register, never rsp (these
+            // modules' frames stay below INT32_MAX, past which the sub takes a register).
+            REQUIRE(record.size <= uint32_t { std::numeric_limits<int32_t>::max() });
             return encoded([&](x64::Assembler& assembler) {
                 assembler.emit(x64::Mnemonic::Sub64RI, { gpr(4), x64::immediate(record.size) });
             });
@@ -138,27 +140,34 @@ template <typename Emit>
                                { x64::at(x64::Gpr::Rsp, record.size),
                                  x64::physicalOperand(static_cast<x64::Xmm>(record.registerNumber)) });
             });
-        default: FAIL("an arm64 operation in x86-64 code"); return std::nullopt;
+        default: FAIL("an arm64 operation in x86-64 code"); return {};
     }
 }
 
-/// The canonical epilogue of a frame whose records are @p records: rsp back to the pushes from rbp
-/// (`lea rsp, [rbp − 8n]`), the pops in reverse, `pop rbp`, `ret`.
-[[nodiscard]] std::vector<uint8_t> epilogueOf(std::span<UnwindRecord const> records)
+/// Checks that @p code's frames are code ranges as CompiledCode::frames says: sorted, disjoint, none empty,
+/// and together exactly the code from the leading pad to the unwind table's pad (or the end), no byte of it
+/// in none.
+void checkRangesCoverTheCode(CompiledCode const& code)
 {
-    auto pushes = std::vector<uint8_t> {};
-    for (auto const& record: records | std::views::drop(1))
-        if (record.operation == UnwindOperation::PushNonvolatile)
-            pushes.push_back(record.registerNumber);
-    return encoded([&](x64::Assembler& assembler) {
-        assembler.emit(x64::Mnemonic::Lea64RM,
-                       { x64::physicalOperand(x64::Gpr::Rsp),
-                         x64::at(x64::Gpr::Rbp, -8 * static_cast<int64_t>(pushes.size())) });
-        for (auto const reg: pushes | std::views::reverse)
-            assembler.emit(x64::Mnemonic::Pop64R, { x64::physicalOperand(static_cast<x64::Gpr>(reg)) });
-        assembler.emit(x64::Mnemonic::Pop64R, { x64::physicalOperand(x64::Gpr::Rbp) });
-        assembler.emit(x64::Mnemonic::Ret, {});
-    });
+    REQUIRE_FALSE(code.frames.empty());
+    auto end = uint64_t { isoline::compiler::LeadingPadBytes };
+    for (auto const [index, frame]: core::views::enumerate(code.frames))
+    {
+        CAPTURE(index, frame.functionOffset, frame.functionBytes);
+        CHECK(frame.functionOffset == end);
+        CHECK(frame.functionBytes != 0);
+        end = uint64_t { frame.functionOffset } + frame.functionBytes;
+    }
+    if (code.unwindTableBytes == 0)
+    {
+        CHECK(end == code.code.size());
+        return;
+    }
+    // Only the zeros that align the table lie between the last range and it.
+    REQUIRE(end <= code.unwindTableOffset);
+    CHECK(code.unwindTableOffset - end < isoline::compiler::UnwindTableAlignment);
+    CHECK(std::ranges::all_of(std::span { code.code }.subspan(end, code.unwindTableOffset - end),
+                              [](std::byte value) { return value == std::byte { 0 }; }));
 }
 
 /// Checks every frame of @p code: in order, covering every entry; its records replaying to the bytes its
@@ -207,33 +216,29 @@ void checkFrames(CompiledCode const& code)
                     std::to_underlying(record.operation),
                     record.registerNumber,
                     record.size);
-            if (auto const instruction = instructionOf(record))
+            auto const instruction = instructionOf(record);
+            REQUIRE(record.prologueOffset >= instruction.size());
+            CHECK(std::ranges::equal(
+                function.subspan(record.prologueOffset - instruction.size(), instruction.size()),
+                instruction));
+            if (record.size > x64::ProbePageBytes)
             {
-                REQUIRE(record.prologueOffset >= instruction->size());
-                CHECK(std::ranges::equal(
-                    function.subspan(record.prologueOffset - instruction->size(), instruction->size()),
-                    *instruction));
-                continue;
+                // The probe loop before it walks rax a page at a time and leaves rsp alone, so the unwinder
+                // finds rsp where the pushes left it anywhere in the loop.
+                auto const prologue = function.first(record.prologueOffset);
+                auto const page = [&](x64::Gpr reg) {
+                    return encoded([&](x64::Assembler& assembler) {
+                        assembler.emit(x64::Mnemonic::Sub64RI,
+                                       { x64::physicalOperand(reg),
+                                         x64::immediate(static_cast<int64_t>(x64::ProbePageBytes)) });
+                    });
+                };
+                CHECK(std::ranges::search(prologue, page(x64::Gpr::Rsp)).empty());
+                CHECK_FALSE(std::ranges::search(prologue, page(x64::Gpr::Rax)).empty());
             }
-            // A probe loop: a page at a time, then the rest (or, with none, the loop's closing jne).
-            auto const rest = record.size % x64::ProbePageBytes;
-            auto const closing = rest != 0 ? encoded([&](x64::Assembler& assembler) {
-                assembler.emit(
-                    x64::Mnemonic::Sub64RI,
-                    { x64::physicalOperand(x64::Gpr::Rsp), x64::immediate(static_cast<int64_t>(rest)) });
-            })
-                                           : std::vector<uint8_t> {};
-            CHECK(std::ranges::equal(function.subspan(record.prologueOffset - closing.size(), closing.size()),
-                                     closing));
-            auto const page = encoded([&](x64::Assembler& assembler) {
-                assembler.emit(x64::Mnemonic::Sub64RI,
-                               { x64::physicalOperand(x64::Gpr::Rsp),
-                                 x64::immediate(static_cast<int64_t>(x64::ProbePageBytes)) });
-            });
-            CHECK_FALSE(std::ranges::search(function.first(record.prologueOffset), page).empty());
         }
         // Every frame of these modules returns, through the canonical epilogue only.
-        CHECK_FALSE(std::ranges::search(function, epilogueOf(own)).empty());
+        CHECK_FALSE(std::ranges::search(function, x64::testing::canonicalEpilogueOf(own)).empty());
     }
     CHECK(records == code.unwindRecords.size());
     for (auto const entry: code.functionOffsets)
@@ -260,6 +265,7 @@ TEST_CASE("FrameDescription.x86PrologueMatchesRecords")
         {
             CAPTURE(std::to_underlying(abi), std::to_underlying(mode));
             auto const code = compiled(text, mode, abi);
+            checkRangesCoverTheCode(code);
             checkFrames(code);
             CHECK(code.callTargets == std::vector<uint32_t> { code.trampolineOffset });
             for (auto const& record: code.unwindRecords)
@@ -292,4 +298,21 @@ TEST_CASE("FrameDescription.x86PrologueMatchesRecords")
     CHECK(sawLarge);
     CHECK(sawSaves);
     CHECK(sawBuilt);
+}
+
+TEST_CASE("FrameDescription.rangesAreSortedDisjointAndCoverTheCode")
+{
+    // CompiledCode::frames are code ranges, not one per function: sorted, disjoint, and together the whole
+    // code but its pads (P8's validator checks exactly this). The edges: a module without a function (the
+    // trampoline right after the leading pad), and one whose pad before the trampoline lies in the last
+    // function's last range.
+    for (auto const abi: { OperatingSystemAbi::SystemV, OperatingSystemAbi::Windows })
+        for (auto const* const wat: { "(module)",
+                                      "(module (func (result i32) (i32.const 1)))",
+                                      "(module (func) (func (param i64) (result i64) (local.get 0)))" })
+        {
+            CAPTURE(std::to_underlying(abi), wat);
+            checkRangesCoverTheCode(compiled(wat, ExecutionMode::Production, abi));
+            checkRangesCoverTheCode(compiled(wat, ExecutionMode::Deterministic, abi));
+        }
 }

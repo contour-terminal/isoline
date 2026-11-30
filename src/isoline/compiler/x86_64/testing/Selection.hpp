@@ -25,6 +25,7 @@
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/MachineVerifier.hpp>
@@ -196,13 +197,15 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
     return selected;
 }
 
-/// What encodingOf() encoded: the rows in order, each with its offset, the fault sites recorded, and the
-/// bytes.
+/// What encodingOf() encoded: the rows in order, each with its offset, the fault sites recorded, the bytes,
+/// and the frame descriptions with their records (the last range still open: its functionBytes 0).
 struct Encoding
 {
     std::pmr::vector<TraceEntry> trace;
     std::vector<FaultSite> faultSites;
     std::vector<uint8_t> bytes;
+    std::vector<FrameDescription> frames;
+    std::vector<UnwindRecord> unwindRecords;
 };
 
 /// @p selected's function allocated, encoded and resolved, two functions and the trap exit bound as labels.
@@ -233,7 +236,10 @@ struct Encoding
     return Encoding { .trace = std::move(trace),
                       .faultSites =
                           std::vector<FaultSite>(buffer.faultSites().begin(), buffer.faultSites().end()),
-                      .bytes = std::vector<uint8_t>(buffer.bytes().begin(), buffer.bytes().end()) };
+                      .bytes = std::vector<uint8_t>(buffer.bytes().begin(), buffer.bytes().end()),
+                      .frames = std::vector<FrameDescription>(buffer.frames().begin(), buffer.frames().end()),
+                      .unwindRecords = std::vector<UnwindRecord>(buffer.unwindRecords().begin(),
+                                                                 buffer.unwindRecords().end()) };
 }
 
 /// @p selected's function allocated, encoded and resolved (encodingOf()).

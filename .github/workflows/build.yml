@@ -759,7 +759,7 @@ jobs:
       - name: A write to sealed code faults under the hardened runtime
         run: >
           ctest --test-dir out/macos-clang --output-on-failure --no-tests=error
-          -R '^fault\.writeToSealedCodeFaults$'
+          -R '^fault\.writeToSealedCode(FromAFreshThread)?Faults$'
 
   # macOS x86-64, compiled on the arm64 runner: the native fault context and the interception of the one
   # macOS architecture no runner of this workflow runs (P7 Task 13). Compile only.
@@ -1200,13 +1200,13 @@ jobs:
       - name: Test the module consumer (Visual Studio generator)
         run: ctest --preset "${{ matrix.visualStudioPreset }}" --tests-regex "^isoline_module_test$" --output-on-failure
 
-  # Windows x64 hardened: every target compiled and linked /guard:cf /CETCOMPAT (ISOLINE_CONTROL_FLOW_GUARD), so
-  # the process enforces Control Flow Guard (P7 Task 4). Probe first, then require: the enforcement probe exits
-  # ControlFlowGuardNotEnforced (8), a failure, where the build does not enforce it; where it does, an indirect
-  # call into the middle of compiled code must fail fast. UnwindExecuted.* runs here natively too: wine's
+  # Windows x64 hardened: every target compiled and linked /guard:cf (ISOLINE_CONTROL_FLOW_GUARD), so the process
+  # enforces Control Flow Guard (P7 Task 4); /CETCOMPAT follows with Task 6's shadow-stack unwind. Probe first,
+  # then require: the enforcement probe exits ControlFlowGuardNotEnforced (8), a failure, where the build does
+  # not enforce it; where it does, an indirect call into the middle of compiled code must fail fast. UnwindExecuted.* runs here natively too: wine's
   # RtlVirtualUnwind is a reimplementation, this is the system's own.
   windows-cfg-cet:
-    name: Windows MSVC /guard:cf /CETCOMPAT
+    name: Windows MSVC /guard:cf
     runs-on: windows-latest
     timeout-minutes: 120
     steps:

@@ -237,13 +237,18 @@ void X64Target::emitEntryTrampoline(machine::CodeBuffer& buffer, machine::CodeLa
     assembler.emit(Mnemonic::Ret, {});
     // The trap exit: only generated frames lie between it and the trampoline, so resetting rsp skips no C++
     // frame (P5 Decision "Traps never skip a C++ frame"). r15 is pinned, so it still points at the state.
+    // rbp first, which the generated frames left as theirs (the epilogue reaches the pushes through it), then
+    // rsp: rbp never points below rsp, so a signal or an exception taken in between pushes its frame below
+    // every frame a walker may still follow from rbp, and from the trampoline's frame pointer on the
+    // unwinder recovers its caller. r11 is volatile in both host conventions and holds nothing here.
+    Require(!host.calleeSaved.contains(physical(Gpr::R11)));
     assembler.bind(trapExit);
     assembler.emit(
         Mnemonic::Mov64RM,
-        { gpr(Gpr::Rsp),
+        { gpr(Gpr::R11),
           at(Gpr::R15, static_cast<int64_t>(layoutOf(ExecutionStateField::EntryStackPointer).offset)) });
-    // rbp too, which the generated frames left as theirs: the epilogue reaches the pushes through it.
-    assembler.emit(Mnemonic::Lea64RM, { gpr(Gpr::Rbp), at(Gpr::Rsp, pushed + floatArea) });
+    assembler.emit(Mnemonic::Lea64RM, { gpr(Gpr::Rbp), at(Gpr::R11, pushed + floatArea) });
+    assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::Rsp), gpr(Gpr::R11) });
     assembler.emit(Mnemonic::Mov32RI, { status, immediate(std::to_underlying(EntryStatus::Pending)) });
     assembler.jumpTo(restore);
     buffer.closeFrame();
@@ -271,12 +276,14 @@ void X64Target::emitEntryAdapter(binary::FuncType const& type, machine::CodeBuff
     buffer.recordUnwind(UnwindOperation::PushNonvolatile, std::to_underlying(Gpr::Rbp), 0);
     emit(Mnemonic::Mov64RR, { gpr(Gpr::Rbp), gpr(Gpr::Rsp) });
     buffer.recordUnwind(UnwindOperation::SetFramePointer, std::to_underlying(Gpr::Rbp), 0);
-    // rax is no input of the adapter's, so it may count the probe loop of a frame past a page.
-    // Below the frame: the return address of the call into the function.
+    // Neither rax nor rcx is an input of the adapter's (rcx's argument is loaded after), so they may count
+    // and walk the probe loop of a frame past a page. Below the frame: the return address of the call into
+    // the function.
     allocateStack(assembler,
                   StackAllocation { .bytes = static_cast<uint64_t>(frameBytes),
                                     .below = X64StackRule.returnAddressBytes },
-                  Gpr::Rax);
+                  Gpr::Rax,
+                  Gpr::Rcx);
     buffer.recordUnwind(
         x86AllocationOf(static_cast<uint64_t>(frameBytes)), 0, static_cast<uint32_t>(frameBytes));
     emit(Mnemonic::Mov64MR, { at(Gpr::Rsp, valuesSlot), gpr(AdapterValues) });

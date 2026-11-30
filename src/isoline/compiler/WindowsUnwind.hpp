@@ -138,26 +138,70 @@ inline constexpr auto MaximumFramePointerOffset = uint32_t { 240 };
 /// Which unwind table a target's code carries.
 enum class UnwindTableFormat : uint8_t
 {
-    None,    ///< None: the frame-pointer chain serves every walker (System V, Apple).
-    Windows, ///< RUNTIME_FUNCTIONs and unwind blobs, registered through RtlAddFunctionTable.
+    None,        ///< None: the frame-pointer chain serves every walker (System V, Apple).
+    Windows,     ///< RUNTIME_FUNCTIONs and unwind blobs, registered through RtlAddFunctionTable.
+    Unsupported, ///< One it needs and the encoder cannot write yet: the compile is refused
+                 ///< (UnsupportedTarget).
 };
 
-/// The unwind table of each OperatingSystemAbi, at its enumerator's index.
-inline constexpr auto UnwindTableFormatTable = std::to_array<UnwindTableFormat>({
-    UnwindTableFormat::None,    // SystemV
-    UnwindTableFormat::Windows, // Windows
-    UnwindTableFormat::None,    // Apple
+/// The unwind table one (OperatingSystemAbi, Architecture) carries: one row of UnwindTableFormatTable.
+struct UnwindTableFormatRow
+{
+    machine::OperatingSystemAbi abi = machine::OperatingSystemAbi::SystemV; ///< The ABI.
+    machine::Architecture architecture = machine::Architecture::X64;        ///< The architecture.
+    UnwindTableFormat format = UnwindTableFormat::None;                     ///< Its table.
+};
+
+/// The index of (@p abi, @p architecture) in UnwindTableFormatTable: ABIs, then architectures, in enumerator
+/// order.
+[[nodiscard]] constexpr std::size_t unwindTableFormatIndex(machine::OperatingSystemAbi abi,
+                                                           machine::Architecture architecture) noexcept
+{
+    return (std::size_t { std::to_underlying(abi) } * machine::ArchitectureTable.size())
+           + std::to_underlying(architecture);
+}
+
+/// Every (OperatingSystemAbi, Architecture), at unwindTableFormatIndex(): Windows x64's table is the one this
+/// file writes; Windows arm64's (P7 Task 5) is not written yet, so its code is refused rather than sealed
+/// without a table the system's unwinder needs.
+inline constexpr auto UnwindTableFormatTable = std::to_array<UnwindTableFormatRow>({
+    { .abi = machine::OperatingSystemAbi::SystemV,
+      .architecture = machine::Architecture::X64,
+      .format = UnwindTableFormat::None },
+    { .abi = machine::OperatingSystemAbi::SystemV,
+      .architecture = machine::Architecture::Arm64,
+      .format = UnwindTableFormat::None },
+    { .abi = machine::OperatingSystemAbi::Windows,
+      .architecture = machine::Architecture::X64,
+      .format = UnwindTableFormat::Windows },
+    { .abi = machine::OperatingSystemAbi::Windows,
+      .architecture = machine::Architecture::Arm64,
+      .format = UnwindTableFormat::Unsupported },
+    { .abi = machine::OperatingSystemAbi::Apple,
+      .architecture = machine::Architecture::X64,
+      .format = UnwindTableFormat::None },
+    { .abi = machine::OperatingSystemAbi::Apple,
+      .architecture = machine::Architecture::Arm64,
+      .format = UnwindTableFormat::None },
 });
 
-static_assert(UnwindTableFormatTable.size()
-                  == std::size_t { std::to_underlying(machine::OperatingSystemAbi::Apple) } + 1,
-              "UnwindTableFormatTable holds one row per OperatingSystemAbi");
+static_assert(
+    [] {
+        auto index = std::size_t { 0 };
+        for (auto const& row: UnwindTableFormatTable)
+            if (unwindTableFormatIndex(row.abi, row.architecture) != index++)
+                return false;
+        return index
+               == unwindTableFormatIndex(machine::OperatingSystemAbi::Apple, machine::Architecture::Arm64)
+                      + 1;
+    }(),
+    "UnwindTableFormatTable holds one row per (OperatingSystemAbi, Architecture), at its index");
 
 /// The unwind table code for @p target carries.
 [[nodiscard]] constexpr UnwindTableFormat unwindTableFormatOf(
     machine::TargetDescription const& target) noexcept
 {
-    return UnwindTableFormatTable[std::to_underlying(target.abi)];
+    return UnwindTableFormatTable[unwindTableFormatIndex(target.abi, target.architecture)].format;
 }
 
 /// The Windows unwind table of @p frames: one RUNTIME_FUNCTION per frame, in its order (Require: ascending,

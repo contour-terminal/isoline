@@ -21,6 +21,7 @@
 #include <isoline/compiler/CompiledCode.hpp>
 #include <isoline/compiler/machine/Registers.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
+#include <isoline/compiler/x86_64/testing/CanonicalEpilogue.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/SentinelThunk.hpp>
 #include <isoline/platform/Platform.hpp>
@@ -332,4 +333,192 @@ TEST_CASE("UnwindExecuted.driverMatchesThePlatformRow")
     CHECK(taken == 0);
     if (!registers)
         CHECK(isoline::platform::testing::unwindFromHere(0, 4).empty());
+}
+
+namespace
+{
+
+/// Functions that call none outside the code (so every step stays in it): $id; $saves, which keeps eight
+/// integers live across a call (callee-saved pushes); $large, whose frame is past a page (the probe loop);
+/// $trap, which leaves through the trap exit from two calls deep.
+[[nodiscard]] std::string steppedModule()
+{
+    auto text = std::string { "(module\n (func $id (param i64) (result i64) local.get 0)\n"
+                              " (func $saves (param $a i64) (result i64)\n" };
+    for (auto const index: std::views::iota(0, 8))
+        text += std::format("  (local $i{0} i64)\n", index);
+    for (auto const index: std::views::iota(0, 8))
+        text +=
+            std::format("  (local.set $i{0} (i64.mul (local.get $a) (i64.const {1})))\n", index, index + 3);
+    text += "  (local.set $a (call $id (local.get $a)))\n  (local.get $a)\n";
+    for (auto const index: std::views::iota(0, 8))
+        text += std::format("  (local.get $i{}) i64.add\n", index);
+    text += " )\n (func $large (param $a i64) (result i64)\n";
+    for (auto const index: std::views::iota(0, 600))
+        text += std::format("  (local $l{0} i64)\n", index);
+    for (auto const index: std::views::iota(0, 600))
+        text += std::format("  (local.set $l{0} (i64.add (local.get $a) (i64.const {0})))\n", index);
+    text += "  (local.set $a (call $saves (local.get $a)))\n  (local.get $a)\n";
+    for (auto const index: std::views::iota(0, 600))
+        text += std::format("  (local.get $l{}) i64.add\n", index);
+    return text
+           + " )\n (func $trap (param $a i64) (result i64) (drop (call $saves (local.get $a))) "
+             "unreachable)\n)\n";
+}
+
+/// One activation of a frame the stepping entered: the frame, and the registers at its first instruction.
+struct Activation
+{
+    std::size_t frame = 0;                                ///< Its function's (or entry's) frame.
+    isoline::platform::testing::SteppedBoundary entry {}; ///< The boundary at its first instruction.
+};
+
+/// The tallies of what the stepped walk checked.
+struct SteppedTally
+{
+    std::size_t prologue = 0; ///< Prologue boundaries checked.
+    std::size_t epilogue = 0; ///< Epilogue boundaries checked.
+    std::size_t entries = 0;  ///< Frames entered.
+};
+
+/// The [start, end) offsets, within @p code, of every canonical epilogue of @p frame.
+[[nodiscard]] std::vector<std::pair<uint64_t, uint64_t>> epiloguesOf(
+    isoline::compiler::CompiledCode const& code, isoline::compiler::FrameDescription const& frame)
+{
+    auto const encoded = isoline::compiler::x86_64::testing::canonicalEpilogueOf(
+        std::span { code.unwindRecords }.subspan(frame.firstRecord, frame.recordCount));
+    auto const epilogue = std::as_bytes(std::span { encoded });
+    auto const range = std::span { code.code }.subspan(frame.functionOffset, frame.functionBytes);
+    auto found = std::vector<std::pair<uint64_t, uint64_t>> {};
+    auto rest = range;
+    while (true)
+    {
+        auto const match = std::ranges::search(rest, epilogue);
+        if (match.empty())
+            break;
+        auto const start = static_cast<uint64_t>(match.data() - code.code.data());
+        found.emplace_back(start, start + epilogue.size());
+        rest = std::span { match.data() + match.size(), rest.data() + rest.size() };
+    }
+    return found;
+}
+
+/// Checks every boundary of @p steps that lies in a prologue or an epilogue of @p code (sealed at @p base):
+/// one unwind step from it recovers the frame's caller exactly as it was at the frame's first instruction:
+/// its rip (the return address there), its rsp, rbp and every register the frame's records push or save.
+/// At every boundary, rbp lies at or above rsp.
+[[nodiscard]] SteppedTally checkSteps(isoline::compiler::CompiledCode const& code,
+                                      uint64_t base,
+                                      std::span<isoline::platform::testing::SteppedBoundary const> steps)
+{
+    auto epilogues = std::vector<std::vector<std::pair<uint64_t, uint64_t>>> {};
+    for (auto const& frame: code.frames)
+        epilogues.push_back(epiloguesOf(code, frame));
+    auto stack = std::vector<Activation> {};
+    auto tally = SteppedTally {};
+    constexpr auto Rbp = std::size_t { 5 };
+    for (auto const [index, step]: core::views::enumerate(steps))
+    {
+        auto const rip = step.at.instructionPointer;
+        CAPTURE(index, rip - base);
+        CHECK(step.at.general[Rbp] >= step.at.stackPointer);
+        auto const at = frameAt(code, base, rip);
+        REQUIRE(at.has_value());
+        // A pre-frame range belongs to the function before it.
+        auto const owner = code.frames[*at].prologueBytes == 0 ? *at - 1 : *at;
+        auto const offset = rip - base - code.frames[*at].functionOffset;
+        if (offset == 0 && owner == *at)
+        {
+            stack.push_back(Activation { .frame = owner, .entry = step });
+            ++tally.entries;
+        }
+        while (!stack.empty() && stack.back().frame != owner)
+            stack.pop_back(); // returned, or left through the trap exit
+        REQUIRE_FALSE(stack.empty());
+        auto const& frame = code.frames[*at];
+        auto const inPrologue = frame.prologueBytes != 0 && offset <= frame.prologueBytes;
+        auto const inEpilogue = std::ranges::any_of(epilogues[*at], [&](auto const& range) {
+            return rip - base >= range.first && rip - base < range.second;
+        });
+        if (!inPrologue && !inEpilogue)
+            continue;
+        ++(inPrologue ? tally.prologue : tally.epilogue);
+        auto const& entry = stack.back().entry;
+        CHECK(step.at.entry == FunctionEntry::Found);
+        CHECK(step.caller.instructionPointer == entry.stackTop);
+        CHECK(step.caller.stackPointer == entry.at.stackPointer + 8);
+        CHECK(step.caller.general[Rbp] == entry.at.general[Rbp]);
+        auto const& described = code.frames[owner];
+        for (auto const& record:
+             std::span { code.unwindRecords }.subspan(described.firstRecord, described.recordCount))
+        {
+            CAPTURE(std::to_underlying(record.operation), record.registerNumber);
+            if (record.operation == isoline::compiler::UnwindOperation::PushNonvolatile)
+                CHECK(step.caller.general[record.registerNumber] == entry.at.general[record.registerNumber]);
+            if (record.operation == isoline::compiler::UnwindOperation::SaveXmm128)
+                CHECK(step.caller.floats[record.registerNumber] == entry.at.floats[record.registerNumber]);
+        }
+    }
+    return tally;
+}
+
+} // namespace
+
+TEST_CASE("UnwindExecuted.everyPrologueAndEpilogueBoundaryUnwinds", "[windows]")
+{
+    // Asynchronous unwinding, instruction by instruction: the trampoline is single-stepped (the trap flag,
+    // set by its caller) through the adapter, every function and their returns, and out through the trap
+    // exit; at every boundary of a prologue or an epilogue, the system's unwinder, from the registers there,
+    // recovers the frame's caller as it was when the frame was entered (a profiler or a debugger stops
+    // anywhere). Under wine and natively (windows-cfg-cet).
+    if (isoline::platform::testing::virtualUnwinding() == VirtualUnwinding::Unsupported)
+        SKIP("this platform registers no unwind tables a test can drive");
+    if (!hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    auto created =
+        CompiledInstance::create(moduleOf(steppedModule()), hostConfig(ExecutionMode::Production, {}));
+    REQUIRE(created.has_value());
+    auto const thunk = SentinelThunk { (*created)->code().trampoline(),
+                                       isoline::execution::testing::ThunkStepping::TheCall };
+    auto const& compiled = (*created)->code().compiled();
+    auto const base = reinterpret_cast<std::uintptr_t>((*created)->code().at(0));
+    auto const end = base + compiled.frames.back().functionOffset + compiled.frames.back().functionBytes;
+    struct Call
+    {
+        CompiledInstance* instance = nullptr;
+        SentinelThunk const* thunk = nullptr;
+        uint32_t function = 0;
+        std::vector<Value> arguments {};
+        std::optional<std::expected<std::vector<Value>, Abrupt>> result {};
+    };
+    auto tally = SteppedTally {};
+    for (auto const function: { uint32_t { 2 }, uint32_t { 3 } })
+    {
+        CAPTURE(function);
+        auto call = Call { .instance = created->get(),
+                           .thunk = &thunk,
+                           .function = function,
+                           .arguments = { isoline::runtime::I64 { .bits = 2 } } };
+        auto const steps = isoline::platform::testing::recordSteps(
+            [](void* context) {
+                auto& self = *static_cast<Call*>(context);
+                self.result = self.instance->callThrough(self.thunk->entry(), self.function, self.arguments);
+            },
+            &call,
+            base,
+            end,
+            std::size_t { 1 } << 20U);
+        REQUIRE(call.result.has_value());
+        CHECK(call.result->has_value() == (function == 2));
+        REQUIRE_FALSE(steps.empty());
+        CHECK(steps.front().at.instructionPointer == base + compiled.trampolineOffset);
+        auto const checked = checkSteps(compiled, base, steps);
+        tally.prologue += checked.prologue;
+        tally.epilogue += checked.epilogue;
+        tally.entries += checked.entries;
+    }
+    // Each call enters the trampoline, an adapter and three functions ($large or $trap, $saves, $id).
+    CHECK(tally.entries == 10);
+    CHECK(tally.prologue > 0);
+    CHECK(tally.epilogue > 0);
 }
