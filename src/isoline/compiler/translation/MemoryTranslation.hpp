@@ -133,6 +133,16 @@ enum class StubTables : uint8_t
     Imported, ///< Only one on an imported table: a defined table's is inline.
 };
 
+/// What a stub may change of the context values translation keeps (intermediate::ContextValueTable).
+enum class StubContext : uint8_t
+{
+    /// Any of them: it may grow a memory, so every one is loaded again after it.
+    Reloaded,
+    /// The step countdown alone, which it takes granules' steps from: it polls as a loop's poll does, and a
+    /// poll moves no memory, so the memories' bases and bounds stay as they were.
+    Countdown,
+};
+
 /// One instruction that runs as a runtime stub.
 struct StubCallRow
 {
@@ -142,6 +152,7 @@ struct StubCallRow
     uint8_t operands;      ///< How many WebAssembly operands it pops, passed after the indices.
     StubResult result;     ///< What it pushes.
     StubTables tables;     ///< Which of its instructions call the stub.
+    StubContext context = StubContext::Reloaded; ///< The context values it may change.
 };
 
 /// Every instruction that runs as a runtime stub, in Opcode order. The bulk operations, the grows and
@@ -177,13 +188,15 @@ inline constexpr auto StubCallTable = std::to_array<StubCallRow>({
       StubIndices::Both,
       3,
       StubResult::None,
-      StubTables::Every },
+      StubTables::Every,
+      StubContext::Countdown },
     { detail::MemoryFill,
       RuntimeStub::MemoryFill,
       StubIndices::First,
       3,
       StubResult::None,
-      StubTables::Every },
+      StubTables::Every,
+      StubContext::Countdown },
     { detail::TableInit, RuntimeStub::TableInit, StubIndices::Both, 3, StubResult::None, StubTables::Every },
     { detail::ElemDrop,
       RuntimeStub::ElementDrop,

@@ -44,6 +44,7 @@ using isoline::binary::testing::i64Const;
 using isoline::binary::testing::localGet;
 using isoline::binary::testing::ModuleBuilder;
 using isoline::compiler::RuntimeStub;
+using isoline::compiler::intermediate::ContextValue;
 using isoline::compiler::intermediate::Function;
 using isoline::compiler::intermediate::Operation;
 using isoline::compiler::intermediate::Type;
@@ -179,7 +180,8 @@ TEST_CASE("MemoryTranslation.memory64OffsetNearTwoToThe64Traps")
 TEST_CASE("MemoryTranslation.bulkOperationsAreStubCalls")
 {
     // memory.fill: its operands zero-extended, the countdown stored, callStub(MemoryFill) of memory 0 and
-    // the three operands, then the three context values loaded again.
+    // the three operands, then the countdown loaded again, alone: a fill polls but grows no memory, so memory
+    // 0's base and bound stay as they were (StubContext::Countdown).
     auto builder =
         oneFunction(FuncType { .params = {}, .results = {} },
                     {},
@@ -197,10 +199,11 @@ TEST_CASE("MemoryTranslation.bulkOperationsAreStubCalls")
     CHECK(instructionsOf(function, Operation::I64ExtendI32U).size() == 3);
     CHECK(function.instruction(stub - 1).operation == Operation::StoreContext);
     auto const after = operationsFrom(function, stub + 1);
-    REQUIRE(after.size() >= 3);
-    CHECK(std::ranges::equal(
-        after | std::views::take(3),
-        std::array { Operation::LoadContext, Operation::LoadContext, Operation::LoadContext }));
+    REQUIRE_FALSE(after.empty());
+    CHECK(after.front() == Operation::LoadContext);
+    CHECK(immediatesOf(function, stub + 1)[0] == immediateOf(ContextValue::StepCountdown));
+    CHECK(instructionsOf(function, Operation::LoadContext).size()
+          == 3 + 1); // the entry's three, the countdown
 }
 
 TEST_CASE("MemoryTranslation.everyStubRowCallsItsStub")
@@ -261,6 +264,16 @@ TEST_CASE("MemoryTranslation.everyStubRowCallsItsStub")
             CHECK(wraps.size() == (isGrow && address == AddressType::I32 ? 1U : 0U));
             for (auto const wrap: wraps)
                 CHECK(operandsOf(function, wrap)[0] == resultOf(function, stub));
+            // After it, the context values it may change loaded again: the countdown alone, or every one.
+            auto const reloaded = std::ranges::distance(operationsFrom(function, stub + 1)
+                                                        | std::views::take_while([](Operation operation) {
+                                                              return operation == Operation::LoadContext;
+                                                          }));
+            switch (row.context)
+            {
+                case isoline::compiler::translation::StubContext::Countdown: CHECK(reloaded == 1); break;
+                case isoline::compiler::translation::StubContext::Reloaded: CHECK(reloaded > 1); break;
+            }
         }
 }
 

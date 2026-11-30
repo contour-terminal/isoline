@@ -367,6 +367,9 @@ namespace
         [[nodiscard]] ValueId constant(Type type, uint64_t bits);
         [[nodiscard]] ValueId zeroOf(Type type, binary::HeapType const& heap);
         void loadContext();
+        /// The step countdown loaded again, alone: after a stub that only takes steps
+        /// (StubContext::Countdown).
+        void loadCountdown();
         void storeCountdown();
         void storeCountdownForTrap();
         void trapIf(ValueId condition, runtime::TrapCode code);
@@ -898,7 +901,8 @@ namespace
     void Translation::stubCall(binary::Instruction const& instruction, StubCallRow const& row)
     {
         // The indices as I32 constants, then the operands, an I32 zero-extended (RuntimeStub). The countdown
-        // is stored before and every context value reloaded after: the stub may grow a memory.
+        // is stored before and reloaded after, every other context value too for a stub that may grow a
+        // memory (StubContext).
         auto arguments = std::array<ValueId, MaxStubIndices + MaxStubOperands> {};
         auto count = std::size_t { 0 };
         auto const indices = std::to_array({ instruction.a, instruction.b });
@@ -927,7 +931,11 @@ namespace
         // Read before loadContext() emits more; a plain id (a result row's stub has its one result), not an
         // optional, which GCC 14 at -O2 reads as maybe uninitialized (-Wmaybe-uninitialized).
         auto const value = results.empty() ? ValueId {} : results.front();
-        loadContext();
+        switch (row.context)
+        {
+            case StubContext::Reloaded: loadContext(); break;
+            case StubContext::Countdown: loadCountdown(); break;
+        }
         switch (row.result)
         {
             case StubResult::None: break;
@@ -1744,6 +1752,16 @@ namespace
                                            {},
                                            std::array { immediateOf(row.value), immediateOf(row.type) });
         }
+        _storedCountdown = _context[0];
+    }
+
+    void Translation::loadCountdown()
+    {
+        auto const& row = intermediate::ContextValueTable[std::to_underlying(ContextValue::StepCountdown)];
+        _context[0] = emitValue(Operation::LoadContext,
+                                row.type,
+                                {},
+                                std::array { immediateOf(row.value), immediateOf(row.type) });
         _storedCountdown = _context[0];
     }
 
