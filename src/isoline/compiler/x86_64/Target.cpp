@@ -201,11 +201,14 @@ namespace
     [[nodiscard]] bool isSelfCopy(Mnemonic mnemonic,
                                   std::span<machine::MachineOperand const> operands) noexcept
     {
-        if (!std::ranges::contains(WholeRegisterCopies, mnemonic) || operands.size() < 2)
+        // holds_alternative and get, not get_if: GCC 14 at -O2 reads get_if of a span's element as a possible
+        // null dereference (-Wnull-dereference).
+        if (!std::ranges::contains(WholeRegisterCopies, mnemonic) || operands.size() < 2
+            || !std::holds_alternative<machine::RegisterOperand>(operands[0])
+            || !std::holds_alternative<machine::RegisterOperand>(operands[1]))
             return false;
-        auto const* to = std::get_if<machine::RegisterOperand>(&operands.front());
-        auto const* from = std::get_if<machine::RegisterOperand>(&operands[1]);
-        return to != nullptr && from != nullptr && to->name == from->name;
+        return std::get<machine::RegisterOperand>(operands[0]).name
+               == std::get<machine::RegisterOperand>(operands[1]).name;
     }
 } // namespace
 

@@ -453,11 +453,15 @@ namespace
             auto const operands = _function.operands(instruction);
             if (operands.size() < 2 || !_target.copiesRegister(_function.instruction(instruction).opcode))
                 return;
-            auto const* to = std::get_if<RegisterOperand>(&operands.front());
-            auto const* from = std::get_if<RegisterOperand>(&operands[1]);
-            if (to != nullptr && from != nullptr && to->name.kind == RegisterKind::Virtual
-                && from->name.kind == RegisterKind::Virtual)
-                pair(to->name.number, from->name.number);
+            // holds_alternative and get, not get_if: GCC 14 at -O2 reads get_if of a span's element as a
+            // possible null dereference (-Wnull-dereference).
+            if (!std::holds_alternative<RegisterOperand>(operands[0])
+                || !std::holds_alternative<RegisterOperand>(operands[1]))
+                return;
+            auto const& to = std::get<RegisterOperand>(operands[0]).name;
+            auto const& from = std::get<RegisterOperand>(operands[1]).name;
+            if (to.kind == RegisterKind::Virtual && from.kind == RegisterKind::Virtual)
+                pair(to.number, from.number);
         }
 
         /// Reads one instruction: its reads first, then its writes, as it does them.
