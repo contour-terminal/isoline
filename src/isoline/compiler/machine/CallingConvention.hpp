@@ -32,10 +32,14 @@ enum class Convention : uint8_t
     WasmInternal, ///< Between compiled Wasm functions: the target's own.
     SystemV,      ///< The System V AMD64 ABI: Linux, the BSDs, macOS on x86-64.
     Windows64,    ///< The Microsoft x64 convention: shadow space, xmm6–15 and rdi/rsi callee-saved.
+    /// A poll's call out of line: its slow path keeps every register the host's call would clobber but the
+    /// few its fast path uses as scratch, so that a poll clobbers only those and a loop's values stay in
+    /// their registers across its back edge. It takes no arguments and returns no results.
+    Safepoint,
 };
 
 /// The last Convention enumerator.
-inline constexpr auto LastConvention = Convention::Windows64;
+inline constexpr auto LastConvention = Convention::Safepoint;
 
 /// How a convention hands out argument registers to the two classes.
 enum class ArgumentSlots : uint8_t

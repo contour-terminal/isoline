@@ -874,6 +874,21 @@ void enterFrame(FunctionEmitter& emitter);
 /// StubReserveBytes, which every caller's native check keeps free below its own frame.
 [[nodiscard]] uint64_t entryPathBytes(CallConventions const& conventions, std::pmr::memory_resource& memory);
 
+/// The registers a poll's slow path keeps around its host call: every allocatable register the host
+/// convention clobbers that the Safepoint convention preserves (all but PollScratch), General then Float.
+/// @param conventions The function's conventions.
+/// @param memory What the list allocates from.
+/// @return The registers.
+[[nodiscard]] std::pmr::vector<machine::PhysicalRegister> pollKeptRegisters(
+    CallConventions const& conventions, std::pmr::memory_resource& memory);
+
+/// The stack a poll's slow path takes below its function's frame: the outgoing area of its stub call and the
+/// slots of pollKeptRegisters(). With StubStackBudgetBytes for the stub it must fit StubReserveBytes.
+/// @param conventions The function's conventions.
+/// @param memory What the computation allocates from.
+/// @return The bytes.
+[[nodiscard]] uint64_t pollPathBytes(CallConventions const& conventions, std::pmr::memory_resource& memory);
+
 /// The stack a runtime stub other than a host call may take below its caller on x86-64: its row of
 /// machine::StubStackBudgetTable, which StackBounds.stubReserveCoversEveryStub measures every stub against by
 /// stack painting.

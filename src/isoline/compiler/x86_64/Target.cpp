@@ -94,7 +94,8 @@ machine::StackRule X64Target::stackRule() const noexcept
 
 machine::ConventionRow const& X64Target::conventionRow(machine::Convention convention) const
 {
-    Require(convention == machine::Convention::WasmInternal || convention == _host);
+    Require(convention == machine::Convention::WasmInternal || convention == machine::Convention::Safepoint
+            || convention == _host);
     return x86_64::conventionRow(convention);
 }
 

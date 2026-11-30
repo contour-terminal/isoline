@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <ranges>
 #include <utility>
@@ -1465,19 +1466,102 @@ namespace
         assembler.emit(Mnemonic::Mov64MR, { values, gpr(Gpr::R11) });
     }
 
-    /// The bytes the entry poll's slow path takes below the saved frame pointer: the host's outgoing area for
-    /// PollSlow, then every argument register of the internal convention, rounded to the stack's alignment.
-    [[nodiscard]] uint64_t entrySaveBytes(CallConventions const& conventions,
-                                          std::pmr::memory_resource& memory)
+    /// The bytes a slot keeping @p reg around a stub call takes: a Float register whole, 16 bytes (movaps, so
+    /// that no lane is lost), a General one 8.
+    [[nodiscard]] constexpr uint64_t keptSlotBytes(PhysicalRegister reg) noexcept
     {
-        auto const& internal = conventions.internal;
-        auto const saved =
-            uint64_t { 8 } * (internal.integerArguments.size() + internal.floatArguments.size());
-        auto const bytes = stubOutgoingBytes(conventions.host, 1, memory) + saved;
+        return reg.registerClass == RegisterClass::Float ? 16 : 8;
+    }
+
+    /// @p bytes rounded up to the stack's alignment.
+    [[nodiscard]] constexpr uint64_t alignedToStack(uint64_t bytes) noexcept
+    {
         auto const alignment = uint64_t { X64StackRule.alignment };
         return (bytes + alignment - 1) / alignment * alignment;
     }
+
+    /// The bytes a PollSlow call keeping @p kept takes below the stack pointer: the host's outgoing area for
+    /// it, aligned, then a slot per register (the Float ones first, each at an aligned offset), aligned.
+    [[nodiscard]] uint64_t keptAroundStubBytes(CallConventions const& conventions,
+                                               std::span<PhysicalRegister const> kept,
+                                               std::pmr::memory_resource& memory)
+    {
+        auto bytes = alignedToStack(stubOutgoingBytes(conventions.host, 1, memory));
+        for (auto const reg: kept)
+            bytes += keptSlotBytes(reg);
+        return alignedToStack(bytes);
+    }
+
+    /// Calls PollSlow for @p site with every register of @p kept kept on the stack around it: what a slow
+    /// path out of line runs, whose caller expects those registers unchanged. Float registers go first, so
+    /// that each of their 16-byte slots is aligned; a failed status leaves for the pending exit, which
+    /// restores the stack from the frame.
+    void callPollSlowKeeping(FunctionEmitter& emitter, std::span<PhysicalRegister const> kept, int64_t site)
+    {
+        auto& assembler = emitter.assembler();
+        auto const bytes = keptAroundStubBytes(emitter.conventions(), kept, emitter.memory());
+        auto const outgoing =
+            alignedToStack(stubOutgoingBytes(emitter.conventions().host, 1, emitter.memory()));
+        auto const forEachSlot = [&](auto const& visit) {
+            auto offset = static_cast<int64_t>(outgoing);
+            for (auto const registerClass: { RegisterClass::Float, RegisterClass::General })
+                for (auto const reg: kept)
+                    if (reg.registerClass == registerClass)
+                    {
+                        visit(reg, at(Gpr::Rsp, offset));
+                        offset += static_cast<int64_t>(keptSlotBytes(reg));
+                    }
+        };
+        assembler.emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(static_cast<int64_t>(bytes)) });
+        forEachSlot([&](PhysicalRegister reg, MachineOperand const& slot) {
+            assembler.emit(reg.registerClass == RegisterClass::Float ? Mnemonic::MovapsMR : Mnemonic::Mov64MR,
+                           { slot, operandOf(reg) });
+        });
+        auto const arguments =
+            std::to_array<StubArgument>({ { .reg = Gpr::R15 }, { .reg = Gpr::R14 }, { .value = site } });
+        callStubNow(emitter, RuntimeStub::PollSlow, arguments);
+        forEachSlot([&](PhysicalRegister reg, MachineOperand const& slot) {
+            assembler.emit(reg.registerClass == RegisterClass::Float ? Mnemonic::MovapsRM : Mnemonic::Mov64RM,
+                           { operandOf(reg), slot });
+        });
+        assembler.emit(Mnemonic::Add64RI, { gpr(Gpr::Rsp), immediate(static_cast<int64_t>(bytes)) });
+    }
+
+    /// The registers the FunctionEntry poll's slow path keeps: every argument register of the internal
+    /// convention, which still hold the arguments before the frame.
+    [[nodiscard]] std::pmr::vector<PhysicalRegister> entryKeptRegisters(CallConventions const& conventions,
+                                                                        std::pmr::memory_resource& memory)
+    {
+        auto kept = std::pmr::vector<PhysicalRegister> { &memory };
+        std::ranges::copy(conventions.internal.integerArguments, std::back_inserter(kept));
+        std::ranges::copy(conventions.internal.floatArguments, std::back_inserter(kept));
+        return kept;
+    }
+
+    /// The bytes the entry poll's slow path takes below the saved frame pointer (callPollSlowKeeping()).
+    [[nodiscard]] uint64_t entrySaveBytes(CallConventions const& conventions,
+                                          std::pmr::memory_resource& memory)
+    {
+        return keptAroundStubBytes(conventions, entryKeptRegisters(conventions, memory), memory);
+    }
 } // namespace
+
+std::pmr::vector<PhysicalRegister> pollKeptRegisters(CallConventions const& conventions,
+                                                     std::pmr::memory_resource& memory)
+{
+    auto kept = std::pmr::vector<PhysicalRegister> { &memory };
+    machine::forEachCallerSaved(
+        conventions.host, AllocatableGeneral, AllocatableFloat, [&](PhysicalRegister reg) {
+            if (SafepointConvention.calleeSaved.contains(reg))
+                kept.push_back(reg);
+        });
+    return kept;
+}
+
+uint64_t pollPathBytes(CallConventions const& conventions, std::pmr::memory_resource& memory)
+{
+    return keptAroundStubBytes(conventions, pollKeptRegisters(conventions, memory), memory);
+}
 
 uint64_t entryPathBytes(CallConventions const& conventions, std::pmr::memory_resource& memory)
 {
@@ -1490,36 +1574,10 @@ void entrySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
     // Before the frame: the arguments are still in their registers, which the host call would clobber, so
     // they are kept on the reserve around it (16-aligned: the prologue pushed rbp onto a call's 8 bytes).
     auto& assembler = emitter.assembler();
-    auto const& internal = emitter.conventions().internal;
-    auto const bytes = entrySaveBytes(emitter.conventions(), emitter.memory());
-    auto const outgoing =
-        static_cast<int64_t>(stubOutgoingBytes(emitter.conventions().host, 1, emitter.memory()));
-    auto const slotOf = [&](std::size_t index) {
-        return at(Gpr::Rsp, outgoing + (8 * static_cast<int64_t>(index)));
-    };
     assembler.bind(path.label);
-    assembler.emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(static_cast<int64_t>(bytes)) });
-    auto const forEachArgument = [&](auto const& visit) {
-        auto index = std::size_t { 0 };
-        for (auto const reg: internal.integerArguments)
-            visit(reg, index++);
-        for (auto const reg: internal.floatArguments)
-            visit(reg, index++);
-    };
-    forEachArgument([&](PhysicalRegister reg, std::size_t index) {
-        assembler.emit(reg.registerClass == RegisterClass::Float ? Mnemonic::MovsdMR : Mnemonic::Mov64MR,
-                       { slotOf(index), operandOf(reg) });
-    });
-    auto const arguments = std::to_array<StubArgument>(
-        { { .reg = Gpr::R15 },
-          { .reg = Gpr::R14 },
-          { .value = static_cast<int64_t>(std::to_underlying(runtime::PollSite::FunctionEntry)) } });
-    callStubNow(emitter, RuntimeStub::PollSlow, arguments);
-    forEachArgument([&](PhysicalRegister reg, std::size_t index) {
-        assembler.emit(reg.registerClass == RegisterClass::Float ? Mnemonic::MovsdRM : Mnemonic::Mov64RM,
-                       { operandOf(reg), slotOf(index) });
-    });
-    assembler.emit(Mnemonic::Add64RI, { gpr(Gpr::Rsp), immediate(static_cast<int64_t>(bytes)) });
+    callPollSlowKeeping(emitter,
+                        entryKeptRegisters(emitter.conventions(), emitter.memory()),
+                        static_cast<int64_t>(std::to_underlying(runtime::PollSite::FunctionEntry)));
     assembler.jumpTo(path.resume);
 }
 
@@ -1596,7 +1654,8 @@ void leaveFrame(FunctionEmitter& emitter)
 
 void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<PhysicalRegister> steps)
 {
-    // rax and rcx are clobbered by every poll (its slow path calls the host), so the fast path may use them.
+    // rax and rcx are what a poll clobbers (PollScratch, the Safepoint convention), so the fast path may use
+    // them; its slow path keeps every other register the host call clobbers.
     auto& assembler = emitter.assembler();
     auto const slow = assembler.label();
     auto const resume = assembler.label();
@@ -1637,9 +1696,8 @@ void pollSlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
     auto const stepsLeft = at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft));
     if (path.reg)
         assembler.emit(Mnemonic::Mov64MR, { stepsLeft, operandOf(*path.reg) });
-    auto const arguments =
-        std::to_array<StubArgument>({ { .reg = Gpr::R15 }, { .reg = Gpr::R14 }, { .value = site } });
-    callStubNow(emitter, RuntimeStub::PollSlow, arguments);
+    // The countdown is reloaded after the kept registers are restored, since it may be one of them.
+    callPollSlowKeeping(emitter, pollKeptRegisters(emitter.conventions(), emitter.memory()), site);
     if (path.reg)
         assembler.emit(Mnemonic::Mov64RM, { operandOf(*path.reg), stepsLeft });
     assembler.jumpTo(path.resume);

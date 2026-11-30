@@ -11,6 +11,7 @@
 
 #include <core/Assert.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -373,11 +374,42 @@ inline constexpr auto Windows64Convention = machine::ConventionRow {
     .pointerReturned = machine::PointerReturned::Yes,
 };
 
+/// The scratch registers of a poll's fast path (the interrupt flag's pointer, the stored countdown): what a
+/// poll clobbers, its slow path keeping every other register its host call would clobber (pollSlowPath()).
+inline constexpr auto PollScratch = std::to_array({ physical(Gpr::Rax), physical(Gpr::Rcx) });
+
+/// A poll's convention (machine::Convention::Safepoint): it preserves every register but PollScratch, on
+/// either host, and passes nothing.
+inline constexpr auto SafepointConvention = machine::ConventionRow {
+    .convention = machine::Convention::Safepoint,
+    .integerArguments = {},
+    .floatArguments = {},
+    .integerResults = {},
+    .floatResults = {},
+    .calleeSaved =
+        [] {
+            auto saved = machine::RegisterSet {};
+            for (auto const& row: RegisterTable)
+                if (!std::ranges::contains(PollScratch, row.reg))
+                    saved = saved.with(row.reg);
+            return saved;
+        }(),
+    .slots = machine::ArgumentSlots::Independent,
+    .shadowSpaceBytes = 0,
+    .stackSlotBytes = 8,
+    .stackAlignment = 16,
+    .aggregateResults = machine::AggregateResults::SplitAcrossRegisters,
+    .aggregateRegisterBytes = 0,
+    .resultAreaPointer = std::nullopt,
+    .pointerReturned = machine::PointerReturned::No,
+};
+
 /// x86-64's conventions, one row per machine::Convention, in enumerator order.
 inline constexpr auto ConventionTable = std::to_array<machine::ConventionRow const*>({
     &WasmInternalConvention,
     &SystemVConvention,
     &Windows64Convention,
+    &SafepointConvention,
 });
 
 static_assert(

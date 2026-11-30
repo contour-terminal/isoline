@@ -10,6 +10,7 @@
 #include <map>
 #include <memory_resource>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -55,6 +56,7 @@ using isoline::compiler::machine::FrameLayout;
 using isoline::compiler::machine::Hotness;
 using isoline::compiler::machine::MachineFunction;
 using isoline::compiler::machine::ModuleLabels;
+using isoline::compiler::machine::PhysicalRegister;
 using isoline::compiler::machine::VirtualRegister;
 using isoline::compiler::translation::testing::Bytes;
 using isoline::compiler::translation::testing::ModuleBuilder;
@@ -206,10 +208,91 @@ TEST_CASE("Lowering.pollTestsBeforeDecrement")
     INFO(joined(inBody));
     CHECK(findRun(inBody, stored).has_value());
     CHECK_FALSE(std::ranges::contains(inBody, std::string_view { "Sub32RI8" }));
-    // The slow path stores the countdown, calls PollSlow, leaves on a failed status and reloads it.
-    auto const slow = Names { "Mov64MR", "Mov64RR",  "Mov64RR", "Mov64RI", "Mov64RM",
-                              "Call64M", "Test64RR", "Jcc.ne",  "Mov64RM", "Jmp" };
+    // The slow path stores the countdown, keeps what the host call clobbers but the poll's scratch (System
+    // V: seven General registers, all sixteen Float ones, those whole), calls PollSlow, leaves on a failed
+    // status, restores them and only then reloads the countdown, which may be one of them.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto const kept = x64::pollKeptRegisters(systemV(), memory);
+    auto const floats = static_cast<std::size_t>(std::ranges::count(
+        kept, isoline::compiler::machine::RegisterClass::Float, &PhysicalRegister::registerClass));
+    REQUIRE(kept.size() == 7 + 16);
+    REQUIRE(floats == 16);
+    auto slow = Names { "Mov64MR", "Sub64RI" };
+    slow.insert(slow.end(), floats, "MovapsMR");
+    slow.insert(slow.end(), kept.size() - floats, "Mov64MR");
+    slow.insert(slow.end(), { "Mov64RR", "Mov64RR", "Mov64RI", "Mov64RM", "Call64M", "Test64RR", "Jcc.ne" });
+    slow.insert(slow.end(), floats, "MovapsRM");
+    slow.insert(slow.end(), kept.size() - floats, "Mov64RM");
+    slow.insert(slow.end(), { "Add64RI", "Mov64RM", "Jmp" });
     CHECK(findRun(names, slow).has_value());
+}
+
+TEST_CASE("Lowering.loopValuesStayInRegistersAcrossThePoll")
+{
+    // Six i64 values carried around a loop, its countdown and its condition: more than the three registers
+    // the host call preserves, fewer than the allocatable ones but the poll's scratch. As the poll clobbers
+    // its scratch alone (the Safepoint convention: its slow path keeps the rest), no value of the loop goes
+    // through a stack slot; a poll clobbering what the host call does would spill the values past rbx, r12
+    // and r13 at every back edge.
+    using namespace isoline::binary::testing;
+    constexpr auto Carried = uint32_t { 6 };
+    constexpr auto First = uint32_t { 3 }; // past the three i32 parameters
+    auto initial = Bytes {};
+    auto step = Bytes {};
+    auto sum = code({ i32Const(0), localGet(First) });
+    for (auto const local: std::views::iota(First, First + Carried))
+    {
+        initial = code({ initial, i64Const(local), localSet(local) });
+        step = code({ step, localGet(local), i64Const(1), { 0x7C }, localSet(local) });
+        if (local != First)
+            sum = code({ sum, localGet(local), { 0x7C } });
+    }
+    auto builder = ModuleBuilder {};
+    auto const i32 = isoline::binary::I32;
+    builder.type(FuncType { .params = { i32, i32, i32 }, .results = {} });
+    builder.function(
+        0,
+        std::vector<isoline::binary::ValueType>(Carried, isoline::binary::I64),
+        code({ initial, loop(code({ step, localGet(0), brIf(0) })), sum, memoryAccess(0x37, 3, 0) }));
+    builder.memory(isoline::binary::MemoryType {
+        .limits = isoline::binary::Limits {
+            .min = 1, .max = std::nullopt, .addressType = isoline::binary::AddressType::I32 } });
+    auto const selected = selectOf(builder);
+    auto& memory = selected->translated->memory;
+    auto const allocator =
+        isoline::compiler::registerallocation::LinearScanAllocator { isoline::compiler::CompileLimits {} };
+    auto arena = isoline::compiler::testing::AllocationArena { memory };
+    auto const frame = allocator.allocate(*selected->function,
+                                          *selected->target,
+                                          selected->translated->module->frameCost(selected->codeIndex),
+                                          x64::testing::neverInterrupted,
+                                          *arena);
+    REQUIRE(frame.has_value());
+    // The loop: every block that polls, and the block its back edge enters. No move the allocator placed
+    // there touches a stack slot.
+    auto const& function = *selected->function;
+    auto loopBlocks = std::vector<BlockId> {};
+    for (auto const index: std::views::iota(uint32_t { 0 }, function.blockCount()))
+    {
+        auto const block = BlockId { index };
+        auto const polls = std::ranges::any_of(function.instructions(block), [&](uint32_t instruction) {
+            return function.instruction(instruction).opcode == x64::opcodeOf(x64::Pseudo::Poll);
+        });
+        if (!polls)
+            continue;
+        loopBlocks.push_back(block);
+        for (auto const& edge: function.edges(block))
+            loopBlocks.push_back(edge.target);
+    }
+    REQUIRE(loopBlocks.size() >= 2);
+    auto slotMoves = std::size_t { 0 };
+    for (auto const block: loopBlocks)
+        for (auto const instruction: function.instructions(block))
+            for (auto const& move: function.movesBefore(instruction))
+                if (move.from.kind == isoline::compiler::machine::LocationKind::Slot
+                    || move.to.kind == isoline::compiler::machine::LocationKind::Slot)
+                    ++slotMoves;
+    CHECK(slotMoves == 0);
 }
 
 TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
@@ -281,16 +364,17 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
         // Nothing of the entry is left in the body: one depth charge, one interrupt test.
         CHECK(std::ranges::count(names, std::string_view { "Sub32RI8" }) == 1);
         CHECK(std::ranges::count(names, std::string_view { "Cmp8MI" }) == 1);
-        // The entry poll's slow path keeps every argument register on the reserve around PollSlow.
+        // The entry poll's slow path keeps every argument register on the reserve around PollSlow, the Float
+        // ones whole and first.
         auto saves = Names { "Sub64RI" };
+        saves.insert(saves.end(), 8, "MovapsMR");
         saves.insert(saves.end(), 6, "Mov64MR");
-        saves.insert(saves.end(), 8, "MovsdMR");
         CHECK(findRun(names, saves).has_value());
         auto const call =
             Names { "Mov64RR", "Mov64RR", "Mov64RI", "Mov64RM", "Call64M", "Test64RR", "Jcc.ne" };
         CHECK(findRun(names, call).has_value());
-        auto restores = Names(6, "Mov64RM");
-        restores.insert(restores.end(), 8, "MovsdRM");
+        auto restores = Names(8, "MovapsRM");
+        restores.insert(restores.end(), 6, "Mov64RM");
         restores.insert(restores.end(), { "Add64RI", "Jmp" });
         CHECK(findRun(names, restores).has_value());
         // The selected function holds the Entry pseudo-instruction first, and no poll or charge of its own.
@@ -331,6 +415,28 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
             auto const bytes = x64::entryPathBytes(conventions, memory);
             CHECK(bytes % 16 == 0);
             CHECK(bytes >= 16 + (8 * 14));
+            CHECK(bytes + x64::StubStackBudgetBytes <= x64::StubReserveBytes);
+        }
+    }
+    SECTION("a poll's slow path keeps what its host call clobbers, within the reserve below the frame")
+    {
+        // Every allocatable register the host call clobbers but the poll's scratch, so that the poll clobbers
+        // only those; its slots below the frame, with the stub's own stack, fit the reserve.
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        for (auto const* host: { &x64::SystemVConvention, &x64::Windows64Convention })
+        {
+            auto const conventions =
+                CallConventions { .internal = x64::WasmInternalConvention, .host = *host };
+            auto const kept = x64::pollKeptRegisters(conventions, memory);
+            auto clobbered = std::vector<PhysicalRegister> {};
+            isoline::compiler::machine::forEachCallerSaved(
+                *host, x64::AllocatableGeneral, x64::AllocatableFloat, [&](PhysicalRegister reg) {
+                    if (!std::ranges::contains(x64::PollScratch, reg))
+                        clobbered.push_back(reg);
+                });
+            CHECK(std::vector<PhysicalRegister>(kept.begin(), kept.end()) == clobbered);
+            auto const bytes = x64::pollPathBytes(conventions, memory);
+            CHECK(bytes % 16 == 0);
             CHECK(bytes + x64::StubStackBudgetBytes <= x64::StubReserveBytes);
         }
     }

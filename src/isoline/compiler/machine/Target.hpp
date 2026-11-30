@@ -84,9 +84,9 @@ class ITarget
     /// The target's stack rule: the alignment every call leaves with, and what a call pushes.
     [[nodiscard]] virtual StackRule stackRule() const noexcept = 0;
 
-    /// The target's row of @p convention: its internal convention's, or its host's
+    /// The target's row of @p convention: its internal convention's, its polls' (Safepoint), or its host's
     /// (hostConvention(description())), which the stubs and the entry trampoline use.
-    /// @param convention WasmInternal or the host convention (Require).
+    /// @param convention WasmInternal, Safepoint or the host convention (Require).
     [[nodiscard]] virtual ConventionRow const& conventionRow(Convention convention) const = 0;
 
     /// The registers of @p registerClass the allocator may assign, in its order of preference.

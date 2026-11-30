@@ -197,7 +197,8 @@ TEST_CASE("Registers.allocationOrderAndConventionsAtRunTime")
                                              isoline::compiler::machine::PhysicalRegister {
                                                  .registerClass = RegisterClass::General, .number = 16 } });
     CHECK_FALSE(isAllocationOrderOf(pastTheFile, RegisterClass::General));
-    for (auto const convention: { Convention::WasmInternal, Convention::SystemV, Convention::Windows64 })
+    for (auto const convention:
+         { Convention::WasmInternal, Convention::SystemV, Convention::Windows64, Convention::Safepoint })
         CHECK(conventionRow(convention).convention == convention);
     CHECK(registerRow(physical(Xmm::Xmm0)).role == RegisterRole::Allocatable);
 }
@@ -234,6 +235,10 @@ TEST_CASE("Registers.callersSaveExactlyWhatTheirConventionClobbers")
                                                    physical(Gpr::R11) };
     std::ranges::copy(xmm(6), std::back_inserter(windows));
     CHECK(clobbersOf(Convention::Windows64) == windows);
+    // A poll clobbers its fast path's scratch registers alone, whatever the host: its slow path keeps the
+    // rest.
+    CHECK(clobbersOf(Convention::Safepoint)
+          == std::vector<PhysicalRegister> { physical(Gpr::Rax), physical(Gpr::Rcx) });
 }
 
 TEST_CASE("Contract.Registers.registerRowOfARegister", "[.contract]")
