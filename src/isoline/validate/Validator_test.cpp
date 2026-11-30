@@ -20,6 +20,7 @@
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/binary/testing/OpcodeRowModules.hpp>
 #include <isoline/validate/ValidationError.hpp>
 #include <isoline/validate/Validator.hpp>
 #include <isoline/validate/testing/BranchBodies.hpp>
@@ -2427,4 +2428,32 @@ TEST_CASE("Validator.branchCostIsLinear")
     constexpr auto Blocks = uint64_t { 102 }; // the 100 blocks, the function, and one to spare
     CHECK(tables >= Tables * (1 + Arity));    // per br_table, its condition and at least one label list
     CHECK(tables <= (Tables * PerTable) + (Blocks * 2 * Arity));
+}
+
+TEST_CASE("Validator.threadsInstructionsAreUnsupported")
+{
+    // Every threads instruction decodes under all(), and validation refuses it, the fence included, as
+    // an error naming the proposal: no engine runs them yet, so none may reach one and end the process.
+    using isoline::binary::OpcodeTable;
+    using isoline::binary::testing::fixtureOf;
+    using isoline::binary::testing::isThreadsRow;
+    using isoline::binary::testing::moduleOf;
+    auto refused = std::size_t { 0 };
+    for (auto const& row: OpcodeTable)
+    {
+        if (!isThreadsRow(row.opcode))
+            continue;
+        INFO(row.text);
+        auto const bytes = moduleOf(fixtureOf(row)).build();
+        auto const module = decodeModule(bytes, FeatureSet::all());
+        REQUIRE(module.has_value());
+        auto const result = validateModule(*module, FeatureSet::all());
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error().code == ValidationErrorCode::UnsupportedInstruction);
+        CHECK(result.error().subject == static_cast<uint32_t>(Feature::Threads));
+        CHECK(specMessage(result.error()) == "unsupported instruction of proposal threads");
+        ++refused;
+    }
+    CHECK(refused == 67);
+    CHECK(isoline::validate::UnvalidatedProposals == FeatureSet::none().with(Feature::Threads));
 }

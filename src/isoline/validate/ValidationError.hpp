@@ -54,10 +54,18 @@ enum class ValidationErrorCode : uint8_t
     UninitializedLocal,
     NonEmptyTagResultType,
     OperandStackLimitExceeded,
+    UnsupportedInstruction,
 };
 
 /// The last ValidationErrorCode enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastValidationErrorCode = ValidationErrorCode::OperandStackLimitExceeded;
+inline constexpr auto LastValidationErrorCode = ValidationErrorCode::UnsupportedInstruction;
+
+/// The proposals whose instructions the decoder reads but validation refuses, with
+/// ValidationErrorCode::UnsupportedInstruction naming the proposal: no engine can run them yet, so a
+/// module using one must fail as an error, never reach an engine and end the process.
+///
+/// Threads: narrowed by P21 Task 3 to a fallible lowering/instantiation refusal, removed by Tasks 9/12.
+inline constexpr auto UnvalidatedProposals = FeatureSet::none().with(Feature::Threads);
 
 /// What the reference interpreter appends to an error's message.
 enum class MessageDetail : uint8_t
@@ -66,6 +74,7 @@ enum class MessageDetail : uint8_t
     Index,       ///< The index the error names (ValidationError::subject), after a space.
     MemoryBound, ///< The memory size bound of the MemoryBoundTable row ValidationError::subject names.
     TableBound,  ///< The table size bound of the address type ValidationError::subject names.
+    Proposal,    ///< The name of the proposal whose Feature ValidationError::subject holds, after a space.
     /// The operand types an instruction requires and those the stack has (ValidationError::mismatch),
     /// as valid.ml's match_stack spells them: ": instruction requires [t*] but stack has [t*]".
     Operands,
@@ -229,6 +238,11 @@ inline constexpr auto ValidationErrorTable = std::to_array<ValidationErrorRow>({
     { .code = ValidationErrorCode::OperandStackLimitExceeded,
       .specMessage = "operand stack limit exceeded",
       .kind = ValidationErrorKind::ImplementationLimit },
+    // Isoline's own: an instruction of a proposal it decodes but does not run yet (validate::
+    // UnvalidatedProposals); the spec suite has no such error.
+    { .code = ValidationErrorCode::UnsupportedInstruction,
+      .specMessage = "unsupported instruction of proposal",
+      .detail = MessageDetail::Proposal },
 });
 
 static_assert(
@@ -410,6 +424,8 @@ struct ValidationError
                 return std::format("{} {}", row.specMessage, MemoryBoundTable.at(*error.subject).bound);
             case MessageDetail::TableBound:
                 return std::format("{} {}", row.specMessage, AddressBoundTable.at(*error.subject).tableBound);
+            case MessageDetail::Proposal:
+                return std::format("{} {}", row.specMessage, FeatureTable.at(*error.subject).name);
         }
         return std::string { row.specMessage };
     }();
