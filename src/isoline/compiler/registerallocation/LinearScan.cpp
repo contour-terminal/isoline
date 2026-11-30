@@ -189,15 +189,29 @@ namespace
     class Layout
     {
       public:
-        Layout(BlockOrder const& order, LiveIntervals const& live, std::pmr::memory_resource& memory):
-            _blocks { &memory }, _starts { &memory }, _ends { &memory }
+        Layout(BlockOrder const& order,
+               LiveIntervals const& live,
+               intermediate::LoopNesting const& loops,
+               std::pmr::memory_resource& memory):
+            _blocks { &memory }, _starts { &memory }, _ends { &memory }, _depths { &memory }
         {
+            // Per block, how many loops hold it: a header's is its parent's and one, and a parent's header
+            // comes first in the layout (contiguous loops, each from its header on).
+            auto headerDepths = std::pmr::vector<uint32_t>(live.blockRanges.size(), 0, &memory);
             for (auto const block: order.blocks())
             {
                 auto const range = live.blockRanges[std::to_underlying(block)];
                 _blocks.push_back(block);
                 _starts.push_back(range.start);
                 _ends.push_back(range.end);
+                if (loops.isHeader(block))
+                {
+                    auto const parent = loops.parentLoop(block);
+                    headerDepths[std::to_underlying(block)] =
+                        1 + (parent ? headerDepths[std::to_underlying(*parent)] : 0);
+                }
+                auto const loop = loops.innermostLoop(block);
+                _depths.push_back(loop ? headerDepths[std::to_underlying(*loop)] : 0);
             }
         }
 
@@ -205,6 +219,9 @@ namespace
         [[nodiscard]] BlockId block(uint32_t slot) const noexcept { return _blocks[slot]; }
         [[nodiscard]] uint32_t start(uint32_t slot) const noexcept { return _starts[slot]; }
         [[nodiscard]] std::span<uint32_t const> starts() const noexcept { return _starts; }
+
+        /// How many loops hold the block at @p slot: 0 outside every loop.
+        [[nodiscard]] uint32_t loopDepth(uint32_t slot) const noexcept { return _depths[slot]; }
 
         /// The position of the block's terminator, or its entry for a block without instructions.
         [[nodiscard]] uint32_t terminator(uint32_t slot) const noexcept
@@ -265,6 +282,7 @@ namespace
         std::pmr::vector<BlockId> _blocks;
         std::pmr::vector<uint32_t> _starts;
         std::pmr::vector<uint32_t> _ends;
+        std::pmr::vector<uint32_t> _depths; ///< Per slot, loopDepth().
     };
 
     /// What an instruction does with a value it needs in a register.
@@ -302,7 +320,9 @@ namespace
             copiesIn { &memory },
             copiesOut { &memory },
             classes { &memory },
-            partners { &memory }
+            partners { &memory },
+            loopPartners { &memory },
+            loopPartnerDepths { &memory }
         {
         }
 
@@ -313,8 +333,15 @@ namespace
         std::pmr::vector<FixedCopy> copiesOut;   ///< After an instruction, sorted by (register, gap).
         std::pmr::vector<RegisterClass> classes; ///< Per virtual register, its class.
         /// Per virtual register, the one it is copied from or to (a register copy, or an edge's argument and
-        /// its parameter), or None: the register it prefers when it has taken none itself.
+        /// its parameter), or None: the register it prefers when it has taken none itself. Of several, the
+        /// first.
         std::pmr::vector<uint32_t> partners;
+        /// Per virtual register, of the ones it is copied from or to, the one copied in the most deeply
+        /// nested loop, where a copy that stays costs the most (the first among equals); or None. A register
+        /// this one cannot keep is one to avoid.
+        std::pmr::vector<uint32_t> loopPartners;
+        std::pmr::vector<uint32_t>
+            loopPartnerDepths;  ///< Per virtual register, its loop partner's copy's depth.
         RegisterSet written {}; ///< Physical registers fixed and physical operands write.
     };
 
@@ -359,8 +386,11 @@ namespace
             for (auto const reg: std::views::iota(uint32_t { 0 }, registers))
                 _facts.classes.push_back(_function.registerClass(machine::VirtualRegister { reg }));
             _facts.partners.assign(registers, None);
+            _facts.loopPartners.assign(registers, None);
+            _facts.loopPartnerDepths.assign(registers, 0);
             for (auto const slot: std::views::iota(uint32_t { 0 }, _layout.blockCount()))
             {
+                _depth = _layout.loopDepth(slot);
                 _openSince.fill(None);
                 _lastRead.fill(None);
                 _blockStart = _layout.start(slot);
@@ -436,15 +466,23 @@ namespace
                 physicalRead(name.physicalRegister(), position);
         }
 
-        /// Makes @p a and @p b each other's partner, where neither has one yet: the first pairing stays.
+        /// Makes @p a and @p b, copied in the current block, each other's partner where neither has one yet
+        /// (the first pairing stays), and each other's loop partner where the copy is deeper in loops than
+        /// their loop partner's (the first among equals).
         void pair(uint32_t a, uint32_t b) noexcept
         {
             if (a == b)
                 return;
-            if (_facts.partners[a] == None)
-                _facts.partners[a] = b;
-            if (_facts.partners[b] == None)
-                _facts.partners[b] = a;
+            for (auto const& [reg, other]: { std::pair { a, b }, std::pair { b, a } })
+            {
+                if (_facts.partners[reg] == None)
+                    _facts.partners[reg] = other;
+                if (_facts.loopPartners[reg] == None || _facts.loopPartnerDepths[reg] < _depth)
+                {
+                    _facts.loopPartners[reg] = other;
+                    _facts.loopPartnerDepths[reg] = _depth;
+                }
+            }
         }
 
         /// Pairs a register copy's virtual result with its virtual source.
@@ -662,6 +700,7 @@ namespace
         std::array<uint32_t, RegisterIndexCount> _openSince {};  ///< Per register index, in the block.
         std::array<uint32_t, RegisterIndexCount> _lastRead {};   ///< Per register index, in the block.
         uint32_t _blockStart = 0;
+        uint32_t _depth = 0; ///< The current block's loop depth (Layout::loopDepth()).
     };
 
     /// Where a child of an interval lives.
@@ -930,6 +969,18 @@ namespace
             return conflict < limit ? conflict : None;
         }
 
+        /// Whether a fixed operand takes @p reg anywhere virtual register @p virtualReg is live.
+        [[nodiscard]] bool fixedIn(uint32_t virtualReg, PhysicalRegister reg) const
+        {
+            auto const fixed = _facts.fixed.of(registerIndex(reg));
+            return std::ranges::any_of(_facts.ranges.of(virtualReg), [&](LiveRange range) {
+                ++_steps;
+                auto const found = std::ranges::partition_point(
+                    fixed, [&](LiveRange taken) { return taken.end <= range.start; });
+                return found != fixed.end() && found->start < range.end;
+            });
+        }
+
         /// Splits @p child at split point @p at: it keeps [from, at), and the new child takes [at, to).
         [[nodiscard]] uint32_t split(uint32_t child, uint32_t at)
         {
@@ -1032,11 +1083,25 @@ namespace
             auto best = std::optional<PhysicalRegister> {};
             auto bestFree = uint32_t { 0 };
             auto whole = std::optional<PhysicalRegister> {};
+            auto wholeRank = 0;
             for (auto const candidate: registers)
             {
                 auto const free = std::min(heldConflict(child, candidate), fixedConflict(child, candidate));
-                if (free == None && (!whole || registerIndex(candidate) == hint))
-                    whole = candidate;
+                if (free == None)
+                {
+                    // Free throughout: the register this one took before; then one its loop partner can keep
+                    // too (no fixed operand takes it while the partner lives), so that the copy between them
+                    // in the loop vanishes; then the partner's.
+                    auto const loopPartner = _facts.loopPartners[reg];
+                    auto const rank = (_hints[reg] != None && registerIndex(candidate) == hint ? 4 : 0)
+                                      + (loopPartner != None && !fixedIn(loopPartner, candidate) ? 2 : 0)
+                                      + (registerIndex(candidate) == hint ? 1 : 0);
+                    if (!whole || rank > wholeRank)
+                    {
+                        whole = candidate;
+                        wholeRank = rank;
+                    }
+                }
                 if (!best || free > bestFree || (free == bestFree && registerIndex(candidate) == hint))
                 {
                     best = candidate;
@@ -1882,7 +1947,7 @@ std::expected<FrameLayout, CompileError> LinearScanAllocator::allocate(
         function, *order, *loops, _limits, interruption, memory, _charge != nullptr ? *_charge : none);
     if (!live)
         return std::unexpected { live.error() };
-    auto const layout = Layout { *order, *live, memory };
+    auto const layout = Layout { *order, *live, *loops, memory };
     auto const facts = FactsReader { function, target, *live, layout, interruption, memory }.read();
     if (!facts)
         return std::unexpected { facts.error() };

@@ -8,6 +8,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <memory_resource>
 #include <optional>
 #include <ranges>
@@ -112,16 +113,56 @@ std::vector<std::string_view> encodedNamesOf(ModuleBuilder const& builder,
 }
 
 /// A module of one function (param i32 i32 i32) with @p body and a memory of @p pages pages.
-ModuleBuilder moduleOf(Bytes const& body, uint64_t pages = 1)
+/// @param locals The function's locals past its parameters.
+ModuleBuilder moduleOf(Bytes const& body,
+                       uint64_t pages = 1,
+                       std::vector<isoline::binary::ValueType> const& locals = {})
 {
     auto builder = ModuleBuilder {};
     auto const i32 = isoline::binary::I32;
     builder.type(FuncType { .params = { i32, i32, i32 }, .results = {} });
-    builder.function(0, {}, body);
+    builder.function(0, locals, body);
     builder.memory(isoline::binary::MemoryType {
         .limits = isoline::binary::Limits {
             .min = pages, .max = std::nullopt, .addressType = isoline::binary::AddressType::I32 } });
     return builder;
+}
+
+/// @p builder's function selected and allocated under the default limits (REQUIREd to allocate).
+std::unique_ptr<x64::testing::Selected> allocatedOf(ModuleBuilder const& builder)
+{
+    auto selected = selectOf(builder);
+    auto& memory = selected->translated->memory;
+    auto const allocator =
+        isoline::compiler::registerallocation::LinearScanAllocator { isoline::compiler::CompileLimits {} };
+    auto arena = isoline::compiler::testing::AllocationArena { memory };
+    auto const frame = allocator.allocate(*selected->function,
+                                          *selected->target,
+                                          selected->translated->module->frameCost(selected->codeIndex),
+                                          x64::testing::neverInterrupted,
+                                          *arena);
+    REQUIRE(frame.has_value());
+    return selected;
+}
+
+/// The blocks of @p function's loops: every block that polls, and the loop header its back edge enters.
+std::vector<BlockId> loopBlocksOf(MachineFunction const& function)
+{
+    auto blocks = std::vector<BlockId> {};
+    for (auto const index: std::views::iota(uint32_t { 0 }, function.blockCount()))
+    {
+        auto const block = BlockId { index };
+        auto const polls = std::ranges::any_of(function.instructions(block), [&](uint32_t instruction) {
+            return function.instruction(instruction).opcode == x64::opcodeOf(x64::Pseudo::Poll);
+        });
+        if (!polls)
+            continue;
+        blocks.push_back(block);
+        for (auto const& edge: function.edges(block))
+            if (std::to_underlying(edge.target) <= index)
+                blocks.push_back(edge.target);
+    }
+    return blocks;
 }
 
 /// An encode-time harness: a function of one block, a buffer and an emitter over @p frame, its rows traced.
@@ -259,33 +300,11 @@ TEST_CASE("Lowering.loopValuesStayInRegistersAcrossThePoll")
     builder.memory(isoline::binary::MemoryType {
         .limits = isoline::binary::Limits {
             .min = 1, .max = std::nullopt, .addressType = isoline::binary::AddressType::I32 } });
-    auto const selected = selectOf(builder);
-    auto& memory = selected->translated->memory;
-    auto const allocator =
-        isoline::compiler::registerallocation::LinearScanAllocator { isoline::compiler::CompileLimits {} };
-    auto arena = isoline::compiler::testing::AllocationArena { memory };
-    auto const frame = allocator.allocate(*selected->function,
-                                          *selected->target,
-                                          selected->translated->module->frameCost(selected->codeIndex),
-                                          x64::testing::neverInterrupted,
-                                          *arena);
-    REQUIRE(frame.has_value());
+    auto const selected = allocatedOf(builder);
     // The loop: every block that polls, and the block its back edge enters. No move the allocator placed
     // there touches a stack slot.
     auto const& function = *selected->function;
-    auto loopBlocks = std::vector<BlockId> {};
-    for (auto const index: std::views::iota(uint32_t { 0 }, function.blockCount()))
-    {
-        auto const block = BlockId { index };
-        auto const polls = std::ranges::any_of(function.instructions(block), [&](uint32_t instruction) {
-            return function.instruction(instruction).opcode == x64::opcodeOf(x64::Pseudo::Poll);
-        });
-        if (!polls)
-            continue;
-        loopBlocks.push_back(block);
-        for (auto const& edge: function.edges(block))
-            loopBlocks.push_back(edge.target);
-    }
+    auto const loopBlocks = loopBlocksOf(function);
     REQUIRE(loopBlocks.size() >= 2);
     auto slotMoves = std::size_t { 0 };
     for (auto const block: loopBlocks)
@@ -295,6 +314,83 @@ TEST_CASE("Lowering.loopValuesStayInRegistersAcrossThePoll")
                     || move.to.kind == isoline::compiler::machine::LocationKind::Slot)
                     ++slotMoves;
     CHECK(slotMoves == 0);
+}
+
+TEST_CASE("Lowering.loopsCarryTheirValuesWithoutMoves")
+{
+    // A loop's values, its step countdown among them, take registers that last the whole iteration: no move
+    // the allocator places in the loop's blocks, and no register copy between two registers there but the
+    // row's (a two-address operation whose source stays live). The countdown is copied into the poll's
+    // register: its parameter takes one the poll does not clobber (its loop partner's), so the copy is onto
+    // itself and the back edge moves nothing.
+    using namespace isoline::binary::testing;
+    constexpr auto I = uint32_t { 3 }; // the first local, past the three i32 parameters
+    constexpr auto Sum = I + 1;
+    struct Row
+    {
+        std::string_view name;
+        Bytes body;
+        std::size_t copies; ///< Register copies between two registers left in the loop.
+    };
+    auto const rows = std::to_array<Row>({
+        { .name = "a loop storing a byte at a stride (sieve's inner loop)",
+          .body = loop(code({ localGet(2),
+                              localGet(I),
+                              { 0x6A },
+                              i32Const(0),
+                              memoryAccess(0x3A, 0, 0),
+                              localGet(I),
+                              localGet(1),
+                              { 0x6A },
+                              localSet(I),
+                              localGet(I),
+                              localGet(0),
+                              { 0x49 },
+                              brIf(0) })),
+          // The two-address add of the address: the base stays live.
+          .copies = 1 },
+        { .name = "a loop summing its counter",
+          .body = code({ loop(code({ localGet(Sum),
+                                     localGet(I),
+                                     { 0x6A },
+                                     localSet(Sum),
+                                     localGet(I),
+                                     i32Const(1),
+                                     { 0x6A },
+                                     localSet(I),
+                                     localGet(I),
+                                     localGet(0),
+                                     { 0x49 },
+                                     brIf(0) })),
+                         i32Const(0),
+                         localGet(Sum),
+                         memoryAccess(0x36, 2, 0) }),
+          .copies = 0 },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        auto const selected = allocatedOf(
+            moduleOf(row.body, 1, std::vector<isoline::binary::ValueType>(2, isoline::binary::I32)));
+        auto const& function = *selected->function;
+        auto const loopBlocks = loopBlocksOf(function);
+        REQUIRE(loopBlocks.size() >= 2);
+        auto moves = std::size_t { 0 };
+        auto copies = std::size_t { 0 };
+        for (auto const block: loopBlocks)
+            for (auto const instruction: function.instructions(block))
+            {
+                moves += function.movesBefore(instruction).size();
+                auto const operands = function.operands(instruction);
+                if (selected->target->copiesRegister(function.instruction(instruction).opcode)
+                    && operands.size() == 2 && operands[0] != operands[1]
+                    && std::get<isoline::compiler::machine::RegisterOperand>(operands[0]).name
+                           != std::get<isoline::compiler::machine::RegisterOperand>(operands[1]).name)
+                    ++copies;
+            }
+        CHECK(moves == 0);
+        CHECK(copies == row.copies);
+    }
 }
 
 TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
