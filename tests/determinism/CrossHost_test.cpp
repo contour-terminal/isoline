@@ -6,7 +6,9 @@
 // generated on x86-64. A difference is code that depends on the host it was compiled on: an order taken from
 // pointers or a hash, a float the host's compiler contracted or rounded differently, the C++ library's
 // unspecified choices (std::sort's order of equal elements). Regenerate the goldens, after a change that is
-// meant to change arm64's code, with ISOLINE_WRITE_CROSSHOST_GOLDEN=1.
+// meant to change arm64's code, with ISOLINE_WRITE_CROSSHOST_GOLDEN=1: it reports, per golden, how many lines
+// changed their code and how many their metadata alone (compiler::testing::digestsOf()), so that a change
+// meant to touch only metadata (P7's frames) is seen to leave the code alone.
 
 #include <core/Environment.hpp>
 #include <core/Sha256.hpp>
@@ -22,11 +24,15 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <ios>
 #include <iterator>
+#include <map>
 #include <memory_resource>
 #include <optional>
+#include <print>
 #include <ranges>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -115,9 +121,10 @@ struct SpecBinary
     return binaries;
 }
 
-/// The digest line of @p bytes compiled for arm64 under @p abi: the SHA-256 of its CompiledCode's digests
-/// in Modes' order, or `refused <code>` where the compiler refuses it (a deferred feature); none for a
-/// binary that does not validate, which no row compiles.
+/// The digest line of @p bytes compiled for arm64 under @p abi: `<code> <metadata>`, the SHA-256 of its
+/// CompiledCode's code digests and that of its metadata digests (compiler::testing::digestsOf()), each in
+/// Modes' order, or `refused <code>` where the compiler refuses it (a deferred feature); none for a binary
+/// that does not validate, which no row compiles.
 [[nodiscard]] std::optional<std::string> digestLineOf(std::span<std::byte const> bytes,
                                                       OperatingSystemAbi abi)
 {
@@ -125,7 +132,8 @@ struct SpecBinary
         bytes, isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
     if (!module)
         return std::nullopt;
-    auto hasher = core::Sha256 {};
+    auto codeHasher = core::Sha256 {};
+    auto metadataHasher = core::Sha256 {};
     for (auto const mode: Modes)
     {
         auto const config = isoline::compiler::CompileConfig {
@@ -142,9 +150,13 @@ struct SpecBinary
             isoline::compiler::Compiler { config, *target, arena, cancellation }.compile(**module);
         if (!compiled)
             return std::format("refused {}", std::to_underlying(compiled.error().code));
-        hasher.update(isoline::compiler::testing::digestOf(*compiled));
+        auto const digests = isoline::compiler::testing::digestsOf(*compiled);
+        codeHasher.update(digests.code);
+        metadataHasher.update(digests.metadata);
     }
-    return isoline::compiler::testing::hexOf(hasher.finish());
+    return std::format("{} {}",
+                       isoline::compiler::testing::hexOf(codeHasher.finish()),
+                       isoline::compiler::testing::hexOf(metadataHasher.finish()));
 }
 
 /// The golden text of @p binaries under @p abi: one `<digest line>  <name>` line per binary that validates.
@@ -173,22 +185,150 @@ struct SpecBinary
     return lines;
 }
 
-/// Checks @p actual against the golden @p expected line by line, naming the first lines that differ.
+/// How one binary's line differs between two goldens.
+enum class LineChange : uint8_t
+{
+    None,     ///< Equal.
+    Metadata, ///< Its metadata digest alone.
+    Code,     ///< Its code digest alone.
+    Both,     ///< Its code and its metadata digests.
+    Refusal,  ///< A refusal on either side: refused or compiled, or refused for another reason.
+    Added,    ///< In the newer golden only.
+    Removed,  ///< In the older golden only.
+};
+
+/// What each LineChange is reported as, in its order.
+constexpr auto LineChangeNames = std::to_array<std::string_view>({
+    "unchanged",
+    "metadata only",
+    "code only",
+    "code and metadata",
+    "refusal",
+    "added",
+    "removed",
+});
+static_assert(LineChangeNames.size() == std::to_underlying(LineChange::Removed) + 1);
+
+/// One golden line, split: `<code> <metadata>  <name>`, or `refused <code>  <name>`.
+struct GoldenLine
+{
+    std::string_view code;     ///< The code digest, or `refused`.
+    std::string_view metadata; ///< The metadata digest, or the refusal's code.
+    std::string_view name;     ///< The binary's path under tests/spec.
+};
+
+/// @p line split into its parts; the name alone where it has no digests.
+[[nodiscard]] GoldenLine goldenLineOf(std::string_view line)
+{
+    auto const nameAt = line.find("  ");
+    if (nameAt == std::string_view::npos)
+        return GoldenLine { .code = {}, .metadata = {}, .name = line };
+    auto const digests = line.substr(0, nameAt);
+    auto const space = digests.find(' ');
+    return GoldenLine { .code = digests.substr(0, space),
+                        .metadata =
+                            space == std::string_view::npos ? std::string_view {} : digests.substr(space + 1),
+                        .name = line.substr(nameAt + 2) };
+}
+
+/// How @p newer differs from @p older, two lines of the same binary.
+[[nodiscard]] LineChange changeOf(GoldenLine const& older, GoldenLine const& newer)
+{
+    constexpr auto Refused = std::string_view { "refused" };
+    if (older.code == Refused || newer.code == Refused)
+        return older.code == newer.code && older.metadata == newer.metadata ? LineChange::None
+                                                                            : LineChange::Refusal;
+    auto const codeChanged = older.code != newer.code;
+    auto const metadataChanged = older.metadata != newer.metadata;
+    if (codeChanged)
+        return metadataChanged ? LineChange::Both : LineChange::Code;
+    return metadataChanged ? LineChange::Metadata : LineChange::None;
+}
+
+/// Per LineChange, how many binaries' lines changed so from @p older to @p newer, and the first few names.
+struct GoldenChanges
+{
+    std::array<std::size_t, LineChangeNames.size()> counts {}; ///< Per LineChange, its lines.
+    std::vector<std::string> examples;                         ///< The first changed lines, described.
+
+    /// Whether any line changed.
+    [[nodiscard]] bool empty() const noexcept
+    {
+        return std::ranges::all_of(counts | std::views::drop(1),
+                                   [](std::size_t count) { return count == 0; });
+    }
+
+    /// The counts, one `<change>: <count>` per change that occurred.
+    [[nodiscard]] std::string summary() const
+    {
+        auto text = std::string {};
+        for (auto const index: std::views::iota(std::size_t { 1 }, counts.size()))
+            if (counts[index] != 0)
+                std::format_to(std::back_inserter(text),
+                               "{}{}: {}",
+                               text.empty() ? "" : ", ",
+                               LineChangeNames[index],
+                               counts[index]);
+        return text.empty() ? std::string { "no line changed" } : text;
+    }
+};
+
+/// How @p newer differs from @p older, binary by binary.
+[[nodiscard]] GoldenChanges changesBetween(std::string_view older, std::string_view newer)
+{
+    constexpr auto Examples = std::size_t { 8 };
+    auto changes = GoldenChanges {};
+    auto const record =
+        [&](LineChange change, std::string_view name, std::string_view was, std::string_view is) {
+            ++changes.counts[std::to_underlying(change)];
+            if (change != LineChange::None && changes.examples.size() < Examples)
+                changes.examples.push_back(std::format("{} ({})\n  golden   {}\n  computed {}",
+                                                       name,
+                                                       LineChangeNames[std::to_underlying(change)],
+                                                       was,
+                                                       is));
+        };
+    auto const byName = [](std::string_view text) {
+        auto lines = std::map<std::string_view, std::pair<GoldenLine, std::string_view>> {};
+        for (auto const line: linesOf(text))
+        {
+            auto const parts = goldenLineOf(line);
+            lines.emplace(parts.name, std::pair { parts, line });
+        }
+        return lines;
+    };
+    auto const olderLines = byName(older);
+    auto const newerLines = byName(newer);
+    auto names = std::set<std::string_view> {};
+    for (auto const& lines: { std::cref(olderLines), std::cref(newerLines) })
+        for (auto const& name: lines.get() | std::views::keys)
+            names.insert(name);
+    for (auto const name: names)
+    {
+        auto const olderLine = olderLines.find(name);
+        auto const newerLine = newerLines.find(name);
+        if (newerLine == newerLines.end())
+            record(LineChange::Removed, name, olderLine->second.second, {});
+        else if (olderLine == olderLines.end())
+            record(LineChange::Added, name, {}, newerLine->second.second);
+        else
+            record(changeOf(olderLine->second.first, newerLine->second.first),
+                   name,
+                   olderLine->second.second,
+                   newerLine->second.second);
+    }
+    return changes;
+}
+
+/// Checks @p actual against the golden @p expected, naming how many lines changed their code and how many
+/// their metadata alone, and the first lines that differ.
 void requireGolden(std::string_view actual, std::string_view expected, std::string_view file)
 {
-    auto const actualLines = linesOf(actual);
-    auto const expectedLines = linesOf(expected);
-    INFO(file << ": " << actualLines.size() << " lines computed, " << expectedLines.size()
-              << " in the golden");
-    auto reported = 0;
-    for (auto const index:
-         std::views::iota(std::size_t { 0 }, std::min(actualLines.size(), expectedLines.size())))
-    {
-        if (actualLines[index] == expectedLines[index] || reported == 8)
-            continue;
-        ++reported;
-        UNSCOPED_INFO("computed " << actualLines[index] << "\ngolden   " << expectedLines[index]);
-    }
+    auto const changes = changesBetween(expected, actual);
+    INFO(file << ": " << changes.summary());
+    for (auto const& example: changes.examples)
+        UNSCOPED_INFO(example);
+    CHECK(changes.empty());
     CHECK(actual == expected);
 }
 
@@ -223,6 +363,11 @@ TEST_CASE("CrossHost.arm64CodeIsIdenticalOnEveryHost")
         auto const text = goldenTextOf(binaries, row.abi);
         if (writesGoldens())
         {
+            // The regeneration's report: what changed against the golden it replaces.
+            auto const changes = changesBetween(readText(goldenPathOf(row)), text);
+            std::println("{}: {}", row.file, changes.summary());
+            for (auto const& example: changes.examples)
+                std::println("{}", example);
             auto file = std::ofstream { goldenPathOf(row), std::ios::binary };
             file << text;
             REQUIRE(file.good());
@@ -314,4 +459,28 @@ TEST_CASE("CrossHost.everyGoldenHasAnEntry")
         std::format_to(std::back_inserter(expected), "{}{}", expected.empty() ? "" : ",", name);
     }
     CHECK(*entries == expected);
+}
+
+TEST_CASE("CrossHost.regenerationReportsWhichPartChanged")
+{
+    // A regenerated golden reports per binary whether its code, its metadata or both changed, so that a
+    // change meant to touch only metadata is seen to leave the code alone.
+    constexpr auto Older = std::string_view { "c1 m1  a.wasm\n"
+                                              "c2 m2  b.wasm\n"
+                                              "c3 m3  c.wasm\n"
+                                              "c4 m4  d.wasm\n"
+                                              "refused 3  e.wasm\n"
+                                              "c6 m6  f.wasm\n" };
+    constexpr auto Newer = std::string_view { "c1 m1  a.wasm\n"
+                                              "c2 mX  b.wasm\n"
+                                              "cX m3  c.wasm\n"
+                                              "cY mY  d.wasm\n"
+                                              "c5 m5  e.wasm\n"
+                                              "c7 m7  g.wasm\n" };
+    auto const changes = changesBetween(Older, Newer);
+    CHECK(changes.summary()
+          == "metadata only: 1, code only: 1, code and metadata: 1, refusal: 1, added: 1, removed: 1");
+    CHECK(changes.examples.size() == 6);
+    CHECK(changesBetween(Older, Older).empty());
+    CHECK(changesBetween(Older, Older).summary() == "no line changed");
 }
