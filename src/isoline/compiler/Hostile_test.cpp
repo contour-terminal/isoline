@@ -405,6 +405,9 @@ void append(Bytes& body, Bytes const& piece)
 /// A hostile shape, by name, and what becomes of it.
 struct HostileShape
 {
+    /// Its case's name after "Hostile.hostileShapesStayWithinTheBudget.", and so its ctest entry's
+    /// (tests/CMakeLists.txt reads it from this table).
+    std::string_view entry;
     std::string_view name;                            ///< What it is.
     std::shared_ptr<ValidatedModule const> (*make)(); ///< Its module, of one function.
     /// The named error a compile refuses it with whatever its budget and artifact cap; none when it compiles.
@@ -414,30 +417,31 @@ struct HostileShape
     std::optional<CompileErrorCode> defaultRefusal = std::nullopt;
 };
 
+// Under the default budget: the nested blocks compile; the switches, the locals and the loops are past
+// maxCompileBytes, refused before any of their work; the merge's spills are past the artifact cap.
+constexpr auto PastTheBudget = CompileErrorCode::BudgetExceeded;
+
 /// Review Focus 5's shapes, one function each.
-std::vector<HostileShape> const& hostileShapes()
-{
-    // Under the default budget: the nested blocks compile; the switches, the locals and the loops are past
-    // maxCompileBytes, refused before any of their work; the merge's spills are past the artifact cap.
-    constexpr auto PastTheBudget = CompileErrorCode::BudgetExceeded;
-    static auto const shapes = std::vector<HostileShape> {
-        { .name = "100'000 nested blocks", .make = &nestedBlocks },
-        { .name = "70 br_tables of 65'520 labels to a loop with an argument",
-          .make = &switchLoops,
-          .defaultRefusal = PastTheBudget },
-        { .name = "50'000 locals live across a loop",
-          .make = &localsAcrossALoop,
-          .defaultRefusal = PastTheBudget },
-        { .name = "100'000 nested loops around 50'000 local.sets",
-          .make = &loopsAroundSets,
-          .refusal = CompileErrorCode::TooManyBlockParameters,
-          .defaultRefusal = PastTheBudget },
-        { .name = "10'000 block parameters at a merge",
-          .make = &wideMerge,
-          .defaultRefusal = CompileErrorCode::ArtifactTooLarge },
-    };
-    return shapes;
-}
+constexpr auto HostileShapes = std::array {
+    HostileShape { .entry = "nested_blocks", .name = "100'000 nested blocks", .make = &nestedBlocks },
+    HostileShape { .entry = "switch_loops",
+                   .name = "70 br_tables of 65'520 labels to a loop with an argument",
+                   .make = &switchLoops,
+                   .defaultRefusal = PastTheBudget },
+    HostileShape { .entry = "locals_across_a_loop",
+                   .name = "50'000 locals live across a loop",
+                   .make = &localsAcrossALoop,
+                   .defaultRefusal = PastTheBudget },
+    HostileShape { .entry = "loops_around_sets",
+                   .name = "100'000 nested loops around 50'000 local.sets",
+                   .make = &loopsAroundSets,
+                   .refusal = CompileErrorCode::TooManyBlockParameters,
+                   .defaultRefusal = PastTheBudget },
+    HostileShape { .entry = "wide_merge",
+                   .name = "10'000 block parameters at a merge",
+                   .make = &wideMerge,
+                   .defaultRefusal = CompileErrorCode::ArtifactTooLarge },
+};
 
 /// Limits whose artifact cap no shape reaches: what a measurement of the compile memory compiles under.
 [[nodiscard]] CompileConfig uncappedConfig(ExecutionMode mode = ExecutionMode::Production)
@@ -462,54 +466,81 @@ std::vector<HostileShape> const& hostileShapes()
                        arena.peak());
 }
 
-} // namespace
-
-TEST_CASE("Hostile.hostileShapesStayWithinTheBudget", "[.hostile]")
+/// Review Focus 5, for @p shape. Under the default limits it compiles, or is refused with its named error,
+/// never past LoadLimits::maxCompileBytes. On a budget and an artifact cap it does not reach, what it
+/// allocates stays within the bound its function reserved (its units' weights, CompileWeights, and
+/// CompileFunctionOverheadBytes), which was charged before any of its work and covers all of it, the code
+/// buffer included. Both modes: Deterministic adds a countdown to every poll. Run capped
+/// (tests/CMakeLists.txt's isoline_hostile entries).
+void checkHostileShape(HostileShape const& shape)
 {
-    // Review Focus 5. Under the default limits each shape compiles, or is refused with its named error, never
-    // past LoadLimits::maxCompileBytes. On a budget and an artifact cap no shape reaches, what each allocates
-    // stays within the bound its function reserved (its units' weights, CompileWeights, and
-    // CompileFunctionOverheadBytes), which was charged before any of its work and covers all of it, the code
-    // buffer included. Both modes: Deterministic adds a countdown to every poll. Run capped
-    // (tests/CMakeLists.txt's isoline_hostile).
     auto const defaultBudget = isoline::api::LoadLimits {}.maxCompileBytes;
     for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
-        for (auto const& shape: hostileShapes())
+    {
+        auto const module = shape.make();
+        auto const& function = module->module().code.front();
+        auto const units = isoline::binary::bodyUnits(function);
+        INFO((mode == ExecutionMode::Production ? "Production" : "Deterministic"));
         {
-            auto const module = shape.make();
-            auto const& function = module->module().code.front();
-            auto const units = isoline::binary::bodyUnits(function);
-            INFO((mode == ExecutionMode::Production ? "Production" : "Deterministic"));
+            auto arena = MeasuringArena { defaultBudget };
+            auto const compiled = compileOn(*module, hostConfig(mode, {}), arena, CompileCancellation {});
+            INFO(shape.name << " under the defaults: " << describe(compiled, arena, function));
+            CHECK(compiled.has_value() == !shape.defaultRefusal.has_value());
+            if (!compiled && shape.defaultRefusal)
             {
-                auto arena = MeasuringArena { defaultBudget };
-                auto const compiled = compileOn(*module, hostConfig(mode, {}), arena, CompileCancellation {});
-                INFO(shape.name << " under the defaults: " << describe(compiled, arena, function));
-                CHECK(compiled.has_value() == !shape.defaultRefusal.has_value());
-                if (!compiled && shape.defaultRefusal)
-                {
-                    CHECK(compiled.error().code == *shape.defaultRefusal);
-                    CHECK(compiled.error().function == 0);
-                }
-                CHECK(arena.peak() <= defaultBudget);
-                CHECK(arena.charged() == 0);
+                CHECK(compiled.error().code == *shape.defaultRefusal);
+                CHECK(compiled.error().function == 0);
             }
-            auto arena = MeasuringArena { LargeBudget };
-            auto const compiled = compileOn(*module, uncappedConfig(mode), arena, CompileCancellation {});
-            INFO(shape.name << ": " << describe(compiled, arena, function));
-            CHECK(compiled.has_value() == !shape.refusal.has_value());
-            if (!compiled && shape.refusal)
-                CHECK(compiled.error().code == *shape.refusal);
-            std::println("{} ({}): {} units, {} bytes allocated at the peak, {} per unit",
-                         shape.name,
-                         mode == ExecutionMode::Production ? "Production" : "Deterministic",
-                         units,
-                         arena.allocationPeak(),
-                         arena.allocationPeak() / std::max(units, uint64_t { 1 }));
-            CHECK(arena.allocationPeak() <= arena.windows().front().reservation);
-            CHECK(arena.peak() >= compileReservationOf(function));
+            CHECK(arena.peak() <= defaultBudget);
             CHECK(arena.charged() == 0);
         }
+        auto arena = MeasuringArena { LargeBudget };
+        auto const compiled = compileOn(*module, uncappedConfig(mode), arena, CompileCancellation {});
+        INFO(shape.name << ": " << describe(compiled, arena, function));
+        CHECK(compiled.has_value() == !shape.refusal.has_value());
+        if (!compiled && shape.refusal)
+            CHECK(compiled.error().code == *shape.refusal);
+        std::println("{} ({}): {} units, {} bytes allocated at the peak, {} per unit",
+                     shape.name,
+                     mode == ExecutionMode::Production ? "Production" : "Deterministic",
+                     units,
+                     arena.allocationPeak(),
+                     arena.allocationPeak() / std::max(units, uint64_t { 1 }));
+        CHECK(arena.allocationPeak() <= arena.windows().front().reservation);
+        CHECK(arena.peak() >= compileReservationOf(function));
+        CHECK(arena.charged() == 0);
+    }
 }
+
+/// The case of the shape at @p Index of HostileShapes.
+template <std::size_t Index>
+void hostileShapeCase()
+{
+    checkHostileShape(HostileShapes[Index]);
+}
+
+/// Registers one [.hostile] case per row of HostileShapes, Hostile.hostileShapesStayWithinTheBudget.<entry>,
+/// in its order; noexcept as TEST_CASE's own registration is: a failure at static initialization ends the
+/// binary.
+template <std::size_t... Index>
+bool registerHostileShapeCases(std::index_sequence<Index...> /*rows*/) noexcept
+{
+    static auto const names = std::array { (std::string { "Hostile.hostileShapesStayWithinTheBudget." }
+                                            + std::string { HostileShapes[Index].entry })... };
+    (Catch::AutoReg { Catch::makeTestInvoker(&hostileShapeCase<Index>),
+                      CATCH_INTERNAL_LINEINFO,
+                      Catch::StringRef {},
+                      Catch::NameAndTags { names[Index], "[.hostile]" } },
+     ...);
+    return true;
+}
+
+// One case per shape, each its own ctest entry: together they came close to one entry's limit under a
+// sanitizer on a busy host.
+[[maybe_unused]] auto const hostileShapeCasesRegistered =
+    registerHostileShapeCases(std::make_index_sequence<HostileShapes.size()> {});
+
+} // namespace
 
 namespace
 {

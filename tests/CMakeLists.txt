@@ -877,7 +877,6 @@ endfunction()
 # one row per case, its name and its seconds; the entry is named after the case, less a "Hostile." prefix.
 set(isolineHostileCases
     "Hostile.compilesLargeOrdinaryFunctionsUnderTheDefaultBudget|300"
-    "Hostile.hostileShapesStayWithinTheBudget|900"
     "Hostile.liveInEntriesStayWithinTheReservation|300"
     "Hostile.manyTinyFunctionsStayWithinTheArtifactCap|600"
     "Hostile.refusesPastTheMemoryBudget|300"
@@ -895,6 +894,15 @@ foreach(row IN LISTS isolineWeightRows)
     string(REGEX REPLACE "^ *\\.name = \"([^\"]+)\",$" "\\1" weightClass "${row}")
     string(REPLACE " " "_" weightClass "${weightClass}")
     list(APPEND isolineHostileCases "Hostile.eachWeightClassStaysWithinItsWeight.${weightClass}|1200")
+endforeach()
+# Hostile.hostileShapesStayWithinTheBudget, one case per hostile shape (Hostile_test.cpp registers one per row
+# of HostileShapes), named after the row's entry, read from the table itself.
+set(isolineHostileShapeTable "${PROJECT_SOURCE_DIR}/src/isoline/compiler/Hostile_test.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${isolineHostileShapeTable}")
+file(STRINGS "${isolineHostileShapeTable}" isolineHostileShapeRows REGEX "\\.entry = \"[a-z_]+\"")
+foreach(row IN LISTS isolineHostileShapeRows)
+    string(REGEX MATCH "\\.entry = \"([a-z_]+)\"" match "${row}")
+    list(APPEND isolineHostileCases "Hostile.hostileShapesStayWithinTheBudget.${CMAKE_MATCH_1}|900")
 endforeach()
 set(isolineHostileNames "")
 foreach(row IN LISTS isolineHostileCases)
