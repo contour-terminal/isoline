@@ -79,7 +79,7 @@ struct UnsignedDivision32
         case UnsignedDivisionKind::MultiplyAdd:
             return static_cast<uint32_t>((x + ((x * plan.multiplier) >> 32)) >> plan.shift);
     }
-    return 0;
+    return 0; // uncovered(division-kind-without-case)
 }
 
 /// The remainder @p plan computes of @p dividend: x − q·divisor, or x & (divisor − 1) for a power of two.

@@ -236,7 +236,7 @@ Type typeOf(binary::ValueType const& type) noexcept
         case binary::ValueKind::Ref: return Type::Ref;
         case binary::ValueKind::V128: break; // uncovered(simd-value-type)
     }
-    ISOLINE_INVARIANT(false); // checkModule refuses SIMD before translation
+    ISOLINE_INVARIANT(false); // uncovered(simd-value-type)
     return Type::I64;         // uncovered(simd-value-type)
 }
 
@@ -361,7 +361,7 @@ namespace
     [[nodiscard]] std::optional<VirtualRegister> virtualUseOf(MachineOperand const& operand) noexcept
     {
         if (!std::holds_alternative<machine::RegisterOperand>(operand))
-            return std::nullopt;
+            return std::nullopt; // uncovered(widened-copy-of-a-non-register)
         auto const& reg = std::get<machine::RegisterOperand>(operand);
         if (reg.role != machine::OperandRole::Use || reg.name.kind != machine::RegisterKind::Virtual)
             return std::nullopt;
@@ -960,9 +960,11 @@ VirtualRegister pointerOf(Writer const& writer, GuardedAddress const& address)
 {
     if (!address.index && address.displacement == 0)
         return address.base;
+    // uncovered-begin(indexed-address-read-otherwise)
     auto const pointer = writer.general();
     writer.emit(Mnemonic::Lea64RM, { writer.def(pointer), addressOperand(writer, address) });
     return pointer;
+    // uncovered-end(indexed-address-read-otherwise)
 }
 
 GuardedAddress movedOn(GuardedAddress address, uint64_t delta) noexcept
@@ -1294,7 +1296,7 @@ namespace
         for (auto const [index, candidate]: core::views::enumerate(row.floatArguments))
             if (candidate == reg)
                 return row.integerArguments.size() + static_cast<std::size_t>(index);
-        ISOLINE_INVARIANT(false); // an argument register is one of its row's
+        ISOLINE_INVARIANT(false); // uncovered(argument-register-of-another-row)
         return 0;                 // uncovered(argument-register-of-another-row)
     }
 

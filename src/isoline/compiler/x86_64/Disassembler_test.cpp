@@ -159,6 +159,8 @@ TEST_CASE("Disassembler.refusesWhatTheTableDoesNotHold")
     CHECK(decoded("40 0f 94 c4") == "sete spl");
     CHECK(decoded("88 20") == std::unexpected { DecodeFailure::UnencodableOperand }); // mov [rax], ah
     CHECK(decoded("40 88 20") == "mov byte ptr [rax], spl");                          // with a REX: spl
+    CHECK(decoded("c4 e3 fb f0 c0 00") == "rorx rax, rax, 0");
+    CHECK(decoded("c4 e2 fb f0 c0 00") == std::unexpected { DecodeFailure::NoRow }); // VEX map 0F 38: no row
     CHECK(decoded("48 8b 04 25 00 00 00 00")
           == std::unexpected { DecodeFailure::UnencodableOperand }); // absolute
 }

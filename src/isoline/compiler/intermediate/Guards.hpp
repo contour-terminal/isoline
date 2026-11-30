@@ -42,6 +42,7 @@
 //    address, through guardAddress when its offset is further on. The clamp is the dominating check's
 //    select, which guardAddress keeps (0 stays 0): an elided check never means an elided clamp.
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -440,12 +441,13 @@ inline constexpr auto MemoryClampTable = std::to_array<MemoryClampRow>({
                 return minimumBytes.has_value() && liesWithin(offset, size, *minimumBytes);
             case ClampReach::Anywhere: return true;
         }
-        return false;
+        return false; // uncovered(clamp-reach-without-case)
     };
-    for (auto const& row: MemoryClampTable)
-        if (reaches(row.reach))
-            return row.clamp;
-    return MemoryClamp::Pointer;
+    static_assert(MemoryClampTable.back().reach == ClampReach::Anywhere,
+                  "MemoryClampTable's last row is taken wherever no other row is");
+    return std::ranges::find_if(MemoryClampTable,
+                                [&](MemoryClampRow const& row) { return reaches(row.reach); })
+        ->clamp;
 }
 
 /// Whether an operation may grow or move a memory: what ends the proof a dominating check gives.

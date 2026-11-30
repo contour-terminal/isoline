@@ -1519,6 +1519,25 @@ TEST_CASE("Lowering.selfCopiesOfAWholeRegisterAreNotEncoded")
     CHECK(findRun(all.first, Names { "Mov32RR", "Mov64RR", "MovapsRR" }).has_value());
 }
 
+TEST_CASE("Lowering.aNarrowCopyWidensOnlyAVirtualSourceOfAZeroHighHalf")
+{
+    // mov r32, r32 of a value whose high half a 32-bit write zeroed is written whole (mov r64, r64); of a
+    // physical register, whose high half the writer does not know, it stays narrow.
+    CHECK(shapeOf([](Writer const& writer) {
+              auto const narrow = writer.general();
+              auto const copy = writer.general();
+              writer.emit(Mnemonic::Mov32RI,
+                          { writer.def(narrow), isoline::compiler::machine::Immediate { 1 } });
+              writer.emit(Mnemonic::Mov32RR, { writer.def(copy), writer.use(narrow) });
+          })
+          == Names { "Mov32RI", "Mov64RR" });
+    CHECK(shapeOf([](Writer const& writer) {
+              writer.emit(Mnemonic::Mov32RR,
+                          { writer.def(writer.general()), x64::physicalOperand(x64::Gpr::Rax) });
+          })
+          == Names { "Mov32RR" });
+}
+
 TEST_CASE("Lowering.dispatchedCallsReserveTheHostCallsArea")
 {
     // A dispatched call may reach an import through its host-call path, which calls CallHost under the host

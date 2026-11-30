@@ -776,8 +776,8 @@ TEST_CASE("Selector.addsOfAShiftedIndexScaleItInTheirLea")
 {
     // An add of a shl by 1, 2 or 3 (modulo the width) of one use, in the block, is one lea with the index
     // scaled by 2, 4 or 8: heapsort's mov r11, r10; shl r11d, 3; lea ecx, [rdi + r11] is lea ecx, [rdi + r10
-    // × 8], as Cranelift's is. The shl may be either operand. A shl by another count, or one of a second use,
-    // stays.
+    // × 8], as Cranelift's is. The shl may be either operand. A shl by another count, by a count no constant
+    // gives, or one of a second use, stays.
     auto const i32 = isoline::binary::I32;
     auto const i64 = isoline::binary::I64;
     struct Row
@@ -804,6 +804,11 @@ TEST_CASE("Selector.addsOfAShiftedIndexScaleItInTheirLea")
           0 },
         { "i64: a + (b << 2)", i64, code({ localGet(0), localGet(1), shl64(2), { 0x7C }, { 0x1A } }), 1, 0 },
         { "i32: a + (b << 4)", i32, code({ localGet(0), localGet(1), shl32(4), { 0x6A }, { 0x1A } }), 0, 1 },
+        { "i32: a + (b << b), a count that is no constant",
+          i32,
+          code({ localGet(0), localGet(1), localGet(1), { 0x74 }, { 0x6A }, { 0x1A } }),
+          0,
+          0 },
         { "i32: a + (b << 3), the shift used again",
           i32,
           code({ localGet(0),
