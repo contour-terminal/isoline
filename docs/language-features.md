@@ -733,6 +733,11 @@ and one that deletes a registered table's row, which must fail.
 - `text/Annotations.cpp`: `overrides`, indexed by NameKind; local to readNames(), each row collects one kind's name overrides
 - `binary/Decoder.cpp`: `BranchSiteOpcodes`, a set of Opcode, searched by it, no row struct: the instructions a branch hint may attach to, which the decoder records
 - `interpreter/LoweringTable.hpp`: `TailCalls`, a set of Opcode, searched by it, no row struct: local to callRowsAreWellFormed(), the return_calls whose rows must be tail calls
+- `api/Engine.cpp`: `PrepareErrorTable`, one PrepareError per AlternateSignalStackError, no row struct; read by the file's prepareThread() alone
+- `api/ExecutionEngines.cpp`: `UnavailableOfCodeMemoryError`, one EngineUnavailableReason per CodeMemoryError, no row struct; read by the file's compileFor() alone
+- `compiler/optimization/BoundsChecks.cpp`: `EliminationRules`, one member function per StrategyElimination, no row struct: the elimination pass's rules, which only it calls
+- `compiler/x86_64/Selector.cpp`: `barrier`, not a table: the selection's per-block working copy of the last barrier position per fold rule, local to its walk
+- `execution/FaultHandler.cpp`: `InstallErrorTable`, one FaultHandlerError per InterceptionError, no row struct; read by the file's install() alone
 <!-- source-local-tables:end -->
 
 `interpreter/Simd.cpp`'s `Evaluator` is a variant with one alternative per `SimdShape`, not a table;
