@@ -19,6 +19,7 @@
 
 #include <isoline/Features.hpp>
 #include <isoline/binary/Decoder.hpp>
+#include <isoline/binary/TypeCanon.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/meta/EnumRows.hpp>
@@ -1977,4 +1978,221 @@ TEST_CASE("Store.groupChargesTypeUnits")
     REQUIRE(roomy.instantiate(builder).has_value());
     CHECK(roomy.store().used(Limit::Types) == 6);
     CHECK(roomy.store().typeCount() == 2);
+}
+
+namespace
+{
+
+/// A reference supertype walk over the store's types, the display check's oracle: whether @p super
+/// lies on the chain of declared supertypes from @p sub, @p sub included.
+bool isOnSupertypeChain(Store const& store, isoline::runtime::TypeId sub, isoline::runtime::TypeId super)
+{
+    auto current = std::optional { sub };
+    while (current)
+    {
+        if (*current == super)
+            return true;
+        current = store.subType(*current).supertype;
+    }
+    return false;
+}
+
+/// An open struct type of one field naming TypeId @p named, below TypeId @p supertype if given: distinct
+/// for each @p named, so every one interns anew.
+isoline::binary::SubType openStructNaming(isoline::runtime::TypeId named,
+                                          std::optional<isoline::runtime::TypeId> supertype)
+{
+    using isoline::binary::FieldType;
+    using isoline::binary::StorageType;
+    return isoline::binary::SubType {
+        .finality = isoline::binary::Finality::Open,
+        .supertype = supertype,
+        .composite =
+            isoline::binary::StructType {
+                .fields = { FieldType { .storage = StorageType { .packed = isoline::binary::PackedType::None,
+                                                                 .value = isoline::binary::concreteRef(
+                                                                     named, isoline::binary::Nullable::Yes) },
+                                        .mutability = Mutability::Const } } }
+    };
+}
+
+/// A fixed-seed xorshift64 generator, so that every run and every platform builds the same hierarchy.
+class Xorshift
+{
+  public:
+    /// A number below @p bound, which must not be 0.
+    uint32_t below(uint32_t bound) noexcept
+    {
+        _state ^= _state << 13U;
+        _state ^= _state >> 7U;
+        _state ^= _state << 17U;
+        return static_cast<uint32_t>(_state % bound);
+    }
+
+  private:
+    uint64_t _state = 0x9E37'79B9'7F4A'7C15;
+};
+
+} // namespace
+
+TEST_CASE("Store.displayCheckMatchesChainWalk")
+{
+    // A random forest of types, every one at depth 63 or less, each below a random earlier type or none;
+    // then 10 000 random pairs, the display check against the walk up the declared supertypes.
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto random = Xorshift {};
+    REQUIRE(store.internRecursionGroup(std::array { isoline::binary::SubType {} }) == 0U);
+    constexpr auto Types = uint32_t { 2'000 };
+    for (auto const id: std::views::iota(uint32_t { 1 }, Types))
+    {
+        auto supertype = std::optional<isoline::runtime::TypeId> {};
+        // One in eight starts a new chain; the rest extend a random type with room below it.
+        if (random.below(8) != 0)
+            if (auto const candidate = random.below(id); store.display(candidate).depth < 63)
+                supertype = candidate;
+        // Named type id - 1 makes the group distinct from every one before it.
+        REQUIRE(store.internRecursionGroup(std::array { openStructNaming(id - 1, supertype) }) == id);
+    }
+    auto deepest = uint32_t { 0 };
+    for (auto const id: std::views::iota(uint32_t { 0 }, Types))
+    {
+        auto const& display = store.display(id);
+        REQUIRE(display.ancestors.size() == display.depth + 1);
+        REQUIRE(display.ancestors.back() == id);
+        deepest = std::max(deepest, display.depth);
+    }
+    CHECK(deepest >= 10);
+    auto related = 0;
+    for ([[maybe_unused]] auto const pair: std::views::iota(0, 10'000))
+    {
+        auto const sub = random.below(Types);
+        // Half the pairs ask about an ancestor, so that both answers are well represented.
+        auto const& ancestors = store.display(sub).ancestors;
+        auto const super = random.below(2) == 0
+                               ? ancestors[random.below(static_cast<uint32_t>(ancestors.size()))]
+                               : random.below(Types);
+        auto const expected = isOnSupertypeChain(store, sub, super);
+        related += expected ? 1 : 0;
+        INFO("sub " << sub << " super " << super);
+        REQUIRE(store.isTypeSubtype(sub, super) == expected);
+    }
+    CHECK(related > 4'000);
+    CHECK(related < 9'000);
+    // Every type is its own subtype, at its own depth.
+    for (auto const id: std::views::iota(uint32_t { 0 }, Types))
+        REQUIRE(store.isTypeSubtype(id, id));
+    // A TypeId not interned yet has no interned subtype.
+    CHECK_FALSE(store.isTypeSubtype(0, Types));
+}
+
+TEST_CASE("Store.displaysStableAcrossReentrantIntern")
+{
+    // A display's address, and its ancestors', stay put while 10 000 more groups are interned, as a
+    // re-entrant instantiation does while a frame holds a pointer into the displays.
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto const root = isoline::binary::SubType { .finality = isoline::binary::Finality::Open,
+                                                 .supertype = std::nullopt,
+                                                 .composite = isoline::binary::StructType {} };
+    REQUIRE(store.internRecursionGroup(std::array { root }) == 0U);
+    REQUIRE(store.internRecursionGroup(std::array { openStructNaming(0, 0) }) == 1U);
+    auto const* const display = &store.display(1);
+    auto const* const ancestors = display->ancestors.data();
+    auto const before = display->ancestors;
+    // Each new type is below type 1, distinct by the type its field names.
+    for (auto const named: std::views::iota(uint32_t { 1 }, uint32_t { 10'001 }))
+        REQUIRE(store.internRecursionGroup(std::array { openStructNaming(named, 1) }) == named + 1);
+    CHECK(store.typeCount() == 10'002);
+    CHECK(&store.display(1) == display);
+    CHECK(store.display(1).ancestors.data() == ancestors);
+    CHECK(display->ancestors == before);
+    CHECK(display->depth == 1);
+    CHECK(store.display(10'001).ancestors == std::vector<isoline::runtime::TypeId> { 0, 1, 10'001 });
+    CHECK(store.isTypeSubtype(10'001, 0));
+}
+
+TEST_CASE("Store.finalityOrASupertypeSeparatesTypeIds")
+{
+    // A module's (sub (func)) is open, the host's (func) final: equal in shape, other types. A module's
+    // (sub final (func)) is the host's; (sub 0 (func)) differs from both, by its supertype.
+    auto limited = LimitedStore { StoreLimits {} };
+    auto& store = limited.store();
+    constexpr auto OpenFunction = std::to_array<uint8_t>({ 0x50, 0x00, 0x60, 0x00, 0x00 });
+    constexpr auto FinalFunction = std::to_array<uint8_t>({ 0x4F, 0x00, 0x60, 0x00, 0x00 });
+    constexpr auto BelowFirst = std::to_array<uint8_t>({ 0x50, 0x01, 0x00, 0x60, 0x00, 0x00 });
+    auto const instance = limited.instantiate(moduleOfTypes({ OpenFunction, FinalFunction, BelowFirst }));
+    REQUIRE(instance.has_value());
+    auto const types = store.moduleInstance(*instance).types;
+    REQUIRE(types.size() == 3);
+    auto const host = store.addHostFunction(FuncType {}, isoline::runtime::makeHostFunction(NoHost));
+    REQUIRE(host.has_value());
+    auto const hostType = store.function(*host).typeId;
+    CHECK(types[0] != hostType);
+    CHECK(types[1] == hostType);
+    CHECK(types[2] != types[0]);
+    CHECK(types[2] != hostType);
+    CHECK(store.typeCount() == 3);
+    // Only the declared supertype relates them.
+    CHECK(store.isTypeSubtype(types[2], types[0]));
+    CHECK_FALSE(store.isTypeSubtype(types[0], types[2]));
+    CHECK_FALSE(store.isTypeSubtype(hostType, types[0]));
+    CHECK_FALSE(store.isTypeSubtype(types[0], hostType));
+}
+
+TEST_CASE("Store.groupLookupsStayLinearithmic")
+{
+    // A chain of 4 096 groups, each a struct naming the type before it, so every one is new and every
+    // lookup compares against groups that differ from it. Instantiation looks each group up four times
+    // (the store's and its own map while resolving, then the store's find and insert while interning),
+    // each lookup descends a red-black tree at most 2 log2 n deep, and each step compares two types both
+    // ways: at most c = 4 * 2 * 2 = 16 comparisons per group and level, where a linear scan of the groups
+    // seen would make n^2 / 2 (8.4 million here, 10 times the bound).
+    constexpr auto Count = uint32_t { 4'096 };
+    constexpr auto Log2Count = uint64_t { 12 };
+    constexpr auto Bound = uint64_t { 16 } * Count * Log2Count;
+    auto builder = ModuleBuilder {};
+    builder.typeEntry({ 0x5F, 0x00 });
+    for (auto const index: std::views::iota(uint32_t { 1 }, Count))
+    {
+        // (type (struct (field (ref null <index - 1>)))), the index as a LEB128 s33 heap type.
+        auto entry = std::vector<uint8_t> { 0x5F, 0x01, 0x63 };
+        auto const previous = index - 1;
+        if (previous < 64)
+            entry.push_back(static_cast<uint8_t>(previous));
+        else
+            entry.insert(
+                entry.end(),
+                { static_cast<uint8_t>(0x80 | (previous & 0x7F)), static_cast<uint8_t>(previous >> 7) });
+        entry.push_back(0x00);
+        builder.typeEntry(entry);
+    }
+    auto limited = LimitedStore { StoreLimits {} };
+    REQUIRE(limited.instantiate(builder).has_value());
+    auto const& store = limited.store();
+    CHECK(store.typeCount() == Count);
+    CHECK(store.groupComparisons() > 0);
+    CHECK(store.groupComparisons() <= Bound);
+    // A second instantiation finds every group: still no more than the bound.
+    auto const before = store.groupComparisons();
+    REQUIRE(limited.instantiate(builder).has_value());
+    CHECK(store.typeCount() == Count);
+    CHECK(store.groupComparisons() - before <= Bound);
+}
+
+TEST_CASE("Contract.Store.supertypeBeforeItsSubtype", "[.contract]")
+{
+    // A supertype is interned before its sub type, as validation's forward-use check makes it: a group
+    // whose first type names its second as its supertype has no display to extend.
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto const forward = isoline::binary::SubType { .finality = isoline::binary::Finality::Open,
+                                                    .supertype = isoline::binary::intraGroupReference(1),
+                                                    .composite = isoline::binary::StructType {} };
+    auto const open = isoline::binary::SubType { .finality = isoline::binary::Finality::Open,
+                                                 .supertype = std::nullopt,
+                                                 .composite = isoline::binary::StructType {} };
+    std::ignore = store.internRecursionGroup(std::array { forward, open });
+    FAIL("SURVIVED: a group naming a later type of its own as a supertype");
 }

@@ -276,9 +276,46 @@ std::expected<TypeId, LimitExceeded> Store::internRecursionGroup(std::span<binar
                      InternedGroup { .first = next, .types = binary::resolveGroupForm(group, next) })
             .first;
     for (auto const& type: entry->second.types)
+    {
         _types.push_back(&type);
+        appendDisplay(type);
+    }
     _typeUnits += units;
     return next;
+}
+
+void Store::appendDisplay(binary::SubType const& type)
+{
+    auto const id = static_cast<TypeId>(_displays.size());
+    if (!type.supertype)
+    {
+        _displays.append(TypeDisplay { .depth = 0, .ancestors = { id } });
+        return;
+    }
+    // Validation makes a supertype a type before its sub type, so its display is in place already.
+    Require(*type.supertype < id);
+    auto const& above = _displays[*type.supertype];
+    auto ancestors = std::vector<TypeId> {};
+    ancestors.reserve(above.ancestors.size() + 1);
+    ancestors.assign(above.ancestors.begin(), above.ancestors.end());
+    ancestors.push_back(id);
+    _displays.append(TypeDisplay { .depth = above.depth + 1, .ancestors = std::move(ancestors) });
+}
+
+binary::CompositeKind StoreTypeContext::compositeKind(uint32_t index) const noexcept
+{
+    auto const interned = _store->typeCount();
+    if (index < interned)
+        return binary::compositeKindOf(_store->subType(index).composite);
+    ISOLINE_PRECONDITION(index - interned < _pending.size());
+    return _pending[index - interned];
+}
+
+bool StoreTypeContext::isConcreteSubtype(uint32_t sub, uint32_t super) const noexcept
+{
+    if (sub >= _store->typeCount())
+        return sub == super;
+    return _store->isTypeSubtype(sub, super);
 }
 
 std::optional<TypeId> Store::findRecursionGroup(std::span<binary::SubType const> group) const

@@ -47,16 +47,20 @@ namespace
 
     /// Whether a global of @p actual type fits an import requiring @p required: the same mutability, and
     /// for a mutable global the same value type, for an immutable one a subtype, as linking decides. On
-    /// concrete types on both sides only a store decides, so it fits here.
+    /// concrete types on both sides of a mutable global, or on either side of an immutable one, only a
+    /// store decides (the composite kind of a type and its declared supertypes are the store's), so it
+    /// fits here.
     [[nodiscard]] bool globalTypeFits(GlobalType const& actual, GlobalType const& required) noexcept
     {
         if (actual.mutability != required.mutability)
             return false;
-        if (binary::isConcreteRef(actual.type) && binary::isConcreteRef(required.type))
-            return true;
+        auto const actualConcrete = binary::isConcreteRef(actual.type);
+        auto const requiredConcrete = binary::isConcreteRef(required.type);
         if (actual.mutability == binary::Mutability::Var)
-            return actual.type == required.type;
-        return validate::isStoreSubtype(actual.type, required.type);
+            return (actualConcrete && requiredConcrete) || actual.type == required.type;
+        if (actualConcrete || requiredConcrete)
+            return true;
+        return validate::isAbstractSubtype(actual.type, required.type);
     }
 
     /// Whether @p actual limits fit @p required, their current size aside, which may grow before

@@ -80,6 +80,7 @@ ISOLINE_ENUM_TABLE(runtime::TrapTable, runtime::LastTrapCode, runtime::TrapRow::
 
 // isoline::validate
 ISOLINE_ENUM_TABLE(validate::AddressBoundTable, binary::LastAddressType, validate::AddressBoundRow::addressType)
+ISOLINE_ENUM_TABLE(validate::CompositeTopTable, binary::LastCompositeKind, validate::CompositeTopRow::kind)
 ISOLINE_ENUM_TABLE(validate::HeapTable, binary::LastAbstractHeapType, validate::HeapRow::kind)
 ISOLINE_ENUM_TABLE(validate::ValidationErrorTable,
                    validate::LastValidationErrorCode,

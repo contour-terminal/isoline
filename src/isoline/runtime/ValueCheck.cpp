@@ -25,15 +25,18 @@ namespace
     using binary::AbstractHeapType;
 
     /// The hierarchy a value's heap belongs to, which the value may name arbitrarily: nullopt for
-    /// bot, which belongs to none, and for a heap no AbstractHeapType names.
+    /// bot, which belongs to none, for a heap no AbstractHeapType names, and for a concrete type the
+    /// store does not hold; a concrete type's by its composite kind.
+    /// @param store The store.
     /// @param heap The heap a value claims.
     /// @return The top of its hierarchy, or nullopt.
-    [[nodiscard]] std::optional<AbstractHeapType> familyOf(binary::HeapType heap) noexcept
+    [[nodiscard]] std::optional<AbstractHeapType> familyOf(Store const& store, binary::HeapType heap) noexcept
     {
         if (heap.kind == AbstractHeapType::Bot
-            || static_cast<std::size_t>(heap.kind) >= validate::HeapTable.size())
+            || static_cast<std::size_t>(heap.kind) >= validate::HeapTable.size()
+            || (heap.kind == AbstractHeapType::Concrete && heap.typeIndex >= store.typeCount()))
             return std::nullopt;
-        return validate::topOf(heap.kind);
+        return validate::topOf(heap, StoreTypeContext { store });
     }
 
     /// Whether the referent at @p address exists in @p store.
@@ -62,12 +65,12 @@ namespace
         if (static_cast<std::size_t>(reference.kind) >= ReferenceTable.size())
             return std::unexpected { MismatchKind::Kind };
         auto const& row = ReferenceTable[static_cast<std::size_t>(reference.kind)];
-        auto const typeTop = validate::topOf(type.heap.kind);
+        auto const typeTop = validate::topOf(type.heap, StoreTypeContext { store });
         if (row.referent == Referent::Nothing)
         {
             if (type.nullable == binary::Nullable::No)
                 return std::unexpected { MismatchKind::NotNullable };
-            if (familyOf(reference.heap) != typeTop)
+            if (familyOf(store, reference.heap) != typeTop)
                 return std::unexpected { MismatchKind::Heap };
             return {};
         }
@@ -80,7 +83,7 @@ namespace
         if (acceptance == Acceptance::All)
             return {};
         if (acceptance == Acceptance::ByFunctionType
-            && store.function(reference.address).typeId == type.heap.typeIndex)
+            && store.isTypeSubtype(store.function(reference.address).typeId, type.heap.typeIndex))
             return {};
         return std::unexpected { MismatchKind::Heap };
     }

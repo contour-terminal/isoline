@@ -5,14 +5,18 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/binary/Module.hpp>
+#include <isoline/binary/TypeCanon.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/component/Limits.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/component/validate/CoreTypes.hpp>
+#include <isoline/validate/TypeMatching.hpp>
 #include <isoline/validate/ValidationError.hpp>
 
 using isoline::binary::AddressType;
@@ -30,8 +34,10 @@ using isoline::binary::NonNullFuncRef;
 using isoline::binary::TableType;
 using isoline::component::types::CoreEntityType;
 using isoline::component::types::TypeArena;
+using isoline::component::validate::ArenaTypeContext;
 using isoline::component::validate::CoreMismatchCode;
 using isoline::component::validate::coreModuleTypeOf;
+using isoline::component::validate::CoreTypeSpace;
 using isoline::component::validate::coreValueTypeText;
 using isoline::component::validate::matchCoreEntity;
 
@@ -62,9 +68,8 @@ TEST_CASE("CoreTypes.everyEntityRule")
     auto arena = TypeArena { isoline::component::ComponentLimits {} };
     auto const unary = arena.intern(FuncType { .params = { I32 }, .results = {} });
     auto const nullary = arena.intern(FuncType {});
-    auto const sameIds = [](uint32_t sub, uint32_t super) {
-        return sub == super;
-    };
+    auto const arenaTypes = ArenaTypeContext { arena };
+    auto const sameIds = CoreTypeSpace { .context = arenaTypes };
 
     struct Row
     {
@@ -216,4 +221,70 @@ TEST_CASE("CoreTypes.moduleExportsOutsideTheirIndexSpace")
         CHECK(refused.error().code == row.unknown);
         CHECK(refused.error().subject == 1U);
     }
+}
+
+TEST_CASE("CoreTypes.declaredSubtypesMatch")
+{
+    // A function of a type declared below the expected one matches, within one arena and across two; a
+    // tag only of an equivalent type, as wasm-tools' SubtypeCx::entity_type decides.
+    using isoline::binary::Finality;
+    using isoline::binary::SubType;
+    auto const groupOf = [](SubType type) {
+        auto form = std::vector<SubType> {};
+        form.push_back(std::move(type));
+        return form;
+    };
+    auto arena = TypeArena { isoline::component::ComponentLimits {} };
+    auto const above =
+        arena.internGroup(groupOf(SubType { .finality = Finality::Open, .composite = FuncType {} }));
+    auto const below =
+        arena.internGroup(groupOf(SubType { .supertype = above.value, .composite = FuncType {} }));
+    REQUIRE(above.value != below.value);
+    auto const func = [](isoline::component::types::CoreFunctionTypeId id) {
+        return CoreEntityType { .kind = ExternKind::Func, .typeIndex = id.value };
+    };
+    auto const tag = [](isoline::component::types::CoreFunctionTypeId id) {
+        return CoreEntityType { .kind = ExternKind::Tag, .typeIndex = id.value };
+    };
+    auto const arenaTypes = ArenaTypeContext { arena };
+    auto const within = CoreTypeSpace { .context = arenaTypes };
+    CHECK(matchCoreEntity(arena, func(below), arena, func(above), within).has_value());
+    CHECK_FALSE(matchCoreEntity(arena, func(above), arena, func(below), within).has_value());
+    CHECK(matchCoreEntity(arena, tag(above), arena, tag(above), within).has_value());
+    CHECK_FALSE(matchCoreEntity(arena, tag(below), arena, tag(above), within).has_value());
+
+    // Across two arenas the expected side's ids follow the provided side's in their joint space.
+    auto other = TypeArena { isoline::component::ComponentLimits {} };
+    std::ignore = other.intern(FuncType { .params = { I32 }, .results = {} });
+    auto const otherAbove =
+        other.internGroup(groupOf(SubType { .finality = Finality::Open, .composite = FuncType {} }));
+    auto const joint = isoline::validate::TypeMatcher { arena.coreTypeSection(), other.coreTypeSection() };
+    auto const across = CoreTypeSpace { .context = joint,
+                                        .subOffset = 0,
+                                        .superOffset = static_cast<uint32_t>(arena.coreFunctionTypeCount()) };
+    CHECK(matchCoreEntity(arena, func(below), other, func(otherAbove), across).has_value());
+    CHECK(matchCoreEntity(arena, func(above), other, func(otherAbove), across).has_value());
+    CHECK_FALSE(matchCoreEntity(arena, tag(below), other, tag(otherAbove), across).has_value());
+
+    // A global of a concrete type stands where an abstract heap above it is expected: its composite kind
+    // names the hierarchy it belongs to.
+    auto const globalOf = [](isoline::binary::ValueType type) {
+        return CoreEntityType { .kind = ExternKind::Global, .global = GlobalType { .type = type } };
+    };
+    auto const belowRef = isoline::binary::concreteRef(below.value, isoline::binary::Nullable::Yes);
+    CHECK(matchCoreEntity(arena, globalOf(belowRef), arena, globalOf(FuncRef), within).has_value());
+    CHECK_FALSE(matchCoreEntity(arena, globalOf(belowRef), arena, globalOf(ExternRef), within).has_value());
+    CHECK(matchCoreEntity(arena, globalOf(belowRef), other, globalOf(FuncRef), across).has_value());
+
+    // A group naming itself interns once, its reference resolved to its own id.
+    auto const selfNaming = SubType { .composite = isoline::binary::StructType {
+                                          .fields = { isoline::binary::FieldType {
+                                              .storage = { .value = isoline::binary::concreteRef(
+                                                               isoline::binary::intraGroupReference(0),
+                                                               isoline::binary::Nullable::Yes) } } } } };
+    auto const self = arena.internGroup(groupOf(selfNaming));
+    CHECK(arena.internGroup(groupOf(selfNaming)).value == self.value);
+    auto const& structure =
+        std::get<isoline::binary::StructType>(arena.coreTypeSection().types[self.value].composite);
+    CHECK(structure.fields.front().storage.value.heap.typeIndex == self.value);
 }

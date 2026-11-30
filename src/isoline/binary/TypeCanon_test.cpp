@@ -252,6 +252,10 @@ TEST_CASE("TypeCanon.hostileGroupsStayLinearithmic")
 {
     // 100 000 types the lookup has to compare at length: comparisons of two types stay within
     // c * n * log2 n for each shape, never the n^2 a linear scan of the groups seen would make.
+    // c = 4: each of the m groups is looked up once (try_emplace), descending a red-black tree at most
+    // 2 log2 m + 1 nodes deep; each node compares two groups lexicographically, which asks a < b and
+    // b < a of each position, so at most 2 * size type comparisons. The total, 2 n (2 log2 m + 1), is
+    // within 4 n log2 n once log2 m + 1/2 <= log2 n, as m <= n / 2 groups of two types or more make it.
     constexpr auto Count = uint32_t { 100'000 };
     constexpr auto Log2Count = uint64_t { 17 };
     constexpr auto Bound = uint64_t { 4 } * Count * Log2Count;

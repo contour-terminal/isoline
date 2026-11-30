@@ -451,7 +451,12 @@ TEST_CASE("HostBoundary.hostCalleeSeesTheBottom")
     };
     auto harness = Harness { module, engine, imports };
     REQUIRE(harness.outcome(1).has_value());
-    REQUIRE(harness.outcome(0, { HostNull }).has_value());
+    // This store holds two types, so the null names TypeId 1: HostNull's 3 is no type of it, which
+    // checkValues() refuses.
+    auto const storeNull = Ref { .kind = RefKind::Null,
+                                 .heap = { .kind = AbstractHeapType::Concrete, .typeIndex = 1 },
+                                 .address = 0 };
+    REQUIRE(harness.outcome(0, { storeNull }).has_value());
     REQUIRE(seen.size() == 2);
     for (auto const& value: seen)
         CHECK(isBottomNull(value, AbstractHeapType::NoFunc));

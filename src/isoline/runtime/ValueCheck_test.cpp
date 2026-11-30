@@ -361,3 +361,45 @@ TEST_CASE("ValueCheck.nanPayloadsPassThrough")
                       types(isoline::binary::F32, isoline::binary::F64, isoline::binary::V128))
               .has_value());
 }
+
+TEST_CASE("ValueCheck.declaredSubtypesAndCompositeKinds")
+{
+    // TypeIds 0 (sub (func)), 1 (sub 0 (func)), 2 (struct): a function of type 1 is a (ref 0), one of
+    // type 0 no (ref 1); a struct type's hierarchy is any's, so nofunc's null is not its and none's is.
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto const open = [](std::optional<TypeId> supertype, isoline::binary::CompositeType composite) {
+        return isoline::binary::SubType { .finality = isoline::binary::Finality::Open,
+                                          .supertype = supertype,
+                                          .composite = std::move(composite) };
+    };
+    REQUIRE(store.internRecursionGroup(std::array { open(std::nullopt, FuncType {}) }) == 0U);
+    REQUIRE(store.internRecursionGroup(std::array { open(0, FuncType {}) }) == 1U);
+    REQUIRE(store.internRecursionGroup(
+                std::array { isoline::binary::SubType { .composite = isoline::binary::StructType {} } })
+            == 2U);
+    auto const below = store.addModuleFunction(1, 0, 0);
+    auto const above = store.addModuleFunction(0, 0, 0);
+    CHECK(checkValues(store, values(funcRef(below)), types(refTo(0))).has_value());
+    CHECK(checkValues(store, values(funcRef(below)), types(refTo(1))).has_value());
+    CHECK(checkValues(store, values(funcRef(above)), types(refTo(1))) == mismatch(MismatchKind::Heap, 0));
+    // A function is never a struct.
+    CHECK(checkValues(store, values(funcRef(below)), types(isoline::binary::concreteRef(2, Nullable::Yes)))
+          == mismatch(MismatchKind::Heap, 0));
+    auto const nullableStruct = isoline::binary::concreteRef(2, Nullable::Yes);
+    CHECK(checkValues(store, values(nullOf(AbstractHeapType::None)), types(nullableStruct)).has_value());
+    CHECK(checkValues(store, values(nullOf(AbstractHeapType::NoFunc)), types(nullableStruct))
+          == mismatch(MismatchKind::Heap, 0));
+    // A null claiming a concrete heap belongs to that type's hierarchy; one claiming a TypeId the store
+    // does not hold belongs to none.
+    auto const nullOfType = [](TypeId id) {
+        return Ref { .kind = RefKind::Null,
+                     .heap = { .kind = AbstractHeapType::Concrete, .typeIndex = id },
+                     .address = 0 };
+    };
+    CHECK(checkValues(store, values(nullOfType(2)), types(nullableStruct)).has_value());
+    CHECK(checkValues(store, values(nullOfType(0)), types(nullableStruct))
+          == mismatch(MismatchKind::Heap, 0));
+    CHECK(checkValues(store, values(nullOfType(0)), types(FuncRef)).has_value());
+    CHECK(checkValues(store, values(nullOfType(99)), types(FuncRef)) == mismatch(MismatchKind::Heap, 0));
+}

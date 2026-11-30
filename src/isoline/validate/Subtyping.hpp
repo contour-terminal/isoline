@@ -6,10 +6,12 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <span>
 
 #include <isoline/binary/Types.hpp>
 #include <isoline/meta/EnumRows.hpp>
+#include <isoline/validate/ValidationError.hpp>
 
 namespace isoline::validate
 {
@@ -19,7 +21,7 @@ enum class HeapRank : uint8_t
 {
     Top,      ///< The hierarchy's top: every heap of the hierarchy is a subtype of it.
     Abstract, ///< An abstract heap between the top and the bottom: GC's eq, i31, struct and array.
-    Defined,  ///< A concrete type: a subtype of the top, and of an equivalent concrete type.
+    Defined,  ///< A concrete type: below its composite kind's heap, and its declared supertypes.
     Bottom,   ///< The hierarchy's bottom: a subtype of every heap of the hierarchy.
     BelowAll, ///< Below every hierarchy (bot): a subtype of every heap of every hierarchy.
 };
@@ -27,82 +29,99 @@ enum class HeapRank : uint8_t
 /// The last HeapRank enumerator; it must name whichever enumerator is listed last above.
 inline constexpr auto LastHeapRank = HeapRank::BelowAll;
 
-/// One row of HeapTable: an abstract heap type, the top and the bottom of its hierarchy, and its rank there.
+/// One row of HeapTable: an abstract heap type, the top and the bottom of its hierarchy, its rank there,
+/// and the heap directly above it.
 struct HeapRow
 {
-    binary::AbstractHeapType kind;   ///< The heap type; equal to the row's index.
-    binary::AbstractHeapType top;    ///< The top of the hierarchy it belongs to.
-    HeapRank rank;                   ///< Where it stands in that hierarchy.
+    binary::AbstractHeapType kind;  ///< The heap type; equal to the row's index.
+    binary::AbstractHeapType top;   ///< The top of the hierarchy it belongs to; Concrete's is its own kind's.
+    HeapRank rank;                  ///< Where it stands in that hierarchy.
+    binary::AbstractHeapType above; ///< The heap directly above it; a top, bot and Concrete name themselves.
     binary::AbstractHeapType bottom; ///< The bottom of its hierarchy: what every engine stores its null as.
 };
 
 /// The heap hierarchies, one row per AbstractHeapType in enumerator order: func with the concrete
-/// (function) types beneath it and nofunc at the bottom, extern over noextern, exn over noexn, any
-/// over GC's abstract heaps and none; and bot beneath them all, which belongs to none and is its own
-/// row's top and bottom. A concrete type's bottom is its composite kind's, a function's: no other kind
-/// of type is ranked yet. A heap is a subtype of another of its own hierarchy when they are equal, the other is
-/// the top, or it is the bottom; two concrete types when they are equivalent; bot of every heap.
-/// Which abstract heap of any lies below which (i31, struct and array below eq) is not a row yet: an
-/// abstract heap's supertypes are itself and any, and its subtypes itself, none and bot. Every concrete
-/// type sits under func here, struct and array types too, which the validator keeps from mattering by
-/// refusing a value type that names one outside the type section as unsupported; P20 Task 4 gives
-/// concrete types their hierarchy by composite kind and removes that refusal.
+/// function types beneath it and nofunc at the bottom; extern over noextern; exn over noexn; any over eq,
+/// eq over i31, struct and array, the concrete struct and array types beneath those two, and none at the
+/// bottom; and bot beneath them all, which belongs to none and is its own row's top and bottom.
+///
+/// A heap is a subtype of another of its own hierarchy when it is the bottom, or when the other lies on
+/// the walk up from it through `above` to the top. A concrete type belongs to the hierarchy its
+/// composite kind names and walks up from that kind's heap (CompositeTopTable); two concrete types are
+/// subtypes when one is the other or declared below it (ITypeContext). A bottom's `above` is its top,
+/// never walked, as a bottom is decided by its rank. Concrete's bottom is its composite kind's
+/// (CompositeTopTable); the row names a function type's, which is what the runtime stores a concrete null
+/// as until the engines execute GC (P20 Task 11 passes the composite kind there).
 inline constexpr auto HeapTable = std::to_array<HeapRow>({
     { .kind = binary::AbstractHeapType::Func,
       .top = binary::AbstractHeapType::Func,
       .rank = HeapRank::Top,
+      .above = binary::AbstractHeapType::Func,
       .bottom = binary::AbstractHeapType::NoFunc },
     { .kind = binary::AbstractHeapType::Extern,
       .top = binary::AbstractHeapType::Extern,
       .rank = HeapRank::Top,
+      .above = binary::AbstractHeapType::Extern,
       .bottom = binary::AbstractHeapType::NoExtern },
     { .kind = binary::AbstractHeapType::Exn,
       .top = binary::AbstractHeapType::Exn,
       .rank = HeapRank::Top,
+      .above = binary::AbstractHeapType::Exn,
       .bottom = binary::AbstractHeapType::NoExn },
     { .kind = binary::AbstractHeapType::NoFunc,
       .top = binary::AbstractHeapType::Func,
       .rank = HeapRank::Bottom,
+      .above = binary::AbstractHeapType::Func,
       .bottom = binary::AbstractHeapType::NoFunc },
     { .kind = binary::AbstractHeapType::NoExtern,
       .top = binary::AbstractHeapType::Extern,
       .rank = HeapRank::Bottom,
+      .above = binary::AbstractHeapType::Extern,
       .bottom = binary::AbstractHeapType::NoExtern },
     { .kind = binary::AbstractHeapType::NoExn,
       .top = binary::AbstractHeapType::Exn,
       .rank = HeapRank::Bottom,
+      .above = binary::AbstractHeapType::Exn,
       .bottom = binary::AbstractHeapType::NoExn },
     { .kind = binary::AbstractHeapType::Bot,
       .top = binary::AbstractHeapType::Bot,
       .rank = HeapRank::BelowAll,
+      .above = binary::AbstractHeapType::Bot,
       .bottom = binary::AbstractHeapType::Bot },
     { .kind = binary::AbstractHeapType::Any,
       .top = binary::AbstractHeapType::Any,
       .rank = HeapRank::Top,
+      .above = binary::AbstractHeapType::Any,
       .bottom = binary::AbstractHeapType::None },
     { .kind = binary::AbstractHeapType::Eq,
       .top = binary::AbstractHeapType::Any,
       .rank = HeapRank::Abstract,
+      .above = binary::AbstractHeapType::Any,
       .bottom = binary::AbstractHeapType::None },
     { .kind = binary::AbstractHeapType::I31,
       .top = binary::AbstractHeapType::Any,
       .rank = HeapRank::Abstract,
+      .above = binary::AbstractHeapType::Eq,
       .bottom = binary::AbstractHeapType::None },
     { .kind = binary::AbstractHeapType::Struct,
       .top = binary::AbstractHeapType::Any,
       .rank = HeapRank::Abstract,
+      .above = binary::AbstractHeapType::Eq,
       .bottom = binary::AbstractHeapType::None },
     { .kind = binary::AbstractHeapType::Array,
       .top = binary::AbstractHeapType::Any,
       .rank = HeapRank::Abstract,
+      .above = binary::AbstractHeapType::Eq,
       .bottom = binary::AbstractHeapType::None },
     { .kind = binary::AbstractHeapType::None,
       .top = binary::AbstractHeapType::Any,
       .rank = HeapRank::Bottom,
+      .above = binary::AbstractHeapType::Any,
       .bottom = binary::AbstractHeapType::None },
     { .kind = binary::AbstractHeapType::Concrete,
-      .top = binary::AbstractHeapType::Func,
+      .top = binary::AbstractHeapType::Concrete,
       .rank = HeapRank::Defined,
+      .above = binary::AbstractHeapType::Concrete,
       .bottom = binary::AbstractHeapType::NoFunc },
 });
 
@@ -111,7 +130,8 @@ static_assert(meta::firstMisplacedRow<binary::LastAbstractHeapType>(HeapTable, &
               "HeapTable must hold one row per AbstractHeapType, at the index of its enumerator");
 
 /// Whether every row of @p rows names a bottom of its own hierarchy: a heap whose top is the row's top,
-/// ranked Bottom, or for bot, which belongs to no hierarchy, bot itself.
+/// ranked Bottom; for bot, which belongs to no hierarchy, bot itself; and for Concrete, whose hierarchy its
+/// composite kind decides, some heap ranked Bottom.
 /// @param rows The table.
 /// @return Whether every bottom is one.
 template <std::size_t Count>
@@ -126,7 +146,7 @@ template <std::size_t Count>
             continue;
         }
         auto const& bottom = rows[static_cast<std::size_t>(row.bottom)];
-        if (bottom.top != row.top || bottom.rank != HeapRank::Bottom)
+        if (bottom.rank != HeapRank::Bottom || (row.rank != HeapRank::Defined && bottom.top != row.top))
             return false;
     }
     return true;
@@ -143,88 +163,194 @@ static_assert(bottomsAreBottoms(HeapTable),
     return HeapTable[static_cast<std::size_t>(kind)];
 }
 
+static_assert(
+    [] {
+        for (auto const& row: HeapTable)
+        {
+            auto const& above = heapRow(row.above);
+            auto const namesItself = row.above == row.kind;
+            auto const selfNamed =
+                row.rank == HeapRank::Top || row.rank == HeapRank::BelowAll || row.rank == HeapRank::Defined;
+            if (namesItself != selfNamed || row.top != heapRow(row.top).top)
+                return false;
+            if (!namesItself && (above.top != row.top || above.rank == HeapRank::Bottom))
+                return false;
+        }
+        return true;
+    }(),
+    "every HeapTable row but a top, bot and Concrete lies below a heap of its own hierarchy, never a bottom");
+
+/// One row of CompositeTopTable: a composite kind, and where its concrete types sit among the heaps.
+struct CompositeTopRow
+{
+    binary::CompositeKind kind;    ///< The composite kind; equal to the row's index.
+    binary::AbstractHeapType heap; ///< The abstract heap directly above every concrete type of the kind.
+    binary::AbstractHeapType top;  ///< The top of the hierarchy they belong to.
+};
+
+/// Where each composite kind's concrete types sit, one row per CompositeKind in enumerator order: function
+/// types under func, struct types under struct (so eq and any), array types under array (so eq and any).
+inline constexpr auto CompositeTopTable = std::to_array<CompositeTopRow>({
+    { .kind = binary::CompositeKind::Func,
+      .heap = binary::AbstractHeapType::Func,
+      .top = binary::AbstractHeapType::Func },
+    { .kind = binary::CompositeKind::Struct,
+      .heap = binary::AbstractHeapType::Struct,
+      .top = binary::AbstractHeapType::Any },
+    { .kind = binary::CompositeKind::Array,
+      .heap = binary::AbstractHeapType::Array,
+      .top = binary::AbstractHeapType::Any },
+});
+
+static_assert(meta::firstMisplacedRow<binary::LastCompositeKind>(CompositeTopTable, &CompositeTopRow::kind)
+                  == meta::NoMisplacedRow,
+              "CompositeTopTable must hold one row per CompositeKind, at the index of its enumerator");
+
+static_assert(
+    [] {
+        for (auto const& row: CompositeTopTable)
+            if (heapRow(row.heap).top != row.top || heapRow(row.heap).rank == HeapRank::Bottom
+                || heapRow(row.heap).rank == HeapRank::Defined)
+                return false;
+        return true;
+    }(),
+    "every composite kind sits below an abstract heap of the hierarchy it names");
+
+/// The row of CompositeTopTable describing @p kind.
+/// @param kind The composite kind.
+/// @return Its row.
+[[nodiscard]] constexpr CompositeTopRow const& compositeTopRow(binary::CompositeKind kind) noexcept
+{
+    return CompositeTopTable[static_cast<std::size_t>(kind)];
+}
+
+/// What subtyping needs to know of the types concrete type indices name: a module's type section
+/// (ModuleTypeContext), or a store's interned types, whose indices are TypeIds.
+class ITypeContext
+{
+  public:
+    virtual ~ITypeContext(); ///< Defined in Subtyping.cpp, which anchors the vtable.
+
+    /// The composite kind of the type @p index names.
+    /// @param index A concrete type index of this context.
+    /// @return Its kind.
+    [[nodiscard]] virtual binary::CompositeKind compositeKind(uint32_t index) const noexcept = 0;
+
+    /// Whether the type @p sub names is the type @p super names, or declared below it, transitively.
+    /// @param sub A concrete type index of this context.
+    /// @param super A concrete type index of this context.
+    /// @return Whether a reference to @p sub may stand where one to @p super is required.
+    [[nodiscard]] virtual bool isConcreteSubtype(uint32_t sub, uint32_t super) const noexcept = 0;
+
+  protected:
+    ITypeContext() = default;
+    ITypeContext(ITypeContext const&) = default;
+    ITypeContext(ITypeContext&&) = default;
+    ITypeContext& operator=(ITypeContext const&) = default;
+    ITypeContext& operator=(ITypeContext&&) = default;
+};
+
+/// A module's type section as subtyping sees it: two types are equal when their canonical ids are, and
+/// a type lies below every type its chain of declared supertypes reaches.
+///
+/// The chain is walked at most maxSubtypeDepth steps, so a comparison costs O(depth) whatever the
+/// module: a deeper chain makes the module invalid (checkSubtypeDeclaration()), and a comparison that
+/// meets one before that check reports it answers no, which refuses only a module invalid anyway.
+class ModuleTypeContext final: public ITypeContext
+{
+  public:
+    /// Preconditions (checked): @p canonical holds one id per type; a type's supertype, where it has one,
+    /// is a type before it, as checkTypeSection() makes sure before it builds one.
+    /// @param types The type section.
+    /// @param canonical Its canonical ids (binary::canonicalTypeIds()).
+    /// @param maxSubtypeDepth The deepest supertype chain the module may declare
+    ///                        (binary::DecodeLimits::maxSubtypeDepth).
+    ModuleTypeContext(std::span<binary::SubType const> types,
+                      std::span<uint32_t const> canonical,
+                      uint32_t maxSubtypeDepth) noexcept;
+
+    /// The type section.
+    [[nodiscard]] std::span<binary::SubType const> types() const noexcept { return _types; }
+
+    /// The deepest supertype chain the module may declare.
+    [[nodiscard]] uint32_t maxSubtypeDepth() const noexcept { return _maxSubtypeDepth; }
+
+    /// @copydoc ITypeContext::compositeKind
+    [[nodiscard]] binary::CompositeKind compositeKind(uint32_t index) const noexcept override;
+
+    /// @copydoc ITypeContext::isConcreteSubtype
+    [[nodiscard]] bool isConcreteSubtype(uint32_t sub, uint32_t super) const noexcept override;
+
+  private:
+    std::span<binary::SubType const> _types;
+    std::span<uint32_t const> _canonical;
+    uint32_t _maxSubtypeDepth;
+};
+
 /// The top of the hierarchy @p kind belongs to: func, extern, exn or any.
 ///
-/// Precondition (checked): @p kind is not bot, which belongs to no hierarchy.
+/// Precondition (checked): @p kind is neither bot, which belongs to no hierarchy, nor Concrete, whose
+/// hierarchy its composite kind decides (topOf(HeapType, ITypeContext const&)).
 /// @param kind The abstract heap type.
 /// @return The top of its hierarchy.
 [[nodiscard]] constexpr binary::AbstractHeapType topOf(binary::AbstractHeapType kind) noexcept
 {
-    Require(kind != binary::AbstractHeapType::Bot);
+    Require(kind != binary::AbstractHeapType::Bot && kind != binary::AbstractHeapType::Concrete);
     return heapRow(kind).top;
 }
 
-/// Whether @p sub is a subtype of @p super, the two concrete types of a pair compared by
-/// @p equivalent(sub's type index, super's type index): numbers and vectors when equal; references when
-/// @p sub admits null only if @p super does and its heap is a subtype of @p super's (HeapTable). Without
-/// GC no concrete type declares a supertype, so two are related only when equivalent. The rule
-/// isSubtype() applies within a module, isStoreSubtype() in a store, and TypeMatcher across two modules.
-/// @param sub The type a value has.
-/// @param super The type required of it.
-/// @param equivalent Whether a concrete type of @p sub's indices and one of @p super's are equivalent.
-/// @return Whether a value of @p sub may stand where @p super is required.
-template <typename Equivalent>
-[[nodiscard]] bool isSubtypeWith(binary::ValueType const& sub,
-                                 binary::ValueType const& super,
-                                 Equivalent const& equivalent)
-{
-    if (sub.kind != binary::ValueKind::Ref || super.kind != binary::ValueKind::Ref)
-        return sub.kind == super.kind;
-    if (sub.nullable == binary::Nullable::Yes && super.nullable == binary::Nullable::No)
-        return false;
-    auto const& subRow = heapRow(sub.heap.kind);
-    auto const& superRow = heapRow(super.heap.kind);
-    if (subRow.rank == HeapRank::BelowAll)
-        return true;
-    if (subRow.top != superRow.top)
-        return false;
-    if (sub.heap.kind == binary::AbstractHeapType::Concrete
-        && super.heap.kind == binary::AbstractHeapType::Concrete)
-        return equivalent(sub.heap.typeIndex, super.heap.typeIndex);
-    return sub.heap.kind == super.heap.kind || superRow.rank == HeapRank::Top
-           || subRow.rank == HeapRank::Bottom;
-}
-
-/// Whether @p first and @p second are equivalent, each a subtype of the other: of one kind, and
-/// references of one nullability and one heap, two concrete heaps compared by
-/// @p equivalent(first's type index, second's type index).
-/// @param first One type.
-/// @param second The other.
-/// @param equivalent Whether a concrete type of @p first's indices and one of @p second's are equivalent.
-/// @return Whether the two are equivalent.
-template <typename Equivalent>
-[[nodiscard]] bool isEquivalentWith(binary::ValueType const& first,
-                                    binary::ValueType const& second,
-                                    Equivalent const& equivalent)
-{
-    if (first.kind != second.kind)
-        return false;
-    if (first.kind != binary::ValueKind::Ref)
-        return true;
-    if (first.nullable != second.nullable || first.heap.kind != second.heap.kind)
-        return false;
-    return first.heap.kind != binary::AbstractHeapType::Concrete
-           || equivalent(first.heap.typeIndex, second.heap.typeIndex);
-}
-
-/// Whether @p sub matches @p super in a module: numbers and vectors when equal; references when
-/// @p sub admits null only if @p super does and its heap is a subtype of @p super's (HeapTable),
-/// two concrete types when their canonical ids are equal (no declared subtypes without GC).
+/// The top of the hierarchy @p heap belongs to, a concrete type's by its composite kind.
 ///
-/// Precondition (checked): every concrete type index is below @p canonical's size.
+/// Precondition (checked): @p heap is not bot.
+/// @param heap The heap type.
+/// @param context What its concrete type index names.
+/// @return func, extern, exn or any.
+[[nodiscard]] binary::AbstractHeapType topOf(binary::HeapType heap, ITypeContext const& context) noexcept;
+
+/// Whether @p sub matches @p super: numbers and vectors when equal; references when @p sub admits null
+/// only if @p super does and its heap is a subtype of @p super's (HeapTable, CompositeTopTable, and
+/// @p context for two concrete types).
 /// @param sub The type a value has.
 /// @param super The type required of it.
-/// @param canonical The module's canonical type ids (binary::canonicalTypeIds).
+/// @param context What their concrete type indices name.
 /// @return Whether a value of @p sub may stand where @p super is required.
 [[nodiscard]] bool isSubtype(binary::ValueType sub,
                              binary::ValueType super,
-                             std::span<uint32_t const> canonical) noexcept;
+                             ITypeContext const& context) noexcept;
 
-/// Whether @p sub matches @p super in the store, where every concrete type index is a TypeId, the
-/// same for equal types: as isSubtype(), with concrete types compared by their ids.
-/// @param sub The type a value has, in store form.
-/// @param super The type required of it, in store form.
+/// Whether @p first and @p second are equivalent, each a subtype of the other: of one kind, and references
+/// of one nullability and one heap, two concrete heaps each a subtype of the other in @p context.
+/// @param first One type.
+/// @param second The other.
+/// @param context What their concrete type indices name.
+/// @return Whether the two are equivalent.
+[[nodiscard]] bool isEquivalent(binary::ValueType first,
+                                binary::ValueType second,
+                                ITypeContext const& context) noexcept;
+
+/// As isSubtype() for two types that name no concrete type, which need no context.
+///
+/// Precondition (checked): neither names a concrete type.
+/// @param sub The type a value has.
+/// @param super The type required of it.
 /// @return Whether a value of @p sub may stand where @p super is required.
-[[nodiscard]] bool isStoreSubtype(binary::ValueType sub, binary::ValueType super) noexcept;
+[[nodiscard]] bool isAbstractSubtype(binary::ValueType sub, binary::ValueType super) noexcept;
+
+/// Checks one declared sub type against its supertype, as valid.ml's check_subtype_sub and wasm-tools'
+/// check_subtype do: the supertype is not final; the composite kinds are equal; a struct has at least the
+/// supertype's fields, each matching the supertype's at its position, an array's element matches the
+/// supertype's, where a field matches when the mutabilities are equal and the storage types match, both
+/// ways for a mutable field (invariant), one way for an immutable one (covariant); a function type's
+/// params are contravariant and its results covariant, as many of each as the supertype's; and the
+/// supertype chain is at most @p context's maxSubtypeDepth deep. A type without a supertype passes.
+///
+/// Preconditions (checked): @p typeIndex is a type of @p context; it lists at most one supertype, and
+/// that one before it (MultipleSupertypes and ForwardSupertype are checked first).
+/// @param typeIndex The type's index.
+/// @param context The module's types.
+/// @return Nothing; or FinalSupertype, SubtypeMismatch (both naming the supertype), or
+///         SubtypeHierarchyTooDeep.
+[[nodiscard]] std::expected<void, ValidationError> checkSubtypeDeclaration(
+    uint32_t typeIndex, ModuleTypeContext const& context) noexcept;
 
 } // namespace isoline::validate

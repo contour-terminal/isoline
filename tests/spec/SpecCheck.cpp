@@ -133,6 +133,16 @@ namespace
 
     [[nodiscard]] std::string describeExpected(ExpectedValue const& expected);
 
+    /// The top of the hierarchy a reference's heap belongs to. A concrete heap counts as func's: the
+    /// harness holds no store to ask a type's composite kind, and until nulls are stored as their
+    /// hierarchy's bottom (P20, D2) the only concrete nulls the imported suites return are function
+    /// types', as struct and array types reach no suite before the GC spec import.
+    [[nodiscard]] binary::AbstractHeapType hierarchyOf(binary::AbstractHeapType heap) noexcept
+    {
+        return heap == binary::AbstractHeapType::Concrete ? binary::AbstractHeapType::Func
+                                                          : validate::topOf(heap);
+    }
+
     /// The token of the hierarchy whose top is @p top, as a reference's token names it.
     [[nodiscard]] std::string_view heapToken(binary::AbstractHeapType top)
     {
@@ -211,7 +221,7 @@ bool matches(ExpectedValue const& expected, Value const& actual)
     if (expectedRef->kind != actualRef->kind)
         return false;
     if (expectedRef->kind == runtime::RefKind::Null)
-        return validate::topOf(expectedRef->heap.kind) == validate::topOf(actualRef->heap.kind);
+        return hierarchyOf(expectedRef->heap.kind) == hierarchyOf(actualRef->heap.kind);
     return expectedRef->address == actualRef->address;
 }
 
@@ -319,7 +329,7 @@ std::string describe(Value const& value)
         }
         std::string operator()(runtime::Ref const& v) const
         {
-            auto const heap = heapToken(validate::topOf(v.heap.kind));
+            auto const heap = heapToken(hierarchyOf(v.heap.kind));
             if (v.kind == runtime::RefKind::Null)
                 return std::format("ref.null:{}", heap);
             return std::format("ref.{}:{}", heap, v.address);

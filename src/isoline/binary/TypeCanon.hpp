@@ -3,6 +3,7 @@
 
 #include <core/Assert.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -26,6 +27,28 @@ inline constexpr auto IntraGroupReferenceMark = uint32_t { 1 } << 31;
     Require(position < IntraGroupReferenceMark);
     return IntraGroupReferenceMark | position;
 }
+
+/// Orders recursion groups in group form lexicographically, type by type, counting every two types it
+/// compares: the measure the O(log n) group lookups of canonicalTypeIds() and the store are stated in.
+/// Transparent, so a group is looked up from a span without copying it.
+struct GroupOrder
+{
+    using is_transparent = void; // NOLINT(readability-identifier-naming): std::map looks it up so.
+
+    uint64_t* comparisons; ///< Incremented for every two types compared; never null.
+
+    /// Whether @p left orders before @p right.
+    /// @param left A group, in group form.
+    /// @param right Another.
+    /// @return Whether @p left is lexicographically less.
+    [[nodiscard]] bool operator()(std::span<SubType const> left, std::span<SubType const> right) const
+    {
+        return std::ranges::lexicographical_compare(left, right, [this](SubType const& a, SubType const& b) {
+            ++*comparisons;
+            return a < b;
+        });
+    }
+};
 
 /// The types of recursion group @p group of @p types in group form: every reference into the group
 /// rewritten to intraGroupReference() of its position, every reference before it to @p outside of it.

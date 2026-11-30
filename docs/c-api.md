@@ -282,6 +282,11 @@ Reported with `ISOLINE_ERROR_VALIDATION`.
 | 29 | `OperandStackLimitExceeded` |
 | 30 | `NonFunctionType` |
 | 31 | `UnsupportedGarbageCollection` |
+| 32 | `MultipleSupertypes` |
+| 33 | `ForwardSupertype` |
+| 34 | `FinalSupertype` |
+| 35 | `SubtypeMismatch` |
+| 36 | `SubtypeHierarchyTooDeep` |
 
 <a id="details-limit"></a>
 ### Details: Limit

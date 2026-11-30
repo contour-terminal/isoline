@@ -152,69 +152,50 @@ static_assert(CoreKindWords.size() == isoline::binary::ExternKindCount, "one wor
                                                   std::make_format_args(expected, found)) };
 }
 
+/// The core types of one arena as subtyping reads them: the arena's ids are canonical, so two types are
+/// equivalent exactly when their ids are equal, and a type lies below every type its chain of declared
+/// supertypes reaches. A query costs O(depth) of that chain, which each module's validation bounded.
+class ArenaTypeContext final: public isoline::validate::ITypeContext
+{
+  public:
+    /// @param arena The arena, which must outlive the context.
+    explicit ArenaTypeContext(types::TypeArena const& arena) noexcept: _arena { &arena } {}
+
+    /// @copydoc isoline::validate::ITypeContext::compositeKind
+    [[nodiscard]] isoline::binary::CompositeKind compositeKind(uint32_t index) const noexcept override;
+
+    /// @copydoc isoline::validate::ITypeContext::isConcreteSubtype
+    [[nodiscard]] bool isConcreteSubtype(uint32_t sub, uint32_t super) const noexcept override;
+
+  private:
+    types::TypeArena const* _arena;
+};
+
+/// Where matchCoreEntity() reads the core types both entities name: one type context whose index space
+/// holds both sides' types, and where each side's ids begin in it.
+struct CoreTypeSpace
+{
+    isoline::validate::ITypeContext const& context; ///< Both sides' types.
+    uint32_t subOffset = 0;   ///< Where the provided entity's ids begin in @p context's index space.
+    uint32_t superOffset = 0; ///< Where the required entity's ids begin in @p context's index space.
+};
+
 /// Whether core entity @p sub, provided, may stand where @p required is expected, by the rules and in
-/// the order wasm-tools checks them (SubtypeCx::entity_type): the same kind; a function of an
-/// equivalent type, and a tag of one (both ways); a table of an equivalent element type, the same
-/// address type and matching limits; a memory of the same address type, the same page size and
-/// matching limits; a global of the same mutability whose type is a subtype (equivalent, when mutable).
+/// the order wasm-tools checks them (SubtypeCx::entity_type): the same kind; a function of the same type
+/// or one declared below it; a tag of an equivalent type (both ways); a table of an equivalent element
+/// type, the same address type and matching limits; a memory of the same address type, the same page
+/// size and matching limits; a global of the same mutability whose type is a subtype (equivalent, when
+/// mutable).
 /// @param subArena The arena whose ids @p sub names.
 /// @param sub The entity provided.
 /// @param superArena The arena whose ids @p required names.
 /// @param required The entity expected.
-/// @param equivalent Whether a core function type id of @p subArena and one of @p superArena are
-///                   equivalent; within one arena, equality of the ids.
+/// @param space The type context both are compared in; within one arena, an ArenaTypeContext of it.
 /// @return Nothing when it may, else the mismatch.
-template <typename Equivalent>
 [[nodiscard]] std::expected<void, CoreMismatch> matchCoreEntity(types::TypeArena const& subArena,
                                                                 types::CoreEntityType const& sub,
                                                                 types::TypeArena const& superArena,
                                                                 types::CoreEntityType const& required,
-                                                                Equivalent const& equivalent)
-{
-    using isoline::binary::ExternKind;
-    if (sub.kind != required.kind)
-        return std::unexpected { coreMismatch(
-            CoreMismatchCode::KindMismatch, coreKindWord(required.kind), coreKindWord(sub.kind)) };
-    static_assert(isoline::binary::ExternKindCount == 5, "a new core extern kind needs its rule here");
-    switch (sub.kind)
-    {
-        case ExternKind::Func:
-        case ExternKind::Tag:
-            if (!equivalent(sub.typeIndex, required.typeIndex))
-                return std::unexpected { coreMismatch(
-                    CoreMismatchCode::FunctionType,
-                    coreFunctionTypeText(
-                        superArena[types::CoreFunctionTypeId { .value = required.typeIndex }]),
-                    coreFunctionTypeText(subArena[types::CoreFunctionTypeId { .value = sub.typeIndex }])) };
-            return {};
-        case ExternKind::Table:
-            if (!isoline::validate::isEquivalentWith(sub.table.element, required.table.element, equivalent))
-                return std::unexpected { coreMismatch(CoreMismatchCode::TableElementType,
-                                                      coreValueTypeText(required.table.element),
-                                                      coreValueTypeText(sub.table.element)) };
-            if (sub.table.limits.addressType != required.table.limits.addressType)
-                return std::unexpected { coreMismatch(CoreMismatchCode::TableIndexType) };
-            if (!isoline::validate::limitsMatch(sub.table.limits, required.table.limits))
-                return std::unexpected { coreMismatch(CoreMismatchCode::TableLimits) };
-            return {};
-        case ExternKind::Memory:
-            if (sub.memory.limits.addressType != required.memory.limits.addressType)
-                return std::unexpected { coreMismatch(CoreMismatchCode::MemoryIndexType) };
-            if (sub.memory.pageSizeLog2 != required.memory.pageSizeLog2)
-                return std::unexpected { coreMismatch(CoreMismatchCode::MemoryPageSize) };
-            if (!isoline::validate::limitsMatch(sub.memory.limits, required.memory.limits))
-                return std::unexpected { coreMismatch(CoreMismatchCode::MemoryLimits) };
-            return {};
-        case ExternKind::Global:
-            if (sub.global.mutability != required.global.mutability)
-                return std::unexpected { coreMismatch(CoreMismatchCode::GlobalMutability) };
-            if (!isoline::validate::globalTypeMatches(sub.global, required.global, equivalent))
-                return std::unexpected { coreMismatch(CoreMismatchCode::GlobalType,
-                                                      coreValueTypeText(required.global.type),
-                                                      coreValueTypeText(sub.global.type)) };
-            return {};
-    }
-    return {}; // uncovered(exhaustive-switch)
-}
+                                                                CoreTypeSpace const& space);
 
 } // namespace isoline::component::validate

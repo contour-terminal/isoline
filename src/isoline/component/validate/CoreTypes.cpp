@@ -11,6 +11,7 @@
 #include <expected>
 #include <format>
 #include <functional>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string>
@@ -303,6 +304,98 @@ types::CoreModuleTypeInfo coreModuleTypeOf(types::TypeArena& arena, isoline::api
             types::CoreExportType { .name = std::string { entry.name },
                                     .type = reader.canonical(externTypeOf(entry.type, section)) });
     return reader.measured(std::move(info));
+}
+
+isoline::binary::CompositeKind ArenaTypeContext::compositeKind(uint32_t index) const noexcept
+{
+    auto const types = _arena->coreTypeSection().types;
+    ISOLINE_PRECONDITION(index < types.size());
+    return isoline::binary::compositeKindOf(types[index].composite);
+}
+
+bool ArenaTypeContext::isConcreteSubtype(uint32_t sub, uint32_t super) const noexcept
+{
+    auto const types = _arena->coreTypeSection().types;
+    ISOLINE_PRECONDITION(sub < types.size() && super < types.size());
+    // The type itself, then its supertypes; each lies before the one naming it, so the walk ends.
+    for (auto current = std::optional<uint32_t> { sub }; current; current = types[*current].supertype)
+    {
+        auto const index = *current;
+        if (index == super)
+            return true;
+        auto const& supertype = types[index].supertype;
+        ISOLINE_PRECONDITION(!supertype || *supertype < index);
+    }
+    return false;
+}
+
+std::expected<void, CoreMismatch> matchCoreEntity(types::TypeArena const& subArena,
+                                                  types::CoreEntityType const& sub,
+                                                  types::TypeArena const& superArena,
+                                                  types::CoreEntityType const& required,
+                                                  CoreTypeSpace const& space)
+{
+    using isoline::binary::ExternKind;
+    auto const& context = space.context;
+    auto const shifted = [](isoline::binary::ValueType type, uint32_t offset) {
+        if (isoline::binary::isConcreteRef(type))
+            type.heap.typeIndex += offset;
+        return type;
+    };
+    if (sub.kind != required.kind)
+        return std::unexpected { coreMismatch(
+            CoreMismatchCode::KindMismatch, coreKindWord(required.kind), coreKindWord(sub.kind)) };
+    static_assert(isoline::binary::ExternKindCount == 5, "a new core extern kind needs its rule here");
+    switch (sub.kind)
+    {
+        case ExternKind::Func:
+        case ExternKind::Tag: {
+            auto const provided = space.subOffset + sub.typeIndex;
+            auto const expected = space.superOffset + required.typeIndex;
+            // A tag matches both ways: an exception's payload is read by the tag's type.
+            if (!context.isConcreteSubtype(provided, expected)
+                || (sub.kind == ExternKind::Tag && !context.isConcreteSubtype(expected, provided)))
+                return std::unexpected { coreMismatch(
+                    CoreMismatchCode::FunctionType,
+                    coreFunctionTypeText(
+                        superArena[types::CoreFunctionTypeId { .value = required.typeIndex }]),
+                    coreFunctionTypeText(subArena[types::CoreFunctionTypeId { .value = sub.typeIndex }])) };
+            return {};
+        }
+        case ExternKind::Table:
+            if (!isoline::validate::isEquivalent(shifted(sub.table.element, space.subOffset),
+                                                 shifted(required.table.element, space.superOffset),
+                                                 context))
+                return std::unexpected { coreMismatch(CoreMismatchCode::TableElementType,
+                                                      coreValueTypeText(required.table.element),
+                                                      coreValueTypeText(sub.table.element)) };
+            if (sub.table.limits.addressType != required.table.limits.addressType)
+                return std::unexpected { coreMismatch(CoreMismatchCode::TableIndexType) };
+            if (!isoline::validate::limitsMatch(sub.table.limits, required.table.limits))
+                return std::unexpected { coreMismatch(CoreMismatchCode::TableLimits) };
+            return {};
+        case ExternKind::Memory:
+            if (sub.memory.limits.addressType != required.memory.limits.addressType)
+                return std::unexpected { coreMismatch(CoreMismatchCode::MemoryIndexType) };
+            if (sub.memory.pageSizeLog2 != required.memory.pageSizeLog2)
+                return std::unexpected { coreMismatch(CoreMismatchCode::MemoryPageSize) };
+            if (!isoline::validate::limitsMatch(sub.memory.limits, required.memory.limits))
+                return std::unexpected { coreMismatch(CoreMismatchCode::MemoryLimits) };
+            return {};
+        case ExternKind::Global: break; // matched below the switch
+    }
+    if (sub.global.mutability != required.global.mutability)
+        return std::unexpected { coreMismatch(CoreMismatchCode::GlobalMutability) };
+    if (!isoline::validate::globalTypeMatches(
+            isoline::binary::GlobalType { .type = shifted(sub.global.type, space.subOffset),
+                                          .mutability = sub.global.mutability },
+            isoline::binary::GlobalType { .type = shifted(required.global.type, space.superOffset),
+                                          .mutability = required.global.mutability },
+            context))
+        return std::unexpected { coreMismatch(CoreMismatchCode::GlobalType,
+                                              coreValueTypeText(required.global.type),
+                                              coreValueTypeText(sub.global.type)) };
+    return {};
 }
 
 } // namespace isoline::component::validate

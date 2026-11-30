@@ -52,53 +52,42 @@ struct CoreExternType
 /// written through either side, and matching limits.
 /// @param sub The table type provided.
 /// @param super The table type required.
-/// @param equivalent Whether a concrete type of @p sub's indices and one of @p super's are equivalent.
+/// @param context What the concrete type indices of both name, in one index space.
 /// @return Whether @p sub may stand where @p super is required.
-template <typename Equivalent>
 [[nodiscard]] bool tableTypeMatches(binary::TableType const& sub,
                                     binary::TableType const& super,
-                                    Equivalent const& equivalent)
-{
-    return isEquivalentWith(sub.element, super.element, equivalent) && limitsMatch(sub.limits, super.limits);
-}
+                                    ITypeContext const& context) noexcept;
 
 /// Whether global type @p sub matches @p super: the same mutability, and the value type by subtyping
 /// when immutable, by equivalence when mutable, as it is written through either side then.
 /// @param sub The global type provided.
 /// @param super The global type required.
-/// @param equivalent Whether a concrete type of @p sub's indices and one of @p super's are equivalent.
+/// @param context What the concrete type indices of both name, in one index space.
 /// @return Whether @p sub may stand where @p super is required.
-template <typename Equivalent>
 [[nodiscard]] bool globalTypeMatches(binary::GlobalType const& sub,
                                      binary::GlobalType const& super,
-                                     Equivalent const& equivalent)
-{
-    if (sub.mutability != super.mutability)
-        return false;
-    if (super.mutability == binary::Mutability::Var)
-        return isEquivalentWith(sub.type, super.type, equivalent);
-    return isSubtypeWith(sub.type, super.type, equivalent);
-}
+                                     ITypeContext const& context) noexcept;
 
 /// Matches the types of one module (the sub side, which provides) against another's (the super side,
-/// which requires), as core import matching does. Without GC there are no recursion groups and no
-/// declared supertypes, so two concrete types match exactly when they are equivalent, the core spec's
-/// type equivalence across modules, and a function or tag matches only an equivalent type.
+/// which requires), as core import matching does: a concrete type matches the type it is equivalent to
+/// and every type its chain of declared supertypes reaches, so a function matches a type declared above
+/// its own, and a tag only an equivalent type.
 ///
-/// It holds the joint space of the two type sections: binary::jointCanonicalTypeIds() over the sub side's
-/// types followed by the super side's, each section's concrete indices counted from its own start, so
-/// that two types are equivalent exactly when their joint ids are equal. Building it costs
-/// O((n + m) log (n + m)) comparisons and memory linear in the two sections, and nothing is
-/// recursive; every query after is O(1) for a type and allocates nothing, however many there are. It
-/// keeps no reference to either section. A caller matching many imports between the same two
-/// modules builds one matcher for them.
-class TypeMatcher
+/// It is the type context of the joint space of the two type sections: the sub side's types at their own
+/// indices, the super side's after them (superIndex()). Two types are equivalent exactly when their joint
+/// ids are equal, binary::jointCanonicalTypeIds() over both sections, iso-recursively; one is a subtype of
+/// another when the other's id is met on the walk up its declared supertypes, as within one module
+/// (ModuleTypeContext). Building it costs O((n + m) log (n + m)) comparisons and memory linear in the two
+/// sections, and nothing is recursive; a query after costs O(depth) of the sub side's supertype chain,
+/// which its module's validation bounded, and allocates nothing. It keeps no reference to either section.
+/// A caller matching many imports between the same two modules builds one matcher for them.
+class TypeMatcher final: public ITypeContext
 {
   public:
     /// The joint space of @p sub's and @p super's types.
     ///
-    /// Preconditions (checked): each section's groups partition its types, and every concrete type index
-    /// of a type is below its group's end, as validation checks.
+    /// Preconditions (checked): each section's groups partition its types, every concrete type index of a
+    /// type is below its group's end, and a type's supertype lies before it, as validation checks.
     /// @param sub The providing module's type section.
     /// @param super The requiring module's type section.
     TypeMatcher(binary::TypeSection sub, binary::TypeSection super);
@@ -106,26 +95,45 @@ class TypeMatcher
     /// Whether type @p sub of the providing module matches type @p super of the requiring one.
     /// @param sub A type index of the providing module (checked).
     /// @param super A type index of the requiring module (checked).
-    /// @return Whether they are equivalent: their joint ids are equal.
+    /// @return Whether @p sub is equivalent to @p super or declared below it.
     [[nodiscard]] bool matches(uint32_t sub, uint32_t super) const;
 
     /// Whether extern type @p sub of the providing module matches @p super of the requiring one: the
-    /// same kind, and a function or tag of an equivalent type, a table, memory or global as
-    /// tableTypeMatches(), memoryTypeMatches() and globalTypeMatches() decide.
+    /// same kind, and a function of a matching type (matches()), a tag of an equivalent one, a table,
+    /// memory or global as tableTypeMatches(), memoryTypeMatches() and globalTypeMatches() decide.
     /// @param sub What is provided, in the providing module's indices (checked: in its section).
     /// @param super What is required, in the requiring module's indices (checked: in its section).
     /// @return Whether an import of @p super may be satisfied by an export of @p sub.
     [[nodiscard]] bool matchesExtern(CoreExternType const& sub, CoreExternType const& super) const;
 
+    /// The joint index of type @p index of the requiring module: the index this context knows it by.
+    /// @param index A type index of the requiring module (checked).
+    /// @return Its joint index.
+    [[nodiscard]] uint32_t superIndex(uint32_t index) const;
+
+    /// @copydoc ITypeContext::compositeKind
+    [[nodiscard]] binary::CompositeKind compositeKind(uint32_t index) const noexcept override;
+
+    /// @copydoc ITypeContext::isConcreteSubtype
+    [[nodiscard]] bool isConcreteSubtype(uint32_t sub, uint32_t super) const noexcept override;
+
   private:
-    std::size_t _subCount;      ///< The providing section's type count: where the requiring one's ids begin.
-    std::vector<uint32_t> _ids; ///< The joint ids, the providing section's types, then the requiring one's.
+    /// The supertype of a type without one, in _supertypes.
+    static constexpr auto NoSupertype = UINT32_MAX;
+
+    /// @p type, a type of the requiring module, with its concrete type index made joint.
+    [[nodiscard]] binary::ValueType superSide(binary::ValueType type) const;
+
+    std::size_t _subCount;             ///< The providing section's type count: where the other begins.
+    std::vector<uint32_t> _ids;        ///< The joint ids, the providing section's types, then the other's.
+    std::vector<uint32_t> _supertypes; ///< Each type's declared supertype, joint, or NoSupertype.
+    std::vector<binary::CompositeKind> _kinds; ///< Each type's composite kind.
 };
 
 /// Whether type @p sub of the type section @p a matches type @p super of @p b (core import matching),
-/// types compared across the two sections by canonical structure: the check runtime instantiation
-/// makes, available without a store. One-shot: it builds the two sections' joint space for this one
-/// query, so a caller matching many pairs of the same two modules builds one TypeMatcher instead.
+/// types compared across the two sections by canonical structure and declared supertypes: the check runtime
+/// instantiation makes, available without a store. One-shot: it builds the two sections' joint space for this
+/// one query, so a caller matching many pairs of the same two modules builds one TypeMatcher instead.
 /// @param a The providing module's type section.
 /// @param sub A type index of @p a (checked).
 /// @param b The requiring module's type section.

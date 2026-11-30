@@ -1702,3 +1702,71 @@ TEST_CASE("Instantiate.isOneInvocation")
     CHECK(depth == 1);
     CHECK(store.used(Limit::NestedInvocations) == 0);
 }
+
+TEST_CASE("Instantiate.importsMatchDeclaredSubtypes")
+{
+    // A function import matches a function whose type is the required one or declared below it, never one
+    // above it; an immutable global import matches by subtyping, with a struct type the module adds to the
+    // store being in any's hierarchy, before it is interned.
+    auto const features = FeatureSet::all();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto executor = StubExecutor {};
+    auto const incompatible = InstantiationError { LinkError { LinkErrorCode::IncompatibleImportType, 0 } };
+    // Types 0 (sub (func)) and 1 (sub 0 (func)), in every module below.
+    auto const withTypes = [] {
+        auto builder = ModuleBuilder {};
+        builder.typeEntry({ 0x50, 0x00, 0x60, 0x00, 0x00 }).typeEntry({ 0x50, 0x01, 0x00, 0x60, 0x00, 0x00 });
+        return builder;
+    };
+    auto definer = withTypes();
+    definer.function(1, {}, {}).function(0, {}, {});
+    auto const defined = instantiate(store, executor, moduleOf(definer, features), {});
+    REQUIRE(defined.has_value());
+    auto const& functions = store.moduleInstance(*defined).functions;
+    auto const below = ExternValue { .kind = ExternKind::Func, .address = functions.at(0) };
+    auto const above = ExternValue { .kind = ExternKind::Func, .address = functions.at(1) };
+    auto importing = [&](uint32_t typeIndex) {
+        auto builder = withTypes();
+        builder.importFunction("m", "f", typeIndex);
+        return moduleOf(builder, features);
+    };
+    CHECK(instantiate(store, executor, importing(0), std::vector { below }).has_value());
+    CHECK(instantiate(store, executor, importing(0), std::vector { above }).has_value());
+    CHECK(instantiate(store, executor, importing(1), std::vector { below }).has_value());
+    CHECK(errorOf(instantiate(store, executor, importing(1), std::vector { above })) == incompatible);
+
+    // (global (ref null none) (ref.null none)) and (global (ref null nofunc) (ref.null nofunc)).
+    auto const nullOf = [](isoline::binary::AbstractHeapType heap) {
+        return isoline::binary::ValueType { .kind = isoline::binary::ValueKind::Ref,
+                                            .nullable = isoline::binary::Nullable::Yes,
+                                            .heap = { .kind = heap } };
+    };
+    auto globals = ModuleBuilder {};
+    globals
+        .global(GlobalType { .type = nullOf(isoline::binary::AbstractHeapType::None),
+                             .mutability = Mutability::Const },
+                { 0xD0, 0x71 })
+        .global(GlobalType { .type = nullOf(isoline::binary::AbstractHeapType::NoFunc),
+                             .mutability = Mutability::Const },
+                { 0xD0, 0x73 });
+    auto const globalsInstance = instantiate(store, executor, moduleOf(globals, features), {});
+    REQUIRE(globalsInstance.has_value());
+    auto const none = ExternValue { .kind = ExternKind::Global,
+                                    .address = store.moduleInstance(*globalsInstance).globals.at(0) };
+    auto const noFunc = ExternValue { .kind = ExternKind::Global,
+                                      .address = store.moduleInstance(*globalsInstance).globals.at(1) };
+    // A module whose own new type 0 is (struct (field i64)), importing (global (ref null 0)).
+    auto structImporter = ModuleBuilder {};
+    structImporter.typeEntry({ 0x5F, 0x01, 0x7E, 0x00 })
+        .importGlobal("m",
+                      "g",
+                      GlobalType { .type = isoline::binary::concreteRef(0, isoline::binary::Nullable::Yes),
+                                   .mutability = Mutability::Const });
+    auto const types = store.typeCount();
+    CHECK(errorOf(instantiate(store, executor, moduleOf(structImporter, features), std::vector { noFunc }))
+          == incompatible);
+    CHECK(store.typeCount() == types);
+    CHECK(instantiate(store, executor, moduleOf(structImporter, features), std::vector { none }).has_value());
+    CHECK(store.typeCount() == types + 1);
+}

@@ -18,25 +18,6 @@
 namespace isoline::binary
 {
 
-namespace
-{
-    /// Orders groups in group form lexicographically, type by type, counting each two types compared.
-    struct CountingGroupOrder
-    {
-        uint64_t* comparisons; ///< Incremented for every two types compared; never null.
-
-        [[nodiscard]] bool operator()(std::vector<SubType> const& left,
-                                      std::vector<SubType> const& right) const
-        {
-            return std::ranges::lexicographical_compare(
-                left, right, [this](SubType const& a, SubType const& b) {
-                    ++*comparisons;
-                    return a < b;
-                });
-        }
-    };
-} // namespace
-
 std::vector<SubType> resolveGroupForm(std::span<SubType const> form, uint32_t first)
 {
     auto const count = static_cast<uint32_t>(form.size());
@@ -87,15 +68,14 @@ std::vector<uint32_t> jointCanonicalTypeIds(std::span<TypeSection const> section
     ids.reserve(total);
     // Each group in group form, mapped to the position of the first type of the first group it was seen
     // at, counted across the sections.
-    auto firstOf =
-        std::map<std::vector<SubType>, uint32_t, CountingGroupOrder> { CountingGroupOrder { &comparisons } };
+    auto firstOf = std::map<std::vector<SubType>, uint32_t, GroupOrder> { GroupOrder { &comparisons } };
     for (auto const& section: sections)
     {
         auto const sectionStart = static_cast<uint32_t>(ids.size());
         for (auto const& group: section.groups)
         {
-            auto form =
-                groupForm(section.types, group, [&](uint32_t referenced) { return ids[sectionStart + referenced]; });
+            auto form = groupForm(
+                section.types, group, [&](uint32_t referenced) { return ids[sectionStart + referenced]; });
             auto const first = firstOf.try_emplace(std::move(form), sectionStart + group.first).first->second;
             for (auto const position: std::views::iota(uint32_t { 0 }, group.count))
                 ids.push_back(first + position);

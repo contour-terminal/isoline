@@ -210,7 +210,11 @@ TypeRelation::TypeRelation(types::TypeArena const& sub,
                            types::TypeArena const& super,
                            ResourceMapping const& resources,
                            ComponentLimits const& limits):
-    _sub { sub }, _super { super }, _isSameArena { &sub == &super }, _maxSteps { limits.maxSubtypingSteps }
+    _sub { sub },
+    _super { super },
+    _isSameArena { &sub == &super },
+    _maxSteps { limits.maxSubtypingSteps },
+    _arenaTypes { sub }
 {
     for (auto const& [from, to]: resources.images())
         _bindings[static_cast<std::size_t>(Side::Super)].insert_or_assign(
@@ -633,37 +637,27 @@ TypeRelation::Outcome<TypeRelation::Progress> TypeRelation::startEntity(Side act
         actual);
 }
 
-bool TypeRelation::coreEquivalent(Side subSide, uint32_t sub, uint32_t super)
+TypeRelation::Outcome<CoreTypeSpace> TypeRelation::coreTypeSpace(Side subSide)
 {
-    // Within one arena core function types are canonical: equal ids are equivalent types. Across two,
-    // equal joint canonical ids are, as validate::TypeMatcher matches two modules' types: built once
-    // per relation in O(n log n), each comparison after is O(1), however deep the types nest.
+    // Within one arena core types are canonical: equal ids are equivalent types, and a declared
+    // supertype is an id of the arena. Across two, their joint space is built once per relation in
+    // O(n log n), and each comparison after walks one chain of declared supertypes, however deep the
+    // types nest.
     if (_isSameArena)
-        return sub == super;
-    if (auto built = buildJointCoreIds(); !built)
+        return CoreTypeSpace { .context = _arenaTypes, .subOffset = 0, .superOffset = 0 };
+    auto const subCount = static_cast<uint32_t>(_sub.coreFunctionTypeCount());
+    auto const superCount = static_cast<uint32_t>(_super.coreFunctionTypeCount());
+    auto const counts = std::array { subCount, superCount };
+    if (_coreMatcherCounts != counts)
     {
-        _coreFailure = built.error();
-        return false;
+        if (auto stepped = step(std::size_t { subCount } + superCount); !stepped)
+            return std::unexpected { stepped.error() };
+        _coreMatcher.emplace(_sub.coreTypeSection(), _super.coreTypeSection());
+        _coreMatcherCounts = counts;
     }
-    auto const subCount = _sub.coreFunctionTypeCount();
-    auto const jointId = [&](Side side, uint32_t id) {
-        auto const position = side == Side::Sub ? std::size_t { id } : subCount + id;
-        Require(position < _jointCoreIds.size());
-        return _jointCoreIds[position];
-    };
-    return jointId(subSide, sub) == jointId(opposite(subSide), super);
-}
-
-TypeRelation::Outcome<void> TypeRelation::buildJointCoreIds()
-{
-    auto const count = _sub.coreFunctionTypeCount() + _super.coreFunctionTypeCount();
-    if (_jointCoreIds.size() == count)
-        return {};
-    if (auto stepped = step(count); !stepped)
-        return stepped;
-    auto const sections = std::array { _sub.coreTypeSection(), _super.coreTypeSection() };
-    _jointCoreIds = isoline::binary::jointCanonicalTypeIds(sections);
-    return {};
+    if (subSide == Side::Sub)
+        return CoreTypeSpace { .context = *_coreMatcher, .subOffset = 0, .superOffset = subCount };
+    return CoreTypeSpace { .context = *_coreMatcher, .subOffset = subCount, .superOffset = 0 };
 }
 
 TypeRelation::Outcome<void> TypeRelation::matchCore(Side subSide,
@@ -671,13 +665,10 @@ TypeRelation::Outcome<void> TypeRelation::matchCore(Side subSide,
                                                     types::CoreEntityType const& required,
                                                     std::string const& context)
 {
-    _coreFailure.reset();
-    auto const matched = matchCoreEntity(
-        arena(subSide), sub, arena(opposite(subSide)), required, [&](uint32_t subType, uint32_t superType) {
-            return coreEquivalent(subSide, subType, superType);
-        });
-    if (_coreFailure)
-        return std::unexpected { *_coreFailure };
+    auto const space = coreTypeSpace(subSide);
+    if (!space)
+        return std::unexpected { space.error() };
+    auto const matched = matchCoreEntity(arena(subSide), sub, arena(opposite(subSide)), required, *space);
     if (matched)
         return {};
     return std::unexpected { Failure {

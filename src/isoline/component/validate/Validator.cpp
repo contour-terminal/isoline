@@ -2177,10 +2177,9 @@ namespace
                                                     import.module.str(),
                                                     import.name.str(),
                                                     position) };
+            auto const arenaTypes = ArenaTypeContext { _arena };
             auto const matched = matchCoreEntity(
-                _arena, provided->type, _arena, import.type, [](uint32_t sub, uint32_t super) {
-                    return sub == super;
-                });
+                _arena, provided->type, _arena, import.type, CoreTypeSpace { .context = arenaTypes });
             if (!matched)
             {
                 auto refused = namedError(ValidationErrorCode::CoreArgumentMismatch,

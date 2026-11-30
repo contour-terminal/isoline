@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -347,6 +348,38 @@ struct ArrayType
 
 /// What a type of the type section describes: a function, a struct or an array.
 using CompositeType = std::variant<FuncType, StructType, ArrayType>;
+
+/// Which kind of composite type a type describes, in CompositeType's alternative order.
+enum class CompositeKind : uint8_t
+{
+    Func,   ///< A function type.
+    Struct, ///< A struct type.
+    Array,  ///< An array type.
+};
+
+/// The last CompositeKind enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastCompositeKind = CompositeKind::Array;
+
+static_assert(std::variant_size_v<CompositeType> == static_cast<std::size_t>(LastCompositeKind) + 1,
+              "CompositeKind must name every alternative of CompositeType");
+static_assert(
+    std::is_same_v<std::variant_alternative_t<static_cast<std::size_t>(CompositeKind::Func), CompositeType>,
+                   FuncType>
+        && std::is_same_v<
+            std::variant_alternative_t<static_cast<std::size_t>(CompositeKind::Struct), CompositeType>,
+            StructType>
+        && std::is_same_v<
+            std::variant_alternative_t<static_cast<std::size_t>(CompositeKind::Array), CompositeType>,
+            ArrayType>,
+    "CompositeKind must list CompositeType's alternatives in their order");
+
+/// Which kind of composite type @p composite is.
+/// @param composite A composite type.
+/// @return Its kind.
+[[nodiscard]] inline CompositeKind compositeKindOf(CompositeType const& composite) noexcept
+{
+    return static_cast<CompositeKind>(composite.index());
+}
 
 /// Whether a type may be declared a supertype of another.
 enum class Finality : uint8_t

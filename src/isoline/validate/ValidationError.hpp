@@ -56,10 +56,15 @@ enum class ValidationErrorCode : uint8_t
     OperandStackLimitExceeded,
     NonFunctionType,
     UnsupportedGarbageCollection,
+    MultipleSupertypes,
+    ForwardSupertype,
+    FinalSupertype,
+    SubtypeMismatch,
+    SubtypeHierarchyTooDeep,
 };
 
 /// The last ValidationErrorCode enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastValidationErrorCode = ValidationErrorCode::UnsupportedGarbageCollection;
+inline constexpr auto LastValidationErrorCode = ValidationErrorCode::SubtypeHierarchyTooDeep;
 
 /// What the reference interpreter appends to an error's message.
 enum class MessageDetail : uint8_t
@@ -235,11 +240,31 @@ inline constexpr auto ValidationErrorTable = std::to_array<ValidationErrorRow>({
     { .code = ValidationErrorCode::NonFunctionType,
       .specMessage = "non-function type",
       .detail = MessageDetail::Index },
-    // GC, Isoline's own and temporary: an instruction the validator has no typing rule for yet (until
-    // P20 Task 5), or a function type, or a value type outside the type section, naming a struct or
-    // array type, which would count as a subtype of func until concrete types have their hierarchy by
-    // composite kind (until P20 Task 4). Those two tasks retire the row.
+    // GC, Isoline's own and temporary: an instruction the validator has no typing rule for yet. P20
+    // Task 5 retires the row.
     { .code = ValidationErrorCode::UnsupportedGarbageCollection, .specMessage = "unsupported GC construct" },
+    // GC: a sub type listing more than one supertype (the binary admits several, validation one).
+    { .code = ValidationErrorCode::MultipleSupertypes, .specMessage = "multiple supertypes" },
+    // GC: a supertype that is the sub type itself or a later type of its recursion group; the subject is
+    // the supertype. The interpreter's text goes on " in sub type definition".
+    { .code = ValidationErrorCode::ForwardSupertype,
+      .specMessage = "forward use of type",
+      .detail = MessageDetail::Index },
+    // GC: a supertype declared final; the subject is the supertype. The interpreter's text is "sub type x
+    // has final super type y", and the suite asserts the prefix "sub type".
+    { .code = ValidationErrorCode::FinalSupertype,
+      .specMessage = "sub type has final super type",
+      .detail = MessageDetail::Index },
+    // GC: a sub type whose composite type does not match its supertype's; the subject is the supertype.
+    // The interpreter's text is "sub type x does not match super type y", the suite's prefix "sub type".
+    { .code = ValidationErrorCode::SubtypeMismatch,
+      .specMessage = "sub type does not match super type",
+      .detail = MessageDetail::Index },
+    // GC: a supertype chain deeper than DecodeLimits::maxSubtypeDepth, wasm-tools' wording. The spec has
+    // no such bound; the JS API and wasm-tools have this one.
+    { .code = ValidationErrorCode::SubtypeHierarchyTooDeep,
+      .specMessage = "sub type hierarchy too deep",
+      .kind = ValidationErrorKind::ImplementationLimit },
 });
 
 static_assert(

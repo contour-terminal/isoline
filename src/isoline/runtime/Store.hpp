@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <isoline/binary/Module.hpp>
+#include <isoline/binary/TypeCanon.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
@@ -32,6 +33,7 @@
 #include <isoline/runtime/StableVector.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/validate/Subtyping.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 namespace isoline::runtime
@@ -45,8 +47,17 @@ using TableAddr = uint32_t;
 using MemAddr = uint32_t;
 /// The address of a global instance in its store.
 using GlobalAddr = uint32_t;
-/// A function type's identity in its store: equal types, of whichever modules, have one TypeId.
+/// A type's identity in its store: equal types, of whichever modules, have one TypeId.
 using TypeId = uint32_t;
+
+/// A type's supertype display (D11): its declared supertypes from the root of its chain down, then the type
+/// itself, so that the ancestor at depth d is ancestors[d]. Whether a type lies below another is then one
+/// comparison: the other's depth is at most its own, and its ancestor at that depth is the other.
+struct TypeDisplay
+{
+    uint32_t depth = 0;            ///< Its declared supertypes: 0 for a type without one.
+    std::vector<TypeId> ancestors; ///< depth + 1 TypeIds: its chain's root first, itself last.
+};
 
 class IHostFunction; // HostFunction.hpp
 class Store;
@@ -452,7 +463,8 @@ class Store
     /// across modules and the host exactly when they are equal.
     ///
     /// Precondition (checked): @p type is in store form, every concrete type index in it a TypeId of
-    /// this store; and a new type fits the type budget, as addHostFunction() checks.
+    /// this store; and a new type fits the type budget: unlike addHostFunction(), which refuses a type
+    /// past it, this is for callers that know it fits.
     /// @param type The type, in store form.
     /// @return Its TypeId: equal for equal types.
     [[nodiscard]] TypeId internType(binary::FuncType type);
@@ -465,6 +477,51 @@ class Store
     /// How many types are interned: the TypeId the next new type gets.
     /// @return The number of interned types.
     [[nodiscard]] TypeId typeCount() const noexcept;
+
+    /// Every two types the store's group lookups have compared so far (internRecursionGroup(),
+    /// findRecursionGroup(), and the comparator groupOrder() hands out): the measure their O(log n)
+    /// lookup is stated in, which a test bounds so that a linear scan of the groups would show.
+    /// @return The comparisons made since the store was constructed.
+    [[nodiscard]] uint64_t groupComparisons() const noexcept { return _groupComparisons; }
+
+    /// The order the store's group lookups use, counting into groupComparisons(): for a caller that
+    /// keeps groups of its own beside the store's, as instantiation does with the groups a module adds.
+    /// @return A transparent lexicographic order of groups in group form; valid as long as the store.
+    [[nodiscard]] binary::GroupOrder groupOrder() const noexcept
+    {
+        return binary::GroupOrder { &_groupComparisons };
+    }
+
+    /// The supertype display of the type with TypeId @p id (D11). Displays live in a StableVector, so the
+    /// reference, and its ancestors' storage, stay valid while more types are interned, even by a
+    /// re-entrant instantiation in the middle of a call.
+    ///
+    /// Precondition (checked): it exists.
+    /// @param id The type's identity.
+    /// @return Its display.
+    [[nodiscard]] TypeDisplay const& display(TypeId id) const
+    {
+        Require(id < _displays.size());
+        return _displays[id];
+    }
+
+    /// Whether the type @p sub is the type @p super or declared below it, transitively: the display
+    /// check, depth(super) <= depth(sub) and display(sub)[depth(super)] == super, O(1) whatever the depth.
+    ///
+    /// Precondition (checked): @p sub is interned. @p super may be a TypeId not interned yet, as
+    /// instantiation hands out before it interns a module's groups; no interned type lies below it.
+    /// @param sub The TypeId of the type a value has.
+    /// @param super The TypeId of the type required of it.
+    /// @return Whether a reference to @p sub may stand where one to @p super is required.
+    [[nodiscard]] bool isTypeSubtype(TypeId sub, TypeId super) const noexcept
+    {
+        Require(sub < _displays.size());
+        if (super >= _displays.size())
+            return false;
+        auto const& lower = _displays[sub];
+        auto const superDepth = _displays[super].depth;
+        return superDepth <= lower.depth && lower.ancestors[superDepth] == super;
+    }
 
     /// What interning @p type anew charges against StoreLimits::maxTypes.
     /// @param type The type.
@@ -498,7 +555,8 @@ class Store
         return *function;
     }
 
-    /// Adds a host function, interning its type (internType()).
+    /// Adds a host function, interning its type as a recursion group of its own, final and with no
+    /// supertype (internRecursionGroup()), as internType() does.
     ///
     /// The type budget is shared with the guests' modules, which may have used most of it, so a new
     /// type past what is left of it is refused rather than a failed precondition.
@@ -1066,24 +1124,50 @@ class Store
         std::vector<binary::SubType> types; ///< Its types, every reference a TypeId (resolveGroupForm()).
     };
 
-    /// Orders recursion groups lexicographically, type by type; transparent, so a group is looked up
-    /// from a span without copying it.
-    struct GroupOrder
-    {
-        using is_transparent = void; // NOLINT(readability-identifier-naming): std::map looks it up so.
+    /// Appends the display of @p type, interned at TypeId _displays.size(), its supertype already
+    /// interned.
+    /// @param type The type, in store form.
+    void appendDisplay(binary::SubType const& type);
 
-        [[nodiscard]] bool operator()(std::span<binary::SubType const> left,
-                                      std::span<binary::SubType const> right) const
-        {
-            return std::ranges::lexicographical_compare(left, right);
-        }
-    };
-
+    /// Every two types the group lookups compared (groupComparisons()); the order counts through a
+    /// pointer to it, so a const lookup counts too.
+    mutable uint64_t _groupComparisons = 0;
     /// Every interned recursion group, in group form, and its types. An ordered map, not a hash table:
     /// types are the guest's to choose, and a lookup costs O(log n) comparisons whatever they are.
-    std::map<std::vector<binary::SubType>, InternedGroup, GroupOrder> _groups;
+    std::map<std::vector<binary::SubType>, InternedGroup, binary::GroupOrder> _groups { binary::GroupOrder {
+        &_groupComparisons } };
     /// The interned types by TypeId, pointing into _groups' resolved types, which never move.
     std::vector<binary::SubType const*> _types;
+    /// The supertype display of every interned type, by TypeId (D11); store-wide, and stable in place.
+    StableVector<TypeDisplay> _displays;
+};
+
+/// A store's types as subtyping reads them (validate::ITypeContext), every concrete type index a TypeId:
+/// two types compared by their displays (Store::isTypeSubtype()). Past the interned types, the TypeIds an
+/// instantiation hands out before it interns the module's groups name @p pending's kinds, in TypeId order;
+/// no interned type lies below one of those.
+class StoreTypeContext final: public validate::ITypeContext
+{
+  public:
+    /// @param store The store; must outlive this.
+    /// @param pending The composite kinds of the types to be interned next, from TypeId store.typeCount()
+    ///                on; must outlive this.
+    explicit StoreTypeContext(Store const& store,
+                              std::span<binary::CompositeKind const> pending = {}) noexcept:
+        _store { &store }, _pending { pending }
+    {
+    }
+
+    /// The composite kind of the type with TypeId @p index. Precondition (checked): it is interned, or one
+    /// of the pending types.
+    [[nodiscard]] binary::CompositeKind compositeKind(uint32_t index) const noexcept override;
+
+    /// Whether the type with TypeId @p sub is @p super or declared below it; a pending type only is itself.
+    [[nodiscard]] bool isConcreteSubtype(uint32_t sub, uint32_t super) const noexcept override;
+
+  private:
+    Store const* _store;
+    std::span<binary::CompositeKind const> _pending;
 };
 
 /// Scopes the store's growth record to one invocation: it saves the record, starts an empty one, and

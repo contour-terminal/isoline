@@ -526,12 +526,13 @@ TEST_CASE("Validator.operandStackSlackCoversWideLabels")
 TEST_CASE("Validator.implementationLimitsAreDistinguishable")
 {
     // Over a limit the embedder may raise, or invalid whatever the limits: only the operand stack
-    // cap is the former.
+    // cap and the subtype depth are the former.
     for (auto const& row: isoline::validate::ValidationErrorTable)
     {
         INFO("error: " << row.specMessage);
         CHECK(isImplementationLimit(row.code)
-              == (row.code == ValidationErrorCode::OperandStackLimitExceeded));
+              == (row.code == ValidationErrorCode::OperandStackLimitExceeded
+                  || row.code == ValidationErrorCode::SubtypeHierarchyTooDeep));
     }
     auto const two = validated(multiValueCalls(2), FeatureSet::wasm3());
     REQUIRE_FALSE(two.has_value());
@@ -2562,26 +2563,88 @@ TEST_CASE("Validator.recursionGroupReferencesValidate")
     auto pastGroup = ModuleBuilder {};
     pastGroup.typeEntry({ 0x5F, 0x01, 0x64, 0x01, 0x00 }).typeEntry({ 0x5F, 0x00 });
     CHECK(refusal(pastGroup) == 1);
-    // A supertype names only the types before its own: (rec (type (sub 1 (struct))) (type (sub (struct)))),
-    // and (type (sub 0 (struct))).
-    auto forwardSupertype = ModuleBuilder {};
-    forwardSupertype.typeEntry({ 0x4E, 0x02, 0x50, 0x01, 0x01, 0x5F, 0x00, 0x50, 0x00, 0x5F, 0x00 });
-    CHECK(refusal(forwardSupertype) == 1);
-    auto ownSupertype = ModuleBuilder {};
-    ownSupertype.typeEntry({ 0x50, 0x01, 0x00, 0x5F, 0x00 });
-    CHECK(refusal(ownSupertype) == 0);
-    // Every supertype is checked, the ones after the first too: (type (sub (struct))) (type (sub 0 5
-    // (struct))).
-    auto furtherSupertype = ModuleBuilder {};
-    furtherSupertype.typeEntry({ 0x50, 0x00, 0x5F, 0x00 }).typeEntry({ 0x50, 0x02, 0x00, 0x05, 0x5F, 0x00 });
-    CHECK(refusal(furtherSupertype) == 5);
+    // A supertype past its group is unknown: (type (sub 1 (struct))) (type (struct)).
+    auto pastGroupSupertype = ModuleBuilder {};
+    pastGroupSupertype.typeEntry({ 0x50, 0x01, 0x01, 0x5F, 0x00 }).typeEntry({ 0x5F, 0x00 });
+    CHECK(refusal(pastGroupSupertype) == 1);
 }
 
-TEST_CASE("Validator.functionTypesNamingStructsAreRefused")
+TEST_CASE("Validator.subtypeDeclarationsAreChecked")
 {
-    // Until concrete types have their hierarchy by composite kind (P20 Task 4), a function type may name
-    // only function types, of its own recursion group or of those before it; one naming a struct or
-    // array type is refused, never accepted where the spec would reject what it is used for.
+    auto const features = FeatureSet::wasm3();
+    auto const refusal = [&](ModuleBuilder const& builder, DecodeLimits const& limits = {}) {
+        auto const result = validated(builder, features, limits);
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error().function == NoFunction);
+        return result.error();
+    };
+    // A supertype names only the types before its own, within its group too: (rec (type (sub 1
+    // (struct))) (type (sub (struct)))), and (type (sub 0 (struct))). valid.ml: "forward use of type".
+    auto forwardSupertype = ModuleBuilder {};
+    forwardSupertype.typeEntry({ 0x4E, 0x02, 0x50, 0x01, 0x01, 0x5F, 0x00, 0x50, 0x00, 0x5F, 0x00 });
+    auto const forward = refusal(forwardSupertype);
+    CHECK(forward.code == ValidationErrorCode::ForwardSupertype);
+    CHECK(forward.subject == 1U);
+    CHECK(specMessage(forward) == "forward use of type 1");
+    auto ownSupertype = ModuleBuilder {};
+    ownSupertype.typeEntry({ 0x50, 0x01, 0x00, 0x5F, 0x00 });
+    CHECK(refusal(ownSupertype).code == ValidationErrorCode::ForwardSupertype);
+    // A second supertype is refused, whatever it names: (type (sub (struct))) (type (sub 0 0 (struct))),
+    // and one naming no type at all.
+    for (auto const second: { uint8_t { 0x00 }, uint8_t { 0x05 } })
+    {
+        CAPTURE(second);
+        auto furtherSupertype = ModuleBuilder {};
+        furtherSupertype.typeEntry({ 0x50, 0x00, 0x5F, 0x00 })
+            .typeEntry({ 0x50, 0x02, 0x00, second, 0x5F, 0x00 });
+        auto const multiple = refusal(furtherSupertype);
+        CHECK(multiple.code == ValidationErrorCode::MultipleSupertypes);
+        CHECK(specMessage(multiple) == "multiple supertypes");
+    }
+    // A final supertype: (type (struct)) (type (sub 0 (struct))). The suite asserts "sub type".
+    auto finalSupertype = ModuleBuilder {};
+    finalSupertype.typeEntry({ 0x5F, 0x00 }).typeEntry({ 0x50, 0x01, 0x00, 0x5F, 0x00 });
+    auto const sealed = refusal(finalSupertype);
+    CHECK(sealed.code == ValidationErrorCode::FinalSupertype);
+    CHECK(specMessage(sealed).starts_with("sub type"));
+    // Another composite kind: (type (sub (struct))) (type (sub 0 (array i32))).
+    auto otherKind = ModuleBuilder {};
+    otherKind.typeEntry({ 0x50, 0x00, 0x5F, 0x00 }).typeEntry({ 0x50, 0x01, 0x00, 0x5E, 0x7F, 0x00 });
+    auto const mismatch = refusal(otherKind);
+    CHECK(mismatch.code == ValidationErrorCode::SubtypeMismatch);
+    CHECK(mismatch.subject == 0U);
+    CHECK(specMessage(mismatch).starts_with("sub type"));
+    // A field naming a later type of its group, compared by declared subtyping: (rec (type $a (sub
+    // (struct (field (ref null $c))))) (type $b (sub $a (struct (field (ref null $d))))) (type $c (sub
+    // (struct))) (type $d (sub $c (struct)))): $b's field narrows $a's, as $d lies below $c.
+    auto laterField = ModuleBuilder {};
+    laterField.typeEntry({ 0x4E, 0x04, 0x50, 0x00, 0x5F, 0x01, 0x63, 0x02, 0x00, 0x50, 0x01, 0x00, 0x5F,
+                           0x01, 0x63, 0x03, 0x00, 0x50, 0x00, 0x5F, 0x00, 0x50, 0x01, 0x02, 0x5F, 0x00 });
+    CHECK(validated(laterField, features).has_value());
+
+    // A chain of types, each (sub <previous> (struct)): 64 types reach depth 63, accepted; 65 are refused.
+    auto const chainOf = [](uint32_t count) {
+        auto builder = ModuleBuilder {};
+        builder.typeEntry({ 0x50, 0x00, 0x5F, 0x00 });
+        for (auto const index: std::views::iota(uint32_t { 1 }, count))
+            builder.typeEntry({ 0x50, 0x01, static_cast<uint8_t>(index - 1), 0x5F, 0x00 });
+        return builder;
+    };
+    CHECK(validated(chainOf(64), features).has_value());
+    auto const tooDeep = refusal(chainOf(65));
+    CHECK(tooDeep.code == ValidationErrorCode::SubtypeHierarchyTooDeep);
+    CHECK(specMessage(tooDeep) == "sub type hierarchy too deep");
+    CHECK(isImplementationLimit(tooDeep.code));
+    // The limit is DecodeLimits::maxSubtypeDepth's.
+    auto raised = DecodeLimits {};
+    raised.maxSubtypeDepth = 64;
+    CHECK(validated(chainOf(65), features, raised).has_value());
+}
+
+TEST_CASE("Validator.functionTypesNameEveryCompositeKind")
+{
+    // A function type may name a struct or array type, of its own recursion group or of those before it,
+    // as concrete types have their hierarchy by composite kind.
     auto const features = FeatureSet::wasm3();
     auto const outcome = [&](ModuleBuilder const& builder) -> std::optional<ValidationErrorCode> {
         auto const result = validated(builder, features);
@@ -2593,11 +2656,11 @@ TEST_CASE("Validator.functionTypesNamingStructsAreRefused")
     // (type $s (struct)) (type (func (param (ref null $s)))): a struct type.
     auto namesStruct = ModuleBuilder {};
     namesStruct.typeEntry({ 0x5F, 0x00 }).typeEntry({ 0x60, 0x01, 0x63, 0x00, 0x00 });
-    CHECK(outcome(namesStruct) == ValidationErrorCode::UnsupportedGarbageCollection);
+    CHECK_FALSE(outcome(namesStruct).has_value());
     // (rec (type (func (result (ref 1)))) (type (array i32))): an array type of its own group.
     auto namesArraySibling = ModuleBuilder {};
     namesArraySibling.typeEntry({ 0x4E, 0x02, 0x60, 0x00, 0x01, 0x64, 0x01, 0x5E, 0x7F, 0x00 });
-    CHECK(outcome(namesArraySibling) == ValidationErrorCode::UnsupportedGarbageCollection);
+    CHECK_FALSE(outcome(namesArraySibling).has_value());
     // (type $f (func (param (ref null $f)))): itself, which the store interns with its group.
     auto namesItself = ModuleBuilder {};
     namesItself.typeEntry({ 0x60, 0x01, 0x63, 0x00, 0x00 });
@@ -2646,11 +2709,11 @@ TEST_CASE("Validator.garbageCollectionInstructionsRefusedUntilTyped")
     CHECK(rows == 32);
 }
 
-TEST_CASE("Validator.valueTypesNamingStructTypesAreRefused")
+TEST_CASE("Validator.valueTypesNamingStructTypesFollowTheirHierarchy")
 {
-    // Until concrete types have their hierarchy by composite kind (P20 Task 4), a struct type would count
-    // as a subtype of func: every value type outside the type section that names one is refused, never
-    // accepted where the spec rejects it. Type 0 is (struct), type 1 (func), type 2 (func (result funcref)).
+    // A struct type lies under struct, eq and any, never under func: every value type outside the type
+    // section may name one, and is checked by that hierarchy. Type 0 is (struct), type 1 (func), type 2
+    // (func (result funcref)).
     auto const features = FeatureSet::wasm3();
     auto const structRef = refNullTo(0);
     auto const withTypes = [] {
@@ -2660,64 +2723,69 @@ TEST_CASE("Validator.valueTypesNamingStructTypesAreRefused")
             .type(FuncType { .params = {}, .results = { FuncRef } });
         return builder;
     };
-    auto const refused = [&](ModuleBuilder const& builder) {
-        CHECK(errorOf(builder, features) == ValidationErrorCode::UnsupportedGarbageCollection);
+    auto const mismatched = [&](ModuleBuilder const& builder) {
+        CHECK(errorOf(builder, features) == ValidationErrorCode::TypeMismatch);
+    };
+    auto const valid = [&](ModuleBuilder const& builder) {
+        CHECK(errorOf(builder, features) == std::nullopt);
     };
 
     SECTION("a (ref null $s) local returned as funcref")
     {
         auto builder = withTypes();
         builder.function(2, { structRef }, { 0x20, 0x00 });
-        refused(builder);
+        mismatched(builder);
     }
-    SECTION("ref.null nofunc where (ref null $s) is expected")
+    SECTION("ref.null nofunc where (ref null $s) is expected, and ref.null none")
     {
         auto global = withTypes();
         global.global(GlobalType { .type = structRef, .mutability = Mutability::Const }, { 0xD0, 0x73 });
-        refused(global);
+        mismatched(global);
         auto local = withTypes();
         local.function(1, { structRef }, { 0xD0, 0x73, 0x21, 0x00 });
-        refused(local);
+        mismatched(local);
+        auto none = withTypes();
+        none.global(GlobalType { .type = structRef, .mutability = Mutability::Const }, { 0xD0, 0x71 })
+            .function(1, { structRef }, { 0xD0, 0x71, 0x21, 0x00 });
+        valid(none);
     }
     SECTION("a (ref null $s) table used by call_indirect")
     {
         auto builder = withTypes();
         builder.table(TableType { .element = structRef, .limits = atLeast(1) })
             .function(1, {}, { 0x41, 0x00, 0x11, 0x01, 0x00 });
-        refused(builder);
+        mismatched(builder);
     }
     SECTION("imports")
     {
         auto global = withTypes();
         global.importGlobal("m", "g", GlobalType { .type = structRef, .mutability = Mutability::Const });
-        refused(global);
+        valid(global);
         auto table = withTypes();
         table.importTable("m", "t", TableType { .element = structRef, .limits = atLeast(1) });
-        refused(table);
+        valid(table);
     }
     SECTION("an element segment")
     {
         // A passive segment of type (ref null 0) and no items.
         auto builder = withTypes();
         builder.element({ 0x05, 0x63, 0x00, 0x00 });
-        refused(builder);
+        valid(builder);
     }
     SECTION("instructions")
     {
-        // block (result (ref null 0)), ref.null 0, select (result (ref null 0)).
+        // block (result (ref null 0)) ref.null none end drop; ref.null 0 drop; ref.null 0 ref.null none
+        // i32.const 0 select (result (ref null 0)) drop.
         for (auto const& body: std::to_array<std::vector<uint8_t>>({
-                 { 0x02, 0x63, 0x00, 0x00, 0x0B },
+                 { 0x02, 0x63, 0x00, 0xD0, 0x71, 0x0B, 0x1A },
                  { 0xD0, 0x00, 0x1A },
-                 { 0x1C, 0x01, 0x63, 0x00 },
+                 { 0xD0, 0x00, 0xD0, 0x71, 0x41, 0x00, 0x1C, 0x01, 0x63, 0x00, 0x1A },
              }))
         {
             CAPTURE(body);
             auto builder = withTypes();
             builder.function(1, {}, body);
-            auto const result = validated(builder, features);
-            REQUIRE_FALSE(result.has_value());
-            CHECK(result.error().code == ValidationErrorCode::UnsupportedGarbageCollection);
-            CHECK(result.error().function == 0);
+            valid(builder);
         }
     }
     SECTION("the same places naming a function type stay valid")

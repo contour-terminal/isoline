@@ -308,12 +308,19 @@ namespace
         std::vector<uint32_t> canonical;         ///< The canonical id of every type (canonicalTypeIds).
         IValidationObserver* observer;           ///< Told of each type comparison, if any is watching.
 
-        /// Whether @p sub matches @p super, concrete types compared by their canonical ids.
+        /// The module's types as subtyping reads them: by canonical id, and by declared supertype.
+        [[nodiscard]] ModuleTypeContext typeContext() const noexcept
+        {
+            return ModuleTypeContext { module.types, canonical, limits.maxSubtypeDepth };
+        }
+
+        /// Whether @p sub matches @p super, concrete types compared by their canonical ids and declared
+        /// supertypes.
         [[nodiscard]] bool matches(ValueType const& sub, ValueType const& super) const noexcept
         {
             if (observer != nullptr)
                 observer->typeCompared();
-            return isSubtype(sub, super, canonical);
+            return isSubtype(sub, super, typeContext());
         }
 
         [[nodiscard]] FuncType const& functionType(uint32_t function) const
@@ -373,17 +380,10 @@ namespace
             });
         }
 
-        /// Checks that @p type names a type of the module, if it names one at all, and a function type:
-        /// until concrete types have their hierarchy by composite kind (P20 Task 4), a struct or array
-        /// type would count as a subtype of func, so a value type naming one outside the type section is
-        /// refused as unsupported, never accepted where the spec rejects it.
+        /// Checks that @p type names a type of the module, if it names one at all.
         [[nodiscard]] Check valueType(ValueType const& type) const
         {
-            return checkTypeIndex(type, module.types.size()).and_then([&] {
-                return check(!binary::isConcreteRef(type)
-                                 || binary::asFuncType(module.types[type.heap.typeIndex]) != nullptr,
-                             ValidationErrorCode::UnsupportedGarbageCollection);
-            });
+            return checkTypeIndex(type, module.types.size());
         }
 
         /// The type ref.func @p function pushes: a non-null reference to its function type.
@@ -1462,10 +1462,14 @@ namespace
       private:
         [[nodiscard]] Module const& module() const noexcept { return _context.module; }
 
-        /// Checks that each type names only the types it may see, then finds every type's canonical
-        /// id. A type's composite type may name every type of its own recursion group, itself and those
-        /// after it included, and every type before the group; its supertypes only the types before it.
-        /// A struct or array type is checked as a function type is: its fields name types too.
+        /// Checks that each type names only the types it may see, finds every type's canonical id, then
+        /// checks each declared sub type against its supertype (checkSubtypeDeclaration()).
+        ///
+        /// A type's composite type may name every type of its own recursion group, itself and those after
+        /// it included, and every type before the group. A sub type lists one supertype, a type before it:
+        /// a second is MultipleSupertypes, one past its group UnknownType, and itself or a later type of
+        /// its group ForwardSupertype, as valid.ml checks them. Every index is checked before any sub type
+        /// is, so a declaration's field comparisons only meet types that exist, and canonical ids.
         ///
         /// Precondition (checked): the module's recursion groups partition its types, as the decoder
         /// and the text reader make them.
@@ -1479,41 +1483,41 @@ namespace
                                          ? std::size_t { group.first } + group.count
                                          : std::size_t { group.first };
                 for (auto const index: std::views::iota(group.first, group.first + group.count))
-                {
-                    // The first index it names that it may not see, whatever kind of type it is.
-                    auto result = Check {};
-                    auto const checkNamed = [&](uint32_t named, std::size_t bound) {
-                        if (result)
-                            result = checkIndex(named, bound, ValidationErrorCode::UnknownType);
-                    };
-                    auto const& type = module().types[index];
-                    binary::forEachSupertype(
-                        type, [&](uint32_t named) { checkNamed(named, std::size_t { index }); });
-                    binary::forEachCompositeTypeIndex(type,
-                                                      [&](uint32_t named) { checkNamed(named, visible); });
-                    if (result && binary::asFuncType(type) != nullptr)
-                        result = checkNamesFunctionTypesOnly(type);
-                    if (!result)
-                        return moduleError(result.error());
-                }
+                    if (auto const named = checkNamedTypes(index, visible); !named)
+                        return moduleError(named.error());
             }
             _context.canonical = binary::canonicalTypeIds(module().types, module().recursionGroups);
+            auto const types = _context.typeContext();
+            for (auto const index:
+                 std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(module().types.size())))
+                if (auto const declared = checkSubtypeDeclaration(index, types); !declared)
+                    return std::unexpected { declared.error() };
             return {};
         }
 
-        /// Checks that function type @p type names function types only: until concrete types have their
-        /// hierarchy by composite kind (P20 Task 4), a struct or array type would count as a subtype of
-        /// func, so a function type naming one is refused as unsupported, never accepted where the spec
-        /// rejects it. It may name any type of its own group and of the groups before it, as the store
-        /// interns whole recursion groups.
-        [[nodiscard]] Check checkNamesFunctionTypesOnly(binary::SubType const& type) const
+        /// Checks the type indices type @p index names: its supertypes (one, before it) and its composite
+        /// type's (below @p visible).
+        [[nodiscard]] Check checkNamedTypes(uint32_t index, std::size_t visible) const
         {
-            auto namesFunctionsOnly = true;
+            auto const& type = module().types[index];
+            if (!type.furtherSupertypes.empty())
+                return fail(ValidationErrorCode::MultipleSupertypes);
+            if (type.supertype)
+            {
+                auto const supertype = *type.supertype;
+                if (auto const known = checkIndex(supertype, visible, ValidationErrorCode::UnknownType);
+                    !known)
+                    return known;
+                if (supertype >= index)
+                    return failNaming(ValidationErrorCode::ForwardSupertype, supertype);
+            }
+            // The first index it names that it may not see, whatever kind of type it is.
+            auto result = Check {};
             binary::forEachCompositeTypeIndex(type, [&](uint32_t named) {
-                namesFunctionsOnly =
-                    namesFunctionsOnly && binary::asFuncType(module().types[named]) != nullptr;
+                if (result)
+                    result = checkIndex(named, visible, ValidationErrorCode::UnknownType);
             });
-            return check(namesFunctionsOnly, ValidationErrorCode::UnsupportedGarbageCollection);
+            return result;
         }
 
         [[nodiscard]] std::expected<void, ValidationError> checkImports()

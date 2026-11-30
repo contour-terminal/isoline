@@ -55,8 +55,8 @@ enum class Acceptance : uint8_t
     None,           ///< None: the bottom holds no reference but null, bot belongs to no hierarchy, and
                     ///< no store holds a GC object yet, which is all GC's abstract heaps hold.
     All,            ///< Every one: the top.
-    ByFunctionType, ///< A function's, when the function's TypeId is the heap's: a concrete type, which
-                    ///< is a function type, the only kind of type below func.
+    ByFunctionType, ///< A function's, when the function's TypeId is the heap's or declared below it
+                    ///< (Store::isTypeSubtype()): a concrete function type, the only kind below func.
 };
 
 /// One row of RankTable: a heap's rank, and the non-null references it accepts.

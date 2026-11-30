@@ -56,20 +56,18 @@ namespace
         return Limits { .min = currentSize, .max = declared.max, .addressType = declared.addressType };
     }
 
-    /// Whether two concrete types of the store are equivalent: in store form, equal types are one TypeId.
-    [[nodiscard]] bool sameTypeId(uint32_t sub, uint32_t super) noexcept
-    {
-        return sub == super;
-    }
-
     /// Whether @p table matches the table type @p required, in store form, by its current size: the rule
-    /// validation applies (validate::tableTypeMatches()), concrete types compared by TypeId.
-    [[nodiscard]] bool tableMatches(TableInstance const& table, binary::TableType const& required)
+    /// validation applies (validate::tableTypeMatches()).
+    /// @param types What a concrete type index, a TypeId, names: the store's types, and the module's
+    ///              not interned yet.
+    [[nodiscard]] bool tableMatches(TableInstance const& table,
+                                    binary::TableType const& required,
+                                    validate::ITypeContext const& types) noexcept
     {
         auto const current =
             binary::TableType { .element = table.type.element,
                                 .limits = currentLimits(table.elements().size(), table.type.limits) };
-        return validate::tableTypeMatches(current, required, sameTypeId);
+        return validate::tableTypeMatches(current, required, types);
     }
 
     /// Whether @p memory matches the memory type @p required by its current size in pages: the rule
@@ -85,10 +83,14 @@ namespace
     }
 
     /// Whether @p global matches the global type @p required, in store form: the rule validation applies
-    /// (validate::globalTypeMatches()), concrete types compared by TypeId.
-    [[nodiscard]] bool globalMatches(GlobalInstance const& global, binary::GlobalType const& required)
+    /// (validate::globalTypeMatches()).
+    /// @param types What a concrete type index, a TypeId, names: the store's types, and the module's
+    ///              not interned yet.
+    [[nodiscard]] bool globalMatches(GlobalInstance const& global,
+                                     binary::GlobalType const& required,
+                                     validate::ITypeContext const& types) noexcept
     {
-        return validate::globalTypeMatches(global.type, required, sameTypeId);
+        return validate::globalTypeMatches(global.type, required, types);
     }
 
     /// The index space of @p kind in @p instance.
@@ -178,8 +180,10 @@ namespace
         void resolveTypes()
         {
             auto next = _store.typeCount();
-            // The groups the module adds to the store, in group form, each with its first TypeId.
-            auto added = std::map<std::vector<binary::SubType>, TypeId> {};
+            // The groups the module adds to the store, in group form, each with its first TypeId; ordered
+            // as the store orders its own, and counted with its lookups.
+            auto added =
+                std::map<std::vector<binary::SubType>, TypeId, binary::GroupOrder> { _store.groupOrder() };
             _types.reserve(module().types.size());
             for (auto const& group: module().recursionGroups)
             {
@@ -192,6 +196,8 @@ namespace
                     {
                         next += group.count;
                         _newTypeUnits += Store::typeUnits(entry->first);
+                        for (auto const& type: entry->first)
+                            _pendingKinds.push_back(binary::compositeKindOf(type.composite));
                     }
                     first = entry->second;
                 }
@@ -263,12 +269,18 @@ namespace
             switch (import.kind)
             {
                 case ExternKind::Func:
-                    return _store.function(value.address).typeId == _types.at(import.typeIndex);
+                    // Its type, or a type declared below the one required.
+                    return _store.isTypeSubtype(_store.function(value.address).typeId,
+                                                _types.at(import.typeIndex));
                 case ExternKind::Table:
-                    return tableMatches(_store.table(value.address), storeForm(import.table));
+                    return tableMatches(_store.table(value.address),
+                                        storeForm(import.table),
+                                        StoreTypeContext { _store, _pendingKinds });
                 case ExternKind::Memory: return memoryMatches(_store.memory(value.address), import.memory);
                 case ExternKind::Global:
-                    return globalMatches(_store.global(value.address), storeForm(import.global));
+                    return globalMatches(_store.global(value.address),
+                                         storeForm(import.global),
+                                         StoreTypeContext { _store, _pendingKinds });
                 case ExternKind::Tag: break; // matched below the switch
             }
             // A tag's type matches only its own: an exception's payload is read by the tag's type.
@@ -609,6 +621,8 @@ namespace
         std::span<ExternValue const> _imports;
         std::vector<TypeId> _types; ///< The TypeId of each of the module's types, by type index.
         uint64_t _newTypeUnits = 0; ///< The type units of the types the store does not hold yet.
+        /// The composite kind of each type the store does not hold yet, from TypeId typeCount() on.
+        std::vector<binary::CompositeKind> _pendingKinds;
         uint32_t _address = 0;
     };
 

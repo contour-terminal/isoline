@@ -131,7 +131,6 @@ component/validate/CoreTypes.cpp | externTypeOf | 2 | a throwing interface
 component/validate/CoreTypes.cpp | ModuleTypeReader::canonical | 1 | a throwing interface
 component/validate/Subtyping.cpp | TypeRelation::advance | 1 | a throwing interface
 component/validate/Subtyping.cpp | TypeRelation::context | 1 | a throwing interface
-component/validate/Subtyping.cpp | TypeRelation::coreEquivalent | 1 | a throwing interface
 component/validate/Subtyping.cpp | TypeRelation::startOpen | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 component/validate/Validator.cpp | ComponentValidator::layOutCopies | 1 | a throwing interface
 component/validate/Validator.cpp | ComponentValidator::run | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -312,6 +311,7 @@ runtime/Store.cpp | at | 1 | a throwing interface
 runtime/Store.cpp | append | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::Store | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::internRecursionGroup | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+runtime/Store.cpp | Store::appendDisplay | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::internType | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addHostFunction | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addModuleFunction | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -338,8 +338,10 @@ text/ModuleWriter.cpp | Printer::putHeapType | 1 | allocates (std::bad_alloc rea
 text/ModuleWriter.cpp | Printer::putValueType | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 text/ModuleWriter.cpp | Printer::putMemoryArgument | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 text/ModuleWriter.cpp | Printer::writeTypes | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-validate/Subtyping.cpp | isSubtype | 1 | a throwing interface
+validate/TypeMatching.cpp | TypeMatcher::TypeMatcher | 1 | a throwing interface
 validate/TypeMatching.cpp | TypeMatcher::matches | 1 | a throwing interface
+validate/TypeMatching.cpp | TypeMatcher::matchesExtern | 1 | a throwing interface
+validate/TypeMatching.cpp | TypeMatcher::superIndex | 1 | a throwing interface
 validate/ValidatedModule.cpp | frameCostsOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 validate/ValidatedModule.cpp | ValidatedModule::frameShape | 1 | a throwing interface
 validate/ValidatedModule.cpp | ValidatedModule::moduleOf | 1 | a throwing interface

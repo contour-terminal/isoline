@@ -761,9 +761,10 @@ TEST_CASE("Validator.coreInstances")
 TEST_CASE("Validator.coreInstantiateRecGroups")
 {
     // core-import-func-subtype.wast, core-type-out-of-group-deps.wast and empty-rec-groups.wast
-    // (Wasmtime v51 misc_testsuite), transcribed without GC (R7): Isoline's core has no rec groups or
-    // declared supertypes, so their forms are refused at decode, and what remains is matching by
-    // canonical structure, typed references included, across modules.
+    // (Wasmtime v51 misc_testsuite), transcribed with function types alone (R7): matching by canonical
+    // structure, typed references included, across modules. Rec groups and declared supertypes across
+    // modules are TypeMatching.recursionGroupsAcrossModules', TypeMatching.declaredSubtypesAcrossModules'
+    // and CoreTypes.declaredSubtypesMatch'.
     auto const provider = [](std::vector<FuncType> const& types, uint32_t exported) {
         auto builder = ModuleBuilder {};
         for (auto const& type: types)

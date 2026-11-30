@@ -141,6 +141,11 @@ TEST_CASE("ErrorDetails.ValidationErrorCodeIsPinned", "[c-api]")
                     { 29, validate::ValidationErrorCode::OperandStackLimitExceeded },
                     { 30, validate::ValidationErrorCode::NonFunctionType },
                     { 31, validate::ValidationErrorCode::UnsupportedGarbageCollection },
+                    { 32, validate::ValidationErrorCode::MultipleSupertypes },
+                    { 33, validate::ValidationErrorCode::ForwardSupertype },
+                    { 34, validate::ValidationErrorCode::FinalSupertype },
+                    { 35, validate::ValidationErrorCode::SubtypeMismatch },
+                    { 36, validate::ValidationErrorCode::SubtypeHierarchyTooDeep },
                 }));
 }
 

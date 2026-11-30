@@ -37,6 +37,10 @@ struct DecodeLimits
     /// Supertypes one sub type lists (GC): wasm-tools' cap on reading them. Validation admits one, so
     /// a list of two up to this many decodes and is invalid, and a longer one is over this limit.
     uint32_t maxSupertypes = 5;
+    /// Declared supertypes above one type (GC), its subtyping depth: a type without a supertype is at
+    /// depth 0, a sub type one deeper than its supertype, and one deeper than this is refused by the
+    /// validator (SubtypeHierarchyTooDeep), so a chain of 64 types is valid, as wasm-tools has it.
+    uint32_t maxSubtypeDepth = 63;
     uint32_t maxFunctionBodySize = 7'654'321; ///< Bytes of one function body, its locals included.
     uint32_t maxBrTableSize = 65'520;         ///< Labels of one br_table.
     /// Catch clauses of one try_table: as many as br_table may name labels, as each clause names one.
