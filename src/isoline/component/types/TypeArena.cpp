@@ -324,6 +324,11 @@ std::expected<ResourceTypeId, TypeLimitError> TypeArena::newResource(ResourceTyp
 
 CoreFunctionTypeId TypeArena::intern(isoline::binary::FuncType type)
 {
+    return intern(isoline::binary::SubType { .composite = std::move(type) });
+}
+
+CoreFunctionTypeId TypeArena::intern(isoline::binary::SubType type)
+{
     auto const next = static_cast<uint32_t>(_coreFunctions.size());
     std::ignore = isoline::binary::mapTypeIndices(type, [next](uint32_t referenced) {
         Require(referenced < next);
@@ -338,7 +343,9 @@ CoreFunctionTypeId TypeArena::intern(isoline::binary::FuncType type)
 isoline::binary::FuncType const& TypeArena::operator[](CoreFunctionTypeId id) const noexcept
 {
     ISOLINE_PRECONDITION(id.value < _coreFunctions.size());
-    return _coreFunctions[id.value];
+    auto const* const function = isoline::binary::asFuncType(_coreFunctions[id.value]);
+    ISOLINE_PRECONDITION(function != nullptr);
+    return *function;
 }
 
 namespace

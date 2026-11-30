@@ -462,7 +462,7 @@ TEST_CASE("Trampoline.entryOverheadCoversTheEntry")
         REQUIRE(atEntry < before);
         // The frame address is the caller's stack pointer less its return address and saved frame pointer.
         auto const taken = static_cast<uint64_t>(before - atEntry) + 16;
-        auto const area = target->entryAdapterAreaBytes(validated->module().types[0]);
+        auto const area = target->entryAdapterAreaBytes(validated->module().funcType(0));
         CAPTURE(taken, area);
         CHECK(taken <= isoline::execution::EntryOverheadBytes + area);
         if (params <= 6)

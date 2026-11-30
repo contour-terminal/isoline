@@ -101,7 +101,7 @@ class TypeMatcher
     /// validation checks.
     /// @param sub The providing module's type section.
     /// @param super The requiring module's type section.
-    TypeMatcher(std::span<binary::FuncType const> sub, std::span<binary::FuncType const> super);
+    TypeMatcher(std::span<binary::SubType const> sub, std::span<binary::SubType const> super);
 
     /// Whether type @p sub of the providing module matches type @p super of the requiring one.
     /// @param sub A type index of the providing module (checked).
@@ -131,9 +131,9 @@ class TypeMatcher
 /// @param b The requiring module's type section.
 /// @param super A type index of @p b (checked).
 /// @return true when an import of a function of type @p super may be satisfied by one of type @p sub.
-[[nodiscard]] bool matches(std::span<binary::FuncType const> a,
+[[nodiscard]] bool matches(std::span<binary::SubType const> a,
                            uint32_t sub,
-                           std::span<binary::FuncType const> b,
+                           std::span<binary::SubType const> b,
                            uint32_t super);
 
 /// The same for whole extern types (func, table, memory, global, tag), limits included.
@@ -142,9 +142,9 @@ class TypeMatcher
 /// @param b The requiring module's type section.
 /// @param super What is required, in @p b's indices.
 /// @return true when an import of @p super may be satisfied by an export of @p sub.
-[[nodiscard]] bool matchesExtern(std::span<binary::FuncType const> a,
+[[nodiscard]] bool matchesExtern(std::span<binary::SubType const> a,
                                  CoreExternType const& sub,
-                                 std::span<binary::FuncType const> b,
+                                 std::span<binary::SubType const> b,
                                  CoreExternType const& super);
 
 } // namespace isoline::validate

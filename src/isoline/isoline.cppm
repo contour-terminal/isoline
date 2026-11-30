@@ -195,6 +195,7 @@ using isoline::api::StoreError;
 using isoline::api::StoreId;
 using isoline::api::StoreLimits;
 using isoline::api::StoreOptions;
+using isoline::api::SubType;
 using isoline::api::Table;
 using isoline::api::TableAccessError;
 using isoline::api::TableAddr;

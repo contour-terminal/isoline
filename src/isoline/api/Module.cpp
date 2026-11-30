@@ -46,13 +46,13 @@ namespace
     {
         switch (import.kind)
         {
-            case ExternKind::Func: return &module.types[import.typeIndex];
+            case ExternKind::Func: return &module.funcType(import.typeIndex);
             case ExternKind::Table: return &import.table;
             case ExternKind::Memory: return &import.memory;
             case ExternKind::Global: return &import.global;
             case ExternKind::Tag: break; // described below the switch
         }
-        return TagType { .type = &module.types[import.typeIndex] };
+        return TagType { .type = &module.funcType(import.typeIndex) };
     }
 
     /// The type of the entity @p index of @p kind that @p module defines, imports not counted,
@@ -61,13 +61,13 @@ namespace
     {
         switch (kind)
         {
-            case ExternKind::Func: return &module.types[module.functions[index]];
+            case ExternKind::Func: return &module.funcType(module.functions[index]);
             case ExternKind::Table: return &module.tables[index].type;
             case ExternKind::Memory: return &module.memories[index];
             case ExternKind::Global: return &module.globals[index].type;
             case ExternKind::Tag: break; // described below the switch
         }
-        return TagType { .type = &module.types[module.tags[index].typeIndex] };
+        return TagType { .type = &module.funcType(module.tags[index].typeIndex) };
     }
 
     /// One description per import of @p module.
@@ -213,7 +213,7 @@ std::span<ExportDescription const> Module::exports() const& noexcept
     return _contents->exports;
 }
 
-std::span<FuncType const> Module::types() const& noexcept
+std::span<SubType const> Module::types() const& noexcept
 {
     return _contents->validated->module().types;
 }

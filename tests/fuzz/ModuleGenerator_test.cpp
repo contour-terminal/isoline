@@ -489,7 +489,7 @@ TEST_CASE("ModuleGenerator.oracleModeImportsNothing")
         // Every export takes numbers and returns numbers or vectors, as the oracle passes them.
         for (auto const& function: decoded.code)
         {
-            auto const& type = decoded.types[function.typeIndex];
+            auto const& type = decoded.funcType(function.typeIndex);
             for (auto const& param: type.params)
                 CHECK(param.kind != binary::ValueKind::V128);
             for (auto const& param: type.params)
@@ -736,12 +736,12 @@ constexpr auto TopSinks = [] {
             auto const imported = static_cast<uint32_t>(module.imports.size());
             auto const typeIndex =
                 sink.a < imported ? module.imports[sink.a].typeIndex : module.functions[sink.a - imported];
-            return lastIsFloat(module.types[typeIndex].params);
+            return lastIsFloat(module.funcType(typeIndex).params);
         }
-        case Return: return lastIsFloat(module.types[function.typeIndex].results);
+        case Return: return lastIsFloat(module.funcType(function.typeIndex).results);
         case LocalSet:
         case LocalTee: {
-            auto locals = module.types[function.typeIndex].params;
+            auto locals = module.funcType(function.typeIndex).params;
             for (auto const& run: function.locals)
                 locals.insert(locals.end(), run.count, run.type);
             return isFloat(locals[sink.a]);
@@ -786,7 +786,7 @@ TEST_CASE("ModuleGenerator.canonicalizesBeforeEverySink")
                     auto const previous = body[at - 1].opcode;
                     auto const current = body[at].opcode;
                     auto const isFunctionEnd =
-                        at + 1 == body.size() && !decoded.types[function.typeIndex].results.empty();
+                        at + 1 == body.size() && !decoded.funcType(function.typeIndex).results.empty();
                     // The canonicalization itself begins with a local.tee before the canonical NaN's
                     // constant.
                     auto const beginsCanonicalization =

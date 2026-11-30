@@ -301,7 +301,7 @@ namespace
         {
             auto const& module = _context.module.module();
             Require(_context.codeIndex < module.functions.size());
-            auto const& type = module.types[module.functions[_context.codeIndex]];
+            auto const& type = module.funcType(module.functions[_context.codeIndex]);
             for (auto const& parameter: type.params)
                 _parameterTypes.push_back(typeOf(parameter));
             for (auto const& result: type.results)

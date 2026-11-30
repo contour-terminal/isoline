@@ -266,8 +266,11 @@ namespace
         };
         auto slots = LoweringVector<TypeSlots>(resource);
         slots.reserve(module.types.size());
-        for (auto const& type: module.types)
+        for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(module.types.size())))
+        {
+            auto const& type = module.funcType(index);
             slots.push_back(TypeSlots { .params = slotsOf(type.params), .results = slotsOf(type.results) });
+        }
         return slots;
     }
 
@@ -400,7 +403,7 @@ namespace
                          ChainTable& chains,
                          std::pmr::memory_resource* resource):
             _source { context.module.code.at(codeIndex) },
-            _type { context.module.types.at(_source.typeIndex) },
+            _type { context.module.funcType(_source.typeIndex) },
             _context { context },
             _function { function },
             _code { function.code },
@@ -1179,7 +1182,7 @@ namespace
                 auto operand = pop();
                 operandSlot = readable(operand);
             }
-            auto const& type = _context.module.types.at(typeIndex);
+            auto const& type = _context.module.funcType(typeIndex);
             auto const& slots = _context.typeSlots[typeIndex];
             auto const argumentSlot = _top - static_cast<uint32_t>(slots.params);
             materializeValues(argumentSlot);
@@ -1220,7 +1223,7 @@ namespace
             materializeValues(payloadSlot);
             auto const offset = _code.size();
             emit(OperationId::Throw, { payloadSlot }, { tag });
-            truncate(_height - static_cast<uint32_t>(_context.module.types.at(typeIndex).params.size()),
+            truncate(_height - static_cast<uint32_t>(_context.module.funcType(typeIndex).params.size()),
                      payloadSlot);
             addSite(offset);
         }
@@ -1369,7 +1372,7 @@ namespace
                              .resultSlots = widthOf(instruction.type) };
                 case binary::BlockType::Kind::TypeIndex: break;
             }
-            auto const& type = _context.module.types.at(instruction.a);
+            auto const& type = _context.module.funcType(instruction.a);
             auto const& slots = _context.typeSlots[instruction.a];
             // Both are on the operand stack, within the frame's slots (frameSlotsOf()).
             return { .params = type.params,
@@ -1961,7 +1964,7 @@ namespace
     {
         auto const& module = validated.module();
         auto const& function = module.code[codeIndex];
-        auto const& type = module.types.at(function.typeIndex);
+        auto const& type = module.funcType(function.typeIndex);
         auto resultSlots = uint64_t { 0 };
         for (auto const& result: type.results)
             resultSlots += widthOf(result);
@@ -2031,7 +2034,7 @@ namespace
                                              .importedTags = importedTags };
         auto mostLocals = uint64_t { 0 };
         for (auto const& function: module.code)
-            mostLocals = std::max(mostLocals, localsOf(module.types.at(function.typeIndex), function));
+            mostLocals = std::max(mostLocals, localsOf(module.funcType(function.typeIndex), function));
         auto chains = ChainTable { .heads = LoweringVector<uint32_t>(&arena) };
         chains.heads.assign(static_cast<std::size_t>(mostLocals), NoEntry);
         auto stats = LoweringStats {};
@@ -2131,7 +2134,7 @@ uint64_t loweringPeakBound(validate::ValidatedModule const& module)
     // The module's tables (lowerFunctions()), each reserved to its size, and the one chain table.
     auto mostLocals = uint64_t { 0 };
     for (auto const& function: source.code)
-        mostLocals = std::max(mostLocals, localsOf(source.types.at(function.typeIndex), function));
+        mostLocals = std::max(mostLocals, localsOf(source.funcType(function.typeIndex), function));
     auto bytes =
         (source.types.size() * sizeof(TypeSlots))
         + ((source.importedCount(binary::ExternKind::Memory) + source.memories.size())
@@ -2149,7 +2152,7 @@ uint64_t loweringPeakBound(validate::ValidatedModule const& module)
     for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(source.code.size())))
     {
         auto const& function = source.code[index];
-        auto const& type = source.types.at(function.typeIndex);
+        auto const& type = source.funcType(function.typeIndex);
         auto const& shape = module.frameShape(index);
         auto const reservation = loweringReservation(source, index);
         auto const temporaries = (uint64_t { shape.maxOperands } * (sizeof(Entry) + sizeof(uint32_t)))

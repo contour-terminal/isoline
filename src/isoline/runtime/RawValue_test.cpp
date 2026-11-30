@@ -94,7 +94,8 @@ constexpr auto Samples = std::to_array<Sample>({
                      .heap = { .kind = AbstractHeapType::Concrete, .typeIndex = 0x1234'5678 },
                      .address = 4 },
       .type = isoline::binary::FuncRef,
-      .words = { 0x1234'5678'0000'0701, 4 } },
+      .words = { 0x1234'5678'0000'0001 | (uint64_t { std::to_underlying(AbstractHeapType::Concrete) } << 8U),
+                 4 } },
 });
 
 } // namespace

@@ -53,7 +53,8 @@ constexpr auto DeferredFeatures = FeatureSet::none()
                                       .with(Feature::TailCall)
                                       .with(Feature::TypedFunctionReferences)
                                       .with(Feature::ExceptionHandling)
-                                      .with(Feature::WideArithmetic);
+                                      .with(Feature::WideArithmetic)
+                                      .with(Feature::GarbageCollection);
 
 /// (ref null 0): a nullable reference to the module's first type.
 constexpr auto RefNullType0 = concreteRef(0, Nullable::Yes);
@@ -101,7 +102,7 @@ TEST_CASE("FeatureSupport.tableIsComplete")
         if (row.support == CompilerSupport::Deferred)
         {
             deferred = deferred.with(row.feature);
-            CHECK(row.plan == "P5b");
+            CHECK(row.plan == (row.feature == Feature::GarbageCollection ? "P20b" : "P5b"));
         }
         else
         {

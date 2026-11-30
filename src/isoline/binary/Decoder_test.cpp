@@ -379,7 +379,13 @@ TEST_CASE("Decoder.functions")
                            .build();
     auto const module = decoded(bytes);
     REQUIRE(module.types.size() == 2);
-    CHECK(module.types[0] == FuncType { .params = { I32, I32 }, .results = { I64 } });
+    CHECK(module.funcType(0) == FuncType { .params = { I32, I32 }, .results = { I64 } });
+    // Without GC every type is a final function type in a recursion group of its own.
+    CHECK(module.types[0].finality == isoline::binary::Finality::Final);
+    CHECK_FALSE(module.types[0].supertype.has_value());
+    CHECK(module.recursionGroups
+          == std::vector { isoline::binary::RecursionGroup { .first = 0, .count = 1 },
+                           isoline::binary::RecursionGroup { .first = 1, .count = 1 } });
     CHECK(module.functions == std::vector<uint32_t> { 1, 0 });
     REQUIRE(module.code.size() == 2);
     CHECK(module.code[0].typeIndex == 1);
@@ -1119,7 +1125,9 @@ TEST_CASE("Decoder.typeIndexImmediate")
     for (auto const opcode: { uint8_t { 0x14 }, uint8_t { 0xD4 }, uint8_t { 0xD5 }, uint8_t { 0xD6 } })
     {
         INFO(int { opcode });
-        auto const withoutTypedReferences = FeatureSet::wasm3().without(Feature::TypedFunctionReferences);
+        // GC builds on typed function references, so it goes too.
+        auto const withoutTypedReferences =
+            FeatureSet::wasm3().without(Feature::GarbageCollection).without(Feature::TypedFunctionReferences);
         CHECK(errorOf(functionWith({ opcode, 0x00 }), withoutTypedReferences)
               == DecodeErrorCode::IllegalOpcode);
         CHECK(disabledOf(functionWith({ opcode, 0x00 }), withoutTypedReferences)
@@ -1154,16 +1162,16 @@ TEST_CASE("Decoder.tailCallsNeedTheirFeatures")
         { .body = { 0x15, 0x00 }, .disabled = Feature::TailCall },
         { .body = { 0x15, 0x00 }, .disabled = Feature::TypedFunctionReferences },
     });
+    // GC builds on typed function references, so it is off whenever they may be.
+    auto const wasm3 = FeatureSet::wasm3().without(Feature::GarbageCollection);
     for (auto const& row: rows)
     {
         INFO(int { row.body.front() } << " without " << static_cast<int>(row.disabled));
-        CHECK(errorOf(functionWith(row.body), FeatureSet::wasm3().without(row.disabled))
-              == DecodeErrorCode::IllegalOpcode);
-        CHECK(disabledOf(functionWith(row.body), FeatureSet::wasm3().without(row.disabled)) == row.disabled);
+        CHECK(errorOf(functionWith(row.body), wasm3.without(row.disabled)) == DecodeErrorCode::IllegalOpcode);
+        CHECK(disabledOf(functionWith(row.body), wasm3.without(row.disabled)) == row.disabled);
     }
     CHECK_FALSE(
-        errorOf(functionWith({ 0x12, 0x00 }), FeatureSet::wasm3().without(Feature::TypedFunctionReferences))
-            .has_value());
+        errorOf(functionWith({ 0x12, 0x00 }), wasm3.without(Feature::TypedFunctionReferences)).has_value());
 }
 
 TEST_CASE("Decoder.v128ConstGoesToSideTable")
@@ -2023,7 +2031,7 @@ TEST_CASE("Decoder.typedReferenceTypes")
                                         0x70 });
     auto const module = decoded(typeSection, wasm3);
     REQUIRE(module.types.size() == 1);
-    auto const& type = module.types[0];
+    auto const& type = module.funcType(0);
     CHECK(type.params
           == std::vector {
               concreteRef(0, Nullable::No), concreteRef(1, Nullable::Yes), concreteRef(128, Nullable::No) });
@@ -2088,7 +2096,7 @@ TEST_CASE("Decoder.exceptionReferenceShorthands")
     // (func (param exnref nullexnref (ref null exn))), under exception handling only.
     auto const bytes = moduleOf({ 0x01, 0x08, 0x01, 0x60, 0x03, 0x69, 0x74, 0x63, 0x69, 0x00 });
     auto const module = decoded(bytes, FeatureSet::wasm3());
-    CHECK(module.types.at(0).params == std::vector { ExnRef, NullExnRef, ExnRef });
+    CHECK(module.funcType(0).params == std::vector { ExnRef, NullExnRef, ExnRef });
     CHECK(errorOf(bytes, FeatureSet::wasm3().without(Feature::ExceptionHandling))
           == DecodeErrorCode::MalformedReferenceType);
 }

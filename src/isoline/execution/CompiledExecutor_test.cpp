@@ -531,7 +531,7 @@ TEST_CASE("Contract.entryChecksTheNativeLimit")
     auto const wide = "(module (func (param" + repeated("i64", Values) + ") (result" + repeated("i64", Values)
                       + ")" + repeated("(local.get 0)", Values) + ") (func))";
     auto const area = isoline::compiler::x86_64::X64Target::create(hostConfig(Production, {}).target)
-                          ->entryAdapterAreaBytes(moduleOf(wide)->module().types[0]);
+                          ->entryAdapterAreaBytes(moduleOf(wide)->module().funcType(0));
     REQUIRE(area >= Values * 8);
     // Room for a narrow entry and the stub reserve twice over, not for the wide adapter's area.
     auto const room =

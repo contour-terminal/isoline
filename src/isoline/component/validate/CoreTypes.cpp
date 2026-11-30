@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <functional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -39,7 +40,7 @@ namespace
         std::string_view nonNull;  ///< In `(ref <word>)`.
     };
 
-    /// Per isoline::binary::AbstractHeapType up to Bot, in its order; Bot is never a declared type.
+    /// Per isoline::binary::AbstractHeapType up to Concrete, in its order; Bot is never a declared type.
     constexpr auto AbstractHeapWords = std::to_array<AbstractHeapWord>({
         { .nullable = "func", .nonNull = "func" },
         { .nullable = "extern", .nonNull = "extern" },
@@ -48,6 +49,12 @@ namespace
         { .nullable = "nullextern", .nonNull = "noextern" },
         { .nullable = "nullexn", .nonNull = "noexn" },
         { .nullable = "", .nonNull = "" },
+        { .nullable = "any", .nonNull = "any" },
+        { .nullable = "eq", .nonNull = "eq" },
+        { .nullable = "i31", .nonNull = "i31" },
+        { .nullable = "struct", .nonNull = "struct" },
+        { .nullable = "array", .nonNull = "array" },
+        { .nullable = "null", .nonNull = "none" },
     });
 
     static_assert(AbstractHeapWords.size() == static_cast<std::size_t>(AbstractHeapType::Concrete),
@@ -119,17 +126,15 @@ namespace
     class ModuleTypeReader
     {
       public:
-        ModuleTypeReader(types::TypeArena& arena, std::span<isoline::binary::FuncType const> section):
+        ModuleTypeReader(types::TypeArena& arena, std::span<isoline::binary::SubType const> section):
             _arena { arena }
         {
             _scope.reserve(section.size());
-            for (auto type: section)
-            {
-                for (auto* list: { &type.params, &type.results })
-                    for (auto& entry: *list)
-                        entry = rewrite(entry);
-                _scope.push_back(_arena.intern(std::move(type)));
-            }
+            for (auto const& type: section)
+                _scope.push_back(_arena.intern(isoline::binary::mapTypeIndices(type, [this](uint32_t index) {
+                    Require(index < _scope.size()); // a validated module names its own types
+                    return _scope[index].value;
+                })));
         }
 
         /// @p value with a concrete reference to the section rewritten to the arena's canonical id.
@@ -180,12 +185,23 @@ namespace
 
     /// The extern type an api description names, in its module's section indices.
     [[nodiscard]] isoline::validate::CoreExternType externTypeOf(
-        isoline::api::ExternType const& type, std::span<isoline::binary::FuncType const> section)
+        isoline::api::ExternType const& type, std::span<isoline::binary::SubType const> section)
     {
         using isoline::binary::ExternKind;
         using isoline::validate::CoreExternType;
+        // A description's function type lies inside one SubType of the section: the last one that does not
+        // start after it, found in O(log n) as the section is an array.
         auto const indexOf = [&](isoline::binary::FuncType const* function) {
-            return static_cast<uint32_t>(function - section.data());
+            auto const after =
+                std::ranges::partition_point(section, [function](isoline::binary::SubType const& entry) {
+                    return !std::less<void const*> {}(static_cast<void const*>(function),
+                                                      static_cast<void const*>(&entry));
+                });
+            Require(after != section.begin());
+            auto const index = static_cast<uint32_t>(after - section.begin() - 1);
+            Require(isoline::binary::asFuncType(section[index])
+                    == function); // it points into its module's section
+            return index;
         };
         return std::visit(
             core::Overloaded {

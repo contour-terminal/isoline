@@ -282,6 +282,16 @@ void normalizeAnchorOutOfRange()
                  normalized.customs.size());
 }
 
+/// The function type of a struct type: Module::funcType() requires a func type at the index, and a
+/// struct's has none (Module.funcTypeOfStructIsRefused).
+void moduleFuncTypeOfStruct()
+{
+    auto module = isoline::binary::Module {};
+    module.types.push_back(isoline::binary::SubType { .composite = isoline::binary::StructType {} });
+    auto const& type = module.funcType(0);
+    std::println("binary::Module::funcType() of a struct type returned ({} params)", type.params.size());
+}
+
 /// Store::define() of no host function (api/Store.cpp).
 void storeDefineNullFunction()
 {

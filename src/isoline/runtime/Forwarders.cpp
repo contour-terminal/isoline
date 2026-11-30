@@ -63,7 +63,7 @@ std::optional<Forwarder> forwarderOf(binary::Module const& module, uint32_t code
     ISOLINE_PRECONDITION(codeIndex < module.code.size() && codeIndex < module.functions.size());
     auto const& function = module.code[codeIndex];
     auto const& body = function.body;
-    auto const parameters = module.types[module.functions[codeIndex]].params.size();
+    auto const parameters = module.funcType(module.functions[codeIndex]).params.size();
     // local.get per parameter, the element's constant, call_indirect, end.
     if (function.localCount != 0 || body.size() != parameters + 3)
         return std::nullopt;

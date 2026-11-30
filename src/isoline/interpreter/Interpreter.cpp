@@ -1221,7 +1221,7 @@ class Invocation final: public runtime::IExceptionRoots
     [[nodiscard]] static std::size_t localCountOf(Frame const& frame)
     {
         auto const& source = sourceOf(frame);
-        auto count = std::size_t { frame.instance->module->types[source.typeIndex].params.size() };
+        auto count = std::size_t { frame.instance->module->funcType(source.typeIndex).params.size() };
         for (auto const& run: source.locals)
             count += run.count;
         return count;
@@ -1241,7 +1241,7 @@ class Invocation final: public runtime::IExceptionRoots
     {
         auto const& source = sourceOf(frame);
         auto const* slots =
-            appendRoots(frame.instance->module->types[source.typeIndex].params, frame.fp, opaque);
+            appendRoots(frame.instance->module->funcType(source.typeIndex).params, frame.fp, opaque);
         for (auto const& run: source.locals)
         {
             auto const width = slotWidth(slotClassOf(run.type));
@@ -1290,7 +1290,7 @@ class Invocation final: public runtime::IExceptionRoots
     void appendOperands(Frame const& frame, SiteRecord const& site, uint64_t& opaque) const
     {
         auto const& function = *frame.function;
-        auto const& types = frame.instance->module->types;
+        auto const& module = *frame.instance->module;
         for (auto index = site.operands; index != NoNode; index = function.operands[index].parent)
         {
             auto const& node = function.operands[index];
@@ -1307,12 +1307,12 @@ class Invocation final: public runtime::IExceptionRoots
                     appendRoot(type, std::span { &function.constants[node.source], 1 }, opaque);
                     break;
                 case OperandNodeKind::Results:
-                    appendRoots(std::span { types[node.typeOrSignature].results }.first(node.count),
+                    appendRoots(std::span { module.funcType(node.typeOrSignature).results }.first(node.count),
                                 frame.fp + node.source,
                                 opaque);
                     break;
                 case OperandNodeKind::Params:
-                    appendRoots(std::span { types[node.typeOrSignature].params }.first(node.count),
+                    appendRoots(std::span { module.funcType(node.typeOrSignature).params }.first(node.count),
                                 frame.fp + node.source,
                                 opaque);
                     break;

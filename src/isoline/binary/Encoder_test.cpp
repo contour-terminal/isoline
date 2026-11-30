@@ -51,6 +51,7 @@ using isoline::binary::Module;
 using isoline::binary::Opcode;
 using isoline::binary::SectionAnchor;
 using isoline::binary::SegmentMode;
+using isoline::binary::SubType;
 using isoline::binary::testing::ModuleBuilder;
 using isoline::binary::testing::opcodeRowModules;
 using isoline::binary::testing::sameModule;
@@ -81,7 +82,8 @@ std::vector<std::byte> readFile(std::filesystem::path const& path)
 Module oneFunction(std::vector<isoline::binary::ValueType> params, std::vector<Instruction> body)
 {
     auto module = Module {};
-    module.types.push_back(FuncType { .params = std::move(params), .results = {} });
+    module.types.push_back(SubType { .composite = FuncType { .params = std::move(params), .results = {} } });
+    module.recursionGroups.push_back(isoline::binary::RecursionGroup { .first = 0, .count = 1 });
     module.functions.push_back(0);
     auto function = Function {};
     function.body = std::move(body);

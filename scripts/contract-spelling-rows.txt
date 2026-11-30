@@ -15,6 +15,7 @@ api/Store.cpp | Store::Store | 2 | calls a function that may throw
 binary/Encoder.cpp | writeHeapType | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/Encoder.cpp | writeValueType | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/Encoder.cpp | writeLimits | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+binary/Encoder.cpp | ModuleEncoder::typeSection | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/Encoder.cpp | ModuleEncoder::encodeCode | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/Encoder.cpp | ModuleEncoder::writeFunction | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/Encoder.cpp | ModuleEncoder::branchHintsOnly | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -123,6 +124,7 @@ component/types/TypeArena.cpp | TypeArena::intern | 3 | allocates (std::bad_allo
 component/types/TypeArena.cpp | TypeArena::add | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/types/TypeArena.cpp | TypeArena::substituteNamed | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/validate/CoreTypes.cpp | ModuleTypeReader::rewrite | 1 | a throwing interface
+component/validate/CoreTypes.cpp | externTypeOf | 2 | a throwing interface
 component/validate/CoreTypes.cpp | ModuleTypeReader::canonical | 1 | a throwing interface
 component/validate/Subtyping.cpp | TypeRelation::advance | 1 | a throwing interface
 component/validate/Subtyping.cpp | TypeRelation::context | 1 | a throwing interface

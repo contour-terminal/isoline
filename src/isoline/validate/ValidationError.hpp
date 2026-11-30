@@ -266,6 +266,12 @@ inline constexpr auto AbstractHeapTypeNames = std::to_array<std::string_view>({
     "noextern",
     "noexn",
     "something", // valid.ml's spelling of bot
+    "any",
+    "eq",
+    "i31",
+    "struct",
+    "array",
+    "none",
     "",
 });
 

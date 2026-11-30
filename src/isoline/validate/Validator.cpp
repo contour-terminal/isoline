@@ -308,7 +308,7 @@ namespace
 
         [[nodiscard]] FuncType const& functionType(uint32_t function) const
         {
-            return module.types[functionTypes[function]];
+            return module.funcType(functionTypes[function]);
         }
 
         [[nodiscard]] std::expected<TableType const*, Fault> table(uint32_t index) const
@@ -340,14 +340,14 @@ namespace
         {
             if (index >= tagTypes.size())
                 return failNaming(ValidationErrorCode::UnknownTag, index);
-            return &module.types[tagTypes[index]];
+            return &module.funcType(tagTypes[index]);
         }
 
         /// Checks a tag's type: a known function type without results.
         [[nodiscard]] Check tagType(uint32_t typeIndex) const
         {
             return type(typeIndex).and_then([&] {
-                return check(module.types[typeIndex].results.empty(),
+                return check(module.funcType(typeIndex).results.empty(),
                              ValidationErrorCode::NonEmptyTagResultType);
             });
         }
@@ -830,7 +830,7 @@ namespace
                 case binary::BlockType::Kind::TypeIndex: break; // checked below the switch
             }
             return _context.type(instruction.a).transform([&] {
-                auto const& type = _context.module.types[instruction.a];
+                auto const& type = _context.module.funcType(instruction.a);
                 return BlockSignature { .params = type.params, .results = type.results };
             });
         }
@@ -1036,7 +1036,7 @@ namespace
                 case Opcode::CallIndirect:
                     return indirectTable(instruction).and_then([&](TableType const* table) {
                         return pop(addressOf(table)).and_then([&](Operand const&) {
-                            return call(_context.module.types[instruction.a]);
+                            return call(_context.module.funcType(instruction.a));
                         });
                     });
 
@@ -1044,7 +1044,8 @@ namespace
                     return _context.type(instruction.a)
                         .and_then(
                             [&] { return pop(binary::concreteRef(instruction.a, binary::Nullable::Yes)); })
-                        .and_then([&](Operand const&) { return call(_context.module.types[instruction.a]); });
+                        .and_then(
+                            [&](Operand const&) { return call(_context.module.funcType(instruction.a)); });
 
                 // The tail forms, as valid.ml: what a call checks of its immediates, then the callee's
                 // results against the function's, then the call's operands popped, and the stack
@@ -1055,12 +1056,12 @@ namespace
                     });
                 case Opcode::ReturnCallIndirect:
                     return indirectTable(instruction).and_then([&](TableType const* table) {
-                        return tailCall(body, _context.module.types[instruction.a], addressOf(table));
+                        return tailCall(body, _context.module.funcType(instruction.a), addressOf(table));
                     });
                 case Opcode::ReturnCallRef:
                     return _context.type(instruction.a).and_then([&] {
                         return tailCall(body,
-                                        _context.module.types[instruction.a],
+                                        _context.module.funcType(instruction.a),
                                         binary::concreteRef(instruction.a, binary::Nullable::Yes));
                     });
 
@@ -1434,8 +1435,10 @@ namespace
         /// groups must, then finds every type's canonical id.
         [[nodiscard]] std::expected<void, ValidationError> checkTypeSection()
         {
-            for (auto const [index, type]: core::views::enumerate(module().types))
+            for (auto const index:
+                 std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(module().types.size())))
             {
+                auto const& type = module().funcType(index);
                 auto const before = [index](std::span<ValueType const> types) -> Check {
                     for (auto const& valueType: types)
                         if (auto const result = checkTypeIndex(valueType, index); !result)
@@ -1521,8 +1524,10 @@ namespace
             // Before multi-value, a function returns at most one value; with it the types are not scanned.
             if (_context.features.has(Feature::MultiValue))
                 return {};
-            if (std::ranges::all_of(module().types,
-                                    [](FuncType const& type) { return type.results.size() <= 1; }))
+            if (std::ranges::all_of(module().types, [](binary::SubType const& type) {
+                    auto const* const function = binary::asFuncType(type);
+                    return function == nullptr || function->results.size() <= 1;
+                }))
                 return {};
             return moduleError(
                 failDisabled(ValidationErrorCode::InvalidResultArity, Feature::MultiValue).error());

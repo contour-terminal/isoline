@@ -448,7 +448,7 @@ namespace
         _input { input },
         _module { input.module.module() },
         _code { _module.code[input.codeIndex] },
-        _type { _module.types[_module.functions[input.codeIndex]] },
+        _type { _module.funcType(_module.functions[input.codeIndex]) },
         _body { _code.body },
         _assignments { assignments },
         _functionIndex { input.index.importedFunctionCount() + input.codeIndex },
@@ -757,7 +757,7 @@ namespace
     Translation::Outcome Translation::call(binary::Instruction const& instruction)
     {
         auto const callee = instruction.a;
-        auto const& type = _module.types[_input.index.functionType(callee)];
+        auto const& type = _module.funcType(_input.index.functionType(callee));
         if (auto typed = calleeTypes(type); !typed)
             return typed;
         if (auto reserved = reserve(type.params.size() + type.results.size(), 0); !reserved)
@@ -961,7 +961,7 @@ namespace
         // the store's rows), its type (IndirectCallTypeMismatch). Both element traps name the index.
         auto const typeIndex = instruction.a;
         auto const table = instruction.b;
-        auto const& type = _module.types[typeIndex];
+        auto const& type = _module.funcType(typeIndex);
         if (auto typed = calleeTypes(type); !typed)
             return typed;
         if (auto checked = checkTables(instruction); !checked)
@@ -1071,8 +1071,8 @@ namespace
             case binary::BlockType::Kind::Empty: break;
             case binary::BlockType::Kind::Value: results = std::span { &instruction.type, 1 }; break;
             case binary::BlockType::Kind::TypeIndex:
-                params = _module.types[blockType.typeIndex].params;
-                results = _module.types[blockType.typeIndex].results;
+                params = _module.funcType(blockType.typeIndex).params;
+                results = _module.funcType(blockType.typeIndex).results;
                 break;
         }
         auto condition = std::optional<ValueId> {};

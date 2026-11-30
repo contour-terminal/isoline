@@ -36,8 +36,14 @@ namespace
     constexpr auto CHeapsWithout = std::to_array<std::meta::info>({ ^^ISOLINE_HEAP_NOT_REFERENCE });
 
     /// The C++ heaps no row holds: the validator's bottom heap, which no module declares, has no C form
-    /// (HeapRows).
-    constexpr auto HeapsWithout = std::to_array<std::meta::info>({ ^^binary::AbstractHeapType::Bot });
+    /// (HeapRows); nor, until the C API gains GC's rows, do GC's heaps.
+    constexpr auto HeapsWithout = std::to_array<std::meta::info>({ ^^binary::AbstractHeapType::Bot,
+                                                                   ^^binary::AbstractHeapType::Any,
+                                                                   ^^binary::AbstractHeapType::Eq,
+                                                                   ^^binary::AbstractHeapType::I31,
+                                                                   ^^binary::AbstractHeapType::Struct,
+                                                                   ^^binary::AbstractHeapType::Array,
+                                                                   ^^binary::AbstractHeapType::None });
 
     /// The error codes that name another code: ISOLINE_ERROR_LAST, the last code, by which a caller bounds
     /// a table of its own.

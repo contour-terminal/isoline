@@ -177,8 +177,10 @@ namespace
             auto const canonical = binary::canonicalTypeIds(module().types);
             auto next = _store.typeCount();
             _types.reserve(module().types.size());
-            for (auto const [index, type]: core::views::enumerate(module().types))
+            for (auto const index:
+                 std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(module().types.size())))
             {
+                auto const& type = module().funcType(index);
                 if (canonical[index] != index)
                     _types.push_back(_types[canonical[index]]);
                 else if (auto const found = _store.findType(storeForm(type)))
@@ -195,10 +197,11 @@ namespace
         /// TypeId resolveTypes() found for it.
         void internTypes()
         {
-            for (auto const [index, type]: core::views::enumerate(module().types))
+            for (auto const index:
+                 std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(module().types.size())))
             {
                 // Interned outside the check: a check only reads.
-                auto const interned = _store.internType(storeForm(type));
+                auto const interned = _store.internType(storeForm(module().funcType(index)));
                 Require(interned == _types[index]);
             }
         }

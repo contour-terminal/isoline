@@ -37,8 +37,8 @@ struct CompilerFeatureRow
 };
 
 /// Every Feature's support by the compiler, in enumerator order. The deferred ones are P5b's
-/// ("compiler language completion"); the api refuses to construct a compiled engine whose FeatureSet
-/// is not within compiledFeatures().
+/// ("compiler language completion"), but garbage collection, P20b's; the api refuses to construct a compiled
+/// engine whose FeatureSet is not within compiledFeatures().
 inline constexpr auto CompilerFeatureTable = std::to_array<CompilerFeatureRow>({
     { .feature = Feature::SignExtension, .support = CompilerSupport::Compiled, .plan = "P5" },
     { .feature = Feature::NonTrappingFloatToInt, .support = CompilerSupport::Compiled, .plan = "P5" },
@@ -58,6 +58,7 @@ inline constexpr auto CompilerFeatureTable = std::to_array<CompilerFeatureRow>({
     { .feature = Feature::WideArithmetic, .support = CompilerSupport::Deferred, .plan = "P5b" },
     { .feature = Feature::CompactImports, .support = CompilerSupport::Compiled, .plan = "P5" },
     { .feature = Feature::CustomPageSizes, .support = CompilerSupport::Compiled, .plan = "P5" },
+    { .feature = Feature::GarbageCollection, .support = CompilerSupport::Deferred, .plan = "P20b" },
 });
 
 static_assert(

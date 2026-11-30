@@ -242,7 +242,9 @@ std::expected<void, UnsupportedImport> checkImports(binary::Module const& module
         switch (import.kind)
         {
             case binary::ExternKind::Func:
-            case binary::ExternKind::Tag: unsupported = isUnsupported(module.types[import.typeIndex]); break;
+            case binary::ExternKind::Tag:
+                unsupported = isUnsupported(module.funcType(import.typeIndex));
+                break;
             case binary::ExternKind::Table: unsupported = isUnsupported(import.table.element); break;
             case binary::ExternKind::Global: unsupported = isUnsupported(import.global.type); break;
             case binary::ExternKind::Memory: break;
@@ -269,7 +271,7 @@ std::expected<std::vector<runtime::ExternValue>, ImportRefusal> RecordingHost::b
         switch (import.kind)
         {
             case binary::ExternKind::Func: {
-                auto const& type = module.types[import.typeIndex];
+                auto const& type = module.funcType(import.typeIndex);
                 auto const function =
                     store.addHostFunction(type, recordingFunction(index, type, reentryOf(import.name), _log));
                 if (!function)
@@ -300,7 +302,7 @@ std::expected<std::vector<runtime::ExternValue>, ImportRefusal> RecordingHost::b
                                           derivedValue(import.global.type, combine(DigestBasis, index)));
                 break;
             case binary::ExternKind::Tag: {
-                auto const tag = store.addTag(store.internType(module.types[import.typeIndex]));
+                auto const tag = store.addTag(store.internType(module.funcType(import.typeIndex)));
                 if (!tag)
                     return std::unexpected { ImportRefusal { tag.error() } };
                 address = *tag;

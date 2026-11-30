@@ -332,7 +332,7 @@ std::vector<OracleComparison> compareWithOracle(WasmtimeOracle const& oracle,
     {
         if (entry.kind != binary::ExternKind::Func)
             continue;
-        auto const& type = decoded.types[decoded.functions[entry.index]];
+        auto const& type = decoded.funcType(decoded.functions[entry.index]);
         if (!isOracleEligible(decoded, type))
             continue;
         auto& comparison = comparisons.emplace_back(OracleComparison { .exportName = entry.name,

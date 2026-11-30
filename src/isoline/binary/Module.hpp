@@ -380,21 +380,22 @@ struct CustomSection
 /// A decoded module: every section's contents, in index-space order.
 struct Module
 {
-    std::vector<FuncType> types;            ///< The type section.
-    std::vector<Import> imports;            ///< The import section.
-    std::vector<std::string> importModules; ///< The import entries' module names (Import::moduleIndex).
-    std::vector<uint32_t> functions;        ///< The function section: the type index per defined function.
-    std::vector<Table> tables;              ///< The table section: defined tables.
-    std::vector<MemoryType> memories;       ///< The memory section: defined memories.
-    std::vector<Tag> tags;                  ///< The tag section: defined tags.
-    std::vector<Global> globals;            ///< The global section: defined globals.
-    std::vector<Export> exports;            ///< The export section.
-    std::optional<uint32_t> start;          ///< The start section: the start function's index, if any.
-    std::vector<ElementSegment> elements;   ///< The element section.
-    std::optional<uint32_t> dataCount;      ///< The data count section, if present.
-    std::vector<Function> code;             ///< The code section: one entry per defined function.
-    std::vector<DataSegment> data;          ///< The data section.
-    std::vector<CustomSection> customs;     ///< Every custom section, in module order.
+    std::vector<SubType> types; ///< The type section, every recursion group's types in order.
+    std::vector<RecursionGroup> recursionGroups; ///< The type section's recursion groups, in order.
+    std::vector<Import> imports;                 ///< The import section.
+    std::vector<std::string> importModules;      ///< The import entries' module names (Import::moduleIndex).
+    std::vector<uint32_t> functions;      ///< The function section: the type index per defined function.
+    std::vector<Table> tables;            ///< The table section: defined tables.
+    std::vector<MemoryType> memories;     ///< The memory section: defined memories.
+    std::vector<Tag> tags;                ///< The tag section: defined tags.
+    std::vector<Global> globals;          ///< The global section: defined globals.
+    std::vector<Export> exports;          ///< The export section.
+    std::optional<uint32_t> start;        ///< The start section: the start function's index, if any.
+    std::vector<ElementSegment> elements; ///< The element section.
+    std::optional<uint32_t> dataCount;    ///< The data count section, if present.
+    std::vector<Function> code;           ///< The code section: one entry per defined function.
+    std::vector<DataSegment> data;        ///< The data section.
+    std::vector<CustomSection> customs;   ///< Every custom section, in module order.
 
     /// The 16 immediate bytes of every v128.const and i8x16.shuffle, in the order the decoder read
     /// them, constant expressions included; such an instruction's Instruction::a indexes this.
@@ -407,6 +408,19 @@ struct Module
 
     /// The custom sections the decoder interpreted and refused; none of them fails the module.
     std::vector<CustomSectionError> customErrors;
+
+    /// The function type at @p index of the type section.
+    ///
+    /// Precondition (checked): @p index is below the type count, and the type there is a function
+    /// type, as validation guarantees wherever a function type is required.
+    /// @param index The type index.
+    /// @return Its function type; valid as long as the module's types.
+    [[nodiscard]] FuncType const& funcType(uint32_t index) const noexcept
+    {
+        Require(index < types.size());
+        Require(asFuncType(types[index]) != nullptr);
+        return *asFuncType(types[index]);
+    }
 
     /// How many imports of @p kind the module has; they precede the defined entities of that kind
     /// in its index space.

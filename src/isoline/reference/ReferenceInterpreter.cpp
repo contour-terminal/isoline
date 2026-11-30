@@ -462,7 +462,7 @@ namespace
                 case binary::BlockType::Kind::Value: return { .params = 0, .results = 1 };
                 case binary::BlockType::Kind::TypeIndex: break;
             }
-            auto const& type = instance().module->types.at(instruction.a);
+            auto const& type = instance().module->funcType(instruction.a);
             return { .params = static_cast<uint32_t>(type.params.size()),
                      .results = static_cast<uint32_t>(type.results.size()) };
         }

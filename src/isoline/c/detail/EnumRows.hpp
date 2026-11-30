@@ -66,7 +66,8 @@ struct HeapRow
 };
 
 /// The heaps a value type of the C API may have: every heap a module declares. The validator's bottom heap
-/// (AbstractHeapType::Bot), which no module may declare, has no row, and so no C form.
+/// (AbstractHeapType::Bot), which no module may declare, has no row, and so no C form; nor, until the C
+/// API gains GC's rows, do GC's heaps, which no module declares before GC decodes.
 inline constexpr auto HeapRows = std::to_array<HeapRow>({
     { binary::AbstractHeapType::Func, ISOLINE_HEAP_FUNC, binary::AbstractHeapType::Func },
     { binary::AbstractHeapType::Extern, ISOLINE_HEAP_EXTERN, binary::AbstractHeapType::Extern },

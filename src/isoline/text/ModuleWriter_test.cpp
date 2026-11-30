@@ -17,6 +17,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/Features.hpp>
@@ -58,6 +59,7 @@ using isoline::binary::NameSectionName;
 using isoline::binary::Opcode;
 using isoline::binary::SectionAnchor;
 using isoline::binary::SegmentMode;
+using isoline::binary::SubType;
 using isoline::binary::testing::ModuleBuilder;
 using isoline::binary::testing::opcodeRowModules;
 using isoline::text::compileText;
@@ -158,7 +160,7 @@ Function functionOf(std::vector<Instruction> body)
 Module oneFunction(std::vector<Instruction> body)
 {
     auto module = Module {};
-    module.types.push_back(FuncType {});
+    module.types.push_back(SubType { .composite = FuncType {} });
     module.functions.push_back(0);
     body.push_back(Instruction { .opcode = Opcode::End });
     module.code.push_back(functionOf(std::move(body)));
@@ -336,7 +338,7 @@ TEST_CASE("ModuleWriter.awkwardNamesRoundTrip")
     // Two functions named "f", a name with a space, the empty name and one with a quote: none is a plain
     // identifier but the first, so the text holds `$f`, `$"a b"`, `$"q\""` and `(@name …)` for the others.
     auto module = Module {};
-    module.types.push_back(FuncType {});
+    module.types.push_back(SubType { .composite = FuncType {} });
     for ([[maybe_unused]] auto const index: std::views::iota(0, 5))
     {
         module.functions.push_back(0);
@@ -491,7 +493,7 @@ TEST_CASE("ModuleWriter.unsynthesizableSectionsStayRaw")
     // An if on local 0 of a function of one i32 param: the hint section's function 0 at offset 3, the
     // if after the locals declaration (one byte) and its local.get (two).
     auto hinted = Module {};
-    hinted.types.push_back(FuncType { .params = { I32 }, .results = {} });
+    hinted.types.push_back(SubType { .composite = FuncType { .params = { I32 }, .results = {} } });
     hinted.functions.push_back(0);
     hinted.code.push_back(functionOf({ Instruction { .opcode = Opcode::LocalGet },
                                        Instruction { .opcode = Opcode::If },
@@ -673,7 +675,7 @@ TEST_CASE("ModuleWriter.namesAcrossScopes")
     SECTION("duplicate local names: a parameter and a local, two locals")
     {
         auto module = oneFunction({});
-        module.types.front().params = { I32 };
+        std::get<FuncType>(module.types.front().composite).params = { I32 };
         module.code.front().locals.push_back(LocalRun { .count = 2, .type = I32 });
         module.code.front().localCount = 2;
         auto names = NameSection {};

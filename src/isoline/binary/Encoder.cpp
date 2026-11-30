@@ -665,10 +665,12 @@ namespace
 
     void ModuleEncoder::typeSection(Bytes& out) const
     {
-        writeVector(out, std::span { _module.types }, [&](FuncType const& type) {
+        writeVector(out, std::span { _module.types }, [&](SubType const& entry) {
+            auto const* const type = asFuncType(entry);
+            Require(type != nullptr);
             writeByte(out, FuncTypeForm);
-            writeValueTypes(out, type.params);
-            writeValueTypes(out, type.results);
+            writeValueTypes(out, type->params);
+            writeValueTypes(out, type->results);
         });
     }
 

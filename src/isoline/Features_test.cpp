@@ -141,3 +141,32 @@ TEST_CASE("Features.withPrerequisitesClosesTheSet")
     CHECK(FeatureSet::wasm3().withPrerequisites() == FeatureSet::wasm3());
     STATIC_CHECK(FeatureSet::none().with(Feature::RelaxedSimd).withPrerequisites().has(Feature::Simd));
 }
+
+TEST_CASE("Features.garbageCollectionNeedsTypedReferences")
+{
+    using isoline::Feature;
+    using isoline::FeatureSet;
+    CHECK(isoline::featureRow(Feature::GarbageCollection).name == "gc");
+    CHECK(isoline::featureRow(Feature::GarbageCollection).prerequisites
+          == FeatureSet::none().with(Feature::ReferenceTypes).with(Feature::TypedFunctionReferences));
+    auto const unclosed = FeatureSet::wasm3().without(Feature::TypedFunctionReferences);
+    auto const checked = unclosed.checkPrerequisites();
+    REQUIRE_FALSE(checked.has_value());
+    CHECK(checked.error().feature == Feature::GarbageCollection);
+    CHECK(checked.error().prerequisite == Feature::TypedFunctionReferences);
+    CHECK(FeatureSet::none()
+              .with(Feature::GarbageCollection)
+              .withPrerequisites()
+              .checkPrerequisites()
+              .has_value());
+}
+
+TEST_CASE("Features.wasm3IncludesGarbageCollection")
+{
+    using isoline::Feature;
+    using isoline::FeatureSet;
+    CHECK(isoline::featureRow(Feature::GarbageCollection).standard == isoline::Standard::Wasm3);
+    CHECK(FeatureSet::wasm3().has(Feature::GarbageCollection));
+    CHECK_FALSE(FeatureSet::wasm2().has(Feature::GarbageCollection));
+    STATIC_CHECK(FeatureSet::wasm3().has(Feature::GarbageCollection));
+}

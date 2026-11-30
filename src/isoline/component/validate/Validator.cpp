@@ -1687,6 +1687,12 @@ namespace
             case AbstractHeapType::NoExn: return coreGate(CoreFeatureGate::ExceptionReference, position);
             case AbstractHeapType::NoFunc:
             case AbstractHeapType::NoExtern: return coreGate(CoreFeatureGate::BottomReference, position);
+            case AbstractHeapType::Any:
+            case AbstractHeapType::Eq:
+            case AbstractHeapType::I31:
+            case AbstractHeapType::Struct:
+            case AbstractHeapType::Array:
+            case AbstractHeapType::None: return coreGate(CoreFeatureGate::GcReference, position);
             case AbstractHeapType::Bot: return {}; // uncovered(bottom-heap)
         }
         return {}; // uncovered(exhaustive-switch)

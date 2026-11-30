@@ -144,7 +144,7 @@ constexpr auto ContourFeatureNames = std::to_array<ContourFeatureName>({
     { .contourName = "mutable-globals", .side = IsolineSide::Baseline },
     { .contourName = "multi-value", .side = IsolineSide::Switch, .feature = Feature::MultiValue },
     { .contourName = "reference-types", .side = IsolineSide::Switch, .feature = Feature::ReferenceTypes },
-    { .contourName = "gc", .side = IsolineSide::Absent }, // Isoline's GC cut
+    { .contourName = "gc", .side = IsolineSide::Switch, .feature = Feature::GarbageCollection },
     { .contourName = "exceptions", .side = IsolineSide::Switch, .feature = Feature::ExceptionHandling },
     { .contourName = "threads", .side = IsolineSide::Absent }, // no shared memory
     { .contourName = "memory64", .side = IsolineSide::Switch, .feature = Feature::Memory64 },

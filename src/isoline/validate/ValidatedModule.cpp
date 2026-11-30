@@ -37,7 +37,7 @@ namespace
         {
             auto const& function = module.code[index];
             auto const& frame = shape.functions[index];
-            costs.push_back(uint64_t { module.types.at(function.typeIndex).params.size() }
+            costs.push_back(uint64_t { module.funcType(function.typeIndex).params.size() }
                             + function.localCount + frame.maxOperands + frame.maxLabels + 1);
         }
         return costs;

@@ -781,29 +781,36 @@ class TypeArena
     [[nodiscard]] std::expected<InstanceTypeId, TypeLimitError> substitutedInstance(
         std::vector<NamedExtern> exports, ResourceSubstitution const& substitution);
 
-    /// Interns a core function type of the arena's canonical space: a structurally equal one already
-    /// held is returned instead of a new one, so equal ids are exactly equivalent types.
+    /// Interns a core type of the arena's canonical space: a structurally equal one already held is
+    /// returned instead of a new one, so equal ids are exactly equivalent types.
     ///
     /// Precondition (checked): every concrete type index in @p type is a CoreFunctionTypeId value the
     /// arena returned, as a section's types rewritten in order are.
+    /// @param type The type, its concrete references in the arena's ids.
+    /// @return Its id.
+    /// @throws std::bad_alloc When the type cannot be stored.
+    [[nodiscard]] CoreFunctionTypeId intern(isoline::binary::SubType type);
+
+    /// Interns a core function type as a final one with no supertype, alone in its recursion group, as
+    /// intern(SubType) does.
     /// @param type The function type, its concrete references in the arena's ids.
     /// @return Its id.
     /// @throws std::bad_alloc When the type cannot be stored.
     [[nodiscard]] CoreFunctionTypeId intern(isoline::binary::FuncType type);
 
     /// A core function type of the arena.
-    /// @param id An id the arena returned (checked).
+    /// @param id An id the arena returned for a function type (checked).
     /// @return Its type, concrete references in the arena's ids.
     [[nodiscard]] isoline::binary::FuncType const& operator[](CoreFunctionTypeId id) const noexcept;
 
-    /// The number of core function types the arena holds.
+    /// The number of core types the arena holds.
     /// @return The count.
     [[nodiscard]] std::size_t coreFunctionTypeCount() const noexcept { return _coreFunctions.size(); }
 
-    /// The core function types the arena holds, by id: a type section, each concrete reference to an
-    /// earlier type, as binary::jointCanonicalTypeIds() reads one.
+    /// The core types the arena holds, by id: a type section, each concrete reference to an earlier
+    /// type, as binary::jointCanonicalTypeIds() reads one.
     /// @return The types.
-    [[nodiscard]] std::span<isoline::binary::FuncType const> coreFunctionTypes() const noexcept
+    [[nodiscard]] std::span<isoline::binary::SubType const> coreFunctionTypes() const noexcept
     {
         return _coreFunctions;
     }
@@ -941,8 +948,8 @@ class TypeArena
     std::vector<ComponentTypeInfo> _components;
     std::vector<InstanceTypeInfo> _instances;
     std::vector<ResourceTypeInfo> _resources;
-    std::vector<isoline::binary::FuncType> _coreFunctions;            ///< By CoreFunctionTypeId.
-    std::map<isoline::binary::FuncType, uint32_t> _coreFunctionIndex; ///< Each core function type's id.
+    std::vector<isoline::binary::SubType> _coreFunctions;            ///< By CoreFunctionTypeId.
+    std::map<isoline::binary::SubType, uint32_t> _coreFunctionIndex; ///< Each core type's id.
     std::vector<CoreModuleTypeInfo> _coreModules;
     std::vector<CoreInstanceTypeInfo> _coreInstances;
 };

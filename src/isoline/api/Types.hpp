@@ -113,6 +113,7 @@ using binary::FuncType;
 using binary::GlobalType;
 using binary::Limits;
 using binary::MemoryType;
+using binary::SubType;
 using binary::TableType;
 using binary::ValueKind;
 using binary::ValueType;

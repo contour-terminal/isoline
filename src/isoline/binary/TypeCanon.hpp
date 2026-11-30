@@ -22,7 +22,7 @@ namespace isoline::binary
 /// Precondition (checked): every concrete type index in type i is below i, as validation checks.
 /// @param types The type section.
 /// @return One id per type, in type order; ids[i] <= i.
-[[nodiscard]] std::vector<uint32_t> canonicalTypeIds(std::span<FuncType const> types);
+[[nodiscard]] std::vector<uint32_t> canonicalTypeIds(std::span<SubType const> types);
 
 /// The canonical ids of the types of several type sections in one space, as canonicalTypeIds() finds
 /// them for one: the sections are read as one section of their types in order, each concrete type
@@ -35,7 +35,6 @@ namespace isoline::binary
 /// @param sections The type sections, in the order their ids are counted.
 /// @return One id per type, the sections' types in order; an id is the position of the first type,
 ///         counted across the sections, that is equivalent to it.
-[[nodiscard]] std::vector<uint32_t> jointCanonicalTypeIds(
-    std::span<std::span<FuncType const> const> sections);
+[[nodiscard]] std::vector<uint32_t> jointCanonicalTypeIds(std::span<std::span<SubType const> const> sections);
 
 } // namespace isoline::binary

@@ -16,13 +16,13 @@
 namespace isoline::binary
 {
 
-std::vector<uint32_t> canonicalTypeIds(std::span<FuncType const> types)
+std::vector<uint32_t> canonicalTypeIds(std::span<SubType const> types)
 {
     auto const sections = std::array { types };
     return jointCanonicalTypeIds(sections);
 }
 
-std::vector<uint32_t> jointCanonicalTypeIds(std::span<std::span<FuncType const> const> sections)
+std::vector<uint32_t> jointCanonicalTypeIds(std::span<std::span<SubType const> const> sections)
 {
     auto total = std::size_t { 0 };
     for (auto const& section: sections)
@@ -30,7 +30,7 @@ std::vector<uint32_t> jointCanonicalTypeIds(std::span<std::span<FuncType const> 
     auto ids = std::vector<uint32_t> {};
     ids.reserve(total);
     // Each type rewritten to canonical ids, mapped to the first position it was seen at.
-    auto firstOf = std::map<FuncType, uint32_t> {};
+    auto firstOf = std::map<SubType, uint32_t> {};
     for (auto const& section: sections)
     {
         auto const sectionStart = static_cast<uint32_t>(ids.size());

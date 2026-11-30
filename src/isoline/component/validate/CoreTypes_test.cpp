@@ -182,7 +182,8 @@ TEST_CASE("CoreTypes.moduleExportsOutsideTheirIndexSpace")
     // is the core validator's unknown-index error, never an out-of-range read.
     using isoline::validate::ValidationErrorCode;
     auto module = isoline::binary::Module {};
-    module.types.push_back(FuncType {});
+    module.types.push_back(isoline::binary::SubType {});
+    module.recursionGroups.push_back(isoline::binary::RecursionGroup { .first = 0, .count = 1 });
     module.functions.push_back(0);
     module.tables.push_back(
         isoline::binary::Table { .type = TableType { .element = FuncRef, .limits = Limits {} }, .init = {} });

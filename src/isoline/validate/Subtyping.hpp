@@ -18,6 +18,7 @@ namespace isoline::validate
 enum class HeapRank : uint8_t
 {
     Top,      ///< The hierarchy's top: every heap of the hierarchy is a subtype of it.
+    Abstract, ///< An abstract heap between the top and the bottom: GC's eq, i31, struct and array.
     Defined,  ///< A concrete type: a subtype of the top, and of an equivalent concrete type.
     Bottom,   ///< The hierarchy's bottom: a subtype of every heap of the hierarchy.
     BelowAll, ///< Below every hierarchy (bot): a subtype of every heap of every hierarchy.
@@ -35,12 +36,15 @@ struct HeapRow
     binary::AbstractHeapType bottom; ///< The bottom of its hierarchy: what every engine stores its null as.
 };
 
-/// The heap hierarchies without GC, one row per AbstractHeapType in enumerator order: func with the
-/// concrete (function) types beneath it and nofunc at the bottom, extern over noextern, exn over
-/// noexn; and bot beneath them all, which belongs to none and is its own row's top and bottom. A
-/// concrete type's bottom is its composite kind's, a function's: no other kind of type is defined. A heap is
-/// a subtype of another of its own hierarchy when they are equal, the other is the top, or it is the bottom;
-/// two concrete types when they are equivalent; bot of every heap.
+/// The heap hierarchies, one row per AbstractHeapType in enumerator order: func with the concrete
+/// (function) types beneath it and nofunc at the bottom, extern over noextern, exn over noexn, any
+/// over GC's abstract heaps and none; and bot beneath them all, which belongs to none and is its own
+/// row's top and bottom. A concrete type's bottom is its composite kind's, a function's: no other kind
+/// of type is ranked yet. A heap is a subtype of another of its own hierarchy when they are equal, the other
+/// is the top, or it is the bottom; two concrete types when they are equivalent; bot of every heap. Which
+/// abstract heap of any lies below which (i31, struct and array below eq), and the hierarchy of a concrete
+/// struct or array type, are not rows yet: no module can name them until GC decodes, and until then an
+/// abstract heap is a subtype of itself, any and bot only.
 inline constexpr auto HeapTable = std::to_array<HeapRow>({
     { .kind = binary::AbstractHeapType::Func,
       .top = binary::AbstractHeapType::Func,
@@ -70,6 +74,30 @@ inline constexpr auto HeapTable = std::to_array<HeapRow>({
       .top = binary::AbstractHeapType::Bot,
       .rank = HeapRank::BelowAll,
       .bottom = binary::AbstractHeapType::Bot },
+    { .kind = binary::AbstractHeapType::Any,
+      .top = binary::AbstractHeapType::Any,
+      .rank = HeapRank::Top,
+      .bottom = binary::AbstractHeapType::None },
+    { .kind = binary::AbstractHeapType::Eq,
+      .top = binary::AbstractHeapType::Any,
+      .rank = HeapRank::Abstract,
+      .bottom = binary::AbstractHeapType::None },
+    { .kind = binary::AbstractHeapType::I31,
+      .top = binary::AbstractHeapType::Any,
+      .rank = HeapRank::Abstract,
+      .bottom = binary::AbstractHeapType::None },
+    { .kind = binary::AbstractHeapType::Struct,
+      .top = binary::AbstractHeapType::Any,
+      .rank = HeapRank::Abstract,
+      .bottom = binary::AbstractHeapType::None },
+    { .kind = binary::AbstractHeapType::Array,
+      .top = binary::AbstractHeapType::Any,
+      .rank = HeapRank::Abstract,
+      .bottom = binary::AbstractHeapType::None },
+    { .kind = binary::AbstractHeapType::None,
+      .top = binary::AbstractHeapType::Any,
+      .rank = HeapRank::Bottom,
+      .bottom = binary::AbstractHeapType::None },
     { .kind = binary::AbstractHeapType::Concrete,
       .top = binary::AbstractHeapType::Func,
       .rank = HeapRank::Defined,
@@ -113,7 +141,7 @@ static_assert(bottomsAreBottoms(HeapTable),
     return HeapTable[static_cast<std::size_t>(kind)];
 }
 
-/// The top of the hierarchy @p kind belongs to: func, extern or exn.
+/// The top of the hierarchy @p kind belongs to: func, extern, exn or any.
 ///
 /// Precondition (checked): @p kind is not bot, which belongs to no hierarchy.
 /// @param kind The abstract heap type.

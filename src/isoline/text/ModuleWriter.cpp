@@ -253,7 +253,7 @@ namespace
     {
         if (typeIndex >= module.types.size())
             return std::nullopt;
-        return module.types[typeIndex].params.size();
+        return module.funcType(typeIndex).params.size();
     }
 
     /// How many names an Indirect entry's outer entity may hold, or nullopt when the reader cannot name
@@ -658,8 +658,8 @@ namespace
         {
             put(std::format(" (type {})", typeIndex));
             if (typeIndex < _module.types.size()
-                && names.namesAnyBelow(_module.types[typeIndex].params.size()))
-                putSignature(_module.types[typeIndex], names);
+                && names.namesAnyBelow(_module.funcType(typeIndex).params.size()))
+                putSignature(_module.funcType(typeIndex), names);
         }
 
         void putLimits(Limits const& limits)
@@ -924,7 +924,7 @@ namespace
                 put("(type");
                 put(directName(NameKind::Type, index));
                 put(" (func");
-                putSignature(_module.types[index], innerNames(NameKind::Parameter, index));
+                putSignature(_module.funcType(index), innerNames(NameKind::Parameter, index));
                 put("))\n");
             }
         }
@@ -1022,7 +1022,7 @@ namespace
                 put('\n');
                 auto const typeIndex = _module.functions.at(index);
                 auto const paramCount =
-                    typeIndex < _module.types.size() ? _module.types[typeIndex].params.size() : 0;
+                    typeIndex < _module.types.size() ? _module.funcType(typeIndex).params.size() : 0;
                 writeLocals(function, locals, paramCount, level + 1);
                 writeBody(functionIndex, function, level + 1);
                 startLine(level);

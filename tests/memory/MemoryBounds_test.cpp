@@ -43,6 +43,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/binary/testing/TypeSections.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
@@ -991,10 +992,12 @@ TEST_CASE("TypeMatching.diagonalChainsLinearMemory")
         auto const sub = typeChain(length, FuncType {});
         auto const super = typeChain(length, FuncType { .params = { I32 }, .results = {} });
         auto const budget = FixedBytes + (BytesPerModuleByte * (moduleBytesOf(sub) + moduleBytesOf(super)));
+        auto const subSection = isoline::binary::testing::typeSectionOf(sub);
+        auto const superSection = isoline::binary::testing::typeSectionOf(super);
         auto const scope = AllocationScope {};
         {
             auto const limit = AllocationLimit { budget };
-            auto const matcher = isoline::validate::TypeMatcher { sub, super };
+            auto const matcher = isoline::validate::TypeMatcher { subSection, superSection };
             for (auto const level: std::views::iota(std::size_t { 0 }, length))
                 REQUIRE_FALSE(
                     matcher.matches(static_cast<uint32_t>(length - 1), static_cast<uint32_t>(level)));

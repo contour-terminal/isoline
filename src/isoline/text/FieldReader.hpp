@@ -239,7 +239,7 @@ class FieldReader
     /// @param tree The tree; its source must outlive the reader.
     /// @param limits The caps on reading text.
     FieldReader(SExpressionTree const& tree, TextLimits const& limits):
-        _tree { tree }, _limits { limits }, _types { _module.types }
+        _tree { tree }, _limits { limits }, _types { _module }
     {
     }
 

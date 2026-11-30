@@ -49,6 +49,7 @@ using isoline::binary::NameKind;
 using isoline::binary::NameSection;
 using isoline::binary::Opcode;
 using isoline::binary::SegmentMode;
+using isoline::binary::SubType;
 using isoline::binary::ValueType;
 using isoline::text::compileText;
 using isoline::text::CoreForms;
@@ -99,10 +100,10 @@ std::vector<NameAssoc> const& namesOf(NameSection const& names, NameKind kind)
     return names.direct[static_cast<std::size_t>(kind)];
 }
 
-/// A function type.
-FuncType signature(std::vector<ValueType> params, std::vector<ValueType> results = {})
+/// A function type, as the type section holds it: final, in a recursion group of its own.
+SubType signature(std::vector<ValueType> params, std::vector<ValueType> results = {})
 {
-    return FuncType { .params = std::move(params), .results = std::move(results) };
+    return SubType { .composite = FuncType { .params = std::move(params), .results = std::move(results) } };
 }
 
 /// Whether @p expression is the constant expression `t.const 0`.
@@ -697,7 +698,7 @@ TEST_CASE("ModuleReader.valueTypes")
     auto const module = readModule(R"((type $t (func))
         (func (param i32 i64 f32 f64 v128 funcref externref exnref nullexnref)
               (param (ref $t) (ref null 0) (ref extern) (ref null exn) (ref noexn))))");
-    auto const& params = module.types[1].params;
+    auto const& params = module.funcType(1).params;
     REQUIRE(params.size() == 14);
     CHECK(params[7] == ExnRef);
     CHECK(params[8] == NullExnRef);

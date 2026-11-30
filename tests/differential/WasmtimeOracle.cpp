@@ -228,7 +228,7 @@ namespace
             // Only an import-free module is eligible, so the function index space is the function section.
             if (!module.imports.empty() || entry.index >= module.functions.size())
                 return nullptr;
-            return &module.types[module.functions[entry.index]];
+            return &module.funcType(module.functions[entry.index]);
         }
         return nullptr;
     }

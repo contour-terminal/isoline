@@ -569,7 +569,7 @@ std::expected<uint32_t, TextError> FieldReader::paramCountOf(TypeUse const& use)
         return std::unexpected { TextError { TextErrorCode::UnknownIdentifier,
                                              _tree.positionOf(use.explicitNode),
                                              "type " + std::to_string(use.explicitIndex) } };
-    return static_cast<uint32_t>(_module.types[use.explicitIndex].params.size());
+    return static_cast<uint32_t>(_module.funcType(use.explicitIndex).params.size());
 }
 
 std::expected<uint32_t, TextError> FieldReader::resolve(TypeUse const& use)
@@ -582,7 +582,7 @@ std::expected<uint32_t, TextError> FieldReader::resolve(TypeUse const& use)
         return std::unexpected { TextError { TextErrorCode::UnknownIdentifier,
                                              _tree.positionOf(use.explicitNode),
                                              "type " + std::to_string(use.explicitIndex) } };
-    if (_module.types[use.explicitIndex] != use.inlineType)
+    if (_module.funcType(use.explicitIndex) != use.inlineType)
         return std::unexpected { TextError { TextErrorCode::InlineFunctionType,
                                              _tree.positionOf(use.explicitNode) } };
     return use.explicitIndex;

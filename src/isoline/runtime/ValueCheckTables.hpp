@@ -52,7 +52,8 @@ static_assert(meta::firstMisplacedRow<LastRefKind>(ReferenceTable, &ReferenceRow
 /// Which non-null references of its hierarchy a heap of some rank accepts.
 enum class Acceptance : uint8_t
 {
-    None,           ///< None: the bottom holds no reference but null, and bot belongs to no hierarchy.
+    None,           ///< None: the bottom holds no reference but null, bot belongs to no hierarchy, and
+                    ///< no store holds a GC object yet, which is all GC's abstract heaps hold.
     All,            ///< Every one: the top.
     ByFunctionType, ///< A function's, when the function's TypeId is the heap's: a concrete type, which
                     ///< is a function type, the only kind of type below func.
@@ -68,6 +69,7 @@ struct RankRow
 /// Every HeapRank, one row per enumerator in enumerator order.
 inline constexpr auto RankTable = std::to_array<RankRow>({
     { .rank = validate::HeapRank::Top, .acceptance = Acceptance::All },
+    { .rank = validate::HeapRank::Abstract, .acceptance = Acceptance::None },
     { .rank = validate::HeapRank::Defined, .acceptance = Acceptance::ByFunctionType },
     { .rank = validate::HeapRank::Bottom, .acceptance = Acceptance::None },
     { .rank = validate::HeapRank::BelowAll, .acceptance = Acceptance::None },

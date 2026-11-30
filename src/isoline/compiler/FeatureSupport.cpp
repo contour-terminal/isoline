@@ -208,6 +208,19 @@ namespace
         });
     }
 
+    /// Checks a type of the type section: a final function type that declares no supertype as its value
+    /// types allow; a struct or an array type, or a function type open to subtypes or declaring a supertype
+    /// (whose call_indirect would need the subtype check), needs garbage collection, which P20b compiles.
+    [[nodiscard]] std::expected<void, CompileError> checkSubType(binary::SubType const& type) noexcept
+    {
+        static_assert(!compiledFeatures().has(Feature::GarbageCollection),
+                      "the compiler compiles GC's types once P20b gives it GC");
+        auto const* const function = binary::asFuncType(type);
+        if (function == nullptr || type.supertype || type.finality != binary::Finality::Final)
+            return unsupported(Feature::GarbageCollection, std::nullopt);
+        return checkFunctionType(*function);
+    }
+
     /// Checks an import's own type positions: a table's element, a global's type; a tag is its
     /// position's row. A function's type is the type section's.
     [[nodiscard]] std::expected<void, CompileError> checkImport(binary::Import const& import) noexcept
@@ -278,7 +291,7 @@ std::expected<void, CompileError> checkModule(validate::ValidatedModule const& m
 {
     auto const& decoded = module.module();
     auto function = uint32_t { 0 };
-    return each(decoded.types, checkFunctionType)
+    return each(decoded.types, checkSubType)
         .and_then([&] { return each(decoded.imports, checkImport); })
         .and_then([&] {
             return each(decoded.tables, [](binary::Table const& table) {

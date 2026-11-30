@@ -89,7 +89,7 @@ namespace
         {
             if (entry.kind != binary::ExternKind::Func)
                 continue;
-            auto const& type = module.types[entry.typeIndex];
+            auto const& type = module.funcType(entry.typeIndex);
             values.push_back(static_cast<uint32_t>(std::max(type.params.size(), type.results.size())));
         }
         return values;
@@ -230,7 +230,7 @@ namespace
             adapterAreas.reserve(functionCount);
             for (auto const codeIndex: std::views::iota(uint32_t { 0 }, functionCount))
             {
-                auto const& type = module.types[module.functions[codeIndex]];
+                auto const& type = module.funcType(module.functions[codeIndex]);
                 adapters.push_back(buffer.offset());
                 _target.emitEntryAdapter(type, buffer);
                 adapterAreas.push_back(_target.entryAdapterAreaBytes(type));
@@ -443,7 +443,7 @@ ArtifactShape artifactShapeOf(binary::Module const& module, uint32_t codeIndex) 
 {
     ISOLINE_PRECONDITION(codeIndex < module.code.size() && codeIndex < module.functions.size());
     auto const& function = module.code[codeIndex];
-    auto const& type = module.types[module.functions[codeIndex]];
+    auto const& type = module.funcType(module.functions[codeIndex]);
     return ArtifactShape { .bodyUnits = binary::bodyUnits(function),
                            .locals =
                                uint64_t { function.localCount } + type.params.size() + type.results.size() };

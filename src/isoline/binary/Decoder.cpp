@@ -1371,7 +1371,19 @@ namespace
 
     std::expected<void, DecodeError> ModuleDecoder::typeSection()
     {
-        return readVector(_limits.maxTypes, _module.types, [this](uint32_t) { return readFuncType(); });
+        // Without GC every type is a final function type in a recursion group of its own.
+        return readVector(_limits.maxTypes,
+                          _module.types,
+                          [this](uint32_t) {
+                              return readFuncType().transform(
+                                  [](FuncType type) { return SubType { .composite = std::move(type) }; });
+                          })
+            .transform([this] {
+                _module.recursionGroups.reserve(_module.types.size());
+                for (auto const index:
+                     std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(_module.types.size())))
+                    _module.recursionGroups.push_back(RecursionGroup { .first = index, .count = 1 });
+            });
     }
 
     std::expected<void, DecodeError> ModuleDecoder::importSection()

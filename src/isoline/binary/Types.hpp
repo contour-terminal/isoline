@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <utility>
+#include <variant>
 #include <vector>
 
 namespace isoline::binary
@@ -42,6 +44,12 @@ enum class AbstractHeapType : uint8_t
     /// br_on_non_null take from the polymorphic stack of unreachable code. Only validation produces
     /// it; it is never decoded, and no value has it.
     Bot,
+    Any,      ///< GC's any: the top of the hierarchy of internal references.
+    Eq,       ///< GC's eq: the references ref.eq compares.
+    I31,      ///< GC's i31: unboxed 31-bit scalars.
+    Struct,   ///< GC's struct: every struct type.
+    Array,    ///< GC's array: every array type.
+    None,     ///< GC's none: the bottom of the any hierarchy.
     Concrete, ///< A defined type, named by HeapType::typeIndex.
 };
 
@@ -293,6 +301,119 @@ struct GlobalType
     /// Two global types are equal when their value types and mutability are.
     bool operator==(GlobalType const&) const = default;
 };
+
+/// Whether a field or an array element is stored packed, narrower than any value type.
+enum class PackedType : uint8_t
+{
+    None, ///< Not packed: the storage type is a value type.
+    I8,   ///< An 8-bit integer, read back sign- or zero-extended to an i32.
+    I16,  ///< A 16-bit integer, read back sign- or zero-extended to an i32.
+};
+
+/// The type a struct field or an array element is stored as: a value type, or a packed type.
+struct StorageType
+{
+    PackedType packed = PackedType::None; ///< The packed type, or None for a value type.
+    ValueType value {};                   ///< The value type; unused when packed.
+
+    auto operator<=>(StorageType const&) const = default;
+};
+
+/// A struct field or an array element: its storage type and whether it can be assigned to.
+struct FieldType
+{
+    StorageType storage {};                    ///< What it stores.
+    Mutability mutability = Mutability::Const; ///< Whether struct.set or array.set may assign it.
+
+    auto operator<=>(FieldType const&) const = default;
+};
+
+/// A struct type: its fields, in declaration order.
+struct StructType
+{
+    std::vector<FieldType> fields {}; ///< The fields, in order.
+
+    auto operator<=>(StructType const&) const = default;
+};
+
+/// An array type: the type of its elements.
+struct ArrayType
+{
+    FieldType element {}; ///< The type of every element.
+
+    auto operator<=>(ArrayType const&) const = default;
+};
+
+/// What a type of the type section describes: a function, a struct or an array.
+using CompositeType = std::variant<FuncType, StructType, ArrayType>;
+
+/// Whether a type may be declared a supertype of another.
+enum class Finality : uint8_t
+{
+    Open,  ///< sub without final: other types may name it as their supertype.
+    Final, ///< sub final, or a bare composite type: no type may name it as its supertype.
+};
+
+/// One type of the type section: a composite type, its declared supertype and its finality.
+///
+/// The default is what a type section entry without GC is: a final function type with no supertype.
+struct SubType
+{
+    Finality finality = Finality::Final;  ///< Whether other types may name it as their supertype.
+    std::optional<uint32_t> supertype {}; ///< The type index of its declared supertype, if any.
+    CompositeType composite {};           ///< What the type describes.
+
+    auto operator<=>(SubType const&) const = default;
+};
+
+/// A recursion group of the type section: a run of types that may name each other.
+///
+/// Without GC every type is a group of one.
+struct RecursionGroup
+{
+    uint32_t first = 0; ///< The type index of the group's first type.
+    uint32_t count = 0; ///< How many types the group holds.
+
+    auto operator<=>(RecursionGroup const&) const = default;
+};
+
+/// The function type @p type describes, if it describes one.
+/// @param type A type of the type section.
+/// @return Its function type, or null for a struct or array type.
+[[nodiscard]] inline FuncType const* asFuncType(SubType const& type) noexcept
+{
+    return std::get_if<FuncType>(&type.composite);
+}
+
+/// @p type with its declared supertype and every concrete type index of its composite type replaced
+/// by @p map(index).
+/// @param type A type of the type section.
+/// @param map Maps a type index to the index or id that replaces it.
+/// @return The type, rewritten.
+template <typename Map>
+[[nodiscard]] SubType mapTypeIndices(SubType type, Map const& map)
+{
+    if (type.supertype)
+        type.supertype = map(*type.supertype);
+    auto const mapField = [&](FieldType& field) {
+        if (field.storage.packed == PackedType::None)
+            field.storage.value = mapTypeIndex(field.storage.value, map);
+    };
+    if (auto* const function = std::get_if<FuncType>(&type.composite))
+    {
+        *function = mapTypeIndices(std::move(*function), map);
+    }
+    else if (auto* const structure = std::get_if<StructType>(&type.composite))
+    {
+        for (auto& field: structure->fields)
+            mapField(field);
+    }
+    else
+    {
+        mapField(std::get<ArrayType>(type.composite).element);
+    }
+    return type;
+}
 
 /// What an import or export names.
 enum class ExternKind : uint8_t

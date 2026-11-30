@@ -414,6 +414,7 @@ enum class CoreFeatureGate : uint8_t
     NonNullableReference, ///< A non-nullable func or extern reference.
     ExceptionReference,   ///< An exn or noexn reference.
     BottomReference,      ///< A nofunc or noextern reference.
+    GcReference,          ///< An any, eq, i31, struct, array or none reference.
     MultiValue,           ///< More than one result.
     Table64,              ///< A table of 64-bit addresses.
     Memory64,             ///< A memory of 64-bit addresses.
@@ -431,9 +432,9 @@ struct CoreFeatureGateRow
     std::string_view text; ///< wasmparser's message.
 };
 
-/// Every CoreFeatureGate, in enumerator order. Isoline has no gc feature: nofunc and noextern, which
-/// wasmparser admits only with gc, follow Isoline's core decoder, which admits them with typed function
-/// references.
+/// Every CoreFeatureGate, in enumerator order. nofunc and noextern, which wasmparser admits only with gc,
+/// follow Isoline's core decoder, which admits them with typed function references; the heap types GC
+/// adds need gc.
 inline constexpr auto CoreFeatureGateTable = std::to_array<CoreFeatureGateRow>({
     { .gate = CoreFeatureGate::Simd, .feature = Feature::Simd, .text = "SIMD support is not enabled" },
     { .gate = CoreFeatureGate::ReferenceTypes,
@@ -450,6 +451,9 @@ inline constexpr auto CoreFeatureGateTable = std::to_array<CoreFeatureGateRow>({
       .text = "exception refs not supported without the exception handling feature" },
     { .gate = CoreFeatureGate::BottomReference,
       .feature = Feature::TypedFunctionReferences,
+      .text = "heap types not supported without the gc feature" },
+    { .gate = CoreFeatureGate::GcReference,
+      .feature = Feature::GarbageCollection,
       .text = "heap types not supported without the gc feature" },
     { .gate = CoreFeatureGate::MultiValue,
       .feature = Feature::MultiValue,

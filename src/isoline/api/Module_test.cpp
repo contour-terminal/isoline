@@ -38,6 +38,7 @@ using isoline::binary::I64;
 using isoline::binary::Limits;
 using isoline::binary::MemoryType;
 using isoline::binary::Mutability;
+using isoline::binary::SubType;
 using isoline::binary::TableType;
 using isoline::binary::testing::ModuleBuilder;
 
@@ -119,13 +120,13 @@ TEST_CASE("Module.describesEveryKindOfImport")
     auto const imports = module.imports();
     REQUIRE(imports.size() == 5);
     CHECK(imports[0].module == "a");
-    CHECK(typeAs<FuncType const*>(imports[0].type) == decoded.types.data());
+    CHECK(typeAs<FuncType const*>(imports[0].type) == &decoded.funcType(0));
     CHECK(imports[1].name == "table");
     CHECK(typeAs<TableType const*>(imports[1].type)->limits.min == 1);
     CHECK(typeAs<MemoryType const*>(imports[2].type)->limits.max == 3);
     CHECK(typeAs<GlobalType const*>(imports[3].type)->mutability == Mutability::Var);
     CHECK(imports[4].module == "e");
-    CHECK(typeAs<TagType>(imports[4].type).type == decoded.types.data());
+    CHECK(typeAs<TagType>(imports[4].type).type == &decoded.funcType(0));
 }
 
 TEST_CASE("Module.describesExportsOfImportedAndDefinedEntities")
@@ -155,15 +156,15 @@ TEST_CASE("Module.describesExportsOfImportedAndDefinedEntities")
     auto const exports = module.exports();
     REQUIRE(exports.size() == 8);
     CHECK(exports[0].name == "importedFunc");
-    CHECK(typeAs<FuncType const*>(exports[0].type) == decoded.types.data());
+    CHECK(typeAs<FuncType const*>(exports[0].type) == &decoded.funcType(0));
     CHECK(exports[1].name == "definedFunc");
-    CHECK(typeAs<FuncType const*>(exports[1].type) == &decoded.types[1]);
+    CHECK(typeAs<FuncType const*>(exports[1].type) == &decoded.funcType(1));
     CHECK(typeAs<TableType const*>(exports[2].type) == &decoded.tables.front().type);
     CHECK(typeAs<MemoryType const*>(exports[3].type) == decoded.memories.data());
     CHECK(typeAs<GlobalType const*>(exports[4].type)->type == I32);
     CHECK(typeAs<GlobalType const*>(exports[5].type) == &decoded.globals.front().type);
-    CHECK(typeAs<TagType>(exports[6].type).type == decoded.types.data());
-    CHECK(typeAs<TagType>(exports[7].type).type == &decoded.types[1]);
+    CHECK(typeAs<TagType>(exports[6].type).type == &decoded.funcType(0));
+    CHECK(typeAs<TagType>(exports[7].type).type == &decoded.funcType(1));
 }
 
 TEST_CASE("Module.copiesShareTheirDescriptions")
@@ -286,10 +287,10 @@ TEST_CASE("Module.typesAreItsTypeSection")
 
     auto const types = module.types();
     REQUIRE(types.size() == 2);
-    CHECK(types[0] == FuncType { .params = { I32 }, .results = {} });
-    CHECK(types[1] == FuncType { .params = {}, .results = { I64 } });
+    CHECK(types[0] == SubType { .composite = FuncType { .params = { I32 }, .results = {} } });
+    CHECK(types[1] == SubType { .composite = FuncType { .params = {}, .results = { I64 } } });
     REQUIRE(module.imports().size() == 1);
-    CHECK(typeAs<FuncType const*>(module.imports()[0].type) == &types[1]);
+    CHECK(typeAs<FuncType const*>(module.imports()[0].type) == isoline::binary::asFuncType(types[1]));
     // A temporary's span would dangle, so only an lvalue reads it.
     STATIC_CHECK(ReadsTypes<Module const&>);
     STATIC_CHECK_FALSE(ReadsTypes<Module>);

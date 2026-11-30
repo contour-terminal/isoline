@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/text/FunctionTypes.hpp>
 
@@ -24,14 +25,15 @@ using isoline::text::FunctionTypes;
 
 TEST_CASE("FunctionTypes.implicitTypesReuseTheFirst")
 {
-    auto types = std::vector<FuncType> {};
-    auto index = FunctionTypes { types };
+    auto module = isoline::binary::Module {};
+    auto index = FunctionTypes { module };
     CHECK(index.define(FuncType { .params = { I32 }, .results = {} }) == 0);
     CHECK(index.define(FuncType { .params = { I32 }, .results = {} }) == 1); // Explicit: its own.
     CHECK(index.use(FuncType { .params = { I32 }, .results = {} }) == 0);    // The first identical one.
     CHECK(index.use(FuncType { .params = {}, .results = { I64 } }) == 2);    // Appended.
     CHECK(index.use(FuncType { .params = {}, .results = { I64 } }) == 2);
-    CHECK(types.size() == 3);
+    CHECK(module.types.size() == 3);
+    CHECK(module.recursionGroups.size() == 3);
 }
 
 namespace
@@ -49,7 +51,7 @@ std::size_t logarithmicBound(std::size_t uses, std::size_t types)
 /// Defines each of @p types, then uses each again, and reports what the index compared.
 std::size_t comparisonsOf(std::vector<FuncType> const& types)
 {
-    auto module = std::vector<FuncType> {};
+    auto module = isoline::binary::Module {};
     auto index = FunctionTypes { module };
     for (auto const& type: types)
         index.define(type);
@@ -106,13 +108,13 @@ TEST_CASE("FunctionTypes.lookupsAreLogarithmicPerUse")
             type.params.push_back(((ordinal >> bit) & 1U) != 0 ? I64 : I32);
         return type;
     };
-    auto types = std::vector<FuncType> {};
-    auto index = FunctionTypes { types };
+    auto module = isoline::binary::Module {};
+    auto index = FunctionTypes { module };
     for (auto const ordinal: std::views::iota(0U, TypeCount))
         CHECK(index.use(typeOf(ordinal)) == ordinal);
     for (auto const ordinal: std::views::iota(0U, TypeCount))
         CHECK(index.use(typeOf(ordinal)) == ordinal);
-    CHECK(types.size() == TypeCount);
+    CHECK(module.types.size() == TypeCount);
     CHECK(index.comparisons() <= logarithmicBound(std::size_t { 2 } * TypeCount, TypeCount));
 }
 

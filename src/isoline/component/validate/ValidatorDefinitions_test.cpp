@@ -2175,6 +2175,9 @@ TEST_CASE("Validator.declaredCoreTypesKeepToTheEngine")
         { .gate = CoreFeatureGate::BottomReference,
           .functionType = std::nullopt,
           .declarations = global(reference(AbstractHeapType::NoFunc)) },
+        { .gate = CoreFeatureGate::GcReference,
+          .functionType = std::nullopt,
+          .declarations = global(reference(AbstractHeapType::Eq)) },
         { .gate = CoreFeatureGate::MultiValue,
           .functionType =
               FuncType { .params = {}, .results = { isoline::binary::I32, isoline::binary::I32 } } },
