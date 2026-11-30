@@ -346,14 +346,15 @@ if(ISOLINE_TESTING)
     # Every *_test.cpp under src/isoline/ is one translation unit of the single unit-test binary,
     # except in the directories whose tests link a target of their own and build their own binary
     # (meta/reflection's only where reflection is native, below).
-    # Those under a posix/ directory test what only POSIX systems have (signal dispositions), and are
-    # added on those alone, so that no test source checks for the platform.
+    # Those under a posix/ directory test what only POSIX systems have (signal dispositions), and those under a
+    # linux/ directory what only Linux has (glibc's stack query), each added on those alone, so that no test
+    # source checks for the platform.
     set(isolineSeparateTestDirectories text cli meta/reflection)
     file(GLOB_RECURSE isolineTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
     foreach(directory IN LISTS isolineSeparateTestDirectories)
         list(FILTER isolineTestSources EXCLUDE REGEX "/${directory}/[^/]*_test\\.cpp$")
     endforeach()
-    list(FILTER isolineTestSources EXCLUDE REGEX "/posix/[^/]*_test\\.cpp$")
+    list(FILTER isolineTestSources EXCLUDE REGEX "/(posix|linux)/[^/]*_test\\.cpp$")
     # The C API's C++ tests link the C library, so they are a binary of their own (src/isoline/c/).
     list(FILTER isolineTestSources EXCLUDE REGEX "^${CMAKE_CURRENT_SOURCE_DIR}/c/")
     if(UNIX)
@@ -361,9 +362,14 @@ if(ISOLINE_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/*/posix/*_test.cpp")
         list(APPEND isolineTestSources ${isolinePosixTestSources})
     endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        file(GLOB_RECURSE isolineLinuxTestSources CONFIGURE_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/*/linux/*_test.cpp")
+        list(APPEND isolineTestSources ${isolineLinuxTestSources})
+    endif()
     # A separate directory's posix/ tests are its own binary's too.
     foreach(directory IN LISTS isolineSeparateTestDirectories)
-        list(FILTER isolineTestSources EXCLUDE REGEX "/${directory}/posix/[^/]*_test\\.cpp$")
+        list(FILTER isolineTestSources EXCLUDE REGEX "/${directory}/(posix|linux)/[^/]*_test\\.cpp$")
     endforeach()
     # The platform's half of runtime/testing/SmallStackThread.hpp, one row per platform.
     if(WIN32)

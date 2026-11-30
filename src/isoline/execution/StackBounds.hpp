@@ -46,7 +46,9 @@ class IStackBounds
 
 /// The calling thread's own stack, as the system reports it: pthread_getattr_np on Linux, pthread_attr_get_np
 /// on FreeBSD, pthread_get_stackaddr_np and pthread_get_stacksize_np on macOS, GetCurrentThreadStackLimits on
-/// Windows. Each keeps the guard below the stack out of it. Stateless: it asks for the thread that calls it.
+/// Windows. Each keeps the guard below the stack out of it. It asks for the thread that calls it; on Linux it
+/// keeps that thread's answer while RLIMIT_STACK's soft limit is unchanged, as the main thread's query parses
+/// /proc/self/maps (StackBoundsPosix.cpp).
 class ThreadStackBounds final: public IStackBounds
 {
   public:
