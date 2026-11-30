@@ -215,6 +215,33 @@ octane.source.url = https://raw.githubusercontent.com/chromium/octane/{commit}/{
 octane.richards.sha256 = 1246a64a24b931158bf01c24640343259fa74b0226e73bad630bd1f686aa0fa7
 octane.splay.sha256 = f9a6a60d8f205908f5542ad1180abc1902dcdab3dcb4278017c5ce179ee123f7
 
+# The WAMR the GC benchmarks compare with: the source above, built with Contour's options
+# (benchmarks/wamr/ContourOptions.cmake) and `wamr.gc.options` in place of their GC row. Its fast interpreter
+# runs GC (core/iwasm/interpreter/wasm_interp_fast.c handles every GC opcode under WASM_ENABLE_GC, and WAMR's
+# own spec matrix runs GC in fast-interp), so the GC baseline is the fast interpreter. Two limits of this
+# commit bind the GC kernels: neither interpreter implements array.init_data or array.init_elem
+# (wasm_opcode.h: "TODO"), and a GC heap is at most 1 GiB (core/config.h's GC_HEAP_SIZE_MAX; 128 KiB unless
+# the runner asks for more).
+wamr.gc.interpreter = fast
+wamr.gc.options = WAMR_BUILD_GC 1
+
+# The toolchains of the GC toolchain guests (benchmarks/sources/gc/PROVENANCE.md), pinned as sources the way
+# WAMR is: with no `.version` row, which would make fetch-tools.py fetch them, and it keeps the mode of a
+# zip's executable only, where both SDKs run further executables of their own. Each archive's SHA-256 was
+# checked against its publisher's digest on 2026-11-30: GitHub's for the Kotlin compiler, Maven Central's
+# SHA-1 for the klib, Google's .sha256sum for the Dart SDK.
+# Kotlin/Wasm, target wasm-wasi: the JVM compiler (kotlinc/bin/kotlinc-wasm; it needs a JDK) and the
+# wasm-wasi standard library it links.
+kotlin.release = 2.4.21
+kotlin.compiler.url = https://github.com/JetBrains/kotlin/releases/download/v{release}/kotlin-compiler-{release}.zip
+kotlin.compiler.sha256 = 7cc140e76daf416a0424a5557f99afd7ca89ebd463ea1101261e3e01c33e75cd
+kotlin.stdlib.url = https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-wasm-wasi/{release}/kotlin-stdlib-wasm-wasi-{release}.klib
+kotlin.stdlib.sha256 = abd951acd75aeef2a08f01b3b0437afa04ba05a3b7eecf44748ab2f80a2e6bf8
+# dart2wasm, `dart compile wasm --standalone` (dart-sdk/bin/dart), for x86-64 Linux.
+dart.release = 3.14.1
+dart.sdk.url = https://storage.googleapis.com/dart-archive/channels/stable/release/{release}/sdk/dartsdk-linux-x64-release.zip
+dart.sdk.sha256 = 759bed01e0aeb50e1a0b0a19474ba5c80c6087ce1d37b3214e475c81a44430e8
+
 # The spec suites scripts/import-spec-tests.py imports, one source per name that tests/spec/files.txt
 # rows start with: `source.<name>.repository` and the `source.<name>.commit` imported.
 
