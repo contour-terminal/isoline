@@ -601,12 +601,13 @@ reads Clang's JSON AST of every first-party source file of the build tree, from 
 the dump: it is enum-indexed when an enum value indexes it or sizes it — a subscript whose index is one,
 through conversions, casts, `std::to_underlying` and a local it was kept in (`Table[std::to_underlying(kind)]`,
 `auto const index = static_cast<std::size_t>(kind); Table[index]`), a comparison of its `size()` with one
-(`Table.size() == static_cast<std::size_t>(LastKind) + 1`), a written size that names one
-(`std::array<Row, std::to_underlying(Kind::Count)>`), or an `EnumArray<E, …>`. The registry plays no part
+(`Table.size() == static_cast<std::size_t>(LastKind) + 1`), a search by an enum key (`std::ranges::find`,
+`find_if`, `contains` and their kin, with an enum value, a projection to an enum member or a predicate that
+reads one), a written size that names one (`std::array<Row, std::to_underlying(Kind::Count)>`, through the
+aliases its type is named by, each resolved to its declaration), or an `EnumArray<E, …>`. The registry plays no part
 in that, so deleting a table's row fails the lint. An array only integers index is no enum table, whatever
 its rows begin with: the x86-64 encoder's operand slots (`roles::*`) and `PseudoConstraints`'
-per-instruction constraints are left alone. A table only searched by its key (`std::ranges::find`) is
-not enum-indexed either; its row stays as its documentation. The lint fails on an enum-indexed table that has no row, on a
+per-instruction constraints are left alone. The lint fails on an enum-indexed table that has no row, on a
 row whose file declares no such variable, and when this list differs from the rows. The dump holds
 Isoline's namespaces alone, so the lint also fails on every `std::array` or `std::to_array` a source
 file spells outside `namespace isoline` (in `main()`, a global anonymous namespace or another
@@ -670,6 +671,8 @@ and one that deletes a registered table's row, which must fail.
 - `numerics/SimdKernels.cpp`: `KernelByOpcode`, SimdTable indexed by Opcode for lookup, built from it by a lambda; other opcodes' rows are empty
 - `reference/Simd.cpp`: `LaneByOpcode`, LaneTable indexed by Opcode for lookup, built from it by a lambda; other opcodes' rows are empty
 - `text/Annotations.cpp`: `overrides`, indexed by NameKind; local to readNames(), each row collects one kind's name overrides
+- `binary/Decoder.cpp`: `BranchSiteOpcodes`, a set of Opcode, searched by it, no row struct: the instructions a branch hint may attach to, which the decoder records
+- `interpreter/LoweringTable.hpp`: `TailCalls`, a set of Opcode, searched by it, no row struct: local to callRowsAreWellFormed(), the return_calls whose rows must be tail calls
 <!-- source-local-tables:end -->
 
 `interpreter/Simd.cpp`'s `Evaluator` is a variant with one alternative per `SimdShape`, not a table;

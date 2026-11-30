@@ -15,8 +15,11 @@ What holds a table to the registry is its index type, read from the dump: a vari
 an enum value (scoped or not) indexes it or sizes it. That is a subscript whose index is an enum value,
 through conversions, casts, std::to_underlying and a variable it was kept in
 (`Table[std::to_underlying(kind)]`, `Table[static_cast<std::size_t>(kind)]`); a comparison of its size() with one, or with one plus or minus
-something (`Table.size() == static_cast<std::size_t>(LastKind) + 1`); a std::array whose written size is
-one (`std::array<Row, std::to_underlying(Kind::Count)>`); or an `EnumArray<E, …>`. An array only integers
+something (`Table.size() == static_cast<std::size_t>(LastKind) + 1`); a search of it by an enum key
+(std::ranges' or std's find, find_if, find_if_not, find_last, find_last_if or contains, with an enum value,
+a projection to an enum member, or a predicate that reads an enum: a keyed table); a std::array whose written
+size is one (`std::array<Row, std::to_underlying(Kind::Count)>`), through the aliases that name its type,
+each resolved to its declaration; or an `EnumArray<E, …>`. An array only integers
 index, an instruction's operand slots say, is no enum table, whatever its rows begin with. Uses count in
 whichever translation unit makes them, the header's tables' included.
 
@@ -98,7 +101,7 @@ BLOCK = "source-local-tables"
 DUMP_FILTER = "isoline"
 
 # Bumped when what a cached result means changes.
-CACHE_VERSION = "6"
+CACHE_VERSION = "7"
 
 # The contracts seam's macros, refused inside a try block.
 CONTRACT_MACROS = (b"ISOLINE_PRECONDITION", b"ISOLINE_INVARIANT")
@@ -248,6 +251,69 @@ def enumCandidateTypes(node):
         return [spelled for operand in node.get("inner", [])[:2] for spelled in enumCandidateTypes(operand)]
     typeName = node.get("type", {})
     return [spelled for spelled in (typeName.get("qualType"), typeName.get("desugaredQualType")) if spelled]
+
+
+# The searches that look an array up by a key (std::ranges' and std's), whose first argument is the array.
+SEARCHES = ("find", "find_if", "find_if_not", "find_last", "find_last_if", "contains")
+
+
+def searchedArguments(node):
+    """The arguments of @p node when it is a call of a search (SEARCHES), the searched range first: an empty
+    list for a search with none; None for any other node."""
+    inner = node.get("inner") or []
+    if node.get("kind") == "CXXOperatorCallExpr":
+        # std::ranges::find(…): a call of a function object's operator(), the object its first operand.
+        declaration = calleeDecl(node)
+        if declaration is None or declaration.get("name") != "operator()" or len(inner) < 2:
+            return None
+        searcher = stripped(inner[1])
+        if not isinstance(searcher, dict) or searcher.get("kind") != "DeclRefExpr" \
+                or (searcher.get("referencedDecl") or {}).get("name") not in SEARCHES:
+            return None
+        return inner[2:]
+    if node.get("kind") == "CallExpr":
+        declaration = calleeDecl(node)
+        if declaration is None or declaration.get("name") not in SEARCHES:
+            return None
+        return inner[1:]
+    return None
+
+
+def searchKeyTypes(node):
+    """The types a search's key argument @p node brings: a value's, a projection's member (`E Row::*`), or
+    every type a predicate's body reads."""
+    node = stripped(node)
+    if not isinstance(node, dict):
+        return []
+    if node.get("kind") == "LambdaExpr":
+        found = []
+        stack = [node]
+        while stack:
+            current = stack.pop()
+            if isinstance(current, dict):
+                typeName = current.get("type", {})
+                found.extend(spelled for spelled in (typeName.get("qualType"), typeName.get("desugaredQualType"))
+                             if spelled)
+                stack.extend(current.get("inner", []))
+        return found
+    return [memberTypeOf(spelled) for spelled in enumCandidateTypes(node)]
+
+
+def memberTypeOf(spelled):
+    """The member's type of @p spelled when it is a pointer to member as Clang spells it (`E Row::*`, the
+    class's name perhaps holding `(anonymous namespace)`), else @p spelled."""
+    if not spelled.endswith("::*"):
+        return spelled
+    depth = 0
+    cut = None
+    for index, character in enumerate(spelled[:-3]):
+        if character in "(<":
+            depth += 1
+        elif character in ")>":
+            depth -= 1
+        elif character == " " and depth == 0:
+            cut = index
+    return spelled[:cut] if cut is not None else spelled
 
 
 def indexVariables(node):
@@ -483,7 +549,8 @@ class Index:
         self.arrays = []     # (file, name, row as written, scope, scope kinds)
         self.arrayIds = {}   # a std::array or EnumArray variable's declaration id -> its self.arrays entry
         self.indexings = []  # (declaration id, the types of the enum-candidate values indexing it, scope)
-        self.typeSizes = {}  # an arrays entry -> (its written size's spellings, scope)
+        self.typeSizes = {}  # an arrays entry -> (its type as written, its desugared type, scope)
+        self.aliases = {}    # a type alias's qualified name -> (the type it names, as written, its scope)
         self.derived = {}    # a variable's declaration id -> the enum-candidate types of its initializer
         self.inTry = set()   # (file, offset, token length): a macro invoked inside a try block
         self.writes = set()  # (file, offset, token length, what): a macro whose condition writes
@@ -562,21 +629,21 @@ class Index:
                 typeName = node.get("type", {})
                 row = arrayRow(typeName.get("desugaredQualType", typeName.get("qualType", "")))
                 written = typeName.get("qualType", "")
-                enumArray = ENUM_ARRAY.search(written) is not None
-                if row is not None or enumArray:
+                desugared = typeName.get("desugaredQualType", written)
+                if row is not None or ENUM_ARRAY.search(desugared) is not None:
                     entry = len(self.arrays)
                     self.arrays.append((file, name, row or "", list(scope), list(kinds)))
                     for identity in (node.get("id"), node.get("previousDecl")):
                         if identity is not None:
                             self.arrayIds.setdefault(identity, entry)
-                    if enumArray:
-                        self.typeSizes[entry] = ([ENUM_ARRAY.search(written).group(1)], list(scope))
-                    elif (size := writtenSize(written)) is not None:
-                        self.typeSizes[entry] = (SIZE_NAMES.findall(size), list(scope))
+                    self.typeSizes[entry] = (written, desugared, list(scope))
                 elif node.get("init") and node.get("inner"):
                     # An index computed once and kept (`auto const index = std::to_underlying(block)`).
                     self.derived[node.get("id")] = (enumCandidateTypes(node["inner"][-1]), list(scope))
-            elif kind in ("CXXOperatorCallExpr", "ArraySubscriptExpr", "BinaryOperator"):
+            elif kind in ("TypeAliasDecl", "TypedefDecl") and name:
+                self.aliases.setdefault("::".join(scope + [name]),
+                                        (node.get("type", {}).get("qualType", ""), list(scope)))
+            elif kind in ("CXXOperatorCallExpr", "ArraySubscriptExpr", "BinaryOperator", "CallExpr"):
                 self.indexing(node, scope)
             if kind in SHADOWS:
                 continue  # it repeats the declaration it brings in, which is indexed where it is declared
@@ -590,6 +657,19 @@ class Index:
     def indexing(self, node, scope):
         """Records what @p node, a subscript or a comparison, says of an array's index type."""
         inner = node.get("inner", [])
+        if (searched := searchedArguments(node)) is not None:
+            if not searched:
+                return
+            # A search of the array by an enum key: a value, a projection to an enum member, or a predicate
+            # that reads one (`std::ranges::find(Table, architecture, &Row::architecture)`).
+            identity = referencedVariable(searched[0])
+            if identity is not None:
+                types = [spelled for argument in searched[1:] for spelled in searchKeyTypes(argument)]
+                variables = [variable for argument in searched[1:] for variable in indexVariables(argument)]
+                self.indexings.append((identity, (types, variables), list(scope)))
+            return
+        if node.get("kind") == "CallExpr":
+            return
         if node.get("kind") == "CXXOperatorCallExpr":
             declaration = calleeDecl(node)
             if declaration is None or declaration.get("name") != "operator[]" or len(inner) < 3:
@@ -624,9 +704,38 @@ class Index:
         return any(self.isEnum(name, scope) or ("::" in name and self.isEnum(name.rsplit("::", 1)[0], scope))
                    for name in names)
 
+    def aliasOf(self, spelled, scope):
+        """The alias @p spelled names from @p scope, as (the type it names as written, its scope), or None."""
+        name = cleanType(spelled)
+        if not name or any(mark in name for mark in "*&[(<"):
+            return None
+        components = splitScopes(name)
+        for depth in range(len(scope), -1, -1):
+            found = self.aliases.get("::".join(scope[:depth] + components))
+            if found is not None:
+                return found
+        candidates = [alias for qualified, alias in self.aliases.items()
+                      if splitScopes(qualified)[-len(components):] == components]
+        return candidates[0] if len(candidates) == 1 else None
+
+    def isEnumSizedType(self, written, desugared, scope):
+        """Whether a type, @p written in @p scope and @p desugared, is an EnumArray or a std::array whose size
+        as written names an enum, through the aliases it is named by."""
+        if ENUM_ARRAY.search(desugared) is not None:
+            return True
+        for _ in range(16):  # an alias of an alias, and so on: a bound, not a depth any source reaches
+            if (size := writtenSize(written)) is not None:
+                return self.isEnumSized(SIZE_NAMES.findall(size), scope)
+            alias = self.aliasOf(written, scope)
+            if alias is None:
+                return False
+            written, scope = alias
+        return False
+
     def enumIndexed(self):
         """The self.arrays entries an enum value indexes or sizes."""
-        indexed = {entry for entry, (names, scope) in self.typeSizes.items() if self.isEnumSized(names, scope)}
+        indexed = {entry for entry, (written, desugared, scope) in self.typeSizes.items()
+                   if self.isEnumSizedType(written, desugared, scope)}
         for identity, (types, variables), scope in self.indexings:
             entry = self.arrayIds.get(identity)
             if entry is None:

@@ -61,6 +61,7 @@ inline int headerLocal()
 # those only integers index, whatever their rows begin with.
 FORMS = """\
 #include "Local.hpp"
+#include <algorithm>
 #include <cstddef>
 #include <utility>
 #define ISOLINE_FIXTURE_TABLE(name) constexpr auto name = std::to_array<Row>({ { Kind::A, 1 } });
@@ -130,6 +131,24 @@ namespace
 
     constexpr auto NotEnumFirst = std::to_array<IntRow>({ { 1, Kind::A } });
     constexpr auto IntIndexed = std::to_array<Row>({ { Kind::A, 1 } });
+    constexpr auto KeyedByProjection = std::to_array<Row>({ { Kind::A, 1 } });
+    constexpr bool isFirstKind(Kind kind) { return kind == Kind::A; }
+    constexpr auto KeyedByValue = std::to_array<Kind>({ Kind::A });
+    constexpr auto KeyedByPredicate = std::to_array<Row>({ { Kind::A, 1 } });
+    constexpr auto KeyedContains = std::to_array<Row>({ { Kind::A, 1 } });
+    constexpr auto SearchedByInt = std::to_array<IntRow>({ { 1, Kind::A } });
+    using KindSizedRows = std::array<int, static_cast<std::size_t>(Kind::B) + 1>;
+    using SameRows = KindSizedRows;
+    constexpr KindSizedRows AliasSized {};
+    constexpr SameRows AliasOfAliasSized {};
+    using IntSizedRows = std::array<Row, 2>;
+    constexpr IntSizedRows IntAliasSized {};
+    template <typename E, typename T>
+    struct EnumArray
+    {
+        std::array<T, 2> values;
+    };
+    constexpr auto ByEnum = EnumArray<Kind, int> {};
     constexpr std::array<int, static_cast<std::size_t>(Kind::B) + 1> SizedByType {};
     constexpr auto SizedByCheck = std::to_array<int>({ 1, 2 });
     static_assert(SizedByCheck.size() == static_cast<std::size_t>(Kind::B) + 1);
@@ -165,7 +184,15 @@ int indexAll(Kind kind, Remote remote)
                + FromMacro[at].payload + FromHelper[at].payload + InNamespace[at].payload;
     for (auto const index: { 0 })
         sum += NotEnumFirst[index].number + static_cast<int>(UnscopedFirst[0].plain) + TemplateIntRow[0].first
-               + static_cast<int>(Enums[0]) + HeaderTable[0].payload + IntIndexed[index].payload + SizedByType[0];
+               + static_cast<int>(Enums[0]) + HeaderTable[0].payload + IntIndexed[index].payload + SizedByType[0]
+               + IntAliasSized[index].payload;
+    // Only the projection names the enum: the predicate is a function, whose type is no enum.
+    sum += std::ranges::find_if(KeyedByProjection, isFirstKind, &Row::kind)->payload;
+    sum += std::ranges::find(KeyedByValue, kind) == KeyedByValue.end() ? 0 : 1;
+    sum += std::ranges::find_if(KeyedByPredicate, [kind](Row const& row) { return row.kind == kind; })->payload;
+    sum += std::ranges::contains(KeyedContains, kind, &Row::kind) ? 1 : 0;
+    sum += std::ranges::find(SearchedByInt, 1, &IntRow::number)->number;
+    sum += AliasSized[0] + AliasOfAliasSized[0] + ByEnum.values[0];
     return sum;
 }
 } // namespace isoline::lib
@@ -173,8 +200,10 @@ int indexAll(Kind kind, Remote remote)
 
 FLAGGED = {"WestConst", "EastConst", "ArrayConst", "AutoConst", "Deduced", "Ctad", "TemplateRow", "EastMember",
            "AliasMember", "UsingMember", "FromHeader", "FromMacro", "FromHelper", "InNamespace", "StaticLocal", "plainLocal",
-           "InHeaderFunction", "SizedByType", "SizedByCheck"}
-NOT_FLAGGED = {"NotEnumFirst", "UnscopedFirst", "TemplateIntRow", "Enums", "HeaderTable", "IntIndexed"}
+           "InHeaderFunction", "SizedByType", "SizedByCheck", "KeyedByProjection", "KeyedByValue", "KeyedByPredicate",
+           "KeyedContains", "AliasSized", "AliasOfAliasSized", "ByEnum"}
+NOT_FLAGGED = {"NotEnumFirst", "UnscopedFirst", "TemplateIntRow", "Enums", "HeaderTable", "IntIndexed", "SearchedByInt",
+               "IntAliasSized"}
 
 SIMPLE = """\
 #include "Thing.hpp"

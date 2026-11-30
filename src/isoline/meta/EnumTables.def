@@ -170,3 +170,5 @@ ISOLINE_SOURCE_LOCAL_TABLE("interpreter/LoweringTable.hpp", seen, "not a table: 
 ISOLINE_SOURCE_LOCAL_TABLE("numerics/SimdKernels.cpp", KernelByOpcode, "SimdTable indexed by Opcode for lookup, built from it by a lambda; other opcodes' rows are empty")
 ISOLINE_SOURCE_LOCAL_TABLE("reference/Simd.cpp", LaneByOpcode, "LaneTable indexed by Opcode for lookup, built from it by a lambda; other opcodes' rows are empty")
 ISOLINE_SOURCE_LOCAL_TABLE("text/Annotations.cpp", overrides, "indexed by NameKind; local to readNames(), each row collects one kind's name overrides")
+ISOLINE_SOURCE_LOCAL_TABLE("binary/Decoder.cpp", BranchSiteOpcodes, "a set of Opcode, searched by it, no row struct: the instructions a branch hint may attach to, which the decoder records")
+ISOLINE_SOURCE_LOCAL_TABLE("interpreter/LoweringTable.hpp", TailCalls, "a set of Opcode, searched by it, no row struct: local to callRowsAreWellFormed(), the return_calls whose rows must be tail calls")
