@@ -1085,6 +1085,8 @@ set(isolineContractRows
     "Contract.WindowsUnwind.arm64AllocationInWholeSlots|value\\.has_value\\(\\)"
     "Contract.WindowsUnwind.arm64LengthInWholeInstructions|frame\\.functionBytes % Arm64InstructionBytes == 0"
     "Contract.WindowsUnwind.arm64OperationHasItsCode|code\\.has_value\\(\\)"
+    "Contract.WindowsUnwind.signedFrameWithoutItsSigningRecord|signingAgrees\\(frame, own\\)"
+    "Contract.WindowsUnwind.signingRecordInAnUnsignedFrame|signingAgrees\\(frame, own\\)"
     "Contract.CodeRegistry.capacityIsNotZero|capacity != 0"
     "Contract.CodeRegistry.sitesAreSorted|isWellFormed\\(region\\)"
     "Contract.CodeRegistry.trapExitIsWithinTheRegion|isWellFormed\\(region\\)"
