@@ -532,9 +532,25 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
     {
         auto harness = EncodeHarness { FrameLayout { .totalBytes = 64 } };
         x64::enterFrame(harness.emitter);
-        CHECK(
-            harness.names()
-            == Names { "Push64R", "Mov64RR", "Mov64RR", "Sub64RI", "Jcc.b", "Cmp64RM", "Jcc.b", "Sub64RI" });
+        CHECK(harness.names()
+              == Names { "Push64R", "Mov64RR", "Mov64RM", "Add64RI", "Cmp64RR", "Jcc.b", "Sub64RI" });
+        // The limit plus the frame's body (the sub rsp, imm32 that allocates it) and the stubs' reserve: add
+        // rax, imm32, the whole of both, which rsp must stay at or above.
+        auto const bytes = harness.buffer.bytes();
+        auto const allocation = std::ranges::search(bytes, std::to_array<uint8_t>({ 0x48, 0x81, 0xec }));
+        REQUIRE(std::distance(allocation.end(), bytes.end()) >= 4);
+        auto body = uint32_t { 0 };
+        for (auto const index: std::views::iota(0, 4))
+            body |= static_cast<uint32_t>(allocation.end()[index]) << (8 * index);
+        auto const reserve = static_cast<uint32_t>(body + x64::StubReserveBytes);
+        auto const add = std::to_array<uint8_t>({ 0x48,
+                                                  0x81,
+                                                  0xc0,
+                                                  static_cast<uint8_t>(reserve),
+                                                  static_cast<uint8_t>(reserve >> 8U),
+                                                  static_cast<uint8_t>(reserve >> 16U),
+                                                  static_cast<uint8_t>(reserve >> 24U) });
+        CHECK_FALSE(std::ranges::search(bytes, add).empty());
     }
     SECTION("a frame past a page: the native check, then the probe loop")
     {
@@ -543,10 +559,9 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
         CHECK(harness.names()
               == Names { "Push64R",
                          "Mov64RR",
-                         "Mov64RR",
-                         "Sub64RI",
-                         "Jcc.b",
-                         "Cmp64RM",
+                         "Mov64RM",
+                         "Add64RI",
+                         "Cmp64RR",
                          "Jcc.b",
                          "Mov64RI",
                          "Sub64RI",
@@ -562,15 +577,8 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
             .totalBytes = 32, .calleeSaved = isoline::compiler::machine::RegisterSet::of({ rbx }) } };
         x64::enterFrame(harness.emitter);
         CHECK(harness.names()
-              == Names { "Push64R",
-                         "Mov64RR",
-                         "Mov64RR",
-                         "Sub64RI",
-                         "Jcc.b",
-                         "Cmp64RM",
-                         "Jcc.b",
-                         "Sub64RI",
-                         "Mov64MR" });
+              == Names {
+                  "Push64R", "Mov64RR", "Mov64RM", "Add64RI", "Cmp64RR", "Jcc.b", "Sub64RI", "Mov64MR" });
         auto epilogue = EncodeHarness { harness.frame };
         x64::leaveFrame(epilogue.emitter);
         CHECK(epilogue.names() == Names { "Mov64RM", "Mov64RR", "Pop64R", "Ret" });
@@ -588,8 +596,8 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
         INFO(joined(names));
         // Each count is adjusted in place, its borrow tested by the jb that follows.
         auto const prologue =
-            Names { "Push64R", "Mov64RR", "Mov64RM", "Cmp8MI",  "Jcc.ne",  "Sub64MI8", "Jcc.b",   "Sub32MI8",
-                    "Jcc.b",   "Sub64MI", "Jcc.b",   "Mov64RR", "Sub64RI", "Jcc.b",    "Cmp64RM", "Jcc.b" };
+            Names { "Push64R", "Mov64RR", "Mov64RM", "Cmp8MI",  "Jcc.ne",  "Sub64MI8", "Jcc.b", "Sub32MI8",
+                    "Jcc.b",   "Sub64MI", "Jcc.b",   "Mov64RM", "Add64RI", "Cmp64RR",  "Jcc.b" };
         REQUIRE(names.size() > prologue.size());
         CHECK(std::ranges::equal(std::span { names }.first(prologue.size()), prologue));
         // Nothing of the entry is left in the body: one depth charge, one interrupt test.

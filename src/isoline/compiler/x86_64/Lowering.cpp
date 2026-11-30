@@ -1860,20 +1860,27 @@ void enterFrame(FunctionEmitter& emitter)
         if (entry->charge == EntryStep::Runs)
             entryCharge(emitter, entry->frameCost, exhausted);
     }
-    // The native stack check, before anything is allocated: rsp − (body + reserve), a borrow included, must
-    // stay at or above the limit. rax and r11 carry no argument of the internal convention.
+    // The native stack check, before anything is allocated: rsp must stay at or above the limit plus (body +
+    // reserve). The limit is an address of the thread's stack (nativeStackLimitOf()), so adding a reserve
+    // that fits an imm32 never wraps, and an rsp below the reserve is below the sum too: limit + reserve,
+    // then one compare. A larger reserve takes rsp − reserve, a borrow included, against the limit. rax and
+    // r11 carry no argument of the internal convention.
     auto const reserve = body + StubReserveBytes;
-    assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::Rax), gpr(Gpr::Rsp) });
+    auto const limit = at(Gpr::R15, offsetOf(ExecutionStateField::NativeStackLimit));
     if (reserve <= Int32Maximum)
-        assembler.emit(Mnemonic::Sub64RI, { gpr(Gpr::Rax), immediate(static_cast<int64_t>(reserve)) });
+    {
+        assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), limit });
+        assembler.emit(Mnemonic::Add64RI, { gpr(Gpr::Rax), immediate(static_cast<int64_t>(reserve)) });
+        assembler.emit(Mnemonic::Cmp64RR, { gpr(Gpr::Rsp), gpr(Gpr::Rax) });
+    }
     else
     {
+        assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::Rax), gpr(Gpr::Rsp) });
         assembler.emit(Mnemonic::Mov64RI, { gpr(Gpr::R11), immediate(static_cast<int64_t>(reserve)) });
         assembler.emit(Mnemonic::Sub64RR, { gpr(Gpr::Rax), gpr(Gpr::R11) });
+        assembler.jumpTo(exhausted, ConditionCode::Below);
+        assembler.emit(Mnemonic::Cmp64RM, { gpr(Gpr::Rax), limit });
     }
-    assembler.jumpTo(exhausted, ConditionCode::Below);
-    assembler.emit(Mnemonic::Cmp64RM,
-                   { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::NativeStackLimit)) });
     assembler.jumpTo(exhausted, ConditionCode::Below);
     allocateStack(assembler, body, Gpr::R11);
     forEachSavedRegister(emitter.frame(), [&](PhysicalRegister reg, int64_t offset) {
