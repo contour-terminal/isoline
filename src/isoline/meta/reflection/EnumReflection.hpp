@@ -53,19 +53,40 @@ enum class ImplicitDepth : uint8_t
 /// One namespace name the checks know without a list naming it.
 struct ImplicitNamespaceRow
 {
-    std::string_view name;  ///< The namespace's identifier; empty for an anonymous namespace.
-    ImplicitDepth depth;    ///< Where the name is implicit.
-    ImplicitNamespace kind; ///< Whether discovery walks it.
+    std::string_view name;   ///< The namespace's identifier; empty for an anonymous namespace.
+    ImplicitDepth depth;     ///< Where the name is implicit.
+    ImplicitNamespace kind;  ///< Whether discovery walks it.
+    std::string_view reason; ///< Why the name is implicit there.
 };
 
 /// The namespace names every list implies: an anonymous or detail namespace belongs to its parent, a
-/// testing namespace holds test data, and the root's meta holds these checks. Any other namespace under
-/// the root, at any depth, is walked, and is unclassified until a list names it.
+/// testing namespace holds test data, the root's meta holds these checks, and a roles namespace holds an
+/// encoding table's operand-slot lists. Any other namespace under the root, at any depth, is walked, and is
+/// unclassified until a list names it.
 inline constexpr auto ImplicitNamespaces = std::to_array<ImplicitNamespaceRow>({
-    { .name = "", .depth = ImplicitDepth::Anywhere, .kind = ImplicitNamespace::Walked },
-    { .name = "detail", .depth = ImplicitDepth::Anywhere, .kind = ImplicitNamespace::Walked },
-    { .name = "testing", .depth = ImplicitDepth::Anywhere, .kind = ImplicitNamespace::Skipped },
-    { .name = "meta", .depth = ImplicitDepth::UnderRoot, .kind = ImplicitNamespace::Skipped },
+    { .name = "",
+      .depth = ImplicitDepth::Anywhere,
+      .kind = ImplicitNamespace::Walked,
+      .reason = "an anonymous namespace is its parent's" },
+    { .name = "detail",
+      .depth = ImplicitDepth::Anywhere,
+      .kind = ImplicitNamespace::Walked,
+      .reason = "a detail namespace is its parent's" },
+    { .name = "testing",
+      .depth = ImplicitDepth::Anywhere,
+      .kind = ImplicitNamespace::Skipped,
+      .reason = "test data, never shipped" },
+    { .name = "meta",
+      .depth = ImplicitDepth::UnderRoot,
+      .kind = ImplicitNamespace::Skipped,
+      .reason = "the checks themselves" },
+    { .name = "roles",
+      .depth = ImplicitDepth::Anywhere,
+      .kind = ImplicitNamespace::Skipped,
+      .reason =
+          "the operand-slot lists of an encoding table's rows (x86_64/Encodings.def), one per row: each "
+          "starts with an OperandKind, but only an operand's position indexes it, so none is an enum "
+          "table" },
 });
 
 namespace detail

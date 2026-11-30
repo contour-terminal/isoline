@@ -17,6 +17,9 @@ enum class Architecture : uint8_t
     Arm64, ///< AArch64 (ARMv8-A and later); its backend is P6's.
 };
 
+/// The last Architecture enumerator.
+inline constexpr auto LastArchitecture = Architecture::Arm64;
+
 /// The operating-system ABI generated code runs under: which calling convention the host uses, and
 /// which platform rules (hardening, unwinding) apply. On x86-64, Apple uses the SystemV convention but
 /// is a row of its own, so that the platform tables and an artifact's key can tell macOS apart.

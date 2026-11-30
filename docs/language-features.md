@@ -572,7 +572,9 @@ new header is therefore reached without a row. Over those headers it asserts:
 
 - every namespace-scope `std::array` whose row's first member is a scoped enum, anywhere under
   `isoline`, is a row of `EnumTables.def`. Discovery walks every namespace but a `testing` one, at any
-  depth, and `isoline::meta`, which holds the checks;
+  depth, `isoline::meta`, which holds the checks, and a `roles` one, which holds the operand-slot lists of
+  `x86_64/Encodings.def`'s rows (each starts with an `OperandKind`, but only an operand's position indexes
+  it). `ImplicitNamespaces` gives each of these its reason;
 - every `KEYED` row, and every `ENUM` row keyed by its row's first member, is such a table, so a stale
   row fails. `cli::FeatureChoices` and `text::KnownAnnotations` are indexed by a later member, which
   discovery does not look for;
@@ -584,8 +586,14 @@ new header is therefore reached without a row. Over those headers it asserts:
   anonymous or named `detail` (its parent's). A new namespace, such as `isoline::probe` or
   `isoline::runtime::probe`, fails until it has its row.
 
-`DiscoveredNamespaces` is `isoline` and `isoline::api`, `binary`, `c`, `cli`, `config`, `interpreter`,
-`runtime`, `text` and `validate`. The C API's private headers reach the check through its static library,
+`DiscoveredNamespaces` is `isoline` and `isoline::api`, `binary`, `c`, `cli`, `compiler` (with its
+`intermediate`, `machine`, `optimization`, `registerallocation`, `translation` and `x86_64`, and that one's
+`emitters` and `requirements`), `config`, `execution`, `interpreter`, `runtime`, `text` and `validate`.
+
+Each discovery check builds its message once, as a static string (`std::define_static_string`), which the
+assertion prints as it is. A message built as a `std::string` inside the `static_assert` took GCC 16 past
+12 GB once it named a few hundred tables, so a failing check ran out of memory instead of failing; built
+once, the 225 names of a missing `roles` row fail in 1.8 GB. The C API's private headers reach the check through its static library,
 where the C API is built (`ISOLINE_C_API`), and are left out where it is not.
 
 ### What reflection cannot reach

@@ -204,6 +204,9 @@ enum class PendingAbruptField : uint8_t
     SubjectBits,
 };
 
+/// The last PendingAbruptField enumerator.
+inline constexpr auto LastPendingAbruptField = PendingAbruptField::SubjectBits;
+
 /// A field of ExecutionState, in declaration order.
 enum class ExecutionStateField : uint8_t
 {
@@ -224,6 +227,9 @@ enum class ExecutionStateField : uint8_t
     StubOperands,
 };
 
+/// The last ExecutionStateField enumerator.
+inline constexpr auto LastExecutionStateField = ExecutionStateField::StubOperands;
+
 /// A field of InstanceContext, in declaration order.
 enum class InstanceContextField : uint8_t
 {
@@ -236,6 +242,9 @@ enum class InstanceContextField : uint8_t
     ModuleInstance,
 };
 
+/// The last InstanceContextField enumerator.
+inline constexpr auto LastInstanceContextField = InstanceContextField::ModuleInstance;
+
 /// A field of runtime::MemoryView, in declaration order.
 enum class MemoryViewField : uint8_t
 {
@@ -243,12 +252,18 @@ enum class MemoryViewField : uint8_t
     Bytes,
 };
 
+/// The last MemoryViewField enumerator.
+inline constexpr auto LastMemoryViewField = MemoryViewField::Bytes;
+
 /// A field of runtime::TableView, in declaration order.
 enum class TableViewField : uint8_t
 {
     Data,
     Size,
 };
+
+/// The last TableViewField enumerator.
+inline constexpr auto LastTableViewField = TableViewField::Size;
 
 /// A field of runtime::FunctionDispatch, in declaration order.
 enum class FunctionDispatchField : uint8_t
@@ -258,12 +273,18 @@ enum class FunctionDispatchField : uint8_t
     TypeId,
 };
 
+/// The last FunctionDispatchField enumerator.
+inline constexpr auto LastFunctionDispatchField = FunctionDispatchField::TypeId;
+
 /// A field of runtime::DispatchView, in declaration order.
 enum class DispatchViewField : uint8_t
 {
     Chunks,
     Rows,
 };
+
+/// The last DispatchViewField enumerator.
+inline constexpr auto LastDispatchViewField = DispatchViewField::Rows;
 
 /// A field of runtime::Ref as generated code reads and writes a table element in place (RefLayout), in the
 /// order of its offsets.
@@ -274,6 +295,9 @@ enum class RefField : uint8_t
     HeapTypeIndex,
     Address,
 };
+
+/// The last RefField enumerator.
+inline constexpr auto LastRefField = RefField::Address;
 
 /// Where a field of a record lies.
 template <typename Field>
