@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <initializer_list>
 #include <expected>
 #include <functional>
 #include <memory_resource>
@@ -217,14 +218,20 @@ struct Shape
 /// @p loops loops, each swapping 8 pairs of 16 live locals before its back-edge.
 [[nodiscard]] ModuleBuilder loopsOfSwaps(uint32_t loops)
 {
+    // Appended byte by byte: Ubuntu's s390x GCC 14 reads an insert of an initializer list here as an 8-byte
+    // write into 2 bytes (-Wstringop-overflow).
     auto swaps = Bytes { 0x03, 0x40 };
+    auto const append = [&swaps](std::initializer_list<uint8_t> bytes) {
+        for (auto const byte: bytes)
+            swaps.push_back(byte);
+    };
     for (auto const pair: std::views::iota(uint8_t { 0 }, uint8_t { 8 }))
     {
         auto const first = static_cast<uint8_t>(1 + (2 * pair));
         auto const second = static_cast<uint8_t>(first + 1);
-        swaps.insert(swaps.end(), { 0x20, first, 0x20, second, 0x21, first, 0x21, second });
+        append({ 0x20, first, 0x20, second, 0x21, first, 0x21, second });
     }
-    swaps.insert(swaps.end(), { 0x20, 0x00, 0x0D, 0x00, 0x0B });
+    append({ 0x20, 0x00, 0x0D, 0x00, 0x0B });
     return oneFunction(16, repeated(swaps, loops));
 }
 

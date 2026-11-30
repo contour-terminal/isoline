@@ -778,8 +778,13 @@ class ScratchDirectory
 /// The bytes of the file at @p path.
 [[nodiscard]] std::string contentsOf(std::filesystem::path const& path)
 {
+    // Sized and read at once, not through istreambuf_iterator: Ubuntu's GCC 14 reads the iterator's buffer
+    // pointers as possible null dereferences (-Wnull-dereference).
+    auto contents = std::string(static_cast<std::size_t>(std::filesystem::file_size(path)), '\0');
     auto stream = std::ifstream { path, std::ios::binary };
-    return std::string { std::istreambuf_iterator<char> { stream }, std::istreambuf_iterator<char> {} };
+    stream.read(contents.data(), static_cast<std::streamsize>(contents.size()));
+    REQUIRE(stream.gcount() == static_cast<std::streamsize>(contents.size()));
+    return contents;
 }
 
 } // namespace
