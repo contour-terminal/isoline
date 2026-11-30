@@ -32,6 +32,27 @@ namespace
     using SetProcessValidCallTargetsFunction =
         BOOL(WINAPI*)(HANDLE, PVOID, SIZE_T, ULONG, PCFG_CALL_TARGET_INFO);
 
+    /// Calls @p setValidCallTargets, the address GetProcAddress gave, without a Control Flow Guard check of
+    /// the call. The function that decides which addresses Control Flow Guard admits is the one an attacker's
+    /// indirect call must never reach, and Windows need not admit it as an indirect-call target (export
+    /// suppression); a checked call of it would then fail fast (0xC0000409) in every enforcing process. An
+    /// import would be an unchecked call too, but would keep the binary from loading where the function is
+    /// missing. Only this one call goes unchecked: the pointer is GetProcAddress's, never data.
+    /// @param setValidCallTargets SetProcessValidCallTargets.
+    /// @param code The region whose call targets are marked.
+    /// @param targets Its call targets, relative to @p code's base.
+    /// @return What SetProcessValidCallTargets returned.
+    __declspec(guard(nocf)) BOOL callUnchecked(SetProcessValidCallTargetsFunction setValidCallTargets,
+                                               Region code,
+                                               std::span<CFG_CALL_TARGET_INFO> targets) noexcept
+    {
+        return setValidCallTargets(GetCurrentProcess(),
+                                   code.base,
+                                   static_cast<SIZE_T>(code.bytes),
+                                   static_cast<ULONG>(targets.size()),
+                                   targets.data());
+    }
+
     /// Windows' Control Flow Guard, as the process enforces it.
     class WindowsControlFlowGuard final: public IControlFlowGuard
     {
@@ -66,12 +87,7 @@ namespace
                 targets.push_back(CFG_CALL_TARGET_INFO { .Offset = offset, .Flags = CFG_CALL_TARGET_VALID });
             auto const setValidCallTargets =
                 reinterpret_cast<SetProcessValidCallTargetsFunction>(reinterpret_cast<void (*)()>(procedure));
-            if (setValidCallTargets(GetCurrentProcess(),
-                                    code.base,
-                                    static_cast<SIZE_T>(code.bytes),
-                                    static_cast<ULONG>(targets.size()),
-                                    targets.data())
-                == FALSE)
+            if (callUnchecked(setValidCallTargets, code, targets) == FALSE)
                 return std::unexpected { static_cast<int>(GetLastError()) };
             return {};
         }
