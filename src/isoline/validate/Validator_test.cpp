@@ -2955,6 +2955,16 @@ TEST_CASE("Validator.brOnCastTargetMustBeSubtypeOfSource")
               FuncType {},
               joined({ { 0xD0, 0x6E }, gcInstruction(0x18, { 0x03, 0x01, 0x6E, 0x6B }), { 0x1A } }))
           == ValidationErrorCode::UnknownLabel);
+    // Flags 2, a non-null source and a nullable target: the target must be a subtype of the source, and
+    // (ref null struct) is none of (ref any).
+    auto const flagged = [](uint8_t flags) {
+        return garbageCollectionErrorOf(FuncType {},
+                                        joined({ { 0x02, 0x63, 0x6B, 0xD0, 0x6E, 0xD4 },
+                                                 gcInstruction(0x18, { flags, 0x00, 0x6E, 0x6B }),
+                                                 { 0x1A, 0xD0, 0x6B, 0x0B, 0x1A } }));
+    };
+    CHECK(flagged(0x02) == ValidationErrorCode::TypeMismatch);
+    CHECK(flagged(0x03) == std::nullopt);
 }
 
 TEST_CASE("Validator.brOnCastFailLabelGetsDifferenceType")

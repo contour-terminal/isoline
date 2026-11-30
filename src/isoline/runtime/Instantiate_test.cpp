@@ -686,6 +686,38 @@ TEST_CASE("Instantiate.segmentsDropped")
     CHECK(store.table(instance.tables[0]).elements()[0].kind == RefKind::Func);
 }
 
+TEST_CASE("Instantiate.constantExpressionsReadEarlierGlobals")
+{
+    // With GC a global's initializer reads the globals defined before it, and a segment's offset any of
+    // them: instantiation evaluates the globals in order, then the segments.
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {})
+        .function(0, {}, {})
+        .table(TableType { .element = FuncRef, .limits = atLeast(4) })
+        .memory(atLeast(1))
+        .global(GlobalType { .type = isoline::binary::I32, .mutability = Mutability::Const }, i32Const(2))
+        // global.get 0, i32.const 1, i32.add: 3.
+        .global(GlobalType { .type = isoline::binary::I32, .mutability = Mutability::Const },
+                { 0x23, 0x00, 0x41, 0x01, 0x6A })
+        .element({ 0x00, 0x23, 0x01, 0x0B, 0x01, 0x00 }) // function 0 at global 1
+        .data({ 0x00, 0x23, 0x00, 0x0B, 0x01, 0x5A });   // 0x5A at global 0
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto executor = StubExecutor {};
+    auto const result = instantiate(store, executor, moduleOf(builder, FeatureSet::wasm3()), {});
+    REQUIRE(result.has_value());
+    auto const& instance = store.moduleInstance(*result);
+    CHECK(store.global(instance.globals[1]).value() == Value { I32 { .bits = 3 } });
+    auto const& elements = store.table(instance.tables[0]).elements();
+    CHECK(elements[2].kind == RefKind::Null);
+    CHECK(elements[3]
+          == Ref { .kind = RefKind::Func, .heap = FuncRef.heap, .address = instance.functions[0] });
+    auto const bytes = store.memory(instance.memories[0]).bytes();
+    CHECK(bytes[1] == std::byte { 0x00 });
+    CHECK(bytes[2] == std::byte { 0x5A });
+    CHECK(bytes[3] == std::byte { 0x00 });
+}
+
 TEST_CASE("Instantiate.globalsAndStart")
 {
     auto builder = ModuleBuilder {};
