@@ -651,6 +651,7 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/FeatureSupport.cpp`: `TypeFeatureTable`, keyed by ValueKind, a subset in the order checkValueType() tries them; read by the file's feature check alone
 - `compiler/intermediate/Verifier.cpp`: `OperandTypeTable`, indexed by OperandType; its rows hold the type masks only the verifier reads
 - `compiler/machine/TargetTable.cpp`: `TargetTable`, keyed by Architecture, in its order; read through the file's targetRowOf(), which TargetTable.hpp declares
+- `compiler/x86_64/Lowering.cpp`: `CounterFormTable`, keyed by IntegerWidth and CounterAdjustment together; its rows name the in-place forms only the file's counterStepOf() picks
 - `compiler/x86_64/Selector.cpp`: `LoadFormTable`, keyed by the IR Type of a load's result, with its width and extension; its rows name the instruction only the selector emits
 - `compiler/x86_64/Selector.cpp`: `StoreFormTable`, keyed by the IR Type of a stored value, with its width; its rows name the instruction only the selector emits
 - `compiler/x86_64/Target.cpp`: `PseudoNameTable`, indexed by Pseudo; its rows hold the names only the file's nameOf() reports

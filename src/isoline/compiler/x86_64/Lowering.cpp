@@ -988,69 +988,106 @@ namespace
         Traps,      ///< The count ran out: CallStackExhausted.
     };
 
-    /// The execution state's @p field at @p width: loaded, adjusted by @p adjust, trapped on a borrow when
-    /// @p borrow traps, and stored back.
-    template <typename Adjust>
+    /// A counter adjustment's read-modify-write forms in memory, by the amount's encoding.
+    struct CounterForms
+    {
+        IntegerWidth width {};           ///< The counter's width.
+        CounterAdjustment adjustment {}; ///< Which way it moves.
+        Mnemonic immediate8 {};          ///< By a sign-extended 8-bit immediate.
+        Mnemonic immediate32 {};         ///< By a 32-bit immediate, up to INT32_MAX.
+        Mnemonic reg {};                 ///< By a register, past INT32_MAX.
+    };
+
+    /// Every counter adjustment counterStepOf() encodes.
+    constexpr auto CounterFormTable = std::to_array<CounterForms>({
+        { IntegerWidth::Bits32,
+          CounterAdjustment::Add,
+          Mnemonic::Add32MI8,
+          Mnemonic::Add32MI,
+          Mnemonic::Add32MR },
+        { IntegerWidth::Bits64,
+          CounterAdjustment::Add,
+          Mnemonic::Add64MI8,
+          Mnemonic::Add64MI,
+          Mnemonic::Add64MR },
+        { IntegerWidth::Bits32,
+          CounterAdjustment::Subtract,
+          Mnemonic::Sub32MI8,
+          Mnemonic::Sub32MI,
+          Mnemonic::Sub32MR },
+        { IntegerWidth::Bits64,
+          CounterAdjustment::Subtract,
+          Mnemonic::Sub64MI8,
+          Mnemonic::Sub64MI,
+          Mnemonic::Sub64MR },
+    });
+
+    constexpr auto Int8Maximum = uint64_t { std::numeric_limits<int8_t>::max() };
+
+    /// The execution state's @p field at @p width adjusted in place by @p amount, trapped on a borrow when
+    /// @p borrow traps. A trap's exit restores the counts it charges (CompiledExecutor), so the wrapped count
+    /// is never read.
     void adjustState(Writer const& writer,
                      ExecutionStateField field,
                      IntegerWidth width,
-                     Adjust const& adjust,
+                     CounterAdjustment adjustment,
+                     uint64_t amount,
                      Borrow borrow)
     {
-        auto const value = writer.general();
-        writer.emit(pick(width, Mnemonic::Mov32RM, Mnemonic::Mov64RM),
-                    { writer.def(value), at(Gpr::R15, offsetOf(field)) });
-        adjust(value);
+        auto const step = counterStepOf(width, adjustment, amount);
+        auto const counter = at(Gpr::R15, offsetOf(field));
+        if (step.immediate)
+            writer.emit(step.mnemonic, { counter, immediate(*step.immediate) });
+        else
+            writer.emit(step.mnemonic, { counter, writer.use(materializeInteger(writer, width, amount)) });
         if (borrow == Borrow::Traps)
             trapIf(writer, ConditionCode::Below, TrapCode::CallStackExhausted);
-        writer.emit(pick(width, Mnemonic::Mov32MR, Mnemonic::Mov64MR),
-                    { at(Gpr::R15, offsetOf(field)), writer.use(value) });
     }
 } // namespace
 
+CounterStep counterStepOf(IntegerWidth width, CounterAdjustment adjustment, uint64_t amount) noexcept
+{
+    auto const forms = std::ranges::find_if(CounterFormTable, [&](CounterForms const& row) {
+        return row.width == width && row.adjustment == adjustment;
+    });
+    ISOLINE_INVARIANT(forms != CounterFormTable.end()); // every width and direction has its row
+    if (amount <= Int8Maximum)
+        return { .mnemonic = forms->immediate8, .immediate = static_cast<int64_t>(amount) };
+    if (amount <= Int32Maximum)
+        return { .mnemonic = forms->immediate32, .immediate = static_cast<int64_t>(amount) };
+    return { .mnemonic = forms->reg, .immediate = std::nullopt };
+}
+
 void chargeFrame(Writer const& writer, uint64_t frameCost)
 {
-    adjustState(
-        writer,
-        ExecutionStateField::CallDepthLeft,
-        IntegerWidth::Bits32,
-        [&](VirtualRegister depth) {
-            writer.emit(Mnemonic::Sub32RI8, { writer.useDef(depth), immediate(1) });
-        },
-        Borrow::Traps);
-    adjustState(
-        writer,
-        ExecutionStateField::StackValuesLeft,
-        IntegerWidth::Bits64,
-        [&](VirtualRegister values) {
-            if (frameCost <= Int32Maximum)
-                writer.emit(Mnemonic::Sub64RI,
-                            { writer.useDef(values), immediate(static_cast<int64_t>(frameCost)) });
-            else
-            {
-                auto const cost = materializeInteger(writer, IntegerWidth::Bits64, frameCost);
-                writer.emit(Mnemonic::Sub64RR, { writer.useDef(values), writer.use(cost) });
-            }
-        },
-        Borrow::Traps);
+    adjustState(writer,
+                ExecutionStateField::CallDepthLeft,
+                IntegerWidth::Bits32,
+                CounterAdjustment::Subtract,
+                1,
+                Borrow::Traps);
+    adjustState(writer,
+                ExecutionStateField::StackValuesLeft,
+                IntegerWidth::Bits64,
+                CounterAdjustment::Subtract,
+                frameCost,
+                Borrow::Traps);
 }
 
 void releaseFrame(Writer const& writer, uint64_t frameCost)
 {
-    adjustState(
-        writer,
-        ExecutionStateField::CallDepthLeft,
-        IntegerWidth::Bits32,
-        [&](VirtualRegister depth) {
-            writer.emit(Mnemonic::Add32RI8, { writer.useDef(depth), immediate(1) });
-        },
-        Borrow::Impossible);
-    adjustState(
-        writer,
-        ExecutionStateField::StackValuesLeft,
-        IntegerWidth::Bits64,
-        [&](VirtualRegister values) { addConstant(writer, values, frameCost); },
-        Borrow::Impossible);
+    adjustState(writer,
+                ExecutionStateField::CallDepthLeft,
+                IntegerWidth::Bits32,
+                CounterAdjustment::Add,
+                1,
+                Borrow::Impossible);
+    adjustState(writer,
+                ExecutionStateField::StackValuesLeft,
+                IntegerWidth::Bits64,
+                CounterAdjustment::Add,
+                frameCost,
+                Borrow::Impossible);
 }
 
 // --- Calls ------------------------------------------------------------------------------------------------
@@ -1498,49 +1535,91 @@ namespace
                             .frameCost = static_cast<uint64_t>(immediateOf(operands[2])) };
     }
 
-    /// The FunctionEntry poll's fast path on the stored countdown, through rax and r11 (no argument register
-    /// of the internal convention), its slow path (entrySlowPath()) out of line.
+    /// The execution state's @p field at @p width adjusted in place by @p amount at encode time, the amount
+    /// in
+    /// @p scratch past INT32_MAX.
+    void adjustStateNow(Assembler& assembler,
+                        ExecutionStateField field,
+                        IntegerWidth width,
+                        CounterAdjustment adjustment,
+                        uint64_t amount,
+                        Gpr scratch)
+    {
+        auto const step = counterStepOf(width, adjustment, amount);
+        auto const counter = at(Gpr::R15, offsetOf(field));
+        if (step.immediate)
+        {
+            assembler.emit(step.mnemonic, { counter, immediate(*step.immediate) });
+            return;
+        }
+        assembler.emit(Mnemonic::Mov64RI, { gpr(scratch), immediate(static_cast<int64_t>(amount)) });
+        assembler.emit(step.mnemonic, { counter, gpr(scratch) });
+    }
+
+    /// The stored countdown decremented and tested at once: a countdown of 0 borrows to @p exhausted, whose
+    /// path undoes the borrow (undoStoredCountdown()) before the slow path reads it.
+    void chargeStoredCountdown(Assembler& assembler, CodeLabel exhausted)
+    {
+        adjustStateNow(assembler,
+                       ExecutionStateField::StepsLeft,
+                       IntegerWidth::Bits64,
+                       CounterAdjustment::Subtract,
+                       1,
+                       Gpr::Rax);
+        assembler.jumpTo(exhausted, ConditionCode::Below);
+    }
+
+    /// The borrow chargeStoredCountdown() took at @p exhausted undone, so that no reader sees it wrap.
+    void undoStoredCountdown(Assembler& assembler, CodeLabel exhausted)
+    {
+        assembler.bind(exhausted);
+        adjustStateNow(assembler,
+                       ExecutionStateField::StepsLeft,
+                       IntegerWidth::Bits64,
+                       CounterAdjustment::Add,
+                       1,
+                       Gpr::Rax);
+    }
+
+    /// The FunctionEntry poll's fast path on the stored countdown, through rax (no argument register of the
+    /// internal convention), its slow path (entrySlowPath()) out of line.
     void entryPoll(FunctionEmitter& emitter)
     {
         auto& assembler = emitter.assembler();
         auto const slow = assembler.label();
         auto const resume = assembler.label();
-        auto const stepsLeft = at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft));
+        auto const exhausted = assembler.label();
         assembler.emit(Mnemonic::Mov64RM,
                        { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
         assembler.emit(Mnemonic::Cmp8MI, { at(Gpr::Rax), immediate(0) });
         assembler.jumpTo(slow, ConditionCode::NotEqual);
-        assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::R11), stepsLeft });
-        assembler.emit(Mnemonic::Test64RR, { gpr(Gpr::R11), gpr(Gpr::R11) });
-        assembler.jumpTo(slow, ConditionCode::Equal);
-        assembler.emit(Mnemonic::Dec64R, { gpr(Gpr::R11) });
-        assembler.emit(Mnemonic::Mov64MR, { stepsLeft, gpr(Gpr::R11) });
+        chargeStoredCountdown(assembler, exhausted);
         assembler.bind(resume);
-        emitter.defer(
-            OutOfLinePath { .kind = OutOfLinePath::Kind::EntryPoll, .label = slow, .resume = resume });
+        emitter.defer(OutOfLinePath { .kind = OutOfLinePath::Kind::EntryPoll,
+                                      .label = slow,
+                                      .resume = resume,
+                                      .exhausted = exhausted });
     }
 
-    /// The call depth, then the stack values, each trapping CallStackExhausted at @p exhausted on a borrow,
-    /// through r11 (and rax for a cost past INT32_MAX).
+    /// The call depth, then the stack values, each charged in place and trapping CallStackExhausted at
+    /// @p exhausted on a borrow (whose exit restores both), the cost in rax past INT32_MAX.
     void entryCharge(FunctionEmitter& emitter, uint64_t frameCost, CodeLabel exhausted)
     {
         auto& assembler = emitter.assembler();
-        auto const depth = at(Gpr::R15, offsetOf(ExecutionStateField::CallDepthLeft));
-        assembler.emit(Mnemonic::Mov32RM, { gpr(Gpr::R11), depth });
-        assembler.emit(Mnemonic::Sub32RI8, { gpr(Gpr::R11), immediate(1) });
+        adjustStateNow(assembler,
+                       ExecutionStateField::CallDepthLeft,
+                       IntegerWidth::Bits32,
+                       CounterAdjustment::Subtract,
+                       1,
+                       Gpr::Rax);
         assembler.jumpTo(exhausted, ConditionCode::Below);
-        assembler.emit(Mnemonic::Mov32MR, { depth, gpr(Gpr::R11) });
-        auto const values = at(Gpr::R15, offsetOf(ExecutionStateField::StackValuesLeft));
-        assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::R11), values });
-        if (frameCost <= Int32Maximum)
-            assembler.emit(Mnemonic::Sub64RI, { gpr(Gpr::R11), immediate(static_cast<int64_t>(frameCost)) });
-        else
-        {
-            assembler.emit(Mnemonic::Mov64RI, { gpr(Gpr::Rax), immediate(static_cast<int64_t>(frameCost)) });
-            assembler.emit(Mnemonic::Sub64RR, { gpr(Gpr::R11), gpr(Gpr::Rax) });
-        }
+        adjustStateNow(assembler,
+                       ExecutionStateField::StackValuesLeft,
+                       IntegerWidth::Bits64,
+                       CounterAdjustment::Subtract,
+                       frameCost,
+                       Gpr::Rax);
         assembler.jumpTo(exhausted, ConditionCode::Below);
-        assembler.emit(Mnemonic::Mov64MR, { values, gpr(Gpr::R11) });
     }
 
     /// The bytes a slot keeping @p reg around a stub call takes: a Float register whole, 16 bytes (movaps, so
@@ -1651,6 +1730,7 @@ void entrySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
     // Before the frame: the arguments are still in their registers, which the host call would clobber, so
     // they are kept on the reserve around it (16-aligned: the prologue pushed rbp onto a call's 8 bytes).
     auto& assembler = emitter.assembler();
+    undoStoredCountdown(assembler, path.exhausted);
     assembler.bind(path.label);
     callPollSlowKeeping(emitter,
                         entryKeptRegisters(emitter.conventions(), emitter.memory()),
@@ -1749,14 +1829,7 @@ void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<Physical
         assembler.jumpTo(exhausted, ConditionCode::Below);
     }
     else
-    {
-        auto const stepsLeft = at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft));
-        assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::Rcx), stepsLeft });
-        assembler.emit(Mnemonic::Test64RR, { gpr(Gpr::Rcx), gpr(Gpr::Rcx) });
-        assembler.jumpTo(slow, ConditionCode::Equal);
-        assembler.emit(Mnemonic::Dec64R, { gpr(Gpr::Rcx) });
-        assembler.emit(Mnemonic::Mov64MR, { stepsLeft, gpr(Gpr::Rcx) });
-    }
+        chargeStoredCountdown(assembler, exhausted);
     assembler.bind(resume);
     emitter.defer(OutOfLinePath { .kind = OutOfLinePath::Kind::PollSlow,
                                   .label = slow,
@@ -1776,6 +1849,8 @@ void pollSlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
         assembler.bind(path.exhausted);
         assembler.emit(Mnemonic::Add64RI8, { operandOf(*path.reg), immediate(1) });
     }
+    else
+        undoStoredCountdown(assembler, path.exhausted);
     assembler.bind(path.label);
     auto const stepsLeft = at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft));
     if (path.reg)

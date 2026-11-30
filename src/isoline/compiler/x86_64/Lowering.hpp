@@ -658,13 +658,39 @@ void storeRef(Writer const& writer,
               machine::VirtualRegister word,
               RefOffsets const& offsets);
 
-/// The IR's enterFrame: the call depth (`sub 1; jb trap`) then the stack values (`sub cost; jb trap`), each
-/// trapping CallStackExhausted, after the FunctionEntry poll as the reference orders them. The native stack
+/// Which way an execution-state counter moves.
+enum class CounterAdjustment : uint8_t
+{
+    Add,      ///< It is given back: add.
+    Subtract, ///< It is charged: sub, whose borrow says it ran out.
+};
+
+/// One in-place adjustment of an execution-state counter: the read-modify-write form and its immediate, or
+/// none for the register form, whose register (holding the amount) the caller supplies.
+struct CounterStep
+{
+    Mnemonic mnemonic {};                ///< add or sub with a memory destination.
+    std::optional<int64_t> immediate {}; ///< The amount as the form's immediate; none for the register form.
+};
+
+/// The form that adjusts a counter of @p width by @p amount in memory (CounterFormTable): a sign-extended
+/// 8-bit immediate, a 32-bit one up to INT32_MAX, or the register form past it.
+/// @param width The counter's width.
+/// @param adjustment Whether the amount is added or subtracted.
+/// @param amount The amount.
+/// @return The form and its immediate.
+[[nodiscard]] CounterStep counterStepOf(IntegerWidth width,
+                                        CounterAdjustment adjustment,
+                                        uint64_t amount) noexcept;
+
+/// The IR's enterFrame: the call depth (`sub [depth], 1; jb trap`) then the stack values (`sub [values],
+/// cost; jb trap`), each in place and trapping CallStackExhausted (a trap's exit restores both, so the
+/// wrapped count is never read), after the FunctionEntry poll as the reference orders them. The native stack
 /// was checked by the prologue (enterFrame()), which must precede the poll: the poll's slow path is a call,
 /// which leaves from the frame's bottom.
 void chargeFrame(Writer const& writer, uint64_t frameCost);
 
-/// The IR's leaveFrame: the depth and the stack values given back.
+/// The IR's leaveFrame: the depth and the stack values given back, each in place.
 void releaseFrame(Writer const& writer, uint64_t frameCost);
 
 /// A value passed to or returned from a call.
@@ -822,7 +848,7 @@ struct OutOfLinePath
     Kind kind = Kind::TrapSubject; ///< Which.
     machine::CodeLabel label {};   ///< Where it starts.
     machine::CodeLabel resume {};  ///< Where it returns to (PollSlow, HostCall).
-    /// PollSlow with a countdown: where an exhausted countdown enters, its borrow undone, before label.
+    /// PollSlow and EntryPoll: where an exhausted countdown enters, its borrow undone, before label.
     machine::CodeLabel exhausted {};
     uint32_t instruction = 0;                        ///< The instruction it belongs to.
     runtime::TrapCode code {};                       ///< TrapSubject: its trap.

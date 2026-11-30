@@ -218,19 +218,62 @@ TEST_CASE("Lowering.switchTableClampsTheIndex")
     }
 }
 
+TEST_CASE("Lowering.countersAreAdjustedInPlace")
+{
+    // An execution-state counter is adjusted by one read-modify-write instruction, its amount the smallest
+    // immediate that holds it, or a register past INT32_MAX.
+    using x64::CounterAdjustment;
+    using x64::IntegerWidth;
+    using x64::Mnemonic;
+    constexpr auto Past32 = uint64_t { std::numeric_limits<int32_t>::max() } + 1;
+    struct Row
+    {
+        IntegerWidth width;
+        CounterAdjustment adjustment;
+        uint64_t amount;
+        Mnemonic mnemonic;
+        std::optional<int64_t> immediate;
+    };
+    auto const rows = std::to_array<Row>({
+        { IntegerWidth::Bits32, CounterAdjustment::Subtract, 1, Mnemonic::Sub32MI8, 1 },
+        { IntegerWidth::Bits32, CounterAdjustment::Add, 1, Mnemonic::Add32MI8, 1 },
+        { IntegerWidth::Bits64, CounterAdjustment::Subtract, 127, Mnemonic::Sub64MI8, 127 },
+        { IntegerWidth::Bits64, CounterAdjustment::Subtract, 128, Mnemonic::Sub64MI, 128 },
+        { IntegerWidth::Bits64, CounterAdjustment::Add, 128, Mnemonic::Add64MI, 128 },
+        { IntegerWidth::Bits32, CounterAdjustment::Add, 128, Mnemonic::Add32MI, 128 },
+        { IntegerWidth::Bits32, CounterAdjustment::Subtract, 128, Mnemonic::Sub32MI, 128 },
+        { IntegerWidth::Bits64,
+          CounterAdjustment::Add,
+          Past32 - 1,
+          Mnemonic::Add64MI,
+          int64_t { Past32 - 1 } },
+        { IntegerWidth::Bits64, CounterAdjustment::Add, Past32, Mnemonic::Add64MR, std::nullopt },
+        { IntegerWidth::Bits64, CounterAdjustment::Subtract, Past32, Mnemonic::Sub64MR, std::nullopt },
+        { IntegerWidth::Bits32, CounterAdjustment::Add, Past32, Mnemonic::Add32MR, std::nullopt },
+        { IntegerWidth::Bits32, CounterAdjustment::Subtract, Past32, Mnemonic::Sub32MR, std::nullopt },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.amount);
+        auto const step = x64::counterStepOf(row.width, row.adjustment, row.amount);
+        CHECK(step.mnemonic == row.mnemonic);
+        CHECK(step.immediate == row.immediate);
+    }
+}
+
 TEST_CASE("Lowering.pollCountsDownWithoutWrapping")
 {
     // A loop's back edge polls its countdown in a register: an interrupt (non-zero flag) and an empty
     // countdown each take the slow path, the empty one found by its decrement's borrow (sub 1, jb), which the
-    // slow path undoes (add 1) before it stores the countdown; the entry polls the stored one.
+    // slow path undoes (add 1) before it stores the countdown; the entry polls the stored one, decremented
+    // and tested in place.
     auto const names = encodedNamesOf(moduleOf(code({ { 0x03, 0x40 }, localGet(0), { 0x0D, 0x00, 0x0B } })));
     INFO(joined(names));
     auto const inRegister = Names { "Mov64RM", "Cmp8MI", "Jcc.ne", "Sub64RI8", "Jcc.b" };
-    auto const stored =
-        Names { "Mov64RM", "Cmp8MI", "Jcc.ne", "Mov64RM", "Test64RR", "Jcc.e", "Dec64R", "Mov64MR" };
+    auto const stored = Names { "Mov64RM", "Cmp8MI", "Jcc.ne", "Sub64MI8", "Jcc.b" };
     CHECK(findRun(names, inRegister).has_value());
     CHECK(findRun(names, stored).has_value());
-    // A stored poll in the body, not the prologue's: the same tests, through rcx.
+    // A stored poll in the body, not the prologue's: the same tests, in place too.
     auto late = ModuleBuilder {};
     late.type(FuncType {});
     late.function(0, {}, {});
@@ -249,7 +292,9 @@ TEST_CASE("Lowering.pollCountsDownWithoutWrapping")
         } });
     INFO(joined(inBody));
     CHECK(findRun(inBody, stored).has_value());
-    CHECK_FALSE(std::ranges::contains(inBody, std::string_view { "Sub32RI8" }));
+    CHECK_FALSE(std::ranges::contains(inBody, std::string_view { "Sub32MI8" }));
+    // Its slow path undoes the borrow in place, and has no register to store: straight to the saves.
+    CHECK(findRun(inBody, Names { "Add64MI8", "Sub64RI", "MovapsMR" }).has_value());
     // The slow path undoes an exhausted countdown's borrow (the interrupt's entry is past it), stores the
     // countdown, keeps what the host call clobbers but the poll's scratch (System
     // V: seven General registers, all sixteen Float ones, those whole), calls PollSlow, leaves on a failed
@@ -453,18 +498,19 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
         builder.function(0, std::vector<isoline::binary::ValueType>(5'000, i32), {});
         auto const names = encodedNamesOf(builder);
         INFO(joined(names));
+        // Each count is adjusted in place, its borrow tested by the jb that follows.
         auto const prologue =
-            Names { "Push64R", "Mov64RR", "Mov64RM", "Cmp8MI",   "Jcc.ne", "Mov64RM", "Test64RR", "Jcc.e",
-                    "Dec64R",  "Mov64MR", "Mov32RM", "Sub32RI8", "Jcc.b",  "Mov32MR", "Mov64RM",  "Sub64RI",
-                    "Jcc.b",   "Mov64MR", "Mov64RR", "Sub64RI",  "Jcc.b",  "Cmp64RM", "Jcc.b" };
+            Names { "Push64R", "Mov64RR", "Mov64RM", "Cmp8MI",  "Jcc.ne",  "Sub64MI8", "Jcc.b",   "Sub32MI8",
+                    "Jcc.b",   "Sub64MI", "Jcc.b",   "Mov64RR", "Sub64RI", "Jcc.b",    "Cmp64RM", "Jcc.b" };
         REQUIRE(names.size() > prologue.size());
         CHECK(std::ranges::equal(std::span { names }.first(prologue.size()), prologue));
         // Nothing of the entry is left in the body: one depth charge, one interrupt test.
-        CHECK(std::ranges::count(names, std::string_view { "Sub32RI8" }) == 1);
+        CHECK(std::ranges::count(names, std::string_view { "Sub32MI8" }) == 1);
         CHECK(std::ranges::count(names, std::string_view { "Cmp8MI" }) == 1);
-        // The entry poll's slow path keeps every argument register on the reserve around PollSlow, the Float
-        // ones whole and first.
-        auto saves = Names { "Sub64RI" };
+        // The entry poll's slow path undoes an exhausted countdown's borrow first (the interrupt's entry is
+        // past it), then keeps every argument register on the reserve around PollSlow, the Float ones whole
+        // and first.
+        auto saves = Names { "Add64MI8", "Sub64RI" };
         saves.insert(saves.end(), 8, "MovapsMR");
         saves.insert(saves.end(), 6, "Mov64MR");
         CHECK(findRun(names, saves).has_value());
@@ -493,8 +539,7 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
         x64::enterFrame(harness.emitter);
         auto const names = harness.names();
         INFO(joined(names));
-        auto const charge = Names { "Mov32RM", "Sub32RI8", "Jcc.b", "Mov32MR", "Mov64RM",
-                                    "Mov64RI", "Sub64RR",  "Jcc.b", "Mov64MR" };
+        auto const charge = Names { "Sub32MI8", "Jcc.b", "Mov64RI", "Sub64MR", "Jcc.b" };
         CHECK(findRun(names, charge).has_value());
         auto const native = Names { "Mov64RR", "Mov64RI", "Sub64RR", "Jcc.b", "Cmp64RM", "Jcc.b", "Mov64RI" };
         CHECK(findRun(names, native).has_value());
@@ -877,10 +922,8 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
           { "Mov8MR", "Mov64RR", "Shr64RI8", "Mov8MR", "Mov32MI", "Mov64RR", "Shr64RI8", "Mov32MR" } },
         { "chargeFrame",
           [&](Writer const& w) { x64::chargeFrame(w, 5); },
-          { "Mov32RM", "Sub32RI8", "trap-if", "Mov32MR", "Mov64RM", "Sub64RI", "trap-if", "Mov64MR" } },
-        { "releaseFrame",
-          [&](Writer const& w) { x64::releaseFrame(w, 5); },
-          { "Mov32RM", "Add32RI8", "Mov32MR", "Mov64RM", "Add64RI", "Mov64MR" } },
+          { "Sub32MI8", "trap-if", "Sub64MI8", "trap-if" } },
+        { "releaseFrame", [&](Writer const& w) { x64::releaseFrame(w, 5); }, { "Add32MI8", "Add64MI8" } },
         { "refWordFromCell",
           [&](Writer const& w) {
               auto const registers = std::array { general(w), general(w), general(w) };
@@ -897,18 +940,13 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
           { "Movzx32R16", "Mov64MR", "Mov64RR", "Shr64RI8", "Mov64MR" } },
         { "chargeFrame past INT32_MAX",
           [&](Writer const& w) { x64::chargeFrame(w, uint64_t { 1 } << 33U); },
-          { "Mov32RM",
-            "Sub32RI8",
-            "trap-if",
-            "Mov32MR",
-            "Mov64RM",
-            "Mov64RI",
-            "Sub64RR",
-            "trap-if",
-            "Mov64MR" } },
+          { "Sub32MI8", "trap-if", "Mov64RI", "Sub64MR", "trap-if" } },
+        { "chargeFrame past an 8-bit immediate",
+          [&](Writer const& w) { x64::chargeFrame(w, 128); },
+          { "Sub32MI8", "trap-if", "Sub64MI", "trap-if" } },
         { "releaseFrame past INT32_MAX",
           [&](Writer const& w) { x64::releaseFrame(w, uint64_t { 1 } << 33U); },
-          { "Mov32RM", "Add32RI8", "Mov32MR", "Mov64RM", "Mov64RI", "Add64RR", "Mov64MR" } },
+          { "Add32MI8", "Mov64RI", "Add64MR" } },
     };
     for (auto const& entry: cases)
     {

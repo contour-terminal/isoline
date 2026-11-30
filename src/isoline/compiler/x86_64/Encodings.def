@@ -24,7 +24,7 @@
 // clang-format off
 
 // Integer ALU: add, or, and, sub, xor, cmp, each register-register (the MR form), register-memory, and with
-// a 32-bit or a sign-extended 8-bit immediate.
+// a 32-bit or a sign-extended 8-bit immediate; add and sub in memory too.
 ISOLINE_ENCODING(Add64RR,  ModRmRegister,  None, W1, (0x01), Register, None,  (useDef(G64), use(G64)), "add {0}, {1}")
 ISOLINE_ENCODING(Add32RR,  ModRmRegister,  None, W0, (0x01), Register, None,  (useDef(G32), use(G32)), "add {0}, {1}")
 ISOLINE_ENCODING(Add64RM,  RegisterModRm,  None, W1, (0x03), Register, None,  (useDef(G64), use(M64)), "add {0}, {1}")
@@ -33,6 +33,13 @@ ISOLINE_ENCODING(Add64RI,  ModRmImmediate, None, W1, (0x81), Digit0,   Bits32, (
 ISOLINE_ENCODING(Add32RI,  ModRmImmediate, None, W0, (0x81), Digit0,   Bits32, (useDef(G32), use(U32)), "add {0}, {1}")
 ISOLINE_ENCODING(Add64RI8, ModRmImmediate, None, W1, (0x83), Digit0,   Bits8,  (useDef(G64), use(S8)),  "add {0}, {1}")
 ISOLINE_ENCODING(Add32RI8, ModRmImmediate, None, W0, (0x83), Digit0,   Bits8,  (useDef(G32), use(S8)),  "add {0}, {1}")
+// add and sub in memory: the execution state's counters, adjusted in place.
+ISOLINE_ENCODING(Add64MR,  ModRmRegister,  None, W1, (0x01), Register, None,  (use(M64), use(G64)), "add {0}, {1}")
+ISOLINE_ENCODING(Add32MR,  ModRmRegister,  None, W0, (0x01), Register, None,  (use(M32), use(G32)), "add {0}, {1}")
+ISOLINE_ENCODING(Add64MI,  ModRmImmediate, None, W1, (0x81), Digit0,   Bits32, (use(M64), use(S32)), "add {0}, {1}")
+ISOLINE_ENCODING(Add32MI,  ModRmImmediate, None, W0, (0x81), Digit0,   Bits32, (use(M32), use(U32)), "add {0}, {1}")
+ISOLINE_ENCODING(Add64MI8, ModRmImmediate, None, W1, (0x83), Digit0,   Bits8,  (use(M64), use(S8)),  "add {0}, {1}")
+ISOLINE_ENCODING(Add32MI8, ModRmImmediate, None, W0, (0x83), Digit0,   Bits8,  (use(M32), use(S8)),  "add {0}, {1}")
 ISOLINE_ENCODING(Or64RR,   ModRmRegister,  None, W1, (0x09), Register, None,  (useDef(G64), use(G64)), "or {0}, {1}")
 ISOLINE_ENCODING(Or32RR,   ModRmRegister,  None, W0, (0x09), Register, None,  (useDef(G32), use(G32)), "or {0}, {1}")
 ISOLINE_ENCODING(Or64RM,   RegisterModRm,  None, W1, (0x0b), Register, None,  (useDef(G64), use(M64)), "or {0}, {1}")
@@ -57,6 +64,13 @@ ISOLINE_ENCODING(Sub64RI,  ModRmImmediate, None, W1, (0x81), Digit5,   Bits32, (
 ISOLINE_ENCODING(Sub32RI,  ModRmImmediate, None, W0, (0x81), Digit5,   Bits32, (useDef(G32), use(U32)), "sub {0}, {1}")
 ISOLINE_ENCODING(Sub64RI8, ModRmImmediate, None, W1, (0x83), Digit5,   Bits8,  (useDef(G64), use(S8)),  "sub {0}, {1}")
 ISOLINE_ENCODING(Sub32RI8, ModRmImmediate, None, W0, (0x83), Digit5,   Bits8,  (useDef(G32), use(S8)),  "sub {0}, {1}")
+// The counters' sub in memory (as add above).
+ISOLINE_ENCODING(Sub64MR,  ModRmRegister,  None, W1, (0x29), Register, None,  (use(M64), use(G64)), "sub {0}, {1}")
+ISOLINE_ENCODING(Sub32MR,  ModRmRegister,  None, W0, (0x29), Register, None,  (use(M32), use(G32)), "sub {0}, {1}")
+ISOLINE_ENCODING(Sub64MI,  ModRmImmediate, None, W1, (0x81), Digit5,   Bits32, (use(M64), use(S32)), "sub {0}, {1}")
+ISOLINE_ENCODING(Sub32MI,  ModRmImmediate, None, W0, (0x81), Digit5,   Bits32, (use(M32), use(U32)), "sub {0}, {1}")
+ISOLINE_ENCODING(Sub64MI8, ModRmImmediate, None, W1, (0x83), Digit5,   Bits8,  (use(M64), use(S8)),  "sub {0}, {1}")
+ISOLINE_ENCODING(Sub32MI8, ModRmImmediate, None, W0, (0x83), Digit5,   Bits8,  (use(M32), use(S8)),  "sub {0}, {1}")
 ISOLINE_ENCODING(Xor64RR,  ModRmRegister,  None, W1, (0x31), Register, None,  (useDef(G64), use(G64)), "xor {0}, {1}")
 ISOLINE_ENCODING(Xor32RR,  ModRmRegister,  None, W0, (0x31), Register, None,  (useDef(G32), use(G32)), "xor {0}, {1}")
 ISOLINE_ENCODING(Xor64RM,  RegisterModRm,  None, W1, (0x33), Register, None,  (useDef(G64), use(M64)), "xor {0}, {1}")
