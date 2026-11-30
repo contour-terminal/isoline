@@ -11,6 +11,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -655,6 +656,59 @@ namespace
     /// What a register holds: per range start, its end and the child.
     using Holding = std::pmr::map<uint32_t, HeldRange>;
 
+    /// What becomes of an Abandonable's object when it goes.
+    enum class Teardown : uint8_t
+    {
+        Destroy, ///< Its destructor runs, as any object's.
+        Abandon, ///< Its destructor is skipped: its memory goes back with the function arena's chunks.
+    };
+
+    /// An object a cancelled compile abandons rather than destroys. Destroying a tree of millions of nodes
+    /// walks every one of them to free it, and at CompileLimits::maxFunctionInstructions that walk is most
+    /// of a cancelled compile's unwinding (P5 Task 18: 76 % of it, ~150 ms, measured with perf), while the
+    /// function arena gives the same memory back chunk by chunk anyway. Skipping a destructor is defined
+    /// behaviour when nothing depends on its effects (C++23 [basic.life]/5): so T must hold nothing but
+    /// memory of the arena the compile frees whole, and values that own nothing.
+    template <typename T>
+    class Abandonable
+    {
+      public:
+        /// Constructs the object from @p arguments.
+        template <typename... Arguments>
+        explicit Abandonable(Arguments&&... arguments): value(std::forward<Arguments>(arguments)...)
+        {
+        }
+
+        Abandonable(Abandonable const&) = delete;
+        Abandonable(Abandonable&&) = delete;
+        Abandonable& operator=(Abandonable const&) = delete;
+        Abandonable& operator=(Abandonable&&) = delete;
+
+        ~Abandonable()
+        {
+            if (_teardown == Teardown::Destroy)
+                std::destroy_at(&value);
+        }
+
+        /// The object.
+        /// @return It.
+        [[nodiscard]] T& operator*() noexcept { return value; }
+
+        /// The object.
+        /// @return It.
+        [[nodiscard]] T const& operator*() const noexcept { return value; }
+
+        /// Leaves the object to its arena: its destructor will not run.
+        void abandon() noexcept { _teardown = Teardown::Abandon; }
+
+      private:
+        // An anonymous union's member, whose lifetime the class ends itself, or leaves to the arena.
+        union {
+            T value;
+        };
+        Teardown _teardown = Teardown::Destroy;
+    };
+
     /// The scan: the intervals' children by start, and what each register holds.
     class Scan
     {
@@ -677,10 +731,14 @@ namespace
             // to.
             _childBound { (8 * (std::size_t { function.virtualRegisterCount() } + facts.uses.size())) + 16 }
         {
-            _holdings.reserve(RegisterIndexCount);
+            (*_holdings).reserve(RegisterIndexCount);
             for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, RegisterIndexCount))
-                _holdings.emplace_back();
+                (*_holdings).emplace_back();
         }
+
+        /// Leaves what the registers hold to the function arena instead of freeing it node by node: for a
+        /// scan whose compile was cancelled, whose arena gives it back whole.
+        void abandonHoldings() noexcept { _holdings.abandon(); }
 
         /// Runs the scan to its end: queues each register's first child, each counted on a poll (a push onto
         /// a heap of millions), then places the children in order.
@@ -795,7 +853,7 @@ namespace
         /// The first position where @p child's ranges meet what @p reg holds; None if they never do.
         [[nodiscard]] uint32_t heldConflict(uint32_t child, PhysicalRegister reg) const
         {
-            auto const& holding = _holdings[registerIndex(reg)];
+            auto const& holding = (*_holdings)[registerIndex(reg)];
             auto conflict = None;
             forEachRange(child, [&](LiveRange range) {
                 auto const after = holding.upper_bound(range.start);
@@ -839,7 +897,7 @@ namespace
 
         void assign(uint32_t child, PhysicalRegister reg)
         {
-            auto& holding = _holdings[registerIndex(reg)];
+            auto& holding = (*_holdings)[registerIndex(reg)];
             forEachRange(child, [&](LiveRange range) {
                 holding.emplace(range.start, HeldRange { .end = range.end, .child = child });
                 return true;
@@ -873,7 +931,7 @@ namespace
         {
             auto const original = _children[holder];
 
-            auto& holding = _holdings[registerIndex(reg)];
+            auto& holding = (*_holdings)[registerIndex(reg)];
             forEachRange(holder, [&](LiveRange range) {
                 if (range.end <= cut)
                     return true;
@@ -980,7 +1038,7 @@ namespace
         /// The child holding @p reg somewhere in [@p range.start, @p range.end), the first by position; None.
         [[nodiscard]] uint32_t holderIn(PhysicalRegister reg, LiveRange range) const
         {
-            auto const& holding = _holdings[registerIndex(reg)];
+            auto const& holding = (*_holdings)[registerIndex(reg)];
             auto after = holding.upper_bound(range.start);
             if (after != holding.begin() && std::prev(after)->second.end > range.start)
                 return std::prev(after)->second.child;
@@ -1008,7 +1066,7 @@ namespace
                                            uint32_t reach,
                                            uint32_t bound) const
         {
-            auto const& holding = _holdings[registerIndex(reg)];
+            auto const& holding = (*_holdings)[registerIndex(reg)];
             auto soonest = None;
             forEachRange(child, [&](LiveRange range) {
                 if (range.start >= reach)
@@ -1142,7 +1200,8 @@ namespace
         intermediate::IInterruption const& _interruption;
         std::pmr::vector<Child> _children;
         std::pmr::vector<std::pair<uint32_t, uint32_t>> _queue; ///< (first live position, child), a min-heap.
-        std::pmr::vector<Holding> _holdings;                    ///< Per register index.
+        /// Per register index; abandoned by a cancelled scan (abandonHoldings()).
+        Abandonable<std::pmr::vector<Holding>> _holdings;
         std::pmr::vector<uint32_t> _hints; ///< Per virtual register, the register index it last took.
         std::size_t _childBound = 0;
         mutable uint64_t _steps = 0; ///< The work counter, bumped by the const walks too.
@@ -1672,7 +1731,11 @@ std::expected<FrameLayout, CompileError> LinearScanAllocator::allocate(
     if (_work != nullptr)
         _work->steps += scan.steps();
     if (!ran)
+    {
+        if (ran.error().code == CompileErrorCode::Cancelled)
+            scan.abandonHoldings();
         return std::unexpected { ran.error() };
+    }
 
     auto const tooLarge = [&](uint64_t requested) {
         return std::unexpected { CompileError {
