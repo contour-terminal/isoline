@@ -1645,6 +1645,17 @@ TEST_CASE("Store.dispatchRowsOnlyWhenKept")
 // The contract checks: each ends the process on purpose, so the unit run skips them and CTest runs
 // each alone (tests/CMakeLists.txt).
 
+TEST_CASE("Contract.Store.sharedMemoryNeedsItsRuntime", "[.contract]")
+{
+    // A shared memory has no runtime until P21 Task 7, so the store refuses to add one.
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    std::ignore = store.addMemory(isoline::binary::MemoryType {
+        .limits = { .min = 1, .max = 1 }, .sharing = isoline::binary::Sharing::Shared });
+    FAIL("SURVIVED: a shared memory added before shared memories have a runtime");
+}
+
 TEST_CASE("Contract.Store.addGlobalOfItsOwnKind", "[.contract]")
 {
     isoline::runtime::testing::endAtContractViolation();

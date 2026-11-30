@@ -497,7 +497,8 @@ class Store
     /// unchanged: nothing recorded, nothing charged, the memory freed.
     ///
     /// Precondition (checked): type.pageSizeLog2 is below binary::PageSizeLog2Limit, so that the page
-    /// size is a u64, as the decoder guarantees for every module's memory.
+    /// size is a u64, as the decoder guarantees for every module's memory; and type.sharing is Unshared,
+    /// until shared memories have a runtime (P21 Task 7).
     /// @param type Its type.
     /// @return Its address; LimitExceeded when the store holds StoreLimits::maxMemories memories
     ///         already or its bytes exceed those left; otherwise an AllocationFailure: TypeMaximum when
