@@ -12,6 +12,7 @@
 #include <limits>
 #include <memory_resource>
 #include <optional>
+#include <print>
 #include <ranges>
 #include <span>
 #include <tuple>
@@ -2006,11 +2007,18 @@ TEST_CASE("LinearScan.fixedCopiesDoNotDependOnOperandOrder")
             auto const y = b.general();
             b.constant(block, x, 1);
             b.constant(block, y, 2);
-            // x into g0 and y into g1 either way: the swapped row lists g1 first.
+            // x into g0 and y into g1 either way: the swapped row lists g1 first. Then the other way round,
+            // so that copies are needed whichever registers x and y hold.
             if (opcode == FakeOpcode::PassArguments)
+            {
                 b.append(block, opcode, { use(f, x), use(f, y) });
-            else
                 b.append(block, opcode, { use(f, y), use(f, x) });
+            }
+            else
+            {
+                b.append(block, opcode, { use(f, y), use(f, x) });
+                b.append(block, opcode, { use(f, x), use(f, y) });
+            }
             auto const z = b.general();
             b.add(block, z, x, y);
             b.ret(block, z);
@@ -2030,6 +2038,65 @@ TEST_CASE("LinearScan.fixedCopiesDoNotDependOnOperandOrder")
         copies += inOrder.after.movesBefore(instruction).size();
     }
     CHECK(copies >= 2);
+}
+
+TEST_CASE("LinearScan.valuesCopiedIntoAFixedOperandTakeItsRegister")
+{
+    // Two values copied into an instruction's fixed operands, defined in the order that would hand the first
+    // one g0, the register the second one's copy takes: each is given the register its copy goes to, so the
+    // instruction needs no move, whether the values end there or one lives on past it (PassArguments only
+    // reads its registers). A value that lives on past a Call, which clobbers its register, still goes to its
+    // slot and back.
+    /// What becomes of the value copied into g1 after the instruction.
+    enum class Afterwards : uint8_t
+    {
+        Ends,            ///< Nothing reads it again.
+        LivesOn,         ///< Read again after the instruction.
+        LivesAcrossCall, ///< Read again after a Call that follows the instruction.
+    };
+    struct Row
+    {
+        std::string_view name;
+        Afterwards afterwards;
+        std::size_t moves; ///< The moves the whole function takes.
+    };
+    for (auto const& [name, afterwards, moves]:
+         { Row { "both end there", Afterwards::Ends, 0 },
+           Row { "one lives on", Afterwards::LivesOn, 0 },
+           Row { "one lives across a call", Afterwards::LivesAcrossCall, 2 } })
+    {
+        INFO(name);
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto definitions = std::array<uint32_t, 2> {};
+        auto pass = uint32_t { 0 };
+        auto const allocation = allocateAndCheck(
+            [&](Builder& b) {
+                auto& f = b.function();
+                auto const block = f.createBlock(Hotness::Normal);
+                auto const intoG1 = b.general();
+                auto const intoG0 = b.general();
+                definitions[0] = b.constant(block, intoG1, 1);
+                definitions[1] = b.constant(block, intoG0, 2);
+                pass = b.append(block, FakeOpcode::PassArguments, { use(f, intoG0), use(f, intoG1) });
+                if (afterwards == Afterwards::LivesAcrossCall)
+                    b.call(block);
+                auto const result = b.general();
+                if (afterwards != Afterwards::Ends)
+                    b.add(block, result, intoG1, intoG1);
+                else
+                    b.constant(block, result, 3);
+                b.ret(block, result);
+            },
+            memory);
+        auto const& f = allocation.after;
+        CHECK(nameOf(f, definitions[0], 0) == generalRegister(1));
+        CHECK(nameOf(f, definitions[1], 0) == generalRegister(0));
+        CHECK(f.movesBefore(pass).empty());
+        auto total = std::size_t { 0 };
+        for (auto const instruction: std::views::iota(uint32_t { 0 }, f.instructionCount()))
+            total += f.movesBefore(instruction).size();
+        CHECK(total == moves);
+    }
 }
 
 TEST_CASE("LinearScan.keepsNothingInACallerSavedRegisterAcrossAPoll")

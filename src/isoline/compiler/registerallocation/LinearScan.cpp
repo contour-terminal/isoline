@@ -343,6 +343,7 @@ namespace
             fixed { memory },
             copiesIn { &memory },
             copiesOut { &memory },
+            copiesInOf { memory },
             classes { &memory },
             partners { &memory },
             loopPartners { &memory },
@@ -355,6 +356,7 @@ namespace
         Runs<LiveRange> fixed;                   ///< Per register index, where it is taken.
         std::pmr::vector<FixedCopy> copiesIn;    ///< Before an instruction, sorted by gap.
         std::pmr::vector<FixedCopy> copiesOut;   ///< After an instruction, sorted by (register, gap).
+        Runs<FixedCopy> copiesInOf;              ///< Per virtual register, its copiesIn, by gap.
         std::pmr::vector<RegisterClass> classes; ///< Per virtual register, its class.
         /// Per virtual register, the one it is copied from or to (a register copy, or an edge's argument and
         /// its parameter), or None: the register it prefers when it has taken none itself. Of several, the
@@ -641,9 +643,18 @@ namespace
                                         } };
             auto const reg = CountingKey<FixedCopy> { .count = _function.virtualRegisterCount(),
                                                       .of = [](FixedCopy const& copy) { return copy.reg; } };
-            return countingSort(_facts.copiesIn, { gap, fixed, reg }, _poll).and_then([&] {
-                return countingSort(_facts.copiesOut, { reg, gap, fixed }, _poll);
-            });
+            return countingSort(_facts.copiesIn, { gap, fixed, reg }, _poll)
+                .and_then([&] { return countingSort(_facts.copiesOut, { reg, gap, fixed }, _poll); })
+                .and_then([&] {
+                    return _facts.copiesInOf.buildByCounting(
+                        _function.virtualRegisterCount(),
+                        [&](auto const& sink) -> std::expected<void, CompileError> {
+                            for (auto const& copy: _facts.copiesIn)
+                                sink(copy.reg, copy);
+                            return {};
+                        },
+                        _poll);
+                });
         }
 
         /// How many positions the layout numbers: what a position lies below.
@@ -996,6 +1007,47 @@ namespace
             return conflict < limit ? conflict : None;
         }
 
+        /// The register index of @p reg's first copy into a fixed operand in [@p from, @p to); None if none.
+        [[nodiscard]] uint32_t nextCopyTarget(uint32_t reg, uint32_t from, uint32_t to) const noexcept
+        {
+            auto const copies = _facts.copiesInOf.of(reg);
+            auto const found = std::ranges::lower_bound(copies, from, {}, &FixedCopy::gap);
+            return found != copies.end() && found->gap < to ? registerIndex(found->fixed) : None;
+        }
+
+        /// fixedConflict() for @p reg, past the gaps where @p child's value is copied into @p reg for a fixed
+        /// operand: a fixed range met only within such a gap [g, g + 1) is the copy's own, which the register
+        /// then makes a no-op, so the child may hold @p reg through it. A range that goes on past the gap
+        /// (the instruction writes or clobbers the register) still conflicts where the child meets it outside
+        /// the gap.
+        [[nodiscard]] uint32_t fixedConflictPastOwnCopies(uint32_t child, PhysicalRegister reg) const
+        {
+            auto const fixed = _facts.fixed.of(registerIndex(reg));
+            auto const copies = _facts.copiesInOf.of(_children[child].reg);
+            auto const ownCopyAt = [&](uint32_t gap) {
+                return std::ranges::any_of(std::ranges::equal_range(copies, gap, {}, &FixedCopy::gap),
+                                           [&](FixedCopy const& copy) { return copy.fixed == reg; });
+            };
+            auto conflict = None;
+            forEachRange(child, [&](LiveRange range) {
+                for (auto found = std::ranges::partition_point(
+                         fixed, [&](LiveRange taken) { return taken.end <= range.start; });
+                     found != fixed.end() && found->start < range.end;
+                     ++found)
+                {
+                    ++_steps;
+                    auto const from = std::max(range.start, found->start);
+                    auto const to = std::min(range.end, found->end);
+                    if (to == from + 1 && ownCopyAt(from))
+                        continue;
+                    conflict = from;
+                    return false;
+                }
+                return true;
+            });
+            return conflict;
+        }
+
         /// Whether a fixed operand takes @p reg anywhere virtual register @p virtualReg is live.
         [[nodiscard]] bool fixedIn(uint32_t virtualReg, PhysicalRegister reg) const
         {
@@ -1123,19 +1175,29 @@ namespace
             auto const registers = _target.allocatable(_facts.classes[reg]);
             auto const use = firstUse(reg, position, _children[child].to);
             auto const partner = _facts.partners[reg];
-            auto const hint = _hints[reg] != None || partner == None ? _hints[reg] : _hints[partner];
+            // The register it took before; else the one its next copy into a fixed operand goes to, which
+            // that copy then need not move; else its partner's.
+            auto const hint = [&] {
+                if (_hints[reg] != None)
+                    return _hints[reg];
+                if (auto const copied = nextCopyTarget(reg, position, _children[child].to); copied != None)
+                    return copied;
+                return partner != None ? _hints[partner] : None;
+            }();
             auto best = std::optional<PhysicalRegister> {};
             auto bestFree = uint32_t { 0 };
             auto whole = std::optional<PhysicalRegister> {};
             auto wholeRank = 0;
             for (auto const candidate: registers)
             {
-                auto const free = std::min(heldConflict(child, candidate), fixedConflict(child, candidate));
+                auto const free =
+                    std::min(heldConflict(child, candidate), fixedConflictPastOwnCopies(child, candidate));
                 if (free == None)
                 {
-                    // Free throughout: the register this one took before; then one its loop partner can keep
-                    // too (no fixed operand takes it while the partner lives), so that the copy between them
-                    // in the loop vanishes; then the partner's.
+                    // Free throughout, but for the child's own copies into it, which it makes no-ops: the
+                    // register this one took before; then one its loop partner can keep too (no fixed operand
+                    // takes it while the partner lives), so that the copy between them in the loop vanishes;
+                    // then the hint (one it is copied into, or the partner's).
                     auto const loopPartner = _facts.loopPartners[reg];
                     auto const rank = (_hints[reg] != None && registerIndex(candidate) == hint ? 4 : 0)
                                       + (loopPartner != None && !fixedIn(loopPartner, candidate) ? 2 : 0)
