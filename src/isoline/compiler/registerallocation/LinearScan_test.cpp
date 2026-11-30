@@ -2099,6 +2099,37 @@ TEST_CASE("LinearScan.valuesCopiedIntoAFixedOperandTakeItsRegister")
     }
 }
 
+TEST_CASE("LinearScan.aCopysSourceTakesTheRegisterItsCopyGoesTo")
+{
+    // A value copied, and the copy passed in g1, as the selector widens a stub's operand: the value, placed
+    // before its copy, takes the register the copy's fixed operand goes to, so that both the copy and the
+    // fixed operand's move vanish. Defined first, it would otherwise take g0.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto definition = uint32_t { 0 };
+    auto const allocation = allocateAndCheck(
+        [&](Builder& b) {
+            auto& f = b.function();
+            auto const block = f.createBlock(Hotness::Normal);
+            auto const value = b.general();
+            definition = b.constant(block, value, 1);
+            auto const copied = b.general();
+            b.append(block, FakeOpcode::Copy, { def(f, copied), use(f, value) });
+            auto const other = b.general();
+            b.constant(block, other, 2);
+            b.append(block, FakeOpcode::PassArguments, { use(f, other), use(f, copied) });
+            auto const result = b.general();
+            b.constant(block, result, 3);
+            b.ret(block, result);
+        },
+        memory);
+    auto const& f = allocation.after;
+    CHECK(nameOf(f, definition, 0) == generalRegister(1));
+    auto moves = std::size_t { 0 };
+    for (auto const instruction: std::views::iota(uint32_t { 0 }, f.instructionCount()))
+        moves += f.movesBefore(instruction).size();
+    CHECK(moves == 0);
+}
+
 TEST_CASE("LinearScan.keepsNothingInACallerSavedRegisterAcrossAPoll")
 {
     auto memory = std::pmr::monotonic_buffer_resource {};

@@ -1182,7 +1182,11 @@ namespace
                     return _hints[reg];
                 if (auto const copied = nextCopyTarget(reg, position, _children[child].to); copied != None)
                     return copied;
-                return partner != None ? _hints[partner] : None;
+                if (partner == None || _hints[partner] != None)
+                    return partner != None ? _hints[partner] : None;
+                // A partner not placed yet: the register its next copy into a fixed operand goes to, so that
+                // the copy between them and that copy both vanish.
+                return nextCopyTarget(partner, position, None);
             }();
             auto best = std::optional<PhysicalRegister> {};
             auto bestFree = uint32_t { 0 };
