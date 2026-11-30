@@ -44,7 +44,7 @@ enum class Pseudo : uint8_t
     FloatCompareBranch,  ///< Terminator: CompareBranch's, of two Float Uses: ucomiss or ucomisd, then the
                          ///< condition.
     Switch,              ///< Terminator: on an I32 Use, through a jump table to one of its labels (the
-                         ///< fallback first), two Early scratch registers, the count, the Spectre guard.
+                         ///< fallback first), two Early scratch registers, the count, the SwitchGuard.
     Return,              ///< Terminator: the epilogue and ret, reading the internal result registers.
     Trap,                ///< Terminator: jumps to a trap site of its code (an Immediate); a last Use is
                          ///< the step countdown the site stores first (Writer::trapsStore()), as for the

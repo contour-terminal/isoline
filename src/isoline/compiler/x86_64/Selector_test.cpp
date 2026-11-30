@@ -1048,6 +1048,72 @@ TEST_CASE("Selector.anIndexClampWithoutOffsetCopiesTheIndexWhole")
     }
 }
 
+TEST_CASE("Selector.aSwitchOnABoundedIndexNeedsNoGuard")
+{
+    // br_table of four targets and a fallback, on an index its operation bounds by four (UpperBoundTable),
+    // four being the fallback's entry, the last of the table's five: the switch goes without a guard; an
+    // index that may pass four, or that nothing bounds, keeps the clamp, or without Spectre mitigations the
+    // compare and branch.
+    auto const i32 = isoline::binary::I32;
+    using isoline::compiler::x86_64::SwitchGuard;
+    struct Row
+    {
+        std::string_view name;
+        Bytes index; ///< Pushes the index.
+        SpectreGuard spectre;
+        SwitchGuard guard;
+    };
+    auto const by = [](uint8_t opcode, int32_t constant) {
+        return code({ localGet(0), isoline::binary::testing::i32Const(constant), { opcode } });
+    };
+    for (auto const& row: std::to_array<Row>({
+             { "x & 3", by(0x71, 3), SpectreGuard::Enabled, SwitchGuard::Bounded },
+             { "3 & x",
+               code({ isoline::binary::testing::i32Const(3), localGet(0), { 0x71 } }),
+               SpectreGuard::Enabled,
+               SwitchGuard::Bounded },
+             { "x & 4", by(0x71, 4), SpectreGuard::Enabled, SwitchGuard::Bounded },
+             { "x & 5", by(0x71, 5), SpectreGuard::Enabled, SwitchGuard::Clamp },
+             { "x rem_u 4", by(0x70, 4), SpectreGuard::Enabled, SwitchGuard::Bounded },
+             { "x rem_u 5", by(0x70, 5), SpectreGuard::Enabled, SwitchGuard::Bounded },
+             { "x rem_u 6", by(0x70, 6), SpectreGuard::Enabled, SwitchGuard::Clamp },
+             { "x >> 30", by(0x76, 30), SpectreGuard::Enabled, SwitchGuard::Bounded },
+             { "x >> 62, which shifts by 30", by(0x76, 62), SpectreGuard::Enabled, SwitchGuard::Bounded },
+             { "x >> 33, which shifts by 1", by(0x76, 33), SpectreGuard::Enabled, SwitchGuard::Clamp },
+             { "x >> 29", by(0x76, 29), SpectreGuard::Enabled, SwitchGuard::Clamp },
+             { "x", localGet(0), SpectreGuard::Enabled, SwitchGuard::Clamp },
+             { "x, no Spectre mitigation", localGet(0), SpectreGuard::Disabled, SwitchGuard::Branch },
+             { "x & 3, no Spectre mitigation", by(0x71, 3), SpectreGuard::Disabled, SwitchGuard::Bounded },
+         }))
+    {
+        INFO(row.name);
+        // Five nested blocks; br_table 0 1 2 3, the fallback 4.
+        auto body = Bytes {};
+        for ([[maybe_unused]] auto const level: std::views::iota(0, 5))
+            body = code({ body, { 0x02, 0x40 } });
+        body = code({ body, row.index, { 0x0E, 0x04, 0x00, 0x01, 0x02, 0x03, 0x04 } });
+        for ([[maybe_unused]] auto const level: std::views::iota(0, 5))
+            body = code({ body, { 0x0B } });
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType { .params = { i32 }, .results = {} });
+        builder.function(0, {}, body);
+        auto const selected = selectOf(builder, SelectionOptions { .spectre = row.spectre });
+        auto const& function = *selected->function;
+        INFO(joined(namesOf(function)));
+        auto guards = std::vector<int64_t> {};
+        for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+            for (auto const instruction: function.instructions(isoline::compiler::machine::BlockId { block }))
+                if (function.instruction(instruction).opcode
+                    == isoline::compiler::x86_64::opcodeOf(isoline::compiler::x86_64::Pseudo::Switch))
+                    guards.push_back(
+                        std::get<isoline::compiler::machine::Immediate>(function.operands(instruction)[4])
+                            .value);
+        REQUIRE(guards.size() == 1);
+        auto const expected = static_cast<int64_t>(std::to_underlying(row.guard));
+        CHECK(guards[0] == expected);
+    }
+}
+
 TEST_CASE("Selector.storesAConstantAsAnImmediate")
 {
     // A store of a constant writes it as the store's immediate (sieve's mov byte ptr [p], 0), so that it

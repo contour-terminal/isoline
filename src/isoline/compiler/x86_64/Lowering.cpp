@@ -2099,23 +2099,25 @@ void switchTable(FunctionEmitter& emitter, uint32_t instruction)
     auto const clamped = operands[1];
     auto const table = operands[2];
     auto const count = immediateOf(operands[3]);
-    auto const spectre = static_cast<SpectreGuard>(immediateOf(operands[4]));
+    auto const guard = static_cast<SwitchGuard>(immediateOf(operands[4]));
     auto const fallback = std::get<machine::LabelOperand>(operands[5]);
     // The index, zero-extended (an I32's high half is not its own).
     assembler.emit(Mnemonic::Mov32RR, { clamped, index });
-    if (spectre == SpectreGuard::Enabled)
+    switch (guard)
     {
-        // Past the targets the index becomes the fallback's entry, the last of count + 1, before the load:
-        // a mispredicted bound never loads past the table.
-        assembler.emit(Mnemonic::Mov32RI, { table, immediate(count) });
-        assembler.emit(Mnemonic::Cmp64RR, { clamped, table });
-        assembler.emit(Mnemonic::Cmovcc64RR,
-                       { conditionOperand(ConditionCode::AboveOrEqual), clamped, table });
-    }
-    else
-    {
-        assembler.emit(Mnemonic::Cmp32RI, { clamped, immediate(count) });
-        assembler.emit(Mnemonic::Jcc, { conditionOperand(ConditionCode::AboveOrEqual), fallback });
+        case SwitchGuard::Branch:
+            assembler.emit(Mnemonic::Cmp32RI, { clamped, immediate(count) });
+            assembler.emit(Mnemonic::Jcc, { conditionOperand(ConditionCode::AboveOrEqual), fallback });
+            break;
+        case SwitchGuard::Clamp:
+            // Past the targets the index becomes the fallback's entry, the last of count + 1, before the
+            // load: a mispredicted bound never loads past the table.
+            assembler.emit(Mnemonic::Mov32RI, { table, immediate(count) });
+            assembler.emit(Mnemonic::Cmp64RR, { clamped, table });
+            assembler.emit(Mnemonic::Cmovcc64RR,
+                           { conditionOperand(ConditionCode::AboveOrEqual), clamped, table });
+            break;
+        case SwitchGuard::Bounded: break;
     }
     auto const label = assembler.label();
     auto const constants = std::array { label };

@@ -7,6 +7,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -331,6 +332,51 @@ TEST_CASE("Lowering.rotatesByAConstantMatchTheReference")
                 ++function;
             }
     }
+}
+
+TEST_CASE("Lowering.switchesOnABoundedIndexMatchTheReference")
+{
+    // br_table of four targets and a fallback, each returning its number, on an index its operation bounds
+    // within the table's five entries, the fallback's last (x & 3, x rem_u 4, x >> 30, x & 4, x rem_u 5: no
+    // guard) and on one it does not (x & 7: the clamp), executed over values that reach every target and the
+    // fallback.
+    if (!hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    struct Row
+    {
+        std::string_view index;          ///< The index's expression of local 0.
+        uint32_t (*reference)(uint32_t); ///< What it computes.
+    };
+    constexpr auto Rows = std::to_array<Row>({
+        { "(i32.and (local.get 0) (i32.const 3))", [](uint32_t x) { return x & 3U; } },
+        { "(i32.rem_u (local.get 0) (i32.const 4))", [](uint32_t x) { return x % 4U; } },
+        { "(i32.shr_u (local.get 0) (i32.const 30))", [](uint32_t x) { return x >> 30U; } },
+        { "(i32.and (local.get 0) (i32.const 4))", [](uint32_t x) { return x & 4U; } },
+        { "(i32.rem_u (local.get 0) (i32.const 5))", [](uint32_t x) { return x % 5U; } },
+        { "(i32.and (local.get 0) (i32.const 7))", [](uint32_t x) { return x & 7U; } },
+    });
+    constexpr auto Values = std::to_array<uint32_t>(
+        { 0, 1, 2, 3, 4, 5, 6, 7, 0x4000'0000U, 0x8000'0001U, 0xC000'0002U, 0xFFFF'FFFFU });
+    auto wat = std::string { "(module" };
+    for (auto const& row: Rows)
+        wat += std::format(" (func (param i32) (result i32) (block (block (block (block (block"
+                           " (br_table 0 1 2 3 4 {}))"
+                           " (return (i32.const 0))) (return (i32.const 1))) (return (i32.const 2)))"
+                           " (return (i32.const 3))) (i32.const 4))",
+                           row.index);
+    wat += ")";
+    auto created =
+        CompiledInstance::create(moduleOf(wat), hostConfig(isoline::runtime::ExecutionMode::Production, {}));
+    REQUIRE(created.has_value());
+    auto& instance = **created;
+    for (auto const [function, row]: core::views::enumerate(Rows))
+        for (auto const value: Values)
+        {
+            CAPTURE(row.index, value);
+            auto const target = std::min(row.reference(value), 4U);
+            CHECK(resultOf(instance, static_cast<uint32_t>(function), { I32 { .bits = value } })
+                  == Value { I32 { .bits = target } });
+        }
 }
 
 TEST_CASE("Lowering.addsOfAShiftedIndexMatchTheReference")

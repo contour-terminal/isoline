@@ -1146,9 +1146,16 @@ void trapSite(FunctionEmitter& emitter,
               std::optional<machine::PhysicalRegister> subject,
               std::optional<machine::PhysicalRegister> countdown);
 
-/// The jump table of a switch: a cmp and jae to the fallback, or under SpectreGuard::Enabled a cmovae of the
-/// index to the fallback's entry (the last of count + 1), then lea of the table, movsxd of the entry, add and
-/// jmp; the table (one TableEntry32 per entry) deferred after the body.
+/// How a switch keeps its index within its jump table: Pseudo::Switch's guard immediate.
+enum class SwitchGuard : uint8_t
+{
+    Branch,  ///< cmp and jae to the fallback (SpectreGuard::Disabled).
+    Clamp,   ///< cmovae of the index to the fallback's entry, the last of count + 1 (SpectreGuard::Enabled).
+    Bounded, ///< None: the index's own computation keeps it within the count + 1 entries, speculated or not.
+};
+
+/// The jump table of a switch: its SwitchGuard, then lea of the table, movsxd of the entry, add and jmp; the
+/// table (one TableEntry32 per entry) deferred after the body.
 void switchTable(FunctionEmitter& emitter, uint32_t instruction);
 
 /// A dispatched call: the row's code null takes the host-call path (hostCallPath()) out of line; else r14
