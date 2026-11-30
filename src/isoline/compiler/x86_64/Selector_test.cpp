@@ -916,10 +916,11 @@ TEST_CASE("Selector.twoAddressCopiesMoveTheWholeRegister")
     }
 }
 
-TEST_CASE("Selector.clampsOfABlockShareOneZero")
+TEST_CASE("Selector.clampsReadTheFunctionsZero")
 {
-    // Under SpectreGuard::Enabled each checked access clamps its pointer with a cmov of 0: the accesses of a
-    // block share one register holding the 0 (Writer::clampZero()), each keeping its compare and cmov.
+    // Under SpectreGuard::Enabled each checked access clamps its pointer with a cmov of 0, read from the
+    // function's one constant 0 (Writer::clampZero()): no register is made 0 for it, in any block, and each
+    // clamp keeps its compare and cmov.
     auto const i32 = isoline::binary::I32;
     auto const load = [](uint32_t local) {
         return code({ localGet(local), memoryAccess(0x28, 2, 0), { 0x1A } });
@@ -929,12 +930,17 @@ TEST_CASE("Selector.clampsOfABlockShareOneZero")
         std::string_view name;
         Bytes body;
         SpectreGuard spectre;
-        std::size_t zeros;  ///< 0s materialized.
-        std::size_t clamps; ///< cmovs.
+        std::size_t zeros;  ///< Constants of 0 in the function's pool.
+        std::size_t clamps; ///< cmovs of a constant.
     };
     for (auto const& row: std::to_array<Case>({
              { "one load", load(0), SpectreGuard::Enabled, 1, 1 },
              { "three loads", code({ load(0), load(1), load(2) }), SpectreGuard::Enabled, 1, 3 },
+             { "loads in two blocks",
+               code({ load(0), localGet(1), { 0x04, 0x40 }, load(2), { 0x0B } }),
+               SpectreGuard::Enabled,
+               1,
+               2 },
              { "three loads, unguarded", code({ load(0), load(1), load(2) }), SpectreGuard::Disabled, 0, 0 },
          }))
     {
@@ -942,20 +948,26 @@ TEST_CASE("Selector.clampsOfABlockShareOneZero")
         auto const selected =
             selectOf(moduleOf(i32, i32, row.body), SelectionOptions { .spectre = row.spectre });
         auto const& function = *selected->function;
-        auto zeros = std::size_t { 0 };
+        auto materialized = std::size_t { 0 };
         auto clamps = std::size_t { 0 };
         for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
             for (auto const instruction: function.instructions(isoline::compiler::machine::BlockId { block }))
             {
                 auto const opcode = function.instruction(instruction).opcode;
                 auto const operands = function.operands(instruction);
-                if (opcode == isoline::compiler::x86_64::opcodeOf(Mnemonic::Cmovcc64RR))
+                if (opcode == isoline::compiler::x86_64::opcodeOf(Mnemonic::Cmovcc64RM))
+                {
                     ++clamps;
+                    auto const& constant = std::get<isoline::compiler::machine::ConstantOperand>(operands[2]);
+                    CHECK(function.constants()[constant.slot] == 0);
+                }
                 if (opcode == isoline::compiler::x86_64::opcodeOf(Mnemonic::Mov32RI)
                     && std::get<isoline::compiler::machine::Immediate>(operands[1]).value == 0)
-                    ++zeros;
+                    ++materialized;
             }
-        CHECK(zeros == row.zeros);
+        CHECK(materialized == 0);
+        CHECK(std::ranges::count(function.constants(), uint64_t { 0 })
+              == static_cast<std::ptrdiff_t>(row.zeros));
         CHECK(clamps == row.clamps);
     }
 }
@@ -1159,11 +1171,11 @@ TEST_CASE("Selector.storesAConstantAsAnImmediate")
         INFO(joined(names));
         CHECK(std::ranges::contains(names, row.form));
         CHECK(selected->statistics.hitsOf(SelectionRowId::StoreImmediate) == (row.materializes ? 0U : 1U));
-        // The checked access's Spectre clamp materializes its zero; the stored constant adds one only when
-        // kept.
+        // The checked access's Spectre clamp reads the function's constant 0; the stored constant is
+        // materialized only when kept.
         auto const materialized = std::ranges::count(names, std::string_view { "Mov32RI" })
                                   + std::ranges::count(names, std::string_view { "Mov64RI" });
-        CHECK(materialized == (row.materializes ? 2 : 1));
+        CHECK(materialized == (row.materializes ? 1 : 0));
     }
 }
 
@@ -1233,10 +1245,10 @@ TEST_CASE("Selector.spectreGuardFollowsConfig")
     auto const enabled = run(SpectreGuard::Enabled);
     auto const disabled = run(SpectreGuard::Disabled);
     INFO(joined(enabled) << "\n" << joined(disabled));
-    auto const guardEnabled = std::vector<std::string_view> { "Cmp64RR", "trap-if", "Cmovcc64RR", "Mov32RM" };
+    auto const guardEnabled = std::vector<std::string_view> { "Cmp64RR", "trap-if", "Cmovcc64RM", "Mov32RM" };
     auto const guardDisabled = std::vector<std::string_view> { "Cmp64RR", "trap-if", "Mov32RM" };
     CHECK(isoline::compiler::x86_64::testing::findRun(enabled, guardEnabled).has_value());
-    CHECK_FALSE(std::ranges::contains(disabled, std::string_view { "Cmovcc64RR" }));
+    CHECK_FALSE(std::ranges::contains(disabled, std::string_view { "Cmovcc64RM" }));
     CHECK(isoline::compiler::x86_64::testing::findRun(disabled, guardDisabled).has_value());
 }
 

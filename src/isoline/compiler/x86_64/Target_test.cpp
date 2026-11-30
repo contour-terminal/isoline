@@ -212,7 +212,9 @@ TEST_CASE("Target.fallsThroughBlocksThatEmitNothing")
                          isoline::compiler::x86_64::testing::neverInterrupted)
                 .has_value());
     REQUIRE(buffer.resolve().has_value());
-    auto const bytes = buffer.bytes();
+    // The code up to its first data: the function's constants follow it.
+    auto const ranges = buffer.dataRanges();
+    auto const bytes = buffer.bytes().first(ranges.empty() ? buffer.bytes().size() : ranges.front().offset);
     auto jumps = 0;
     auto offset = std::size_t { 0 };
     while (offset < bytes.size())

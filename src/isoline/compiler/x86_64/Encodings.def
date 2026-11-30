@@ -197,6 +197,7 @@ ISOLINE_ENCODING(Movsxd64M32, RegisterModRm, None, W1, (0x63),       Register, N
 // Conditional moves, sets and branches: the condition code (ConditionCode) adds to the opcode's last byte.
 ISOLINE_ENCODING(Cmovcc64RR, ConditionRegisterModRm, None, W1, (0x0f, 0x40), Register, None,       (use(Condition), useDef(G64), use(G64)), "cmov{0} {1}, {2}")
 ISOLINE_ENCODING(Cmovcc32RR, ConditionRegisterModRm, None, W0, (0x0f, 0x40), Register, None,       (use(Condition), useDef(G32), use(G32)), "cmov{0} {1}, {2}")
+ISOLINE_ENCODING(Cmovcc64RM, ConditionRegisterModRm, None, W1, (0x0f, 0x40), Register, None,       (use(Condition), useDef(G64), use(M64)), "cmov{0} {1}, {2}")
 ISOLINE_ENCODING(Setcc8R,    ConditionModRm,         None, W0, (0x0f, 0x90), Digit0,   None,       (use(Condition), def(G8)),               "set{0} {1}")
 ISOLINE_ENCODING(Jcc,        ConditionRelative,      None, W0, (0x0f, 0x80), None,     Relative32, (use(Condition), use(Label)),            "j{0} {1}")
 

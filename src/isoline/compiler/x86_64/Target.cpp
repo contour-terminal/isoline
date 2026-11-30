@@ -212,6 +212,20 @@ namespace
                == std::get<machine::RegisterOperand>(operands[1]).name;
     }
 
+    /// Emits @p constants as data, 8 bytes each, at an 8-byte boundary (the padding data too), binding each
+    /// to its label of @p labels.
+    void emitConstants(machine::CodeBuffer& buffer,
+                       std::span<uint64_t const> constants,
+                       std::span<machine::CodeLabel const> labels)
+    {
+        constexpr auto ConstantBytes = uint32_t { 8 };
+        for (auto const [index, constant]: core::views::enumerate(constants))
+        {
+            buffer.bind(labels[static_cast<std::size_t>(index)]);
+            buffer.emitData(constant, ConstantBytes);
+        }
+    }
+
     /// The block a Jmp of @p operands jumps to.
     [[nodiscard]] machine::BlockId jumpTargetOf(std::span<machine::MachineOperand const> operands) noexcept
     {
@@ -275,6 +289,12 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
     blockLabels.reserve(function.blockCount());
     for ([[maybe_unused]] auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
         blockLabels.push_back(buffer.createLabel());
+    // The function's constants (MachineFunction::addConstant()), each a label its rip-relative operands
+    // reach, emitted as data after the function's out-of-line paths.
+    auto constantLabels = std::pmr::vector<machine::CodeLabel> { &memory };
+    constantLabels.reserve(function.constants().size());
+    for ([[maybe_unused]] auto const constant: function.constants())
+        constantLabels.push_back(buffer.createLabel());
     auto assembler = Assembler { buffer, blockLabels, trace };
     auto emitter = FunctionEmitter { assembler, function, frame, conventions, labels, memory };
     emitter.prologue();
@@ -309,11 +329,13 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
                 continue;
             if (isSelfCopy(*mnemonic, operands))
                 continue;
-            assembler.emit(*mnemonic, operands.first(formRow(encodingRow(*mnemonic).form).count));
+            assembler.emit(
+                *mnemonic, operands.first(formRow(encodingRow(*mnemonic).form).count), constantLabels);
         }
     }
     if (auto finished = emitter.finish(poll); !finished)
         return finished;
+    emitConstants(buffer, function.constants(), constantLabels);
     if (assembler.failure())
         return std::unexpected { CompileError { .code = CompileErrorCode::InternalVerificationFailed,
                                                 .pass = "encoder" } };

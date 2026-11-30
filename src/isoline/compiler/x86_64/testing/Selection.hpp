@@ -266,6 +266,22 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
                                                                      "Cmovcc64RR.ge",
                                                                      "Cmovcc64RR.le",
                                                                      "Cmovcc64RR.g" });
+    static constexpr auto Cmov64M = std::to_array<std::string_view>({ "Cmovcc64RM.o",
+                                                                      "Cmovcc64RM.no",
+                                                                      "Cmovcc64RM.b",
+                                                                      "Cmovcc64RM.ae",
+                                                                      "Cmovcc64RM.e",
+                                                                      "Cmovcc64RM.ne",
+                                                                      "Cmovcc64RM.be",
+                                                                      "Cmovcc64RM.a",
+                                                                      "Cmovcc64RM.s",
+                                                                      "Cmovcc64RM.ns",
+                                                                      "Cmovcc64RM.p",
+                                                                      "Cmovcc64RM.np",
+                                                                      "Cmovcc64RM.l",
+                                                                      "Cmovcc64RM.ge",
+                                                                      "Cmovcc64RM.le",
+                                                                      "Cmovcc64RM.g" });
     static constexpr auto Cmov32 = std::to_array<std::string_view>({ "Cmovcc32RR.o",
                                                                      "Cmovcc32RR.no",
                                                                      "Cmovcc32RR.b",
@@ -305,6 +321,7 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
     {
         case Mnemonic::Jcc: return Jcc[index];
         case Mnemonic::Cmovcc64RR: return Cmov64[index];
+        case Mnemonic::Cmovcc64RM: return Cmov64M[index];
         case Mnemonic::Cmovcc32RR: return Cmov32[index];
         default: return Setcc[index];
     }

@@ -3,6 +3,7 @@
 
 #include <core/Assert.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -45,7 +46,7 @@ namespace
 } // namespace
 
 CodeBuffer::CodeBuffer(std::pmr::memory_resource& memory):
-    _bytes { &memory }, _labels { &memory }, _fixups { &memory }
+    _bytes { &memory }, _labels { &memory }, _fixups { &memory }, _data { &memory }
 {
 }
 
@@ -83,6 +84,16 @@ void CodeBuffer::emitLittleEndian(uint64_t value, uint32_t count)
     Require(count <= 8);
     for (auto const index: std::views::iota(uint32_t { 0 }, count))
         _bytes.push_back(static_cast<uint8_t>(value >> (8U * index)));
+}
+
+void CodeBuffer::emitData(uint64_t value, uint32_t count)
+{
+    auto const site = offset();
+    emitLittleEndian(value, count);
+    if (!_data.empty() && _data.back().offset + _data.back().size == site)
+        _data.back().size += count;
+    else
+        _data.push_back(DataRange { .offset = site, .size = count });
 }
 
 void CodeBuffer::emitFixup(FixupRequest const& request)
@@ -125,19 +136,19 @@ std::expected<void, CompileError> CodeBuffer::resolve()
 
 std::vector<DataRange> CodeBuffer::dataRanges() const
 {
-    auto ranges = std::vector<DataRange> {};
+    auto runs = std::vector<DataRange>(_data.begin(), _data.end());
     for (auto const& fixup: _fixups)
+        if (auto const& row = fixupKindRow(fixup.request.kind); row.placement == FieldPlacement::Data)
+            runs.push_back(DataRange { .offset = fixup.site, .size = uint64_t { fieldBytes(row) } });
+    std::ranges::sort(runs, {}, &DataRange::offset);
+    // In offset order, a run that starts where the last one ends extends it.
+    auto ranges = std::vector<DataRange> {};
+    for (auto const& run: runs)
     {
-        auto const& row = fixupKindRow(fixup.request.kind);
-        if (row.placement != FieldPlacement::Data)
-            continue;
-        auto const size = uint64_t { fieldBytes(row) };
-        // Fixups are recorded as their fields are emitted, so their sites ascend: a field that starts where
-        // the last run ends extends it.
-        if (!ranges.empty() && ranges.back().offset + ranges.back().size == fixup.site)
-            ranges.back().size += size;
+        if (!ranges.empty() && ranges.back().offset + ranges.back().size == run.offset)
+            ranges.back().size += run.size;
         else
-            ranges.push_back(DataRange { .offset = fixup.site, .size = size });
+            ranges.push_back(run);
     }
     return ranges;
 }

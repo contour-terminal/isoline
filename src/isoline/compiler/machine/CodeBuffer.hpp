@@ -252,6 +252,10 @@ class CodeBuffer
     /// Appends the @p count low bytes of @p value, least significant first (Require: @p count ≤ 8).
     void emitLittleEndian(uint64_t value, uint32_t count);
 
+    /// Appends the @p count low bytes of @p value, least significant first, as data rather than instructions:
+    /// dataRanges() lists them (Require: @p count ≤ 8).
+    void emitData(uint64_t value, uint32_t count);
+
     /// Records a fixup whose field starts at the current offset. The caller emits the field's bytes next
     /// (fieldBytes() of its row, or the instruction word that holds them), with the field's bits zero;
     /// resolve() fills them in.
@@ -272,7 +276,8 @@ class CodeBuffer
     [[nodiscard]] std::span<uint8_t const> bytes() const noexcept { return _bytes; }
 
     /// The runs of bytes that are data rather than instructions: the fields of the fixups whose kind's row
-    /// places them as Data (FieldPlacement), adjacent ones joined, in offset order. What a disassembler of
+    /// places them as Data (FieldPlacement) and what emitData() appended, adjacent ones joined, in offset
+    /// order. What a disassembler of
     /// the code skips (compiler::CompiledCode::dataRanges).
     [[nodiscard]] std::vector<DataRange> dataRanges() const;
 
@@ -290,6 +295,7 @@ class CodeBuffer
     std::pmr::vector<uint8_t> _bytes;
     std::pmr::vector<uint64_t> _labels; ///< Per label, its offset, or Unbound.
     std::pmr::vector<Fixup> _fixups;
+    std::pmr::vector<DataRange> _data; ///< What emitData() appended, adjacent runs joined, in offset order.
 };
 
 } // namespace isoline::compiler::machine

@@ -63,6 +63,9 @@ inline Evaluation evaluate(machine::MachineFunction const& function,
     auto const valueOf = [&](machine::MachineOperand const& operand) -> uint64_t {
         if (auto const* immediate = std::get_if<machine::Immediate>(&operand))
             return static_cast<uint64_t>(immediate->value);
+        // A rip-relative constant of the function's pool reads its bits.
+        if (auto const* constant = std::get_if<machine::ConstantOperand>(&operand))
+            return function.constants()[constant->slot];
         auto const& name = std::get<machine::RegisterOperand>(operand).name;
         Require(name.kind == machine::RegisterKind::Virtual);
         return evaluation.registers.at(name.number);
@@ -187,6 +190,7 @@ inline Evaluation evaluate(machine::MachineFunction const& function,
                 poisonFlags();
                 break;
             case Mnemonic::Cmovcc64RR:
+            case Mnemonic::Cmovcc64RM:
                 if (holds(static_cast<ConditionCode>(valueOf(operands[0]))))
                     registers[nameOf(operands[1])] = valueOf(operands[2]);
                 break;

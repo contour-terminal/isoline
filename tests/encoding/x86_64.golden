@@ -38976,6 +38976,518 @@ c6 05 00 00 01 00 7f	mov byte ptr [rip + 65536], 127	Mov8MI
 44 0f 4f f7	cmovg r14d, edi	Cmovcc32RR
 45 0f 4f f7	cmovg r14d, r15d	Cmovcc32RR
 44 0f 4f ff	cmovg r15d, edi	Cmovcc32RR
+48 0f 40 00	cmovo rax, qword ptr [rax]	Cmovcc64RM
+48 0f 41 48 08	cmovno rcx, qword ptr [rax + 8]	Cmovcc64RM
+48 0f 42 50 80	cmovb rdx, qword ptr [rax - 128]	Cmovcc64RM
+48 0f 43 58 7f	cmovae rbx, qword ptr [rax + 127]	Cmovcc64RM
+48 0f 44 a0 80 00 00 00	cmove rsp, qword ptr [rax + 128]	Cmovcc64RM
+48 0f 45 a8 7f ff ff ff	cmovne rbp, qword ptr [rax - 129]	Cmovcc64RM
+48 0f 46 b0 ff ff ff 7f	cmovbe rsi, qword ptr [rax + 2147483647]	Cmovcc64RM
+48 0f 47 b8 00 00 00 80	cmova rdi, qword ptr [rax - 2147483648]	Cmovcc64RM
+4c 0f 48 01	cmovs r8, qword ptr [rcx]	Cmovcc64RM
+4c 0f 49 49 08	cmovns r9, qword ptr [rcx + 8]	Cmovcc64RM
+4c 0f 4a 51 80	cmovp r10, qword ptr [rcx - 128]	Cmovcc64RM
+4c 0f 4b 59 7f	cmovnp r11, qword ptr [rcx + 127]	Cmovcc64RM
+4c 0f 4c a1 80 00 00 00	cmovl r12, qword ptr [rcx + 128]	Cmovcc64RM
+4c 0f 4d a9 7f ff ff ff	cmovge r13, qword ptr [rcx - 129]	Cmovcc64RM
+4c 0f 4e b1 ff ff ff 7f	cmovle r14, qword ptr [rcx + 2147483647]	Cmovcc64RM
+4c 0f 4f b9 00 00 00 80	cmovg r15, qword ptr [rcx - 2147483648]	Cmovcc64RM
+48 0f 40 02	cmovo rax, qword ptr [rdx]	Cmovcc64RM
+48 0f 41 4a 08	cmovno rcx, qword ptr [rdx + 8]	Cmovcc64RM
+48 0f 42 52 80	cmovb rdx, qword ptr [rdx - 128]	Cmovcc64RM
+48 0f 43 5a 7f	cmovae rbx, qword ptr [rdx + 127]	Cmovcc64RM
+48 0f 44 a2 80 00 00 00	cmove rsp, qword ptr [rdx + 128]	Cmovcc64RM
+48 0f 45 aa 7f ff ff ff	cmovne rbp, qword ptr [rdx - 129]	Cmovcc64RM
+48 0f 46 b2 ff ff ff 7f	cmovbe rsi, qword ptr [rdx + 2147483647]	Cmovcc64RM
+48 0f 47 ba 00 00 00 80	cmova rdi, qword ptr [rdx - 2147483648]	Cmovcc64RM
+4c 0f 48 03	cmovs r8, qword ptr [rbx]	Cmovcc64RM
+4c 0f 49 4b 08	cmovns r9, qword ptr [rbx + 8]	Cmovcc64RM
+4c 0f 4a 53 80	cmovp r10, qword ptr [rbx - 128]	Cmovcc64RM
+4c 0f 4b 5b 7f	cmovnp r11, qword ptr [rbx + 127]	Cmovcc64RM
+4c 0f 4c a3 80 00 00 00	cmovl r12, qword ptr [rbx + 128]	Cmovcc64RM
+4c 0f 4d ab 7f ff ff ff	cmovge r13, qword ptr [rbx - 129]	Cmovcc64RM
+4c 0f 4e b3 ff ff ff 7f	cmovle r14, qword ptr [rbx + 2147483647]	Cmovcc64RM
+4c 0f 4f bb 00 00 00 80	cmovg r15, qword ptr [rbx - 2147483648]	Cmovcc64RM
+48 0f 40 04 24	cmovo rax, qword ptr [rsp]	Cmovcc64RM
+48 0f 41 4c 24 08	cmovno rcx, qword ptr [rsp + 8]	Cmovcc64RM
+48 0f 42 54 24 80	cmovb rdx, qword ptr [rsp - 128]	Cmovcc64RM
+48 0f 43 5c 24 7f	cmovae rbx, qword ptr [rsp + 127]	Cmovcc64RM
+48 0f 44 a4 24 80 00 00 00	cmove rsp, qword ptr [rsp + 128]	Cmovcc64RM
+48 0f 45 ac 24 7f ff ff ff	cmovne rbp, qword ptr [rsp - 129]	Cmovcc64RM
+48 0f 46 b4 24 ff ff ff 7f	cmovbe rsi, qword ptr [rsp + 2147483647]	Cmovcc64RM
+48 0f 47 bc 24 00 00 00 80	cmova rdi, qword ptr [rsp - 2147483648]	Cmovcc64RM
+4c 0f 48 45 00	cmovs r8, qword ptr [rbp]	Cmovcc64RM
+4c 0f 49 4d 08	cmovns r9, qword ptr [rbp + 8]	Cmovcc64RM
+4c 0f 4a 55 80	cmovp r10, qword ptr [rbp - 128]	Cmovcc64RM
+4c 0f 4b 5d 7f	cmovnp r11, qword ptr [rbp + 127]	Cmovcc64RM
+4c 0f 4c a5 80 00 00 00	cmovl r12, qword ptr [rbp + 128]	Cmovcc64RM
+4c 0f 4d ad 7f ff ff ff	cmovge r13, qword ptr [rbp - 129]	Cmovcc64RM
+4c 0f 4e b5 ff ff ff 7f	cmovle r14, qword ptr [rbp + 2147483647]	Cmovcc64RM
+4c 0f 4f bd 00 00 00 80	cmovg r15, qword ptr [rbp - 2147483648]	Cmovcc64RM
+48 0f 40 06	cmovo rax, qword ptr [rsi]	Cmovcc64RM
+48 0f 41 4e 08	cmovno rcx, qword ptr [rsi + 8]	Cmovcc64RM
+48 0f 42 56 80	cmovb rdx, qword ptr [rsi - 128]	Cmovcc64RM
+48 0f 43 5e 7f	cmovae rbx, qword ptr [rsi + 127]	Cmovcc64RM
+48 0f 44 a6 80 00 00 00	cmove rsp, qword ptr [rsi + 128]	Cmovcc64RM
+48 0f 45 ae 7f ff ff ff	cmovne rbp, qword ptr [rsi - 129]	Cmovcc64RM
+48 0f 46 b6 ff ff ff 7f	cmovbe rsi, qword ptr [rsi + 2147483647]	Cmovcc64RM
+48 0f 47 be 00 00 00 80	cmova rdi, qword ptr [rsi - 2147483648]	Cmovcc64RM
+4c 0f 48 07	cmovs r8, qword ptr [rdi]	Cmovcc64RM
+4c 0f 49 4f 08	cmovns r9, qword ptr [rdi + 8]	Cmovcc64RM
+4c 0f 4a 57 80	cmovp r10, qword ptr [rdi - 128]	Cmovcc64RM
+4c 0f 4b 5f 7f	cmovnp r11, qword ptr [rdi + 127]	Cmovcc64RM
+4c 0f 4c a7 80 00 00 00	cmovl r12, qword ptr [rdi + 128]	Cmovcc64RM
+4c 0f 4d af 7f ff ff ff	cmovge r13, qword ptr [rdi - 129]	Cmovcc64RM
+4c 0f 4e b7 ff ff ff 7f	cmovle r14, qword ptr [rdi + 2147483647]	Cmovcc64RM
+4c 0f 4f bf 00 00 00 80	cmovg r15, qword ptr [rdi - 2147483648]	Cmovcc64RM
+49 0f 40 00	cmovo rax, qword ptr [r8]	Cmovcc64RM
+49 0f 41 48 08	cmovno rcx, qword ptr [r8 + 8]	Cmovcc64RM
+49 0f 42 50 80	cmovb rdx, qword ptr [r8 - 128]	Cmovcc64RM
+49 0f 43 58 7f	cmovae rbx, qword ptr [r8 + 127]	Cmovcc64RM
+49 0f 44 a0 80 00 00 00	cmove rsp, qword ptr [r8 + 128]	Cmovcc64RM
+49 0f 45 a8 7f ff ff ff	cmovne rbp, qword ptr [r8 - 129]	Cmovcc64RM
+49 0f 46 b0 ff ff ff 7f	cmovbe rsi, qword ptr [r8 + 2147483647]	Cmovcc64RM
+49 0f 47 b8 00 00 00 80	cmova rdi, qword ptr [r8 - 2147483648]	Cmovcc64RM
+4d 0f 48 01	cmovs r8, qword ptr [r9]	Cmovcc64RM
+4d 0f 49 49 08	cmovns r9, qword ptr [r9 + 8]	Cmovcc64RM
+4d 0f 4a 51 80	cmovp r10, qword ptr [r9 - 128]	Cmovcc64RM
+4d 0f 4b 59 7f	cmovnp r11, qword ptr [r9 + 127]	Cmovcc64RM
+4d 0f 4c a1 80 00 00 00	cmovl r12, qword ptr [r9 + 128]	Cmovcc64RM
+4d 0f 4d a9 7f ff ff ff	cmovge r13, qword ptr [r9 - 129]	Cmovcc64RM
+4d 0f 4e b1 ff ff ff 7f	cmovle r14, qword ptr [r9 + 2147483647]	Cmovcc64RM
+4d 0f 4f b9 00 00 00 80	cmovg r15, qword ptr [r9 - 2147483648]	Cmovcc64RM
+49 0f 40 02	cmovo rax, qword ptr [r10]	Cmovcc64RM
+49 0f 41 4a 08	cmovno rcx, qword ptr [r10 + 8]	Cmovcc64RM
+49 0f 42 52 80	cmovb rdx, qword ptr [r10 - 128]	Cmovcc64RM
+49 0f 43 5a 7f	cmovae rbx, qword ptr [r10 + 127]	Cmovcc64RM
+49 0f 44 a2 80 00 00 00	cmove rsp, qword ptr [r10 + 128]	Cmovcc64RM
+49 0f 45 aa 7f ff ff ff	cmovne rbp, qword ptr [r10 - 129]	Cmovcc64RM
+49 0f 46 b2 ff ff ff 7f	cmovbe rsi, qword ptr [r10 + 2147483647]	Cmovcc64RM
+49 0f 47 ba 00 00 00 80	cmova rdi, qword ptr [r10 - 2147483648]	Cmovcc64RM
+4d 0f 48 03	cmovs r8, qword ptr [r11]	Cmovcc64RM
+4d 0f 49 4b 08	cmovns r9, qword ptr [r11 + 8]	Cmovcc64RM
+4d 0f 4a 53 80	cmovp r10, qword ptr [r11 - 128]	Cmovcc64RM
+4d 0f 4b 5b 7f	cmovnp r11, qword ptr [r11 + 127]	Cmovcc64RM
+4d 0f 4c a3 80 00 00 00	cmovl r12, qword ptr [r11 + 128]	Cmovcc64RM
+4d 0f 4d ab 7f ff ff ff	cmovge r13, qword ptr [r11 - 129]	Cmovcc64RM
+4d 0f 4e b3 ff ff ff 7f	cmovle r14, qword ptr [r11 + 2147483647]	Cmovcc64RM
+4d 0f 4f bb 00 00 00 80	cmovg r15, qword ptr [r11 - 2147483648]	Cmovcc64RM
+49 0f 40 04 24	cmovo rax, qword ptr [r12]	Cmovcc64RM
+49 0f 41 4c 24 08	cmovno rcx, qword ptr [r12 + 8]	Cmovcc64RM
+49 0f 42 54 24 80	cmovb rdx, qword ptr [r12 - 128]	Cmovcc64RM
+49 0f 43 5c 24 7f	cmovae rbx, qword ptr [r12 + 127]	Cmovcc64RM
+49 0f 44 a4 24 80 00 00 00	cmove rsp, qword ptr [r12 + 128]	Cmovcc64RM
+49 0f 45 ac 24 7f ff ff ff	cmovne rbp, qword ptr [r12 - 129]	Cmovcc64RM
+49 0f 46 b4 24 ff ff ff 7f	cmovbe rsi, qword ptr [r12 + 2147483647]	Cmovcc64RM
+49 0f 47 bc 24 00 00 00 80	cmova rdi, qword ptr [r12 - 2147483648]	Cmovcc64RM
+4d 0f 48 45 00	cmovs r8, qword ptr [r13]	Cmovcc64RM
+4d 0f 49 4d 08	cmovns r9, qword ptr [r13 + 8]	Cmovcc64RM
+4d 0f 4a 55 80	cmovp r10, qword ptr [r13 - 128]	Cmovcc64RM
+4d 0f 4b 5d 7f	cmovnp r11, qword ptr [r13 + 127]	Cmovcc64RM
+4d 0f 4c a5 80 00 00 00	cmovl r12, qword ptr [r13 + 128]	Cmovcc64RM
+4d 0f 4d ad 7f ff ff ff	cmovge r13, qword ptr [r13 - 129]	Cmovcc64RM
+4d 0f 4e b5 ff ff ff 7f	cmovle r14, qword ptr [r13 + 2147483647]	Cmovcc64RM
+4d 0f 4f bd 00 00 00 80	cmovg r15, qword ptr [r13 - 2147483648]	Cmovcc64RM
+49 0f 40 06	cmovo rax, qword ptr [r14]	Cmovcc64RM
+49 0f 41 4e 08	cmovno rcx, qword ptr [r14 + 8]	Cmovcc64RM
+49 0f 42 56 80	cmovb rdx, qword ptr [r14 - 128]	Cmovcc64RM
+49 0f 43 5e 7f	cmovae rbx, qword ptr [r14 + 127]	Cmovcc64RM
+49 0f 44 a6 80 00 00 00	cmove rsp, qword ptr [r14 + 128]	Cmovcc64RM
+49 0f 45 ae 7f ff ff ff	cmovne rbp, qword ptr [r14 - 129]	Cmovcc64RM
+49 0f 46 b6 ff ff ff 7f	cmovbe rsi, qword ptr [r14 + 2147483647]	Cmovcc64RM
+49 0f 47 be 00 00 00 80	cmova rdi, qword ptr [r14 - 2147483648]	Cmovcc64RM
+4d 0f 48 07	cmovs r8, qword ptr [r15]	Cmovcc64RM
+4d 0f 49 4f 08	cmovns r9, qword ptr [r15 + 8]	Cmovcc64RM
+4d 0f 4a 57 80	cmovp r10, qword ptr [r15 - 128]	Cmovcc64RM
+4d 0f 4b 5f 7f	cmovnp r11, qword ptr [r15 + 127]	Cmovcc64RM
+4d 0f 4c a7 80 00 00 00	cmovl r12, qword ptr [r15 + 128]	Cmovcc64RM
+4d 0f 4d af 7f ff ff ff	cmovge r13, qword ptr [r15 - 129]	Cmovcc64RM
+4d 0f 4e b7 ff ff ff 7f	cmovle r14, qword ptr [r15 + 2147483647]	Cmovcc64RM
+4d 0f 4f bf 00 00 00 80	cmovg r15, qword ptr [r15 - 2147483648]	Cmovcc64RM
+48 0f 40 04 00	cmovo rax, qword ptr [rax + rax]	Cmovcc64RM
+48 0f 41 0c 41	cmovno rcx, qword ptr [rcx + 2*rax]	Cmovcc64RM
+48 0f 42 14 82	cmovb rdx, qword ptr [rdx + 4*rax]	Cmovcc64RM
+48 0f 43 1c c3	cmovae rbx, qword ptr [rbx + 8*rax]	Cmovcc64RM
+48 0f 44 24 0c	cmove rsp, qword ptr [rsp + rcx]	Cmovcc64RM
+48 0f 45 6c 4d 00	cmovne rbp, qword ptr [rbp + 2*rcx]	Cmovcc64RM
+48 0f 46 34 8e	cmovbe rsi, qword ptr [rsi + 4*rcx]	Cmovcc64RM
+48 0f 47 3c cf	cmova rdi, qword ptr [rdi + 8*rcx]	Cmovcc64RM
+4d 0f 48 04 10	cmovs r8, qword ptr [r8 + rdx]	Cmovcc64RM
+4d 0f 49 0c 51	cmovns r9, qword ptr [r9 + 2*rdx]	Cmovcc64RM
+4d 0f 4a 14 92	cmovp r10, qword ptr [r10 + 4*rdx]	Cmovcc64RM
+4d 0f 4b 1c d3	cmovnp r11, qword ptr [r11 + 8*rdx]	Cmovcc64RM
+4d 0f 4c 24 1c	cmovl r12, qword ptr [r12 + rbx]	Cmovcc64RM
+4d 0f 4d 6c 5d 00	cmovge r13, qword ptr [r13 + 2*rbx]	Cmovcc64RM
+4d 0f 4e 34 9e	cmovle r14, qword ptr [r14 + 4*rbx]	Cmovcc64RM
+4d 0f 4f 3c df	cmovg r15, qword ptr [r15 + 8*rbx]	Cmovcc64RM
+48 0f 40 44 28 08	cmovo rax, qword ptr [rax + rbp + 8]	Cmovcc64RM
+48 0f 41 4c 69 08	cmovno rcx, qword ptr [rcx + 2*rbp + 8]	Cmovcc64RM
+48 0f 42 54 aa 08	cmovb rdx, qword ptr [rdx + 4*rbp + 8]	Cmovcc64RM
+48 0f 43 5c eb 08	cmovae rbx, qword ptr [rbx + 8*rbp + 8]	Cmovcc64RM
+48 0f 44 64 34 08	cmove rsp, qword ptr [rsp + rsi + 8]	Cmovcc64RM
+48 0f 45 6c 75 08	cmovne rbp, qword ptr [rbp + 2*rsi + 8]	Cmovcc64RM
+48 0f 46 74 b6 08	cmovbe rsi, qword ptr [rsi + 4*rsi + 8]	Cmovcc64RM
+48 0f 47 7c f7 08	cmova rdi, qword ptr [rdi + 8*rsi + 8]	Cmovcc64RM
+4d 0f 48 44 38 08	cmovs r8, qword ptr [r8 + rdi + 8]	Cmovcc64RM
+4d 0f 49 4c 79 08	cmovns r9, qword ptr [r9 + 2*rdi + 8]	Cmovcc64RM
+4d 0f 4a 54 ba 08	cmovp r10, qword ptr [r10 + 4*rdi + 8]	Cmovcc64RM
+4d 0f 4b 5c fb 08	cmovnp r11, qword ptr [r11 + 8*rdi + 8]	Cmovcc64RM
+4f 0f 4c 64 04 08	cmovl r12, qword ptr [r12 + r8 + 8]	Cmovcc64RM
+4f 0f 4d 6c 45 08	cmovge r13, qword ptr [r13 + 2*r8 + 8]	Cmovcc64RM
+4f 0f 4e 74 86 08	cmovle r14, qword ptr [r14 + 4*r8 + 8]	Cmovcc64RM
+4f 0f 4f 7c c7 08	cmovg r15, qword ptr [r15 + 8*r8 + 8]	Cmovcc64RM
+4a 0f 40 44 08 80	cmovo rax, qword ptr [rax + r9 - 128]	Cmovcc64RM
+4a 0f 41 4c 49 80	cmovno rcx, qword ptr [rcx + 2*r9 - 128]	Cmovcc64RM
+4a 0f 42 54 8a 80	cmovb rdx, qword ptr [rdx + 4*r9 - 128]	Cmovcc64RM
+4a 0f 43 5c cb 80	cmovae rbx, qword ptr [rbx + 8*r9 - 128]	Cmovcc64RM
+4a 0f 44 64 14 80	cmove rsp, qword ptr [rsp + r10 - 128]	Cmovcc64RM
+4a 0f 45 6c 55 80	cmovne rbp, qword ptr [rbp + 2*r10 - 128]	Cmovcc64RM
+4a 0f 46 74 96 80	cmovbe rsi, qword ptr [rsi + 4*r10 - 128]	Cmovcc64RM
+4a 0f 47 7c d7 80	cmova rdi, qword ptr [rdi + 8*r10 - 128]	Cmovcc64RM
+4f 0f 48 44 18 80	cmovs r8, qword ptr [r8 + r11 - 128]	Cmovcc64RM
+4f 0f 49 4c 59 80	cmovns r9, qword ptr [r9 + 2*r11 - 128]	Cmovcc64RM
+4f 0f 4a 54 9a 80	cmovp r10, qword ptr [r10 + 4*r11 - 128]	Cmovcc64RM
+4f 0f 4b 5c db 80	cmovnp r11, qword ptr [r11 + 8*r11 - 128]	Cmovcc64RM
+4f 0f 4c 64 24 80	cmovl r12, qword ptr [r12 + r12 - 128]	Cmovcc64RM
+4f 0f 4d 6c 65 80	cmovge r13, qword ptr [r13 + 2*r12 - 128]	Cmovcc64RM
+4f 0f 4e 74 a6 80	cmovle r14, qword ptr [r14 + 4*r12 - 128]	Cmovcc64RM
+4f 0f 4f 7c e7 80	cmovg r15, qword ptr [r15 + 8*r12 - 128]	Cmovcc64RM
+4a 0f 40 44 28 7f	cmovo rax, qword ptr [rax + r13 + 127]	Cmovcc64RM
+4a 0f 41 4c 69 7f	cmovno rcx, qword ptr [rcx + 2*r13 + 127]	Cmovcc64RM
+4a 0f 42 54 aa 7f	cmovb rdx, qword ptr [rdx + 4*r13 + 127]	Cmovcc64RM
+4a 0f 43 5c eb 7f	cmovae rbx, qword ptr [rbx + 8*r13 + 127]	Cmovcc64RM
+4a 0f 44 64 34 7f	cmove rsp, qword ptr [rsp + r14 + 127]	Cmovcc64RM
+4a 0f 45 6c 75 7f	cmovne rbp, qword ptr [rbp + 2*r14 + 127]	Cmovcc64RM
+4a 0f 46 74 b6 7f	cmovbe rsi, qword ptr [rsi + 4*r14 + 127]	Cmovcc64RM
+4a 0f 47 7c f7 7f	cmova rdi, qword ptr [rdi + 8*r14 + 127]	Cmovcc64RM
+4f 0f 48 44 38 7f	cmovs r8, qword ptr [r8 + r15 + 127]	Cmovcc64RM
+4f 0f 49 4c 79 7f	cmovns r9, qword ptr [r9 + 2*r15 + 127]	Cmovcc64RM
+4f 0f 4a 54 ba 7f	cmovp r10, qword ptr [r10 + 4*r15 + 127]	Cmovcc64RM
+4f 0f 4b 5c fb 7f	cmovnp r11, qword ptr [r11 + 8*r15 + 127]	Cmovcc64RM
+4c 0f 4c 25 00 00 00 00	cmovl r12, qword ptr [rip]	Cmovcc64RM
+4c 0f 4d 2d 08 00 00 00	cmovge r13, qword ptr [rip + 8]	Cmovcc64RM
+4c 0f 4e 35 00 00 01 00	cmovle r14, qword ptr [rip + 65536]	Cmovcc64RM
+48 0f 40 40 08	cmovo rax, qword ptr [rax + 8]	Cmovcc64RM
+49 0f 40 44 38 08	cmovo rax, qword ptr [r8 + rdi + 8]	Cmovcc64RM
+49 0f 40 4e 08	cmovo rcx, qword ptr [r14 + 8]	Cmovcc64RM
+49 0f 40 51 80	cmovo rdx, qword ptr [r9 - 128]	Cmovcc64RM
+48 0f 40 9c 24 80 00 00 00	cmovo rbx, qword ptr [rsp + 128]	Cmovcc64RM
+48 0f 40 1d 00 00 00 00	cmovo rbx, qword ptr [rip]	Cmovcc64RM
+48 0f 40 64 75 08	cmovo rsp, qword ptr [rbp + 2*rsi + 8]	Cmovcc64RM
+49 0f 40 ad 00 00 00 80	cmovo rbp, qword ptr [r13 - 2147483648]	Cmovcc64RM
+49 0f 40 31	cmovo rsi, qword ptr [r9]	Cmovcc64RM
+48 0f 40 7c 24 08	cmovo rdi, qword ptr [rsp + 8]	Cmovcc64RM
+4b 0f 40 7c ba 7f	cmovo rdi, qword ptr [r10 + 4*r15 + 127]	Cmovcc64RM
+4c 0f 40 44 eb 08	cmovo r8, qword ptr [rbx + 8*rbp + 8]	Cmovcc64RM
+4d 0f 40 8d 80 00 00 00	cmovo r9, qword ptr [r13 + 128]	Cmovcc64RM
+4d 0f 40 90 ff ff ff 7f	cmovo r10, qword ptr [r8 + 2147483647]	Cmovcc64RM
+4c 0f 40 9b 00 00 00 80	cmovo r11, qword ptr [rbx - 2147483648]	Cmovcc64RM
+4e 0f 40 5c f7 7f	cmovo r11, qword ptr [rdi + 8*r14 + 127]	Cmovcc64RM
+4c 0f 40 64 69 08	cmovo r12, qword ptr [rcx + 2*rbp + 8]	Cmovcc64RM
+4d 0f 40 6d 80	cmovo r13, qword ptr [r13 - 128]	Cmovcc64RM
+4d 0f 40 70 7f	cmovo r14, qword ptr [r8 + 127]	Cmovcc64RM
+4c 0f 40 bb 7f ff ff ff	cmovo r15, qword ptr [rbx - 129]	Cmovcc64RM
+4e 0f 40 7c 75 7f	cmovo r15, qword ptr [rbp + 2*r14 + 127]	Cmovcc64RM
+49 0f 41 04 9e	cmovno rax, qword ptr [r14 + 4*rbx]	Cmovcc64RM
+49 0f 41 4d 00	cmovno rcx, qword ptr [r13]	Cmovcc64RM
+49 0f 41 50 08	cmovno rdx, qword ptr [r8 + 8]	Cmovcc64RM
+48 0f 41 5b 80	cmovno rbx, qword ptr [rbx - 128]	Cmovcc64RM
+4a 0f 41 5c eb 7f	cmovno rbx, qword ptr [rbx + 8*r13 + 127]	Cmovcc64RM
+49 0f 41 24 1c	cmovno rsp, qword ptr [r12 + rbx]	Cmovcc64RM
+49 0f 41 ac 24 7f ff ff ff	cmovno rbp, qword ptr [r12 - 129]	Cmovcc64RM
+48 0f 41 b7 00 00 00 80	cmovno rsi, qword ptr [rdi - 2147483648]	Cmovcc64RM
+48 0f 41 3b	cmovno rdi, qword ptr [rbx]	Cmovcc64RM
+4a 0f 41 7c 28 7f	cmovno rdi, qword ptr [rax + r13 + 127]	Cmovcc64RM
+4d 0f 41 04 92	cmovno r8, qword ptr [r10 + 4*rdx]	Cmovcc64RM
+4d 0f 41 4c 24 7f	cmovno r9, qword ptr [r12 + 127]	Cmovcc64RM
+4c 0f 41 97 80 00 00 00	cmovno r10, qword ptr [rdi + 128]	Cmovcc64RM
+4c 0f 41 9a ff ff ff 7f	cmovno r11, qword ptr [rdx + 2147483647]	Cmovcc64RM
+4f 0f 41 5c a6 80	cmovno r11, qword ptr [r14 + 4*r12 - 128]	Cmovcc64RM
+4c 0f 41 24 cf	cmovno r12, qword ptr [rdi + 8*rcx]	Cmovcc64RM
+4d 0f 41 2c 24	cmovno r13, qword ptr [r12]	Cmovcc64RM
+4c 0f 41 77 80	cmovno r14, qword ptr [rdi - 128]	Cmovcc64RM
+4c 0f 41 7a 7f	cmovno r15, qword ptr [rdx + 127]	Cmovcc64RM
+4f 0f 41 7c db 80	cmovno r15, qword ptr [r11 + 8*r11 - 128]	Cmovcc64RM
+48 0f 42 44 4d 00	cmovb rax, qword ptr [rbp + 2*rcx]	Cmovcc64RM
+49 0f 42 8b ff ff ff 7f	cmovb rcx, qword ptr [r11 + 2147483647]	Cmovcc64RM
+48 0f 42 96 00 00 00 80	cmovb rdx, qword ptr [rsi - 2147483648]	Cmovcc64RM
+48 0f 42 5a 08	cmovb rbx, qword ptr [rdx + 8]	Cmovcc64RM
+4b 0f 42 5c 59 80	cmovb rbx, qword ptr [r9 + 2*r11 - 128]	Cmovcc64RM
+48 0f 42 24 82	cmovb rsp, qword ptr [rdx + 4*rax]	Cmovcc64RM
+49 0f 42 ab 80 00 00 00	cmovb rbp, qword ptr [r11 + 128]	Cmovcc64RM
+48 0f 42 b6 7f ff ff ff	cmovb rsi, qword ptr [rsi - 129]	Cmovcc64RM
+48 0f 42 b9 ff ff ff 7f	cmovb rdi, qword ptr [rcx + 2147483647]	Cmovcc64RM
+4a 0f 42 7c d7 80	cmovb rdi, qword ptr [rdi + 8*r10 - 128]	Cmovcc64RM
+4c 0f 42 04 00	cmovb r8, qword ptr [rax + rax]	Cmovcc64RM
+4d 0f 42 4b 08	cmovb r9, qword ptr [r11 + 8]	Cmovcc64RM
+4c 0f 42 56 7f	cmovb r10, qword ptr [rsi + 127]	Cmovcc64RM
+4c 0f 42 99 80 00 00 00	cmovb r11, qword ptr [rcx + 128]	Cmovcc64RM
+4e 0f 42 5c 14 80	cmovb r11, qword ptr [rsp + r10 - 128]	Cmovcc64RM
+4d 0f 42 a7 ff ff ff 7f	cmovb r12, qword ptr [r15 + 2147483647]	Cmovcc64RM
+4d 0f 42 aa 00 00 00 80	cmovb r13, qword ptr [r10 - 2147483648]	Cmovcc64RM
+4c 0f 42 36	cmovb r14, qword ptr [rsi]	Cmovcc64RM
+4c 0f 42 79 80	cmovb r15, qword ptr [rcx - 128]	Cmovcc64RM
+4e 0f 42 7c 8a 80	cmovb r15, qword ptr [rdx + 4*r9 - 128]	Cmovcc64RM
+49 0f 43 47 7f	cmovae rax, qword ptr [r15 + 127]	Cmovcc64RM
+49 0f 43 8a 7f ff ff ff	cmovae rcx, qword ptr [r10 - 129]	Cmovcc64RM
+48 0f 43 95 ff ff ff 7f	cmovae rdx, qword ptr [rbp + 2147483647]	Cmovcc64RM
+48 0f 43 98 00 00 00 80	cmovae rbx, qword ptr [rax - 2147483648]	Cmovcc64RM
+4a 0f 43 5c 08 80	cmovae rbx, qword ptr [rax + r9 - 128]	Cmovcc64RM
+49 0f 43 67 08	cmovae rsp, qword ptr [r15 + 8]	Cmovcc64RM
+49 0f 43 6a 80	cmovae rbp, qword ptr [r10 - 128]	Cmovcc64RM
+48 0f 43 b5 80 00 00 00	cmovae rsi, qword ptr [rbp + 128]	Cmovcc64RM
+48 0f 43 b8 7f ff ff ff	cmovae rdi, qword ptr [rax - 129]	Cmovcc64RM
+4b 0f 43 7c 45 08	cmovae rdi, qword ptr [r13 + 2*r8 + 8]	Cmovcc64RM
+4d 0f 43 86 00 00 00 80	cmovae r8, qword ptr [r14 - 2147483648]	Cmovcc64RM
+4d 0f 43 0a	cmovae r9, qword ptr [r10]	Cmovcc64RM
+4c 0f 43 55 08	cmovae r10, qword ptr [rbp + 8]	Cmovcc64RM
+4c 0f 43 58 80	cmovae r11, qword ptr [rax - 128]	Cmovcc64RM
+4d 0f 43 5c fb 08	cmovae r11, qword ptr [r11 + 8*rdi + 8]	Cmovcc64RM
+4d 0f 43 a6 80 00 00 00	cmovae r12, qword ptr [r14 + 128]	Cmovcc64RM
+4d 0f 43 a9 7f ff ff ff	cmovae r13, qword ptr [r9 - 129]	Cmovcc64RM
+4c 0f 43 b4 24 00 00 00 80	cmovae r14, qword ptr [rsp - 2147483648]	Cmovcc64RM
+4c 0f 43 38	cmovae r15, qword ptr [rax]	Cmovcc64RM
+4d 0f 43 7c 38 08	cmovae r15, qword ptr [r8 + rdi + 8]	Cmovcc64RM
+49 0f 44 46 80	cmove rax, qword ptr [r14 - 128]	Cmovcc64RM
+49 0f 44 49 7f	cmove rcx, qword ptr [r9 + 127]	Cmovcc64RM
+48 0f 44 94 24 80 00 00 00	cmove rdx, qword ptr [rsp + 128]	Cmovcc64RM
+48 0f 44 15 08 00 00 00	cmove rdx, qword ptr [rip + 8]	Cmovcc64RM
+48 0f 44 5c b6 08	cmove rbx, qword ptr [rsi + 4*rsi + 8]	Cmovcc64RM
+49 0f 44 a5 00 00 00 80	cmove rsp, qword ptr [r13 - 2147483648]	Cmovcc64RM
+49 0f 44 69 08	cmove rbp, qword ptr [r9 + 8]	Cmovcc64RM
+48 0f 44 74 24 80	cmove rsi, qword ptr [rsp - 128]	Cmovcc64RM
+4b 0f 44 74 ba 7f	cmove rsi, qword ptr [r10 + 4*r15 + 127]	Cmovcc64RM
+48 0f 44 7c 34 08	cmove rdi, qword ptr [rsp + rsi + 8]	Cmovcc64RM
+4d 0f 44 85 7f ff ff ff	cmove r8, qword ptr [r13 - 129]	Cmovcc64RM
+4d 0f 44 88 ff ff ff 7f	cmove r9, qword ptr [r8 + 2147483647]	Cmovcc64RM
+4c 0f 44 14 24	cmove r10, qword ptr [rsp]	Cmovcc64RM
+4f 0f 44 54 38 7f	cmove r10, qword ptr [r8 + r15 + 127]	Cmovcc64RM
+4c 0f 44 5c 69 08	cmove r11, qword ptr [rcx + 2*rbp + 8]	Cmovcc64RM
+4d 0f 44 65 7f	cmove r12, qword ptr [r13 + 127]	Cmovcc64RM
+4d 0f 44 a8 80 00 00 00	cmove r13, qword ptr [r8 + 128]	Cmovcc64RM
+4c 0f 44 b3 7f ff ff ff	cmove r14, qword ptr [rbx - 129]	Cmovcc64RM
+4e 0f 44 74 b6 7f	cmove r14, qword ptr [rsi + 4*r14 + 127]	Cmovcc64RM
+4d 0f 44 3c df	cmove r15, qword ptr [r15 + 8*rbx]	Cmovcc64RM
+49 0f 45 45 00	cmovne rax, qword ptr [r13]	Cmovcc64RM
+49 0f 45 48 80	cmovne rcx, qword ptr [r8 - 128]	Cmovcc64RM
+48 0f 45 53 7f	cmovne rdx, qword ptr [rbx + 127]	Cmovcc64RM
+4a 0f 45 54 eb 7f	cmovne rdx, qword ptr [rbx + 8*r13 + 127]	Cmovcc64RM
+49 0f 45 5c 5d 00	cmovne rbx, qword ptr [r13 + 2*rbx]	Cmovcc64RM
+49 0f 45 a4 24 ff ff ff 7f	cmovne rsp, qword ptr [r12 + 2147483647]	Cmovcc64RM
+48 0f 45 af 00 00 00 80	cmovne rbp, qword ptr [rdi - 2147483648]	Cmovcc64RM
+48 0f 45 33	cmovne rsi, qword ptr [rbx]	Cmovcc64RM
+4a 0f 45 74 69 7f	cmovne rsi, qword ptr [rcx + 2*r13 + 127]	Cmovcc64RM
+49 0f 45 3c 92	cmovne rdi, qword ptr [r10 + 4*rdx]	Cmovcc64RM
+4d 0f 45 44 24 7f	cmovne r8, qword ptr [r12 + 127]	Cmovcc64RM
+4c 0f 45 8f 7f ff ff ff	cmovne r9, qword ptr [rdi - 129]	Cmovcc64RM
+4c 0f 45 92 ff ff ff 7f	cmovne r10, qword ptr [rdx + 2147483647]	Cmovcc64RM
+4f 0f 45 54 a6 80	cmovne r10, qword ptr [r14 + 4*r12 - 128]	Cmovcc64RM
+4d 0f 45 1c 10	cmovne r11, qword ptr [r8 + rdx]	Cmovcc64RM
+4d 0f 45 64 24 08	cmovne r12, qword ptr [r12 + 8]	Cmovcc64RM
+4c 0f 45 6f 80	cmovne r13, qword ptr [rdi - 128]	Cmovcc64RM
+4c 0f 45 b2 80 00 00 00	cmovne r14, qword ptr [rdx + 128]	Cmovcc64RM
+4f 0f 45 74 24 80	cmovne r14, qword ptr [r12 + r12 - 128]	Cmovcc64RM
+4c 0f 45 7c 4d 00	cmovne r15, qword ptr [rbp + 2*rcx]	Cmovcc64RM
+49 0f 46 83 00 00 00 80	cmovbe rax, qword ptr [r11 - 2147483648]	Cmovcc64RM
+48 0f 46 0f	cmovbe rcx, qword ptr [rdi]	Cmovcc64RM
+48 0f 46 52 08	cmovbe rdx, qword ptr [rdx + 8]	Cmovcc64RM
+4b 0f 46 54 9a 80	cmovbe rdx, qword ptr [r10 + 4*r11 - 128]	Cmovcc64RM
+48 0f 46 1c c3	cmovbe rbx, qword ptr [rbx + 8*rax]	Cmovcc64RM
+49 0f 46 a3 80 00 00 00	cmovbe rsp, qword ptr [r11 + 128]	Cmovcc64RM
+48 0f 46 ae ff ff ff 7f	cmovbe rbp, qword ptr [rsi + 2147483647]	Cmovcc64RM
+48 0f 46 b1 00 00 00 80	cmovbe rsi, qword ptr [rcx - 2147483648]	Cmovcc64RM
+4a 0f 46 74 d7 80	cmovbe rsi, qword ptr [rdi + 8*r10 - 128]	Cmovcc64RM
+48 0f 46 3c 41	cmovbe rdi, qword ptr [rcx + 2*rax]	Cmovcc64RM
+4d 0f 46 43 80	cmovbe r8, qword ptr [r11 - 128]	Cmovcc64RM
+4c 0f 46 4e 7f	cmovbe r9, qword ptr [rsi + 127]	Cmovcc64RM
+4c 0f 46 91 7f ff ff ff	cmovbe r10, qword ptr [rcx - 129]	Cmovcc64RM
+4e 0f 46 54 55 80	cmovbe r10, qword ptr [rbp + 2*r10 - 128]	Cmovcc64RM
+4d 0f 46 9f ff ff ff 7f	cmovbe r11, qword ptr [r15 + 2147483647]	Cmovcc64RM
+4d 0f 46 23	cmovbe r12, qword ptr [r11]	Cmovcc64RM
+4c 0f 46 6e 08	cmovbe r13, qword ptr [rsi + 8]	Cmovcc64RM
+4c 0f 46 71 80	cmovbe r14, qword ptr [rcx - 128]	Cmovcc64RM
+4e 0f 46 74 cb 80	cmovbe r14, qword ptr [rbx + 8*r9 - 128]	Cmovcc64RM
+4d 0f 46 bf 80 00 00 00	cmovbe r15, qword ptr [r15 + 128]	Cmovcc64RM
+49 0f 47 82 7f ff ff ff	cmova rax, qword ptr [r10 - 129]	Cmovcc64RM
+48 0f 47 8d 00 00 00 80	cmova rcx, qword ptr [rbp - 2147483648]	Cmovcc64RM
+48 0f 47 11	cmova rdx, qword ptr [rcx]	Cmovcc64RM
+4a 0f 47 54 08 80	cmova rdx, qword ptr [rax + r9 - 128]	Cmovcc64RM
+49 0f 47 5f 08	cmova rbx, qword ptr [r15 + 8]	Cmovcc64RM
+49 0f 47 62 7f	cmova rsp, qword ptr [r10 + 127]	Cmovcc64RM
+48 0f 47 ad 80 00 00 00	cmova rbp, qword ptr [rbp + 128]	Cmovcc64RM
+48 0f 47 b0 7f ff ff ff	cmova rsi, qword ptr [rax - 129]	Cmovcc64RM
+4b 0f 47 74 86 08	cmova rsi, qword ptr [r14 + 4*r8 + 8]	Cmovcc64RM
+49 0f 47 3f	cmova rdi, qword ptr [r15]	Cmovcc64RM
+4d 0f 47 02	cmova r8, qword ptr [r10]	Cmovcc64RM
+4c 0f 47 4d 80	cmova r9, qword ptr [rbp - 128]	Cmovcc64RM
+4c 0f 47 50 7f	cmova r10, qword ptr [rax + 127]	Cmovcc64RM
+4d 0f 47 54 fb 08	cmova r10, qword ptr [r11 + 8*rdi + 8]	Cmovcc64RM
+4d 0f 47 9e 7f ff ff ff	cmova r11, qword ptr [r14 - 129]	Cmovcc64RM
+4d 0f 47 a1 ff ff ff 7f	cmova r12, qword ptr [r9 + 2147483647]	Cmovcc64RM
+4c 0f 47 ac 24 00 00 00 80	cmova r13, qword ptr [rsp - 2147483648]	Cmovcc64RM
+4c 0f 47 70 08	cmova r14, qword ptr [rax + 8]	Cmovcc64RM
+4d 0f 47 74 79 08	cmova r14, qword ptr [r9 + 2*rdi + 8]	Cmovcc64RM
+4d 0f 47 7e 80	cmova r15, qword ptr [r14 - 128]	Cmovcc64RM
+49 0f 48 81 80 00 00 00	cmovs rax, qword ptr [r9 + 128]	Cmovcc64RM
+48 0f 48 8c 24 7f ff ff ff	cmovs rcx, qword ptr [rsp - 129]	Cmovcc64RM
+48 0f 48 0d 08 00 00 00	cmovs rcx, qword ptr [rip + 8]	Cmovcc64RM
+48 0f 48 54 f7 08	cmovs rdx, qword ptr [rdi + 8*rsi + 8]	Cmovcc64RM
+49 0f 48 1e	cmovs rbx, qword ptr [r14]	Cmovcc64RM
+49 0f 48 61 08	cmovs rsp, qword ptr [r9 + 8]	Cmovcc64RM
+48 0f 48 6c 24 7f	cmovs rbp, qword ptr [rsp + 127]	Cmovcc64RM
+4b 0f 48 6c fb 7f	cmovs rbp, qword ptr [r11 + 8*r15 + 127]	Cmovcc64RM
+48 0f 48 74 34 08	cmovs rsi, qword ptr [rsp + rsi + 8]	Cmovcc64RM
+49 0f 48 bd ff ff ff 7f	cmovs rdi, qword ptr [r13 + 2147483647]	Cmovcc64RM
+4d 0f 48 80 00 00 00 80	cmovs r8, qword ptr [r8 - 2147483648]	Cmovcc64RM
+4c 0f 48 0c 24	cmovs r9, qword ptr [rsp]	Cmovcc64RM
+4f 0f 48 4c 79 7f	cmovs r9, qword ptr [r9 + 2*r15 + 127]	Cmovcc64RM
+4c 0f 48 54 aa 08	cmovs r10, qword ptr [rdx + 4*rbp + 8]	Cmovcc64RM
+4d 0f 48 5d 7f	cmovs r11, qword ptr [r13 + 127]	Cmovcc64RM
+4d 0f 48 a0 7f ff ff ff	cmovs r12, qword ptr [r8 - 129]	Cmovcc64RM
+4c 0f 48 ab ff ff ff 7f	cmovs r13, qword ptr [rbx + 2147483647]	Cmovcc64RM
+4e 0f 48 6c b6 7f	cmovs r13, qword ptr [rsi + 4*r14 + 127]	Cmovcc64RM
+4d 0f 48 34 df	cmovs r14, qword ptr [r15 + 8*rbx]	Cmovcc64RM
+4d 0f 48 7d 08	cmovs r15, qword ptr [r13 + 8]	Cmovcc64RM
+49 0f 49 40 80	cmovns rax, qword ptr [r8 - 128]	Cmovcc64RM
+48 0f 49 4b 7f	cmovns rcx, qword ptr [rbx + 127]	Cmovcc64RM
+4a 0f 49 4c 34 7f	cmovns rcx, qword ptr [rsp + r14 + 127]	Cmovcc64RM
+49 0f 49 54 5d 00	cmovns rdx, qword ptr [r13 + 2*rbx]	Cmovcc64RM
+49 0f 49 9c 24 ff ff ff 7f	cmovns rbx, qword ptr [r12 + 2147483647]	Cmovcc64RM
+49 0f 49 20	cmovns rsp, qword ptr [r8]	Cmovcc64RM
+48 0f 49 6b 08	cmovns rbp, qword ptr [rbx + 8]	Cmovcc64RM
+4a 0f 49 6c 69 7f	cmovns rbp, qword ptr [rcx + 2*r13 + 127]	Cmovcc64RM
+49 0f 49 34 d3	cmovns rsi, qword ptr [r11 + 8*rdx]	Cmovcc64RM
+49 0f 49 bc 24 80 00 00 00	cmovns rdi, qword ptr [r12 + 128]	Cmovcc64RM
+4c 0f 49 87 7f ff ff ff	cmovns r8, qword ptr [rdi - 129]	Cmovcc64RM
+4c 0f 49 8a 00 00 00 80	cmovns r9, qword ptr [rdx - 2147483648]	Cmovcc64RM
+4f 0f 49 4c e7 80	cmovns r9, qword ptr [r15 + 8*r12 - 128]	Cmovcc64RM
+4d 0f 49 14 10	cmovns r10, qword ptr [r8 + rdx]	Cmovcc64RM
+4d 0f 49 5c 24 80	cmovns r11, qword ptr [r12 - 128]	Cmovcc64RM
+4c 0f 49 67 7f	cmovns r12, qword ptr [rdi + 127]	Cmovcc64RM
+4c 0f 49 aa 80 00 00 00	cmovns r13, qword ptr [rdx + 128]	Cmovcc64RM
+4f 0f 49 6c 65 80	cmovns r13, qword ptr [r13 + 2*r12 - 128]	Cmovcc64RM
+4c 0f 49 34 8e	cmovns r14, qword ptr [rsi + 4*rcx]	Cmovcc64RM
+4d 0f 49 bb 00 00 00 80	cmovns r15, qword ptr [r11 - 2147483648]	Cmovcc64RM
+48 0f 4a 47 08	cmovp rax, qword ptr [rdi + 8]	Cmovcc64RM
+48 0f 4a 4a 80	cmovp rcx, qword ptr [rdx - 128]	Cmovcc64RM
+4b 0f 4a 4c 9a 80	cmovp rcx, qword ptr [r10 + 4*r11 - 128]	Cmovcc64RM
+48 0f 4a 14 0c	cmovp rdx, qword ptr [rsp + rcx]	Cmovcc64RM
+49 0f 4a 9b 7f ff ff ff	cmovp rbx, qword ptr [r11 - 129]	Cmovcc64RM
+48 0f 4a a6 ff ff ff 7f	cmovp rsp, qword ptr [rsi + 2147483647]	Cmovcc64RM
+48 0f 4a 2a	cmovp rbp, qword ptr [rdx]	Cmovcc64RM
+4b 0f 4a 6c 18 80	cmovp rbp, qword ptr [r8 + r11 - 128]	Cmovcc64RM
+48 0f 4a 34 41	cmovp rsi, qword ptr [rcx + 2*rax]	Cmovcc64RM
+49 0f 4a 7b 7f	cmovp rdi, qword ptr [r11 + 127]	Cmovcc64RM
+4c 0f 4a 86 80 00 00 00	cmovp r8, qword ptr [rsi + 128]	Cmovcc64RM
+4c 0f 4a 89 7f ff ff ff	cmovp r9, qword ptr [rcx - 129]	Cmovcc64RM
+4e 0f 4a 4c 96 80	cmovp r9, qword ptr [rsi + 4*r10 - 128]	Cmovcc64RM
+4d 0f 4a 97 00 00 00 80	cmovp r10, qword ptr [r15 - 2147483648]	Cmovcc64RM
+4d 0f 4a 1b	cmovp r11, qword ptr [r11]	Cmovcc64RM
+4c 0f 4a 66 08	cmovp r12, qword ptr [rsi + 8]	Cmovcc64RM
+4c 0f 4a 69 7f	cmovp r13, qword ptr [rcx + 127]	Cmovcc64RM
+4e 0f 4a 6c cb 80	cmovp r13, qword ptr [rbx + 8*r9 - 128]	Cmovcc64RM
+4d 0f 4a b7 80 00 00 00	cmovp r14, qword ptr [r15 + 128]	Cmovcc64RM
+4d 0f 4a ba ff ff ff 7f	cmovp r15, qword ptr [r10 + 2147483647]	Cmovcc64RM
+48 0f 4b 85 00 00 00 80	cmovnp rax, qword ptr [rbp - 2147483648]	Cmovcc64RM
+48 0f 4b 09	cmovnp rcx, qword ptr [rcx]	Cmovcc64RM
+4a 0f 4b 4c 49 80	cmovnp rcx, qword ptr [rcx + 2*r9 - 128]	Cmovcc64RM
+49 0f 4b 57 80	cmovnp rdx, qword ptr [r15 - 128]	Cmovcc64RM
+49 0f 4b 5a 7f	cmovnp rbx, qword ptr [r10 + 127]	Cmovcc64RM
+48 0f 4b a5 7f ff ff ff	cmovnp rsp, qword ptr [rbp - 129]	Cmovcc64RM
+48 0f 4b a8 ff ff ff 7f	cmovnp rbp, qword ptr [rax + 2147483647]	Cmovcc64RM
+4b 0f 4b 6c 86 08	cmovnp rbp, qword ptr [r14 + 4*r8 + 8]	Cmovcc64RM
+49 0f 4b 37	cmovnp rsi, qword ptr [r15]	Cmovcc64RM
+49 0f 4b 7a 08	cmovnp rdi, qword ptr [r10 + 8]	Cmovcc64RM
+4c 0f 4b 45 80	cmovnp r8, qword ptr [rbp - 128]	Cmovcc64RM
+4c 0f 4b 88 80 00 00 00	cmovnp r9, qword ptr [rax + 128]	Cmovcc64RM
+4f 0f 4b 4c 04 08	cmovnp r9, qword ptr [r12 + r8 + 8]	Cmovcc64RM
+4d 0f 4b 96 7f ff ff ff	cmovnp r10, qword ptr [r14 - 129]	Cmovcc64RM
+4d 0f 4b 99 00 00 00 80	cmovnp r11, qword ptr [r9 - 2147483648]	Cmovcc64RM
+4c 0f 4b 65 00	cmovnp r12, qword ptr [rbp]	Cmovcc64RM
+4c 0f 4b 68 08	cmovnp r13, qword ptr [rax + 8]	Cmovcc64RM
+4d 0f 4b 6c ba 08	cmovnp r13, qword ptr [r10 + 4*rdi + 8]	Cmovcc64RM
+4d 0f 4b 76 7f	cmovnp r14, qword ptr [r14 + 127]	Cmovcc64RM
+4d 0f 4b b9 80 00 00 00	cmovnp r15, qword ptr [r9 + 128]	Cmovcc64RM
+48 0f 4c 84 24 ff ff ff 7f	cmovl rax, qword ptr [rsp + 2147483647]	Cmovcc64RM
+48 0f 4c 05 00 00 01 00	cmovl rax, qword ptr [rip + 65536]	Cmovcc64RM
+48 0f 4c 4c f7 08	cmovl rcx, qword ptr [rdi + 8*rsi + 8]	Cmovcc64RM
+49 0f 4c 56 08	cmovl rdx, qword ptr [r14 + 8]	Cmovcc64RM
+49 0f 4c 59 80	cmovl rbx, qword ptr [r9 - 128]	Cmovcc64RM
+48 0f 4c 64 24 7f	cmovl rsp, qword ptr [rsp + 127]	Cmovcc64RM
+48 0f 4c 25 00 00 00 00	cmovl rsp, qword ptr [rip]	Cmovcc64RM
+48 0f 4c 6c 75 08	cmovl rbp, qword ptr [rbp + 2*rsi + 8]	Cmovcc64RM
+49 0f 4c b5 ff ff ff 7f	cmovl rsi, qword ptr [r13 + 2147483647]	Cmovcc64RM
+49 0f 4c b8 00 00 00 80	cmovl rdi, qword ptr [r8 - 2147483648]	Cmovcc64RM
+4c 0f 4c 44 24 08	cmovl r8, qword ptr [rsp + 8]	Cmovcc64RM
+4f 0f 4c 44 79 7f	cmovl r8, qword ptr [r9 + 2*r15 + 127]	Cmovcc64RM
+4c 0f 4c 4c aa 08	cmovl r9, qword ptr [rdx + 4*rbp + 8]	Cmovcc64RM
+4d 0f 4c 95 80 00 00 00	cmovl r10, qword ptr [r13 + 128]	Cmovcc64RM
+4d 0f 4c 98 7f ff ff ff	cmovl r11, qword ptr [r8 - 129]	Cmovcc64RM
+4c 0f 4c a3 ff ff ff 7f	cmovl r12, qword ptr [rbx + 2147483647]	Cmovcc64RM
+4e 0f 4c 64 f7 7f	cmovl r12, qword ptr [rdi + 8*r14 + 127]	Cmovcc64RM
+4c 0f 4c 6c 28 08	cmovl r13, qword ptr [rax + rbp + 8]	Cmovcc64RM
+4d 0f 4c 75 08	cmovl r14, qword ptr [r13 + 8]	Cmovcc64RM
+4d 0f 4c 78 7f	cmovl r15, qword ptr [r8 + 127]	Cmovcc64RM
+48 0f 4d 83 80 00 00 00	cmovge rax, qword ptr [rbx + 128]	Cmovcc64RM
+4a 0f 4d 44 34 7f	cmovge rax, qword ptr [rsp + r14 + 127]	Cmovcc64RM
+49 0f 4d 0c 9e	cmovge rcx, qword ptr [r14 + 4*rbx]	Cmovcc64RM
+49 0f 4d 94 24 00 00 00 80	cmovge rdx, qword ptr [r12 - 2147483648]	Cmovcc64RM
+49 0f 4d 18	cmovge rbx, qword ptr [r8]	Cmovcc64RM
+48 0f 4d 63 80	cmovge rsp, qword ptr [rbx - 128]	Cmovcc64RM
+4a 0f 4d 64 aa 7f	cmovge rsp, qword ptr [rdx + 4*r13 + 127]	Cmovcc64RM
+49 0f 4d 2c d3	cmovge rbp, qword ptr [r11 + 8*rdx]	Cmovcc64RM
+49 0f 4d b4 24 7f ff ff ff	cmovge rsi, qword ptr [r12 - 129]	Cmovcc64RM
+48 0f 4d bf ff ff ff 7f	cmovge rdi, qword ptr [rdi + 2147483647]	Cmovcc64RM
+4c 0f 4d 82 00 00 00 80	cmovge r8, qword ptr [rdx - 2147483648]	Cmovcc64RM
+4e 0f 4d 44 28 7f	cmovge r8, qword ptr [rax + r13 + 127]	Cmovcc64RM
+4d 0f 4d 0c 51	cmovge r9, qword ptr [r9 + 2*rdx]	Cmovcc64RM
+4d 0f 4d 54 24 80	cmovge r10, qword ptr [r12 - 128]	Cmovcc64RM
+4c 0f 4d 9f 80 00 00 00	cmovge r11, qword ptr [rdi + 128]	Cmovcc64RM
+4c 0f 4d a2 7f ff ff ff	cmovge r12, qword ptr [rdx - 129]	Cmovcc64RM
+4f 0f 4d 64 65 80	cmovge r12, qword ptr [r13 + 2*r12 - 128]	Cmovcc64RM
+4c 0f 4d 2c cf	cmovge r13, qword ptr [rdi + 8*rcx]	Cmovcc64RM
+4d 0f 4d 34 24	cmovge r14, qword ptr [r12]	Cmovcc64RM
+4c 0f 4d 7f 08	cmovge r15, qword ptr [rdi + 8]	Cmovcc64RM
+48 0f 4e 42 7f	cmovle rax, qword ptr [rdx + 127]	Cmovcc64RM
+4b 0f 4e 44 db 80	cmovle rax, qword ptr [r11 + 8*r11 - 128]	Cmovcc64RM
+48 0f 4e 0c 0c	cmovle rcx, qword ptr [rsp + rcx]	Cmovcc64RM
+49 0f 4e 93 ff ff ff 7f	cmovle rdx, qword ptr [r11 + 2147483647]	Cmovcc64RM
+48 0f 4e 9e 00 00 00 80	cmovle rbx, qword ptr [rsi - 2147483648]	Cmovcc64RM
+48 0f 4e 22	cmovle rsp, qword ptr [rdx]	Cmovcc64RM
+4b 0f 4e 64 18 80	cmovle rsp, qword ptr [r8 + r11 - 128]	Cmovcc64RM
+48 0f 4e 2c 82	cmovle rbp, qword ptr [rdx + 4*rax]	Cmovcc64RM
+49 0f 4e 73 7f	cmovle rsi, qword ptr [r11 + 127]	Cmovcc64RM
+48 0f 4e be 80 00 00 00	cmovle rdi, qword ptr [rsi + 128]	Cmovcc64RM
+4c 0f 4e 81 ff ff ff 7f	cmovle r8, qword ptr [rcx + 2147483647]	Cmovcc64RM
+4e 0f 4e 44 96 80	cmovle r8, qword ptr [rsi + 4*r10 - 128]	Cmovcc64RM
+4d 0f 4e 8f 00 00 00 80	cmovle r9, qword ptr [r15 - 2147483648]	Cmovcc64RM
+4d 0f 4e 53 08	cmovle r10, qword ptr [r11 + 8]	Cmovcc64RM
+4c 0f 4e 5e 80	cmovle r11, qword ptr [rsi - 128]	Cmovcc64RM
+4c 0f 4e 61 7f	cmovle r12, qword ptr [rcx + 127]	Cmovcc64RM
+4e 0f 4e 64 14 80	cmovle r12, qword ptr [rsp + r10 - 128]	Cmovcc64RM
+4d 0f 4e af 7f ff ff ff	cmovle r13, qword ptr [r15 - 129]	Cmovcc64RM
+4d 0f 4e b2 ff ff ff 7f	cmovle r14, qword ptr [r10 + 2147483647]	Cmovcc64RM
+4c 0f 4e 3e	cmovle r15, qword ptr [rsi]	Cmovcc64RM
+48 0f 4f 41 08	cmovg rax, qword ptr [rcx + 8]	Cmovcc64RM
+4a 0f 4f 44 49 80	cmovg rax, qword ptr [rcx + 2*r9 - 128]	Cmovcc64RM
+49 0f 4f 4f 7f	cmovg rcx, qword ptr [r15 + 127]	Cmovcc64RM
+49 0f 4f 92 80 00 00 00	cmovg rdx, qword ptr [r10 + 128]	Cmovcc64RM
+48 0f 4f 9d 7f ff ff ff	cmovg rbx, qword ptr [rbp - 129]	Cmovcc64RM
+48 0f 4f a0 00 00 00 80	cmovg rsp, qword ptr [rax - 2147483648]	Cmovcc64RM
+4b 0f 4f 64 c7 08	cmovg rsp, qword ptr [r15 + 8*r8 + 8]	Cmovcc64RM
+49 0f 4f 2f	cmovg rbp, qword ptr [r15]	Cmovcc64RM
+49 0f 4f 72 80	cmovg rsi, qword ptr [r10 - 128]	Cmovcc64RM
+48 0f 4f 7d 7f	cmovg rdi, qword ptr [rbp + 127]	Cmovcc64RM
+4c 0f 4f 80 80 00 00 00	cmovg r8, qword ptr [rax + 128]	Cmovcc64RM
+4f 0f 4f 44 45 08	cmovg r8, qword ptr [r13 + 2*r8 + 8]	Cmovcc64RM
+4d 0f 4f 8e ff ff ff 7f	cmovg r9, qword ptr [r14 + 2147483647]	Cmovcc64RM
+4d 0f 4f 91 00 00 00 80	cmovg r10, qword ptr [r9 - 2147483648]	Cmovcc64RM
+4c 0f 4f 5d 08	cmovg r11, qword ptr [rbp + 8]	Cmovcc64RM
+4c 0f 4f 60 80	cmovg r12, qword ptr [rax - 128]	Cmovcc64RM
+4d 0f 4f 64 ba 08	cmovg r12, qword ptr [r10 + 4*rdi + 8]	Cmovcc64RM
+4d 0f 4f ae 80 00 00 00	cmovg r13, qword ptr [r14 + 128]	Cmovcc64RM
+4d 0f 4f b1 7f ff ff ff	cmovg r14, qword ptr [r9 - 129]	Cmovcc64RM
+4c 0f 4f bc 24 ff ff ff 7f	cmovg r15, qword ptr [rsp + 2147483647]	Cmovcc64RM
 0f 90 c0	seto al	Setcc8R
 0f 90 c1	seto cl	Setcc8R
 0f 90 c2	seto dl	Setcc8R

@@ -403,7 +403,6 @@ class Writer
     void moveTo(machine::BlockId block) noexcept
     {
         _block = block;
-        _clampZero.reset(); // defined in the block left, which need not dominate this one
         _boundsLess = {};
         _highHalves.clear();
     }
@@ -452,10 +451,10 @@ class Writer
     /// @return Its index: what a call site is recorded by.
     [[nodiscard]] uint32_t append(Pseudo pseudo, std::span<machine::MachineOperand const> operands) const;
 
-    /// A General register holding 0, the value a Spectre clamp's cmov puts in place of an out-of-bounds
-    /// pointer: materialized at the block's first clamp and shared by the clamps after it in the block. Only
-    /// the zero is shared; each clamp keeps its own compare and cmov.
-    [[nodiscard]] machine::VirtualRegister clampZero() const;
+    /// A constant 0 of the function, the value a Spectre clamp's cmov reads in place of an out-of-bounds
+    /// pointer, rip-relative: no register to make it in, and one constant for every clamp of the function.
+    /// Only the zero is shared; each clamp keeps its own compare and cmov.
+    [[nodiscard]] machine::ConstantOperand clampZero() const;
 
     /// A General register holding @p bound - @p size: what an index-clamped checkMemory compares index +
     /// offset against (intermediate::MemoryClamp::Index). Made at the block's first such check of @p bound
@@ -502,8 +501,8 @@ class Writer
     machine::MachineFunction* _function;
     machine::BlockId _block;
     std::optional<machine::VirtualRegister> _trapCountdown {}; ///< What trapsStore() named.
-    /// clampZero()'s register in the current block, once materialized: a cache, hence mutable.
-    mutable std::optional<machine::VirtualRegister> _clampZero {};
+    /// clampZero()'s constant, once added: a cache, hence mutable.
+    mutable std::optional<machine::ConstantOperand> _clampZero {};
 
     /// One boundLess() register of the current block.
     struct BoundLess

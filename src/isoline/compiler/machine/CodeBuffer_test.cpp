@@ -260,3 +260,31 @@ TEST_CASE("CodeBuffer.dataRangesAreTheDataFields")
     CHECK(fixupKindRow(FixupKind::Rel32).placement
           == isoline::compiler::machine::FieldPlacement::Instruction);
 }
+
+TEST_CASE("CodeBuffer.emittedDataJoinsTheDataRanges")
+{
+    // A table, a constant right after it, a jump, two constants, then a table: emitData()'s bytes are data
+    // like a table's fields, in offset order, adjacent runs of either joined.
+    auto arena = Arena {};
+    auto buffer = CodeBuffer { arena.memory };
+    auto const target = buffer.createLabel();
+    buffer.bind(target);
+    auto const table = [&] {
+        auto const label = buffer.createLabel();
+        buffer.bind(label);
+        buffer.emitFixup(
+            FixupRequest { .kind = FixupKind::TableEntry32, .target = target, .anchor = label, .addend = 0 });
+        buffer.emitLittleEndian(0, 4);
+    };
+    table();
+    buffer.emitData(0x1122'3344'5566'7788U, 8);
+    jumpTo(buffer, target);
+    buffer.emitData(0, 8);
+    buffer.emitData(0, 2);
+    table();
+    using isoline::compiler::machine::DataRange;
+    CHECK(buffer.dataRanges()
+          == std::vector { DataRange { .offset = 0, .size = 12 }, DataRange { .offset = 17, .size = 14 } });
+    CHECK(buffer.bytes()[4] == 0x88);
+    CHECK(buffer.bytes()[11] == 0x11);
+}

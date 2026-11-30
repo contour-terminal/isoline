@@ -889,7 +889,7 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
                   x64::MemoryCheck {
                       .index = general(w), .base = general(w), .bound = general(w), .offset = 8, .size = 4 });
           },
-          { "Mov32RR", "Lea64RM", "Lea64RM", "Mov32RI", "Cmp64RR", "trap-if", "Cmovcc64RR" } },
+          { "Mov32RR", "Lea64RM", "Lea64RM", "Cmp64RR", "trap-if", "Cmovcc64RM" } },
         { "checkMemory32 (Disabled)",
           [&](Writer const& w) {
               std::ignore = x64::checkMemory32(w,
@@ -918,10 +918,9 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "Add64RR",
             "Mov32RI",
             "Add64RR",
-            "Mov32RI",
             "Cmp64RR",
             "trap-if",
-            "Cmovcc64RR" } },
+            "Cmovcc64RM" } },
         { "checkMemory64 (Enabled): the carry folded into the one compare",
           [&](Writer const& w) {
               std::ignore = x64::checkMemory64(
@@ -934,10 +933,9 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "Add64RI",
             "Mov64RI32",
             "Cmovcc64RR",
-            "Mov32RI",
             "Cmp64RR",
             "trap-if",
-            "Cmovcc64RR" } },
+            "Cmovcc64RM" } },
         { "guardAddress (Enabled)",
           [&](Writer const& w) { std::ignore = x64::guardAddress(w, general(w), 4, SpectreGuard::Enabled); },
           { "Lea64RM", "Test64RR", "Cmovcc64RR" } },
@@ -962,14 +960,7 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
                                                               .size = general(w),
                                                               .code = TrapCode::UndefinedElement });
           },
-          { "Mov32RR",
-            "Mov64RR",
-            "Shl64RI8",
-            "Lea64RM",
-            "Mov32RI",
-            "Cmp64RR",
-            "trap-if-subject",
-            "Cmovcc64RR" } },
+          { "Mov32RR", "Mov64RR", "Shl64RI8", "Lea64RM", "Cmp64RR", "trap-if-subject", "Cmovcc64RM" } },
         { "checkTable (OutOfBoundsTableAccess): no subject",
           [&](Writer const& w) {
               std::ignore = x64::checkTable(w,
@@ -979,7 +970,7 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
                                                               .size = general(w),
                                                               .code = TrapCode::OutOfBoundsTableAccess });
           },
-          { "Mov64RR", "Shl64RI8", "Lea64RM", "Mov32RI", "Cmp64RR", "trap-if", "Cmovcc64RR" } },
+          { "Mov64RR", "Shl64RI8", "Lea64RM", "Cmp64RR", "trap-if", "Cmovcc64RM" } },
         { "checkDispatch (Enabled)",
           [&](Writer const& w) {
               std::ignore = x64::checkDispatch(w,
@@ -993,11 +984,10 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "Mov64RR",
             "Shr64RI8",
             "Mov32RR",
-            "Mov32RI",
             "Cmp64RR",
             "trap-if-subject",
             "Mov64RR",
-            "Cmovcc64RR",
+            "Cmovcc64RM",
             "Mov64RR",
             "Shr64RI8",
             "Mov64RM",
@@ -1007,7 +997,7 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "Imul64RRI",
             "Lea64RM",
             "Cmp64RR",
-            "Cmovcc64RR" } },
+            "Cmovcc64RM" } },
         { "loadRef: field by field",
           [&](Writer const& w) {
               std::ignore = x64::loadRef(
@@ -1404,15 +1394,14 @@ TEST_CASE("Lowering.indexClampFoldsThePointer")
     CHECK(names
           == Names { "Mov32RR",
                      "Lea64RM",
-                     "Mov32RI",
                      "Lea64RM",
                      "Cmp64RR",
                      "trap-if",
-                     "Cmovcc64RR",
+                     "Cmovcc64RM",
                      "Lea64RM",
                      "Cmp64RR",
                      "trap-if",
-                     "Cmovcc64RR" });
+                     "Cmovcc64RM" });
 }
 
 TEST_CASE("Lowering.encodeRefusesWhatTheEncoderRefuses")

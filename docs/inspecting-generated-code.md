@@ -21,8 +21,9 @@ so that each name is one line of a perf map. The runtime stubs generated code ca
 `table.init`, …) are not in the map: they are the library's own C++ functions, which a profiler already
 knows by the binary's symbols.
 
-The jump tables of `br_table`s are data inside their function's code (`CompiledCode::dataRanges`); the
-dumps show them as data, never as instructions.
+The jump tables of `br_table`s and a function's constants (the 0 its Spectre clamps read, after its code) are
+data inside their function's code (`CompiledCode::dataRanges`); the dumps show them as data, never as
+instructions.
 
 ## Dumping the code
 
