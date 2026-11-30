@@ -126,6 +126,8 @@ ISOLINE_SOURCE_LOCAL_TABLE("c/detail/ErrorRows.hpp", Rows, "EnumErrorRows<Enum>'
 ISOLINE_SOURCE_LOCAL_TABLE("c/detail/Convert.cpp", TypeRefusalRows, "indexed by TypeRefusal (c/detail/Convert.hpp); its rows hold the messages only the file's typeRefusalError() reads")
 ISOLINE_SOURCE_LOCAL_TABLE("binary/Encoder.cpp", SectionWriters, "keyed by SectionAnchor; its rows name ModuleEncoder's member functions")
 ISOLINE_SOURCE_LOCAL_TABLE("binary/NameSection.cpp", ShapeCodecs, "indexed by NameShape; its rows name the file's codec functions")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/x86_64/Target.cpp", RegisterCopies, "a set of Mnemonic, not indexed by it: the forms only X64Target::copiesRegister() reads")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/x86_64/Target.cpp", WholeRegisterCopies, "a set of Mnemonic, not indexed by it: the forms only the file's self-copy test reads")
 ISOLINE_SOURCE_LOCAL_TABLE("reference/Numerics.cpp", NumericTable, "keyed by Opcode, a subset; its rows name the file's evaluators")
 ISOLINE_SOURCE_LOCAL_TABLE("reference/Numerics.cpp", NumericByOpcode, "NumericTable indexed by Opcode for lookup, built from it by a lambda; other opcodes' rows are empty")
 ISOLINE_SOURCE_LOCAL_TABLE("reference/Numerics.cpp", table, "the lambda's working copy that becomes NumericByOpcode")

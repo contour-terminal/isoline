@@ -627,6 +627,8 @@ and one that deletes a registered table's row, which must fail.
 - `c/detail/Convert.cpp`: `TypeRefusalRows`, indexed by TypeRefusal (c/detail/Convert.hpp); its rows hold the messages only the file's typeRefusalError() reads
 - `binary/Encoder.cpp`: `SectionWriters`, keyed by SectionAnchor; its rows name ModuleEncoder's member functions
 - `binary/NameSection.cpp`: `ShapeCodecs`, indexed by NameShape; its rows name the file's codec functions
+- `compiler/x86_64/Target.cpp`: `RegisterCopies`, a set of Mnemonic, not indexed by it: the forms only X64Target::copiesRegister() reads
+- `compiler/x86_64/Target.cpp`: `WholeRegisterCopies`, a set of Mnemonic, not indexed by it: the forms only the file's self-copy test reads
 - `reference/Numerics.cpp`: `NumericTable`, keyed by Opcode, a subset; its rows name the file's evaluators
 - `reference/Numerics.cpp`: `NumericByOpcode`, NumericTable indexed by Opcode for lookup, built from it by a lambda; other opcodes' rows are empty
 - `reference/Numerics.cpp`: `table`, the lambda's working copy that becomes NumericByOpcode
