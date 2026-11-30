@@ -5,6 +5,9 @@
 #include <span>
 #include <variant>
 
+#include <isoline/meta/Check.hpp>
+#include <isoline/runtime/Value.hpp>
+
 namespace isoline::runtime
 {
 
@@ -57,7 +60,11 @@ Value decodeWords(binary::ValueType const& type, std::span<uint64_t const, 2> wo
         return *std::move(number);
     if (type.kind == binary::ValueKind::V128)
         return V128 { .lanes = { words[0], words[1] } };
-    return normalizedNull(referenceOf(words[0], words[1]));
+    // Every engine stores a null as its hierarchy's bottom (encodeWords() writes it so): a null that names
+    // anything else was stored past the one normalizing point, a bug this refuses to repair.
+    auto const reference = referenceOf(words[0], words[1]);
+    ISOLINE_PRECONDITION(isStoredForm(reference));
+    return reference;
 }
 
 } // namespace isoline::runtime

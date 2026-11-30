@@ -142,9 +142,19 @@ InvocationResult invokeChecked(Store& store,
                                   .refusedGrowth = {} };
     auto const invocation = InvocationScope { store };
     auto const scope = RefusalScope { store };
+    // A host's null enters as its hierarchy's bottom, as every engine stores it: here, the one checked entry
+    // into a guest or a host function, for every engine. Only a null that is not yet stored so is copied.
+    auto stored = std::vector<Value> {};
+    auto entryArgs = args;
+    if (!std::ranges::all_of(args, [](Value const& value) { return isStoredForm(value); }))
+    {
+        stored.assign(args.begin(), args.end());
+        normalizeNulls(stored);
+        entryArgs = stored;
+    }
     // Initializers run in order, so the record is read after the invocation, while the scope holds it.
     return InvocationResult { .entry = Entry::Entered,
-                              .outcome = executor.invoke(store, function, args, results),
+                              .outcome = executor.invoke(store, function, entryArgs, results),
                               .refusedGrowth = scope.record() };
 }
 

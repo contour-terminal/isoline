@@ -221,9 +221,7 @@ namespace
             // The caller's to check: arguments of the function's types, references in this store.
             Require(runtime::checkValues(_store, args, type.params).has_value());
             Require(results.size() == type.results.size());
-            // A host's null enters as its hierarchy's bottom, as every engine stores it.
             _values.assign(args.begin(), args.end());
-            runtime::normalizeNulls(_values);
             if (auto const entered = enterCallee(function, callerInstance()); !entered)
                 return entered;
             while (!_frames.empty())

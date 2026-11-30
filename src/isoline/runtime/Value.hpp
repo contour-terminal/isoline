@@ -11,7 +11,7 @@
 #include <variant>
 
 #include <isoline/binary/Types.hpp>
-#include <isoline/meta/EnumRows.hpp>
+#include <isoline/validate/Subtyping.hpp>
 
 namespace isoline::runtime
 {
@@ -110,42 +110,19 @@ struct Ref
     bool operator==(Ref const&) const = default;
 };
 
-/// One row of HeapBottomTable: an abstract heap and the bottom of the hierarchy it belongs to.
-struct HeapBottomRow
-{
-    binary::AbstractHeapType heap;   ///< The heap; equal to the row's index.
-    binary::AbstractHeapType bottom; ///< The bottom of its hierarchy: the heap every null of it is stored as.
-};
-
-/// Every abstract heap, one row per AbstractHeapType enumerator in enumerator order: the heap a null of it
-/// is stored as. A concrete type maps through its composite kind, which is a function's: no other kind of
-/// type is defined. Bot belongs to no hierarchy, and no value has it; it maps to itself.
-inline constexpr auto HeapBottomTable = std::to_array<HeapBottomRow>({
-    { .heap = binary::AbstractHeapType::Func, .bottom = binary::AbstractHeapType::NoFunc },
-    { .heap = binary::AbstractHeapType::Extern, .bottom = binary::AbstractHeapType::NoExtern },
-    { .heap = binary::AbstractHeapType::Exn, .bottom = binary::AbstractHeapType::NoExn },
-    { .heap = binary::AbstractHeapType::NoFunc, .bottom = binary::AbstractHeapType::NoFunc },
-    { .heap = binary::AbstractHeapType::NoExtern, .bottom = binary::AbstractHeapType::NoExtern },
-    { .heap = binary::AbstractHeapType::NoExn, .bottom = binary::AbstractHeapType::NoExn },
-    { .heap = binary::AbstractHeapType::Bot, .bottom = binary::AbstractHeapType::Bot },
-    { .heap = binary::AbstractHeapType::Concrete, .bottom = binary::AbstractHeapType::NoFunc },
-});
-
-static_assert(meta::firstMisplacedRow<binary::LastAbstractHeapType>(HeapBottomTable, &HeapBottomRow::heap)
-                  == meta::NoMisplacedRow,
-              "HeapBottomTable must hold one row per AbstractHeapType, at the index of its enumerator");
-
-/// The bottom of @p heap's hierarchy (HeapBottomTable): the heap a null of @p heap is stored as.
+/// The bottom of @p heap's hierarchy (validate::HeapTable's bottom column): the heap a null of @p heap is
+/// stored as.
 ///
 /// A heap no enumerator names, which a host may claim, is given back as it is: checkValues() refuses it.
 /// @param heap Any heap.
-/// @return NoFunc, NoExtern or NoExn, with type index 0.
+/// @return NoFunc, NoExtern or NoExn with type index 0; bot for bot, which belongs to no hierarchy; and
+///         @p heap itself when no enumerator names its kind.
 [[nodiscard]] constexpr binary::HeapType bottomOf(binary::HeapType heap) noexcept
 {
     auto const index = static_cast<std::size_t>(heap.kind);
-    if (index >= HeapBottomTable.size())
+    if (index >= validate::HeapTable.size())
         return heap;
-    return binary::HeapType { .kind = HeapBottomTable[index].bottom, .typeIndex = 0 };
+    return binary::HeapType { .kind = validate::HeapTable[index].bottom, .typeIndex = 0 };
 }
 
 /// The null reference of @p heap's hierarchy, as every engine stores it: its heap the bottom (bottomOf()).
@@ -154,6 +131,15 @@ static_assert(meta::firstMisplacedRow<binary::LastAbstractHeapType>(HeapBottomTa
 [[nodiscard]] constexpr Ref nullReference(binary::HeapType heap) noexcept
 {
     return Ref { .kind = RefKind::Null, .heap = bottomOf(heap), .address = 0 };
+}
+
+/// Whether @p reference is in the form every engine stores: not null, or the null of its hierarchy's bottom
+/// with type index 0 and address 0 (nullReference()).
+/// @param reference Any reference.
+/// @return Whether it is stored as it is.
+[[nodiscard]] constexpr bool isStoredForm(Ref const& reference) noexcept
+{
+    return reference.kind != RefKind::Null || reference == nullReference(reference.heap);
 }
 
 /// @p reference as every engine stores it: a null as its hierarchy's bottom (nullReference()), anything else
@@ -223,6 +209,16 @@ using Value = std::variant<I32, I64, F32, F64, V128, Ref>;
         case binary::ValueKind::Ref: break;
     }
     return nullReference(type.heap);
+}
+
+/// Whether @p value is in the form every engine stores: a number or a vector, or a reference isStoredForm()
+/// accepts.
+/// @param value Any value.
+/// @return Whether it is stored as it is.
+[[nodiscard]] constexpr bool isStoredForm(Value const& value) noexcept
+{
+    auto const* const reference = std::get_if<Ref>(&value);
+    return reference == nullptr || isStoredForm(*reference);
 }
 
 /// Makes every null reference of @p values its hierarchy's bottom (normalizedNull()), in place: what values

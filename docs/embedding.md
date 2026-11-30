@@ -245,7 +245,9 @@ it, from `globalValue()`, `tableGet()`, a call's results and an exception's payl
 passes in, an argument, a host function's result, a table's, global's or payload's value, may name any
 heap of its hierarchy, `Func` or a concrete type included: it is checked as above, then stored as the
 bottom. Compare a null by its `kind` (`RefKind::Null`), or by `heap` against the bottom, never against the
-heap the host passed in.
+heap the host passed in. Beware `Ref {}`: its kind is `Null`, but its heap defaults to `Func`, so it is a null a
+host may pass, not a stored one, and it never equals what comes back; the stored null funcref is
+`Ref { .kind = RefKind::Null, .heap = { .kind = AbstractHeapType::NoFunc } }`.
 
 `growMemory()` is `memory.grow`'s path, as `growTable()` is `table.grow`'s: charged against
 `maxMemoryBytes`, refused alike (`TypeMaximum` past the memory's maximum or its address type's reach,

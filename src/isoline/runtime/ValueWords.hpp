@@ -27,8 +27,11 @@ namespace isoline::runtime
 void encodeWords(Value const& value, std::span<uint64_t, 2> words) noexcept;
 
 /// The value of @p type that encodeWords() encoded into @p words.
-/// @param type The value's type; a reference's heap comes from the words, not from it. A null decodes as
-///             its hierarchy's bottom (normalizedNull()), whatever heap its tag word names.
+///
+/// Precondition (checked): a null's tag word names its hierarchy's bottom with type index 0, and its
+/// address word is 0, as encodeWords() writes every null: decoding checks the stored form, it never repairs
+/// it.
+/// @param type The value's type; a reference's heap comes from the words, not from it.
 /// @param words The two words.
 /// @return The value.
 [[nodiscard]] Value decodeWords(binary::ValueType const& type, std::span<uint64_t const, 2> words) noexcept;
