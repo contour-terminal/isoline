@@ -260,7 +260,10 @@ TEST_CASE("CodeDump.assemblyDecodesEveryInstruction")
     }
     CHECK(padBytes < 16);
     CHECK(std::ranges::none_of(lines, [](std::string_view line) { return line.contains(".byte"); }));
-    CHECK(text->find(".byte", trampoline) == std::string::npos);
+    // Past the trampoline every byte is an instruction up to the unwind table (Windows), which is data.
+    auto const unwindTable = text->find("unwind table (unwind table");
+    CHECK((unwindTable == std::string::npos) == (code->unwindTableBytes == 0));
+    CHECK_FALSE(text->substr(trampoline, unwindTable - trampoline).contains(".byte"));
     // The jump table, as data; a call, with the function it reaches; a branch within its function.
     CHECK(text->contains(".long "));
     CHECK(text->contains("call "));

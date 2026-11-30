@@ -177,7 +177,7 @@ struct ReadLoad
     return std::move(*bytes);
 }
 
-/// A map of a pad, two functions and an adapter, as codeMapOf() would make one.
+/// A map of a pad, two functions, an adapter and an unwind table, as codeMapOf() would make one.
 [[nodiscard]] std::vector<CodeRegion> sampleMap()
 {
     return {
@@ -194,7 +194,12 @@ struct ReadLoad
                      .functionIndex = 0,
                      .name = "f (entry adapter)",
                      .offset = 74,
-                     .size = 6 }
+                     .size = 6 },
+        CodeRegion { .kind = CodeRegionKind::UnwindTable,
+                     .functionIndex = {},
+                     .name = "unwind table",
+                     .offset = 80,
+                     .size = 40 }
     };
 }
 
@@ -208,7 +213,7 @@ TEST_CASE("Profiler.outputsAreNamedByTheirRows")
     CHECK(isoline::execution::profilerOutputNamed("vtune") == std::nullopt);
 }
 
-TEST_CASE("Profiler.perfMapNamesEveryRegionButThePad")
+TEST_CASE("Profiler.perfMapNamesEveryRegionButThePadAndTheUnwindTable")
 {
     CHECK(isoline::execution::perfMapLinesOf(sampleMap(), 0x7f00'0000'1000)
           == "7f0000001010 20 f\n7f0000001030 1a func[1]\n7f000000104a 6 f (entry adapter)\n");
