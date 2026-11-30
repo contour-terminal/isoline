@@ -658,6 +658,49 @@ TEST_CASE("Selector.indicesAZeroExtendingFormWroteAreNotExtendedAgain")
     }
 }
 
+TEST_CASE("Selector.dividendsAZeroExtendingFormWroteAreNotExtendedAgain")
+{
+    // The 64-bit multiply of a division by a constant and the 64-bit conversion of f64.convert_i32_u read
+    // their I32 whole: zero-extended with mov r32, r32, unless the block last wrote it with a 32-bit form
+    // (random's lea eax, [rax + 29573]; mov eax, eax before every rem_u). A shift's and or shr zero-extends
+    // its own result, so its two-address copy is the whole register's. Selected after the passes, as the
+    // engine does.
+    auto const i32 = isoline::binary::I32;
+    auto const sum = code({ localGet(0), localGet(1), { 0x6A } });
+    auto const parameter = localGet(0);
+    struct Row
+    {
+        std::string_view name;
+        Bytes dividend;            ///< The I32 the operation reads.
+        Bytes operation;           ///< Its instructions after the dividend, ending in a store of the result.
+        std::ptrdiff_t extensions; ///< The mov r32, r32 it keeps.
+    };
+    // Each result is stored, so that no pass removes an operation that cannot trap.
+    auto const storeI32 = memoryAccess(0x36, 2, 0);
+    auto const remainder = code({ i32Const(139'968), { 0x70 }, storeI32 });
+    auto const quotient = code({ i32Const(139'968), { 0x6E }, storeI32 });
+    auto const shifted = code({ i32Const(8), { 0x6E }, storeI32 });
+    auto const converted = code({ { 0xB8 }, memoryAccess(0x39, 3, 0) }); // f64.convert_i32_u, f64.store
+    auto const rows = std::to_array<Row>({
+        { "rem_u of an i32.add's sum", sum, remainder, 0 },
+        { "div_u of an i32.add's sum", sum, quotient, 0 },
+        { "rem_u of a parameter", parameter, remainder, 1 },
+        { "div_u of a parameter", parameter, quotient, 1 },
+        { "div_u by a power of two of a parameter", parameter, shifted, 0 },
+        { "f64.convert_i32_u of an i32.add's sum", sum, converted, 0 },
+        { "f64.convert_i32_u of a parameter", parameter, converted, 1 },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        auto const selected = selectOf(moduleOf(i32, i32, code({ i32Const(0), row.dividend, row.operation })),
+                                       SelectionOptions { .optimization = Optimization::Passes });
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(std::ranges::count(names, std::string_view { "Mov32RR" }) == row.extensions);
+    }
+}
+
 TEST_CASE("Selector.floatOrderingsFoldIntoTheirBranchAndSelect")
 {
     // A float ordering (lt, gt, le, ge) a branch or a select reads alone is folded into it: ucomiss or

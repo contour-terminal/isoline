@@ -617,7 +617,7 @@ VirtualRegister truncSatF64ToU64(Writer const& writer, VirtualRegister a)
 
 VirtualRegister convertU32(Writer const& writer, FloatWidth width, VirtualRegister a)
 {
-    auto const extended = copyInteger(writer, IntegerWidth::Bits32, a);
+    auto const extended = zeroExtended(writer, a);
     auto const result = writer.vector();
     writer.emit(pick(width, Mnemonic::Cvtsi2ss64, Mnemonic::Cvtsi2sd64),
                 { writer.def(result), writer.use(extended) });
@@ -825,9 +825,10 @@ VirtualRegister divideUnsignedByConstant(Writer const& writer,
                                          VirtualRegister a)
 {
     using machine::UnsignedDivisionKind;
-    auto const dividend = copyInteger(writer, IntegerWidth::Bits32, a);
     if (plan.kind == UnsignedDivisionKind::Shift)
     {
+        // A 32-bit and or shr zero-extends its result, whatever the high half it reads.
+        auto const dividend = copyInteger(writer, IntegerWidth::Bits64, a);
         if (result == DivisionResult::Remainder)
             writer.emit(Mnemonic::And32RI,
                         { writer.useDef(dividend), immediate(immediate32(plan.divisor - 1)) });
@@ -835,6 +836,9 @@ VirtualRegister divideUnsignedByConstant(Writer const& writer,
             writer.emit(Mnemonic::Shr32RI8, { writer.useDef(dividend), immediate(plan.shift) });
         return dividend;
     }
+    // The 64-bit multiply and add read the dividend whole: a itself when the block last wrote it with a
+    // 32-bit form, a zero-extending copy otherwise.
+    auto const dividend = zeroExtended(writer, a);
     auto const quotient = multiplyWide(writer, dividend, plan.multiplier);
     if (plan.kind == UnsignedDivisionKind::MultiplyAdd)
     {
@@ -847,8 +851,11 @@ VirtualRegister divideUnsignedByConstant(Writer const& writer,
     auto const multiple = writer.general();
     writer.emit(Mnemonic::Imul32RRI,
                 { writer.def(multiple), writer.use(quotient), immediate(immediate32(plan.divisor)) });
-    writer.emit(Mnemonic::Sub32RR, { writer.useDef(dividend), writer.use(multiple) });
-    return dividend;
+    // The remainder is written over a register of its own: the copy, or a whole-register copy of a, which
+    // costs nothing where a ends there and the two share a register.
+    auto const remainder = dividend == a ? copyInteger(writer, IntegerWidth::Bits64, a) : dividend;
+    writer.emit(Mnemonic::Sub32RR, { writer.useDef(remainder), writer.use(multiple) });
+    return remainder;
 }
 
 VirtualRegister canonicalizeNan(Writer const& writer, FloatWidth width, VirtualRegister a)

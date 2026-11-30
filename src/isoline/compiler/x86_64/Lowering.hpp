@@ -543,7 +543,8 @@ enum class RoundingMode : uint8_t
 /// i64.trunc_sat_f64_u: truncateSaturating() of its row.
 [[nodiscard]] machine::VirtualRegister truncSatF64ToU64(Writer const& writer, machine::VirtualRegister a);
 
-/// f32/f64.convert_i32_u: the zero-extended value converted as a signed 64-bit one.
+/// f32/f64.convert_i32_u: the zero-extended value (the value itself when the block last wrote it with a
+/// 32-bit form) converted as a signed 64-bit one.
 [[nodiscard]] machine::VirtualRegister convertU32(Writer const& writer,
                                                   FloatWidth width,
                                                   machine::VirtualRegister a);
@@ -598,7 +599,8 @@ enum class DivisionResult : uint8_t
                                                       machine::VirtualRegister b);
 
 /// div_u or rem_u of a 32-bit @p a by a constant, as @p plan computes it (machine/ConstantDivision.hpp): in
-/// 64-bit registers from a's zero-extension, with no divide, no fixed register and no trap (the divisor is
+/// 64-bit registers from a's zero-extension (a itself when the block last wrote it with a 32-bit form,
+/// Writer::highHalfOf()), with no divide, no fixed register and no trap (the divisor is
 /// nonzero). A power of two is a shr or an and; otherwise imul (by an immediate, or by the multiplier in a
 /// register past INT32_MAX), shr, and for a 33-bit multiplier a shr by 32 and an add of a in between; a
 /// remainder subtracts the quotient times the divisor (imul by an immediate) from a.
