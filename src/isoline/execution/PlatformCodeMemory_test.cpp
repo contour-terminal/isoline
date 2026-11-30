@@ -569,7 +569,8 @@ TEST_CASE("PlatformCodeMemory.jitToggleRestoredOnFailure")
         // Only reserved pages are committed executable for their call targets: MAP_JIT maps them itself.
         constexpr auto PreparedJit = std::to_array<SealStep>(
             { MapJitReadWrite, PrepareCallTargets, Copy, SynchronizeInstructionCache, MakeExecutable });
-        STATIC_CHECK_FALSE(
+        // At run time, so that coverage sees the rule's failing side.
+        CHECK_FALSE(
             isWellFormed(SealStepRow { .kind = CodeMemoryKind::MapJitWithProtection, .steps = PreparedJit }));
     }
 }
