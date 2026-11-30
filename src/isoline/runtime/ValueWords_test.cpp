@@ -16,7 +16,6 @@
 
 using isoline::binary::AbstractHeapType;
 using isoline::binary::HeapType;
-using isoline::runtime::AbstractHeapsOnly;
 using isoline::runtime::bottomOf;
 using isoline::runtime::decodeValue;
 using isoline::runtime::encodeValue;
@@ -61,7 +60,7 @@ TEST_CASE("ValueWords.nullDecodesAsTheBottom")
                 continue;
             auto const heap = HeapType { .kind = row.kind, .typeIndex = typeIndex };
             CAPTURE(std::to_underlying(row.kind), typeIndex);
-            CHECK(bottomOf(heap, AbstractHeapsOnly {}) == HeapType { .kind = row.bottom, .typeIndex = 0 });
+            CHECK(bottomOf(heap) == HeapType { .kind = row.bottom, .typeIndex = 0 });
             auto const typed = Ref { .kind = RefKind::Null, .heap = heap, .address = 0 };
             auto const raw = encodeValue(typed);
             CHECK(raw == RawValue { .words = { nullTag({ .kind = row.bottom }), 0 } });
@@ -93,7 +92,7 @@ TEST_CASE("ValueWords.unknownHeapIsKeptForTheCheck")
 {
     // A heap no enumerator names is given back as it is, for checkValues() to refuse.
     auto const unknown = HeapType { .kind = static_cast<AbstractHeapType>(0xFF), .typeIndex = 5 };
-    CHECK(bottomOf(unknown, AbstractHeapsOnly {}) == unknown);
+    CHECK(bottomOf(unknown) == unknown);
 }
 
 TEST_CASE("ValueWords.concreteNullTakesItsCompositeKindsBottom")

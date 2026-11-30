@@ -51,7 +51,8 @@ void encodeWords(Value const& value, std::span<uint64_t, 2> words) noexcept
     // A null as its hierarchy's bottom, the one form every engine stores (normalizedNull()). A null naming a
     // concrete type needs its composite kind to find that bottom, so it is normalized where a value enters,
     // never here (checked).
-    auto const reference = normalizedNull(std::get<Ref>(value), AbstractHeapsOnly {});
+    auto const& given = std::get<Ref>(value);
+    auto const reference = given.kind == RefKind::Null ? nullReference(given.heap) : given;
     words[0] = tagOf(reference);
     words[1] = reference.address;
 }

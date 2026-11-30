@@ -133,37 +133,43 @@ struct SectionKinds
     }
 };
 
-/// The lookup for heaps that name no concrete type: a null's stored bottom, or a heap a caller has
-/// established is abstract. Asked for a composite kind, it is a contract violation.
-struct AbstractHeapsOnly
-{
-    /// Never called (checked).
-    /// @return Nothing; it does not return.
-    [[nodiscard]] binary::CompositeKind operator()(uint32_t /*index*/) const noexcept
-    {
-        Require(false);
-        return binary::CompositeKind::Func;
-    }
-};
-
-/// The bottom of @p heap's hierarchy: validate::HeapTable's bottom column, read at @p heap's own row, or for
-/// a concrete type at the row of the abstract heap its composite kind lies below (CompositeTopTable): the
-/// heap a null of @p heap is stored as.
+/// The bottom of the hierarchy of the abstract heap @p heap: validate::HeapTable's bottom column at its row,
+/// the heap a null of @p heap is stored as.
 ///
-/// A heap no enumerator names, which a host may claim, is given back as it is: checkValues() refuses it.
-/// @param heap Any heap.
-/// @param kinds What a concrete @p heap's type index names; asked only for a concrete heap.
+/// Precondition (checked): @p heap is not concrete, whose bottom its composite kind decides
+/// (bottomOf(HeapType, Kinds const&)). A heap no enumerator names, which a host may claim, is given back as
+/// it is: checkValues() refuses it.
+/// @param heap Any abstract heap.
 /// @return NoFunc, NoExtern, NoExn or None with type index 0; bot for bot, which belongs to no hierarchy;
 ///         and @p heap itself when no enumerator names its kind.
-template <CompositeKindLookup Kinds>
-[[nodiscard]] constexpr binary::HeapType bottomOf(binary::HeapType heap, Kinds const& kinds) noexcept
+[[nodiscard]] constexpr binary::HeapType bottomOf(binary::HeapType heap) noexcept
 {
     if (static_cast<std::size_t>(heap.kind) >= validate::HeapTable.size())
         return heap;
-    auto const row = heap.kind == binary::AbstractHeapType::Concrete
-                         ? validate::compositeTopRow(kinds(heap.typeIndex)).heap
-                         : heap.kind;
-    return binary::HeapType { .kind = validate::heapRow(row).bottom, .typeIndex = 0 };
+    Require(heap.kind != binary::AbstractHeapType::Concrete);
+    return binary::HeapType { .kind = validate::heapRow(heap.kind).bottom, .typeIndex = 0 };
+}
+
+/// The bottom of @p heap's hierarchy (bottomOf(HeapType)), for a concrete type the bottom of the abstract
+/// heap its composite kind lies below (CompositeTopTable): the heap a null of @p heap is stored as.
+/// @param heap Any heap.
+/// @param kinds What a concrete @p heap's type index names; asked only for a concrete heap.
+/// @return As bottomOf(HeapType); None or NoFunc for a concrete type.
+template <CompositeKindLookup Kinds>
+[[nodiscard]] constexpr binary::HeapType bottomOf(binary::HeapType heap, Kinds const& kinds) noexcept
+{
+    if (heap.kind == binary::AbstractHeapType::Concrete)
+        return bottomOf(binary::HeapType { .kind = validate::compositeTopRow(kinds(heap.typeIndex)).heap });
+    return bottomOf(heap);
+}
+
+/// The null reference of the abstract heap @p heap's hierarchy, as every engine stores it: its heap the
+/// bottom (bottomOf(HeapType)). Precondition (checked): @p heap is not concrete.
+/// @param heap Any abstract heap of the hierarchy.
+/// @return The null reference.
+[[nodiscard]] constexpr Ref nullReference(binary::HeapType heap) noexcept
+{
+    return Ref { .kind = RefKind::Null, .heap = bottomOf(heap), .address = 0 };
 }
 
 /// The null reference of @p heap's hierarchy, as every engine stores it: its heap the bottom (bottomOf()).
@@ -185,7 +191,7 @@ template <CompositeKindLookup Kinds>
     if (reference.kind != RefKind::Null)
         return true;
     return reference.heap.kind != binary::AbstractHeapType::Concrete
-           && reference == nullReference(reference.heap, AbstractHeapsOnly {});
+           && reference == nullReference(reference.heap);
 }
 
 /// @p reference as every engine stores it: a null as its hierarchy's bottom (nullReference()), anything else
