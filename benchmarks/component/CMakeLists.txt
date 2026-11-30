@@ -41,4 +41,17 @@ if(ISOLINE_TESTING)
              COMMAND isoline-component-benchmark typed reference render 1 "${CMAKE_CURRENT_SOURCE_DIR}/measure.py")
     set_tests_properties(isoline-component-benchmark-failed-run PROPERTIES LABELS benchmark
                          PASS_REGULAR_EXPRESSION "the component did not load")
+    # The instructions per call baseline-instructions.json pins, measured under callgrind (measure.py check):
+    # a tree of another compiler, one not built Release and a machine without valgrind skip it. Its self-test
+    # needs only Python. The interpreter is named by its path, as tests/CMakeLists.txt's Python tests do.
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME isoline-component-benchmark-instructions
+                 COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/measure.py" check
+                         --tree "${PROJECT_BINARY_DIR}")
+        set_tests_properties(isoline-component-benchmark-instructions PROPERTIES LABELS benchmark TIMEOUT 600
+                             SKIP_RETURN_CODE 77)
+        add_test(NAME measure-selftest COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/measure_test.py")
+        set_tests_properties(measure-selftest PROPERTIES LABELS lint)
+    endif()
 endif()

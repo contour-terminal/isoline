@@ -22,6 +22,14 @@ Usage: python3 -I benchmarks/component/measure.py run [--tree out/clang-release]
                                                       [--target 0.5] [--json out/component-benchmark.json]
        python3 -I benchmarks/component/measure.py report [--json out/component-benchmark.json]
                                                          [--doc docs/design/component-model.md]
+       python3 -I benchmarks/component/measure.py check [--tree out/clang-release]
+                                                        [--baseline benchmarks/component/baseline-instructions.json]
+
+`check` pins the instructions per call of the baseline's cells (engine, phase, path): it measures each as `run`
+does and fails when one moved by more than the baseline's tolerance either way, so that a change which costs
+instructions on the typed path, or saves them unrecorded, is seen. The counts are a compiler's and an optimized
+build's: a tree of another compiler, a tree not built Release, and a machine without valgrind skip it (exit
+status 77).
 """
 
 import argparse
@@ -30,6 +38,8 @@ import math
 import os
 import pathlib
 import platform
+import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -42,6 +52,9 @@ BINARY = "benchmarks/component/isoline-component-benchmark"
 DEFAULT_TREE = ROOT / "out" / "clang-release"
 DEFAULT_JSON = ROOT / "out" / "component-benchmark.json"
 DEFAULT_DOC = ROOT / "docs" / "design" / "component-model.md"
+DEFAULT_BASELINE = HERE / "baseline-instructions.json"
+# The exit status of a check that does not apply to the tree (CTest's SKIP_RETURN_CODE).
+SKIPPED = 77
 REPORT_BEGIN = "<!-- component-benchmark:begin -->"
 REPORT_END = "<!-- component-benchmark:end -->"
 
@@ -130,28 +143,96 @@ def perCallInstructions(atN, at0, iterations):
     return (atN - at0) / iterations
 
 
-def measureInstructions(tree, tables, scratch):
-    """{engine: {phase: {path: instructions per call}}}, refusing a phase the paths disagree on."""
+def cellInstructions(tree, engine, phase, iterations, path, scratch):
+    """The instructions per call of one cell, and the checksum of its run at N."""
+    totals = {}
+    checksum = None
+    for n in (iterations, 0):
+        out = scratch / f"{engine}.{phase}.{path}.{n}.callgrind"
+        output = run(commandOf(tree, path, engine, phase, n),
+                     ("valgrind", "--tool=callgrind", f"--callgrind-out-file={out}"))
+        totals[n] = callgrindInstructions(out.read_text())
+        if n == iterations:
+            checksum = checksumOf(output)
+    return perCallInstructions(totals[iterations], totals[0], iterations), checksum
+
+
+def measureCells(tree, tables, cells, scratch):
+    """{engine: {phase: {path: instructions per call}}} for cells, of the same shape, refusing a phase the paths
+    disagree on."""
+    iterationsOf = dict(tables["phases"])
     counts = {}
-    for engine in tables["engines"]:
-        for phase, iterations in tables["phases"]:
+    for engine, phases in cells.items():
+        for phase, paths in phases.items():
             checksums = {}
-            for path in tables["paths"]:
-                totals = {}
-                for n in (iterations, 0):
-                    out = scratch / f"{engine}.{phase}.{path}.{n}.callgrind"
-                    output = run(commandOf(tree, path, engine, phase, n),
-                                 ("valgrind", "--tool=callgrind", f"--callgrind-out-file={out}"))
-                    totals[n] = callgrindInstructions(out.read_text())
-                    if n == iterations:
-                        checksums[path] = checksumOf(output)
-                counts.setdefault(engine, {}).setdefault(phase, {})[path] = perCallInstructions(
-                    totals[iterations], totals[0], iterations)
-                print(f"instructions {engine} {phase} {path}: {counts[engine][phase][path]:.0f} per call",
-                      flush=True)
+            for path in paths:
+                count, checksums[path] = cellInstructions(tree, engine, phase, iterationsOf[phase], path, scratch)
+                counts.setdefault(engine, {}).setdefault(phase, {})[path] = count
+                print(f"instructions {engine} {phase} {path}: {count:.0f} per call", flush=True)
             if len(set(checksums.values())) > 1:
                 raise Refused(f"the paths disagree on {phase}'s checksum: {checksums}")
     return counts
+
+
+def measureInstructions(tree, tables, scratch):
+    """{engine: {phase: {path: instructions per call}}} for every cell of the tables."""
+    cells = {engine: {phase: tables["paths"] for phase, _ in tables["phases"]} for engine in tables["engines"]}
+    return measureCells(tree, tables, cells, scratch)
+
+
+# ---- the pinned counts -----------------------------------------------------------------------------------
+
+def compilerOf(tree):
+    """The tree's C++ compiler as the baseline names it, "<CMake compiler id> <major version>"."""
+    for found in sorted((tree / "CMakeFiles").glob("*/CMakeCXXCompiler.cmake")):
+        text = found.read_text()
+        named = re.search(r'set\(CMAKE_CXX_COMPILER_ID "([^"]*)"\)', text)
+        version = re.search(r'set\(CMAKE_CXX_COMPILER_VERSION "(\d+)', text)
+        if named and version:
+            return f"{named.group(1)} {version.group(1)}"
+    raise Refused(f"{tree} names no C++ compiler (CMakeFiles/*/CMakeCXXCompiler.cmake)")
+
+
+def crossCompiled(tree):
+    """Whether the tree is a cross build (CMakeFiles/*/CMakeSystem.cmake), whose binaries do not run here."""
+    for found in sorted((tree / "CMakeFiles").glob("*/CMakeSystem.cmake")):
+        if re.search(r'set\(CMAKE_CROSSCOMPILING "TRUE"\)', found.read_text()):
+            return True
+    return False
+
+
+def buildTypeOf(tree):
+    """The tree's CMAKE_BUILD_TYPE, empty for none."""
+    cache = (tree / "CMakeCache.txt").read_text()
+    typed = re.search(r"^CMAKE_BUILD_TYPE:\w+=(.*)$", cache, re.M)
+    return typed.group(1).strip() if typed else ""
+
+
+def skipReason(baseline, compiler, buildType, valgrind, cross=False):
+    """Why the check does not apply to a tree, or None when it does."""
+    if valgrind is None:
+        return "no valgrind"
+    if cross:
+        return "the tree is a cross build"
+    if buildType != "Release":
+        return f"the tree is built {buildType or 'without a build type'}, the counts are a Release build's"
+    if compiler != baseline["compiler"]:
+        return f"the tree's compiler is {compiler}, the counts are {baseline['compiler']}'s"
+    return None
+
+
+def movedCells(baseline, measured):
+    """The cells whose count moved by more than the baseline's tolerance either way:
+    [(engine, phase, path, pinned, measured)]."""
+    tolerance = baseline["tolerance"]
+    moved = []
+    for engine, phases in baseline["instructions"].items():
+        for phase, paths in phases.items():
+            for path, pinned in paths.items():
+                count = measured[engine][phase][path]
+                if abs(count - pinned) > tolerance * pinned:
+                    moved.append((engine, phase, path, pinned, count))
+    return moved
 
 
 # ---- wall time -------------------------------------------------------------------------------------------
@@ -304,6 +385,24 @@ def commandReport(arguments):
     return 0
 
 
+def commandCheck(arguments):
+    tree = pathlib.Path(arguments.tree).resolve()
+    baseline = json.loads(pathlib.Path(arguments.baseline).read_text())
+    reason = skipReason(baseline, compilerOf(tree), buildTypeOf(tree), shutil.which("valgrind"),
+                        crossCompiled(tree))
+    if reason:
+        print(f"measure.py check: skipped: {reason}")
+        return SKIPPED
+    scratch = tree / "component-benchmark-callgrind"
+    scratch.mkdir(parents=True, exist_ok=True)
+    measured = measureCells(tree, tablesOf(tree), baseline["instructions"], scratch)
+    moved = movedCells(baseline, measured)
+    for engine, phase, path, pinned, count in moved:
+        print(f"measure.py check: {engine} {phase} {path}: {count:.1f} instructions per call, pinned at {pinned} "
+              f"(± {baseline['tolerance'] * 100:.1f} %): update {arguments.baseline} with the cause", file=sys.stderr)
+    return 1 if moved else 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -316,9 +415,12 @@ def main(argv=None):
     reportParser = commands.add_parser("report")
     reportParser.add_argument("--json", default=str(DEFAULT_JSON))
     reportParser.add_argument("--doc", nargs="?", const=str(DEFAULT_DOC))
+    checkParser = commands.add_parser("check")
+    checkParser.add_argument("--tree", default=str(DEFAULT_TREE))
+    checkParser.add_argument("--baseline", default=str(DEFAULT_BASELINE))
     arguments = parser.parse_args(argv)
     try:
-        return {"run": commandRun, "report": commandReport}[arguments.command](arguments)
+        return {"run": commandRun, "report": commandReport, "check": commandCheck}[arguments.command](arguments)
     except Refused as refusal:
         print(f"measure.py: {refusal}", file=sys.stderr)
         return 1
