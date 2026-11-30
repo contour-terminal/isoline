@@ -672,7 +672,10 @@ std::expected<LiveIntervals, CompileError> computeLiveIntervals(
 {
     // Every position this reads is of a laid-out block: the layout covers every block a laid-out one jumps
     // to, and with it every reachable one.
-    if (!verifyContiguousLoops(order, loops) || !verifyLayoutCoversItsSuccessors(function, order))
+    auto const contiguous = verifyContiguousLoops(order, loops, interruption);
+    if (!contiguous && contiguous.error().code == CompileErrorCode::Cancelled)
+        return std::unexpected { contiguous.error() };
+    if (!contiguous || !verifyLayoutCoversItsSuccessors(function, order))
         return illFormed();
     // One count of the work for the facts (a block and each instruction), the live-in sets (a block and each
     // edge into it) and the walk (an instruction).

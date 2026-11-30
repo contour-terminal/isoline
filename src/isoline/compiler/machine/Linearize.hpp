@@ -18,6 +18,7 @@
 
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
+#include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 
 namespace isoline::compiler::machine
@@ -89,6 +90,14 @@ class BlockOrder
 /// @return Nothing; or InternalVerificationFailed (pass "linearize").
 [[nodiscard]] std::expected<void, CompileError> verifyContiguousLoops(BlockOrder const& order,
                                                                       intermediate::LoopNesting const& loops);
+
+/// verifyContiguousLoops(order, loops), asking @p interruption every InterruptionPoll::Interval units of its
+/// work (a block, a step up a loop's parents, a header, its sort's) whether to go on.
+/// @return Nothing; InternalVerificationFailed (pass "linearize"); or Cancelled once it was told to stop.
+[[nodiscard]] std::expected<void, CompileError> verifyContiguousLoops(
+    BlockOrder const& order,
+    intermediate::LoopNesting const& loops,
+    intermediate::IInterruption const& interruption);
 
 /// Checks that @p order lays out every block a laid-out block has an edge to: with the entry first
 /// (verifyContiguousLoops()), so every block reachable from the entry. What liveness and the encoder walk.

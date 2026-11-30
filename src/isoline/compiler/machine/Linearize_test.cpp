@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstdint>
+#include <limits>
 #include <memory_resource>
 #include <optional>
 #include <ranges>
@@ -10,6 +11,7 @@
 
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
+#include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/testing/FakeTarget.hpp>
@@ -215,4 +217,39 @@ TEST_CASE("Linearize.verifierRefusesAReachableBlockLeftOut")
     CHECK(refused.error().code == CompileErrorCode::InternalVerificationFailed);
     CHECK(refused.error().pass == "linearize");
     CHECK(verifyLayoutCoversItsSuccessors(function, orderOf({ 0, 1 }, 2, memory)).has_value());
+}
+
+TEST_CASE("Linearize.verifierAsksAtEveryHeaderAndItsSort")
+{
+    // verifyContiguousLoops() orders every loop header by depth (a function has as many loops as blocks), so
+    // it counts its work as it goes: asked at every step, it asks once per block on each of its two walks
+    // over them, once per step up a header's parents and once per header ranked, its counting sort's two
+    // passes over the headers and its one over the depths, and once per header joined to its parent. Stopped
+    // at any of those questions, it returns Cancelled.
+    using isoline::compiler::intermediate::testing::StoppingInterruption;
+    std::pmr::monotonic_buffer_resource memory;
+    // 64 loops of one block each in a row: block i → i (its back edge), i + 1; the last block returns.
+    constexpr auto Loops = uint32_t { 64 };
+    auto shape = std::vector<ShapeBlock> {};
+    for (auto const block: std::views::iota(uint32_t { 0 }, Loops))
+        shape.push_back(ShapeBlock { .successors = { block, block + 1 } });
+    shape.push_back(ShapeBlock {});
+    auto const function = functionOf(shape, memory);
+    auto const analysis = LoopsOf { function, memory };
+    auto const order = linearize(function, analysis.loops, memory);
+    REQUIRE(order.has_value());
+
+    constexpr auto Blocks = uint64_t { Loops } + 1;
+    constexpr auto Questions = (2 * Blocks) + (5 * uint64_t { Loops }) + 1;
+    auto const counting = StoppingInterruption { std::numeric_limits<uint64_t>::max(), 1 };
+    CHECK(verifyContiguousLoops(*order, analysis.loops, counting).has_value());
+    CHECK(counting.questions() == Questions);
+    for (auto const continues: std::views::iota(uint64_t { 0 }, Questions))
+    {
+        INFO(continues << " questions answered Continue");
+        auto const stopping = StoppingInterruption { continues, 1 };
+        auto const verified = verifyContiguousLoops(*order, analysis.loops, stopping);
+        REQUIRE_FALSE(verified.has_value());
+        CHECK(verified.error().code == CompileErrorCode::Cancelled);
+    }
 }

@@ -10,6 +10,8 @@
 #include <span>
 #include <utility>
 
+#include <isoline/compiler/CancellationPoll.hpp>
+#include <isoline/compiler/CountingSort.hpp>
 #include <isoline/meta/Check.hpp>
 
 namespace isoline::compiler::machine
@@ -42,17 +44,43 @@ namespace
                                                 .pass = "linearize" } };
     }
 
+    /// The interruption of a walk that nothing stops: verifyContiguousLoops() and loopEndPositions() asked
+    /// without one.
+    class NoInterruption final: public intermediate::IInterruption
+    {
+      public:
+        [[nodiscard]] intermediate::WalkControl control() const noexcept override
+        {
+            return intermediate::WalkControl::Continue;
+        }
+    };
+
+    /// A loop header, ranked for loopExtents()'s innermost-first order: 0 for the deepest.
+    struct RankedHeader
+    {
+        uint32_t block = 0;
+        uint32_t rank = 0;
+    };
+
     /// Per block, the extent of the loop it heads in @p order (empty for a block that heads none). Loops are
     /// summed innermost first, each into its parent, so that nesting depth costs no walk up the parents.
-    [[nodiscard]] std::pmr::vector<LoopExtent> loopExtents(BlockOrder const& order,
-                                                           intermediate::LoopNesting const& loops,
-                                                           std::pmr::memory_resource& memory)
+    /// Each block, each step up a header's parents, each header and the sort's work is a unit of work asked
+    /// of @p interruption: a function has as many loops as it has blocks (P5 Task 18).
+    /// @return The extents; or Cancelled.
+    [[nodiscard]] std::expected<std::pmr::vector<LoopExtent>, CompileError> loopExtents(
+        BlockOrder const& order,
+        intermediate::LoopNesting const& loops,
+        std::pmr::memory_resource& memory,
+        intermediate::IInterruption const& interruption)
     {
+        auto poll = CancellationPoll { interruption };
         auto const blockCount = order.blockCount();
         auto extents = std::pmr::vector<LoopExtent>(blockCount, LoopExtent {}, &memory);
         auto const blocks = order.blocks();
         for (auto const position: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(blocks.size())))
         {
+            if (auto polled = poll.step(1); !polled)
+                return std::unexpected { polled.error() };
             auto const block = blocks[position];
             auto const loop = loops.innermostLoop(block);
             if (!loop)
@@ -67,8 +95,11 @@ namespace
         auto depth = std::pmr::vector<uint32_t>(blockCount, Unnumbered, &memory);
         auto headers = std::pmr::vector<uint32_t> { &memory };
         auto chain = std::pmr::vector<uint32_t> { &memory };
+        auto deepest = uint32_t { 0 };
         for (auto const block: std::views::iota(uint32_t { 0 }, blockCount))
         {
+            if (auto polled = poll.step(1); !polled)
+                return std::unexpected { polled.error() };
             if (!loops.isHeader(BlockId { block }))
                 continue;
             headers.push_back(block);
@@ -76,6 +107,8 @@ namespace
             auto walk = std::optional<uint32_t> { block };
             while (walk && depth[*walk] == Unnumbered)
             {
+                if (auto polled = poll.step(1); !polled)
+                    return std::unexpected { polled.error() };
                 chain.push_back(*walk);
                 auto const parent = loops.parentLoop(BlockId { *walk });
                 walk = parent ? std::optional { std::to_underlying(*parent) } : std::nullopt;
@@ -83,14 +116,29 @@ namespace
             auto next = walk ? depth[*walk] + 1 : 0;
             for (auto const header: chain | std::views::reverse)
                 depth[header] = next++;
+            deepest = std::max(deepest, depth[block]);
         }
 
-        // Innermost first: each loop's extent is complete before it joins its parent's.
-        std::ranges::sort(headers, [&depth](uint32_t left, uint32_t right) {
-            return depth[left] > depth[right] || (depth[left] == depth[right] && left < right);
-        });
+        // Innermost first: each loop's extent is complete before it joins its parent's. Headers of one depth
+        // keep their block order (the sort is stable).
+        auto ranked = std::pmr::vector<RankedHeader> { &memory };
+        ranked.reserve(headers.size());
         for (auto const header: headers)
         {
+            if (auto polled = poll.step(1); !polled)
+                return std::unexpected { polled.error() };
+            ranked.push_back(RankedHeader { .block = header, .rank = deepest - depth[header] });
+        }
+        auto const rank =
+            CountingKey<RankedHeader> { .count = uint64_t { deepest } + 1,
+                                        .of = [](RankedHeader const& header) { return header.rank; } };
+        if (auto sorted = countingSort(ranked, { rank }, poll); !sorted)
+            return std::unexpected { sorted.error() };
+        for (auto const& ranking: ranked)
+        {
+            if (auto polled = poll.step(1); !polled)
+                return std::unexpected { polled.error() };
+            auto const header = ranking.block;
             auto const parent = loops.parentLoop(BlockId { header });
             auto const& extent = extents[header];
             if (!parent || extent.members == 0)
@@ -198,19 +246,20 @@ std::optional<uint32_t> BlockOrder::position(BlockId block) const noexcept
 
 namespace
 {
-    /// linearize(), counting its walks' steps on @p poll.
-    [[nodiscard]] std::expected<BlockOrder, CompileError> laidOut(MachineFunction const& function,
-                                                                  intermediate::LoopNesting const& loops,
-                                                                  std::pmr::memory_resource& memory,
-                                                                  intermediate::InterruptionPoll& poll);
+    /// linearize(), asking @p interruption as its walks and its check of the result go.
+    [[nodiscard]] std::expected<BlockOrder, CompileError> laidOut(
+        MachineFunction const& function,
+        intermediate::LoopNesting const& loops,
+        std::pmr::memory_resource& memory,
+        intermediate::IInterruption const& interruption);
 } // namespace
 
 std::expected<BlockOrder, CompileError> linearize(MachineFunction const& function,
                                                   intermediate::LoopNesting const& loops,
                                                   std::pmr::memory_resource& memory)
 {
-    auto poll = intermediate::InterruptionPoll { nullptr };
-    return laidOut(function, loops, memory, poll);
+    auto const none = NoInterruption {};
+    return laidOut(function, loops, memory, none);
 }
 
 std::expected<BlockOrder, CompileError> linearize(MachineFunction const& function,
@@ -218,8 +267,7 @@ std::expected<BlockOrder, CompileError> linearize(MachineFunction const& functio
                                                   std::pmr::memory_resource& memory,
                                                   intermediate::IInterruption const& interruption)
 {
-    auto poll = intermediate::InterruptionPoll { &interruption };
-    return laidOut(function, loops, memory, poll);
+    return laidOut(function, loops, memory, interruption);
 }
 
 namespace
@@ -227,8 +275,9 @@ namespace
     std::expected<BlockOrder, CompileError> laidOut(MachineFunction const& function,
                                                     intermediate::LoopNesting const& loops,
                                                     std::pmr::memory_resource& memory,
-                                                    intermediate::InterruptionPoll& poll)
+                                                    intermediate::IInterruption const& interruption)
     {
+        auto poll = intermediate::InterruptionPoll { &interruption };
         auto const stopped = std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
         auto const blockCount = function.blockCount();
         Require(blockCount > 0);
@@ -296,7 +345,7 @@ namespace
         }
 
         auto order = BlockOrder { std::move(blocks), blockCount, memory };
-        if (auto const verified = verifyContiguousLoops(order, loops).and_then([&] {
+        if (auto const verified = verifyContiguousLoops(order, loops, interruption).and_then([&] {
                 return verifyLayoutCoversItsSuccessors(function, order);
             });
             !verified)
@@ -308,17 +357,27 @@ namespace
 std::expected<void, CompileError> verifyContiguousLoops(BlockOrder const& order,
                                                         intermediate::LoopNesting const& loops)
 {
+    auto const none = NoInterruption {};
+    return verifyContiguousLoops(order, loops, none);
+}
+
+std::expected<void, CompileError> verifyContiguousLoops(BlockOrder const& order,
+                                                        intermediate::LoopNesting const& loops,
+                                                        intermediate::IInterruption const& interruption)
+{
     if (order.blocks().empty() || order.blocks().front() != BlockId { 0 })
         return notContiguous();
     for (auto const block: std::views::iota(uint32_t { 0 }, order.blockCount()))
         if (loops.innermostLoop(BlockId { block }) && !order.position(BlockId { block }))
             return notContiguous();
-    auto const extents = loopExtents(order, loops, order.memory());
+    auto const extents = loopExtents(order, loops, order.memory(), interruption);
+    if (!extents)
+        return std::unexpected { extents.error() };
     for (auto const block: order.blocks())
     {
         if (!loops.isHeader(block))
             continue;
-        auto const& extent = extents[std::to_underlying(block)];
+        auto const& extent = (*extents)[std::to_underlying(block)];
         if (extent.first != *order.position(block) || extent.last - extent.first + 1 != extent.members)
             return notContiguous();
     }
@@ -340,7 +399,8 @@ std::pmr::vector<uint32_t> loopEndPositions(BlockOrder const& order,
                                             std::pmr::memory_resource& memory)
 {
     auto ends = std::pmr::vector<uint32_t>(order.blockCount(), Unnumbered, &memory);
-    auto const extents = loopExtents(order, loops, memory);
+    auto const none = NoInterruption {};
+    auto const extents = *loopExtents(order, loops, memory, none);
     for (auto const block: order.blocks())
     {
         auto const& extent = extents[std::to_underlying(block)];
