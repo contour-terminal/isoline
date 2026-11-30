@@ -681,6 +681,8 @@ namespace
         void putMemoryType(binary::MemoryType const& type)
         {
             putLimits(type.limits);
+            if (type.sharing == binary::Sharing::Shared)
+                put(" shared");
             if (type.pageSizeLog2 == binary::DefaultPageSizeLog2)
                 return;
             // The text format's page size is a u32 (`pagesize` reads an i32 natural), so it has no

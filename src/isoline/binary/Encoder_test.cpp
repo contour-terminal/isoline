@@ -148,6 +148,60 @@ TEST_CASE("Encoder.preservesSpecCorpus", "[Encoder]")
     CHECK(checked > 1000);
 }
 
+TEST_CASE("Encoder.roundTripsThreadsModules", "[Encoder]")
+{
+    using isoline::binary::AddressType;
+    using isoline::binary::Sharing;
+    // Every shared memory form, defined and imported, beside a function of atomics on it: the encoder
+    // writes the flags ModuleBuilder composes bit by bit, so the module comes back byte for byte, and
+    // the decoded memory is shared.
+    auto const shared = [](Limits limits, uint8_t pageSizeLog2) {
+        return MemoryType { .limits = limits, .pageSizeLog2 = pageSizeLog2, .sharing = Sharing::Shared };
+    };
+    auto const i32 = Limits { .min = 1, .max = 2, .addressType = AddressType::I32 };
+    auto const i64 = Limits { .min = 1, .max = 2, .addressType = AddressType::I64 };
+    auto const unbounded = Limits { .min = 1, .max = std::nullopt, .addressType = AddressType::I32 };
+    auto const unbounded64 = Limits { .min = 1, .max = std::nullopt, .addressType = AddressType::I64 };
+    auto const types = std::to_array<MemoryType>({
+        shared(i32, isoline::binary::DefaultPageSizeLog2),         // 0x03
+        shared(unbounded, isoline::binary::DefaultPageSizeLog2),   // 0x02
+        shared(i64, isoline::binary::DefaultPageSizeLog2),         // 0x07
+        shared(unbounded64, isoline::binary::DefaultPageSizeLog2), // 0x06
+        shared(i32, 0),                                            // 0x0B
+        shared(unbounded, 0),                                      // 0x0A
+        shared(i64, 0),                                            // 0x0F
+        shared(unbounded64, 0),                                    // 0x0E
+    });
+    for (auto const& type: types)
+    {
+        auto const address = static_cast<uint8_t>(type.limits.addressType == AddressType::I64 ? 0x42 : 0x41);
+        // cmpxchg, wait32 and notify, each dropped, then a fence and an i64.atomic.store.
+        auto body =
+            std::vector<uint8_t> { address, 0x00,    0x41, 0x01, 0x41, 0x02, 0xFE, 0x48, 0x02, 0x00, 0x1A,
+                                   address, 0x00,    0x41, 0x00, 0x42, 0x00, 0xFE, 0x01, 0x02, 0x00, 0x1A,
+                                   address, 0x00,    0x41, 0x01, 0xFE, 0x00, 0x02, 0x00, 0x1A, 0xFE, 0x03,
+                                   0x00,    address, 0x08, 0x42, 0x07, 0xFE, 0x18, 0x03, 0x00 };
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType {}).importMemory("m", "shared", type).function(0, {}, body).memory(type);
+        auto const bytes = builder.build();
+        auto const module = decoded(bytes);
+        REQUIRE(module.memories.size() == 1);
+        CHECK(module.memories.front().sharing == Sharing::Shared);
+        CHECK(module.imports.at(0).memory.sharing == Sharing::Shared);
+        CHECK(encodeModule(module) == bytes);
+        auto const again = decodeModule(encodeModule(module), FeatureSet::all());
+        REQUIRE(again.has_value());
+        CHECK(sameModule(module, *again));
+    }
+    // An unshared memory keeps its unshared flags.
+    auto unsharedModule = Module {};
+    unsharedModule.memories.push_back(MemoryType { .limits = i32 });
+    CHECK(contains(encodeModule(unsharedModule), { 0x05, 0x04, 0x01, 0x01, 0x01, 0x02 }));
+    auto sharedModule = Module {};
+    sharedModule.memories.push_back(shared(i32, isoline::binary::DefaultPageSizeLog2));
+    CHECK(contains(encodeModule(sharedModule), { 0x05, 0x04, 0x01, 0x03, 0x01, 0x02 }));
+}
+
 TEST_CASE("Encoder.customPlacement", "[Encoder]")
 {
     auto module = oneFunction({}, { Instruction { .opcode = Opcode::End } });
