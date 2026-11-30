@@ -328,3 +328,86 @@ TEST_CASE("Imports.concreteTypesOnBothSidesAreLeftToTheStore")
           == isoline::api::InstantiateError {
               isoline::api::LinkError { isoline::api::LinkErrorCode::IncompatibleImportType, 0 } });
 }
+
+TEST_CASE("Imports.concreteGlobalOnOneSideChecksWhatShows")
+{
+    // An immutable global with a concrete type on one side only: resolve() cannot tell its composite kind,
+    // but refuses what no kind would fit: a value that is no reference, a null where none is allowed, and
+    // an abstract heap of a hierarchy without concrete types, or on the wrong side of them.
+    using isoline::binary::AbstractHeapType;
+    using isoline::binary::HeapType;
+    using isoline::binary::Nullable;
+    using isoline::binary::ValueKind;
+    using isoline::binary::ValueType;
+    auto const abstract = [](AbstractHeapType kind, Nullable nullable) {
+        return ValueType { .kind = ValueKind::Ref, .nullable = nullable, .heap = HeapType { .kind = kind } };
+    };
+    auto const concrete = [](Nullable nullable) {
+        return ValueType { .kind = ValueKind::Ref,
+                           .nullable = nullable,
+                           .heap = HeapType { .kind = AbstractHeapType::Concrete, .typeIndex = 0 } };
+    };
+    auto const constant = [](ValueType type) {
+        return GlobalType { .type = type, .mutability = Mutability::Const };
+    };
+    auto engine = Engine { EngineConfig {} };
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { engine, allocator };
+    // Type 0 is (struct) on both sides.
+    auto exporting = ModuleBuilder {};
+    exporting.typeEntry({ 0x5F, 0x00 })
+        .global(constant(TypeI32), { 0x41, 0x00 })
+        .global(constant(abstract(AbstractHeapType::Extern, Nullable::Yes)), { 0xD0, 0x6F })
+        .global(constant(abstract(AbstractHeapType::None, Nullable::Yes)), { 0xD0, 0x71 })
+        .global(constant(concrete(Nullable::Yes)), { 0xD0, 0x00 })
+        .exportEntity("i32", ExternKind::Global, 0)
+        .exportEntity("extern", ExternKind::Global, 1)
+        .exportEntity("none", ExternKind::Global, 2)
+        .exportEntity("struct", ExternKind::Global, 3);
+    auto const exporter = engine.load(exporting.build());
+    REQUIRE(exporter.has_value());
+    auto const instance = store.instantiate(*exporter, Imports {});
+    REQUIRE(instance.has_value());
+    auto imports = Imports {};
+    for (auto const* const name: { "i32", "extern", "none", "struct" })
+        imports.define("other", name, *instance, name);
+
+    struct Row
+    {
+        char const* name;
+        ValueType required;
+        Linkage linkage;
+    };
+    auto const rows = std::vector<Row> {
+        { .name = "i32", .required = concrete(Nullable::Yes), .linkage = Linkage::Unsatisfied },
+        { .name = "extern", .required = concrete(Nullable::Yes), .linkage = Linkage::Unsatisfied },
+        { .name = "none", .required = concrete(Nullable::Yes), .linkage = Linkage::Satisfied },
+        { .name = "none", .required = concrete(Nullable::No), .linkage = Linkage::Unsatisfied },
+        { .name = "struct",
+          .required = abstract(AbstractHeapType::Any, Nullable::Yes),
+          .linkage = Linkage::Satisfied },
+        // Function types live under func too: a struct type's kind is the store's to tell (instantiation).
+        { .name = "struct",
+          .required = abstract(AbstractHeapType::Func, Nullable::Yes),
+          .linkage = Linkage::Satisfied },
+        { .name = "struct",
+          .required = abstract(AbstractHeapType::Extern, Nullable::Yes),
+          .linkage = Linkage::Unsatisfied },
+        { .name = "struct",
+          .required = abstract(AbstractHeapType::None, Nullable::Yes),
+          .linkage = Linkage::Unsatisfied },
+        { .name = "struct",
+          .required = abstract(AbstractHeapType::Any, Nullable::No),
+          .linkage = Linkage::Unsatisfied },
+        { .name = "struct", .required = TypeI32, .linkage = Linkage::Unsatisfied },
+    };
+    for (auto const& row: rows)
+    {
+        INFO(row.name << " as row " << (&row - rows.data()));
+        auto importing = ModuleBuilder {};
+        importing.typeEntry({ 0x5F, 0x00 }).importGlobal("other", row.name, constant(row.required));
+        auto const importer = engine.load(importing.build());
+        REQUIRE(importer.has_value());
+        CHECK(imports.resolve(*importer) == std::vector { row.linkage });
+    }
+}

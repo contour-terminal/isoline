@@ -45,11 +45,32 @@ namespace
         return actualConcrete == requiredConcrete && actual == required;
     }
 
+    /// Whether a value of @p actual type may be a subtype of @p required, one of them or both naming a
+    /// concrete type, as far as it shows without a store: both references, no null where none is allowed,
+    /// and an abstract side of a hierarchy concrete types live in (CompositeTopTable's tops), above them
+    /// when required, below them (its bottom) when given. On concrete types on both sides, and on a
+    /// concrete type's composite kind, only a store decides.
+    [[nodiscard]] bool concreteMayFit(binary::ValueType const& actual,
+                                      binary::ValueType const& required) noexcept
+    {
+        if (actual.kind != binary::ValueKind::Ref || required.kind != binary::ValueKind::Ref)
+            return false;
+        if (actual.nullable == binary::Nullable::Yes && required.nullable == binary::Nullable::No)
+            return false;
+        auto const actualConcrete = binary::isConcreteRef(actual);
+        if (actualConcrete && binary::isConcreteRef(required))
+            return true;
+        auto const& abstract = validate::heapRow((actualConcrete ? required : actual).heap.kind);
+        auto const holdsConcreteTypes = std::ranges::any_of(
+            validate::CompositeTopTable, [&](auto const& row) { return row.top == abstract.top; });
+        auto const isBottom = abstract.rank == validate::HeapRank::Bottom;
+        return holdsConcreteTypes && (actualConcrete ? !isBottom : isBottom);
+    }
+
     /// Whether a global of @p actual type fits an import requiring @p required: the same mutability, and
     /// for a mutable global the same value type, for an immutable one a subtype, as linking decides. On
-    /// concrete types on both sides of a mutable global, or on either side of an immutable one, only a
-    /// store decides (the composite kind of a type and its declared supertypes are the store's), so it
-    /// fits here.
+    /// concrete types on both sides of a mutable global, only a store decides, so it fits here; on either
+    /// side of an immutable one, concreteMayFit() checks what shows without a store.
     [[nodiscard]] bool globalTypeFits(GlobalType const& actual, GlobalType const& required) noexcept
     {
         if (actual.mutability != required.mutability)
@@ -59,7 +80,7 @@ namespace
         if (actual.mutability == binary::Mutability::Var)
             return (actualConcrete && requiredConcrete) || actual.type == required.type;
         if (actualConcrete || requiredConcrete)
-            return true;
+            return concreteMayFit(actual.type, required.type);
         return validate::isAbstractSubtype(actual.type, required.type);
     }
 
