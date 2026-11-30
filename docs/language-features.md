@@ -591,14 +591,22 @@ where the C API is built (`ISOLINE_C_API`), and are left out where it is not.
 ### What reflection cannot reach
 
 A table in a source file (at namespace scope, in an anonymous namespace, in a function or a class), or
-in a header's function or class, is out of reflection's reach. Each enum-first one is an
+in a header's function or class, is out of reflection's reach. Each enum-indexed one is an
 `ISOLINE_SOURCE_LOCAL_TABLE("file", Table, "reason")` row, which keeps the table's own C++23 check and
 says why it stays where it is. The lint test `enum-tables-current` (`scripts/check-enum-tables.py`)
 reads Clang's JSON AST of every first-party source file of the build tree, from its
 `compile_commands.json`, and finds every variable whose type is `std::array<Row, N>` after sugar:
 `std::to_array` with or without its template argument, class template argument deduction, east or west
-`const`, a macro or a helper that builds it. A table is enum-first when Row's first field, read from
-the class's declaration, is a scoped enum. The lint fails on an enum-first table that has no row, on a
+`const`, a macro or a helper that builds it. What holds such a variable to a row is its index type, read from
+the dump: it is enum-indexed when an enum value indexes it or sizes it — a subscript whose index is one,
+through conversions, casts, `std::to_underlying` and a local it was kept in (`Table[std::to_underlying(kind)]`,
+`auto const index = static_cast<std::size_t>(kind); Table[index]`), a comparison of its `size()` with one
+(`Table.size() == static_cast<std::size_t>(LastKind) + 1`), a written size that names one
+(`std::array<Row, std::to_underlying(Kind::Count)>`), or an `EnumArray<E, …>`. The registry plays no part
+in that, so deleting a table's row fails the lint. An array only integers index is no enum table, whatever
+its rows begin with: the x86-64 encoder's operand slots (`roles::*`) and `PseudoConstraints`'
+per-instruction constraints are left alone. A table only searched by its key (`std::ranges::find`) is
+not enum-indexed either; its row stays as its documentation. The lint fails on an enum-indexed table that has no row, on a
 row whose file declares no such variable, and when this list differs from the rows. The dump holds
 Isoline's namespaces alone, so the lint also fails on every `std::array` or `std::to_array` a source
 file spells outside `namespace isoline` (in `main()`, a global anonymous namespace or another
@@ -610,7 +618,8 @@ cannot attribute to isoline, such as a constructor's member initializers, fails 
 trees (the other compilers build the same sources, linted on CI's Clang lanes), in parallel, and caches
 each translation unit's result in the build tree, keyed by the content of the file, the headers, the
 Clang binary and the script rather than their time stamps. `check-enum-tables-selftest` lints a fixture of every
-declaration form with the tree's Clang.
+declaration form with the tree's Clang, one of operand-slot lists only integers index, which must pass,
+and one that deletes a registered table's row, which must fail.
 
 <!-- source-local-tables:begin -->
 - `c/detail/ErrorRows.hpp`: `Rows`, EnumErrorRows<Enum>'s member, one per error enumeration the C API reports; rowsAreComplete() checks each
@@ -622,7 +631,7 @@ declaration form with the tree's Clang.
 - `reference/Numerics.cpp`: `table`, the lambda's working copy that becomes NumericByOpcode
 - `reference/Simd.cpp`: `LaneTable`, keyed by Opcode, a subset: the splat, extract and replace lane operations, whose evaluators only the file runs
 - `numerics/SimdKernels.cpp`: `SimdTable`, keyed by Opcode, a subset; its rows hold the kernels the file's getters hand out
-- `api/Engine.cpp`: `FailureLimits`, keyed by LoweringFailure, a subset: the failures but the host's memory, each with the CompileLimit only the file's loadErrorOf() reports
+- `api/ExecutionEngines.cpp`: `FailureLimits`, keyed by LoweringFailure, a subset: the failures but the host's memory, each with the CompileLimit only the file's loweringErrorOf() reports
 - `api/ExecutionEngines.cpp`: `Rows`, indexed by ExecutionEngine, read through engines::rowOf(), which checks the index; its rows name each engine's executor factory
 - `interpreter/Lowering.cpp`: `operands`, not a table: lowerSimdKernel()'s buffer of up to three popped operand entries, whose first member is their kind
 - `interpreter/LoweringTable.hpp`: `table`, the working copy of a consteval spread (spreadLoweringRows(), spreadTerminators()) that becomes LoweringTable or the continuation table
@@ -634,6 +643,33 @@ declaration form with the tree's Clang.
 - `text/InstructionReader.cpp`: `ConstantRows`, keyed by ImmediateKind, a subset; its rows name the file's literal parsers
 - `validate/Validator.cpp`: `ConstantTable`, keyed by Opcode, a subset: the constant instructions, read by the validator alone
 - `validate/Validator.cpp`: `LaneTable`, keyed by Opcode, a subset: the lane instructions, read by the validator alone
+- `compiler/CodeDump.cpp`: `DisassemblerRows`, keyed by Architecture, one row per architecture with a disassembler; its rows name each one's entry point, which only the file's dump calls
+- `compiler/FeatureSupport.cpp`: `PositionFeatureTable`, indexed by Position, whose rows name the feature a module holding it needs; read by the file's feature check alone
+- `compiler/FeatureSupport.cpp`: `TypeFeatureTable`, keyed by ValueKind, a subset in the order checkValueType() tries them; read by the file's feature check alone
+- `compiler/intermediate/Verifier.cpp`: `OperandTypeTable`, indexed by OperandType; its rows hold the type masks only the verifier reads
+- `compiler/machine/TargetTable.cpp`: `TargetTable`, keyed by Architecture, in its order; read through the file's targetRowOf(), which TargetTable.hpp declares
+- `compiler/x86_64/Selector.cpp`: `LoadFormTable`, keyed by the IR Type of a load's result, with its width and extension; its rows name the instruction only the selector emits
+- `compiler/x86_64/Selector.cpp`: `StoreFormTable`, keyed by the IR Type of a stored value, with its width; its rows name the instruction only the selector emits
+- `compiler/x86_64/Target.cpp`: `PseudoNameTable`, indexed by Pseudo; its rows hold the names only the file's nameOf() reports
+- `execution/RuntimeStubs.cpp`: `FloatRoundTable`, indexed by FloatRoundOperation; its rows hold the kernel only the FloatRound stub calls
+- `api/ExecutionEngines.cpp`: `StoreErrorOfExecutorError`, indexed by ExecutorError; the StoreError only the file's executor factory reports
+- `api/Module.cpp`: `importsByKind`, indexed by ExternKind; local to its function, each row collects one kind's import positions
+- `compiler/Compiler.cpp`: `WeightClassOfOpcode`, CompileWeightOpcodes indexed by Opcode for lookup, built from it by a lambda; read by the file's reservation alone
+- `compiler/Compiler.cpp`: `classes`, the lambda's working copy that becomes WeightClassOfOpcode
+- `compiler/optimization/FoldingTable.hpp`: `index`, the working copy of a consteval spread that becomes FoldingRowIndex
+- `compiler/x86_64/Disassembler.cpp`: `PrefixBytes`, indexed by Prefix, no row struct; the bytes only the file's decoder matches
+- `compiler/x86_64/Encoder.cpp`: `ImmediateFieldBytes`, indexed by Immediate, no row struct; the field widths only the file's encoder writes
+- `compiler/x86_64/Encoder.cpp`: `Names`, indexed by EncodeError, no row struct; local to describe(), the messages it returns
+- `compiler/x86_64/Encoder.cpp`: `PrefixBytes`, indexed by Prefix, no row struct; the bytes only the file's encoder emits
+- `compiler/x86_64/Instructions.hpp`: `table`, the working copy of a consteval spread that becomes MnemonicConstraintTable
+- `compiler/x86_64/Selector.hpp`: `ranges`, the working copy of a consteval spread that becomes RowsByOperation
+- `execution/RuntimeStubs.cpp`: `addresses`, indexed by RuntimeStub; the stubs' entry addresses, which only a run-time initializer can take
+- `interpreter/Interpreter.cpp`: `Runners`, indexed by Dispatch, no row struct; the file's own runner functions
+- `interpreter/Lowering.cpp`: `RefusalFailures`, indexed by ArenaRefusalReason, no row struct; the LoweringFailure only the file's lowering reports
+- `interpreter/LoweringTable.hpp`: `seen`, not a table: loweringRowsAreUnique()'s consteval scratch, which opcodes it has met
+- `numerics/SimdKernels.cpp`: `KernelByOpcode`, SimdTable indexed by Opcode for lookup, built from it by a lambda; other opcodes' rows are empty
+- `reference/Simd.cpp`: `LaneByOpcode`, LaneTable indexed by Opcode for lookup, built from it by a lambda; other opcodes' rows are empty
+- `text/Annotations.cpp`: `overrides`, indexed by NameKind; local to readNames(), each row collects one kind's name overrides
 <!-- source-local-tables:end -->
 
 `interpreter/Simd.cpp`'s `Evaluator` is a variant with one alternative per `SimdShape`, not a table;

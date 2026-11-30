@@ -9,10 +9,18 @@ every variable whose type is `std::array<Row, N>` after sugar, however it is spe
 with or without its template argument, class template argument deduction, east or west const, a macro
 or a helper that builds it. A variable counts when it is declared in a source file (at namespace scope,
 an anonymous namespace's included, in a function or a class), or in a header anywhere but at namespace
-scope. It is an enum-first table when Row is a class whose first field's type, read from the class's
-declaration (so neither const nor its spelling matters), is a scoped enum.
+scope.
 
-Every enum-first table must be a row of src/isoline/meta/EnumTables.def:
+What holds a table to the registry is its index type, read from the dump: a variable is enum-indexed when
+an enum value (scoped or not) indexes it or sizes it. That is a subscript whose index is an enum value,
+through conversions, casts, std::to_underlying and a variable it was kept in
+(`Table[std::to_underlying(kind)]`, `Table[static_cast<std::size_t>(kind)]`); a comparison of its size() with one, or with one plus or minus
+something (`Table.size() == static_cast<std::size_t>(LastKind) + 1`); a std::array whose written size is
+one (`std::array<Row, std::to_underlying(Kind::Count)>`); or an `EnumArray<E, …>`. An array only integers
+index, an instruction's operand slots say, is no enum table, whatever its rows begin with. Uses count in
+whichever translation unit makes them, the header's tables' included.
+
+Every enum-indexed table must be a row of src/isoline/meta/EnumTables.def:
 
     ISOLINE_SOURCE_LOCAL_TABLE("<file under src/isoline/>", Table, "reason")
 
@@ -32,10 +40,9 @@ spellings, not types, so these forms escape it: a macro invoked outside the name
 spells std::array; an alias (`using Arr = std::array<…>`, declared anywhere) used outside it; and
 `std::array` reached without its qualifier (`using namespace std`, `using std::array`). It fails closed
 on the rest: a brace it cannot attribute to isoline (a constructor's member initializers before its body,
-say) puts what follows outside, and is flagged. A field type written through a type alias or a using-declaration comes desugared; a class or
-enum named directly comes as written, and is resolved from the class's scope outwards through its
-enclosing scopes, and failing that by its name alone. One that resolves to more than one kind of type is a tool error, so the lint fails
-closed. The dumps run in parallel (--jobs), and each translation unit's result
+say) puts what follows outside, and is flagged. An index's type comes as Clang spells it, and is resolved
+from the scope of its use outwards through the enclosing scopes, and failing that by its name alone; a
+name one of whose candidates is an enum counts as an enum, so the lint errs towards flagging. The dumps run in parallel (--jobs), and each translation unit's result
 is cached (--cache), keyed by its compile command and the content of the file, of every header under
 src/isoline/ and the generated headers, of the Clang binary that dumps it (as invoked, a wrapper
 included), and of this script: a time stamp alone invalidates nothing.
@@ -63,8 +70,7 @@ taking a non-const view by value (a span), and a lambda defined before the check
 > 0; };` then `ISOLINE_INVARIANT(bump())`: the call is a const member call, and the write sits outside the
 expansion (GCC 16.2.1 compiles the same in a contract_assert, measured).
 
-Exit status: 0 clean, 1 findings, 2 a tool error (Clang failed, a row type the lint cannot find, an
-ambiguous field type).
+Exit status: 0 clean, 1 findings, 2 a tool error (Clang failed).
 
 Usage: python3 -I scripts/check-enum-tables.py --compile-commands <compile_commands.json>
            [--clang <clang++>] [--root <repository>] [--cache <directory>] [--jobs <n>] [--update]
@@ -92,7 +98,7 @@ BLOCK = "source-local-tables"
 DUMP_FILTER = "isoline"
 
 # Bumped when what a cached result means changes.
-CACHE_VERSION = "5"
+CACHE_VERSION = "6"
 
 # The contracts seam's macros, refused inside a try block.
 CONTRACT_MACROS = (b"ISOLINE_PRECONDITION", b"ISOLINE_INVARIANT")
@@ -207,9 +213,105 @@ ELABORATION = re.compile(r"^(enum|struct|class|union)\s+")
 # target again.
 SHADOWS = ("UsingShadowDecl", "ConstructorUsingShadowDecl", "UsingEnumDecl")
 
+# An EnumArray<E, …>'s type as written, and its enum.
+ENUM_ARRAY = re.compile(r"(?:^|[\s:<,(])EnumArray<\s*([\w:]+)")
+# The names a written std::array size spells: an enum, an enumerator (E::Count) or a constant.
+SIZE_NAMES = re.compile(r"(?<![\w:])[A-Za-z_][\w]*(?:::[A-Za-z_]\w*)*")
+# The comparisons that bound an array's size.
+COMPARISONS = ("==", "!=", "<", "<=", ">", ">=")
+# What an index passes through on its way from the value that chooses the row.
+CONVERSIONS = ("ImplicitCastExpr", "ParenExpr", "CXXStaticCastExpr", "CStyleCastExpr", "CXXFunctionalCastExpr",
+               "ConstantExpr", "MaterializeTemporaryExpr", "ExprWithCleanups", "CXXBindTemporaryExpr")
+
+
+def stripped(node):
+    """@p node past its conversions and parentheses, and past std::to_underlying()."""
+    while isinstance(node, dict):
+        kind = node.get("kind")
+        inner = node.get("inner") or []
+        if kind in CONVERSIONS and inner:
+            node = inner[-1] if kind == "CXXFunctionalCastExpr" else inner[0]
+        elif kind == "CallExpr" and len(inner) == 2 and (calleeDecl(node) or {}).get("name") == "to_underlying":
+            node = inner[1]
+        else:
+            return node
+    return node
+
+
+def enumCandidateTypes(node):
+    """The types of the values that @p node, an index or a bound, comes from: itself past its conversions,
+    or each operand of a sum or a difference, so that `static_cast<std::size_t>(Last) + 1` is Last's."""
+    node = stripped(node)
+    if not isinstance(node, dict):
+        return []
+    if node.get("kind") == "BinaryOperator" and node.get("opcode") in ("+", "-"):
+        return [spelled for operand in node.get("inner", [])[:2] for spelled in enumCandidateTypes(operand)]
+    typeName = node.get("type", {})
+    return [spelled for spelled in (typeName.get("qualType"), typeName.get("desugaredQualType")) if spelled]
+
+
+def indexVariables(node):
+    """The declaration ids of the variables @p node, an index or a bound, reads as its value: itself past its
+    conversions, or each operand of a sum or a difference."""
+    node = stripped(node)
+    if not isinstance(node, dict):
+        return []
+    if node.get("kind") == "BinaryOperator" and node.get("opcode") in ("+", "-"):
+        return [variable for operand in node.get("inner", [])[:2] for variable in indexVariables(operand)]
+    if node.get("kind") == "DeclRefExpr" and (node.get("referencedDecl") or {}).get("kind") == "VarDecl":
+        return [node["referencedDecl"].get("id")]
+    return []
+
+
+def referencedVariable(node):
+    """The declaration id of the variable @p node names, past its conversions, or None."""
+    node = stripped(node)
+    if isinstance(node, dict) and node.get("kind") == "DeclRefExpr":
+        return (node.get("referencedDecl") or {}).get("id")
+    if isinstance(node, dict) and node.get("kind") == "MemberExpr":
+        return node.get("referencedMemberDecl")
+    return None
+
+
+def sizeCallObject(node):
+    """The object whose size() @p node, past its conversions, calls, or None."""
+    node = stripped(node)
+    if not isinstance(node, dict) or node.get("kind") != "CXXMemberCallExpr":
+        return None
+    member = (node.get("inner") or [{}])[0]
+    if member.get("kind") != "MemberExpr" or member.get("name") != "size":
+        return None
+    return (member.get("inner") or [None])[0]
+
+
+def writtenSize(written):
+    """The size argument of @p written, a std::array type as written, or None for another type."""
+    start = written.find("array<")
+    if start == -1:
+        return None
+    depth = 0
+    arguments = []
+    current = ""
+    for character in written[start + len("array<"):]:
+        if character in "<([":
+            depth += 1
+        elif character in ")]":
+            depth -= 1
+        elif character == ">":
+            if depth == 0:
+                arguments.append(current)
+                break
+            depth -= 1
+        elif character == "," and depth == 0:
+            arguments.append(current)
+            current = ""
+            continue
+        current += character
+    return arguments[1].strip() if len(arguments) == 2 else None
+
+
 # What a resolved type is.
 SCOPED_ENUM = "scoped enum"
-OTHER = "other"
 
 
 class ToolError(Exception):
@@ -370,16 +472,19 @@ def arrayRow(typeName):
 
 
 class Index:
-    """What one translation unit's dump declares: the types, the records' first fields, and every
-    std::array variable, each with its file and scope."""
+    """What one translation unit's dump declares: the types, every std::array variable, each with its file
+    and scope, and what indexes or sizes each."""
 
     def __init__(self, sources, directory):
         self.sources = sources
         self.directory = directory
         self.types = {}      # qualified name -> kind: SCOPED_ENUM, "enum" or "record"
         self.byLeaf = {}     # leaf name -> qualified names
-        self.records = {}    # qualified name -> (first field's type, record scope) or (None, scope)
         self.arrays = []     # (file, name, row as written, scope, scope kinds)
+        self.arrayIds = {}   # a std::array or EnumArray variable's declaration id -> its self.arrays entry
+        self.indexings = []  # (declaration id, the types of the enum-candidate values indexing it, scope)
+        self.typeSizes = {}  # an arrays entry -> (its written size's spellings, scope)
+        self.derived = {}    # a variable's declaration id -> the enum-candidate types of its initializer
         self.inTry = set()   # (file, offset, token length): a macro invoked inside a try block
         self.writes = set()  # (file, offset, token length, what): a macro whose condition writes
         self.texts = {}      # path -> bytes: the files macro names are read from
@@ -456,8 +561,23 @@ class Index:
             elif kind == "VarDecl" and name:
                 typeName = node.get("type", {})
                 row = arrayRow(typeName.get("desugaredQualType", typeName.get("qualType", "")))
-                if row is not None:
-                    self.arrays.append((file, name, row, list(scope), list(kinds)))
+                written = typeName.get("qualType", "")
+                enumArray = ENUM_ARRAY.search(written) is not None
+                if row is not None or enumArray:
+                    entry = len(self.arrays)
+                    self.arrays.append((file, name, row or "", list(scope), list(kinds)))
+                    for identity in (node.get("id"), node.get("previousDecl")):
+                        if identity is not None:
+                            self.arrayIds.setdefault(identity, entry)
+                    if enumArray:
+                        self.typeSizes[entry] = ([ENUM_ARRAY.search(written).group(1)], list(scope))
+                    elif (size := writtenSize(written)) is not None:
+                        self.typeSizes[entry] = (SIZE_NAMES.findall(size), list(scope))
+                elif node.get("init") and node.get("inner"):
+                    # An index computed once and kept (`auto const index = std::to_underlying(block)`).
+                    self.derived[node.get("id")] = (enumCandidateTypes(node["inner"][-1]), list(scope))
+            elif kind in ("CXXOperatorCallExpr", "ArraySubscriptExpr", "BinaryOperator"):
+                self.indexing(node, scope)
             if kind in SHADOWS:
                 continue  # it repeats the declaration it brings in, which is indexed where it is declared
             children = node.get("inner", [])
@@ -467,8 +587,58 @@ class Index:
             for child, childInTry in reversed(list(zip(children, childrenInTry))):
                 stack.append((child, childScope, childKinds, childInTry))
 
+    def indexing(self, node, scope):
+        """Records what @p node, a subscript or a comparison, says of an array's index type."""
+        inner = node.get("inner", [])
+        if node.get("kind") == "CXXOperatorCallExpr":
+            declaration = calleeDecl(node)
+            if declaration is None or declaration.get("name") != "operator[]" or len(inner) < 3:
+                return
+            pairs = [(inner[1], inner[2])]
+        elif node.get("kind") == "ArraySubscriptExpr":
+            if len(inner) < 2:
+                return
+            pairs = [(inner[0], inner[1])]
+        else:
+            if node.get("opcode") not in COMPARISONS or len(inner) < 2:
+                return
+            pairs = [(sizeCallObject(side), other) for side, other in ((inner[0], inner[1]), (inner[1], inner[0]))
+                     if sizeCallObject(side) is not None]
+        for indexed, index in pairs:
+            identity = referencedVariable(indexed)
+            if identity is not None:
+                self.indexings.append((identity, (enumCandidateTypes(index), indexVariables(index)), list(scope)))
+
+    def isEnum(self, spelled, scope):
+        """Whether @p spelled, a type or a name as written in @p scope, is an enum, scoped or not."""
+        name = cleanType(spelled)
+        if not name or any(mark in name for mark in "*&[(<"):
+            return False
+        qualified, candidates = self.lookup(name, scope)
+        names = [qualified] if qualified is not None else candidates
+        return any(self.types.get(candidate) in (SCOPED_ENUM, "enum") for candidate in names)
+
+    def isEnumSized(self, names, scope):
+        """Whether a written size naming @p names in @p scope names an enum's enumerator (`E::Count`), or
+        an enum itself."""
+        return any(self.isEnum(name, scope) or ("::" in name and self.isEnum(name.rsplit("::", 1)[0], scope))
+                   for name in names)
+
+    def enumIndexed(self):
+        """The self.arrays entries an enum value indexes or sizes."""
+        indexed = {entry for entry, (names, scope) in self.typeSizes.items() if self.isEnumSized(names, scope)}
+        for identity, (types, variables), scope in self.indexings:
+            entry = self.arrayIds.get(identity)
+            if entry is None:
+                continue
+            kept = [self.derived[variable] for variable in variables if variable in self.derived]
+            if any(self.isEnum(spelled, scope) for spelled in types) \
+                    or any(self.isEnum(spelled, keptScope) for keptTypes, keptScope in kept for spelled in keptTypes):
+                indexed.add(entry)
+        return indexed
+
     def record(self, node, scope, kinds, name):
-        """Indexes a class definition: its name and its first field. The class a definition implicitly
+        """Indexes a class definition: its name, a scope the types it declares are found in. The class a definition implicitly
         declares inside itself is no definition."""
         if node.get("isImplicit") or not node.get("completeDefinition"):
             return scope, kinds
@@ -478,12 +648,6 @@ class Index:
                          if child.get("kind") == "TemplateArgument"]
             name = f"{name}<{', '.join(arguments)}>"
         self.addType(scope, name, "record")
-        fields = [child for child in inner if child.get("kind") == "FieldDecl"]
-        first = None
-        if fields:
-            fieldType = fields[0].get("type", {})
-            first = fieldType.get("desugaredQualType", fieldType.get("qualType"))
-        self.records.setdefault("::".join(scope + [name]), (first, list(scope)))
         return scope + [name], kinds + ["record"]
 
     def lookup(self, spelled, scope):
@@ -501,45 +665,6 @@ class Index:
         candidates = sorted(name for name in self.byLeaf.get(leaf, ())
                             if splitScopes(name)[-len(components):] == components)
         return None, candidates
-
-    def kindOf(self, spelled, scope):
-        """What @p spelled, a type as written in @p scope, is: SCOPED_ENUM or OTHER. A type alias needs no
-        resolving here, nor one a using-declaration brings in: Clang gives a type written through either its
-        desugared, fully qualified spelling. A class or enum named directly is printed as written."""
-        name = cleanType(spelled)
-        if not name or any(mark in name for mark in "*&[(") or name.endswith(">"):
-            return OTHER
-        qualified, candidates = self.lookup(name, scope)
-        if qualified is None:
-            kinds = {self.kindOfDeclared(candidate) for candidate in candidates}
-            if not kinds:
-                return OTHER
-            if len(kinds) > 1:
-                raise ToolError(f"the type {spelled} in {'::'.join(scope)} may be any of {', '.join(candidates)}")
-            return kinds.pop()
-        return self.kindOfDeclared(qualified)
-
-    def kindOfDeclared(self, qualified):
-        return SCOPED_ENUM if self.types.get(qualified) == SCOPED_ENUM else OTHER
-
-    def rowRecord(self, row, scope):
-        """The record @p row names from @p scope: its key in self.records, or None for a row that is no
-        class of Isoline's (a standard type, an enum, a pointer)."""
-        name = cleanType(row)
-        if name in self.records:
-            return name
-        for depth in range(len(scope), -1, -1):
-            qualified = "::".join(scope[:depth] + splitScopes(name))
-            if qualified in self.records:
-                return qualified
-        if name.startswith("std::") or self.kindOf(name, scope) == SCOPED_ENUM or name in ("int", "char"):
-            return None
-        if not any(mark in name for mark in "*&(") and (name.startswith(DUMP_FILTER + "::") or "::" not in name):
-            qualified, candidates = self.lookup(name, scope)
-            if qualified is None and not candidates and "<" not in name:
-                return None
-            raise ToolError(f"no class definition found for the row type {row} (in {'::'.join(scope)})")
-        return None
 
     def sourcePath(self, file):
         """The path of @p file under src/isoline/, relative to it, or None for one the lint skips."""
@@ -601,9 +726,10 @@ class Index:
                 "contractWrites": self.contractWrites()}
 
     def tables(self):
-        """Every std::array variable the lint is responsible for: (file, name, whether enum-first)."""
+        """Every std::array variable the lint is responsible for: (file, name, whether an enum indexes it)."""
         tables = {}
-        for file, name, row, scope, kinds in self.arrays:
+        indexed = self.enumIndexed()
+        for entry, (file, name, row, scope, kinds) in enumerate(self.arrays):
             if file is None:
                 continue
             path = (self.directory / file).resolve()
@@ -616,15 +742,9 @@ class Index:
             if relative.endswith((".hpp", ".h")) and all(kind == "namespace" for kind in kinds) \
                     and ANONYMOUS not in scope:
                 continue  # a header's namespace scope: the reflection checks' domain
-            record = self.rowRecord(row, scope)
-            enumFirst = False
-            if record is not None:
-                first, recordScope = self.records[record]
-                enumFirst = first is not None and self.kindOf(first, recordScope + [splitScopes(record)[-1]]) \
-                    == SCOPED_ENUM
             key = (relative, name)
-            tables[key] = tables.get(key, False) or enumFirst
-        return [[file, name, enumFirst] for (file, name), enumFirst in sorted(tables.items())]
+            tables[key] = tables.get(key, False) or entry in indexed
+        return [[file, name, isIndexed] for (file, name), isIndexed in sorted(tables.items())]
 
 
 def readRoots(text):
@@ -746,8 +866,8 @@ def scan(root, compileCommands, clang, cache, jobs):
     inTry = set()
     writes = set()
     for result in results.values():
-        for file, name, enumFirst in result["tables"]:
-            merged[(file, name)] = merged.get((file, name), False) or enumFirst
+        for file, name, isIndexed in result["tables"]:
+            merged[(file, name)] = merged.get((file, name), False) or isIndexed
         inTry.update(tuple(entry) for entry in result["contractsInTry"])
         writes.update(tuple(entry) for entry in result["contractWrites"])
     return merged, sorted(inTry), sorted(writes)
@@ -800,10 +920,10 @@ def check(root, tables, update):
     problems = []
     rows = registryRows(root)
     registered = {(file, table) for file, table, _ in rows}
-    for (file, table), enumFirst in sorted(tables.items()):
-        if enumFirst and (file, table) not in registered:
+    for (file, table), isIndexed in sorted(tables.items()):
+        if isIndexed and (file, table) not in registered:
             problems.append(
-                f"src/isoline/{file}: {table} is an enum-first table reflection cannot reach: move it to a "
+                f"src/isoline/{file}: {table} is an enum-indexed table reflection cannot reach: move it to a "
                 f"header's namespace scope (and give it its row), or add "
                 f'ISOLINE_SOURCE_LOCAL_TABLE("{file}", {table}, "<why it stays>") to {REGISTRY}')
     for file, table, _ in rows:
@@ -850,7 +970,7 @@ def main():
         print(problem, file=sys.stderr)
     if problems:
         return 1
-    count = sum(1 for enumFirst in tables.values() if enumFirst)
+    count = sum(1 for isIndexed in tables.values() if isIndexed)
     print(f"source-local enum tables: {count} found, each registered; {DOCUMENT} lists them; "
           f"no contract macro inside a try block, nor one whose condition writes")
     return 0

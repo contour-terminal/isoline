@@ -27,7 +27,8 @@
 // question: reflection checks only that it is registered; a table under a testing namespace is never
 // checked, and a LAST row checks only its own enum. SOURCE_LOCAL rows are checked by
 // scripts/check-enum-tables.py (the lint test enum-tables-current, on Clang trees) from Clang's AST:
-// every enum-first std::array in a source file, or in a header's function or class, is one, each names
+// every enum-indexed std::array in a source file, or in a header's function or class (one an enum value
+// indexes or sizes, read from the AST; operand-slot lists only integers index are not), is one, each names
 // a variable its file declares, and docs/language-features.md lists them. Adding a table is adding its row here. The file has no include guard; each includer
 // defines all six macros.
 
@@ -130,7 +131,7 @@ ISOLINE_SOURCE_LOCAL_TABLE("reference/Numerics.cpp", NumericByOpcode, "NumericTa
 ISOLINE_SOURCE_LOCAL_TABLE("reference/Numerics.cpp", table, "the lambda's working copy that becomes NumericByOpcode")
 ISOLINE_SOURCE_LOCAL_TABLE("reference/Simd.cpp", LaneTable, "keyed by Opcode, a subset: the splat, extract and replace lane operations, whose evaluators only the file runs")
 ISOLINE_SOURCE_LOCAL_TABLE("numerics/SimdKernels.cpp", SimdTable, "keyed by Opcode, a subset; its rows hold the kernels the file's getters hand out")
-ISOLINE_SOURCE_LOCAL_TABLE("api/Engine.cpp", FailureLimits, "keyed by LoweringFailure, a subset: the failures but the host's memory, each with the CompileLimit only the file's loadErrorOf() reports")
+ISOLINE_SOURCE_LOCAL_TABLE("api/ExecutionEngines.cpp", FailureLimits, "keyed by LoweringFailure, a subset: the failures but the host's memory, each with the CompileLimit only the file's loweringErrorOf() reports")
 ISOLINE_SOURCE_LOCAL_TABLE("api/ExecutionEngines.cpp", Rows, "indexed by ExecutionEngine, read through engines::rowOf(), which checks the index; its rows name each engine's executor factory")
 ISOLINE_SOURCE_LOCAL_TABLE("interpreter/Lowering.cpp", operands, "not a table: lowerSimdKernel()'s buffer of up to three popped operand entries, whose first member is their kind")
 ISOLINE_SOURCE_LOCAL_TABLE("interpreter/LoweringTable.hpp", table, "the working copy of a consteval spread (spreadLoweringRows(), spreadTerminators()) that becomes LoweringTable or the continuation table")
@@ -142,3 +143,30 @@ ISOLINE_SOURCE_LOCAL_TABLE("text/Annotations.cpp", MultipleNameErrors, "one Text
 ISOLINE_SOURCE_LOCAL_TABLE("text/InstructionReader.cpp", ConstantRows, "keyed by ImmediateKind, a subset; its rows name the file's literal parsers")
 ISOLINE_SOURCE_LOCAL_TABLE("validate/Validator.cpp", ConstantTable, "keyed by Opcode, a subset: the constant instructions, read by the validator alone")
 ISOLINE_SOURCE_LOCAL_TABLE("validate/Validator.cpp", LaneTable, "keyed by Opcode, a subset: the lane instructions, read by the validator alone")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/CodeDump.cpp", DisassemblerRows, "keyed by Architecture, one row per architecture with a disassembler; its rows name each one's entry point, which only the file's dump calls")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/FeatureSupport.cpp", PositionFeatureTable, "indexed by Position, whose rows name the feature a module holding it needs; read by the file's feature check alone")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/FeatureSupport.cpp", TypeFeatureTable, "keyed by ValueKind, a subset in the order checkValueType() tries them; read by the file's feature check alone")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/intermediate/Verifier.cpp", OperandTypeTable, "indexed by OperandType; its rows hold the type masks only the verifier reads")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/machine/TargetTable.cpp", TargetTable, "keyed by Architecture, in its order; read through the file's targetRowOf(), which TargetTable.hpp declares")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/x86_64/Selector.cpp", LoadFormTable, "keyed by the IR Type of a load's result, with its width and extension; its rows name the instruction only the selector emits")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/x86_64/Selector.cpp", StoreFormTable, "keyed by the IR Type of a stored value, with its width; its rows name the instruction only the selector emits")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/x86_64/Target.cpp", PseudoNameTable, "indexed by Pseudo; its rows hold the names only the file's nameOf() reports")
+ISOLINE_SOURCE_LOCAL_TABLE("execution/RuntimeStubs.cpp", FloatRoundTable, "indexed by FloatRoundOperation; its rows hold the kernel only the FloatRound stub calls")
+ISOLINE_SOURCE_LOCAL_TABLE("api/ExecutionEngines.cpp", StoreErrorOfExecutorError, "indexed by ExecutorError; the StoreError only the file's executor factory reports")
+ISOLINE_SOURCE_LOCAL_TABLE("api/Module.cpp", importsByKind, "indexed by ExternKind; local to its function, each row collects one kind's import positions")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/Compiler.cpp", WeightClassOfOpcode, "CompileWeightOpcodes indexed by Opcode for lookup, built from it by a lambda; read by the file's reservation alone")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/Compiler.cpp", classes, "the lambda's working copy that becomes WeightClassOfOpcode")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/optimization/FoldingTable.hpp", index, "the working copy of a consteval spread that becomes FoldingRowIndex")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/x86_64/Disassembler.cpp", PrefixBytes, "indexed by Prefix, no row struct; the bytes only the file's decoder matches")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/x86_64/Encoder.cpp", ImmediateFieldBytes, "indexed by Immediate, no row struct; the field widths only the file's encoder writes")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/x86_64/Encoder.cpp", Names, "indexed by EncodeError, no row struct; local to describe(), the messages it returns")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/x86_64/Encoder.cpp", PrefixBytes, "indexed by Prefix, no row struct; the bytes only the file's encoder emits")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/x86_64/Instructions.hpp", table, "the working copy of a consteval spread that becomes MnemonicConstraintTable")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/x86_64/Selector.hpp", ranges, "the working copy of a consteval spread that becomes RowsByOperation")
+ISOLINE_SOURCE_LOCAL_TABLE("execution/RuntimeStubs.cpp", addresses, "indexed by RuntimeStub; the stubs' entry addresses, which only a run-time initializer can take")
+ISOLINE_SOURCE_LOCAL_TABLE("interpreter/Interpreter.cpp", Runners, "indexed by Dispatch, no row struct; the file's own runner functions")
+ISOLINE_SOURCE_LOCAL_TABLE("interpreter/Lowering.cpp", RefusalFailures, "indexed by ArenaRefusalReason, no row struct; the LoweringFailure only the file's lowering reports")
+ISOLINE_SOURCE_LOCAL_TABLE("interpreter/LoweringTable.hpp", seen, "not a table: loweringRowsAreUnique()'s consteval scratch, which opcodes it has met")
+ISOLINE_SOURCE_LOCAL_TABLE("numerics/SimdKernels.cpp", KernelByOpcode, "SimdTable indexed by Opcode for lookup, built from it by a lambda; other opcodes' rows are empty")
+ISOLINE_SOURCE_LOCAL_TABLE("reference/Simd.cpp", LaneByOpcode, "LaneTable indexed by Opcode for lookup, built from it by a lambda; other opcodes' rows are empty")
+ISOLINE_SOURCE_LOCAL_TABLE("text/Annotations.cpp", overrides, "indexed by NameKind; local to readNames(), each row collects one kind's name overrides")
