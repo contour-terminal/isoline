@@ -552,11 +552,11 @@ class BenchmarkTest(unittest.TestCase):
                          [wamr, path, "5", "--invocations", "3"])
         self.assertEqual(commandOf(benchmark.runnerNamed("wasmtime"), g, 5, 1),
                          [str(pathlib.Path("/w/wasmtime")), "run", "-W", "timeout=86400s", "-O",
-                          "memory-reservation=0", "-O", "memory-guard-size=0", "-O", "signals-based-traps=n", "-C",
+                          "memory-reservation=0", "-O", "memory-guard-size=0", "-C",
                           "cache=n", "--invoke", "run", path, "5"])
         self.assertEqual(commandOf(benchmark.runnerNamed("wasmtime"), g, 5, 1, ("-C", "parallel-compilation=n")),
                          [str(pathlib.Path("/w/wasmtime")), "run", "-W", "timeout=86400s", "-O",
-                          "memory-reservation=0", "-O", "memory-guard-size=0", "-O", "signals-based-traps=n", "-C",
+                          "memory-reservation=0", "-O", "memory-guard-size=0", "-C",
                           "parallel-compilation=n", "-C", "cache=n", "--invoke", "run", path, "5"])
         # The compiled engine, with the host CPU's features, which isoline-benchmark names as an embedder would.
         self.assertEqual(commandOf(benchmark.runnerNamed("isoline-compiled"), g, 5, 1),
