@@ -300,11 +300,12 @@ TEST_CASE("CompileFuzzer.compilesGeneratedModules")
     {
         for (auto const length: { 0, 64, 600 })
         {
-            auto input = std::vector<std::byte>(static_cast<std::size_t>(length + 1));
-            input.front() = static_cast<std::byte>(flags);
-            for (auto const offset: std::views::iota(std::size_t { 1 }, input.size()))
-                input[offset] = static_cast<std::byte>(
-                    ((offset * 151U) + (static_cast<std::size_t>(flags) * 7U)) & 0xFFU);
+            // The flags byte first, then the entropy, appended: GCC 14 at -O3 reads front() of a vector it
+            // cannot prove non-empty as a possible null dereference (-Wnull-dereference).
+            auto input = std::vector<std::byte> { static_cast<std::byte>(flags) };
+            for (auto const offset: std::views::iota(std::size_t { 1 }, static_cast<std::size_t>(length + 1)))
+                input.push_back(static_cast<std::byte>(
+                    ((offset * 151U) + (static_cast<std::size_t>(flags) * 7U)) & 0xFFU));
             auto const verdict = fuzz::runCompile(input);
             INFO("flags " << flags << ", " << length << " bytes");
             if (!verdict)
