@@ -27,6 +27,7 @@ target_sources(isoline_core
             FaultInterception.hpp
             ForkHandlers.hpp
             HardwareCapabilities.hpp
+            Immortal.hpp
             InstructionCache.hpp
             JitMemory.hpp
             Membarrier.hpp

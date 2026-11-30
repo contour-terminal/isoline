@@ -9,6 +9,7 @@
 
 #include <isoline/platform/FaultCodes.hpp>
 #include <isoline/platform/FaultInterception.hpp>
+#include <isoline/platform/Immortal.hpp>
 #include <isoline/platform/NativeFaultContext.hpp>
 #include <isoline/platform/ThisPlatform.hpp>
 
@@ -98,8 +99,9 @@ namespace
 
 IFaultInterception& systemFaultInterception() noexcept
 {
-    static auto instance = WindowsFaultInterception {};
-    return instance;
+    // Never destroyed: a fault handler a static holds may uninstall through it during exit.
+    static auto instance = Immortal<WindowsFaultInterception> {};
+    return instance.value;
 }
 
 } // namespace isoline::platform
