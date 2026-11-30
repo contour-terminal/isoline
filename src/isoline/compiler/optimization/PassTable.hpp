@@ -13,8 +13,10 @@
 // guard (checkMemory, checkTable, checkDispatch) with it. No pass folds an offset into an address, merges two
 // guards, or reuses one guard's result for another access, but EliminateBoundsChecks: it alone removes
 // checkMemory, by intermediate/Guards.hpp's two rules (a constant index within the memory's declared minimum
-// becomes inBoundsAddress; a check a dominating one covers takes its address, through guardAddress), counting
-// each in PassStatistics, and no other pass creates or rewrites a Pointer. Code no path reaches (after a
+// becomes inBoundsAddress; a check a dominating one covers takes its address, through guardAddress), after
+// widening a block's first check of an index to the bytes of its window's later ones, which traps where any
+// of them would and nothing observable lies between; it counts each in PassStatistics, and no other pass
+// creates or rewrites a Pointer. Code no path reaches (after a
 // trap, or in a block no edge enters) goes with its polls and guards, which never run.
 
 #include <algorithm>
@@ -74,10 +76,12 @@ enum class PassStatistic : uint8_t
     ChecksMovedFromDominatingAddress,
     /// load replaced by the value a store or load before it in its block wrote or read at its address.
     LoadsForwarded,
+    /// checkMemory widened to the bytes of its window's later checks of its index and memory.
+    ChecksWidened,
 };
 
 /// The last PassStatistic enumerator.
-inline constexpr auto LastPassStatistic = PassStatistic::LoadsForwarded;
+inline constexpr auto LastPassStatistic = PassStatistic::ChecksWidened;
 
 /// How many PassStatistic enumerators there are.
 inline constexpr auto PassStatisticCount = std::size_t { std::to_underlying(LastPassStatistic) } + 1;
@@ -97,6 +101,7 @@ inline constexpr auto PassStatisticTable = std::to_array<PassStatisticRow>({
     { .statistic = PassStatistic::ChecksMovedFromDominatingAddress,
       .name = "checks-moved-from-dominating-address" },
     { .statistic = PassStatistic::LoadsForwarded, .name = "loads-forwarded" },
+    { .statistic = PassStatistic::ChecksWidened, .name = "checks-widened" },
 });
 
 static_assert(
@@ -189,13 +194,16 @@ PassOutcome foldConstants(intermediate::Function& function, PassContext& context
 PassOutcome simplifyControlFlow(intermediate::Function& function, PassContext& context);
 
 /// Removes the memory checks a constant or a dominating check proves redundant, by intermediate/Guards.hpp's
-/// rules: a constant index whose access ends within the memory's declared minimum becomes inBoundsAddress;
-/// a check whose bytes a dominating check of the same memory and SSA index covered, with nothing that may
-/// grow or move a memory (MemoryMotionTable) on any path between, takes that check's address, through
-/// guardAddress when it lies further on. One explicit-stack walk of the dominator tree, keeping per index the
-/// widest check in scope, after a linear pass that numbers the stretches free of memory motion. The rewrite
-/// is the same in both SpectreGuard modes: the clamp is the dominating check's select, which guardAddress
-/// keeps; the mode decides only guardAddress's lowering. Counts each check in PassStatistics.
+/// rules, after widening the first check of each index and memory in a window of a block (only computation,
+/// loads and checks between, so no write and no other trap) to the bytes of all of them, its own access
+/// moved on from there by guardAddress (ChecksWidened): a constant index whose access ends within the
+/// memory's declared minimum becomes inBoundsAddress; a check whose bytes a dominating check of the same
+/// memory and SSA index covered, with nothing that may grow or move a memory (MemoryMotionTable) on any path
+/// between, takes that check's address, through guardAddress when it lies further on. One explicit-stack walk
+/// of the dominator tree, keeping per index the widest check in scope, after a linear pass that numbers the
+/// stretches free of memory motion. The rewrite is the same in both SpectreGuard modes: the clamp is the
+/// dominating check's select, which guardAddress keeps; the mode decides only guardAddress's lowering. Counts
+/// each check in PassStatistics.
 PassOutcome eliminateBoundsChecks(intermediate::Function& function, PassContext& context);
 
 /// Replaces each load of a whole value whose bytes a store or a load before it in its block wrote or read,

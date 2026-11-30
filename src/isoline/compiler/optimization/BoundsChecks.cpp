@@ -10,11 +10,16 @@
 //      clamp, and guardAddress keeps its 0.
 // No range analysis: an index is proved only by a constant or by the very SSA value an earlier check took.
 //
+// Before both rules, the checks of one index and memory within a window of a block (instructions that only
+// compute, load or check: no store, call, poll or other trap between) are widened into the first: it checks
+// the bytes from the lowest offset of the window's checks to their furthest end, up to MaximumCheckSpan of
+// them, and its own access moves on from there by guardAddress. A window's later checks then fall to rule
+// (b). Where any check of the window would trap, the widened one traps instead, at the same trap code, with
+// nothing observable between: the window holds no write and no other trap.
+//
 // Rule (b)'s "no motion between" is intermediate/MemoryStretches.hpp's numbering, which the verifier holds
 // every use of a guarded pointer to as well: the dominator-tree walk keeps, per index value, the widest
 // checks of the current stretch in scope.
-
-#include <core/Assert.hpp>
 
 #include <array>
 #include <cstddef>
@@ -308,6 +313,162 @@ namespace
         CancellationPoll _cancellation;
     };
 
+    /// Whether an instruction keeps a window of checks open (widening, above): one that checks, or only
+    /// computes, loads or reads the context.
+    [[nodiscard]] constexpr bool keepsWindowOpen(Operation operation) noexcept
+    {
+        if (operation == Operation::CheckMemory)
+            return true;
+        auto const effect = intermediate::effectOf(operation);
+        return effect == intermediate::Effect::Pure || effect == intermediate::Effect::ReadsMemory
+               || effect == intermediate::Effect::ReadsContext;
+    }
+
+    /// How many indices one window widens checks of at most: a bound on the work per check, so that the
+    /// walk stays linear; a window's further indices keep their checks.
+    constexpr auto WidenedIndicesPerWindow = std::size_t { 8 };
+
+    /// The checks of one index and memory in a window.
+    struct Group
+    {
+        ValueId index {};    ///< The index.
+        uint64_t memory = 0; ///< The memory.
+        uint32_t first = 0;  ///< Its first check, the one widened.
+        uint64_t lowest = 0; ///< The lowest offset of its checks.
+        /// The furthest end of its checks; none once one's passes 2^64 - 1 (staticEndOverflows()), which
+        /// keeps the group's checks as they are.
+        std::optional<uint64_t> end;
+    };
+
+    /// The widening of every block's windows (the file's comment), before the elimination: one walk of each
+    /// block, the checks it adds placed in one rebuild of the block's list.
+    class Widening
+    {
+      public:
+        Widening(intermediate::Function& function, PassContext& context):
+            _function { function },
+            _context { context },
+            _builder { function },
+            _groups { &context.memory },
+            _inserted { &context.memory },
+            _cancellation { context }
+        {
+        }
+
+        [[nodiscard]] PassOutcome run()
+        {
+            for (auto const block: std::views::iota(uint32_t { 0 }, _function.blockCount()))
+            {
+                _inserted.clear();
+                for (auto const index: _function.block(BlockId { block }).instructions)
+                {
+                    if (auto stepped = _cancellation.step(1 + _groups.size()); !stepped)
+                        return stepped;
+                    auto const operation = _function.instruction(index).operation;
+                    if (!keepsWindowOpen(operation))
+                        close(BlockId { block });
+                    else if (operation == Operation::CheckMemory)
+                        add(index);
+                }
+                close(BlockId { block });
+                placeInserted(BlockId { block });
+            }
+            return {};
+        }
+
+      private:
+        /// Counts the check at @p index into its group, or opens one.
+        void add(uint32_t index)
+        {
+            auto const& instruction = _function.instruction(index);
+            auto const checked = _function.operands(instruction.operands)[0];
+            auto const immediates = _function.immediates(instruction.immediates);
+            auto const memory = immediates[0];
+            auto const offset = immediates[1];
+            auto const size = immediates[2];
+            auto const end = intermediate::staticEndOverflows(offset, size) ? std::nullopt
+                                                                            : std::optional { offset + size };
+            auto const group = std::ranges::find_if(_groups, [&](Group const& entry) {
+                return entry.index == checked && entry.memory == memory;
+            });
+            if (group == _groups.end())
+            {
+                if (_groups.size() < WidenedIndicesPerWindow)
+                    _groups.push_back(Group {
+                        .index = checked, .memory = memory, .first = index, .lowest = offset, .end = end });
+                return;
+            }
+            group->lowest = std::min(group->lowest, offset);
+            group->end = group->end.and_then([&](uint64_t furthest) {
+                return end.transform([&](uint64_t reached) { return std::max(furthest, reached); });
+            });
+        }
+
+        /// Widens the first check of each group of the window that ends, then empties it.
+        void close(BlockId block)
+        {
+            for (auto const& group: _groups)
+                if (group.end && *group.end - group.lowest <= intermediate::MaximumCheckSpan)
+                    widen(block, group);
+            _groups.clear();
+        }
+
+        /// Widens @p group's first check to [lowest, end): in place when it starts at the lowest offset, else
+        /// by a new check before it, which it takes its address from through guardAddress.
+        void widen(BlockId block, Group const& group)
+        {
+            auto const first = group.first;
+            auto const immediates = _function.immediates(_function.instruction(first).immediates);
+            auto const offset = immediates[1];
+            auto const size = *group.end - group.lowest;
+            if (offset == group.lowest && immediates[2] == size)
+                return;
+            auto const widened = std::array { group.memory, group.lowest, size };
+            _context.statistics.add(PassStatistic::ChecksWidened);
+            if (offset == group.lowest)
+            {
+                _builder.replaceImmediates(first, widened);
+                return;
+            }
+            auto const operands = _function.operands(_function.instruction(first).operands);
+            auto const copied = std::array { operands[0], operands[1], operands[2] };
+            _builder.switchTo(block);
+            auto const address = _builder.emit(
+                Operation::CheckMemory, std::array { intermediate::Type::Pointer }, copied, widened)[0];
+            _inserted.emplace_back(first, _function.instructionCount() - 1);
+            _builder.replaceOperands(first, std::array { address });
+            _builder.replaceImmediates(first, std::array { offset - group.lowest });
+            _function.instruction(first).operation = Operation::GuardAddress;
+        }
+
+        /// Moves each check widen() appended to the block's end to just before the check it widens.
+        void placeInserted(BlockId block)
+        {
+            if (_inserted.empty())
+                return;
+            auto& instructions = _function.block(block).instructions;
+            auto const kept = instructions.size() - _inserted.size();
+            auto placed = std::pmr::vector<uint32_t> { &_context.memory };
+            placed.reserve(instructions.size());
+            auto next = _inserted.begin();
+            for (auto const index: std::span { instructions }.first(kept))
+            {
+                if (next != _inserted.end() && next->first == index)
+                    placed.push_back((next++)->second);
+                placed.push_back(index);
+            }
+            instructions.assign(placed.begin(), placed.end());
+        }
+
+        intermediate::Function& _function;
+        PassContext& _context;
+        intermediate::Builder _builder;
+        std::pmr::vector<Group> _groups; ///< The current window's groups.
+        /// The checks added in the current block: (the check widened, the one added before it), in order.
+        std::pmr::vector<std::pair<uint32_t, uint32_t>> _inserted;
+        CancellationPoll _cancellation;
+    };
+
     /// Whether @p function has a checkMemory: none, and the pass has nothing to do.
     [[nodiscard]] bool hasMemoryCheck(intermediate::Function const& function) noexcept
     {
@@ -322,6 +483,8 @@ PassOutcome eliminateBoundsChecks(intermediate::Function& function, PassContext&
 {
     if (!hasMemoryCheck(function))
         return {};
+    if (auto widened = Widening { function, context }.run(); !widened)
+        return widened;
     return Elimination { function, context }.run();
 }
 

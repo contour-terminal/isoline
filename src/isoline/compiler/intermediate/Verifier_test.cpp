@@ -346,14 +346,16 @@ TEST_CASE("Verifier.rejectsEachErrorCode")
         { .code = VerifierErrorCode::ImmediateValue,
           .build =
               [](Fixture& fixture) {
-                  // An access of 3 bytes.
+                  // A check of one byte past MaximumCheckSpan.
                   auto const index = fixture.builder.addParameter(fixture.entry, Type::I32);
                   auto const base = fixture.builder.addParameter(fixture.entry, Type::Pointer);
                   auto const bound = fixture.builder.addParameter(fixture.entry, Type::I64);
-                  std::ignore = fixture.builder.emit(Operation::CheckMemory,
-                                                     std::array { Type::Pointer },
-                                                     std::array { index, base, bound },
-                                                     std::array<uint64_t, 3> { 0, 0, 3 });
+                  std::ignore =
+                      fixture.builder.emit(Operation::CheckMemory,
+                                           std::array { Type::Pointer },
+                                           std::array { index, base, bound },
+                                           std::array<uint64_t, 3> {
+                                               0, 0, isoline::compiler::intermediate::MaximumCheckSpan + 1 });
                   fixture.builder.ret({});
               } },
         { .code = VerifierErrorCode::TargetOutOfBounds,

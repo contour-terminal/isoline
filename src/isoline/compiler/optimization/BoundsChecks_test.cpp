@@ -97,6 +97,9 @@ enum class StepKind : uint8_t
     Load, ///< Loads size bytes at index + offset of a memory, zero-extended to i64, and adds them up.
     Grow, ///< memory.grow of a memory by one page, its result dropped: the memory may move.
     Call, ///< Calls an empty function, which might have grown any memory.
+    /// Divides the sum by 1 (i64.div_u): a trap site that moves no memory, which closes a window of checks
+    /// (no widening across it).
+    Divide,
 };
 
 /// Where a load's index comes from.
@@ -205,6 +208,9 @@ struct Program
                                   isoline::binary::testing::drop() });
                     break;
                 case StepKind::Call: body = code({ body, isoline::binary::testing::call(1) }); break;
+                case StepKind::Divide:
+                    body = code({ body, isoline::binary::testing::i64Const(1), { 0x80 } }); // i64.div_u
+                    break;
             }
         auto builder = ModuleBuilder {};
         builder.type(FuncType { .params = { index, index }, .results = { isoline::binary::I64 } })
@@ -424,6 +430,11 @@ class Evaluator
             case Operation::I32Const: define(instruction, immediates[0] & 0xFFFF'FFFF); return {};
             case Operation::I64Const: define(instruction, immediates[0]); return {};
             case Operation::I64Add: define(instruction, bitsOf(operands[0]) + bitsOf(operands[1])); return {};
+            case Operation::I64DivU:
+                if (bitsOf(operands[1]) == 0)
+                    return trapped(TrapCode::IntegerDivideByZero);
+                define(instruction, bitsOf(operands[0]) / bitsOf(operands[1]));
+                return {};
             case Operation::I32WrapI64: define(instruction, bitsOf(operands[0]) & 0xFFFF'FFFF); return {};
             case Operation::I64ExtendI32U: define(instruction, bitsOf(operands[0]) & 0xFFFF'FFFF); return {};
             case Operation::LoadContext:
@@ -651,6 +662,11 @@ std::vector<uint64_t> indicesOf(Program const& program)
     auto indices = std::vector<uint64_t> { 0, 1, 3, 4, 7, 8, bytes - 1, bytes, bytes + 1 };
     for (auto const size: { 1U, 2U, 4U, 8U })
         indices.push_back(bytes - size);
+    // Each access's own edge: the last index it reaches in bounds, and the first past it.
+    for (auto const& step: program.steps)
+        if (step.kind == StepKind::Load && step.offset + step.size <= bytes)
+            indices.insert(indices.end(),
+                           { bytes - step.offset - step.size, bytes - step.offset - step.size + 1 });
     if (program.addressType() == AddressType::I64)
         indices.insert(indices.end(),
                        { All, All - 3, All - 7, uint64_t { 1 } << 63U, uint64_t { 1 } << 32U });
@@ -884,20 +900,63 @@ TEST_CASE("BoundsChecks.spectreKeepsTheClampWhenEliding")
 TEST_CASE("BoundsChecks.narrowerDominatorDoesNotElide")
 {
     // A dominating check proves only the bytes it covers: a narrower one, one ending earlier, or one starting
-    // later than the dominated access (guardAddress moves an address forward only) proves nothing.
-    for (auto const& steps: { std::vector { loadOf(0, 1), loadOf(0, 4) },
-                              std::vector { loadOf(0, 4), loadOf(2, 4) },
-                              std::vector { loadOf(4, 4), loadOf(0, 4) } })
+    // later than the dominated access (guardAddress moves an address forward only) proves nothing. A trap
+    // site between them (Divide) keeps the first from being widened over the second.
+    auto const divide = Step { .kind = StepKind::Divide };
+    for (auto const& steps: { std::vector { loadOf(0, 1), divide, loadOf(0, 4) },
+                              std::vector { loadOf(0, 4), divide, loadOf(2, 4) },
+                              std::vector { loadOf(4, 4), divide, loadOf(0, 4) } })
     {
         auto const program = Program { .memories = { memoryOf(1) }, .steps = steps };
-        INFO("first " << steps[0].offset << "+" << steps[0].size << ", then " << steps[1].offset << "+"
-                      << steps[1].size);
+        INFO("first " << steps[0].offset << "+" << steps[0].size << ", then " << steps[2].offset << "+"
+                      << steps[2].size);
         auto const optimized = optimize(program.module(), SpectreGuard::Enabled);
         CHECK(optimized.countOf(Operation::CheckMemory) == 2);
+        CHECK(optimized.counted(PassStatistic::ChecksWidened) == 0);
         CHECK(optimized.countOf(Operation::GuardAddress) == 0);
         auto const totals = differential(program);
         CHECK(totals.count(PassStatistic::ChecksMovedFromDominatingAddress) == 0);
         CHECK(totals.count(PassStatistic::ChecksSharingDominatingAddress) == 0);
+    }
+}
+
+TEST_CASE("BoundsChecks.widensAWindowsChecksIntoItsFirst")
+{
+    // The checks of one index and memory with only loads between: the first is widened to all their bytes
+    // (from the lowest offset to the furthest end), and the rest fall to rule (b). A first check past the
+    // lowest offset becomes guardAddress of a widened check added before it. Another index, a trap site
+    // between, or a span past MaximumCheckSpan widens nothing. Each runs against the reference on indices
+    // that put every access in and out of bounds, the speculated path held within the memory.
+    auto const divide = Step { .kind = StepKind::Divide };
+    auto other = loadOf(4, 4);
+    other.index = IndexSource::Second;
+    struct Row
+    {
+        std::string_view name;
+        std::vector<Step> steps;
+        std::size_t checks; ///< The checkMemory left.
+        std::size_t moves;  ///< The guardAddress left.
+        uint64_t widened;   ///< PassStatistic::ChecksWidened.
+    };
+    for (auto const& row: std::vector<Row>({
+             { "4+4, then 0+4", { loadOf(4, 4), loadOf(0, 4) }, 1, 1, 1 },
+             { "0+1, then 0+4", { loadOf(0, 1), loadOf(0, 4) }, 1, 0, 1 },
+             { "0+4, then 2+4", { loadOf(0, 4), loadOf(2, 4) }, 1, 1, 1 },
+             { "8+4, 4+4, then 0+8", { loadOf(8, 4), loadOf(4, 4), loadOf(0, 8) }, 1, 2, 1 },
+             { "0+8, then 0+4: covered already", { loadOf(0, 8), loadOf(0, 4) }, 1, 0, 0 },
+             { "4+4, a trap site, then 0+4", { loadOf(4, 4), divide, loadOf(0, 4) }, 2, 0, 0 },
+             { "4+4 of another index, then 0+4", { other, loadOf(0, 4) }, 2, 0, 0 },
+             { "0+4, then 4093+4: past MaximumCheckSpan", { loadOf(0, 4), loadOf(4'093, 4) }, 2, 0, 0 },
+             { "0+4, then 4092+4: at MaximumCheckSpan", { loadOf(0, 4), loadOf(4'092, 4) }, 1, 1, 1 },
+         }))
+    {
+        INFO(row.name);
+        auto const program = Program { .memories = { memoryOf(1) }, .steps = row.steps };
+        auto const optimized = optimize(program.module(), SpectreGuard::Enabled);
+        CHECK(optimized.countOf(Operation::CheckMemory) == row.checks);
+        CHECK(optimized.countOf(Operation::GuardAddress) == row.moves);
+        CHECK(optimized.counted(PassStatistic::ChecksWidened) == row.widened);
+        std::ignore = differential(program);
     }
 }
 

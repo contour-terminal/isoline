@@ -306,7 +306,7 @@ TEST_CASE("Function.printsEveryFormOfInstruction")
     CHECK(print(function)
           == "b0(v0:i32, v1:i64):\n"
              "  v2 = memory_base [memory=0]\n"
-             "  v3 = check_memory v0, v2, v1 [memory=0, offset=16, size=4]\n"
+             "  v3 = check_memory v0, v2, v1 [memory=0, offset=16, span=4]\n"
              "  v4 = load v3 [memory=0, size=1, extension=1, type=i64]\n"
              "  v5, v6 = call v4, v0 [function=7]\n"
              "  switch v5, b1(), b1()\n"

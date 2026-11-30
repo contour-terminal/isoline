@@ -123,7 +123,7 @@ TEST_CASE("MemoryTranslation.loadChecksOffsetPlusSize")
     // The base and bound are memory 0's context values: no memory_base or memory_bound.
     auto const text = translated->text();
     CHECK(text.contains("v2 = load_context [field=memory0_base, type=ptr]"));
-    CHECK(text.contains("check_memory v0, v2, v3 [memory=0, offset=8, size=4]"));
+    CHECK(text.contains("check_memory v0, v2, v3 [memory=0, offset=8, span=4]"));
     CHECK_FALSE(text.contains("memory_base"));
 }
 

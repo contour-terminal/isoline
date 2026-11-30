@@ -300,15 +300,18 @@ enum class ImmediateValues : uint8_t
 /// One field of an instruction's immediates.
 enum class ImmediateField : uint8_t
 {
-    Value,               ///< A constant's bits, zero-extended.
-    Heap,                ///< A binary::AbstractHeapType: ref.null's heap.
-    Function,            ///< A function index of the module.
-    Memory,              ///< A memory index.
-    Table,               ///< A table index.
-    Global,              ///< A global index.
-    TypeIndex,           ///< A type index of the module: call_indirect's expected type.
-    Offset,              ///< A byte offset added to an address.
-    Size,                ///< An access's width in bytes: 1, 2, 4 or 8.
+    Value,     ///< A constant's bits, zero-extended.
+    Heap,      ///< A binary::AbstractHeapType: ref.null's heap.
+    Function,  ///< A function index of the module.
+    Memory,    ///< A memory index.
+    Table,     ///< A table index.
+    Global,    ///< A global index.
+    TypeIndex, ///< A type index of the module: call_indirect's expected type.
+    Offset,    ///< A byte offset added to an address.
+    Size,      ///< An access's width in bytes: 1, 2, 4 or 8.
+    /// The bytes a check covers past its address: its access's width, or the span bounds-check elimination
+    /// widened it to over the checks of its window (up to MaximumCheckSpan).
+    Span,
     Extension,           ///< An Extension.
     Type,                ///< A Type: a FromImmediate result's.
     Trap,                ///< A runtime::TrapCode.
@@ -344,6 +347,11 @@ namespace detail
 } // namespace detail
 
 /// Every immediate field, in ImmediateField order.
+/// The most bytes one check covers past its address (ImmediateField::Span): what bounds-check elimination
+/// widens a check to at most, past every access's own width. A bound on the displacements its accesses then
+/// take, well within a 32-bit displacement and every memory's guard arithmetic.
+inline constexpr auto MaximumCheckSpan = uint64_t { 4'096 };
+
 inline constexpr auto ImmediateFieldTable = std::to_array<ImmediateFieldRow>({
     { .field = ImmediateField::Value,
       .name = "value",
@@ -378,6 +386,10 @@ inline constexpr auto ImmediateFieldTable = std::to_array<ImmediateFieldRow>({
       .values = ImmediateValues::UpTo,
       .maximum = std::numeric_limits<uint64_t>::max() },
     { .field = ImmediateField::Size, .name = "size", .values = ImmediateValues::PowerOfTwo, .maximum = 8 },
+    { .field = ImmediateField::Span,
+      .name = "span",
+      .values = ImmediateValues::UpTo,
+      .maximum = MaximumCheckSpan },
     { .field = ImmediateField::Extension,
       .name = "extension",
       .values = ImmediateValues::UpTo,
@@ -440,7 +452,7 @@ enum class ImmediateSchema : uint8_t
     Heap,         ///< {heap}: ref.null.
     Function,     ///< {function}: ref.func, call, call_import.
     Memory,       ///< {memory}: memoryBase, memoryBound.
-    MemoryAccess, ///< {memory, offset, size}: checkMemory, inBoundsAddress.
+    MemoryAccess, ///< {memory, offset, span}: checkMemory, inBoundsAddress.
     Load,         ///< {memory, size, extension, type}: load, whose result is a numeric type.
     StoreAccess,  ///< {memory, size}: store, of its value's width or narrower.
     Offset,       ///< {offset}: guardAddress.
@@ -497,7 +509,7 @@ namespace detail
     inline constexpr auto HeapFields = std::to_array({ Heap });
     inline constexpr auto FunctionFields = std::to_array({ Function });
     inline constexpr auto MemoryFields = std::to_array({ Memory });
-    inline constexpr auto MemoryAccessFields = std::to_array({ Memory, Offset, Size });
+    inline constexpr auto MemoryAccessFields = std::to_array({ Memory, Offset, Span });
     inline constexpr auto LoadFields = std::to_array({ Memory, Size, Extension, Type });
     inline constexpr auto StoreFields = std::to_array({ Memory, Size });
     inline constexpr auto OffsetFields = std::to_array({ Offset });

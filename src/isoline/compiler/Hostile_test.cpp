@@ -735,10 +735,13 @@ std::vector<WeightProbe> const& weightProbes()
           "arithmetic",
           "local.get 0 local.get 1 i32.add local.get 1 i32.mul local.set 0",
           20'000 },
+        // Each copy's loads come before its store, so that no window of checks (bounds-check elimination's
+        // widening) spans two copies: every copy then compiles alike, the first included.
         { CompileWeightClass::MemoryAccess,
           "loads and stores",
-          "local.get 0 local.get 0 i32.load offset=4 i32.store offset=8 local.get 2 local.get 0 i64.load32_u "
-          "i64.add local.set 2",
+          "local.get 2 local.get 0 i64.load32_u i64.add local.set 2 local.get 0 local.get 0 i32.load "
+          "offset=4 "
+          "i32.store offset=8",
           20'000 },
         { CompileWeightClass::MemoryAccess,
           "chained loads",

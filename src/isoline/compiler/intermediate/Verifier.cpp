@@ -383,7 +383,7 @@ namespace
                 return {};
             auto const memory = immediateOf(instruction, ImmediateField::Memory).value_or(0);
             auto const offset = immediateOf(instruction, ImmediateField::Offset).value_or(0);
-            auto const size = immediateOf(instruction, ImmediateField::Size).value_or(0);
+            auto const size = immediateOf(instruction, ImmediateField::Span).value_or(0);
             if (memory >= _memoryMinimumBytes.size()
                 || !liesWithin(offset, size, _memoryMinimumBytes[memory]))
                 return std::unexpected { VerifierErrorCode::UnguardedAddress };
@@ -421,8 +421,8 @@ namespace
                     reach = immediateOf(instruction, ImmediateField::Offset).value_or(0);
                     break;
             }
-            // What the root checkMemory covered: its `size` bytes past the address it returned.
-            auto const covered = fixedImmediateOf(span->root, ImmediateField::Size);
+            // What the root checkMemory covered: its `span` bytes past the address it returned.
+            auto const covered = fixedImmediateOf(span->root, ImmediateField::Span);
             if (!covered || span->offset > std::numeric_limits<uint64_t>::max() - reach
                 || span->offset + reach > *covered)
                 return unguarded;
