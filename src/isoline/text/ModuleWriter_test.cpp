@@ -801,6 +801,8 @@ TEST_CASE("ModuleWriter.unnameableEntitiesKeepTheNameSectionRaw")
         { "a parameter of no type", named(oneFunction({}), indirect(NameKind::Parameter, 3)) },
         { "a parameter of no tag", named(oneFunction({}), indirect(NameKind::TagParameter, 0)) },
         { "a parameter of an imported tag", named(withImportedTag, indirect(NameKind::TagParameter, 0)) },
+        { "a field, which the reader names from P20 Task 6 on",
+          named(oneFunction({}), indirect(NameKind::Field, 0)) },
     });
     for (auto const& entry: cases)
     {

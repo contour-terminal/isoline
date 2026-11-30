@@ -856,6 +856,13 @@ TEST_CASE("Decoder.implementationLimits")
           == DecodeErrorCode::ImplementationLimitExceeded);
     CHECK_FALSE(errorOf(twoTables, FeatureSet::wasm2(), DecodeLimits { .maxTables = 2 }).has_value());
     CHECK(DecodeLimits {}.maxTables == 100'000);
+    // With GC a recursion group may use up the limit: a type standing alone after it is one past.
+    auto groupThenType = ModuleBuilder {};
+    groupThenType.typeEntry({ 0x4E, 0x02, 0x60, 0x00, 0x00, 0x60, 0x00, 0x00 }).type(FuncType {});
+    CHECK(errorOf(groupThenType.build(), FeatureSet::wasm3(), DecodeLimits { .maxTypes = 2 })
+          == DecodeErrorCode::ImplementationLimitExceeded);
+    CHECK_FALSE(
+        errorOf(groupThenType.build(), FeatureSet::wasm3(), DecodeLimits { .maxTypes = 3 }).has_value());
 }
 
 TEST_CASE("Decoder.localsStayRuns")
@@ -2330,6 +2337,27 @@ TEST_CASE("Decoder.brOnCastFlags")
             CHECK(instruction.type.nullable == row.target);
             CHECK(instruction.type.heap.kind == AbstractHeapType::Struct);
         }
+        // A body that ends before the flags is refused there, as any truncated immediate is.
+        auto const truncated = moduleOf({ 0x01,
+                                          0x04,
+                                          0x01,
+                                          0x60,
+                                          0x00,
+                                          0x00,
+                                          0x03,
+                                          0x02,
+                                          0x01,
+                                          0x00,
+                                          0x0A,
+                                          0x05,
+                                          0x01,
+                                          0x03,
+                                          0x00,
+                                          0xFB,
+                                          opcode });
+        auto const cut = errorOf(truncated, FeatureSet::wasm3());
+        REQUIRE(cut.has_value());
+        CHECK(*cut != DecodeErrorCode::MalformedCastFlags);
         // Any other byte is malformed at the flags, a byte read as is: no LEB128 of 0 or 1 either.
         for (auto const flags: { uint8_t { 0x04 }, uint8_t { 0x80 }, uint8_t { 0xFF } })
         {

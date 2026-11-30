@@ -340,6 +340,18 @@ TEST_CASE("Subtyping.declaredSupertypesAreTransitive")
     CHECK_FALSE(isSubtype(ref(3), ref(0), context));
 }
 
+TEST_CASE("Subtyping.chainPastTheDepthAnswersNo")
+{
+    // A comparison walks at most maxSubtypeDepth supertypes: past them it answers no, which refuses only a
+    // module invalid anyway (checkSubtypeDeclaration()). 0 (sub (struct)); 1 (sub 0); 2 (sub 1).
+    auto const section =
+        TypeSection { { open(StructType {}), open(StructType {}, 0), open(StructType {}, 1) }, 1 };
+    auto const& context = section.context();
+    CHECK(context.isConcreteSubtype(2, 1));
+    CHECK(context.isConcreteSubtype(1, 0));
+    CHECK_FALSE(context.isConcreteSubtype(2, 0));
+}
+
 TEST_CASE("Subtyping.mutableFieldInvariant")
 {
     using enum AbstractHeapType;

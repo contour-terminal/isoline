@@ -2965,6 +2965,12 @@ TEST_CASE("Validator.brOnCastTargetMustBeSubtypeOfSource")
     };
     CHECK(flagged(0x02) == ValidationErrorCode::TypeMismatch);
     CHECK(flagged(0x03) == std::nullopt);
+    // A label of no types has none for the target to take.
+    CHECK(garbageCollectionErrorOf(FuncType {},
+                                   joined({ { 0x02, 0x40, 0xD0, 0x6E },
+                                            gcInstruction(0x18, { 0x03, 0x00, 0x6E, 0x6B }),
+                                            { 0x1A, 0x0B } }))
+          == ValidationErrorCode::TypeMismatch);
 }
 
 TEST_CASE("Validator.brOnCastFailLabelGetsDifferenceType")

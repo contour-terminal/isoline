@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <variant>
 #include <vector>
@@ -112,6 +113,22 @@ constexpr auto PlusHundred = [](uint32_t index) {
 
 } // namespace
 
+TEST_CASE("Types.partitionsTypes")
+{
+    using isoline::binary::partitionsTypes;
+    using isoline::binary::RecursionGroup;
+    auto const partitions = [](std::vector<RecursionGroup> const& groups, std::size_t typeCount) {
+        return partitionsTypes(groups, typeCount);
+    };
+    CHECK(partitions({}, 0));
+    CHECK(partitions({ { .first = 0, .count = 2 }, { .first = 2, .count = 0 }, { .first = 2, .count = 1 } },
+                     3));
+    CHECK_FALSE(partitions({ { .first = 0, .count = 2 } }, 3)); // a type left over
+    CHECK_FALSE(partitions({ { .first = 0, .count = 4 } }, 3)); // past the types
+    CHECK_FALSE(partitions({ { .first = 0, .count = 1 }, { .first = 2, .count = 1 } }, 3)); // a gap
+    CHECK_FALSE(partitions({ { .first = 1, .count = 2 } }, 3));                             // not from 0
+}
+
 TEST_CASE("Types.mapTypeIndicesOfSubType")
 {
     SECTION("supertype")
@@ -121,6 +138,11 @@ TEST_CASE("Types.mapTypeIndicesOfSubType")
         CHECK(mapped.supertype == 103);
         CHECK(mapped.finality == Finality::Open);
         CHECK_FALSE(mapTypeIndices(SubType {}, PlusHundred).supertype.has_value());
+        // A further supertype (multiple supertypes, which validation refuses) is mapped alike.
+        auto const further = mapTypeIndices(
+            SubType { .finality = Finality::Open, .supertype = 3, .furtherSupertypes = { 4, 5 } },
+            PlusHundred);
+        CHECK(further.furtherSupertypes == std::vector<uint32_t> { 104, 105 });
     }
     SECTION("function")
     {
@@ -165,6 +187,8 @@ TEST_CASE("Types.forEachTypeIndexOfSubType")
         return indices;
     };
     CHECK(named(SubType {}).empty());
+    CHECK(named(SubType { .finality = Finality::Open, .supertype = 9, .furtherSupertypes = { 7, 8 } })
+          == std::vector<uint32_t> { 9, 7, 8 });
     CHECK(named(SubType { .finality = Finality::Open,
                           .supertype = 9,
                           .composite = FuncType { .params = { concreteRef(1, Nullable::No), I32 },

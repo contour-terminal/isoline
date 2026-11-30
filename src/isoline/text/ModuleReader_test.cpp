@@ -1181,6 +1181,24 @@ TEST_CASE("ModuleReader.unknownOperator")
     CHECK(readError("(func param)").code == TextErrorCode::UnexpectedToken);
 }
 
+TEST_CASE("ModuleReader.garbageCollectionImmediatesRefusedUntilRead")
+{
+    // The text format reads GC's immediates from P20 Task 6 on: until then, one instruction of each immediate
+    // kind is refused where its immediate starts. ref.test_null's row, HeapTypeNullable, has no text name: the
+    // text spells it ref.test of a nullable type.
+    for (auto const instruction: { "struct.get",
+                                   "array.new_fixed",
+                                   "array.new_data",
+                                   "array.new_elem",
+                                   "array.copy",
+                                   "ref.test",
+                                   "br_on_cast" })
+    {
+        CAPTURE(instruction);
+        CHECK(readError(std::format("(func {} 0 0)", instruction)).code == TextErrorCode::UnexpectedToken);
+    }
+}
+
 TEST_CASE("ModuleReader.v128Shapes")
 {
     auto const module = readModule("(func v128.const i16x8 0 1 2 3 4 5 6 -1 v128.const f32x4 1 -0 inf nan"

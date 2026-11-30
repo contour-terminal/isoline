@@ -94,42 +94,53 @@ namespace
                || isStorageSubtype(super.storage, sub.storage, context);
     }
 
+    /// Whether function type @p sub matches @p super: contravariant params, covariant results.
+    [[nodiscard]] bool functionMatches(binary::FuncType const& sub,
+                                       binary::FuncType const& super,
+                                       ITypeContext const& context) noexcept
+    {
+        auto const below = [&](ValueType const& lower, ValueType const& upper) {
+            return isSubtype(lower, upper, context);
+        };
+        auto const above = [&](ValueType const& upper, ValueType const& lower) {
+            return isSubtype(lower, upper, context);
+        };
+        return std::ranges::equal(sub.params, super.params, above)
+               && std::ranges::equal(sub.results, super.results, below);
+    }
+
+    /// Whether a struct of @p subFields matches one of @p superFields: a prefix of it matches field by field.
+    [[nodiscard]] bool structMatches(std::span<binary::FieldType const> subFields,
+                                     std::span<binary::FieldType const> superFields,
+                                     ITypeContext const& context) noexcept
+    {
+        auto const fieldsMatch = [&](binary::FieldType const& subField, binary::FieldType const& superField) {
+            return fieldMatches(subField, superField, context);
+        };
+        return subFields.size() >= superFields.size()
+               && std::ranges::equal(subFields.first(superFields.size()), superFields, fieldsMatch);
+    }
+
     /// Whether composite type @p sub matches @p super, as valid.ml's match_comptype decides.
     [[nodiscard]] bool compositeMatches(binary::CompositeType const& sub,
                                         binary::CompositeType const& super,
                                         ITypeContext const& context) noexcept
     {
-        auto const fieldsMatch = [&](binary::FieldType const& subField, binary::FieldType const& superField) {
-            return fieldMatches(subField, superField, context);
-        };
         if (binary::compositeKindOf(sub) != binary::compositeKindOf(super))
             return false;
         switch (binary::compositeKindOf(sub))
         {
-            case CompositeKind::Func: {
-                auto const& subFunction = std::get<binary::FuncType>(sub);
-                auto const& superFunction = std::get<binary::FuncType>(super);
-                auto const below = [&](ValueType const& lower, ValueType const& upper) {
-                    return isSubtype(lower, upper, context);
-                };
-                auto const above = [&](ValueType const& upper, ValueType const& lower) {
-                    return isSubtype(lower, upper, context);
-                };
-                return std::ranges::equal(subFunction.params, superFunction.params, above)
-                       && std::ranges::equal(subFunction.results, superFunction.results, below);
-            }
-            case CompositeKind::Struct: {
-                auto const& subFields = std::get<binary::StructType>(sub).fields;
-                auto const& superFields = std::get<binary::StructType>(super).fields;
-                return subFields.size() >= superFields.size()
-                       && std::ranges::equal(
-                           std::span(subFields).first(superFields.size()), superFields, fieldsMatch);
-            }
-            case CompositeKind::Array:
-                return fieldsMatch(std::get<binary::ArrayType>(sub).element,
-                                   std::get<binary::ArrayType>(super).element);
+            case CompositeKind::Func:
+                return functionMatches(
+                    std::get<binary::FuncType>(sub), std::get<binary::FuncType>(super), context);
+            case CompositeKind::Struct:
+                return structMatches(std::get<binary::StructType>(sub).fields,
+                                     std::get<binary::StructType>(super).fields,
+                                     context);
+            case CompositeKind::Array: break; // below the switch, so that every kind is a case
         }
-        return false;
+        return fieldMatches(
+            std::get<binary::ArrayType>(sub).element, std::get<binary::ArrayType>(super).element, context);
     }
 
     /// A module-level error of the type section.

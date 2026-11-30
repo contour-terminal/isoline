@@ -478,7 +478,7 @@ Outcome InstructionReader::readImmediates(Cursor& cursor, NodeId node, Instructi
         case ImmediateKind::TypeData:
         case ImmediateKind::TypeElement:
         case ImmediateKind::TypeType:
-        case ImmediateKind::HeapTypeNullable:
+        case ImmediateKind::HeapTypeNullable: // uncovered(gc-nullable-heap-row)
         case ImmediateKind::HeapTypeNonNull:
         case ImmediateKind::CastBranch:
             // GC's immediates, which the text format reads from P20 Task 6 on: refused where they start.

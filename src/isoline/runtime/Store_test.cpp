@@ -293,6 +293,26 @@ TEST_CASE("Store.findTypeDoesNotIntern")
     CHECK(store.typeCount() == 2);
 }
 
+TEST_CASE("Store.typeContextSeesPendingTypesByIdentityOnly")
+{
+    // Past the interned types, the TypeIds an instantiation hands out first name the pending kinds; a pending
+    // type is a subtype of itself only, as its declared supertypes are not known yet.
+    using isoline::binary::CompositeKind;
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto const interned = store.internType(FuncType {});
+    auto const pending = std::array { CompositeKind::Struct, CompositeKind::Array };
+    auto const context = isoline::runtime::StoreTypeContext { store, pending };
+    auto const first = store.typeCount();
+    CHECK(context.compositeKind(interned) == CompositeKind::Func);
+    CHECK(context.compositeKind(first) == CompositeKind::Struct);
+    CHECK(context.compositeKind(first + 1) == CompositeKind::Array);
+    CHECK(context.isConcreteSubtype(interned, interned));
+    CHECK(context.isConcreteSubtype(first, first));
+    CHECK_FALSE(context.isConcreteSubtype(first + 1, first));
+    CHECK_FALSE(context.isConcreteSubtype(first, interned));
+}
+
 TEST_CASE("Store.typeRoundTrip")
 {
     using isoline::binary::concreteRef;
