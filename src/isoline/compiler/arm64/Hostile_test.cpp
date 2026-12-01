@@ -133,8 +133,8 @@ TEST_CASE("Arm64Hostile.largestBrTable", "[.hostile]")
     // entry its own block from there, every target emitted (a table entry and at least a word each); under
     // SystemV each of the 65'520 targets is a BTI landing pad, which the production verifier checks on every
     // compile (a target without one is refused InternalVerificationFailed). Run at the last label (65'519,
-    // the default's), its neighbour, the first, and 2^32 − 1 (the default), against the reference
-    // interpreter.
+    // the default's), its neighbour, the first, and 2^32 − 1 (the default): on the reference interpreter on
+    // every host, compiled where arm64 code runs.
     constexpr auto Labels = uint32_t { 65'520 };
     auto wat = std::string { "(module (func (param i32) (result i32) block $exit (result i32)" };
     wat.reserve(std::size_t { Labels } * 32);
@@ -155,17 +155,32 @@ TEST_CASE("Arm64Hostile.largestBrTable", "[.hostile]")
             FAIL(isoline::compiler::describe(compiled.error()));
         CHECK((*compiled)->compiled().code.size() > uint64_t { Labels } * 8);
     }
-    if (!hostRuns(Architecture::Arm64))
-        return;
-    auto instance = CompiledInstance::create(module, arm64Config(OperatingSystemAbi::SystemV));
-    REQUIRE(instance.has_value());
-    for (auto const index: { Labels - 1, Labels - 2, 0U, 0xFFFF'FFFFU })
+    // A frame of 65'520 open labels is past HarnessLimits' 4'096 stack values (CallStackExhausted in either
+    // engine): a store sized for them, on every host the reference interpreter's.
+    auto const options =
+        InstanceOptions { .limits = isoline::runtime::StoreLimits {
+                              .maxCallDepth = isoline::execution::testing::HarnessLimits.maxCallDepth,
+                              .maxStackValues = uint64_t { 2 } * Labels,
+                              .maxNestedInvocations =
+                                  isoline::execution::testing::HarnessLimits.maxNestedInvocations } };
+    auto const indices = std::to_array({ Labels - 1, Labels - 2, 0U, 0xFFFF'FFFFU });
+    for (auto const index: indices)
     {
         INFO("index " << index);
         auto const arguments = std::vector<Value> { I32 { index } };
-        auto const outcome = (*instance)->call(0, arguments);
-        CHECK(outcome == runReference(module, 0, arguments).outcome);
-        CHECK(outcome == std::vector<Value> { I32 { std::min(index, Labels - 1) } });
+        auto const reference = runReference(module, 0, arguments, options);
+        INFO("trap " << static_cast<int>(trapOf(reference.outcome).value_or(TrapCode {})));
+        CHECK(reference.outcome == std::vector<Value> { I32 { std::min(index, Labels - 1) } });
+    }
+    if (!hostRuns(Architecture::Arm64))
+        return;
+    auto instance = CompiledInstance::create(module, arm64Config(OperatingSystemAbi::SystemV), options);
+    REQUIRE(instance.has_value());
+    for (auto const index: indices)
+    {
+        INFO("index " << index);
+        auto const arguments = std::vector<Value> { I32 { index } };
+        CHECK((*instance)->call(0, arguments) == std::vector<Value> { I32 { std::min(index, Labels - 1) } });
     }
 }
 
