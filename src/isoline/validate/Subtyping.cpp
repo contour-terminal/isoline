@@ -52,11 +52,15 @@ namespace
         auto const& subRow = heapRow(sub.kind);
         if (subRow.rank == HeapRank::BelowAll)
             return true;
-        auto const topOfHeap = [context](HeapType const& heap) noexcept {
+        // Every concrete heap is read through this one check: a caller without a context names none.
+        auto const types = [context]() noexcept -> ITypeContext const& {
+            ISOLINE_PRECONDITION(context != nullptr);
+            return *context;
+        };
+        auto const topOfHeap = [&types](HeapType const& heap) noexcept {
             if (heap.kind != AbstractHeapType::Concrete)
                 return topOf(heap.kind);
-            ISOLINE_PRECONDITION(context != nullptr);
-            return compositeTopRow(context->compositeKind(heap.typeIndex)).top;
+            return compositeTopRow(types().compositeKind(heap.typeIndex)).top;
         };
         if (heapRow(super.kind).rank == HeapRank::BelowAll || topOfHeap(sub) != topOfHeap(super))
             return false;
@@ -65,8 +69,8 @@ namespace
         if (sub.kind != AbstractHeapType::Concrete)
             return reachesUpward(sub.kind, super.kind);
         if (super.kind == AbstractHeapType::Concrete)
-            return context->isConcreteSubtype(sub.typeIndex, super.typeIndex);
-        return reachesUpward(compositeTopRow(context->compositeKind(sub.typeIndex)).heap, super.kind);
+            return types().isConcreteSubtype(sub.typeIndex, super.typeIndex);
+        return reachesUpward(compositeTopRow(types().compositeKind(sub.typeIndex)).heap, super.kind);
     }
 
     /// Whether @p sub matches @p super, a concrete type index read through @p context (never null when one
