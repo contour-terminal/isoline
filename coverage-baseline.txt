@@ -388,54 +388,10 @@
 # combinations of a broken row no table row is, each refusing at compile time.
 # src/isoline/reference/Simd.hpp's row is gone again: the three-way merge f31c40d0 brought back the row P4 had dropped.
 #
-# P5 Task 9's fix round (the coverage of Tasks 7 and 8, which ran no coverage gate) lowered three branch entries without a
-# covered branch lost:
-# - src/isoline/compiler/intermediate/Verifier.cpp, branches 96.88 to 96.01: Tasks 7 and 8 added the countdown and
-#   memory-stretch rules. Its 18 untaken branch sides, by line:column:
-#   - 103:17, 333:21, 378:21, 718:25: each switch's fall-through past its last case; every enumerator has a case,
-#     and -Wswitch makes a new one without a case a build error.
-#   - 541:13, 798:17, 800:21, 873:17: a Require's failing side (a fixed field present; every block terminated and no
-#     edge into the entry, which the structural pass refuses first).
-#   - 737:29: a storeContext of a context value other than the countdown; checkRow() refuses a store of a read-only
-#     one, and the countdown is the only writable one.
-#   - 838:66: a removed instruction at position 0 of a block's list taken for a parameter's definition; definitions
-#     are recorded for live instructions only.
-#   - 963:25: the span operand of `span && …`, false: a guarded use whose operand has no guard span. checkGuardedUse()
-#     (Verifier.cpp:369) refuses such a use as UnguardedAddress in the earlier pass, so the stretch check never sees
-#     one.
-#   - 122:19: a schema whose fixed fields have no target and whose repeated ones do: no schema has that shape.
-#   - 296:41: a guardAddress operand past the value count, refused as UndefinedValue before any chain is read.
-#   - 310:63, 319:58: a chain resumed from a refused span, and a link short of its offset: a refused link refuses
-#     its function at its own use first, so no later chain starts from it.
-#   - 517:52: a ResultRule::None row with results; the builder gives such a row none.
-#   - 829:17: `second == BaseOfAnything` true: a parameter's first edge already met while its second still says
-#     Anything. A non-parameter's base is BaseOfNothing or a memory index of at most IndexMaximum, never Anything,
-#     and a parameter passes its base on to an edge only after it has left Anything.
-#   Its lines stay at 99.73 %.
-# - src/isoline/runtime/Store.cpp, branches 83.64 to 82.75, and runtime/Store.hpp, 82.75 to 81.25: Task 8's poll-observer
-#   contract adds Store::requireUnobserved() to every writing entry point (ObserverRefusedEntryPoints); its failing side
-#   ends the process, and the Contract.Observer.* cases that take it run in subprocesses, unrecorded.
-# P5 Task 10 lowered one branch entry without a covered branch lost:
-# - src/isoline/compiler/machine/MachineFunction.cpp, branches 77.77 to 77.21: the register allocator's records
-#   (addCallSite(), setMovesBefore(), movesBefore()) add four Requires, whose failing side ends the process; every
-#   other new branch is taken both ways (MachineFunction.movesAndCallSites).
-# P5 Task 10's fix round 1 lowered one branch entry without a covered branch lost:
-# - src/isoline/compiler/registerallocation/LinearScan.cpp, branches 88.70 to 88.64: the eviction now ranks every
-#   holder it meets before the use (holdersNeed()) and resumes per range (holderIn()); their compound conditions
-#   add short-circuit sides no generated function takes (a holder that both leaves at the read and is a window).
-# The rebase onto P4's ffbaab1 lowered one branch entry without a covered branch lost:
-# - src/isoline/runtime/Store.cpp, branches 82.75 to 82.70: MemoryInstance::grow() keeps P5's view checks and P4's tail check
-#   (keepsItsTail()) after a granted grow; its failing side ends the process, which Contract.Store.grownMemoryKeepsItsTail
-#   runs in a subprocess, unrecorded.
-# P5 Task 11's x86_64/ rows. Encoder.hpp's and Registers.hpp's branches are those of the table predicates the compiler
-# evaluates in static_asserts (isWellFormed(), fits(), isAllocationOrderOf()), which Encoder.wellFormedRefusesBrokenRows and
-# Registers.allocationOrderAndConventionsAtRunTime also run: their untaken sides are short-circuit and early-return
-# combinations of a broken row no table row is, each refusing at compile time.
 # P5 Task 13's x86_64/ rows. Selector.hpp's and Instructions.hpp's code is constexpr table derivation, which
 # Selector.emittersSpellTheirRows and Target.constraintTablesRebuildAtRuntime also run at run time; Selector.tableIsComplete
 # runs isSelectionTableComplete() on broken tables. Encoder.cpp, Encoder.hpp, EncodingSamples.cpp and Registers.hpp rise
 # with the selector's rows encoded.
-# src/isoline/reference/Simd.hpp's row is gone again: the three-way merge f31c40d0 brought back the row P4 had dropped.
 #
 # src/isoline/compiler/x86_64/Lowering.cpp's entries were lowered from 99.93 to 99.80 (lines) and 91.68 to 91.51 (branches)
 # when typeOf() moved there from Selector.cpp (P5 Task 14), so that the entry adapters share it: its v128 case and the
@@ -447,45 +403,6 @@
 # stack-query-refused marks, and their branches, are reached only where glibc cannot report the stack. No line or branch
 # a test takes lost its coverage.
 #
-# P5 Task 9's fix round (the coverage of Tasks 7 and 8, which ran no coverage gate) lowered three branch entries without a
-# covered branch lost:
-# - src/isoline/compiler/intermediate/Verifier.cpp, branches 96.88 to 96.01: Tasks 7 and 8 added the countdown and
-#   memory-stretch rules. Its 18 untaken branch sides, by line:column:
-#   - 103:17, 333:21, 378:21, 718:25: each switch's fall-through past its last case; every enumerator has a case,
-#     and -Wswitch makes a new one without a case a build error.
-#   - 541:13, 798:17, 800:21, 873:17: a Require's failing side (a fixed field present; every block terminated and no
-#     edge into the entry, which the structural pass refuses first).
-#   - 737:29: a storeContext of a context value other than the countdown; checkRow() refuses a store of a read-only
-#     one, and the countdown is the only writable one.
-#   - 838:66: a removed instruction at position 0 of a block's list taken for a parameter's definition; definitions
-#     are recorded for live instructions only.
-#   - 963:25: the span operand of `span && …`, false: a guarded use whose operand has no guard span. checkGuardedUse()
-#     (Verifier.cpp:369) refuses such a use as UnguardedAddress in the earlier pass, so the stretch check never sees
-#     one.
-#   - 122:19: a schema whose fixed fields have no target and whose repeated ones do: no schema has that shape.
-#   - 296:41: a guardAddress operand past the value count, refused as UndefinedValue before any chain is read.
-#   - 310:63, 319:58: a chain resumed from a refused span, and a link short of its offset: a refused link refuses
-#     its function at its own use first, so no later chain starts from it.
-#   - 517:52: a ResultRule::None row with results; the builder gives such a row none.
-#   - 829:17: `second == BaseOfAnything` true: a parameter's first edge already met while its second still says
-#     Anything. A non-parameter's base is BaseOfNothing or a memory index of at most IndexMaximum, never Anything,
-#     and a parameter passes its base on to an edge only after it has left Anything.
-#   Its lines stay at 99.73 %.
-# - src/isoline/runtime/Store.cpp, branches 83.64 to 82.75, and runtime/Store.hpp, 82.75 to 81.25: Task 8's poll-observer
-#   contract adds Store::requireUnobserved() to every writing entry point (ObserverRefusedEntryPoints); its failing side
-#   ends the process, and the Contract.Observer.* cases that take it run in subprocesses, unrecorded.
-# P5 Task 10 lowered one branch entry without a covered branch lost:
-# - src/isoline/compiler/machine/MachineFunction.cpp, branches 77.77 to 77.21: the register allocator's records
-#   (addCallSite(), setMovesBefore(), movesBefore()) add four Requires, whose failing side ends the process; every
-#   other new branch is taken both ways (MachineFunction.movesAndCallSites).
-# P5 Task 10's fix round 1 lowered one branch entry without a covered branch lost:
-# - src/isoline/compiler/registerallocation/LinearScan.cpp, branches 88.70 to 88.64: the eviction now ranks every
-#   holder it meets before the use (holdersNeed()) and resumes per range (holderIn()); their compound conditions
-#   add short-circuit sides no generated function takes (a holder that both leaves at the read and is a window).
-# The rebase onto P4's ffbaab1 lowered one branch entry without a covered branch lost:
-# - src/isoline/runtime/Store.cpp, branches 82.75 to 82.70: MemoryInstance::grow() keeps P5's view checks and P4's tail check
-#   (keepsItsTail()) after a granted grow; its failing side ends the process, which Contract.Store.grownMemoryKeepsItsTail
-#   runs in a subprocess, unrecorded.
 # P5 Task 15 lowered one branch entry without a covered branch lost:
 # - src/isoline/runtime/Store.cpp, branches 82.70 to 82.50: ~InvocationScope() Requires the budget Settled; its failing
 #   side ends the process, which Contract.Store.invocationEndsSettled runs in a subprocess, unrecorded.
@@ -498,15 +415,6 @@
 # - src/isoline/execution/CompiledModuleCode.cpp, branches 66.66 to 65.62: make() Requires every entry past the leading pad
 #   (compiler::LeadingPadBytes); the failing sides of its conditions are a broken compiler's, which no compiled module takes,
 #   as every Require's failing side is.
-# P5 Task 11's x86_64/ rows. Encoder.hpp's and Registers.hpp's branches are those of the table predicates the compiler
-# evaluates in static_asserts (isWellFormed(), fits(), isAllocationOrderOf()), which Encoder.wellFormedRefusesBrokenRows and
-# Registers.allocationOrderAndConventionsAtRunTime also run: their untaken sides are short-circuit and early-return
-# combinations of a broken row no table row is, each refusing at compile time.
-# P5 Task 13's x86_64/ rows. Selector.hpp's and Instructions.hpp's code is constexpr table derivation, which
-# Selector.emittersSpellTheirRows and Target.constraintTablesRebuildAtRuntime also run at run time; Selector.tableIsComplete
-# runs isSelectionTableComplete() on broken tables. Encoder.cpp, Encoder.hpp, EncodingSamples.cpp and Registers.hpp rise
-# with the selector's rows encoded.
-# src/isoline/reference/Simd.hpp's row is gone again: the three-way merge f31c40d0 brought back the row P4 had dropped.
 #
 # src/isoline/compiler/x86_64/EncodingSamples.cpp (branches 97.77 to 97.40) was lowered when its text rendering moved to
 # InstructionText.cpp, which the disassembler shares (P5 Task 18b): the file kept its two uncovered branches (a stride
