@@ -50,6 +50,13 @@ ThreadPreparation::ThreadPreparation(std::unique_ptr<IThreadResource> resource) 
 
 std::expected<Module, LoadError> Engine::load(std::span<std::byte const> bytes) const noexcept
 {
+    auto const cancellation = LoadCancellation {};
+    return load(bytes, cancellation);
+}
+
+std::expected<Module, LoadError> Engine::load(std::span<std::byte const> bytes,
+                                              LoadCancellation const& cancellation) const noexcept
+{
     if (bytes.size() > _config.load.maxModuleBytes)
         return std::unexpected { LoadError {
             ModuleTooLarge { .bytes = bytes.size(), .limit = _config.load.maxModuleBytes } } };
@@ -63,9 +70,9 @@ std::expected<Module, LoadError> Engine::load(std::span<std::byte const> bytes) 
                 return std::visit([](auto alternative) { return LoadError { std::move(alternative) }; },
                                   std::move(error));
             })
-            .and_then([this](std::shared_ptr<validate::ValidatedModule const> validated) {
+            .and_then([&](std::shared_ptr<validate::ValidatedModule const> validated) {
                 return engines::rowOf(_config.engine)
-                    ->code(*validated, _config)
+                    ->code(*validated, _config, cancellation)
                     .transform([&](std::shared_ptr<runtime::ModuleCode const> code) {
                         return Module {
                             Module::Key {}, std::move(validated), _config.identity(), std::move(code)

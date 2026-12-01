@@ -143,6 +143,7 @@ using isoline::api::Limits;
 using isoline::api::Linkage;
 using isoline::api::LinkError;
 using isoline::api::LinkErrorCode;
+using isoline::api::LoadCancellation;
 using isoline::api::LoadError;
 using isoline::api::LoadLimits;
 using isoline::api::makeHostFunction;

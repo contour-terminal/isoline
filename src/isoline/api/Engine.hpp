@@ -225,6 +225,18 @@ class Engine
     ///         one a feature would.
     [[nodiscard]] std::expected<Module, LoadError> load(std::span<std::byte const> bytes) const noexcept;
 
+    /// load(), which another thread may cancel through @p cancellation: the compiled engine's compile polls
+    /// it, at least every 65'536 instructions of a function's work and once per function, so that a cancel()
+    /// ends the load within a bounded amount of work (docs/compiler.md, "Cancelling a compile"). A load
+    /// cancelled before or while it compiles is refused CompileRefused, its error's code
+    /// CompileErrorCode::Cancelled; one that finished compiling first returns its module. The interpreters'
+    /// loads, linear in the module's size, do not poll it.
+    /// @param bytes The module's bytes, from the magic number on; not referenced after the call.
+    /// @param cancellation What cancels it; outlives the call.
+    /// @return As load().
+    [[nodiscard]] std::expected<Module, LoadError> load(std::span<std::byte const> bytes,
+                                                        LoadCancellation const& cancellation) const noexcept;
+
     /// Makes the calling thread ready to run guest code of this engine. A thread calls it before its
     /// first call into guest code and keeps the token while it runs any.
     ///

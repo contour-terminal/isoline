@@ -453,7 +453,8 @@ namespace
             auto const imports = resolveImports(module->module());
             if (!imports)
                 return std::unexpected { imports.error() };
-            auto code = _engine.row->code(*module, _config);
+            auto const cancellation = compiler::CompileCancellation {};
+            auto code = _engine.row->code(*module, _config, cancellation);
             if (!code)
             {
                 // The compiler refuses a feature it defers by use (P5 Decision "Scope of the compiled

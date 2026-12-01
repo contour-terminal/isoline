@@ -115,13 +115,13 @@ namespace
     [[nodiscard]] CodeOutcome compileFor(validate::ValidatedModule const& module,
                                          EngineConfig const& config,
                                          compiler::machine::ITarget const& target,
-                                         std::shared_ptr<execution::IProfilerSink> const& profiler)
+                                         std::shared_ptr<execution::IProfilerSink> const& profiler,
+                                         compiler::CompileCancellation const& cancellation)
     {
         auto arena =
             config.loweringMemory != nullptr
                 ? runtime::CountingArena { config.load.maxCompileBytes, config.loweringMemory }
                 : runtime::CountingArena { config.load.maxCompileBytes, *std::pmr::new_delete_resource() };
-        auto const cancellation = compiler::CompileCancellation {};
         auto const compiler = compiler::Compiler {
             compiler::CompileConfig { target.description(), config.mode, config.spectre, config.compile },
             target,
@@ -150,7 +150,8 @@ namespace
     /// host's target made from its row (TargetRefused where the backend refuses the description), then
     /// compileFor().
     [[nodiscard]] CodeOutcome compiledCode(validate::ValidatedModule const& module,
-                                           EngineConfig const& config)
+                                           EngineConfig const& config,
+                                           compiler::CompileCancellation const& cancellation)
     {
         auto const hostProbe = execution::HostCpuFeatureProbe {};
         auto const& probe = config.cpuProbe != nullptr ? *config.cpuProbe : hostProbe;
@@ -165,7 +166,7 @@ namespace
                 // The profiler's sink first: a host without one refuses before the compile, not after it.
                 return profilerSinkOf(config).and_then(
                     [&](std::shared_ptr<execution::IProfilerSink> const& profiler) {
-                        return compileFor(module, config, *target, profiler);
+                        return compileFor(module, config, *target, profiler, cancellation);
                     });
             });
     }
@@ -200,7 +201,10 @@ namespace
           .dispatchRows = runtime::DispatchRows::Omitted,
           .admits = [](EngineConfig const& /*config*/) { return true; },
           .code = [](validate::ValidatedModule const& /*module*/,
-                     EngineConfig const& /*config*/) -> CodeOutcome { return nullptr; },
+                     EngineConfig const& /*config*/,
+                     compiler::CompileCancellation const& /*cancellation*/) -> CodeOutcome {
+              return nullptr;
+          },
           .executor = [](ExecutorRequest const& /*request*/) -> ExecutorOutcome {
               return std::make_unique<reference::ReferenceInterpreter>();
           },
@@ -212,7 +216,9 @@ namespace
           .dispatchRows = runtime::DispatchRows::Omitted,
           // An engine that lowers for its dispatch runs with it too, which this build must have compiled.
           .admits = [](EngineConfig const& config) { return interpreter::isAvailable(config.dispatch); },
-          .code = [](validate::ValidatedModule const& module, EngineConfig const& config) -> CodeOutcome {
+          .code = [](validate::ValidatedModule const& module,
+                     EngineConfig const& config,
+                     compiler::CompileCancellation const& /*cancellation*/) -> CodeOutcome {
               return interpreter::lower(
                          module,
                          interpreter::LoweringConfig { .mode = config.mode, .dispatch = config.dispatch },

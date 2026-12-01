@@ -67,9 +67,11 @@ struct EngineRow
     /// Whether an Engine may be constructed of @p config, whose engine is the row's: what Engine's
     /// constructor checks of it beyond the feature set's closure.
     bool (*admits)(EngineConfig const& config);
-    /// The code the engine runs @p module with, made under @p config; null for an engine that runs the
-    /// validated module itself.
-    CodeOutcome (*code)(validate::ValidatedModule const& module, EngineConfig const& config);
+    /// The code the engine runs @p module with, made under @p config, a compile polling @p cancellation;
+    /// null for an engine that runs the validated module itself.
+    CodeOutcome (*code)(validate::ValidatedModule const& module,
+                        EngineConfig const& config,
+                        compiler::CompileCancellation const& cancellation);
     /// An executor of the engine for one store.
     ExecutorOutcome (*executor)(ExecutorRequest const& request);
     /// The native stack a thread must have left to run a store of @p limits under @p config: what

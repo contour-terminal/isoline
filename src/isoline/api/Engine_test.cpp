@@ -608,6 +608,27 @@ class CountingCodeMemory final: public isoline::api::ICodeMemory
 
 } // namespace
 
+TEST_CASE("Engine.loadTakesACancellation")
+{
+    // A load whose cancellation was cancelled compiles nothing on the compiled engine: CompileRefused,
+    // Cancelled. The interpreters' loads do not poll it; one not cancelled loads as load() does.
+    auto cancelled = isoline::api::LoadCancellation {};
+    cancelled.cancel();
+    auto const running = isoline::api::LoadCancellation {};
+    auto const compiledEngine = Engine { compiledConfig() };
+    if (hostRunsCompiledCode())
+    {
+        auto const refused = compiledEngine.load(addModuleBytes(), cancelled);
+        REQUIRE_FALSE(refused.has_value());
+        auto const* const compileRefused = std::get_if<isoline::api::CompileRefused>(&refused.error());
+        REQUIRE(compileRefused != nullptr);
+        CHECK(compileRefused->error.code == isoline::api::CompileErrorCode::Cancelled);
+        CHECK(compiledEngine.load(addModuleBytes(), running).has_value());
+    }
+    auto const interpreter = Engine { EngineConfig {} };
+    CHECK(interpreter.load(addModuleBytes(), cancelled).has_value());
+}
+
 TEST_CASE("Engine.compiledLoadsAndRuns")
 {
     auto const engine = Engine { compiledConfig() };

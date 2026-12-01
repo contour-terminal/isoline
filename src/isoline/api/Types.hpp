@@ -119,6 +119,9 @@ using interpreter::isAvailable;
 // --- The compiled engine (EngineConfig::cpuFeatures, ::compile, ::spectre, ::codeMemory, ::cpuProbe,
 // ::stackBounds, ::nativeStackBytes) ---
 using compiler::compiledFeatures;
+/// What an embedder cancels a load with (Engine::load()): cancel() from any thread stops the compile at its
+/// next poll, and the load is refused CompileRefused with CompileErrorCode::Cancelled.
+using LoadCancellation = compiler::CompileCancellation;
 using compiler::CompileError;
 using compiler::CompileErrorCode;
 using compiler::CompileLimits;
