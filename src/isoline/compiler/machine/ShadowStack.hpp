@@ -66,15 +66,20 @@ inline constexpr auto IntelCetSave = std::to_array<std::string_view>({
     "mov qword ptr [rsp], rax",
 });
 
-/// x86-64's unwind, once rsp is entryStackPointer again: nothing for a 0 slot or a balanced shadow stack;
-/// otherwise the entries above the saved pointer, (saved − current) / 8, popped by incsspq at most 255 at a
-/// time (it takes its count's low byte). incsspq faults where shadow stacks are off, which the 0 slot
-/// excludes.
+/// x86-64's unwind, once rsp is entryStackPointer again: nothing for a 0 slot, a 0 current pointer or a
+/// balanced shadow stack; otherwise the entries above the saved pointer, (saved − current) / 8, popped by
+/// incsspq at most 255 at a time (it takes its count's low byte). incsspq faults where shadow stacks are off:
+/// the 0 slot excludes a process that never had them, and the 0 current pointer one that turned them off
+/// after the save (glibc's permissive mode, on a dlopen of an unmarked object inside a host call), where
+/// rdsspq is a no-op and would leave rcx as it was.
 inline constexpr auto IntelCetUnwind = std::to_array<std::string_view>({
     "mov rax, qword ptr [rsp]",
     "test rax, rax",
     "je .done",
+    "xor ecx, ecx",
     "rdsspq rcx",
+    "test rcx, rcx",
+    "je .done",
     "sub rax, rcx",
     "shr rax, 3",
     "je .done",
