@@ -224,7 +224,7 @@ struct ModuleSource
 struct ThreadCommand
 {
     /// The thread's name, as a later Wait names it; nullopt for an unnamed one, which only a Wait that names
-    /// none joins (the latest unnamed thread).
+    /// none can join: such a Wait joins the latest thread its agent started, named or not.
     std::optional<std::string> name;
     /// The named modules of the script it shares (`(shared (module $M))`): the thread may use them by name,
     /// as its own; it sees no other module, definition or registration of the script.
@@ -247,8 +247,8 @@ struct Command
     ModuleSource source;
 
     /// Module, ModuleDefinition and ModuleInstance: the name it is given, if any. Register: the
-    /// module to register; the current one if empty. Wait: the thread to join; the latest unnamed one if
-    /// empty.
+    /// module to register; the current one if empty. Wait: the thread to join; if empty, the latest thread
+    /// its agent started, named or not.
     std::optional<std::string> name;
 
     /// ModuleInstance: the name of the ModuleDefinition to instantiate.

@@ -2,12 +2,20 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
+#include <csignal>
 #include <cstddef>
+#include <cstdlib>
+#include <functional>
+#include <future>
+#include <iostream>
 #include <mutex>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include "Oracle.hpp"
@@ -23,6 +31,7 @@ using isoline::spectest::Command;
 using isoline::spectest::IAgentObserver;
 using isoline::spectest::NoAgentObserver;
 using isoline::spectest::Oracle;
+using isoline::spectest::OracleEntry;
 using isoline::spectest::parseWast;
 using isoline::spectest::ScriptOptions;
 using isoline::spectest::ScriptRunner;
@@ -46,20 +55,23 @@ struct Ran
     std::string output;
 };
 
-/// Runs @p script, under every feature Isoline knows, on the reference engine.
+/// Runs @p script, under every feature Isoline knows, on the reference engine, against @p oracle (one
+/// without entries when it counts no command).
 Ran run(std::string_view script,
         IAgentObserver& observer,
-        std::chrono::milliseconds waitDeadline = isoline::spectest::DefaultWaitDeadline)
+        std::chrono::milliseconds waitDeadline = isoline::spectest::DefaultWaitDeadline,
+        Oracle oracle = {})
 {
     auto const commands = commandsOf(script);
+    if (oracle.commands == 0)
+        oracle.commands = commands.size();
     auto output = std::ostringstream {};
     auto const runner = ScriptRunner {
         ScriptOptions { .features = FeatureSet::all(), .engine = {}, .waitDeadline = waitDeadline },
         output,
         observer
     };
-    auto verdicts =
-        runner.run(commands, Oracle { .commands = commands.size(), .entries = {} }, "script.wast");
+    auto verdicts = runner.run(commands, oracle, "script.wast");
     return Ran { .verdicts = std::move(verdicts), .output = output.str() };
 }
 
@@ -97,6 +109,61 @@ class RecordingObserver final: public IAgentObserver
   private:
     mutable std::mutex _mutex;
     std::vector<FinishedAgent> _finished;
+};
+
+/// Throws on every thread's agent as it finishes, as a broken harness would.
+class ThrowingObserver final: public IAgentObserver
+{
+  public:
+    /// @param raise Throws what the observer throws.
+    explicit ThrowingObserver(std::function<void()> raise): _raise { std::move(raise) } {}
+
+    void agentFinished(std::optional<std::size_t> thread, isoline::runtime::Store const& /*store*/) override
+    {
+        if (thread)
+            _raise();
+    }
+
+  private:
+    std::function<void()> _raise;
+};
+
+/// Holds one thread's agent as it finishes, for a while: a thread that ends late, but by its deadline.
+class SlowObserver final: public IAgentObserver
+{
+  public:
+    /// @param slow The ordinal of the Thread command whose agent is held.
+    /// @param delay How long it is held.
+    SlowObserver(std::size_t slow, std::chrono::milliseconds delay): _slow { slow }, _delay { delay } {}
+
+    void agentFinished(std::optional<std::size_t> thread, isoline::runtime::Store const& /*store*/) override
+    {
+        if (thread == _slow)
+            std::this_thread::sleep_for(_delay);
+    }
+
+  private:
+    std::size_t _slow;
+    std::chrono::milliseconds _delay;
+};
+
+/// What a harness may throw that is no exception type.
+struct NotAnException
+{
+};
+
+/// Blocks every thread's agent as it finishes, past any interrupt: a thread stuck where no poll reaches it.
+class StuckObserver final: public IAgentObserver
+{
+  public:
+    void agentFinished(std::optional<std::size_t> thread, isoline::runtime::Store const& /*store*/) override
+    {
+        if (thread)
+            _never.get_future().wait();
+    }
+
+  private:
+    std::promise<void> _never;
 };
 } // namespace
 
@@ -186,17 +253,52 @@ TEST_CASE("ScriptRunner.waitJoinsWithDeadline", "[threading]")
     CHECK(elapsed >= std::chrono::milliseconds { 200 });
     CHECK(elapsed < std::chrono::seconds { 20 });
 
-    // A thread never waited for is joined, within the deadline, when its parent's commands end.
+    // Threads never waited for are joined when their parent's commands end, by one deadline for all of them:
+    // both spins trap one deadline after the commands end, not one each.
+    constexpr auto Deadline = std::chrono::milliseconds { 300 };
+    auto const unwaitedStarted = std::chrono::steady_clock::now();
     auto const unwaited = run("(thread $Spins\n"
+                              "  (module (func (export \"spin\") (loop (br 0))))\n"
+                              "  (invoke \"spin\"))\n"
+                              "(thread $AlsoSpins\n"
                               "  (module (func (export \"spin\") (loop (br 0))))\n"
                               "  (invoke \"spin\"))\n",
                               observer,
-                              std::chrono::milliseconds { 100 });
+                              Deadline);
+    auto const unwaitedElapsed = std::chrono::steady_clock::now() - unwaitedStarted;
     INFO(unwaited.output);
-    CHECK(unwaited.verdicts == std::vector { F, P, F });
+    CHECK(unwaited.verdicts == std::vector { F, P, F, F, P, F });
     CHECK(unwaited.output.contains(
-        "script.wast:1: the thread did not end within 100 ms, and was interrupted (never "
+        "script.wast:1: the thread did not end within 300 ms, and was interrupted (never "
         "waited for, joined at the end of its parent's commands)"));
+    CHECK(
+        unwaited.output.contains("script.wast:4: the thread did not end within 300 ms, and was interrupted"));
+    CHECK(unwaitedElapsed >= Deadline);
+    CHECK(unwaitedElapsed < 2 * Deadline);
+}
+
+TEST_CASE("ScriptRunner.unwaitedThreadsShareOneDeadline", "[threading]")
+{
+    // The threads joined at the end of their parent's commands share one deadline: the spin is interrupted
+    // one deadline after the commands end, though the thread joined before it took most of that deadline to
+    // end.
+    constexpr auto Deadline = std::chrono::milliseconds { 400 };
+    auto observer = SlowObserver { 0, std::chrono::milliseconds { 300 } };
+    auto const started = std::chrono::steady_clock::now();
+    auto const ran = run("(thread $Slow (module))\n"
+                         "(thread $Spins\n"
+                         "  (module (func (export \"spin\") (loop (br 0))))\n"
+                         "  (invoke \"spin\"))\n",
+                         observer,
+                         Deadline);
+    auto const elapsed = std::chrono::steady_clock::now() - started;
+    INFO(ran.output);
+    constexpr auto P = Verdict::Passed;
+    constexpr auto F = Verdict::Failed;
+    CHECK(ran.verdicts == std::vector { P, P, F, P, F });
+    CHECK(ran.output.contains("script.wast:2: the thread did not end within 400 ms, and was interrupted"));
+    CHECK(elapsed >= Deadline);
+    CHECK(elapsed < Deadline * 3 / 2);
 }
 
 TEST_CASE("ScriptRunner.nestedThreadsAreInterruptedWithTheirParent", "[threading]")
@@ -238,4 +340,98 @@ TEST_CASE("ScriptRunner.runsEveryCommandOnce")
                          "(assert_return (invoke \"add\" (i32.const 1) (i32.const 2)) (i32.const 4))\n");
     CHECK(ran.verdicts == std::vector { Verdict::Passed, Verdict::Passed, Verdict::Failed });
     CHECK(ran.output == "script.wast:4: 'add': expected i32:4, got i32:3\n");
+}
+
+TEST_CASE("ScriptRunner.loadsUnrunnableModulesOnly")
+{
+    // A module the oracle records as unrunnable is decoded and typed, and must be refused as an unsupported
+    // proposal; it is never instantiated, so a module that validates, or fails otherwise, fails the command.
+    auto oracle = Oracle { .commands = 4, .entries = {} };
+    for (auto const ordinal: { std::size_t { 0 }, std::size_t { 1 }, std::size_t { 2 } })
+        oracle.entries.emplace(ordinal, OracleEntry { ordinal, ordinal + 1 }).first->second.unrunnable =
+            "threads: runs from P21 Task 9";
+    auto observer = NoAgentObserver {};
+    auto const ran = run("(module (memory 1 1 shared))\n"
+                         "(module (func (export \"f\")))\n"
+                         "(module (memory 1 shared))\n"
+                         "(module (memory 1 1 shared))\n",
+                         observer,
+                         isoline::spectest::DefaultWaitDeadline,
+                         oracle);
+    INFO(ran.output);
+    constexpr auto P = Verdict::Passed;
+    constexpr auto F = Verdict::Failed;
+    // Run as a module, the last one is refused as the proposal it needs.
+    CHECK(ran.verdicts == std::vector { P, F, F, F });
+    CHECK(ran.output.contains("script.wast:2: expected a module loaded only to be refused as an unsupported "
+                              "proposal, but it validates"));
+    CHECK(ran.output.contains("script.wast:3: expected a module loaded only to be refused as an unsupported "
+                              "proposal, got validate failure 'shared memory must have maximum'"));
+    CHECK(ran.output.contains("script.wast:4: unexpected failure: unsupported proposal"));
+}
+
+TEST_CASE("ScriptRunner.harnessExceptionsCrossThePromise", "[threading]")
+{
+    // An exception the harness throws on a thread ends it, and fails the Wait that joins it with its text;
+    // one of no exception type fails it too, and the run goes on.
+    auto standard = ThrowingObserver { [] { throw std::runtime_error { "the observer broke" }; } };
+    auto const ran = run("(thread $T (module))\n(wait $T)\n(module)\n", standard);
+    INFO(ran.output);
+    constexpr auto P = Verdict::Passed;
+    constexpr auto F = Verdict::Failed;
+    CHECK(ran.verdicts == std::vector { P, P, F, P });
+    CHECK(ran.output == "script.wast:2: the thread ended: the observer broke\n");
+    auto other = ThrowingObserver { [] { throw NotAnException {}; } };
+    auto const unknown = run("(thread $T (module))\n(wait $T)\n(module)\n", other);
+    INFO(unknown.output);
+    CHECK(unknown.verdicts == std::vector { P, P, F, P });
+    CHECK(unknown.output == "script.wast:2: the thread ended: an exception of an unknown type\n");
+}
+
+TEST_CASE("ScriptRunner.importsFromASharedModuleNeedTask7", "[threading]")
+{
+    // A thread's import from a module another agent shares names the task that brings shared memories to the
+    // stores, whatever it imports.
+    auto const ran = run("(module $M)\n"
+                         "(thread $T (shared (module $M))\n"
+                         "  (register \"m\" $M)\n"
+                         "  (module (import \"m\" \"f\" (func))))\n"
+                         "(wait $T)\n");
+    INFO(ran.output);
+    constexpr auto P = Verdict::Passed;
+    constexpr auto F = Verdict::Failed;
+    CHECK(ran.verdicts == std::vector { P, P, P, F, P });
+    CHECK(ran.output
+          == "script.wast:4: importing 'f' from another agent's store needs the shared-memory "
+             "runtime (P21 Task 7)\n");
+}
+
+namespace
+{
+/// Ends the process normally on SIGABRT: CTest fails a test that dies of a signal whatever its output, so the
+/// abort the case expects becomes an exit, and its output decides (tests/spec/CMakeLists.txt).
+extern "C" void exitOnAbort(int /*signal*/)
+{
+    std::_Exit(EXIT_SUCCESS);
+}
+} // namespace
+
+TEST_CASE("ScriptRunner.abortsOverAThreadStuckPastItsInterrupt", "[.abandon]")
+{
+    // A thread that does not end once interrupted is stuck where no poll reaches it, here its observer; it
+    // references the run, so it is never detached: the run reports it and aborts, one deadline and one grace
+    // after the Wait began. Run apart, as its own CTest test, which judges it by the report (and fails on the
+    // line below, which only a run that returned prints).
+    std::signal(SIGABRT, exitOnAbort);
+    auto const commands = commandsOf("(thread $T (module))\n(wait $T)\n");
+    auto observer = StuckObserver {};
+    auto const runner = ScriptRunner { ScriptOptions { .features = FeatureSet::all(),
+                                                       .engine = {},
+                                                       .waitDeadline = std::chrono::milliseconds { 100 },
+                                                       .interruptGrace = std::chrono::milliseconds { 200 } },
+                                       std::cerr,
+                                       observer };
+    auto const verdicts =
+        runner.run(commands, Oracle { .commands = commands.size(), .entries = {} }, "stuck.wast");
+    FAIL("the run returned over a stuck thread, with " << verdicts.size() << " verdicts");
 }
