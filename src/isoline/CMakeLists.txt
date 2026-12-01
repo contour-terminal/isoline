@@ -326,6 +326,7 @@ isoline_apply_target_policy(isoline_core)
 isoline_apply_language_features(isoline_core)
 
 add_subdirectory(numerics)
+add_subdirectory(compiler)
 add_subdirectory(interpreter)
 add_subdirectory(text)
 add_subdirectory(cli)
@@ -339,7 +340,7 @@ isoline_add_module(
     SOURCE isoline.cppm
     NAMESPACES isoline isoline::api isoline::api::engines isoline::config
     INTERNAL_NAMESPACES isoline::binary isoline::runtime isoline::validate isoline::interpreter isoline::reference
-                        isoline::numerics isoline::meta
+                        isoline::compiler isoline::numerics isoline::meta
     # isoline/Contracts.hpp's: the declarations of the set spell their contracts through them. And
     # isoline/interpreter/DispatchAvailability.hpp's: the spelling of the tail calls the probe row passed with,
     # of the operation bodies' forced inlining where the front end has it, and of the threaded dispatch's
