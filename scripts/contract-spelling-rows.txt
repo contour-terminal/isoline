@@ -97,7 +97,7 @@ compiler/x86_64/Selector.cpp | FunctionSelection::bind | 1 | a throwing interfac
 compiler/x86_64/Selector.cpp | FunctionSelection::emitEntry | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::foldedLoadAt | 1 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::compareFolded | 2 | a throwing interface
-compiler/x86_64/Selector.cpp | FunctionSelection::emitArithmetic | 2 | calls a function that may throw
+compiler/x86_64/Selector.cpp | FunctionSelection::emitArithmetic | 3 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitMemory | 4 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitState | 2 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitControl | 4 | allocates (std::bad_alloc reaches the P17 boundary)

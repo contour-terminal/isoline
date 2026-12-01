@@ -45,6 +45,7 @@ enum class Field : uint8_t
     Immediate,      ///< The immediate field.
     Relative,       ///< A rel32 to a label.
     Condition,      ///< A condition code, added to the opcode's last byte.
+    VexRegister,    ///< VEX.vvvv, inverted: a general register (BMI1's andn's inverted operand).
 };
 
 /// Where a form places its explicit operands: the Form column of Encodings.def.
@@ -62,10 +63,11 @@ enum class Form : uint8_t
     ConditionRelative,       ///< A condition code, a rel32 (jcc).
     ConditionRegisterModRm,  ///< A condition code, ModRM.reg, ModRM.rm (cmovcc).
     ConditionModRm,          ///< A condition code, ModRM.rm (setcc).
+    RegisterVexModRm,        ///< ModRM.reg, VEX.vvvv, ModRM.rm (Intel's RVM: andn).
 };
 
 /// The last Form enumerator.
-inline constexpr auto LastForm = Form::ConditionModRm;
+inline constexpr auto LastForm = Form::RegisterVexModRm;
 
 /// The most explicit operands an instruction form has.
 inline constexpr auto MaximumExplicitOperands = std::size_t { 3 };
@@ -98,6 +100,9 @@ inline constexpr auto FormTable = std::to_array<FormRow>({
       .fields = { Field::Condition, Field::ModRmReg, Field::ModRmRm },
       .count = 3 },
     { .form = Form::ConditionModRm, .fields = { Field::Condition, Field::ModRmRm }, .count = 2 },
+    { .form = Form::RegisterVexModRm,
+      .fields = { Field::ModRmReg, Field::VexRegister, Field::ModRmRm },
+      .count = 3 },
 });
 
 static_assert(
@@ -109,7 +114,7 @@ static_assert(
                 return false;
             ++index;
         }
-        return index == static_cast<std::size_t>(Form::ConditionModRm) + 1;
+        return index == static_cast<std::size_t>(LastForm) + 1;
     }(),
     "FormTable must hold one row per Form, at the index of its enumerator");
 
@@ -128,17 +133,19 @@ enum class Prefix : uint8_t
     HexF2,     ///< 0xF2: SSE's scalar-double prefix.
     HexF3,     ///< 0xF3: SSE's scalar-single prefix, and lzcnt's, tzcnt's and popcnt's.
     VexF20F3A, ///< A three-byte VEX of the implied F2 and the 0F 3A opcode map (BMI2's rorx).
+    Vex0F38,   ///< A three-byte VEX of no implied prefix and the 0F 38 opcode map (BMI1's andn).
 };
 
 /// The last Prefix enumerator.
-inline constexpr auto LastPrefix = Prefix::VexF20F3A;
+inline constexpr auto LastPrefix = Prefix::Vex0F38;
 
 /// What a Prefix is made of.
 enum class PrefixKind : uint8_t
 {
     None,   ///< Nothing.
     Legacy, ///< One legacy byte before REX.
-    Vex,    ///< A three-byte VEX (C4) in place of REX and the escape bytes; vvvv unused, L = 0.
+    Vex,    ///< A three-byte VEX (C4) in place of REX and the escape bytes; L = 0, vvvv a VexRegister field's
+            ///< register or unused (1111).
 };
 
 /// One Prefix: its bytes, or its VEX fields.
@@ -158,6 +165,7 @@ inline constexpr auto PrefixTable = std::to_array<PrefixRow>({
     { .prefix = Prefix::HexF2, .kind = PrefixKind::Legacy, .legacy = 0xf2 },
     { .prefix = Prefix::HexF3, .kind = PrefixKind::Legacy, .legacy = 0xf3 },
     { .prefix = Prefix::VexF20F3A, .kind = PrefixKind::Vex, .vexPp = 3, .vexMap = 3 },
+    { .prefix = Prefix::Vex0F38, .kind = PrefixKind::Vex, .vexPp = 0, .vexMap = 2 },
 });
 
 static_assert(
@@ -166,7 +174,7 @@ static_assert(
         for (auto const& row: PrefixTable)
             if (static_cast<std::size_t>(row.prefix) != index++)
                 return false;
-        return index == static_cast<std::size_t>(Prefix::VexF20F3A) + 1;
+        return index == static_cast<std::size_t>(LastPrefix) + 1;
     }(),
     "PrefixTable must hold one row per Prefix, at the index of its enumerator");
 
@@ -456,6 +464,7 @@ inline constexpr auto LastMnemonic = static_cast<Mnemonic>(MnemonicCount - 1);
                    && immediateWidthOf(kind) != Immediate::Relative32;
         case Field::Relative: return kind == OperandKind::Label;
         case Field::Condition: return kind == OperandKind::Condition;
+        case Field::VexRegister: return kind == OperandKind::General32 || kind == OperandKind::General64;
     }
     return false; // uncovered(field-without-case)
 }
@@ -479,6 +488,8 @@ inline constexpr auto LastMnemonic = static_cast<Mnemonic>(MnemonicCount - 1);
         {
             auto const field = form.fields[index];
             if (slot.placement != Placement::Explicit || slot.fixed.has_value() || !fits(field, slot.kind))
+                return false;
+            if (field == Field::VexRegister && prefixRow(row.prefix).kind != PrefixKind::Vex)
                 return false;
             hasRegisterField = hasRegisterField || field == Field::ModRmReg;
             hasRmField = hasRmField || field == Field::ModRmRm;

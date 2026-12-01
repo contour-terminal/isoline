@@ -143,6 +143,10 @@ ISOLINE_ENCODING(Ror32RI8, ModRmImmediate, None, W0, (0xc1), Digit1, Bits8, (use
 // is not copied first; a VEX prefix, the opcode in the 0F 3A map.
 ISOLINE_ENCODING(Rorx64RRI, RegisterModRmImmediate, VexF20F3A, W1, (0xf0), Register, Bits8, (def(G64), use(G64), use(U8)), "rorx {0}, {1}, {2}")
 ISOLINE_ENCODING(Rorx32RRI, RegisterModRmImmediate, VexF20F3A, W0, (0xf0), Register, Bits8, (def(G32), use(G32), use(U8)), "rorx {0}, {1}, {2}")
+// andn (BMI1): the and of a register's complement and another, into a register of its own; a VEX prefix, the
+// complemented operand in its vvvv, the opcode in the 0F 38 map.
+ISOLINE_ENCODING(Andn64RRR, RegisterVexModRm, Vex0F38, W1, (0xf2), Register, None, (def(G64), use(G64), use(G64)), "andn {0}, {1}, {2}")
+ISOLINE_ENCODING(Andn32RRR, RegisterVexModRm, Vex0F38, W0, (0xf2), Register, None, (def(G32), use(G32), use(G32)), "andn {0}, {1}, {2}")
 
 // Bit counts: lzcnt (LZCNT), tzcnt (BMI1) and popcnt (POPCNT), and the baseline bsr and bsf their fallback
 // rows use.

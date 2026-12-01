@@ -524,6 +524,49 @@ namespace
             return std::nullopt;
         }
 
+        /// A not an and folds as andn's complemented operand (AndOfNot).
+        struct FoldedNot
+        {
+            std::size_t position; ///< The and's operand the not defines.
+            uint32_t complement;  ///< The not: a xor with all ones.
+            ValueId operand;      ///< What it complements.
+            ValueId ones;         ///< Its constant of all ones.
+        };
+
+        /// The not the and at @p user folds as andn's complemented operand: an operand, the first tried
+        /// first, that a xor of the and's type with a constant of all ones (in the width) defines, with that
+        /// one use, earlier in the block. A xor is Pure: it moves to its user.
+        [[nodiscard]] std::optional<FoldedNot> foldedNotOf(uint32_t user) const noexcept
+        {
+            auto const& conjunction = _function.instruction(user);
+            auto const operands = _function.operands(conjunction.operands);
+            if (operands.size() != 2)
+                return std::nullopt; // uncovered(binary-operation-of-two-operands)
+            auto const xorOperation = conjunction.type == Type::I32 ? Operation::I32Xor : Operation::I64Xor;
+            auto const ones = conjunction.type == Type::I32
+                                  ? uint64_t { std::numeric_limits<uint32_t>::max() }
+                                  : std::numeric_limits<uint64_t>::max();
+            for (auto const position: { std::size_t { 0 }, std::size_t { 1 } })
+            {
+                auto const definition = definitionOf(operands[position]);
+                if (!definition || _uses[std::to_underlying(operands[position])] != 1
+                    || _blockOf[*definition] != _blockOf[user])
+                    continue;
+                auto const& negation = _function.instruction(*definition);
+                if (negation.operation != xorOperation)
+                    continue;
+                auto const complemented = _function.operands(negation.operands);
+                for (auto const side: { std::size_t { 1 }, std::size_t { 0 } })
+                    if (auto const constant = constantOf(complemented[side]);
+                        constant && (*constant & ones) == ones)
+                        return FoldedNot { .position = position,
+                                           .complement = *definition,
+                                           .operand = complemented[1 - side],
+                                           .ones = complemented[side] };
+            }
+            return std::nullopt;
+        }
+
         /// The instruction a pattern folds into @p index, and the constant it reads as an immediate.
         struct Match
         {
@@ -568,6 +611,10 @@ namespace
                 case Pattern::ScaledIndexAdd:
                     if (auto const scaled = scaledIndexOf(index))
                         return Match { .folded = scaled->shift, .immediate = scaled->count };
+                    return std::nullopt;
+                case Pattern::AndOfNot:
+                    if (auto const folded = foldedNotOf(index))
+                        return Match { .folded = folded->complement, .immediate = folded->ones };
                     return std::nullopt;
                 case Pattern::RhsSingleUseLoad:
                     if (auto const load = foldableLoad(index, operands[1], instruction.type))
@@ -1408,6 +1455,18 @@ namespace
                     leaOf(type),
                     { _writer.def(result),
                       _writer.indexed(registerOf(other), registerOf(scaled->index), scaled->scale) });
+                define(index, result);
+            }
+                return;
+            case EmitterKind::AndNot: {
+                // andn dst, x, y = ~x & y: the folded not's operand complemented, with no not and no copy.
+                auto const folded = foldedNotOf(index);
+                Require(folded.has_value()); // AndOfNot matched it
+                auto const result = _writer.general();
+                _writer.emit(emitter.form,
+                             { _writer.def(result),
+                               _writer.use(registerOf(folded->operand)),
+                               _writer.use(registerOf(operands[1 - folded->position])) });
                 define(index, result);
             }
                 return;

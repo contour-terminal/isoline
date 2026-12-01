@@ -217,6 +217,17 @@ std::vector<Example> examples()
             .module =
                 moduleOf(type, type, code({ localGet(0), localGet(1), shift, { shl }, { add }, { 0x1A } })),
             .options = {} });
+    // An and of a not of one use: andn (AndOfNot, BMI1), in both widths.
+    for (auto const& [type, ones, xorOpcode, andOpcode]:
+         std::to_array<std::tuple<ValueType, Bytes, uint8_t, uint8_t>>({
+             { i32, i32Const(-1), 0x73, 0x71 },
+             { isoline::binary::I64, i64Const(-1), 0x85, 0x83 },
+         }))
+        result.push_back(Example {
+            .name = "an and of a not",
+            .module = moduleOf(
+                type, type, code({ localGet(0), ones, { xorOpcode }, localGet(1), { andOpcode }, { 0x1A } })),
+            .options = SelectionOptions { .features = AllFeatures } });
     result.push_back(
         Example { .name = "a store of a constant",
                   .module = moduleOf(i32, i32, code({ localGet(2), i32Const(7), memoryAccess(0x36, 0, 0) })),
@@ -769,6 +780,74 @@ TEST_CASE("Selector.rotatesByAConstantTakeThreeAddressesWithBmi2")
         CHECK_FALSE(std::ranges::contains(rorx, row.baseline));
         CHECK(std::ranges::count(rorx, std::string_view { "Mov64RR" })
               == std::ranges::count(baseline, std::string_view { "Mov64RR" }) - 1);
+    }
+}
+
+TEST_CASE("Selector.andsOfANotTakeAndnWithBmi1")
+{
+    // An and of a not (a xor with all ones) of one use, in the block, is one andn with BMI1: the not's
+    // operand complemented in place, into a register of its own, with no not and no copy (base64's mov r13,
+    // r8; xor r13d, -1; and r12d, r13d). The not may be either operand, its all-ones constant either side. A
+    // not of a second use, a xor with another constant, or no BMI1 keeps the xor and the and.
+    // Lowering.andsOfANotMatchTheReference runs both.
+    auto const i32 = isoline::binary::I32;
+    auto const i64 = isoline::binary::I64;
+    auto const not32 = [](Bytes const& value) {
+        return code({ value, i32Const(-1), { 0x73 } });
+    };
+    auto const not64 = [](Bytes const& value) {
+        return code({ value, i64Const(-1), { 0x85 } });
+    };
+    struct Row
+    {
+        std::string_view name;
+        ValueType type;
+        Bytes body;           ///< Its instructions, the result dropped.
+        std::ptrdiff_t andns; ///< How many andn it takes with BMI1.
+    };
+    auto const rows = std::to_array<Row>({
+        { "i32: ~a & b", i32, code({ not32(localGet(0)), localGet(1), { 0x71 }, { 0x1A } }), 1 },
+        { "i32: b & ~a", i32, code({ localGet(1), not32(localGet(0)), { 0x71 }, { 0x1A } }), 1 },
+        { "i32: (-1 ^ a) & b",
+          i32,
+          code({ i32Const(-1), localGet(0), { 0x73 }, localGet(1), { 0x71 }, { 0x1A } }),
+          1 },
+        { "i64: ~a & b", i64, code({ not64(localGet(0)), localGet(1), { 0x83 }, { 0x1A } }), 1 },
+        { "i32: a not of two uses",
+          i32,
+          code({ not32(localGet(0)),
+                 { 0x21, 0x02 },
+                 localGet(2),
+                 localGet(1),
+                 { 0x71 },
+                 localGet(2),
+                 { 0x71 },
+                 { 0x1A } }),
+          0 },
+        { "i32: a xor with another constant",
+          i32,
+          code({ localGet(0), i32Const(-2), { 0x73 }, localGet(1), { 0x71 }, { 0x1A } }),
+          0 },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        auto const namesWith = [&](MachineCpuFeatures features) {
+            auto builder = moduleOf(row.type, row.type, row.body);
+            return namesOf(*selectOf(builder, SelectionOptions { .features = features })->function);
+        };
+        auto const baseline = namesWith(MachineCpuFeatures {});
+        auto const bmi1 = namesWith(AllFeatures);
+        INFO(joined(baseline) << " / " << joined(bmi1));
+        auto const andn =
+            row.type == i32 ? std::string_view { "Andn32RRR" } : std::string_view { "Andn64RRR" };
+        auto const xors = [](std::vector<std::string_view> const& names) {
+            return std::ranges::count_if(names,
+                                         [](std::string_view name) { return name.starts_with("Xor"); });
+        };
+        CHECK(std::ranges::count(baseline, andn) == 0);
+        CHECK(std::ranges::count(bmi1, andn) == row.andns);
+        CHECK(xors(bmi1) == xors(baseline) - row.andns);
     }
 }
 

@@ -131,6 +131,13 @@ namespace
         return OpcodeCarries::Nothing;
     }
 
+    /// Whether @p form reads VEX.vvvv.
+    [[nodiscard]] constexpr bool hasVexRegister(Form form) noexcept
+    {
+        return std::ranges::contains(std::span { formRow(form).fields }.first(formRow(form).count),
+                                     Field::VexRegister);
+    }
+
     /// Whether no row puts an 8-bit register in its opcode's low bits, which registerOf() could refuse.
     constexpr auto NoEightBitOpcodeRegister = [] {
         for (auto const& row: EncodingTable)
@@ -160,11 +167,12 @@ namespace
         Prefix prefix = Prefix::None;
         std::optional<uint8_t> rex {};
         std::size_t opcodeStart = 0;
+        uint8_t vexRegister = 0; ///< A VEX's vvvv, uninverted: 0 where unused (1111) or none.
     };
 
     /// A three-byte VEX at the start of @p bytes as the PrefixTable row of its pp and map, with the REX of
-    /// its R, X, B and W; one that ends inside its three bytes as nothing but them (Truncated); none when no
-    /// row has its fields, or vvvv or L is used (no row uses either).
+    /// its R, X, B and W and its vvvv; one that ends inside its three bytes as nothing but them (Truncated);
+    /// none when no row has its fields, or L is used (no row uses it).
     [[nodiscard]] std::optional<Prefixes> vexPrefixOf(std::span<uint8_t const> bytes) noexcept
     {
         constexpr auto VexBytes = std::size_t { 3 };
@@ -176,7 +184,7 @@ namespace
         auto const last = bytes[2];
         auto const map = static_cast<uint8_t>(fields & 0x1fU);
         auto const pp = static_cast<uint8_t>(last & 0x03U);
-        if ((last & 0x7cU) != 0x78U) // vvvv = 1111, L = 0
+        if ((last & 0x04U) != 0) // L = 0
             return std::nullopt;
         auto const row = std::ranges::find_if(PrefixTable, [&](PrefixRow const& candidate) {
             return candidate.kind == PrefixKind::Vex && candidate.vexMap == map && candidate.vexPp == pp;
@@ -186,7 +194,10 @@ namespace
         auto const rex = static_cast<uint8_t>(
             0x40U | ((last & 0x80U) != 0 ? RexBitW : 0U) | ((fields & 0x80U) == 0 ? RexBitR : 0U)
             | ((fields & 0x40U) == 0 ? RexBitX : 0U) | ((fields & 0x20U) == 0 ? RexBitB : 0U));
-        return Prefixes { .prefix = row->prefix, .rex = rex, .opcodeStart = VexBytes };
+        return Prefixes { .prefix = row->prefix,
+                          .rex = rex,
+                          .opcodeStart = VexBytes,
+                          .vexRegister = static_cast<uint8_t>(~(last >> 3U) & 0x0fU) };
     }
 
     [[nodiscard]] Prefixes prefixesOf(std::span<uint8_t const> bytes) noexcept
@@ -259,6 +270,9 @@ namespace
         for (auto const& row: EncodingTable)
         {
             if (row.prefix != prefixes.prefix || (row.rexW == RexW::W1) != wide)
+                continue;
+            // A vvvv other than 1111 names a register only a VexRegister field reads.
+            if (prefixes.vexRegister != 0 && !hasVexRegister(row.form))
                 continue;
             auto const match = matchOpcode(row, bytes, prefixes.opcodeStart);
             if (!match)
@@ -456,6 +470,13 @@ std::expected<DecodedInstruction, DecodeFailure> decodeInstruction(std::span<uin
                 decoded.relative = signExtended(*field, fieldBytes);
                 break;
             case Field::Condition: operand = machine::Immediate { .value = opcode.carried }; break;
+            case Field::VexRegister: {
+                auto const reg = registerOf(kind, prefixes.vexRegister, prefixes);
+                if (!reg)
+                    return std::unexpected { DecodeFailure::UnencodableOperand }; // uncovered(vex-unnamed)
+                operand = *reg;
+                break;
+            }
         }
     }
     decoded.length = static_cast<uint8_t>(reader.position());

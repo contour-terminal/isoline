@@ -96,6 +96,7 @@ namespace
         uint8_t opcodeAddend = 0; ///< The opcode register's low bits, or the condition code.
         std::optional<int64_t> immediate {};
         std::optional<CodeLabel> relativeTarget {};
+        uint8_t vexRegister = 0; ///< VEX.vvvv's register, uninverted: 0 also encodes an unused vvvv (1111).
     };
 
     /// The register an operand names, checked against its slot's kind.
@@ -376,6 +377,13 @@ namespace
                     assembly.opcodeAddend = static_cast<uint8_t>(*code);
                     break;
                 }
+                case Field::VexRegister: {
+                    auto const reg = registerOf(operand, kind);
+                    if (!reg)
+                        return std::unexpected { reg.error() };
+                    assembly.vexRegister = *reg;
+                    break;
+                }
             }
         }
         return assembly;
@@ -427,12 +435,13 @@ std::expected<void, EncodeError> encode(Mnemonic mnemonic,
         case PrefixKind::Vex: {
             // C4, then ~R ~X ~B and the map, then W, ~vvvv (unused: 1111), L = 0 and pp. A VEX row names no
             // 8-bit register (Encoder.hpp checks), so no byte operand asks for a REX of its own.
+            auto const vvvv = static_cast<uint8_t>(~assembly->vexRegister & 0b1111U);
             auto const& rex = assembly->rex;
             buffer.emitLittleEndian(VexThreeBytes, 1);
             buffer.emitLittleEndian(static_cast<uint8_t>(((~rex.r & 1U) << 7U) | ((~rex.x & 1U) << 6U)
                                                          | ((~rex.b & 1U) << 5U) | prefix.vexMap),
                                     1);
-            buffer.emitLittleEndian(static_cast<uint8_t>((rex.w << 7U) | (0b1111U << 3U) | prefix.vexPp), 1);
+            buffer.emitLittleEndian(static_cast<uint8_t>((rex.w << 7U) | (vvvv << 3U) | prefix.vexPp), 1);
         }
         break;
     }

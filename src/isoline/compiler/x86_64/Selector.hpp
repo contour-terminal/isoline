@@ -47,6 +47,7 @@ enum class Pattern : uint8_t
     RhsSingleUseLoad,  ///< The second operand a full-width load of one use, in the block, foldable here.
     AddressAddConst,   ///< An add of a 32-bit constant, as lea: the result in a register of its own.
     ScaledIndexAdd,    ///< An add of a shl by 1, 2 or 3 of one use, in the block: lea with the index scaled.
+    AndOfNot,          ///< An and of a not (a xor with all ones) of one use, in the block: andn.
     CompareIntoBranch, ///< A branch on an integer comparison of one use, in the block: cmp and jcc.
     CompareIntoSelect, ///< A select on an integer comparison of one use, in the block: cmp and cmovcc.
     /// A MemoryCopy stub call whose operands lie below 2^32: its memories constants, its offsets and count
@@ -73,6 +74,7 @@ enum class EmitterKind : uint8_t
     AddImmediate,    ///< lea of a register plus a constant.
     AddRegisters,    ///< lea of a register plus a register: three-address, no copy of a live operand.
     ScaledAdd, ///< lea of a register plus a register times 2, 4 or 8: the folded shl's (ScaledIndexAdd).
+    AndNot,    ///< andn of the folded not's operand and the other: three-address, no copy (AndOfNot).
     MultiplyImmediate, ///< imul r, r, imm32.
     Shift,             ///< A shift by cl.
     ShiftImmediate,    ///< A shift by an immediate count, masked to the width.

@@ -60,7 +60,8 @@ constexpr auto Deterministic = isoline::runtime::ExecutionMode::Deterministic;
 
 /// The features whose rows a lowering test runs both with and without: SSE4.1 (the inline roundss/roundsd
 /// rows against their FloatRound fallback) and BMI2 (rorx against rol and ror).
-constexpr auto GatedFeatures = std::to_array<CpuFeature>({ CpuFeature::Sse41, CpuFeature::Bmi2 });
+constexpr auto GatedFeatures =
+    std::to_array<CpuFeature>({ CpuFeature::Sse41, CpuFeature::Bmi1, CpuFeature::Bmi2 });
 
 /// The feature sets a lowering runs under on this CPU: the baseline, and each of GatedFeatures the CPU has,
 /// alone, so that both a gated row and its fallback run.
@@ -331,6 +332,67 @@ TEST_CASE("Lowering.rotatesByAConstantMatchTheReference")
                 }
                 ++function;
             }
+    }
+}
+
+TEST_CASE("Lowering.andsOfANotMatchTheReference")
+{
+    // An and of a not, the not either operand and its all-ones constant either side, executed under every
+    // feature set of this CPU (andn with BMI1, xor and and without), both operands live after it (added back
+    // in), over values whose bits tell which operand was complemented.
+    if (!hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    constexpr auto Values = std::to_array<uint64_t>({ 0,
+                                                      1,
+                                                      0x8000'0000'0000'0001U,
+                                                      0x0123'4567'89ab'cdefU,
+                                                      0xffff'ffff'ffff'ffffU,
+                                                      0xf0f0'0000'ffff'0f0fU });
+    struct Row
+    {
+        std::string_view type;        ///< i32 or i64.
+        std::string_view conjunction; ///< The and: of not a and b, in some spelling.
+    };
+    constexpr auto Rows = std::to_array<Row>({
+        { "i32", "(i32.and (i32.xor (local.get 0) (i32.const -1)) (local.get 1))" },
+        { "i32", "(i32.and (local.get 1) (i32.xor (i32.const -1) (local.get 0)))" },
+        { "i64", "(i64.and (i64.xor (local.get 0) (i64.const -1)) (local.get 1))" },
+        { "i64", "(i64.and (local.get 1) (i64.xor (i64.const -1) (local.get 0)))" },
+    });
+    auto wat = std::string { "(module" };
+    for (auto const& row: Rows)
+        wat += std::format(
+            " (func (param {0} {0}) (result {0}) ({0}.xor {1} ({0}.add (local.get 0) (local.get 1))))",
+            row.type,
+            row.conjunction);
+    wat += ")";
+    for (auto const features: featureSetsOfThisCpu())
+    {
+        CAPTURE(features.contains(CpuFeature::Bmi1));
+        auto created = CompiledInstance::create(
+            moduleOf(wat), hostConfig(isoline::runtime::ExecutionMode::Production, features));
+        REQUIRE(created.has_value());
+        auto& instance = **created;
+        for (auto const [function, row]: core::views::enumerate(Rows))
+            for (auto const a: Values)
+                for (auto const b: Values)
+                {
+                    CAPTURE(row.conjunction, a, b);
+                    if (row.type == "i32")
+                    {
+                        auto const x = static_cast<uint32_t>(a);
+                        auto const y = static_cast<uint32_t>(b);
+                        CHECK(resultOf(instance,
+                                       static_cast<uint32_t>(function),
+                                       { I32 { .bits = x }, I32 { .bits = y } })
+                              == Value { I32 { .bits = (~x & y) ^ (x + y) } });
+                    }
+                    else
+                        CHECK(resultOf(instance,
+                                       static_cast<uint32_t>(function),
+                                       { I64 { .bits = a }, I64 { .bits = b } })
+                              == Value { I64 { .bits = (~a & b) ^ (a + b) } });
+                }
     }
 }
 
