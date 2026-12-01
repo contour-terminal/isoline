@@ -247,7 +247,8 @@ else()
         set(isolineKernelArchitecture "${CMAKE_SYSTEM_PROCESSOR}")
     endif()
 endif()
-# The compiler's own target decides the convention, not the toolchain's CMAKE_SYSTEM_NAME.
+# The compiler's own target decides the convention, not the toolchain's CMAKE_SYSTEM_NAME. Cygwin is not a
+# target: its compilers call with the Win64 convention but do not define _WIN32, so this would take it as System V.
 check_cxx_symbol_exists(_WIN32 "" ISOLINE_TARGET_WINDOWS)
 if(ISOLINE_TARGET_WINDOWS)
     set(isolineKernelSystem Windows)

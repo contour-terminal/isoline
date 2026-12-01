@@ -390,12 +390,21 @@ TEST_CASE("SharedBulk.asmKernelMatchesRelaxedCopy", "[atomics]")
     auto const tiers =
         std::views::iota(uint8_t { 0 }, static_cast<uint8_t>(std::to_underlying(hostSharedCopyTier()) + 1))
         | std::views::transform([](uint8_t tier) { return static_cast<SharedCopyTier>(tier); });
-    auto const distances = { std::pair { 1, 0 },   std::pair { 0, 1 },   std::pair { 8, 0 },
-                             std::pair { 0, 8 },   std::pair { 16, 3 },  std::pair { 3, 16 },
-                             std::pair { 24, 8 },  std::pair { 2, 0 },   std::pair { 9, 0 },
-                             std::pair { 17, 1 },  std::pair { 40, 3 },  std::pair { 65, 0 },
-                             std::pair { 100, 4 }, std::pair { 300, 5 }, std::pair { 5, 300 },
-                             std::pair { 0, 0 } };
+    auto distances =
+        std::vector { std::pair { 1, 0 },   std::pair { 0, 1 },   std::pair { 8, 0 },   std::pair { 0, 8 },
+                      std::pair { 16, 3 },  std::pair { 3, 16 },  std::pair { 24, 8 },  std::pair { 2, 0 },
+                      std::pair { 9, 0 },   std::pair { 17, 1 },  std::pair { 40, 3 },  std::pair { 65, 0 },
+                      std::pair { 100, 4 }, std::pair { 300, 5 }, std::pair { 5, 300 }, std::pair { 0, 0 } };
+    // Each width a kernel moves at once (a word, an xmm and a ymm register, the SSE2 and AVX2 steps), as the
+    // distance of a forward and a backward overlap: one below it, at it and one above it, from an aligned
+    // destination and an unaligned one.
+    for (auto const width: { 8, 16, 32, 64, 128 })
+        for (auto const distance: { width - 1, width, width + 1 })
+            for (auto const start: { 0, 3 })
+            {
+                distances.emplace_back(start, start + distance);
+                distances.emplace_back(start + distance, start);
+            }
     for (auto const tier: tiers)
     {
         for (auto const& [destination, source]: distances)
