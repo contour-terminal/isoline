@@ -4,11 +4,14 @@
 # per .wast file: the verbatim .wast script with its oracle manifest and the oracle's .wasm files. The
 # import is committed, so running it needs neither the network nor wasm-tools.
 
-add_library(isoline_spectest STATIC ComponentSpectest.cpp ComponentValues.cpp Hex.cpp Oracle.cpp SpecCheck.cpp SpecEngine.cpp
-            WastReader.cpp)
+add_library(isoline_spectest STATIC ComponentSpectest.cpp ComponentValues.cpp Hex.cpp Oracle.cpp ScriptRunner.cpp SpecCheck.cpp
+            SpecEngine.cpp WastReader.cpp)
 target_include_directories(isoline_spectest PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 # The component model's suites run through the same reader and runner (D12), so the harness links it.
 target_link_libraries(isoline_spectest PUBLIC isoline::core isoline::text isoline::component isoline::component_text)
+# A script's threads run on std::threads (ScriptRunner).
+find_package(Threads REQUIRED)
+target_link_libraries(isoline_spectest PUBLIC Threads::Threads)
 isoline_apply_target_policy(isoline_spectest)
 
 # The runner runs a Deterministic compiled script on a thread of the stack its grant needs
@@ -41,6 +44,7 @@ add_executable(isoline_spectest_test
                ComponentValues_test.cpp
                CoreTrapWording_test.cpp
                Oracle_test.cpp
+               ScriptRunner_test.cpp
                SpecCheck_test.cpp
                SpecEngine_test.cpp
                SpecFeatures_test.cpp
@@ -59,6 +63,10 @@ set(specFeatures_wasm3 wasm3)
 set(specFeatures_wide-arithmetic all)
 set(specFeatures_custom-page-sizes all)
 set(specFeatures_compact-imports all)
+set(specFeatures_threads all)
+# The suite sources that run on the reference interpreter only, and why: the fast interpreter runs no atomics
+# before P21 Task 12, so the threads suite's modules would not even lower there.
+set(specReferenceOnly_threads "the fast interpreter runs atomics from P21 Task 12")
 
 # The bound of one spec file's test: four times the slowest one under ASan (return_call_ref, 30 s), so that a
 # hang fails instead of running to the preset's limit; ISOLINE_TEST_TIMEOUT_FACTOR multiplies it under an
@@ -193,6 +201,9 @@ foreach(entry IN LISTS specFiles)
         message(FATAL_ERROR "tests/spec/files.txt: no feature set for the suite source '${source}'")
     endif()
     isoline_add_spec_test(reference "" "${source}" "${path}" "${skips}")
+    if(DEFINED specReferenceOnly_${source})
+        continue()
+    endif()
     foreach(dispatch IN LISTS specDispatches)
         isoline_add_spec_test(interpreter "${dispatch}" "${source}" "${path}" "${skips}")
     endforeach()

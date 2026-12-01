@@ -72,8 +72,8 @@ class FlagsTest(unittest.TestCase):
 
     def test_aFeatureWithoutARowIsRefused(self):
         with self.assertRaises(SystemExit) as raised:
-            generator.smithFlags("wasm3,threads")
-        self.assertIn("threads", str(raised.exception))
+            generator.smithFlags("wasm3,stack-switching")
+        self.assertIn("stack-switching", str(raised.exception))
 
     def test_memoriesStayWithinTheHarnessLimit(self):
         flags = generator.smithFlags("wasm3")
