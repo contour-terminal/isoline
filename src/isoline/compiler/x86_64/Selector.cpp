@@ -1070,6 +1070,17 @@ namespace
                                           [this](ValueId value) { return narrowOf(value).has_value(); });
         }
 
+        /// The offset span of a copy from memory @p source to memory @p destination (copyOffsetSpanOf()), of
+        /// the smaller of their declared minimums; 0 where either minimum is unknown.
+        [[nodiscard]] int64_t copySpanOf(uint64_t destination, uint64_t source) const noexcept
+        {
+            auto const destinationMinimum = memoryMinimumOf(destination);
+            auto const sourceMinimum = memoryMinimumOf(source);
+            if (!destinationMinimum || !sourceMinimum)
+                return 0;
+            return static_cast<int64_t>(copyOffsetSpanOf(std::min(*destinationMinimum, *sourceMinimum)));
+        }
+
         /// memory.copy of operands below 2^32, as Pseudo::CopyMemory: the destination, source and count
         /// zero-extended into the registers its constraints fix, its fast path's call and its out-of-line
         /// stub call a call site of the host convention.
@@ -1080,6 +1091,7 @@ namespace
                 immediate(static_cast<int64_t>(*constantOf(operands[1]))),
                 _context.config.spectre == SpectreGuard::Enabled ? MachineOperand { _writer.clampZero() }
                                                                  : immediate(0),
+                immediate(copySpanOf(*constantOf(operands[0]), *constantOf(operands[1]))),
                 _writer.use(copyOf(*narrowOf(operands[2]), Type::I32)),
                 _writer.use(copyOf(*narrowOf(operands[3]), Type::I32)),
                 _writer.use(copyOf(*narrowOf(operands[4]), Type::I32)),

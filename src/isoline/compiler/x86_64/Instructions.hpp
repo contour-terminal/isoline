@@ -62,10 +62,11 @@ enum class Pseudo : uint8_t
                          ///< convention.
     RestoreInstanceContext, ///< r14 from its Use, after a call that may have set another instance's.
     /// memory.copy of operands below 2^32: its destination and source memory (Immediates), the function's
-    /// constant 0 its clamps read (a ConstantOperand; an Immediate without the Spectre guard), then its
-    /// destination (r10), source (r11) and count (rax), the host convention's clobbers. A copy of one granule
-    /// within both memories, a step left and no interrupt raised copies through ExecutionState::copyBytes
-    /// inline; every other goes out of line, through copyStored.
+    /// constant 0 its clamps read (a ConstantOperand; an Immediate without the Spectre guard), its offset
+    /// span (an Immediate, copyOffsetSpanOf() of the smaller declared minimum, 0 for none), then
+    /// its destination (r10), source (r11) and count (rax), the host convention's clobbers. A copy of one
+    /// granule within both memories, a step left and no interrupt raised copies through
+    /// ExecutionState::copyBytes inline; every other goes out of line, through copyStored.
     CopyMemory,
     /// The function's entry, first in its entry block, read by the prologue (enterFrame()), which expands it
     /// before the frame is allocated: whether the FunctionEntry poll runs (an Immediate, 0 or 1), whether the
@@ -379,6 +380,7 @@ struct PseudoConstraints
     static constexpr auto Entry = std::to_array({ detail::NotRead, detail::NotRead, detail::NotRead });
     static constexpr auto CopyMemory =
         std::to_array({ detail::NotRead,
+                        detail::NotRead,
                         detail::NotRead,
                         detail::NotRead,
                         detail::fixedTo(machine::OperandRole::Use, physical(Gpr::R10)),

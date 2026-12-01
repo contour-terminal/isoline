@@ -2105,6 +2105,73 @@ namespace
         assembler.emit(Mnemonic::Mov64RM,
                        { gpr(view), at(view, static_cast<int64_t>(memory * sizeof(void const*))) });
     }
+    /// Under the Spectre guard, where the copy's clamp operand @p zero is the function's constant 0 (an
+    /// Immediate without the guard), the count to 0 where the flags say Above: a range check's, whose branch
+    /// a mispredicted copy ran past.
+    void clampCopyCount(Assembler& assembler, MachineOperand const& zero)
+    {
+        if (std::holds_alternative<machine::ConstantOperand>(zero))
+            assembler.emit(Mnemonic::Cmovcc64RM,
+                           { conditionOperand(ConditionCode::Above), gpr(CopyCount), zero });
+    }
+
+    /// The registers a Pseudo::CopyMemory's checks use: the host convention's integer argument registers,
+    /// which its call then takes.
+    struct CopyRegisters
+    {
+        Gpr scratch;         ///< An end: the destination's, the further of the two, or the range's checked.
+        Gpr sourceEnd;       ///< The source's end, beside the destination's.
+        Gpr sourceView;      ///< The source memory's MemoryView, where it is not the destination's.
+        Gpr destinationView; ///< The destination memory's MemoryView.
+    };
+
+    /// The registers @p emitter's copies check in.
+    [[nodiscard]] CopyRegisters copyRegistersOf(FunctionEmitter& emitter)
+    {
+        return CopyRegisters { .scratch = hostArgument(emitter, 0),
+                               .sourceEnd = hostArgument(emitter, 1),
+                               .sourceView = hostArgument(emitter, 2),
+                               .destinationView = hostArgument(emitter, 3) };
+    }
+
+    /// The ends of a copy's two ranges: the destination's into scratch, the source's into sourceEnd.
+    void copyEnds(Assembler& assembler, CopyRegisters const& registers)
+    {
+        assembler.emit(Mnemonic::Lea64RM, { gpr(registers.scratch), sumOf(CopyDestination, CopyCount) });
+        assembler.emit(Mnemonic::Lea64RM, { gpr(registers.sourceEnd), sumOf(CopySource, CopyCount) });
+    }
+
+    /// Pseudo::CopyMemory's ranges of @p operands against their memories' bytes, the views loaded, each past
+    /// them to @p slow and clamped (clampCopyCount()): within one memory, the further of the two ends, picked
+    /// from registers, so that one cmova stands between the bound's load and the count; otherwise each
+    /// range's end.
+    void checkCopyRanges(FunctionEmitter& emitter, std::span<MachineOperand const> operands, CodeLabel slow)
+    {
+        auto& assembler = emitter.assembler();
+        auto const registers = copyRegistersOf(emitter);
+        auto const checkEnd = [&](Gpr view) {
+            assembler.emit(Mnemonic::Cmp64RM,
+                           { gpr(registers.scratch), at(view, offsetOf(MemoryViewField::Bytes)) });
+            assembler.jumpTo(slow, ConditionCode::Above);
+            clampCopyCount(assembler, operands[2]);
+        };
+        if (immediateOf(operands[0]) == immediateOf(operands[1]))
+        {
+            copyEnds(assembler, registers);
+            assembler.emit(Mnemonic::Cmp64RR, { gpr(registers.scratch), gpr(registers.sourceEnd) });
+            assembler.emit(
+                Mnemonic::Cmovcc64RR,
+                { conditionOperand(ConditionCode::Below), gpr(registers.scratch), gpr(registers.sourceEnd) });
+            checkEnd(registers.destinationView);
+            return;
+        }
+        for (auto const& [offset, view]: { std::pair { CopyDestination, registers.destinationView },
+                                           std::pair { CopySource, registers.sourceView } })
+        {
+            assembler.emit(Mnemonic::Lea64RM, { gpr(registers.scratch), sumOf(offset, CopyCount) });
+            checkEnd(view);
+        }
+    }
 } // namespace
 
 void copyMemory(FunctionEmitter& emitter, uint32_t instruction)
@@ -2115,16 +2182,13 @@ void copyMemory(FunctionEmitter& emitter, uint32_t instruction)
     auto const operands = emitter.function().operands(instruction);
     auto const destinationMemory = static_cast<uint64_t>(immediateOf(operands[0]));
     auto const sourceMemory = static_cast<uint64_t>(immediateOf(operands[1]));
-    // Under the Spectre guard, the clamps' zero is the function's constant.
-    auto const spectre = std::holds_alternative<machine::ConstantOperand>(operands[2])
-                             ? SpectreGuard::Enabled
-                             : SpectreGuard::Disabled;
     auto const slow = assembler.label();
     auto const resume = assembler.label();
     auto const exhausted = assembler.label();
-    auto const scratch = hostArgument(emitter, 0);
-    auto const sourceView = hostArgument(emitter, 2);
-    auto const destinationView = hostArgument(emitter, 3);
+    auto const registers = copyRegistersOf(emitter);
+    auto const scratch = registers.scratch;
+    auto const sourceView = registers.sourceView;
+    auto const destinationView = registers.destinationView;
     // One granule: count - 1 below BulkPollBytes (a count of 0 wraps past it).
     assembler.emit(Mnemonic::Lea64RM, { gpr(scratch), at(CopyCount, -1) });
     assembler.emit(Mnemonic::Cmp64RI,
@@ -2135,42 +2199,36 @@ void copyMemory(FunctionEmitter& emitter, uint32_t instruction)
     assembler.emit(Mnemonic::Cmp8MI, { at(scratch), immediate(0) });
     assembler.jumpTo(slow, ConditionCode::NotEqual);
     // Both ranges, each end below 2^33: offsets and count are zero-extended I32s.
-    // A copy within one memory reads its one view for both ranges and both bases, and checks the further
-    // end only: the larger of the two, taken from registers alone, so that under the Spectre guard one cmova
-    // (not two in a row) stands between the bound's load and the count the copy reads.
     auto const isWithinOne = sourceMemory == destinationMemory;
     loadMemoryView(assembler, destinationMemory, destinationView);
     if (!isWithinOne)
         loadMemoryView(assembler, sourceMemory, sourceView);
     auto const fromView = isWithinOne ? destinationView : sourceView;
-    auto const endOf = [&](Gpr end, Gpr offset) {
-        assembler.emit(Mnemonic::Lea64RM, { gpr(end), sumOf(offset, CopyCount) });
-    };
-    // The end in scratch against view's bytes: past them, the slow path; under the guard, the count 0.
-    auto const checkEnd = [&](Gpr view) {
-        assembler.emit(Mnemonic::Cmp64RM, { gpr(scratch), at(view, offsetOf(MemoryViewField::Bytes)) });
-        assembler.jumpTo(slow, ConditionCode::Above);
-        if (spectre == SpectreGuard::Enabled)
-            assembler.emit(Mnemonic::Cmovcc64RM,
-                           { conditionOperand(ConditionCode::Above), gpr(CopyCount), operands[2] });
-    };
-    if (isWithinOne)
+    // Ends below the offset span (a power of two within the memories' declared minimum) reach no bound: both
+    // are when their bitwise or is, which registers alone decide. Under the guard the offsets and the count
+    // are then masked, not clamped: no mask changes them here, and a mispredicted test copies within the
+    // minimum (copyOffsetSpanOf()), while the count the copy reads waits on neither end. Any other copy is
+    // checked against the memories' bytes, out of line.
+    auto const span = immediateOf(operands[3]);
+    auto const pastSpan =
+        span > 0 ? std::optional { std::pair { assembler.label(), assembler.label() } } : std::nullopt;
+    if (pastSpan)
     {
-        // The source's view register is free: the one view is the destination's.
-        endOf(scratch, CopyDestination);
-        endOf(sourceView, CopySource);
-        assembler.emit(Mnemonic::Cmp64RR, { gpr(scratch), gpr(sourceView) });
-        assembler.emit(Mnemonic::Cmovcc64RR,
-                       { conditionOperand(ConditionCode::Below), gpr(scratch), gpr(sourceView) });
-        checkEnd(destinationView);
+        copyEnds(assembler, registers);
+        assembler.emit(Mnemonic::Or64RR, { gpr(scratch), gpr(registers.sourceEnd) });
+        assembler.emit(Mnemonic::Test64RI, { gpr(scratch), immediate(-span) });
+        assembler.jumpTo(pastSpan->first, ConditionCode::NotEqual);
+        if (std::holds_alternative<machine::ConstantOperand>(operands[2]))
+        {
+            for (auto const offset: { CopyDestination, CopySource })
+                assembler.emit(Mnemonic::And32RI, { gpr(offset), immediate(span - 1) });
+            assembler.emit(Mnemonic::And32RI,
+                           { gpr(CopyCount), immediate(static_cast<int64_t>(CopyCountSpan - 1)) });
+        }
+        assembler.bind(pastSpan->second);
     }
     else
-        for (auto const& [offset, view]:
-             { std::pair { CopyDestination, destinationView }, std::pair { CopySource, sourceView } })
-        {
-            endOf(scratch, offset);
-            checkEnd(view);
-        }
+        checkCopyRanges(emitter, operands, slow);
     // The granule's step, last: a countdown of 0 borrows, and the out-of-line path undoes the borrow.
     chargeStoredCountdown(assembler, exhausted);
     // copyBytes(destination base + destination, source base + source, count), in the host's argument order.
@@ -2193,6 +2251,7 @@ void copyMemory(FunctionEmitter& emitter, uint32_t instruction)
                                   .label = slow,
                                   .resume = resume,
                                   .exhausted = exhausted,
+                                  .pastSpan = pastSpan,
                                   .instruction = instruction });
 }
 
@@ -2200,6 +2259,12 @@ void copyMemorySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
 {
     auto& assembler = emitter.assembler();
     auto const operands = emitter.function().operands(path.instruction);
+    if (path.pastSpan)
+    {
+        assembler.bind(path.pastSpan->first);
+        checkCopyRanges(emitter, operands, path.label);
+        assembler.jumpTo(path.pastSpan->second);
+    }
     undoStoredCountdown(assembler, path.exhausted);
     assembler.bind(path.label);
     // The stub's operands, in RuntimeStub::MemoryCopy's order: the memories, then the destination, the

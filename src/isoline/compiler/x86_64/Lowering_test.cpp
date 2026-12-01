@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -1652,6 +1653,95 @@ TEST_CASE("Lowering.memoryCopyOfAConstantCountIsInline")
               == (spectre == SpectreGuard::Enabled ? 1 : 0));
         CHECK(std::ranges::count(names, std::string_view { "Cmovcc64RR.b" }) == 1);
     }
+}
+
+TEST_CASE("Lowering.copyOffsetSpansLieWithinTheMinimum")
+{
+    // An inline copy's masked offsets and count reach at most S - 1 + CopyCountSpan - 1 bytes in (S its
+    // offset span): within the declared minimum, wherever a span is taken. Neither mask changes what the copy
+    // takes inline: a count of 1 to BulkPollBytes, and offsets below S.
+    using x64::CopyCountSpan;
+    using x64::copyOffsetSpanOf;
+    STATIC_CHECK(CopyCountSpan > isoline::runtime::BulkPollBytes);
+    STATIC_CHECK(std::has_single_bit(CopyCountSpan));
+    STATIC_CHECK(copyOffsetSpanOf(0) == 0);
+    STATIC_CHECK(copyOffsetSpanOf(CopyCountSpan - 1) == 0);
+    STATIC_CHECK(copyOffsetSpanOf(CopyCountSpan) == 1);
+    STATIC_CHECK(copyOffsetSpanOf(uint64_t { 3 } * 65536) == 65536);
+    STATIC_CHECK(copyOffsetSpanOf((uint64_t { 1 } << 31U) + CopyCountSpan - 2) == uint64_t { 1 } << 30U);
+    STATIC_CHECK(copyOffsetSpanOf((uint64_t { 1 } << 31U) + CopyCountSpan - 1) == uint64_t { 1 } << 31U);
+    STATIC_CHECK(copyOffsetSpanOf(uint64_t { 1 } << 48U) == uint64_t { 1 } << 31U);
+    for (auto const pages: std::views::iota(uint64_t { 0 }, uint64_t { 65537 }))
+    {
+        auto const minimum = pages * 65536;
+        auto const span = copyOffsetSpanOf(minimum);
+        if (span == 0)
+            continue;
+        INFO(pages << " pages");
+        REQUIRE(std::has_single_bit(span));
+        REQUIRE((span - 1) + (CopyCountSpan - 1) <= minimum);
+        REQUIRE(span <= uint64_t { 1 } << 31U);
+    }
+}
+
+TEST_CASE("Lowering.copiesWithinTheOffsetSpanReadNoBound")
+{
+    // memory.copy tests its two ends against its offset span (copyOffsetSpanOf()) first, through their
+    // bitwise or: within it, the branch waits on no load and, under the Spectre guard, the offsets and the
+    // count are masked (three ands), so the count the copy reads waits on neither end. The memories' bytes
+    // are read only out of line, for a copy past the span; a memory of no span checks them inline, clamping
+    // the count.
+    struct Row
+    {
+        std::string_view name;       ///< The memories.
+        std::vector<uint64_t> pages; ///< Their minimums.
+        uint8_t source;              ///< The copy's source memory (its destination is memory 0).
+        int64_t span;                ///< The span the copy is selected with.
+    };
+    auto const rows = std::to_array<Row>({
+        { "three pages", { 3 }, 0, 65536 },
+        { "no minimum", { 0 }, 0, 0 },
+        { "a minimum below the count's span", { 1 }, 0, 0 },
+        { "two memories, the smaller minimum", { 8, 4 }, 1, int64_t { 2 } * 65536 },
+        { "a minimum past an imm32", { 32770 }, 0, int64_t { 1 } << 31U },
+    });
+    for (auto const spectre: { SpectreGuard::Enabled, SpectreGuard::Disabled })
+        for (auto const& row: rows)
+        {
+            INFO(row.name << (spectre == SpectreGuard::Enabled ? ", guarded" : ", unguarded"));
+            auto builder =
+                moduleOf(code({ localGet(0), localGet(1), localGet(2), { 0xFC, 0x0A, 0x00, row.source } }),
+                         row.pages.front());
+            for (auto const pages: row.pages | std::views::drop(1))
+                builder.memory(isoline::binary::MemoryType {
+                    .limits = isoline::binary::Limits { .min = pages,
+                                                        .max = std::nullopt,
+                                                        .addressType = isoline::binary::AddressType::I32 } });
+            auto const options = SelectionOptions { .spectre = spectre };
+            auto const selected = selectOf(builder, options);
+            auto const& function = *selected->function;
+            auto spans = std::vector<int64_t> {};
+            for (auto const index: std::views::iota(uint32_t { 0 }, function.blockCount()))
+                for (auto const instruction: function.instructions(BlockId { index }))
+                    if (function.instruction(instruction).opcode == x64::opcodeOf(x64::Pseudo::CopyMemory))
+                        spans.push_back(
+                            std::get<isoline::compiler::machine::Immediate>(function.operands(instruction)[3])
+                                .value);
+            CHECK(spans == std::vector<int64_t> { row.span });
+            auto const names = encodedNamesOf(builder, options);
+            INFO(joined(names));
+            auto unread = Names { "Lea64RM", "Lea64RM", "Or64RR", "Test64RI", "Jcc.ne" };
+            if (spectre == SpectreGuard::Enabled)
+                unread.insert(unread.end(), { "And32RI", "And32RI", "And32RI" });
+            unread.emplace_back("Sub64MI8");
+            CHECK(findRun(names, unread).has_value() == (row.span > 0));
+            CHECK(findRun(names, Names { "Cmovcc64RR.b", "Cmp64RM", "Jcc.a" }).has_value()
+                  == (row.pages.size() == 1));
+            CHECK(std::ranges::count(names, std::string_view { "Cmp64RM" })
+                  == static_cast<long>(row.pages.size()));
+            CHECK(std::ranges::count(names, std::string_view { "Cmovcc64RM.a" })
+                  == (spectre == SpectreGuard::Enabled ? static_cast<long>(row.pages.size()) : 0));
+        }
 }
 
 TEST_CASE("Lowering.memoryCopyOfI32OperandsIsInline")

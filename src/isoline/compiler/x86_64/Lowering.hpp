@@ -18,7 +18,9 @@
 // Every instruction either kind emits is a row of the encoding table (Encodings.def), which the llvm-mc
 // oracle checks.
 
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -26,6 +28,7 @@
 #include <memory_resource>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include <isoline/compiler/CancellationPoll.hpp>
@@ -44,6 +47,7 @@
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/Instructions.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
+#include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Trap.hpp>
 
 namespace isoline::compiler::x86_64
@@ -55,6 +59,24 @@ inline constexpr auto StubReserveBytes = machine::StubReserveBytes;
 /// The page a frame larger than one is probed by: one touch per page, top down, as Windows' guard pages
 /// require of every OS row.
 inline constexpr auto ProbePageBytes = uint64_t { 4096 };
+
+/// The span an inline memory.copy's count is masked to under the Spectre guard (copyMemory()): the smallest
+/// power of two past every count it copies inline (1 to BulkPollBytes), so the mask never changes one.
+inline constexpr auto CopyCountSpan = std::bit_ceil(runtime::BulkPollBytes + 1);
+
+/// The span an inline memory.copy's offsets reach without comparing them to the memories' bytes: the
+/// largest power of two S, at most 2^31 (-S a sign-extended imm32), with S + CopyCountSpan <= @p minimumBytes
+/// + 1. A copy whose two ends lie below S masks its offsets to S - 1 and its count to CopyCountSpan - 1,
+/// which changes none of them, so a mispredicted test of its ends still copies within [0, S - 1 +
+/// CopyCountSpan - 1), inside the declared minimum, which no memory shrinks below. 0 for a minimum below
+/// CopyCountSpan, which has no such span.
+/// @param minimumBytes The smaller declared minimum of the copy's memories, in bytes.
+[[nodiscard]] constexpr uint64_t copyOffsetSpanOf(uint64_t minimumBytes) noexcept
+{
+    if (minimumBytes < CopyCountSpan)
+        return 0;
+    return std::bit_floor(std::min(minimumBytes + 1 - CopyCountSpan, uint64_t { 1 } << 31U));
+}
 
 /// The IR type of a WebAssembly value type the compiler compiles (Require: not a v128, which checkModule()
 /// refuses): what selection gives a signature's values, and what an entry adapter passes a cell as.
@@ -1011,6 +1033,10 @@ struct OutOfLinePath
     machine::CodeLabel resume {};  ///< Where it returns to (PollSlow, HostCall).
     /// PollSlow and EntryPoll: where an exhausted countdown enters, its borrow undone, before label.
     machine::CodeLabel exhausted {};
+    /// CopyMemory: where a range past its offset span (copyOffsetSpanOf()) enters to be checked against the
+    /// memories' bytes (copyMemorySlowPath()), and where it then returns to; none where the copy checks them
+    /// inline.
+    std::optional<std::pair<machine::CodeLabel, machine::CodeLabel>> pastSpan {};
     uint32_t instruction = 0;                        ///< The instruction it belongs to.
     runtime::TrapCode code {};                       ///< TrapSubject: its trap.
     std::optional<machine::PhysicalRegister> reg {}; ///< TrapSubject: the subject; PollSlow: the countdown.
@@ -1160,10 +1186,16 @@ void pollSlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 /// countdown, and the copy through ExecutionState::copyBytes; the same checks in the same order as the
 /// MemoryCopy stub's one-granule path, which every copy that fails one of them takes out of line
 /// (copyMemorySlowPath()). Under SpectreGuard::Enabled a mispredicted range check copies no bytes: the count
-/// is clamped to 0.
+/// is clamped to 0. Where the memories' declared minimum has an offset span (copyOffsetSpanOf()), both ends
+/// are first tested against it through their bitwise or: a copy within it reads no bound and, under the
+/// guard, masks its offsets and count instead of clamping (no mask changes them, and a mispredicted test
+/// copies within the minimum), so neither its branch nor the count the copy reads waits on its ends or a
+/// load; a copy past the span is checked against the memories' bytes out of line.
 void copyMemory(FunctionEmitter& emitter, uint32_t instruction);
 
-/// memory.copy's out-of-line path: the borrow of an exhausted countdown undone, the stub's operands stored
+/// memory.copy's out-of-line paths: the ranges of a copy past its offset span checked against
+/// their bytes and back to the fast path (where it has that tier); then the borrow of an exhausted countdown
+/// undone, the stub's operands stored
 /// in ExecutionState::stubOperands, ExecutionState::copyStored called, a failed status to the trap exit,
 /// back to the fast path's end.
 void copyMemorySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);

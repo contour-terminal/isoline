@@ -728,6 +728,66 @@ TEST_CASE("RuntimeStubs.compiledCopyTakesTheStubsChecks")
     (memory.copy 0 1 (i32.const 8) (i32.const 0) (i32.const 16))
     (i64.add (i64.load (i32.const 8)) (i64.load (i32.const 16)))))
 )" },
+        // A memory of three pages has an offset span of one page (copyOffsetSpanOf()): ends within it copy
+        // inline, masked under the Spectre guard; a range past it is checked against the memories' bytes out
+        // of line, copying inline within them (a grown memory's too), the stub trapping past them.
+        { .name = "within the offset span",
+          .wat = R"((module (memory 3) (data (i32.const 0) "0123456789abcdef")
+  (func (export "run") (result i64)
+    (memory.copy (i32.const 40000) (i32.const 0) (i32.const 16))
+    (i64.add (i64.load (i32.const 40000)) (i64.load (i32.const 40008)))))
+)" },
+        { .name = "past the offset span, within the minimum",
+          .wat = R"((module (memory 3) (data (i32.const 0) "0123456789abcdef")
+  (func (export "run") (result i64)
+    (memory.copy (i32.const 65530) (i32.const 0) (i32.const 16))
+    (i64.add (i64.load (i32.const 65530)) (i64.load (i32.const 65538)))))
+)" },
+        { .name = "from past the offset span",
+          .wat = R"((module (memory 3) (data (i32.const 0) "0123456789abcdef")
+  (func (export "run") (result i64)
+    (memory.copy (i32.const 70000) (i32.const 0) (i32.const 16))
+    (i64.add (i64.load (i32.const 70000)) (i64.load (i32.const 70008)))))
+)" },
+        { .name = "a whole granule within the offset span",
+          .wat = R"((module (memory 4) (data (i32.const 0) "01234567") (data (i32.const 65528) "89abcdef")
+  (func (export "run") (result i64)
+    (memory.copy (i32.const 1) (i32.const 0) (i32.const 65536))
+    (i64.add (i64.load (i32.const 0)) (i64.load (i32.const 65529)))))
+)" },
+        { .name = "past the declared minimum, within a grown memory",
+          .wat = R"((module (memory 3) (data (i32.const 0) "0123456789abcdef")
+  (func (export "run") (result i64)
+    (drop (memory.grow (i32.const 1)))
+    (memory.copy (i32.const 196600) (i32.const 0) (i32.const 16))
+    (i64.add (i64.load (i32.const 196600)) (i64.load (i32.const 196608)))))
+)" },
+        { .name = "past a grown memory's end", .wat = R"((module (memory 3)
+  (func (export "run") (result i64)
+    (drop (memory.grow (i32.const 1)))
+    (memory.copy (i32.const 262142) (i32.const 0) (i32.const 4))
+    (i64.const 0)))
+)" },
+        // Two memories take the offset span of the smaller minimum: each range past it is checked against its
+        // own memory's bytes.
+        { .name = "from another memory, within the offset span",
+          .wat = R"((module (memory 3) (memory $m 3) (data (memory $m) (i32.const 40000) "0123456789abcdef")
+  (func (export "run") (result i64)
+    (memory.copy 0 1 (i32.const 8) (i32.const 40000) (i32.const 16))
+    (i64.add (i64.load (i32.const 8)) (i64.load (i32.const 16)))))
+)" },
+        { .name = "from another memory, past the smaller minimum",
+          .wat = R"((module (memory 4) (memory $m 3) (data (memory $m) (i32.const 196600) "01234567")
+  (func (export "run") (result i64)
+    (drop (memory.grow 1 (i32.const 1)))
+    (memory.copy 0 1 (i32.const 70000) (i32.const 196600) (i32.const 16))
+    (i64.add (i64.load (i32.const 70000)) (i64.load (i32.const 70008)))))
+)" },
+        { .name = "from past another memory's end", .wat = R"((module (memory 4) (memory $m 3)
+  (func (export "run") (result i64)
+    (memory.copy 0 1 (i32.const 0) (i32.const 196600) (i32.const 16))
+    (i64.const 0)))
+)" },
         // Operands of a 64-bit memory that are no constants below 2^32 may reach past it: the stub copies.
         { .name = "of a 64-bit memory, through the stub",
           .wat = R"((module (memory i64 1) (data (i64.const 0) "0123456789abcdef")
