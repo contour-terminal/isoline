@@ -153,6 +153,15 @@ namespace
     {
         return std::unexpected { ValidationError { code, NoFunction, NoInstruction, subject } };
     }
+
+    /// A sub type declaration's error, naming the sub type and the supertype it declares.
+    [[nodiscard]] std::unexpected<ValidationError> declarationError(ValidationErrorCode code,
+                                                                    uint32_t subtype,
+                                                                    uint32_t supertype) noexcept
+    {
+        return std::unexpected { ValidationError {
+            code, NoFunction, NoInstruction, subtype, std::nullopt, std::nullopt, supertype } };
+    }
 } // namespace
 
 ITypeContext::~ITypeContext() = default;
@@ -267,9 +276,9 @@ std::expected<void, ValidationError> checkSubtypeDeclaration(uint32_t typeIndex,
         return depth;
     auto const& supertype = types[supertypeIndex];
     if (supertype.finality == binary::Finality::Final)
-        return typeError(ValidationErrorCode::FinalSupertype, supertypeIndex);
+        return declarationError(ValidationErrorCode::FinalSupertype, typeIndex, supertypeIndex);
     if (!compositeMatches(type.composite, supertype.composite, context))
-        return typeError(ValidationErrorCode::SubtypeMismatch, supertypeIndex);
+        return declarationError(ValidationErrorCode::SubtypeMismatch, typeIndex, supertypeIndex);
     return {};
 }
 

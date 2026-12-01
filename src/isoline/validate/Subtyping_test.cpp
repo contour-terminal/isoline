@@ -437,9 +437,9 @@ TEST_CASE("Subtyping.functionParamsContravariantResultsCovariant")
 
 TEST_CASE("Subtyping.finalSupertypeRefused")
 {
-    // 0 (sub final (struct)); 1 (sub 0 (struct)): final, refused naming 0. 2 (sub (struct)); 3 (sub 2
-    // (array i32)): another composite kind, refused naming 2. 4 (sub 2 (struct)) and a type with no
-    // supertype pass.
+    // 0 (sub final (struct)); 1 (sub 0 (struct)): final, refused naming 1 and its supertype 0. 2 (sub
+    // (struct)); 3 (sub 2 (array i32)): another composite kind, refused naming 3 and 2. 4 (sub 2 (struct))
+    // and a type with no supertype pass.
     auto const sealed = SubType { .composite = StructType {} };
     auto const section = TypeSection {
         { sealed, open(StructType {}, 0), open(StructType {}), open(ArrayType {}, 2), open(StructType {}, 2) }
@@ -447,12 +447,14 @@ TEST_CASE("Subtyping.finalSupertypeRefused")
     auto const refused = checkSubtypeDeclaration(1, section.context());
     REQUIRE_FALSE(refused.has_value());
     CHECK(refused.error().code == ValidationErrorCode::FinalSupertype);
-    CHECK(refused.error().subject == 0U);
+    CHECK(refused.error().subject == 1U);
+    CHECK(refused.error().supertype == 0U);
     CHECK(refused.error().function == isoline::validate::NoFunction);
     auto const mismatched = checkSubtypeDeclaration(3, section.context());
     REQUIRE_FALSE(mismatched.has_value());
     CHECK(mismatched.error().code == ValidationErrorCode::SubtypeMismatch);
-    CHECK(mismatched.error().subject == 2U);
+    CHECK(mismatched.error().subject == 3U);
+    CHECK(mismatched.error().supertype == 2U);
     CHECK(section.declarationError(4) == std::nullopt);
     CHECK(section.declarationError(0) == std::nullopt);
     CHECK(section.declarationError(2) == std::nullopt);

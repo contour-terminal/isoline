@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <core/Assert.hpp>
+
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -89,7 +92,15 @@ enum class MessageDetail : uint8_t
     /// The operand types an instruction requires and those the stack has (ValidationError::mismatch),
     /// as valid.ml's match_stack spells them: ": instruction requires [t*] but stack has [t*]".
     Operands,
+    /// A sub type declaration's two indices, as valid.ml's check_subtype_sub spells them: the sub type
+    /// (ValidationError::subject) after the row's leading SubTypeLead, and the supertype it declares
+    /// (ValidationError::supertype) at the end: "sub type x does not match super type y".
+    SubtypeAndSupertype,
 };
+
+/// The words every MessageDetail::SubtypeAndSupertype row's message starts with, which the sub type's
+/// index follows.
+inline constexpr auto SubTypeLead = std::string_view { "sub type" };
 
 /// The bounds the interpreter's table size errors spell, one row per binary::AddressType in
 /// enumerator order; a table size error's subject is the address type's enumerator value.
@@ -264,16 +275,15 @@ inline constexpr auto ValidationErrorTable = std::to_array<ValidationErrorRow>({
     { .code = ValidationErrorCode::ForwardSupertype,
       .specMessage = "forward use of type",
       .detail = MessageDetail::Index },
-    // GC: a supertype declared final; the subject is the supertype. The interpreter's text is "sub type x
-    // has final super type y", and the suite asserts the prefix "sub type".
+    // GC: a supertype declared final: "sub type x has final super type y".
     { .code = ValidationErrorCode::FinalSupertype,
       .specMessage = "sub type has final super type",
-      .detail = MessageDetail::Index },
-    // GC: a sub type whose composite type does not match its supertype's; the subject is the supertype.
-    // The interpreter's text is "sub type x does not match super type y", the suite's prefix "sub type".
+      .detail = MessageDetail::SubtypeAndSupertype },
+    // GC: a sub type whose composite type does not match its supertype's: "sub type x does not match super
+    // type y", which the suite asserts up to the supertype.
     { .code = ValidationErrorCode::SubtypeMismatch,
       .specMessage = "sub type does not match super type",
-      .detail = MessageDetail::Index },
+      .detail = MessageDetail::SubtypeAndSupertype },
     // GC: a supertype chain deeper than DecodeLimits::maxSubtypeDepth, wasm-tools' wording. The spec has
     // no such bound; the JS API and wasm-tools have this one.
     { .code = ValidationErrorCode::SubtypeHierarchyTooDeep,
@@ -317,6 +327,13 @@ static_assert(
     meta::firstMisplacedRow<LastValidationErrorCode>(ValidationErrorTable, &ValidationErrorRow::code)
         == meta::NoMisplacedRow,
     "ValidationErrorTable must hold one row per ValidationErrorCode, at the index of its enumerator");
+
+static_assert(std::ranges::all_of(ValidationErrorTable,
+                                  [](ValidationErrorRow const& row) {
+                                      return row.detail != MessageDetail::SubtypeAndSupertype
+                                             || row.specMessage.starts_with(SubTypeLead);
+                                  }),
+              "every SubtypeAndSupertype row's message starts with SubTypeLead, which the sub type follows");
 
 /// ValidationError::function of an error outside any function body: in a type, an import, a table,
 /// a memory, a global, a segment, the start function or an export.
@@ -413,18 +430,21 @@ struct ValidationError
     /// @param mismatch The operands that did not match, if the validator recorded them.
     /// @param disabled The proposal the validator's FeatureSet lacks that would admit the module past
     ///                 this point; empty when none would.
+    /// @param supertype For a sub type declaration error, the supertype the sub type (@p subject) declares.
     constexpr explicit ValidationError(ValidationErrorCode code,
                                        uint32_t function = NoFunction,
                                        uint32_t instruction = NoInstruction,
                                        std::optional<uint32_t> subject = {},
                                        std::optional<OperandMismatch> mismatch = {},
-                                       std::optional<Feature> disabled = {}) noexcept:
+                                       std::optional<Feature> disabled = {},
+                                       std::optional<uint32_t> supertype = {}) noexcept:
         code { code },
         function { function },
         instruction { instruction },
         subject { subject },
         mismatch { std::move(mismatch) },
-        disabled { disabled }
+        disabled { disabled },
+        supertype { supertype }
     {
     }
 
@@ -452,6 +472,11 @@ struct ValidationError
     /// message appends the proposal (isoline::detail::appendDisabledFeature()).
     std::optional<Feature> disabled;
 
+    /// For a sub type declaration error (MessageDetail::SubtypeAndSupertype), the type index of the supertype
+    /// the sub type (subject) declares, which such an error always names (specMessage() requires it);
+    /// empty otherwise.
+    std::optional<uint32_t> supertype;
+
     bool operator==(ValidationError const&) const = default;
 };
 
@@ -476,7 +501,8 @@ struct ValidationError
 /// The message the reference interpreter reports for @p error: its row's message, followed by what
 /// its detail names (the index, the size bound, or the operands), and then by the disabled proposal
 /// that would admit the module, when the error names one (isoline::detail::appendDisabledFeature()).
-/// @param error The error to describe.
+/// @param error The error to describe; a sub type declaration error that names its sub type names its
+///              supertype too (ValidationError::supertype).
 /// @return The message the spec suite's assertions match as a prefix.
 [[nodiscard]] inline std::string specMessage(ValidationError const& error)
 {
@@ -498,6 +524,11 @@ struct ValidationError
                 return std::format("{} {}", row.specMessage, MemoryBoundTable.at(*error.subject).bound);
             case MessageDetail::TableBound:
                 return std::format("{} {}", row.specMessage, AddressBoundTable.at(*error.subject).tableBound);
+            case MessageDetail::SubtypeAndSupertype: {
+                auto const rest = row.specMessage.substr(SubTypeLead.size());
+                Require(error.supertype.has_value()); // a declaration error names both types
+                return std::format("{} {}{} {}", SubTypeLead, *error.subject, rest, *error.supertype);
+            }
         }
         return std::string { row.specMessage };
     }();

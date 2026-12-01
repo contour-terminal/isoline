@@ -25,6 +25,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/binary/testing/OpcodeRowModules.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/validate/ValidationError.hpp>
 #include <isoline/validate/Validator.hpp>
 #include <isoline/validate/testing/BranchBodies.hpp>
@@ -2602,19 +2603,21 @@ TEST_CASE("Validator.subtypeDeclarationsAreChecked")
         CHECK(multiple.code == ValidationErrorCode::MultipleSupertypes);
         CHECK(specMessage(multiple) == "multiple supertypes");
     }
-    // A final supertype: (type (struct)) (type (sub 0 (struct))). The suite asserts "sub type".
+    // A final supertype: (type (struct)) (type (sub 0 (struct))), worded as valid.ml's check_subtype_sub.
     auto finalSupertype = ModuleBuilder {};
     finalSupertype.typeEntry({ 0x5F, 0x00 }).typeEntry({ 0x50, 0x01, 0x00, 0x5F, 0x00 });
     auto const sealed = refusal(finalSupertype);
     CHECK(sealed.code == ValidationErrorCode::FinalSupertype);
-    CHECK(specMessage(sealed).starts_with("sub type"));
+    CHECK(specMessage(sealed) == "sub type 1 has final super type 0");
     // Another composite kind: (type (sub (struct))) (type (sub 0 (array i32))).
     auto otherKind = ModuleBuilder {};
     otherKind.typeEntry({ 0x50, 0x00, 0x5F, 0x00 }).typeEntry({ 0x50, 0x01, 0x00, 0x5E, 0x7F, 0x00 });
     auto const mismatch = refusal(otherKind);
     CHECK(mismatch.code == ValidationErrorCode::SubtypeMismatch);
-    CHECK(mismatch.subject == 0U);
-    CHECK(specMessage(mismatch).starts_with("sub type"));
+    CHECK(mismatch.subject == 1U);
+    CHECK(mismatch.supertype == 0U);
+    // The suite asserts "sub type 1 does not match super type" (gc/type-subtyping.wast).
+    CHECK(specMessage(mismatch) == "sub type 1 does not match super type 0");
     // A field naming a later type of its group, compared by declared subtyping: (rec (type $a (sub
     // (struct (field (ref null $c))))) (type $b (sub $a (struct (field (ref null $d))))) (type $c (sub
     // (struct))) (type $d (sub $c (struct)))): $b's field narrows $a's, as $d lies below $c.
@@ -2660,6 +2663,16 @@ TEST_CASE("Validator.subtypeDeclarationsAreChecked")
     auto deepField = ModuleBuilder {};
     deepField.typeEntry(entry);
     CHECK(refusal(deepField).code == ValidationErrorCode::SubtypeHierarchyTooDeep);
+}
+
+TEST_CASE("Contract.ValidationError.subtypeDeclarationNamesItsSupertype", "[.contract]")
+{
+    // A sub type declaration error names both of its types (Subtyping.cpp's declarationError()); one naming
+    // only the sub type is refused rather than worded short of its supertype.
+    isoline::runtime::testing::endAtContractViolation();
+    std::ignore =
+        specMessage(ValidationError { ValidationErrorCode::SubtypeMismatch, NoFunction, NoInstruction, 3 });
+    FAIL("SURVIVED: a sub type declaration error without its supertype was worded");
 }
 
 TEST_CASE("Validator.functionTypesNameEveryCompositeKind")

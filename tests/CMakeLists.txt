@@ -986,7 +986,8 @@ set(isolineContractRows
     "Contract.Function.removeBlocksLeavesNoEdgeIntoThem|target != Unnumbered"
     "Contract.Rewrite.substitutionRefusesACycle|resolve\\(to\\) != from"
     "Contract.Rewrite.substitutionReplacesOnce|index < _next\\.size\\(\\) && _next\\[index\\] == from"
-    "Contract.Rewrite.dropsNoParameterOfTheEntry|!isDropped\\(value\\)")
+    "Contract.Rewrite.dropsNoParameterOfTheEntry|!isDropped\\(value\\)"
+    "Contract.ValidationError.subtypeDeclarationNamesItsSupertype|error\\.supertype\\.has_value\\(\\)")
 set(isolineContractCases)
 foreach(contract IN LISTS isolineContractRows)
     string(FIND "${contract}" "|" separator)

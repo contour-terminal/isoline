@@ -1122,6 +1122,6 @@ src/isoline/validate/TypeMatching.cpp                     100.00 87.83
 src/isoline/validate/TypeMatching.hpp                     100.00 -
 src/isoline/validate/ValidatedModule.cpp                  100.00 76.92
 src/isoline/validate/ValidatedModule.hpp                  100.00 66.66
-src/isoline/validate/ValidationError.hpp                  100.00 96.87
+src/isoline/validate/ValidationError.hpp                  100.00 94.59
 src/isoline/validate/Validator.cpp                        99.81 97.98
 src/isoline/validate/Validator.hpp                        100.00 -
