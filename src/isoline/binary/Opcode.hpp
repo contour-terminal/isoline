@@ -60,7 +60,7 @@ enum class ImmediateKind : uint8_t
     CastBranch,
 };
 
-/// The last ImmediateKind enumerator.
+/// The final ImmediateKind enumerator: the tables indexed by it hold one row per enumerator up to it.
 inline constexpr auto LastImmediateKind = ImmediateKind::CastBranch;
 
 /// The operand and result types of an opcode whose typing is fixed, for the validator.

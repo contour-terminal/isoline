@@ -149,6 +149,11 @@ class InstructionReader
     [[nodiscard]] uint32_t startOf(NodeId node) const noexcept;
     [[nodiscard]] uint32_t endOf(NodeId node) const noexcept;
     [[nodiscard]] Outcome readImmediates(Cursor& cursor, NodeId node, binary::Instruction& instruction);
+    /// Reads an immediate whose reader @p Read needs no instruction node, as readImmediates() calls it.
+    template <auto Read>
+    [[nodiscard]] Outcome readWithoutNode(Cursor& cursor, NodeId node, binary::Instruction& instruction);
+    /// Reads the indices of an immediate kind that is a row of IndexImmediates.
+    [[nodiscard]] Outcome readIndexImmediate(Cursor& cursor, NodeId node, binary::Instruction& instruction);
     [[nodiscard]] Outcome readIndices(Cursor& cursor,
                                       IndexImmediate const& row,
                                       binary::Instruction& instruction);

@@ -50,6 +50,7 @@ ISOLINE_KEYED_TABLE(binary::MemoryAccessTable, "one row per load or store instru
 ISOLINE_KEYED_TABLE(binary::ElementForms, "indexed by the element segment's flag byte; a mode repeats")
 ISOLINE_KEYED_TABLE(binary::DataForms, "indexed by the data segment's flag byte; a mode repeats")
 ISOLINE_LAST_ENUMERATOR(binary::LastSectionAnchor, "SectionEncodings' anchors start past BeforeFirst, not at 0")
+ISOLINE_LAST_ENUMERATOR(binary::LastImmediateKind, "its table is source-local: text/InstructionReader.cpp's ImmediateReaders")
 ISOLINE_LAST_ENUMERATOR(binary::LastNameShape, "its tables are source-local: ShapeCodecs and MultipleNameErrors")
 
 // isoline::interpreter
@@ -251,6 +252,7 @@ ISOLINE_SOURCE_LOCAL_TABLE("runtime/Store.cpp", claims, "keyed by Limit, a subse
 ISOLINE_SOURCE_LOCAL_TABLE("runtime/Store.cpp", Usages, "indexed by Limit; local to Store::used(), whose accessors its rows name")
 ISOLINE_SOURCE_LOCAL_TABLE("text/Annotations.cpp", AnnotationReaders, "one reader per AnnotationKind, no row struct; it names the file's readers")
 ISOLINE_SOURCE_LOCAL_TABLE("text/Annotations.cpp", MultipleNameErrors, "one TextErrorCode per NameShape, no row struct; read by the file's name reader alone")
+ISOLINE_SOURCE_LOCAL_TABLE("text/InstructionReader.cpp", ImmediateReaders, "indexed by ImmediateKind; local to InstructionReader::readImmediates(), whose readers its rows name")
 ISOLINE_SOURCE_LOCAL_TABLE("text/InstructionReader.cpp", ConstantRows, "keyed by ImmediateKind, a subset; its rows name the file's literal parsers")
 ISOLINE_SOURCE_LOCAL_TABLE("validate/Validator.cpp", ConstantTable, "keyed by Opcode, a subset: the constant instructions, read by the validator alone")
 ISOLINE_SOURCE_LOCAL_TABLE("validate/Validator.cpp", LaneTable, "keyed by Opcode, a subset: the lane instructions, read by the validator alone")
