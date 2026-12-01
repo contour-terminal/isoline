@@ -20,6 +20,7 @@ add_library(isoline_core STATIC)
 # The target this build's code runs on, chosen here from the compiler's target architecture (its
 # predefined macros, so cross and Visual Studio -A builds choose right), so that no source selects
 # with #ifdef: the floating-point control register's row (runtime/FloatEnvironment.hpp), exactly one
+# per build, and the generated isoline/HostTarget.hpp, which names the architecture and the operating
 # system ABI as the compiler describes them (compiler/machine/TargetDescription.hpp). MSVC has no
 # inline assembly for arm64's FPCR and defines no __aarch64__, so it takes the portable float row
 # there; so does a build for several architectures at once, where one object serves them all and no
@@ -64,6 +65,7 @@ else()
     set(ISOLINE_HOST_ARCHITECTURE "std::nullopt")
 endif()
 set(ISOLINE_HOST_OPERATING_SYSTEM_ABI "compiler::machine::OperatingSystemAbi::${isolineHostAbi}")
+configure_file(HostTarget.hpp.in "${PROJECT_BINARY_DIR}/include/isoline/HostTarget.hpp" @ONLY)
 # The architectures a compiled backend generates code for: compiler/machine/TargetTable.cpp's rows, which
 # TargetTable.rowsAreTheBuildsBackends checks this list against (P6 appends Arm64). The other directories
 # register the compiled engine's tests (tests/spec's spec.compiled.*) only where the host is among them.
@@ -312,6 +314,7 @@ target_sources(isoline_core
             validate/Validator.hpp
             Version.hpp
             "${PROJECT_BINARY_DIR}/include/isoline/Contracts.hpp"
+            "${PROJECT_BINARY_DIR}/include/isoline/HostTarget.hpp"
             "${PROJECT_BINARY_DIR}/include/isoline/Inline.hpp"
             "${PROJECT_BINARY_DIR}/include/isoline/VersionConfig.hpp"
             "${PROJECT_BINARY_DIR}/include/isoline/runtime/NestedInvocationBytes.hpp"

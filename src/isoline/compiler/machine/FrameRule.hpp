@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+// The published bound on a native frame: one row per target (ITarget::frameRule()). A function's frame is
+// at most bytesPerStackValue bytes per Wasm stack value it charges (its frame cost) plus a fixed overhead,
+// so that the native stack a store needs follows from its limits alone (P5 Decision "Native frames are
+// bounded by a published per-target rule"). x86-64's row is {32, 256}: per stack value at most 8 B of
+// spill, 8 B of outgoing argument, 8 B of result area and 8 B of slack; the overhead covers the saved
+// registers, alignment, the return address, the frame pointer and the three context values.
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <initializer_list>
+#include <limits>
+
+#include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/machine/CallingConvention.hpp>
+#include <isoline/compiler/machine/MachineFunction.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
+
+namespace isoline::compiler::machine
+{
+
+/// The stack every prologue keeps free below its frame for what may run there before the callee's own frame
+/// exists or outside any frame: a callee's entry (its return address, the saved frame pointer, the entry
+/// poll's slow path) and the deepest runtime stub that is not a host call. What `rsp − (frameBytes +
+/// StubReserveBytes) < nativeStackLimit` checks before a frame is allocated (P5 Decision "Native stack limit
+/// from the real stack"). Published for every target: the stubs are the same C++ on each.
+inline constexpr auto StubReserveBytes = uint64_t { 16 } * 1024;
+
+/// The stack a runtime stub other than a host call may take below its caller, at the most, on one
+/// architecture: what StackBounds.stubReserveCoversEveryStub measures every stub against by stack painting,
+/// on every build flavour of it. The stubs are the same C++ everywhere, but each architecture compiles them
+/// to frames of its own, and ASan's are the largest. With the architecture's entry path (its return address
+/// or frame record, saved frame pointer and entry poll's saves) it must fit StubReserveBytes.
+struct StubStackBudgetRow
+{
+    Architecture architecture; ///< The architecture; equal to the row's index.
+    uint64_t bytes;            ///< The most stack a stub there may take.
+};
+
+/// Every architecture's stub budget. x86-64's is P5's 8 KiB, which its deepest stub (MemoryGrow, 7'312 bytes
+/// under ASan) keeps. arm64's is the most measured, by half again, to a multiple of 256: TableGrow's 9'152
+/// bytes under ASan on ubuntu-24.04-arm, 13'824.
+inline constexpr auto StubStackBudgetTable = std::to_array<StubStackBudgetRow>({
+    { .architecture = Architecture::X64, .bytes = uint64_t { 8 } * 1024 },
+    { .architecture = Architecture::Arm64, .bytes = 13'824 },
+});
+
+static_assert(
+    [] {
+        auto index = std::size_t { 0 };
+        for (auto const& row: StubStackBudgetTable)
+            if (static_cast<std::size_t>(row.architecture) != index++ || row.bytes >= StubReserveBytes)
+                return false;
+        return index == static_cast<std::size_t>(Architecture::Arm64) + 1;
+    }(),
+    "StubStackBudgetTable must hold one row per Architecture, at the index of its enumerator, each within "
+    "StubReserveBytes");
+
+/// The stack a runtime stub other than a host call may take on @p architecture, at the most.
+[[nodiscard]] constexpr uint64_t stubStackBudgetBytes(Architecture architecture) noexcept
+{
+    return StubStackBudgetTable[static_cast<std::size_t>(architecture)].bytes;
+}
+
+/// The largest stub budget of any architecture: what a build for several at once is held to.
+inline constexpr auto LargestStubStackBudgetBytes =
+    std::ranges::max(StubStackBudgetTable, {}, &StubStackBudgetRow::bytes).bytes;
+
+/// A target's bound on a native frame.
+struct FrameRule
+{
+    uint32_t bytesPerStackValue = 0; ///< The most frame bytes per Wasm stack value a function charges.
+    uint32_t frameOverhead = 0;      ///< The frame bytes every function may take beyond those.
+
+    /// Whether both rules bound frames alike.
+    [[nodiscard]] constexpr bool operator==(FrameRule const&) const noexcept = default;
+};
+
+/// The most bytes a frame of @p frameCost stack values may take under @p rule:
+/// bytesPerStackValue × frameCost + frameOverhead, saturated at the largest uint64_t.
+/// @param rule The target's rule.
+/// @param frameCost The Wasm stack values the function charges.
+/// @return The bound.
+[[nodiscard]] constexpr uint64_t maximumFrameBytes(FrameRule rule, uint64_t frameCost) noexcept
+{
+    constexpr auto Largest = std::numeric_limits<uint64_t>::max();
+    if (rule.bytesPerStackValue != 0 && frameCost > (Largest - rule.frameOverhead) / rule.bytesPerStackValue)
+        return Largest;
+    return (rule.bytesPerStackValue * frameCost) + rule.frameOverhead;
+}
+
+/// A target's stack rule: the stack pointer's alignment every call leaves with, and what a call pushes.
+struct StackRule
+{
+    uint32_t alignment;          ///< The stack pointer's alignment at every call (x86-64 and arm64: 16).
+    uint32_t returnAddressBytes; ///< What a call pushes on the stack (x86-64: 8; arm64, with its link
+                                 ///< register: 0).
+    /// The bytes a prologue's save of one callee-saved register takes, per RegisterClass: a set names
+    /// registers, not widths (ConventionRow::calleeSaved). x86-64: 8 and 16 (Microsoft x64 preserves xmm6–15
+    /// whole); arm64: 8 and 8 (AAPCS64 preserves the low 64 bits of v8–v15).
+    std::array<uint32_t, RegisterClassCount> savedRegisterBytes;
+    /// What the prologue saves of the caller's frame pointer, below the return address (x86-64: 8, its
+    /// `push rbp`; arm64: 16, the frame record x29/x30 its first `stp` stores, outside the saved registers:
+    /// AAPCS64 preserves x29, and the link register x30 is the return address a `bl` does not push). Counted
+    /// before the frame is aligned, so every call still leaves aligned.
+    uint32_t framePointerBytes;
+
+    /// The bytes a prologue saves for @p saved: each register at its class's width.
+    [[nodiscard]] constexpr uint64_t savedBytes(RegisterSet const& saved) const noexcept
+    {
+        auto bytes = uint64_t { 0 };
+        for (auto const registerClass: { RegisterClass::General, RegisterClass::Float })
+            bytes += uint64_t { saved.countIn(registerClass) }
+                     * savedRegisterBytes[static_cast<std::size_t>(registerClass)];
+        return bytes;
+    }
+
+    /// Whether both rules are alike.
+    [[nodiscard]] constexpr bool operator==(StackRule const&) const noexcept = default;
+};
+
+/// Whether a frame of @p totalBytes keeps @p rule's size bound for a function of @p frameCost stack values.
+/// @param rule The target's rule.
+/// @param frameCost The Wasm stack values the function charges.
+/// @param totalBytes The frame's size.
+/// @return Nothing; or FrameTooLarge, with what the frame needs and what the rule allows, a refusal of
+///         the function (an implementation limit, never a Require: guest input reaches it).
+[[nodiscard]] constexpr std::expected<void, CompileError> checkFrameSize(FrameRule rule,
+                                                                         uint64_t frameCost,
+                                                                         uint64_t totalBytes) noexcept
+{
+    auto const limit = maximumFrameBytes(rule, frameCost);
+    if (totalBytes > limit)
+        return std::unexpected { CompileError {
+            .code = CompileErrorCode::FrameTooLarge, .requested = totalBytes, .limit = limit } };
+    return {};
+}
+
+/// Whether @p frame keeps the target's rules: its size bound, and the stack at every call.
+///
+/// Every call leaves from the frame's bottom: calls to Wasm functions, the runtime stubs and the poll's slow
+/// path (PollSlow) alike, as no instruction of the body moves the stack pointer. So one alignment covers
+/// every call site: the frame's size, what the call into it pushed included, is a multiple of the stack
+/// alignment. And every function calls the host convention (its entry poll's slow path), so its outgoing area
+/// holds that convention's shadow space, which the callee may write, and the spill slots lie above it.
+/// @param rule The target's frame rule.
+/// @param stack The target's stack rule.
+/// @param host The host convention's row (the stubs').
+/// @param frameCost The Wasm stack values the function charges.
+/// @param frame The frame.
+/// @return Nothing; FrameTooLarge for a frame past the size bound (guest input reaches it); or
+///         InternalVerificationFailed (pass "frame") for one that misaligns a call, lacks the shadow space or
+///         lays its spills into the outgoing area: an allocator bug refused, never run.
+[[nodiscard]] constexpr std::expected<void, CompileError> checkFrame(FrameRule rule,
+                                                                     StackRule stack,
+                                                                     ConventionRow const& host,
+                                                                     uint64_t frameCost,
+                                                                     FrameLayout const& frame) noexcept
+{
+    if (auto const sized = checkFrameSize(rule, frameCost, frame.totalBytes); !sized)
+        return sized;
+    auto const alignment = std::max(stack.alignment, host.stackAlignment);
+    // Above the spills: the saved registers, the caller's frame pointer and the return address.
+    auto const reserved =
+        stack.returnAddressBytes + stack.framePointerBytes + stack.savedBytes(frame.calleeSaved);
+    auto const top = frame.totalBytes >= reserved ? frame.totalBytes - reserved : 0;
+    auto const aligned = alignment != 0 && frame.totalBytes % alignment == 0;
+    auto const shadowed = frame.outgoingBytes >= host.shadowSpaceBytes;
+    auto const spillsAbove = frame.spillOffset >= frame.outgoingBytes && frame.spillBytes <= top
+                             && frame.spillOffset <= top - frame.spillBytes;
+    if (!aligned || !shadowed || !spillsAbove || frame.totalBytes < reserved)
+        return std::unexpected { CompileError { .code = CompileErrorCode::InternalVerificationFailed,
+                                                .pass = "frame" } };
+    return {};
+}
+
+/// Whether @p frame's outgoing area covers every call site of @p function: each call's stack arguments and
+/// result area, as the selector recorded them (MachineFunction::addCallSite()).
+/// @return Nothing; or InternalVerificationFailed (pass "frame") for an area too small for a call: an
+///         allocator bug refused, never run.
+[[nodiscard]] inline std::expected<void, CompileError> checkOutgoingArea(MachineFunction const& function,
+                                                                         FrameLayout const& frame) noexcept
+{
+    for (auto const& site: function.callSites())
+        if (site.outgoingBytes > frame.outgoingBytes)
+            return std::unexpected { CompileError { .code = CompileErrorCode::InternalVerificationFailed,
+                                                    .pass = "frame" } };
+    return {};
+}
+
+} // namespace isoline::compiler::machine

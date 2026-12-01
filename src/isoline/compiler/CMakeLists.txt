@@ -20,6 +20,20 @@ target_sources(isoline_core
         intermediate/MemoryStretches.cpp
         intermediate/Printer.cpp
         intermediate/Verifier.cpp
+        machine/CallingConvention.cpp
+        machine/CodeBuffer.cpp
+        machine/Linearize.cpp
+        machine/Liveness.cpp
+        machine/MachineFunction.cpp
+        machine/MachineVerifier.cpp
+        optimization/BoundsChecks.cpp
+        optimization/ConstantFolding.cpp
+        optimization/ControlFlow.cpp
+        optimization/DeadCode.cpp
+        optimization/PassTable.cpp
+        optimization/Rewrite.cpp
+        optimization/StoreForwarding.cpp
+        optimization/TrivialParameters.cpp
         translation/LoopAssignments.cpp
         translation/MemoryTranslation.cpp
         translation/Translator.cpp
@@ -45,7 +59,23 @@ target_sources(isoline_core
             intermediate/PolledGrowth.hpp
             intermediate/Printer.hpp
             intermediate/Verifier.hpp
+            machine/CallingConvention.hpp
+            machine/CodeBuffer.hpp
+            machine/ConstantDivision.hpp
+            machine/Disassembly.hpp
+            machine/FrameRule.hpp
+            machine/HostBoundary.hpp
+            machine/Linearize.hpp
+            machine/Liveness.hpp
+            machine/MachineFunction.hpp
+            machine/MachineVerifier.hpp
+            machine/Registers.hpp
+            machine/Target.hpp
             machine/TargetDescription.hpp
+            machine/TargetTable.hpp
+            optimization/FoldingTable.hpp
+            optimization/PassTable.hpp
+            optimization/Rewrite.hpp
             translation/LoopAssignments.hpp
             translation/MemoryTranslation.hpp
             translation/NumericRules.hpp
