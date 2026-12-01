@@ -749,6 +749,30 @@ if(ISOLINE_TESTING)
     # The cases tagged [threading] or [atomics], whatever their area, run again as a test of their own, labelled
     # threading, which the TSan gate selects (ctest -L threading). The area runs keep them: an area all of whose
     # cases are tagged would otherwise select none, which Catch2 fails.
+    # The _Interlocked cell (runtime/AtomicAccess.hpp's InterlockedAtomicCell) is the fallback of an MSVC front end
+    # without std::atomic_ref, so no lane selects it: every MSVC and clang-cl has atomic_ref. Each MSVC-front-end
+    # build therefore also compiles runtime/AtomicAccess_test.cpp against a runtime/AtomicSupport.hpp that forces the
+    # cell, as a binary of its own. It links none of isoline_core, whose AtomicCell differs (one definition rule);
+    # the primitives it tests are templates in headers.
+    if(isolineHasInterlockedIntrinsics)
+        set(isolineForcedAtomicInclude "${PROJECT_BINARY_DIR}/forced-interlocked/include")
+        block(SCOPE_FOR VARIABLES)
+            set(isolineHasStdAtomicRef 0)
+            set(isolineHasGnuAtomicBuiltins 0)
+            configure_file(runtime/AtomicSupport.hpp.in
+                           "${isolineForcedAtomicInclude}/isoline/runtime/AtomicSupport.hpp" @ONLY)
+        endblock()
+        add_executable(isoline_interlocked_cell_test runtime/AtomicAccess_test.cpp)
+        target_include_directories(isoline_interlocked_cell_test BEFORE PRIVATE "${isolineForcedAtomicInclude}")
+        target_include_directories(isoline_interlocked_cell_test
+            PRIVATE $<TARGET_PROPERTY:isoline_core,INTERFACE_INCLUDE_DIRECTORIES>)
+        target_compile_definitions(isoline_interlocked_cell_test
+            PRIVATE $<TARGET_PROPERTY:isoline_core,INTERFACE_COMPILE_DEFINITIONS>)
+        target_link_libraries(isoline_interlocked_cell_test PRIVATE Catch2::Catch2WithMain)
+        isoline_apply_target_policy(isoline_interlocked_cell_test TEST)
+        add_test(NAME isoline_interlocked_cell_test COMMAND isoline_interlocked_cell_test "[atomics]")
+        set_tests_properties(isoline_interlocked_cell_test PROPERTIES LABELS "unit;threading")
+    endif()
     add_test(NAME isoline_test.threading
              COMMAND isoline_test "~[.] ~[memory] [threading],~[.] ~[memory] [atomics]")
     math(EXPR isolineThreadingTestTimeout "${isolineTestDefaultTimeout} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
