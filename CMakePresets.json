@@ -96,11 +96,16 @@
         {
             "name": "clang-cet",
             "displayName": "Clang Release with assertions, shadow stacks (CET)",
-            "description": "Every target marked for Intel CET (ISOLINE_SHADOW_STACK: -fcf-protection=full, an unmarked input refused at link), optimized with assertions kept, no sanitizer (their runtimes are unmarked); its test preset asks glibc for the shadow stack",
+            "description": "Linux x86-64 only (listed on Linux, where presets cannot name the architecture; ISOLINE_SHADOW_STACK refuses another at configure): every target marked for Intel CET (ISOLINE_SHADOW_STACK: -fcf-protection=full, an unmarked input refused at link), optimized with assertions kept, no sanitizer (their runtimes are unmarked); its test preset asks glibc for the shadow stack",
             "inherits": [
                 "clang-common",
                 "linux-host"
             ],
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            },
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release",
                 "CMAKE_C_FLAGS_RELEASE": "-O2",
@@ -418,7 +423,7 @@
         { "name": "clang-tsan", "configurePreset": "clang-tsan" },
         { "name": "clang-release", "configurePreset": "clang-release" },
         { "name": "clang-coverage", "configurePreset": "clang-coverage" },
-        { "name": "clang-cet", "configurePreset": "clang-cet" },
+        { "name": "clang-cet", "configurePreset": "clang-cet", "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" } },
         {
             "name": "clang-libcxx-hardened",
             "configurePreset": "clang-libcxx-hardened",
@@ -486,6 +491,11 @@
             "name": "clang-cet",
             "inherits": "isoline-test-common",
             "configurePreset": "clang-cet",
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            },
             "description": "Every test, each process asking glibc for its shadow stack (glibc 2.39 or later enables it for a binary marked throughout); platform.shadowStackEnforced proves it took",
             "environment": {
                 "GLIBC_TUNABLES": "glibc.cpu.hwcaps=SHSTK"

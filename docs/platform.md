@@ -111,11 +111,14 @@ shape tests (`ShadowStack_test`) read the emitted code against:
 
 | Architecture | Kind | Save | Unwind |
 |---|---|---|---|
-| x86-64 | `IntelCet` | `xor eax, eax; rdsspq rax; mov [rsp], rax` | `rdsspq rcx`; (saved − rcx) / 8 entries popped by `incsspq`, at most 255 each |
+| x86-64 | `IntelCet` | `xor eax, eax; rdsspq rax; mov [rsp], rax` | `xor ecx, ecx; rdsspq rcx`, nothing more for a 0 `rcx`; (saved − rcx) / 8 entries popped by `incsspq`, at most 255 each |
 | arm64 | `ArmGcs` | `chkfeat x16`; `mrs x17, gcspr_el0` where GCS is on, else 0; `str x17, [sp]` | `gcspopm` until `gcspr_el0` reaches the saved pointer (P6 emits it; P7 Task 7 proves it) |
 
 Where shadow stacks are off, the read is a no-op (`rdsspq` and `chkfeat` are hint-space instructions), the
 slot holds 0 and the unwind is skipped. That matters, because `incsspq` faults where shadow stacks are off.
+Shadow stacks can also go off between the save and the trap: glibc's permissive mode turns them off on a
+`dlopen` of an unmarked object, which a host call may do. The slot then holds a pointer, but `rdsspq` leaves
+`rcx` as it was, so the unwind clears `rcx` before the read and stops on a 0 pointer.
 
 **Landing pads.** Every address reached indirectly starts with `endbr64`: the trampoline (the host calls it
 through a pointer), the trap exit (a fault handler resumes there), each adapter (the trampoline calls it
@@ -125,8 +128,26 @@ through a register) and each function (`call_indirect` targets). Where IBT is of
 operating system enforces user-mode IBT, so the pads are proved by shape tests only.
 
 **The proof: probe first, then require.** `platform::IShadowStackStatus` answers whether the runner can
-enforce shadow stacks (processor, kernel and, on Linux, glibc 2.39 or later) and whether this process runs
-on one. A build with `ISOLINE_SHADOW_STACK` (the `clang-cet` preset: `-fcf-protection=full`, an unmarked
+enforce shadow stacks (processor, kernel and, on Linux, the C library) and whether this process runs on one.
+An interface that answers is not enough, so each requirement is decided from every observation of it
+(`ShadowStackEvidenceTable`):
+
+| Requirement | Linux x86-64 | Windows x64 |
+|---|---|---|
+| Processor | CPUID's CET_SS | CPUID's CET_SS |
+| Kernel | `arch_prctl(ARCH_SHSTK_STATUS)` answers, **and** `/proc/cpuinfo` lists `user_shstk` (the kernel clears it where XSAVES lacks CET_U, as in some VMs, and under `nousershstk`, while the query still answers) | the user shadow-stack policy query answers, **and** `IsUserCetAvailableInEnvironment` says user CET is on |
+| Library | glibc 2.39 or later, **and** libc and the dynamic loader marked SHSTK (a glibc built with `--enable-cet`) | none |
+
+A process that runs on a shadow stack meets every requirement, whatever an observation missed.
+
+**The installed package is CET-marked.** On Linux x86-64, wherever the compiler takes `-fcf-protection=full`,
+every object Isoline builds carries IBT and SHSTK in its `.note.gnu.property` (`ISOLINE_CET_MARKING`, on by
+default). The loader runs a process on a shadow stack only where every object is marked, so an unmarked
+library would silently strip a consumer's shadow stack. A consumer that links unmarked objects loses
+nothing it had. The `install-cet-marked` test installs the package and reads every installed object's note
+with `readelf -n`.
+
+A build with `ISOLINE_SHADOW_STACK` (the `clang-cet` preset: `-fcf-protection=full`, an unmarked
 input refused at link; `/CETCOMPAT` on Windows) registers two ctests:
 
 - `platform.shadowStackEnforceable` passes where the runner can enforce. Where it cannot, it is a visible
@@ -143,6 +164,8 @@ marked throughout.
 
 - **Linux** restores the shadow-stack pointer through `sigreturn`, so a fault handler's redirect to the trap
   exit lands on a consistent shadow stack.
+  `ShadowStack.faultTrapUnwindsTheShadowStack` traps by a guard-page fault 200 and 300 frames deep, beside
+  the jump exits of the other cases.
 - **Windows** does the same through `NtContinue`, in CET compatibility mode. Generated code is not declared
   CET-compatible: `SetProcessDynamicEnforcedCetCompatibleRanges` is not called. Windows CET has no local
   fallback; only `windows-cfg-cet` runs it, and only where the runner enforces it.

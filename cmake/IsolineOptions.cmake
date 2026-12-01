@@ -81,6 +81,41 @@ if(ISOLINE_SANITIZE STREQUAL "address")
     set(ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT "ASAN_OPTIONS=string_append::allow_user_segv_handler=1")
 endif()
 
+# Intel CET is x86-64's: the flags below apply to a build for it alone. The checks are src/isoline's, cached,
+# so the platform row there reads the same answers.
+include(CheckCXXSymbolExists)
+include(CheckCCompilerFlag)
+include(CheckCXXCompilerFlag)
+check_cxx_symbol_exists(__x86_64__ "" ISOLINE_TARGET_X86_64_GNU)
+check_cxx_symbol_exists(_M_X64 "" ISOLINE_TARGET_X86_64_MSVC)
+check_cxx_symbol_exists(_M_ARM64EC "" ISOLINE_TARGET_ARM64EC)
+set(isolineTargetsX64 OFF)
+if((ISOLINE_TARGET_X86_64_GNU OR ISOLINE_TARGET_X86_64_MSVC) AND NOT ISOLINE_TARGET_ARM64EC)
+    set(isolineTargetsX64 ON)
+endif()
+
+# CET marking, by default on Linux x86-64 wherever the compiler takes -fcf-protection=full: every object
+# Isoline builds (dependencies built from source too, so the C API's shared library links marked throughout)
+# carries IBT and SHSTK in its .note.gnu.property, so that a consumer's binary built for CET stays marked
+# when it links the installed package; an unmarked library would silently strip the consumer's shadow stack
+# (the loader runs a process with one only where every object is marked). A consumer that links unmarked
+# objects loses nothing: the loader leaves CET off for the process either way. install-cet-marked
+# (tests/cmake/check-cet-marked.cmake) reads every installed object's note. The build's global flags, as
+# ISOLINE_SHADOW_STACK's below, so that they reach every object.
+option(ISOLINE_CET_MARKING
+       "Mark every object for Intel CET (-fcf-protection=full) on Linux x86-64 where the compiler takes it" ON)
+set(isolineCetMarked OFF)
+if(ISOLINE_CET_MARKING AND isolineTargetsX64 AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
+    check_c_compiler_flag(-fcf-protection=full ISOLINE_C_TAKES_CF_PROTECTION)
+    check_cxx_compiler_flag(-fcf-protection=full ISOLINE_CXX_TAKES_CF_PROTECTION)
+    if(ISOLINE_C_TAKES_CF_PROTECTION AND ISOLINE_CXX_TAKES_CF_PROTECTION)
+        foreach(language IN ITEMS C CXX)
+            string(APPEND CMAKE_${language}_FLAGS " -fcf-protection=full")
+        endforeach()
+        set(isolineCetMarked ON)
+    endif()
+endif()
+
 # Shadow stacks (the clang-cet preset, the linux-shadow-stack and windows-cfg-cet CI jobs): every target compiled
 # and linked so that the process may run on a shadow stack, which the trampoline's save and the trap exit's
 # unwind keep balanced (compiler/machine/ShadowStack.hpp). GCC and Clang mark each object for CET
@@ -88,12 +123,17 @@ endif()
 # whole binary unmarked and glibc running it without one; MSVC and clang-cl link /CETCOMPAT. No sanitizer: their
 # runtimes are not marked. A build of it registers the enforcement ctests (tests/platform/ShadowStackEnforcement.cpp),
 # and its [shadow-stack] cases fail rather than skip on a runner that could enforce but did not
-# (ISOLINE_TEST_REQUESTS_SHADOW_STACKS, execution/testing/ShadowStacks.hpp).
+# (ISOLINE_TEST_REQUESTS_SHADOW_STACKS, execution/testing/ShadowStacks.hpp). x86-64 only: CET is Intel's (arm64's
+# Guarded Control Stack is P7 Task 7's).
 option(ISOLINE_SHADOW_STACK "Compile and link every target shadow-stack compatible (-fcf-protection=full, /CETCOMPAT)" OFF)
 set(isolineTestRequestsShadowStacks 0)
 if(ISOLINE_SHADOW_STACK)
     if(ISOLINE_SANITIZE)
         message(FATAL_ERROR "ISOLINE_SHADOW_STACK takes no sanitizer: their runtimes are not marked for shadow stacks.")
+    endif()
+    if(NOT isolineTargetsX64)
+        message(FATAL_ERROR "ISOLINE_SHADOW_STACK is for x86-64 builds: Intel CET's shadow stack (-fcf-protection, "
+                            "/CETCOMPAT) exists on no other architecture.")
     endif()
     # The build's global flags, not target options: every object of the build needs them, dependencies built
     # from source too (Catch2, core-cpp), and none is recorded with an installed target.
@@ -102,9 +142,12 @@ if(ISOLINE_SHADOW_STACK)
             string(APPEND CMAKE_${kind}_LINKER_FLAGS " /CETCOMPAT")
         endforeach()
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        foreach(language IN ITEMS C CXX)
-            string(APPEND CMAKE_${language}_FLAGS " -fcf-protection=full")
-        endforeach()
+        if(NOT isolineCetMarked)
+            foreach(language IN ITEMS C CXX)
+                string(APPEND CMAKE_${language}_FLAGS " -fcf-protection=full")
+            endforeach()
+            set(isolineCetMarked ON)
+        endif()
         foreach(kind IN ITEMS EXE SHARED MODULE)
             string(APPEND CMAKE_${kind}_LINKER_FLAGS " -Wl,-z,cet-report=error")
         endforeach()
