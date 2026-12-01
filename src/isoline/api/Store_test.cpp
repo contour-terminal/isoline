@@ -1315,6 +1315,64 @@ TEST_CASE("Store.createChecksTheCompiledGrant", "[api]")
     }
 }
 
+TEST_CASE("Store.compiledNestingStackCostIsPublished", "[api]")
+{
+    // The host stack one nesting of host re-entry takes on the compiled engine, measured between the host
+    // frames of consecutive nestings, is within execution::NestedInvocationBytes, which requiredNativeStack()
+    // counts per nesting: for a function of no parameters, and for one of a thousand (the decode limit's),
+    // whose entry adapter's area is the widest an entry takes.
+    if (!isoline::api::hostFrameRule())
+        SKIP("no compiled backend on this host");
+    constexpr auto Nestings = uint32_t { 12 };
+    for (auto const parameters: { std::size_t { 0 }, std::size_t { 1'000 } })
+    {
+        INFO(parameters << " parameters");
+        auto const type = FuncType { .params = std::vector(parameters, isoline::binary::I64), .results = {} };
+        auto body = Bytes {};
+        for (auto const index: std::views::iota(std::size_t { 0 }, parameters))
+            body = code({ body, isoline::binary::testing::localGet(static_cast<uint32_t>(index)) });
+        auto builder = ModuleBuilder {};
+        builder.type(type).importFunction("env", "reenter", 0).function(0, {}, code({ body, call(0) }));
+        builder.exportFunction("nest", 1);
+        // A thousand parameters take two entry adapters and a call past the artifact cap's floor.
+        auto config = compiledStoreConfig();
+        config.compile.artifactBytesFloor = uint64_t { 1 } << 20;
+        auto const engine = Engine { config };
+        auto const module = engine.load(builder.build());
+        REQUIRE(module.has_value());
+        auto hostStack = std::vector<std::uintptr_t> {};
+        hostStack.reserve(Nestings);
+        auto nest = std::optional<Function> {};
+        auto imports = Imports {};
+        imports.define(
+            "env",
+            "reenter",
+            type,
+            makeHostFunction(
+                [&](HostContext& context, std::span<Value const> args, std::span<Value>) noexcept -> Outcome {
+                    // Where this nesting's host frame is, on the real stack; reserved, so nothing allocates.
+                    hostStack.push_back(isoline::execution::currentStackAddress());
+                    if (hostStack.size() >= Nestings)
+                        return {};
+                    return context.invoke(nest->address(), args, {});
+                }));
+        auto allocator = HeapMemoryAllocator {};
+        auto store = Store { engine, allocator };
+        auto const instance = store.instantiate(*module, imports);
+        REQUIRE(instance.has_value());
+        nest = exportedFunction(*instance, "nest");
+        auto const arguments = std::vector<Value>(parameters, I64 { 7 });
+        REQUIRE(instance->call(*nest, arguments, {}).has_value());
+        REQUIRE(hostStack.size() == Nestings);
+        auto most = std::uintptr_t { 0 };
+        for (auto const index: std::views::iota(std::size_t { 1 }, hostStack.size()))
+            most = std::max(most, hostStack[index - 1] - hostStack[index]);
+        INFO("measured " << most);
+        CHECK(most > 0);
+        CHECK(most <= isoline::execution::NestedInvocationBytes);
+    }
+}
+
 TEST_CASE("Store.compiledStoresKeepDispatchRows", "[api]")
 {
     // The compiled engine's code calls through the store's dispatch rows; the interpreters' stores keep none.
