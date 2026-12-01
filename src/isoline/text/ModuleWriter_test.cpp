@@ -355,6 +355,36 @@ TEST_CASE("ModuleWriter.roundTripsEveryGcRow")
     checkCanonicalRoundTrip(named);
 }
 
+TEST_CASE("ModuleWriter.awkwardFieldNamesRoundTrip")
+{
+    // Two fields of one struct named "a" and one named "": only the first is an identifier, the others
+    // are written as `(field (@name …) t)`, which the reader takes as the field's name-section entry.
+    using isoline::binary::FieldType;
+    using isoline::binary::IndirectNameMap;
+    using isoline::binary::Mutability;
+    using isoline::binary::PackedType;
+    using isoline::binary::StructType;
+    auto const field = FieldType { .storage = { .packed = PackedType::None, .value = I32 },
+                                   .mutability = Mutability::Const };
+    auto module = Module {};
+    module.types.push_back(SubType { .composite = StructType { .fields = { field, field, field, field } } });
+    module.recursionGroups.push_back(RecursionGroup { .first = 0, .count = 1 });
+    auto names = NameSection {};
+    names.indirect[static_cast<std::size_t>(NameKind::Field)].push_back(
+        IndirectNameMap { .index = 0,
+                          .names = { NameAssoc { .index = 0, .name = "a" },
+                                     NameAssoc { .index = 1, .name = "a" },
+                                     NameAssoc { .index = 2, .name = "" } } });
+    auto const bytes = encodeModule(named(module, names));
+    auto const text = written(decoded(bytes));
+    INFO(text);
+    CHECK(text.contains("(field $a i32)"));
+    CHECK(text.contains("(field (@name \"a\") i32)"));
+    CHECK(text.contains("(field (@name \"\") i32)"));
+    CHECK_FALSE(text.contains("(@custom"));
+    CHECK(nameSectionOf(compiled(text)) == names);
+}
+
 TEST_CASE("ModuleWriter.indentationIsCapped")
 {
     // 100'000 nested blocks: indented a level each, the text would hold some 10^10 bytes of spaces.

@@ -697,21 +697,26 @@ std::expected<binary::CompositeType, TextError> FieldReader::readCompositeType(N
 
 std::expected<binary::StructType, TextError> FieldReader::readStructType(Cursor& cursor, uint32_t index)
 {
-    // `(field $id fieldtype)` binds one field, `(field fieldtype*)` any number without names.
+    // `(field $id? (@name "…")? fieldtype)` binds one field, `(field fieldtype*)` any number without
+    // names. An `@name` names its field as a parameter's names its parameter (readParams()): the
+    // writer gives one to a field no identifier can name, a duplicate or the empty name.
     auto structure = binary::StructType {};
     while (!cursor.atEnd())
     {
         auto const list = cursor.take();
         if (!isListOf(list, "field"))
             return std::unexpected { isList(list) ? unexpectedHead(list) : unexpected(list) };
+        auto const keyword = Cursor { _tree, list }.peek();
         auto inner = bodyOf(list);
         auto const identifier = isAtom(inner.peek(), TokenKind::Identifier) ? inner.take() : NoNode;
-        if (identifier != NoNode)
+        if (identifier != NoNode || isNamedAfter(keyword))
         {
-            if (auto const bound =
-                    bindField(index, identifier, static_cast<uint32_t>(structure.fields.size()));
-                !bound)
-                return std::unexpected { bound.error() };
+            auto const fieldIndex = static_cast<uint32_t>(structure.fields.size());
+            if (identifier != NoNode)
+                if (auto const bound = bindField(index, identifier, fieldIndex); !bound)
+                    return std::unexpected { bound.error() };
+            noteNames(identifier != NoNode ? identifier : keyword,
+                      NameTarget { .kind = NameKind::Field, .index = index, .inner = fieldIndex });
             auto const typeNode = required(inner);
             if (!typeNode)
                 return std::unexpected { typeNode.error() };
