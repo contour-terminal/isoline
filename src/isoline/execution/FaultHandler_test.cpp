@@ -65,7 +65,8 @@ constexpr auto FakeRoles = isoline::compiler::x86_64::X64RegisterRoles;
 constexpr auto CodeBegin = std::uintptr_t { 0x7000'0000 };
 constexpr auto CodeBytes = std::uintptr_t { 0x1000 };
 constexpr auto SiteOffset = uint32_t { 0x40 };
-constexpr auto TrapExitOffset = std::uintptr_t { 0xF00 };
+/// Where the fake guest's entry recorded that a fault resumes (ExecutionState::faultResume).
+constexpr auto FaultResume = CodeBegin + 0xF00;
 
 /// The registers PinnedEntry pins on this platform, as the roles a handler reads.
 [[nodiscard]] std::optional<RegisterRoles> thisPlatformsRoles()
@@ -92,6 +93,7 @@ struct FakeGuest
 
     FakeGuest()
     {
+        state.faultResume = FaultResume;
         instance.memory0 = &memory;
         instance.memories = memories.data();
         context.instructionPointer = CodeBegin + SiteOffset;
@@ -106,8 +108,7 @@ struct FakeGuest
         return CodeRegion { .begin = CodeBegin,
                             .end = CodeBegin + CodeBytes,
                             .sites = sites,
-                            .layout = { .reservationBytes = uint64_t { 1 } << 20, .guardBytes = 0 },
-                            .trapExit = CodeBegin + TrapExitOffset };
+                            .layout = { .reservationBytes = uint64_t { 1 } << 20, .guardBytes = 0 } };
     }
 };
 
@@ -152,7 +153,8 @@ TEST_CASE("FaultHandler.secondInstallRefuses")
 TEST_CASE("FaultHandler.unregisteredFaultChains")
 {
     // The entry chains a fault at no registered code, and resumes one at a registered site as its trap:
-    // the trap code written to the guest's ExecutionState and the context redirected to the trap exit.
+    // the trap code written to the guest's ExecutionState and the context redirected to where its entry
+    // recorded a fault resumes.
     auto interception = FakeFaultInterception {};
     auto handler =
         FaultHandler::install(FaultHandlerConfig { .maxCodeRegions = 2, .roles = FakeRoles }, interception);
@@ -168,7 +170,7 @@ TEST_CASE("FaultHandler.unregisteredFaultChains")
     guest.state.stepsLeft = 99;
     CHECK(interception.fault(guest.context) == FaultVerdict::Resume);
     CHECK(FaultHandlerAccess::convertedFaults(**handler) == 1);
-    CHECK(guest.context.redirectedTo == CodeBegin + TrapExitOffset);
+    CHECK(guest.context.redirectedTo == FaultResume);
     CHECK(guest.state.pending.kind == isoline::compiler::PendingKind::Trap);
     CHECK(guest.state.pending.code == isoline::runtime::TrapCode::OutOfBoundsMemoryAccess);
     CHECK(guest.state.stepsLeft == 99);
@@ -261,11 +263,11 @@ TEST_CASE("FaultHandler.guestFaultBecomesARedirect", "[guardpages]")
             (*handler)->registerCode(CodeRegion { .begin = code.base(),
                                                   .end = code.end(),
                                                   .sites = sites,
-                                                  .layout = { .reservationBytes = 4'096, .guardBytes = 0 },
-                                                  .trapExit = code.landingAddress() });
+                                                  .layout = { .reservationBytes = 4'096, .guardBytes = 0 } });
         REQUIRE(registration.has_value());
         state = ExecutionState {};
         state.stepsLeft = 1'234;
+        state.faultResume = code.landingAddress();
         CHECK(code.pinnedEntry(code.page(), &state, &instance, &frame[1]) == -1);
         CHECK(state.pending.kind == isoline::compiler::PendingKind::Trap);
         CHECK(state.pending.code == isoline::runtime::TrapCode::OutOfBoundsMemoryAccess);
@@ -283,6 +285,7 @@ TEST_CASE("FaultHandler.registrationKeepsTheHandlerAlive", "[guardpages]")
     REQUIRE(roles.has_value());
     auto const code = SealedFaultingCode {};
     auto state = ExecutionState {};
+    state.faultResume = code.landingAddress();
     auto memory = isoline::runtime::MemoryView { .base = code.page(), .bytes = 0 };
     auto const memories = std::array<isoline::runtime::MemoryView const*, 1> { &memory };
     auto instance = InstanceContext {};
@@ -302,8 +305,7 @@ TEST_CASE("FaultHandler.registrationKeepsTheHandlerAlive", "[guardpages]")
         CodeRegion { .begin = code.base(),
                      .end = code.end(),
                      .sites = sites,
-                     .layout = { .reservationBytes = 4'096, .guardBytes = 0 },
-                     .trapExit = code.landingAddress() }) };
+                     .layout = { .reservationBytes = 4'096, .guardBytes = 0 } }) };
     REQUIRE(registration->has_value());
     handler->reset();
     CHECK_FALSE(alive.expired());

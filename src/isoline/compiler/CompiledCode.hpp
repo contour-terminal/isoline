@@ -49,8 +49,9 @@ struct CompiledCode
     std::vector<uint32_t> functionOffsets; ///< Per code index, its function's offset into code.
     std::vector<uint32_t> adapterOffsets;  ///< Per code index, its entry adapter's offset into code.
     uint32_t trampolineOffset = 0;         ///< The entry trampoline's offset into code.
-    /// The trampoline's trap exit's offset into code, within the trampoline: where a fault at one of
-    /// faultSites resumes, as a trap site's jump does (execution::FaultHandler).
+    /// The trampoline's trap exit's offset into code, within the trampoline: where every trap site jumps, and
+    /// where a fault at one of faultSites leaves from, past the return site it resumes at
+    /// (ExecutionState::faultResume, execution::FaultHandler).
     uint32_t trapExitOffset = 0;
     std::vector<uint64_t> frameCosts; ///< Per code index, its frame's cost in stack values (charged).
     /// Per imported function, in import order, the host-call scratch cells a call of it takes:

@@ -22,8 +22,7 @@ bool isWellFormed(CodeRegion const& region) noexcept
                                                        return left.codeOffset >= right.codeOffset;
                                                    })
                         == region.sites.end();
-    return sorted && (region.sites.empty() || region.sites.back().codeOffset < bytes)
-           && region.trapExit >= region.begin && region.trapExit < region.end;
+    return sorted && (region.sites.empty() || region.sites.back().codeOffset < bytes);
 }
 
 CodeRegistration::CodeRegistration(CodeRegistry& registry,
@@ -109,7 +108,6 @@ void CodeRegistry::write(uint32_t index, CodeRegion const& region) noexcept
     slot.siteCount.store(region.sites.size(), std::memory_order_relaxed);
     slot.reservationBytes.store(region.layout.reservationBytes, std::memory_order_relaxed);
     slot.guardBytes.store(region.layout.guardBytes, std::memory_order_relaxed);
-    slot.trapExit.store(region.trapExit, std::memory_order_relaxed);
     slot.sequence.store(sequence + 2, std::memory_order_release);
 }
 
@@ -128,7 +126,6 @@ std::optional<CodeRegion> CodeRegistry::read(Slot const& slot) noexcept
             .layout = runtime::MemoryLayout { .reservationBytes =
                                                   slot.reservationBytes.load(std::memory_order_relaxed),
                                               .guardBytes = slot.guardBytes.load(std::memory_order_relaxed) },
-            .trapExit = slot.trapExit.load(std::memory_order_relaxed),
         };
         // The fields' reads complete before the sequence is read again: an unchanged one means none was torn.
         std::atomic_thread_fence(std::memory_order_acquire);

@@ -86,8 +86,7 @@ std::expected<std::shared_ptr<CompiledModuleCode const>, CodeMemoryError> Compil
         auto registered = handler->registerCode(CodeRegion { .begin = begin,
                                                              .end = begin + bytes.size(),
                                                              .sites = code->faultSites,
-                                                             .layout = code->config.layout,
-                                                             .trapExit = begin + code->trapExitOffset });
+                                                             .layout = code->config.layout });
         if (!registered)
             return std::unexpected { CodeMemoryError::RegistryFull };
         registration.emplace(std::move(*registered));

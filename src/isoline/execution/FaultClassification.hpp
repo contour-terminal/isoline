@@ -25,7 +25,8 @@ namespace isoline::execution
 /// raises it with.
 struct TrapAtFault
 {
-    std::uintptr_t trapExit = 0;                                         ///< The region's trap exit.
+    /// Where the thread resumes: its ExecutionState::faultResume, the trampoline's return site.
+    std::uintptr_t resume = 0;
     runtime::TrapCode trap = runtime::TrapCode::OutOfBoundsMemoryAccess; ///< The site's trap.
     uint64_t stepsLeft = 0; ///< The countdown at the site, read from its location.
 
@@ -47,15 +48,16 @@ using FaultDecision = std::variant<ChainFault, TrapAtFault>;
 /// @param context The faulting thread's state.
 /// @param registry The guard-page code regions.
 /// @param roles The registers the target's generated code pins (machine::TargetRow::registerRoles).
-/// @return TrapAtFault for a kernel fault at a recorded site whose address lies in its memory's reach; else
-///         ChainFault.
+/// @return TrapAtFault for a kernel fault at a recorded site whose address lies in its memory's reach, of a
+///         thread whose entry recorded where it resumes; else ChainFault.
 [[nodiscard]] FaultDecision classifyFault(platform::IFaultContext const& context,
                                           CodeRegistry const& registry,
                                           compiler::machine::RegisterRoles roles) noexcept;
 
 /// Applies @p trap to the faulting thread: stores its countdown and its trap in the thread's ExecutionState
 /// as a trap site does (stepsLeft and PendingAbrupt, both trivially copyable, plain stores), then resumes the
-/// thread at the region's trap exit.
+/// thread at its ExecutionState::faultResume, the return site of the trampoline's call, which leaves through
+/// the trap exit with the trap pending.
 /// @param context The faulting thread's state, which classifyFault() returned @p trap for.
 /// @param trap The decision.
 /// @param roles The registers the target's generated code pins.

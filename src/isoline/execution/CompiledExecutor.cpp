@@ -226,11 +226,13 @@ std::expected<void, runtime::Abrupt> CompiledExecutor::enter(runtime::Store& sto
     auto const stackAddress = currentStackAddress();
     // What the invocation saves on its own frame and both exits restore (Decision "Per-invocation state").
     auto const savedEntryStackPointer = state.entryStackPointer;
+    auto const savedFaultResume = state.faultResume;
     auto const savedLimit = state.nativeStackLimit;
     auto const savedDepth = state.callDepthLeft;
     auto const savedPending = state.pending;
     auto const restore = [&] {
         state.entryStackPointer = savedEntryStackPointer;
+        state.faultResume = savedFaultResume;
         state.nativeStackLimit = savedLimit;
         state.pending = savedPending;
     };

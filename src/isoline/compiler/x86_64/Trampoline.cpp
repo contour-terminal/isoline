@@ -287,6 +287,19 @@ void X64Target::emitEntryTrampoline(machine::CodeBuffer& buffer, machine::CodeLa
             assembler.emit(Mnemonic::Mov64RM, { gpr(target), at(Gpr::Rbp, offset) });
         }
     }
+    // Where a fault at a site resumes (ExecutionState::faultResume): the call's return site, which the
+    // shadow stack holds while generated code runs, so that Windows admits the continuation under enforced
+    // CET (its context-IP validation admits a target found on the shadow stack, and pops past it; a jump
+    // target in generated code it refuses with a fail-fast). rcx is none of EntryParameterTargets, and the
+    // parameters are read.
+    auto const resume = assembler.label();
+    auto const resumeLabels = std::array { resume };
+    auto const resumeAddress =
+        std::array { gpr(Gpr::Rcx), MachineOperand { machine::ConstantOperand { .slot = 0 } } };
+    assembler.emit(Mnemonic::Lea64RM, resumeAddress, resumeLabels);
+    assembler.emit(Mnemonic::Mov64MR,
+                   { at(Gpr::R15, static_cast<int64_t>(layoutOf(ExecutionStateField::FaultResume).offset)),
+                     gpr(Gpr::Rcx) });
     // Where the trap exit resets rsp to: below every save, so that both ways out restore from one layout; the
     // shadow-stack slot lies there.
     assembler.emit(
@@ -294,6 +307,16 @@ void X64Target::emitEntryTrampoline(machine::CodeBuffer& buffer, machine::CodeLa
         { at(Gpr::R15, static_cast<int64_t>(layoutOf(ExecutionStateField::EntryStackPointer).offset)),
           gpr(Gpr::Rsp) });
     assembler.emit(Mnemonic::Call64R, { gpr(Gpr::Rax) });
+    // The return site: a normal return, or a fault resumed here with a trap pending (the fault handler wrote
+    // it before resuming; nothing else is pending on a return, which every entry begins with none), which
+    // leaves through the trap exit. r15 is pinned, so it still points at the state either way.
+    assembler.bind(resume);
+    assembler.emit(Mnemonic::Cmp8MI,
+                   { at(Gpr::R15,
+                        static_cast<int64_t>(layoutOf(ExecutionStateField::Pending).offset
+                                             + layoutOf(PendingAbruptField::Kind).offset)),
+                     immediate(std::to_underlying(PendingKind::None)) });
+    assembler.jumpTo(trapExit, ConditionCode::NotEqual);
     auto const status = operandOf(host.integerResults[0]);
     assembler.emit(Mnemonic::Xor32RR, { status, status });
     auto const restore = assembler.label();
@@ -313,7 +336,8 @@ void X64Target::emitEntryTrampoline(machine::CodeBuffer& buffer, machine::CodeLa
     // rsp: rbp never points below rsp, so a signal or an exception taken in between pushes its frame below
     // every frame a walker may still follow from rbp, and from the trampoline's frame pointer on the
     // unwinder recovers its caller. r11, rax and rcx are volatile in both host conventions and hold nothing
-    // here. A landing pad first: a fault handler resumes here as well as the generated jumps.
+    // here. A landing pad first, so that an indirect jump may enter it as well as the generated direct ones
+    // (a fault resumes at the return site above, not here).
     for (auto const scratch: { Gpr::R11, Gpr::Rax, Gpr::Rcx })
         Require(!host.calleeSaved.contains(physical(scratch)));
     assembler.bind(trapExit);

@@ -48,13 +48,12 @@ struct CodeRegion
     /// thread runs the code (the registry's contract, above).
     std::span<compiler::FaultSite const> sites {};
     runtime::MemoryLayout layout {}; ///< The layout its code relies on.
-    std::uintptr_t trapExit = 0;     ///< Its trap exit, where a fault at a site resumes.
 
     /// Whether both describe the same code.
     [[nodiscard]] bool operator==(CodeRegion const& other) const noexcept
     {
         return begin == other.begin && end == other.end && sites.data() == other.sites.data()
-               && sites.size() == other.sites.size() && layout == other.layout && trapExit == other.trapExit;
+               && sites.size() == other.sites.size() && layout == other.layout;
     }
 };
 
@@ -66,7 +65,7 @@ enum class SlotState : uint8_t
 };
 
 /// Whether @p region is one a registry may hold: non-empty and not at address 0, its sites sorted and unique
-/// within it, its trap exit within it (CodeRegistry::add()'s precondition).
+/// within it (CodeRegistry::add()'s precondition).
 [[nodiscard]] bool isWellFormed(CodeRegion const& region) noexcept;
 
 /// Why CodeRegistry::add() refused a region.
@@ -121,8 +120,7 @@ class CodeRegistry
     ~CodeRegistry() = default;
 
     /// Registers @p region in the lowest empty slot.
-    /// @param region The code (Require: begin < end, the sites sorted and within it, the trap exit within
-    /// it).
+    /// @param region The code (Require: begin < end, the sites sorted and within it).
     /// @param owner The handler the region's faults go to, which the registration keeps alive.
     /// @return The registration; or Full when every slot holds a region.
     [[nodiscard]] std::expected<CodeRegistration, RegistryError> add(CodeRegion const& region,
@@ -152,7 +150,6 @@ class CodeRegistry
         std::atomic<std::size_t> siteCount { 0 };                  ///< CodeRegion::sites' size.
         std::atomic<uint64_t> reservationBytes { 0 };              ///< CodeRegion::layout's.
         std::atomic<uint64_t> guardBytes { 0 };                    ///< CodeRegion::layout's.
-        std::atomic<std::uintptr_t> trapExit { 0 };                ///< CodeRegion::trapExit.
     };
 
     // find() runs in a signal handler: every field it reads is a lock-free atomic.
