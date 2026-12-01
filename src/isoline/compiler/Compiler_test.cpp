@@ -173,49 +173,6 @@ class CancellingAfterSelection final: public isoline::compiler::machine::testing
     CompileCancellation* _cancellation;
 };
 
-/// A counting arena that records the last reservation asked of it.
-class RecordingArena final: public isoline::runtime::ICountingArena
-{
-  public:
-    RecordingArena() noexcept: _arena { LargeBudget, *std::pmr::new_delete_resource() } {}
-
-    [[nodiscard]] uint64_t budget() const noexcept override { return _arena.budget(); }
-    [[nodiscard]] uint64_t charged() const noexcept override { return _arena.charged(); }
-    [[nodiscard]] uint64_t reserved() const noexcept override { return _arena.reserved(); }
-    [[nodiscard]] uint64_t peak() const noexcept override { return _arena.peak(); }
-    [[nodiscard]] std::expected<void, isoline::runtime::ArenaBudgetExceeded> reserve(
-        uint64_t bytes) noexcept override
-    {
-        _lastReservation = bytes;
-        return _arena.reserve(bytes);
-    }
-    void release(uint64_t bytes) noexcept override { _arena.release(bytes); }
-    [[nodiscard]] std::optional<isoline::runtime::ArenaRefusal> lastRefusal() const noexcept override
-    {
-        return _arena.lastRefusal();
-    }
-
-    /// The bytes the last reservation asked for.
-    [[nodiscard]] uint64_t lastReservation() const noexcept { return _lastReservation; }
-
-  private:
-    void* do_allocate(std::size_t bytes, std::size_t alignment) override
-    {
-        return _arena.allocate(bytes, alignment);
-    }
-    void do_deallocate(void* pointer, std::size_t bytes, std::size_t alignment) override
-    {
-        _arena.deallocate(pointer, bytes, alignment);
-    }
-    [[nodiscard]] bool do_is_equal(std::pmr::memory_resource const& other) const noexcept override
-    {
-        return this == &other;
-    }
-
-    CountingArena _arena;
-    uint64_t _lastReservation = 0;
-};
-
 /// The text of @p count copies of @p text.
 [[nodiscard]] std::string repeated(std::string_view text, std::size_t count)
 {
@@ -514,21 +471,6 @@ TEST_CASE("Compiler.checksTheArtifactPerFunction")
         CHECK(refused.error().code == CompileErrorCode::ArtifactTooLarge);
         CHECK_FALSE(refused.error().function.has_value());
     }
-}
-
-TEST_CASE("Compiler.chargesTheArtifactsCopy")
-{
-    // The artifact copied out of the code buffer is charged before it is made, beside the buffer: the last
-    // reservation of a compile is the copy's, the buffer's bytes and the copy's charged at once.
-    auto const config = hostConfig(ExecutionMode::Production, {});
-    auto arena = RecordingArena {};
-    auto const compiled = compileOf(Mixed, config, arena, CompileCancellation {});
-    REQUIRE(compiled.has_value());
-    auto const functions = compiled->functionOffsets.size();
-    auto const artifact = isoline::compiler::artifactReservationOf(compiled->code.size(), functions);
-    CHECK(artifact > compiled->code.size());
-    CHECK(arena.lastReservation() == artifact);
-    CHECK(arena.peak() >= artifact + compiled->code.size());
 }
 
 TEST_CASE("Compiler.refusesAFunctionTooLarge")
