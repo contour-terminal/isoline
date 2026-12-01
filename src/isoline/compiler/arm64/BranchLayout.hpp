@@ -46,9 +46,12 @@ struct BranchLayout
                                              ///< conditional branch to a block).
     std::pmr::vector<uint32_t> blockOffsets; ///< Per block, by BlockId: its offset from the function's
                                              ///< start (0 for a block the order leaves out).
-    uint32_t codeBytes = 0;                  ///< The bytes the encoder emits for the function's body.
-    uint8_t passes = 0;                      ///< How many layout passes ran: at most
-                                             ///< MaximumRelaxationPasses, or FallbackPasses.
+    /// Per far branch (IAssembler::farBranchTo()), by its index in emission order: its form. A branch to an
+    /// out-of-line path or a trap site, laid out after the body, is relaxed exactly as a block's is.
+    std::pmr::vector<BranchForm> farForms;
+    uint32_t codeBytes = 0; ///< The bytes the encoder emits for the function's body.
+    uint8_t passes = 0;     ///< How many layout passes ran: at most
+                            ///< MaximumRelaxationPasses, or FallbackPasses.
 };
 
 /// Lays out @p function's blocks in @p order and relaxes its conditional branches to a fixed point.

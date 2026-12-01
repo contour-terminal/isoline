@@ -31,12 +31,27 @@ namespace
         uint64_t offset;
     };
 
-    /// What a pass sees: every block's offset and every relaxable branch.
+    /// One far branch of a pass: its index, its label, where it stands.
+    struct FarBranchSite
+    {
+        uint32_t site;
+        Mnemonic mnemonic;
+        LocalLabel target;
+        uint64_t offset;
+    };
+
+    /// The offset of a label no pass has bound.
+    constexpr auto Unbound = UINT64_MAX;
+
+    /// What a pass sees: every block's offset, every relaxable branch, every far branch and every label.
     class PassObserver final: public IBodyObserver
     {
       public:
         PassObserver(uint32_t blockCount, std::pmr::memory_resource& memory):
-            blockOffsets(blockCount, uint64_t { 0 }, &memory), branches(&memory)
+            blockOffsets(blockCount, uint64_t { 0 }, &memory),
+            branches(&memory),
+            farBranches(&memory),
+            labelOffsets(&memory)
         {
         }
 
@@ -50,16 +65,46 @@ namespace
             branches.push_back({ .instruction = instruction, .target = target, .offset = offset });
         }
 
+        void farBranchAt(uint32_t site, Mnemonic mnemonic, LocalLabel target, uint64_t offset) override
+        {
+            Require(site == farBranches.size()); // counted in emission order
+            farBranches.push_back({ .site = site, .mnemonic = mnemonic, .target = target, .offset = offset });
+        }
+
+        void labelAt(LocalLabel label, uint64_t offset) override
+        {
+            auto const index = static_cast<std::size_t>(std::to_underlying(label));
+            if (index >= labelOffsets.size())
+                labelOffsets.resize(index + 1, Unbound);
+            labelOffsets[index] = offset;
+        }
+
+        /// Where @p label was bound (Require: it was).
+        [[nodiscard]] uint64_t offsetOf(LocalLabel label) const
+        {
+            auto const index = static_cast<std::size_t>(std::to_underlying(label));
+            Require(index < labelOffsets.size() && labelOffsets[index] != Unbound);
+            return labelOffsets[index];
+        }
+
         /// Forgets the previous pass, keeping the capacity for the next.
         void clear() noexcept
         {
             std::ranges::fill(blockOffsets, uint64_t { 0 });
             branches.clear();
+            farBranches.clear();
+            labelOffsets.clear();
         }
 
         std::pmr::vector<uint64_t> blockOffsets;
         std::pmr::vector<BranchSite> branches;
+        std::pmr::vector<FarBranchSite> farBranches;
+        std::pmr::vector<uint64_t> labelOffsets; ///< Per local label, by its value: where it was bound.
     };
+
+    /// Relaxes the short form of @p form if a branch of @p mnemonic does not reach @p displacement.
+    /// @return Whether it relaxed it.
+    bool relaxIfOutOfReach(BranchForm& form, Mnemonic mnemonic, int64_t displacement);
 
     /// Whether a short branch of @p mnemonic reaches @p displacement bytes: within its label field's fixup
     /// row, minimumDisplacement() up to the exclusive limit one step past maximumDisplacement().
@@ -71,6 +116,14 @@ namespace
         auto const exclusiveLimit =
             machine::maximumDisplacement(row) + (int64_t { 1 } << machine::lowestDisplacementBit(row));
         return displacement >= machine::minimumDisplacement(row) && displacement < exclusiveLimit;
+    }
+
+    bool relaxIfOutOfReach(BranchForm& form, Mnemonic mnemonic, int64_t displacement)
+    {
+        if (form != BranchForm::Short || reaches(mnemonic, displacement))
+            return false;
+        form = BranchForm::Relaxed;
+        return true;
     }
 
     /// Whether @p function has a relaxable b.al or b.nv. Requires that every b.cond's condition is an
@@ -89,35 +142,45 @@ namespace
         return false;
     }
 
-    /// One pass: the body sized with @p forms, into @p observer (cleared first).
-    /// @return The body's bytes.
-    uint64_t sizeBody(machine::MachineFunction const& function,
-                      machine::BlockOrder const& order,
-                      std::span<BranchForm const> forms,
-                      PassObserver& observer,
-                      std::pmr::memory_resource& memory,
-                      IPseudoExpander* lowering)
+    /// One pass: the function sized whole with @p forms and @p farForms, into @p observer (cleared first);
+    /// @p farForms grown, Short, to as many far branches as the pass counted.
+    /// @return Where its body lies.
+    BodyExtent sizeFunction(machine::MachineFunction const& function,
+                            machine::BlockOrder const& order,
+                            std::span<BranchForm const> forms,
+                            std::pmr::vector<BranchForm>& farForms,
+                            PassObserver& observer,
+                            std::pmr::memory_resource& memory,
+                            IPseudoExpander* lowering)
     {
         observer.clear();
         auto sizing = SizingAssembler {};
-        emitBody(function, order, forms, sizing, &observer, memory, lowering);
-        return sizing.offset();
+        auto const extent =
+            emitFunctionWith(function, order, forms, farForms, sizing, &observer, memory, lowering);
+        // A pass counts the same far branches whatever their forms: a relaxed one emits through the inner
+        // assembler.
+        Require(farForms.empty() || farForms.size() == observer.farBranches.size());
+        farForms.resize(observer.farBranches.size(), BranchForm::Short);
+        return extent;
     }
 
     BranchLayout layoutOf(PassObserver const& observer,
-                          uint64_t bytes,
+                          BodyExtent extent,
                           std::pmr::vector<BranchForm> forms,
+                          std::pmr::vector<BranchForm> farForms,
                           uint8_t passes,
                           std::pmr::memory_resource& memory)
     {
-        Require(bytes <= UINT32_MAX); // ITarget::codeLimit() bounds a module far below
+        Require(extent.bytes <= UINT32_MAX); // ITarget::codeLimit() bounds a module far below
         auto blockOffsets = std::pmr::vector<uint32_t>(observer.blockOffsets.size(), uint32_t { 0 }, &memory);
-        std::ranges::transform(observer.blockOffsets, blockOffsets.begin(), [](uint64_t offset) {
-            return static_cast<uint32_t>(offset);
+        std::ranges::transform(observer.blockOffsets, blockOffsets.begin(), [&](uint64_t offset) {
+            // From the body's start; a block the order leaves out stays 0.
+            return static_cast<uint32_t>(offset >= extent.start ? offset - extent.start : 0);
         });
         return BranchLayout { .forms = std::move(forms),
                               .blockOffsets = std::move(blockOffsets),
-                              .codeBytes = static_cast<uint32_t>(bytes),
+                              .farForms = std::move(farForms),
+                              .codeBytes = static_cast<uint32_t>(extent.bytes),
                               .passes = passes };
     }
 } // namespace
@@ -131,28 +194,31 @@ std::expected<BranchLayout, CompileError> layoutBranches(machine::MachineFunctio
         return std::unexpected { CompileError { .code = CompileErrorCode::InternalVerificationFailed,
                                                 .pass = "branch-layout" } };
     auto forms = std::pmr::vector<BranchForm>(function.instructionCount(), BranchForm::Short, &memory);
+    auto farForms = std::pmr::vector<BranchForm> { &memory };
     // One observer for every pass: each clears it, so the passes share one set of scratch.
     auto observer = PassObserver { function.blockCount(), memory };
     for (auto const pass: std::views::iota(uint8_t { 1 }, uint8_t { MaximumRelaxationPasses + 1 }))
     {
-        auto const bytes = sizeBody(function, order, forms, observer, memory, lowering);
+        auto const extent = sizeFunction(function, order, forms, farForms, observer, memory, lowering);
         auto relaxed = false;
         for (auto const& site: observer.branches)
         {
             Require(order.position(site.target).has_value()); // a branch to a block left out of the layout
-            if (forms[site.instruction] != BranchForm::Short)
-                continue;
             auto const displacement =
                 static_cast<int64_t>(observer.blockOffsets[std::to_underlying(site.target)])
                 - static_cast<int64_t>(site.offset);
-            if (!reaches(*mnemonicOf(function.instruction(site.instruction).opcode), displacement))
-            {
-                forms[site.instruction] = BranchForm::Relaxed;
-                relaxed = true;
-            }
+            relaxed |= relaxIfOutOfReach(forms[site.instruction],
+                                         *mnemonicOf(function.instruction(site.instruction).opcode),
+                                         displacement);
+        }
+        for (auto const& site: observer.farBranches)
+        {
+            auto const displacement =
+                static_cast<int64_t>(observer.offsetOf(site.target)) - static_cast<int64_t>(site.offset);
+            relaxed |= relaxIfOutOfReach(farForms[site.site], site.mnemonic, displacement);
         }
         if (!relaxed)
-            return layoutOf(observer, bytes, std::move(forms), pass, memory);
+            return layoutOf(observer, extent, std::move(forms), std::move(farForms), pass, memory);
     }
     // No fixed point within the cap: every relaxable branch relaxed reaches (b's ±128 MiB covers the
     // module, ITarget::codeLimit()). Sizing that is one pass more.
@@ -160,8 +226,9 @@ std::expected<BranchLayout, CompileError> layoutBranches(machine::MachineFunctio
         if (auto const mnemonic = mnemonicOf(function.instruction(index).opcode);
             mnemonic && relaxationOf(*mnemonic).has_value())
             forms[index] = BranchForm::Relaxed;
-    auto const bytes = sizeBody(function, order, forms, observer, memory, lowering);
-    return layoutOf(observer, bytes, std::move(forms), FallbackPasses, memory);
+    std::ranges::fill(farForms, BranchForm::Relaxed);
+    auto const extent = sizeFunction(function, order, forms, farForms, observer, memory, lowering);
+    return layoutOf(observer, extent, std::move(forms), std::move(farForms), FallbackPasses, memory);
 }
 
 } // namespace isoline::compiler::arm64

@@ -225,7 +225,7 @@ class FunctionLowering final: public IPseudoExpander
 
     /// The prologue: the call target's placement, the entry's steps, the native check, the frame. What it
     /// defers is kept by every beginBody() after it.
-    void prologue(IAssembler& assembler);
+    void prologue(IAssembler& assembler) override;
 
     void beginBody() override;
 
@@ -237,7 +237,7 @@ class FunctionLowering final: public IPseudoExpander
                 std::span<machine::MachineOperand const> operands) override;
 
     /// Every deferred path and trap site, after the body.
-    void finish(IAssembler& assembler);
+    void finish(IAssembler& assembler) override;
 
   private:
     /// A path placed after the body.
@@ -334,17 +334,17 @@ void callStubWith(IAssembler& assembler, RuntimeStub stub, GeneralRegister opera
 void placeHardening(IAssembler& assembler, OsHardeningRow const& row, HardeningSite site);
 
 /// Emits @p function, allocated, with @p frame, hardened as @p hardening asks: the prologue, the body in
-/// @p order with @p forms, the out-of-line paths. What both the encoder and Arm64Target's code-limit check
-/// run.
-/// @return The body's bytes: what layoutBranches() sized as codeBytes.
-uint64_t emitFunction(machine::MachineFunction const& function,
-                      machine::FrameLayout const& frame,
-                      machine::ModuleLabels const& labels,
-                      OsHardeningRow const& hardening,
-                      machine::BlockOrder const& order,
-                      std::span<BranchForm const> forms,
-                      IAssembler& assembler,
-                      std::pmr::memory_resource& memory);
+/// @p order, the out-of-line paths, every branch in its form of @p layout (emitFunctionWith()). What both
+/// the encoder and Arm64Target's code-limit check run.
+/// @return Where the body lies: its bytes are what layoutBranches() sized as codeBytes.
+BodyExtent emitFunction(machine::MachineFunction const& function,
+                        machine::FrameLayout const& frame,
+                        machine::ModuleLabels const& labels,
+                        OsHardeningRow const& hardening,
+                        machine::BlockOrder const& order,
+                        BranchLayout const& layout,
+                        IAssembler& assembler,
+                        std::pmr::memory_resource& memory);
 
 // --- Selection-time sequences (P6 Task 10)
 // ---------------------------------------------------------------------------------------------------
