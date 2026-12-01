@@ -42,6 +42,12 @@ enum class CommandKind : uint8_t
     /// using a module, definition, instance or registration a skip poisoned. Counted against the pinned
     /// count, not run.
     Skip,
+    /// A `.wast` script's `(thread $T (shared (module $M))… cmd…)`: its commands run as another agent, on
+    /// a thread and a store of their own, beside the commands after it (the threads proposal's script
+    /// grammar). They are the Command::thread.commands commands that follow it.
+    Thread,
+    /// A `.wast` script's `(wait $T)`: joins a thread, which must end within the runner's deadline.
+    Wait,
 };
 
 /// What an action does with an export.
@@ -214,6 +220,22 @@ struct ModuleSource
     text::SourcePosition position {};
 };
 
+/// What a Thread command starts: an agent of its own, which sees only the modules it shares.
+struct ThreadCommand
+{
+    /// The thread's name, as a later Wait names it; nullopt for an unnamed one, which only a Wait that names
+    /// none joins (the latest unnamed thread).
+    std::optional<std::string> name;
+    /// The named modules of the script it shares (`(shared (module $M))`): the thread may use them by name,
+    /// as its own; it sees no other module, definition or registration of the script.
+    std::vector<std::string> sharedModules;
+    /// How many of the commands after the Thread command are its own, nested threads' commands included:
+    /// a script is read as one sequence, in source order, so that a command's index in it is its ordinal.
+    std::size_t commands = 0;
+
+    bool operator==(ThreadCommand const&) const = default;
+};
+
 /// One command of a script.
 struct Command
 {
@@ -225,7 +247,8 @@ struct Command
     ModuleSource source;
 
     /// Module, ModuleDefinition and ModuleInstance: the name it is given, if any. Register: the
-    /// module to register; the current one if empty.
+    /// module to register; the current one if empty. Wait: the thread to join; the latest unnamed one if
+    /// empty.
     std::optional<std::string> name;
 
     /// ModuleInstance: the name of the ModuleDefinition to instantiate.
@@ -245,6 +268,7 @@ struct Command
     std::vector<ComponentLiteral> componentExpected;
     /// AssertReturn: how many values the script expects, whichever layer they read as.
     std::size_t expectedCount = 0;
+    ThreadCommand thread; ///< Thread: the agent it starts.
 };
 
 /// Why a script could not be parsed.

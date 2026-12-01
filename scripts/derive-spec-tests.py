@@ -20,8 +20,8 @@ manifest and binaries scripts/import-spec-tests.py makes of it. The derivation i
 Each derived script starts with a provenance header naming the upstream file and its SHA-256, so a stale
 derivation is caught: `--check` re-derives every row from the in-tree import and fails unless the committed
 script is byte for byte what it derives (CTest's spec-derived-current, which needs no wasm-tools); it also fails
-unless docs/conformance.md's table of the compiled engine's totals pins the skips files.txt and
-tests/spec/compiled-skips.txt sum to. `--update`
+unless docs/conformance.md's table of the compiled engine's totals pins the skips files.txt (over the files the
+compiled engine runs: a reference-only source's are not) and tests/spec/compiled-skips.txt sum to. `--update`
 writes the scripts and runs the importer's oracle over them (the pinned wasm-tools), and fails unless each
 file's GC-cut skips are the row's pin.
 
@@ -245,16 +245,26 @@ def derivedText(spec, source, path):
 TOTALS_ROW = re.compile(r"^\| (Production|Deterministic) \| ([0-9']+) \| ([0-9']+) \| ([0-9']+) \| ([0-9']+) \|$")
 
 
+REFERENCE_ONLY = re.compile(r"^set\(specReferenceOnly_([^ )]+) ", re.MULTILINE)
+
+
+def referenceOnlySources(spec):
+    """The suite sources tests/spec/CMakeLists.txt runs on the reference interpreter only
+    (`specReferenceOnly_<source>`): the compiled engine runs none of their files."""
+    return set(REFERENCE_ONLY.findall((spec / "CMakeLists.txt").read_text(encoding="utf-8")))
+
+
 def checkPinnedTotals(spec, doc):
     """Fails unless docs/conformance.md pins, for each mode, the deferred skips tests/spec/compiled-skips.txt
-    sums to, and the GC cut's files.txt sums to."""
-    def total(path, column):
+    sums to, and the GC cut's files.txt sums to over the files the compiled engine runs."""
+    def total(path, column, skippedSources=frozenset()):
         lines = path.read_text(encoding="utf-8").splitlines()
         fields = [line.split() for line in lines if line.strip() and not line.startswith("#")]
-        return sum(int(row[column]) for row in fields if len(row) > column and row[column].isdigit())
+        return sum(int(row[column]) for row in fields
+                   if len(row) > column and row[column].isdigit() and row[0] not in skippedSources)
 
     deferred = total(spec / "compiled-skips.txt", 2)
-    cut = total(spec / "files.txt", 2)
+    cut = total(spec / "files.txt", 2, referenceOnlySources(spec))
     rows = [TOTALS_ROW.match(line) for line in doc.read_text(encoding="utf-8").splitlines()]
     rows = [row for row in rows if row]
     if {row[1] for row in rows} != {"Production", "Deterministic"}:

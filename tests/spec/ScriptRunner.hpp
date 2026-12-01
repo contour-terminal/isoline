@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <optional>
+#include <ostream>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "ComponentWording.hpp"
+#include "Oracle.hpp"
+#include "Script.hpp"
+#include "SpecCheck.hpp"
+#include "SpecEngine.hpp"
+#include <isoline/Features.hpp>
+#include <isoline/api/Engine.hpp>
+#include <isoline/component/Features.hpp>
+#include <isoline/runtime/Store.hpp>
+
+namespace isoline::spectest
+{
+
+/// The bytes of a command's module or component: a binary's strings, or the text compiled (a
+/// `(component quote …)`'s strings as a component's fields, as wasm-tools reads them).
+/// @param source The module or component.
+/// @return The bytes, or the failure of malformed text: Stage::Decode, or Stage::MalformedCustom for a
+///         malformed custom annotation, with the error's position in the script (a Text module's) or in
+///         its quoted strings (a Quote module's).
+[[nodiscard]] std::expected<std::vector<std::byte>, Failure> moduleBytesOf(ModuleSource const& source);
+
+/// The result of one command.
+enum class Verdict : uint8_t
+{
+    Passed,  ///< It held.
+    Failed,  ///< It did not, or could not run.
+    Skipped, ///< Its oracle skips it.
+};
+
+/// What a script run reports of each agent it ran: the script's own, and one per Thread command.
+class IAgentObserver
+{
+  public:
+    virtual ~IAgentObserver() = default;
+
+    /// An agent ran its last command and joined its threads; its store is about to be destroyed.
+    /// Called on the agent's own thread.
+    /// @param thread The ordinal of the Thread command the agent ran; nullopt for the script's own agent.
+    /// @param store The store the agent's commands ran against.
+    virtual void agentFinished(std::optional<std::size_t> thread, runtime::Store const& store) = 0;
+};
+
+/// An observer that observes nothing: what a run reports to when nobody asks.
+class NoAgentObserver final: public IAgentObserver
+{
+  public:
+    void agentFinished(std::optional<std::size_t> /*thread*/, runtime::Store const& /*store*/) override {}
+};
+
+/// How long a Wait waits for its thread by default: well inside a spec test's CTest bound (120 s), and far
+/// beyond what any thread of the suite needs.
+inline constexpr auto DefaultWaitDeadline = std::chrono::milliseconds { 30'000 };
+
+/// How a suite's assertions word a core trap that reached a component call (canonical::Trap of code
+/// Core).
+enum class CoreTrapText : uint8_t
+{
+    Isoline,  ///< As the component layer reports it: the core's spec message.
+    Wasmtime, ///< As Wasmtime words it (CoreTrapWording), which the component suites assert.
+};
+
+/// Which reasons a suite's oracles may skip a command, or record a parity divergence, for.
+enum class SkipPolicy : uint8_t
+{
+    AnyReason,   ///< Any: the core suites' importer words its own. Such a file may hold no component.
+    SkipReasons, ///< Only a SkipReasons row's of its use (D12); any other reason fails the file.
+};
+
+/// How far a suite's commands run.
+enum class Execution : uint8_t
+{
+    Run, ///< Every command, as the reference interpreter and Wasmtime run a script.
+    /// Short of executing anything, as wasm-tools' `wast` checks its own tests: a module command and an
+    /// assertion that a module links or instantiates assert only that it is valid (a component that
+    /// imports what no runner provides is), and an action is read, never performed (`map.wast` calls a
+    /// function that is `unreachable`).
+    ValidateOnly,
+};
+
+/// One suite a file can come from: how `--suite` names it, and the rules its files run by.
+struct SuiteRow
+{
+    std::string_view name;  ///< What `--suite` spells it as.
+    MessageRule rule;       ///< How an assertion's expected message must occur in the actual one.
+    CoreTrapText coreTraps; ///< How a core trap a component call met is worded.
+    SkipPolicy skips;       ///< Which skip reasons its oracles may give.
+    /// How it words what Isoline words otherwise (ComponentWording), which its assertions may hold.
+    std::span<WordingRow const> wordings;
+    Execution execution; ///< How far its commands run.
+};
+
+/// Every suite. The core suites hold to the reference interpreter's rules, the component suites to
+/// Wasmtime's (D12). Adding a suite is adding a row.
+inline constexpr auto Suites = std::to_array<SuiteRow>({
+    { .name = "core",
+      .rule = MessageRule::Prefix,
+      .coreTraps = CoreTrapText::Isoline,
+      .skips = SkipPolicy::AnyReason,
+      .wordings = {},
+      .execution = Execution::Run },
+    { .name = "component",
+      .rule = MessageRule::Substring,
+      .coreTraps = CoreTrapText::Wasmtime,
+      .skips = SkipPolicy::SkipReasons,
+      .wordings = ComponentWording,
+      .execution = Execution::Run },
+    { .name = "wasm-tools",
+      .rule = MessageRule::Substring,
+      .coreTraps = CoreTrapText::Wasmtime,
+      .skips = SkipPolicy::SkipReasons,
+      .wordings = ComponentWording,
+      .execution = Execution::ValidateOnly },
+});
+
+/// How a script runs: the features and the engine, its suite's rules, the gated component features, and
+/// how long a Wait may wait.
+struct ScriptOptions
+{
+    FeatureSet features;             ///< The features the decoder and the validator accept.
+    SpecEngine engine;               ///< The engine every agent runs on.
+    SuiteRow suite = Suites.front(); ///< The suite's rules.
+    /// The gated component features: wasm-tools' defaults, which enable implements, unless
+    /// `--component-features` names others (the importer maps them per file).
+    component::ComponentFeatureSet componentFeatures =
+        component::ComponentFeatureSet::defaults().with(component::ComponentFeature::Implements);
+    /// How long a Wait waits for its thread to end. A thread still running then is interrupted (its store's
+    /// interrupter, so its guest code traps at its next poll) and fails the Wait: a script never hangs.
+    std::chrono::milliseconds waitDeadline = DefaultWaitDeadline;
+};
+
+/// The engine configuration a run's code is made under: @p features, @p engine's engine, dispatch and mode,
+/// the running CPU's features, and in Deterministic mode a grant of the default store limits'
+/// requiredNativeStack() (P5 R9), which the run's thread holds.
+/// @param features The features the decoder and the validator accept.
+/// @param engine The engine every agent runs on.
+/// @return The configuration.
+[[nodiscard]] api::EngineConfig engineConfigOf(FeatureSet const& features, SpecEngine const& engine);
+
+/// Runs a script's commands as the spec interpreter runs a `.wast` file: against one store, with the
+/// `spectest` module registered; a component, as Wasmtime's runner does, in a store of its own against the
+/// component spectest; and each Thread command's commands as another agent, on a std::thread and a
+/// store of its own. A thread sees no module, definition or registration of the script but the modules it
+/// shares; a shared module's exports must all be shared memories, as the threads proposal's interpreter
+/// requires. A Wait joins its thread within ScriptOptions::waitDeadline, and an agent joins the threads it
+/// never waited for before it finishes, likewise.
+class ScriptRunner
+{
+  public:
+    /// @param options The features, the engine and the wait deadline.
+    /// @param output Where each failure is printed, `<location>:<line>: <why>`, one line at a time from any
+    ///               agent.
+    /// @param observer What is told of each agent as it finishes.
+    ScriptRunner(ScriptOptions options, std::ostream& output, IAgentObserver& observer);
+
+    /// Runs @p commands. A command the oracle records a `message` divergence for is checked against it
+    /// instead: its module must fail at the stage its assertion expects with exactly that message.
+    /// @param commands The script's commands, the oracle's skips applied.
+    /// @param oracle Its oracle, which describes @p commands (checkAlignment, checkEntries).
+    /// @param location What each failure is prefixed with: the script's path.
+    /// @return Each command's verdict, by ordinal. A skipped thread's commands are skipped with it, a thread
+    ///         that could not start fails its commands, and one never waited for that does not end within the
+    ///         deadline fails its Thread command.
+    [[nodiscard]] std::vector<Verdict> run(std::span<Command const> commands,
+                                           Oracle const& oracle,
+                                           std::string_view location) const;
+
+  private:
+    ScriptOptions _options;
+    std::ostream* _output;
+    IAgentObserver* _observer;
+};
+
+} // namespace isoline::spectest
