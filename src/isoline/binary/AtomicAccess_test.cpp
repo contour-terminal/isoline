@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -184,4 +185,50 @@ TEST_CASE("AtomicAccess.naturalAlignmentOfEveryMemoryArgument")
     for (auto const& row: AtomicSynchronizationTable)
         if (row.opcode != Opcode::AtomicFence)
             CHECK(row.widthBytes.has_value());
+}
+
+TEST_CASE("AtomicAccess.operationAritiesArePinned")
+{
+    // The proposal's stack shapes, written out by hand per text stem rather than read back from the table:
+    // a load pops no value after its address and pushes one, a store pops one and pushes none, a
+    // compare-exchange pops two (expected, replacement) and pushes the old value, every other
+    // read-modify-write pops one and pushes the old value.
+    struct Arity
+    {
+        std::string_view textStem;
+        uint8_t operands;
+        uint8_t results;
+    };
+    constexpr auto Arities = std::to_array<Arity>({
+        { .textStem = "load", .operands = 0, .results = 1 },
+        { .textStem = "store", .operands = 1, .results = 0 },
+        { .textStem = "add", .operands = 1, .results = 1 },
+        { .textStem = "sub", .operands = 1, .results = 1 },
+        { .textStem = "and", .operands = 1, .results = 1 },
+        { .textStem = "or", .operands = 1, .results = 1 },
+        { .textStem = "xor", .operands = 1, .results = 1 },
+        { .textStem = "xchg", .operands = 1, .results = 1 },
+        { .textStem = "cmpxchg", .operands = 2, .results = 1 },
+    });
+    STATIC_CHECK(Arities.size() == AtomicOperationTable.size());
+    for (auto const& row: AtomicOperationTable)
+    {
+        INFO(row.textStem);
+        auto const pinned = std::ranges::find(Arities, row.textStem, &Arity::textStem);
+        REQUIRE(pinned != Arities.end());
+        CHECK(row.valueOperands == pinned->operands);
+        CHECK(row.valueResults == pinned->results);
+    }
+    // What the validator pops and pushes for every access follows its operation's pinned arity.
+    for (auto const& row: AtomicAccessTable)
+    {
+        INFO(opcodeInfo(row.opcode).text);
+        auto const pinned =
+            std::ranges::find(Arities, atomicOperationRow(row.operation).textStem, &Arity::textStem);
+        REQUIRE(pinned != Arities.end());
+        auto const operands = isoline::binary::atomicMemoryOperandsOf(row.opcode);
+        REQUIRE(operands.has_value());
+        CHECK(operands->operandCount == pinned->operands);
+        CHECK(operands->result.has_value() == (pinned->results == 1));
+    }
 }

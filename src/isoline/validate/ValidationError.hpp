@@ -69,7 +69,7 @@ inline constexpr auto LastValidationErrorCode = ValidationErrorCode::AtomicAlign
 /// error first.
 ///
 /// Threads: removed once the engines run atomics and stores hold shared memories (P21 Tasks 7, 9, 12).
-inline constexpr auto UnvalidatedProposals = FeatureSet::none().with(Feature::Threads);
+inline constexpr auto UnrunnableProposals = FeatureSet::none().with(Feature::Threads);
 
 /// What the reference interpreter appends to an error's message.
 enum class MessageDetail : uint8_t
@@ -245,7 +245,7 @@ inline constexpr auto ValidationErrorTable = std::to_array<ValidationErrorRow>({
       .specMessage = "operand stack limit exceeded",
       .kind = ValidationErrorKind::ImplementationLimit },
     // Isoline's own: a valid module that uses an instruction or a type of a proposal no engine runs yet
-    // (validate::UnvalidatedProposals), reported once the module has been typed in full; the spec suite
+    // (validate::UnrunnableProposals), reported once the module has been typed in full; the spec suite
     // has no such error.
     { .code = ValidationErrorCode::UnsupportedProposal,
       .specMessage = "unsupported proposal",
@@ -415,7 +415,7 @@ struct ValidationError
 }
 
 /// Whether @p code refuses a valid module because no engine of this build runs its proposal yet
-/// (UnvalidatedProposals), not an invalid one and not one past a limit.
+/// (UnrunnableProposals), not an invalid one and not one past a limit.
 /// @param code The error.
 /// @return Whether its row's kind is Unsupported.
 [[nodiscard]] constexpr bool isUnsupported(ValidationErrorCode code) noexcept

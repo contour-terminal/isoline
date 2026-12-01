@@ -292,10 +292,10 @@ namespace
         return std::nullopt;
     }
 
-    /// Whether @p proposal is one no engine of this build runs yet (UnvalidatedProposals).
-    [[nodiscard]] constexpr bool isUnvalidated(std::optional<Feature> proposal) noexcept
+    /// Whether @p proposal is one no engine of this build runs yet (UnrunnableProposals).
+    [[nodiscard]] constexpr bool isUnrunnable(std::optional<Feature> proposal) noexcept
     {
-        return proposal && UnvalidatedProposals.has(*proposal);
+        return proposal && UnrunnableProposals.has(*proposal);
     }
 
     /// The largest memarg offset a memory of i32 addresses admits.
@@ -1260,7 +1260,8 @@ namespace
                 default: break; // uncovered(special-default)
             }
             // uncovered-begin(special-default)
-            // Every Special opcode has a case above or a row in MemoryAccessTable.
+            // Every Special opcode has a case above, a row in MemoryAccessTable, or atomic operands
+            // (atomicMemoryOperandsOf: AtomicAccessTable or AtomicSynchronizationTable).
             core::todo(binary::opcodeInfo(instruction.opcode).text);
         }
         // uncovered-end(special-default)
@@ -1729,14 +1730,17 @@ namespace
         }
 
         /// Refuses a module, valid in full, that uses a memory or an instruction of a proposal no engine
-        /// runs yet (UnvalidatedProposals): its first such memory, imported ones first, else its first
+        /// runs yet (UnrunnableProposals): its first such memory, imported ones first, else its first
         /// such instruction. Running after every other check, it never hides why an invalid module is
         /// invalid.
         [[nodiscard]] std::expected<void, ValidationError> checkSupported() const
         {
+            // The decoder admits no memory and no instruction of a proposal whose feature is off, and a
+            // module is validated under the features it was decoded under (ValidatedModule::load).
+            if (!_context.features.intersects(UnrunnableProposals))
+                return {};
             if (auto const memory = std::ranges::find_if(
-                    _context.memories,
-                    [](MemoryType const& type) { return isUnvalidated(proposalOf(type)); });
+                    _context.memories, [](MemoryType const& type) { return isUnrunnable(proposalOf(type)); });
                 memory != _context.memories.end())
                 return moduleError(Fault { .code = ValidationErrorCode::UnsupportedProposal,
                                            .subject = static_cast<uint32_t>(*proposalOf(*memory)),
@@ -1746,7 +1750,7 @@ namespace
             for (auto const [index, function]: core::views::enumerate(module().code))
                 for (auto const [position, instruction]: core::views::enumerate(function.body))
                     if (auto const proposal = binary::opcodeInfo(instruction.opcode).proposal;
-                        isUnvalidated(proposal))
+                        isUnrunnable(proposal))
                         return std::unexpected { errorAt(
                             Fault { .code = ValidationErrorCode::UnsupportedProposal,
                                     .subject = static_cast<uint32_t>(*proposal),
