@@ -4,6 +4,7 @@
 #include <cstdint>
 
 #include <isoline/api/Store.hpp>
+#include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Store.hpp>
 
 namespace isoline::api::testing
@@ -17,6 +18,14 @@ struct RuntimeAccess
     /// @param store The store.
     /// @return Its runtime store.
     [[nodiscard]] static runtime::Store& runtimeOf(Store& store) noexcept { return store._runtime; }
+
+    /// The executor that runs @p store's code.
+    /// @param store The store.
+    /// @return Its executor.
+    [[nodiscard]] static runtime::ICodeExecutor& executorOf(Store& store) noexcept
+    {
+        return *store._executor;
+    }
 
     /// The module instance address @p instance is a handle of.
     /// @param instance The instance.

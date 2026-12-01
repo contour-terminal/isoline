@@ -28,11 +28,13 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/api/testing/Contract.hpp>
 #include <isoline/api/testing/ModuleAccess.hpp>
+#include <isoline/api/testing/RuntimeAccess.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/FaultSite.hpp>
 #include <isoline/compiler/machine/RegisterRoles.hpp>
 #include <isoline/execution/AlternateSignalStack.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
@@ -60,6 +62,7 @@ using isoline::api::GuardPageMode;
 using isoline::api::PrepareError;
 using isoline::api::testing::ModuleAccess;
 using isoline::api::testing::contract::callI32;
+using isoline::api::testing::contract::functionOf;
 using isoline::execution::FaultHandler;
 using isoline::execution::FaultHandlerConfig;
 using isoline::platform::AlternateStackState;
@@ -470,6 +473,95 @@ TEST_CASE("Engine.moduleOutlivesEngineAndHandler", "[guardpages]")
     // Uninstalled with it: the next handler installs.
     CHECK(FaultHandler::install(FaultHandlerConfig {}, isoline::platform::systemFaultInterception())
               .has_value());
+}
+
+TEST_CASE("Engine.nestedInvocationRestoresTheFaultResume", "[guardpages][shadow-stack]")
+{
+    // A → host → B, B of another module, which traps deep; the host absorbs it and returns; A then faults in
+    // the guard. B's entry recorded its own trampoline's return site as where a fault resumes
+    // (ExecutionState::faultResume); the nested invocation's end puts A's back (CompiledExecutor), so A's
+    // fault resumes at A's entry, a return the shadow stack still holds. Left at B's, the fault would resume
+    // at a return site long popped: under enforced Windows CET, NtContinue's context-IP check refuses it
+    // (windows-cfg-cet). Both trampolines' return sites run the same instructions, so where CET is not
+    // enforced the fault cannot tell them apart: the host reads the resumption itself, before and after B.
+    if (!isoline::execution::testing::hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    auto handler = FaultHandler::install(FaultHandlerConfig {}, isoline::platform::systemFaultInterception());
+    REQUIRE(handler.has_value());
+    auto const engine = Engine { runnableGuardConfig(std::move(*handler),
+                                                     publishedLayout(isoline::runtime::LayoutRow::Capped)) };
+    auto const token = engine.prepareThread();
+    REQUIRE(token.has_value());
+    auto const allocator = engine.defaultMemoryAllocator();
+    auto store = isoline::api::Store::create(engine, *allocator);
+    REQUIRE(store.has_value());
+    constexpr auto Inner = std::string_view { R"((module
+  (func $deep (param i32) (result i32)
+    (if (result i32) (local.get 0)
+      (then (call $deep (i32.sub (local.get 0) (i32.const 1))))
+      (else unreachable)))
+  (func (export "b") (drop (call $deep (i32.const 100)))))
+)" };
+    constexpr auto Outer = std::string_view { R"((module
+  (import "host" "nested" (func $nested))
+  (memory 1)
+  (func (export "a") (param i32) (result i32) (call $nested) (i32.load (local.get 0)))
+  (func (export "answer") (result i32) (i32.const 42)))
+)" };
+    auto const inner = engine.load(wasmOf(Inner));
+    REQUIRE(inner.has_value());
+    auto const innerInstance = (*store)->instantiate(*inner, isoline::api::Imports {});
+    REQUIRE(innerInstance.has_value());
+    auto const b = functionOf(*innerInstance, "b");
+    auto* const executor = dynamic_cast<isoline::execution::CompiledExecutor*>(
+        &isoline::api::testing::RuntimeAccess::executorOf(**store));
+    REQUIRE(executor != nullptr);
+    auto& runtimeStore = isoline::api::testing::runtimeOf(**store);
+    auto const faultResume = [&] {
+        return isoline::execution::testing::ExecutorInternals::state(*executor, runtimeStore).faultResume;
+    };
+    auto nestedTraps = std::vector<std::optional<isoline::api::TrapCode>> {};
+    // Per nested call, A's resumption as the host found it, and as B's invocation left it.
+    auto resumes = std::vector<std::pair<std::uintptr_t, std::uintptr_t>> {};
+    auto imports = isoline::api::Imports {};
+    imports.define("host",
+                   "nested",
+                   isoline::binary::FuncType {},
+                   isoline::api::makeHostFunction([&](isoline::api::HostContext& context,
+                                                      std::span<isoline::api::Value const> /*arguments*/,
+                                                      std::span<isoline::api::Value> /*results*/) noexcept
+                                                      -> std::expected<void, isoline::runtime::Abrupt> {
+                       auto const outerResume = faultResume();
+                       auto const outcome = context.invoke(b.address(), {}, {});
+                       resumes.emplace_back(outerResume, faultResume());
+                       auto const* const trap =
+                           outcome ? nullptr : std::get_if<isoline::runtime::Trap>(&outcome.error());
+                       nestedTraps.push_back(trap != nullptr ? std::optional { trap->code } : std::nullopt);
+                       return {};
+                   }));
+    auto const outer = engine.load(wasmOf(Outer));
+    REQUIRE(outer.has_value());
+    auto const outerInstance = (*store)->instantiate(*outer, imports);
+    REQUIRE(outerInstance.has_value());
+    for ([[maybe_unused]] auto const attempt: { 1, 2 })
+    {
+        // Under Capped the index is in bounds of the reservation, and a load straddling the end faults in the
+        // guard.
+        auto const faulted = callI32(*outerInstance, "a", std::array { 65'534U });
+        REQUIRE_FALSE(faulted.has_value());
+        auto const* const trap = std::get_if<isoline::api::Trap>(&faulted.error().detail);
+        REQUIRE(trap != nullptr);
+        CHECK(trap->code == isoline::api::TrapCode::OutOfBoundsMemoryAccess);
+    }
+    CHECK(nestedTraps
+          == std::vector<std::optional<isoline::api::TrapCode>>(2, isoline::api::TrapCode::Unreachable));
+    REQUIRE(resumes.size() == 2);
+    for (auto const& [outerResume, afterInner]: resumes)
+    {
+        CHECK(outerResume != 0);
+        CHECK(afterInner == outerResume);
+    }
+    CHECK(callI32(*outerInstance, "answer") == std::vector { 42U });
 }
 
 TEST_CASE("Engine.prepareAndReleaseOnManyThreads", "[threading]")
