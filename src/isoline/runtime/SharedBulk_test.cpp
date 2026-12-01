@@ -11,6 +11,7 @@
 #include <ranges>
 #include <span>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include <isoline/runtime/AtomicAccess.hpp>
@@ -19,6 +20,7 @@
 
 using isoline::runtime::AtomicWidth;
 using isoline::runtime::HasSharedCopyKernel;
+using isoline::runtime::hostSharedCopyTier;
 using isoline::runtime::relaxedSharedCopy;
 using isoline::runtime::relaxedSharedCopyWith;
 using isoline::runtime::relaxedSharedFillWith;
@@ -26,6 +28,7 @@ using isoline::runtime::RelaxedSharedSteps;
 using isoline::runtime::relaxedSharedWriteWith;
 using isoline::runtime::sharedCopy;
 using isoline::runtime::sharedCopyKernel;
+using isoline::runtime::SharedCopyTier;
 using isoline::runtime::sharedFill;
 using isoline::runtime::sharedPlainLoad;
 using isoline::runtime::sharedPlainStore;
@@ -378,27 +381,59 @@ TEST_CASE("SharedBulk.plainAndVectorAccessAreLittleEndianOnEveryHost", "[atomics
 TEST_CASE("SharedBulk.asmKernelMatchesRelaxedCopy", "[atomics]")
 {
     // The per-target kernel (HasSharedCopyKernel; else sharedCopyKernel() is the relaxed copy itself, and
-    // this holds trivially) against the relaxed C++ copy: every length 0 to 257, both overlap directions at
-    // several distances, aligned and not, and apart.
-    INFO(std::format("this build has {}", HasSharedCopyKernel ? "a kernel" : "no kernel"));
-    for (auto const& [destination, source]: { std::pair { 1, 0 },
-                                              std::pair { 0, 1 },
-                                              std::pair { 8, 0 },
-                                              std::pair { 0, 8 },
-                                              std::pair { 16, 3 },
-                                              std::pair { 3, 16 },
-                                              std::pair { 24, 8 },
-                                              std::pair { 300, 5 },
-                                              std::pair { 5, 300 },
-                                              std::pair { 0, 0 } })
-        for (auto const bytes: std::views::iota(uint64_t { 0 }, uint64_t { 258 }))
-        {
-            auto kernel = Buffer {};
-            sharedCopyKernel(kernel.bytes.data() + destination, kernel.bytes.data() + source, bytes);
-            auto relaxed = Buffer {};
-            relaxedSharedCopy(relaxed.bytes.data() + destination, relaxed.bytes.data() + source, bytes);
-            if (kernel.bytes != relaxed.bytes)
-                FAIL(std::format("destination {}, source {}, {} bytes", destination, source, bytes));
-        }
+    // this holds trivially) against the relaxed C++ copy, at every tier the host runs: every length 0 to 299,
+    // both overlap directions at several distances (below, at and above each vector width), aligned and not,
+    // and apart; then lengths past the loops' and rep movsb's thresholds.
+    INFO(std::format("this build has {}, host tier {}",
+                     HasSharedCopyKernel ? "a kernel" : "no kernel",
+                     std::to_underlying(hostSharedCopyTier())));
+    auto const tiers =
+        std::views::iota(uint8_t { 0 }, static_cast<uint8_t>(std::to_underlying(hostSharedCopyTier()) + 1))
+        | std::views::transform([](uint8_t tier) { return static_cast<SharedCopyTier>(tier); });
+    auto const distances = { std::pair { 1, 0 },   std::pair { 0, 1 },   std::pair { 8, 0 },
+                             std::pair { 0, 8 },   std::pair { 16, 3 },  std::pair { 3, 16 },
+                             std::pair { 24, 8 },  std::pair { 2, 0 },   std::pair { 9, 0 },
+                             std::pair { 17, 1 },  std::pair { 40, 3 },  std::pair { 65, 0 },
+                             std::pair { 100, 4 }, std::pair { 300, 5 }, std::pair { 5, 300 },
+                             std::pair { 0, 0 } };
+    for (auto const tier: tiers)
+    {
+        for (auto const& [destination, source]: distances)
+            for (auto const bytes: std::views::iota(uint64_t { 0 }, uint64_t { 300 }))
+            {
+                auto kernel = Buffer {};
+                sharedCopyKernel(
+                    tier, kernel.bytes.data() + destination, kernel.bytes.data() + source, bytes);
+                auto relaxed = Buffer {};
+                relaxedSharedCopy(relaxed.bytes.data() + destination, relaxed.bytes.data() + source, bytes);
+                if (kernel.bytes != relaxed.bytes)
+                    FAIL(std::format("tier {}, destination {}, source {}, {} bytes",
+                                     std::to_underlying(tier),
+                                     destination,
+                                     source,
+                                     bytes));
+            }
+        for (auto const bytes:
+             { uint64_t { 4096 }, uint64_t { 65535 }, uint64_t { 65536 }, uint64_t { 70001 } })
+            for (auto const& [destination, source]: { std::pair { 1, 0 },
+                                                      std::pair { 0, 1 },
+                                                      std::pair { 129, 3 },
+                                                      std::pair { 3, 129 },
+                                                      std::pair { 70100, 0 } })
+            {
+                auto pattern = std::vector<std::byte>(140'200);
+                for (auto const index: std::views::iota(std::size_t { 0 }, pattern.size()))
+                    pattern[index] = static_cast<std::byte>(((index * 37U) + (index >> 8U) + 11U) & 0xFFU);
+                auto kernel = pattern;
+                sharedCopyKernel(tier, kernel.data() + destination, kernel.data() + source, bytes);
+                std::memmove(pattern.data() + destination, pattern.data() + source, bytes);
+                if (kernel != pattern)
+                    FAIL(std::format("tier {}, destination {}, source {}, {} bytes",
+                                     std::to_underlying(tier),
+                                     destination,
+                                     source,
+                                     bytes));
+            }
+    }
     SUCCEED();
 }

@@ -4,7 +4,9 @@
 #ifdef ISOLINE_HAS_SHARED_COPY_KERNEL
 extern "C" void isolineSharedCopyKernel(std::byte* destination,
                                         std::byte const* source,
-                                        uint64_t bytes) noexcept;
+                                        uint64_t bytes,
+                                        uint32_t tier) noexcept;
+extern "C" uint32_t isolineSharedCopyHostTier() noexcept;
 #endif
 
 namespace isoline::runtime
@@ -15,18 +17,33 @@ void relaxedSharedCopy(std::byte* destination, std::byte const* source, uint64_t
     relaxedSharedCopyWith(RelaxedSharedSteps {}, destination, source, bytes);
 }
 
-void sharedCopyKernel(std::byte* destination, std::byte const* source, uint64_t bytes) noexcept
+SharedCopyTier hostSharedCopyTier() noexcept
 {
 #ifdef ISOLINE_HAS_SHARED_COPY_KERNEL
-    isolineSharedCopyKernel(destination, source, bytes);
+    static auto const tier =
+        isolineSharedCopyHostTier() == 0 ? SharedCopyTier::Baseline : SharedCopyTier::Wide;
+    return tier;
 #else
+    return SharedCopyTier::Baseline;
+#endif
+}
+
+void sharedCopyKernel(SharedCopyTier tier,
+                      std::byte* destination,
+                      std::byte const* source,
+                      uint64_t bytes) noexcept
+{
+#ifdef ISOLINE_HAS_SHARED_COPY_KERNEL
+    isolineSharedCopyKernel(destination, source, bytes, static_cast<uint32_t>(tier));
+#else
+    static_cast<void>(tier);
     relaxedSharedCopy(destination, source, bytes);
 #endif
 }
 
 void sharedCopy(std::byte* destination, std::byte const* source, uint64_t bytes) noexcept
 {
-    sharedCopyKernel(destination, source, bytes);
+    sharedCopyKernel(hostSharedCopyTier(), destination, source, bytes);
 }
 
 void sharedFill(std::byte* destination, uint8_t value, uint64_t bytes) noexcept

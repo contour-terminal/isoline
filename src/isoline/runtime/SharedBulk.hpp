@@ -115,15 +115,34 @@ void relaxedSharedWriteWith(Steps const& steps,
 /// @param bytes How many bytes.
 void relaxedSharedCopy(std::byte* destination, std::byte const* source, uint64_t bytes) noexcept;
 
+/// The vector width a per-target copy kernel steps with, each tier one the host must run.
+enum class SharedCopyTier : uint8_t
+{
+    Baseline, ///< What every core of the target runs: SSE2 on x86-64, the one tier of arm64 and of the C++
+              ///< steps.
+    Wide,     ///< 32-byte vectors: AVX2 on x86-64.
+};
+
+/// The best tier this host runs: Wide where the build's kernel has a wide body and the CPU and OS support it
+/// (AVX2 with the OS saving YMM state), else Baseline. Decided once.
+/// @return The tier.
+[[nodiscard]] SharedCopyTier hostSharedCopyTier() noexcept;
+
 /// The per-target assembly kernel of sharedCopy() where the build has one (HasSharedCopyKernel), else
 /// relaxedSharedCopy(): overlap-safe, as memmove is.
+/// @param tier The tier it steps with, at most hostSharedCopyTier(); a kernel without a wide body, and the
+/// C++
+///             steps, ignore it.
 /// @param destination The first byte written.
 /// @param source The first byte read.
 /// @param bytes How many bytes.
-void sharedCopyKernel(std::byte* destination, std::byte const* source, uint64_t bytes) noexcept;
+void sharedCopyKernel(SharedCopyTier tier,
+                      std::byte* destination,
+                      std::byte const* source,
+                      uint64_t bytes) noexcept;
 
-/// memory.copy on a shared memory: overlap-safe, through the assembly kernel where the build has one, else in
-/// relaxed steps (relaxedSharedCopy()).
+/// memory.copy on a shared memory: overlap-safe, through the assembly kernel at the host's tier where the
+/// build has one, else in relaxed steps (relaxedSharedCopy()).
 /// @param destination The first byte written.
 /// @param source The first byte read.
 /// @param bytes How many bytes.

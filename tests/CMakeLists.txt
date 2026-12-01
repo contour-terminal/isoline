@@ -634,6 +634,11 @@ set_tests_properties(download-selftest PROPERTIES LABELS lint TIMEOUT 60)
 add_test(NAME module-surface-selftest
          COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/module-surface_test.cmake")
 set_tests_properties(module-surface-selftest PROPERTIES LABELS lint)
+# Which per-target kernel sharedCopy() takes, and that no row hands a target a kernel of another calling
+# convention (cmake/IsolineSharedCopyKernel.cmake), one row per case.
+add_test(NAME shared-copy-kernel-selftest
+         COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/shared-copy-kernel_test.cmake")
+set_tests_properties(shared-copy-kernel-selftest PROPERTIES LABELS lint)
 
 # The header check's seal, on a fixture project configured with this build's compiler and generator: a
 # target registered after the check fails the configure, naming it; registered before, it configures.
