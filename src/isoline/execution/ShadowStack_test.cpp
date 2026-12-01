@@ -342,14 +342,18 @@ TEST_CASE("Trampoline.savesTheShadowStackPointerInItsFrame")
         REQUIRE(save.has_value());
         CHECK(startsWithSequence(std::span { decoded }.subspan(*save), CetRow.save));
         auto const executionRegister = firstStartingWith(decoded, "mov r15, ");
-        auto const recorded = firstStartingWith(decoded, "mov qword ptr [r15 + ");
+        auto const recorded = std::ranges::find_if(decoded, [](Decoded const& instruction) {
+            return instruction.text.starts_with("mov qword ptr [r15 + ")
+                   && instruction.text.ends_with("], rsp");
+        });
         auto const call = firstStartingWith(decoded, "call ");
         REQUIRE(executionRegister.has_value());
-        REQUIRE(recorded.has_value());
         REQUIRE(call.has_value());
         CHECK(*save < *executionRegister);
         // entryStackPointer is recorded from rsp as the save left it: no push or allocation in between.
-        CHECK(decoded[*recorded].text.ends_with("], rsp"));
+        REQUIRE(recorded != decoded.end());
+        auto const recordedAt = static_cast<std::size_t>(std::ranges::distance(decoded.begin(), recorded));
+        CHECK(recordedAt < *call);
         for (auto const& between: std::span { decoded }.subspan(*save, *call - *save))
             CHECK_FALSE((between.text.starts_with("push ") || between.text.starts_with("sub rsp")));
         // Every frame-building instruction lies before it: the frame pointer, and each XMM save.
@@ -381,6 +385,41 @@ TEST_CASE("Trampoline.trapExitUnwindsTheShadowStack")
         CHECK(decoded[after].text
               == std::format("mov eax, {}", std::to_underlying(isoline::compiler::EntryStatus::Pending)));
         CHECK(decoded[after + 1].text.starts_with("jmp "));
+    }
+}
+
+TEST_CASE("Trampoline.faultResumesAtTheCallsReturnSite")
+{
+    // ExecutionState::faultResume is recorded as the return address of the adapter's call, which the shadow
+    // stack holds while generated code runs (Windows admits no other continuation under enforced CET), and
+    // that site leaves through the trap exit when a trap is pending, else returns as before.
+    auto const faultResume =
+        std::format("mov qword ptr [r15 + {}], rcx",
+                    isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::FaultResume).offset);
+    auto const pendingKind =
+        std::format("cmp byte ptr [r15 + {}], {}",
+                    isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::Pending).offset
+                        + isoline::compiler::layoutOf(isoline::compiler::PendingAbruptField::Kind).offset,
+                    std::to_underlying(isoline::compiler::PendingKind::None));
+    for (auto const abi: { OperatingSystemAbi::SystemV, OperatingSystemAbi::Windows })
+    {
+        CAPTURE(static_cast<int>(abi));
+        auto const trampoline = trampolineOf(abi);
+        auto const decoded = decodedFrom(trampoline.bytes, 0);
+        auto const address = firstStartingWith(decoded, "lea rcx, [rip");
+        auto const call = firstStartingWith(decoded, "call rax");
+        REQUIRE(address.has_value());
+        REQUIRE(call.has_value());
+        REQUIRE(*address + 1 < *call);
+        REQUIRE(*call + 3 < decoded.size());
+        CHECK(decoded[*address + 1].text == faultResume);
+        auto const& lea = decoded[*address];
+        CHECK(lea.end + static_cast<uint64_t>(lea.instruction.relative) == decoded[*call].end);
+        CHECK(decoded[*call + 1].text == pendingKind);
+        auto const& leave = decoded[*call + 2];
+        CHECK(leave.text.starts_with("jne "));
+        CHECK(leave.end + static_cast<uint64_t>(leave.instruction.relative) == trampoline.trapExit);
+        CHECK(decoded[*call + 3].text == "xor eax, eax");
     }
 }
 
@@ -485,19 +524,14 @@ TEST_CASE("ShadowStack.trapUnwindsTheShadowStack", "[shadow-stack]")
 TEST_CASE("ShadowStack.faultTrapUnwindsTheShadowStack", "[shadow-stack]")
 {
     // A trap that is a fault, not a jump: 200 frames deep, an out-of-bounds load of guard-page code (Wasmtime
-    // parity: no check, the access lands in the guard) faults, and the fault handler's return (sigreturn;
-    // NtContinue on Windows) resumes at the trap exit with the shadow stack as deep as the fault left it. The
-    // exit pops it back to the saved pointer, the trampoline's ret matches, and the instance runs on.
+    // parity: no check, the access lands in the guard) faults, and the fault handler's return resumes at the
+    // trampoline's return site (ExecutionState::faultResume), which leaves through the trap exit. Linux's
+    // sigreturn brings back the shadow stack as deep as the fault left it; Windows' NtContinue admits the
+    // site because the shadow stack holds it, and pops past it. The exit pops whatever is left back to the
+    // saved pointer, the trampoline's ret matches, and the instance runs on.
     if (!hostRunsCompiledCode())
         SKIP("the code is x86-64's");
     requireShadowStacks();
-    // Under enforced Windows CET the vectored handler's continuation at the trap exit fails fast (0xc0000409,
-    // windows-cfg-cet, CI 46686583872), most likely the kernel's context-IP validation of NtContinue, which
-    // admits no dynamic code it was not told of (SetProcessDynamicEHContinuationTargets). A known defect of
-    // the fault path, not of the shadow-stack unwind: the jump-exit cases pass there.
-    if (hostConfig(Deterministic, {}).target.abi == OperatingSystemAbi::Windows)
-        SKIP("Windows CET: a fault's continuation at the trap exit fails fast (known defect, P7 Task 6 fix "
-             "round 1)");
     constexpr auto DeepFaultModule = std::string_view { R"((module
   (memory 1)
   (func $deep (param i32 i32) (result i32)

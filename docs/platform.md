@@ -106,6 +106,23 @@ has reset the stack pointer, reads the slot. When the slot is not zero it pops t
 before the restores and the `ret`. There is no per-invocation state outside that frame, so a nested
 invocation's trap exit pops back to its own entry and the outer one to its own.
 
+**A fault resumes at a return, not a jump.** A guard-page fault becomes a trap in the fault handler, which
+writes the trap into `ExecutionState::pending` and resumes the thread. It resumes at
+`ExecutionState::faultResume`: the return site of the trampoline's call of the adapter, which the trampoline
+records at every entry (and the executor restores around a nested one, with `entryStackPointer`). That site
+checks `pending` and, with a trap pending, jumps to the trap exit; a normal return finds none pending, as
+every entry begins with none. The address is a return address the shadow stack holds, and that is the
+point: under enforced Windows CET, `NtContinue` validates the new instruction pointer. Its check admits a
+target found on the shadow stack, searching from the context's shadow-stack pointer towards its base, and
+pops past it; a target that is not there it refuses with a fail-fast (`0xC0000409`), and generated code,
+which is in no image, has no EH-continuation table to be found in. Resuming at a return keeps strict mode
+enforced: no policy is relaxed (`SetContextIpValidationRelaxedMode`), no dynamic range is declared, and
+`SetProcessDynamicEHContinuationTargets` (refused in process under `CetDynamicApisOutOfProcOnly`) is not
+needed. The record is per state, not per module: a guest calls another instance's functions directly, so the
+code that faults need not be the module whose trampoline is on the stack. Linux restores the shadow-stack
+pointer through `sigreturn` instead, and admits any instruction pointer; the trap exit's unwind covers both,
+as it pops from wherever the shadow stack is back to the saved pointer.
+
 `compiler::machine::ShadowStackTable` holds one row per architecture, with the sequences as text that the
 shape tests (`ShadowStack_test`) read the emitted code against:
 
@@ -121,7 +138,7 @@ Shadow stacks can also go off between the save and the trap: glibc's permissive 
 `rcx` as it was, so the unwind clears `rcx` before the read and stops on a 0 pointer.
 
 **Landing pads.** Every address reached indirectly starts with `endbr64`: the trampoline (the host calls it
-through a pointer), the trap exit (a fault handler resumes there), each adapter (the trampoline calls it
+through a pointer), the trap exit (so that an indirect jump may enter it), each adapter (the trampoline calls it
 through a register) and each function (`call_indirect` targets). Where IBT is off, `endbr64` is a 4-byte
 `nop`. One rule keeps the code the same on every x86-64 system. A `br_table` jumps through its table with
 `notrack jmp`, as GCC's `-fcf-protection` switch tables do, so its targets carry no pad. No shipping
@@ -162,12 +179,16 @@ which the `clang-cet` test preset sets. glibc leaves CET inactive by default sin
 `glibc.cpu.x86_shstk=on` alone does not turn the shadow stack on, `glibc.cpu.hwcaps=SHSTK` does, for a binary
 marked throughout.
 
-- **Linux** restores the shadow-stack pointer through `sigreturn`, so a fault handler's redirect to the trap
-  exit lands on a consistent shadow stack.
+- **Linux** restores the shadow-stack pointer through `sigreturn`, the fault's own, so a fault handler's
+  redirect to the return site lands with the generated frames' entries still on it, which the trap exit pops.
   `ShadowStack.faultTrapUnwindsTheShadowStack` traps by a guard-page fault 200 and 300 frames deep, beside
   the jump exits of the other cases.
-- **Windows** does the same through `NtContinue`, in CET compatibility mode. Generated code is not declared
-  CET-compatible: `SetProcessDynamicEnforcedCetCompatibleRanges` is not called. Windows CET has no local
-  fallback; only `windows-cfg-cet` runs it, and only where the runner enforces it.
+- **Windows** resumes through `NtContinue`, whose context-IP validation admits the return site because the
+  shadow stack holds it (above), and pops past it. Generated code is not declared CET-compatible:
+  `SetProcessDynamicEnforcedCetCompatibleRanges` is not called. Windows CET has no local fallback; only
+  `windows-cfg-cet` runs it, and only where the runner enforces it. The hand-encoded faulting code of the
+  platform tests (`platform/testing/FaultingCode.hpp`) resumes the same way on x86-64: each function calls
+  its faulting body, and a fault resumes at the call's return site, which pops the shadow stack back to the
+  entry's own pointer as the trap exit does.
 - **GCS** has no local hardware, and qemu does not stand in for the kernel's enforcement. It is checked only
   where an arm64 runner enforces it.

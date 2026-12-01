@@ -91,6 +91,11 @@ struct ExecutionState
     /// The operands of a stub generated code calls out of line (copyStored), each one word, in the stub's
     /// RuntimeStub order.
     std::array<uint64_t, StubOperandWords> stubOperands {};
+    /// Where a fault at a site resumes: the return site of the trampoline's call into generated code, which
+    /// the trampoline records at every entry and the executor restores with entryStackPointer. A return
+    /// address the shadow stack holds, so that a fault's continuation there is one Windows' context-IP
+    /// validation admits under enforced CET (it admits a target found on the shadow stack, and pops past it).
+    std::uintptr_t faultResume = 0;
 };
 
 /// One instance as generated code sees it, pointed at by a pinned register (r14 on x86-64) and by its
@@ -164,11 +169,13 @@ enum class EntryStatus : uint8_t
 
 /// The module's entry trampoline as the host calls it: a non-member function of the host convention, taking
 /// only pointers (I8). It saves the host's callee-saved registers, points the pinned registers at @p state
-/// and @p context, records ExecutionState::entryStackPointer, and calls @p adapter, the entry adapter of
+/// and @p context, records ExecutionState::entryStackPointer and ExecutionState::faultResume, and calls
+/// @p adapter, the entry adapter of
 /// @p function's type, which takes @p function's arguments from @p values and writes its results there
 /// (RawValue cells, max(params, results) of them). It returns an EntryStatus: Returned once @p function
 /// returned, Pending when it left through the trap exit, with every callee-saved register restored either
-/// way. The caller saves and restores entryStackPointer around it, so that invocations may nest.
+/// way. The caller saves and restores entryStackPointer and faultResume around it, so that invocations may
+/// nest.
 /// @param state The store's execution state; its lease lent, its native stack limit set.
 /// @param context The instance @p function belongs to.
 /// @param adapter The entry adapter of @p function's type.
@@ -225,10 +232,11 @@ enum class ExecutionStateField : uint8_t
     CopyBytes,
     CopyStored,
     StubOperands,
+    FaultResume,
 };
 
 /// The last ExecutionStateField enumerator.
-inline constexpr auto LastExecutionStateField = ExecutionStateField::StubOperands;
+inline constexpr auto LastExecutionStateField = ExecutionStateField::FaultResume;
 
 /// A field of InstanceContext, in declaration order.
 enum class InstanceContextField : uint8_t
@@ -411,6 +419,11 @@ inline constexpr auto ExecutionStateLayout = std::to_array<ContextLayoutRow<Exec
       .offset = offsetof(ExecutionState, stubOperands),
       .size = sizeof(decltype(ExecutionState::stubOperands)),
       .alignment = alignof(decltype(ExecutionState::stubOperands)) },
+    { .field = ExecutionStateField::FaultResume,
+      .name = "faultResume",
+      .offset = offsetof(ExecutionState, faultResume),
+      .size = sizeof(decltype(ExecutionState::faultResume)),
+      .alignment = alignof(decltype(ExecutionState::faultResume)) },
 });
 
 /// InstanceContext's fields.

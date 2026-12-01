@@ -614,8 +614,7 @@ TEST_CASE("Engine.preparedThreadsTakeFaults", "[guardpages]")
         isoline::execution::CodeRegion { .begin = code.base(),
                                          .end = code.end(),
                                          .sites = sites,
-                                         .layout = { .reservationBytes = 4'096, .guardBytes = 0 },
-                                         .trapExit = code.landingAddress() });
+                                         .layout = { .reservationBytes = 4'096, .guardBytes = 0 } });
     REQUIRE(registration.has_value());
     auto const engine = Engine { guardConfig(*handler) };
     auto traps = std::atomic<int> { 0 };
@@ -626,6 +625,7 @@ TEST_CASE("Engine.preparedThreadsTakeFaults", "[guardpages]")
             if (!token)
                 return;
             auto state = isoline::compiler::ExecutionState {};
+            state.faultResume = code.landingAddress();
             auto memory = isoline::runtime::MemoryView { .base = code.page(), .bytes = 0 };
             auto const memories = std::array<isoline::runtime::MemoryView const*, 1> { &memory };
             auto instance = isoline::compiler::InstanceContext {};

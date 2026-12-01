@@ -1302,16 +1302,24 @@ jobs:
           elif [ "$status" != 0 ]; then
             exit "$status"
           fi
-          # Each [shadow-stack] case alone first, so that one ending the process (a #CP is 0xc0000409) is named.
+          # Each [shadow-stack] and [guardpages] case alone, so that one ending the process is named (a #CP,
+          # or a fault's continuation the kernel refuses, is 0xc0000409). Every guard-page fault resumes
+          # through NtContinue's context-IP validation here; a case that fails or ends fails the step (4 is a
+          # skip).
+          failed=0
           set +e
-          # The guard-page cases too: whether a fault's continuation under enforced CET fails fast on its own.
-          out/msvc-debug/src/isoline/isoline_test "[shadow-stack],[guardpages]" --list-tests --verbosity quiet |
-            tr -d '\r' | grep -v '^$' |
-            while read -r name; do
-              out/msvc-debug/src/isoline/isoline_test "$name" > case.txt 2>&1
-              echo "$name: exit $?"; tail -n 6 case.txt
-            done
+          while read -r name; do
+            out/msvc-debug/src/isoline/isoline_test "$name" > case.txt 2>&1
+            status=$?
+            echo "$name: exit $status"; tail -n 6 case.txt
+            if [ "$status" != 0 ] && [ "$status" != 4 ]; then
+              echo "::error::$name ended with exit $status under /CETCOMPAT"
+              failed=1
+            fi
+          done < <(out/msvc-debug/src/isoline/isoline_test "[shadow-stack],[guardpages]" --list-tests --verbosity quiet |
+            tr -d '\r' | grep -v '^$')
           set -e
+          [ "$failed" = 0 ]
           ctest --preset msvc-debug --output-on-failure --no-tests=error -L shadow-stack
           out/msvc-debug/src/isoline/isoline_test "ShadowStack.*,Trampoline.*,Lowering.landingPadsAtEveryIndirectTarget"
 

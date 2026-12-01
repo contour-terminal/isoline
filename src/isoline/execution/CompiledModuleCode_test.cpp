@@ -162,7 +162,6 @@ TEST_CASE("CompiledModuleCode.teardownOrder")
         CHECK(region->end == begin + code->code.size());
         CHECK(region->sites.data() == code->faultSites.data());
         CHECK(region->layout == Layout);
-        CHECK(region->trapExit == begin + code->trapExitOffset);
         CHECK(code->trapExitOffset > code->trampolineOffset);
         CHECK(log.empty());
     }

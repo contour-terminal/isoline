@@ -47,7 +47,9 @@ constexpr auto Roles = isoline::compiler::x86_64::X64RegisterRoles;
 /// Where the fake code and memories are: addresses only, never dereferenced.
 constexpr auto CodeBegin = std::uintptr_t { 0x7000'0000 };
 constexpr auto CodeBytes = std::uintptr_t { 0x1000 };
-constexpr auto TrapExitOffset = std::uintptr_t { 0xF00 };
+/// Where the guest's entry recorded that a fault resumes (ExecutionState::faultResume): outside the code, as
+/// the trampoline's return site may be another module's.
+constexpr auto FaultResume = std::uintptr_t { 0x7100'0F00 };
 constexpr auto MemoryZeroBase = std::uintptr_t { 0x1'0000'0000 };
 constexpr auto MemoryOneBase = std::uintptr_t { 0x3'0000'0000 };
 
@@ -79,17 +81,16 @@ struct Guest
 
     Guest():
         registration { [this] {
-            auto added = registry.add(CodeRegion { .begin = CodeBegin,
-                                                   .end = CodeBegin + CodeBytes,
-                                                   .sites = sites,
-                                                   .layout = Layout,
-                                                   .trapExit = CodeBegin + TrapExitOffset },
-                                      nullptr);
+            auto added = registry.add(
+                CodeRegion {
+                    .begin = CodeBegin, .end = CodeBegin + CodeBytes, .sites = sites, .layout = Layout },
+                nullptr);
             REQUIRE(added.has_value());
             return std::move(*added);
         }() }
     {
         state.stepsLeft = 1'234;
+        state.faultResume = FaultResume;
         instance.memory0 = &memoryZero;
         instance.memories = memories.data();
         context.instructionPointer = CodeBegin + 0x10;
@@ -115,9 +116,8 @@ TEST_CASE("FaultClassification.classifiesOnlyRecordedSitesInTheirMemory")
     SECTION("a kernel fault at a site, in its memory, traps")
     {
         CHECK(guest.decision()
-              == FaultDecision { TrapAtFault { .trapExit = CodeBegin + TrapExitOffset,
-                                               .trap = TrapCode::OutOfBoundsMemoryAccess,
-                                               .stepsLeft = 1'234 } });
+              == FaultDecision { TrapAtFault {
+                  .resume = FaultResume, .trap = TrapCode::OutOfBoundsMemoryAccess, .stepsLeft = 1'234 } });
         // The last byte of the reach: max(reservation 1 MiB, bytes 128 KiB) + guard 64 KiB.
         guest.context.accessedAddress = MemoryZeroBase + Layout.reservationBytes + Layout.guardBytes - 1;
         CHECK_FALSE(guest.chains());
@@ -167,8 +167,7 @@ TEST_CASE("FaultClassification.classifiesOnlyRecordedSitesInTheirMemory")
         auto const registration = huge.add(CodeRegion { .begin = CodeBegin,
                                                         .end = CodeBegin + (std::uintptr_t { 1 } << 33),
                                                         .sites = guest.sites,
-                                                        .layout = Layout,
-                                                        .trapExit = CodeBegin + TrapExitOffset },
+                                                        .layout = Layout },
                                            nullptr);
         REQUIRE(registration.has_value());
         guest.context.instructionPointer = CodeBegin + (std::uintptr_t { 1 } << 32) + 0x10;
@@ -196,6 +195,12 @@ TEST_CASE("FaultClassification.classifiesOnlyRecordedSitesInTheirMemory")
         CHECK(guest.chains());
         guest.context.registers[Roles.instanceContext] = std::bit_cast<std::uintptr_t>(&guest.instance);
         guest.context.registers[Roles.executionState] = 0;
+        CHECK(guest.chains());
+    }
+    SECTION("an entry that recorded no resumption")
+    {
+        // No trampoline entered: nowhere a fault could resume.
+        guest.state.faultResume = 0;
         CHECK(guest.chains());
     }
 }
@@ -244,7 +249,7 @@ TEST_CASE("FaultClassification.readsTheCountdownFromItsLocation")
 TEST_CASE("FaultClassification.applyTrapWritesStateAndRedirects")
 {
     // The countdown and the trap, as a trap site writes them (kind, code, no subject), and the thread resumes
-    // at the trap exit; nothing else of the state changes.
+    // at the return site its entry recorded; nothing else of the state changes.
     STATIC_CHECK(std::is_trivially_copyable_v<isoline::compiler::PendingAbrupt>);
     STATIC_CHECK(std::is_trivially_copyable_v<decltype(ExecutionState::stepsLeft)>);
     auto guest = Guest {};
@@ -252,9 +257,8 @@ TEST_CASE("FaultClassification.applyTrapWritesStateAndRedirects")
     guest.state.pending.subjectBits = 99;
     guest.state.callDepthLeft = 7;
     guest.state.stackValuesLeft = 5;
-    auto const trap = TrapAtFault { .trapExit = CodeBegin + TrapExitOffset,
-                                    .trap = TrapCode::OutOfBoundsMemoryAccess,
-                                    .stepsLeft = 42 };
+    auto const trap =
+        TrapAtFault { .resume = FaultResume, .trap = TrapCode::OutOfBoundsMemoryAccess, .stepsLeft = 42 };
     isoline::execution::applyTrap(guest.context, trap, Roles);
     CHECK(guest.state.stepsLeft == 42);
     CHECK(guest.state.pending.kind == isoline::compiler::PendingKind::Trap);
@@ -264,5 +268,5 @@ TEST_CASE("FaultClassification.applyTrapWritesStateAndRedirects")
     CHECK(guest.state.callDepthLeft == 7);
     CHECK(guest.state.stackValuesLeft == 5);
     REQUIRE(guest.context.redirectedTo.has_value());
-    CHECK(*guest.context.redirectedTo == CodeBegin + TrapExitOffset);
+    CHECK(*guest.context.redirectedTo == FaultResume);
 }

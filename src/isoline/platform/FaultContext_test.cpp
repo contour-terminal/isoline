@@ -123,8 +123,9 @@ TEST_CASE("FaultContext.registerSlotTablesAreComplete")
 TEST_CASE("FaultContext.realFaultReadsAndRedirects", "[guardpages]")
 {
     // A load from an inaccessible page, in hand-encoded code: the entry sees a kernel fault of the system's
-    // guard-hit kind at the load, of the page, with the page in the address register, and redirects to a ret,
-    // so the call returns. Uninstalled after, every disposition is back.
+    // guard-hit kind at the load, of the page, with the page in the address register, and redirects to the
+    // return site of the load's call (a return the shadow stack holds, FaultingCode.hpp), so the call
+    // returns. Uninstalled after, every disposition is back.
     if (ThisPlatform.codeMemory == isoline::platform::CodeMemoryKind::Unavailable)
         SKIP("no code can be generated on this platform");
     auto const code = isoline::platform::testing::SealedFaultingCode {};

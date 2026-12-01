@@ -1107,7 +1107,6 @@ set(isolineContractRows
     "Contract.WindowsUnwind.signingRecordInAnUnsignedFrame|signingAgrees\\(frame, own\\)"
     "Contract.CodeRegistry.capacityIsNotZero|capacity != 0"
     "Contract.CodeRegistry.sitesAreSorted|isWellFormed\\(region\\)"
-    "Contract.CodeRegistry.trapExitIsWithinTheRegion|isWellFormed\\(region\\)"
     "Contract.CodeRegistry.removesOnlyAnOccupiedSlot|index < states\\.size\\(\\) && states\\[index\\] == SlotState::Occupied"
     "Contract.AlternateSignalStack.destroyedOnItsOwnThread|_stacks->currentThread\\(\\) == _owner"
     "Contract.AlternateSignalStack.pageSizeIsAPowerOfTwo|std::has_single_bit\\(memory->pageSize\\(\\)\\) && std::has_single_bit\\(memory->allocationGranularity\\(\\)\\)"

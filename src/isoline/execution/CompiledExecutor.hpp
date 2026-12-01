@@ -89,13 +89,13 @@ enum class ExecutorError : uint8_t
 ///
 /// It serves one store: the first it prepares an instance in or invokes in (checked), and keeps that store's
 /// ExecutionState, ExecutorRecord and PollGate, shared by the invocations host functions nest
-/// (P5 Decision "Per-invocation state"). Each invocation saves {entryStackPointer, callDepthLeft, the stack
-/// values left at its entry, pending} on its own C++ frame and restores them on both ways out of the
-/// trampoline, so that a nested trap gives back the depth and stack its dropped frames held, and the outer
-/// invocation's trap exit finds its own entry stack pointer. Only the outermost invocation starts the depth
-/// count and sets the native stack limit, max(entry − grant, lowest + StubReserve); every entry, nested or
-/// not, first checks that the trampoline, its adapter's area and the stub reserve fit above that limit, and
-/// refuses the call with Trap{CallStackExhausted} before any poll when they do not
+/// (P5 Decision "Per-invocation state"). Each invocation saves {entryStackPointer, faultResume,
+/// callDepthLeft, the stack values left at its entry, pending} on its own C++ frame and restores them on both
+/// ways out of the trampoline, so that a nested trap gives back the depth and stack its dropped frames held,
+/// and the outer invocation's trap exit finds its own entry stack pointer. Only the outermost invocation
+/// starts the depth count and sets the native stack limit, max(entry − grant, lowest + StubReserve); every
+/// entry, nested or not, first checks that the trampoline, its adapter's area and the stub reserve fit above
+/// that limit, and refuses the call with Trap{CallStackExhausted} before any poll when they do not
 /// (Trap{StackBoundsUnavailable} when an outermost entry's thread does not report its stack bounds).
 ///
 /// The embedder's callbacks reached from generated code run on the stack it left: the poll observer

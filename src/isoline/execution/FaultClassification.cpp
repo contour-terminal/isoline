@@ -115,7 +115,7 @@ FaultDecision classifyFault(platform::IFaultContext const& context,
         return ChainFault {};
     auto const* const instance = pointerIn<InstanceContext const>(context, roles.instanceContext);
     auto const* const state = pointerIn<ExecutionState const>(context, roles.executionState);
-    if (instance == nullptr || state == nullptr || instance->memories == nullptr)
+    if (instance == nullptr || state == nullptr || instance->memories == nullptr || state->faultResume == 0)
         return ChainFault {};
     // Unchecked: InstanceContext holds no memory count to check it against. The site's memory index is the
     // compiler's, for the module whose code holds the site, and the pinned instance register names an
@@ -124,7 +124,7 @@ FaultDecision classifyFault(platform::IFaultContext const& context,
     auto const* const view = instance->memories[site->memory];
     if (view == nullptr || !isWithinReach(context.faultAddress(), *view, region->layout))
         return ChainFault {};
-    return TrapAtFault { .trapExit = region->trapExit,
+    return TrapAtFault { .resume = state->faultResume,
                          .trap = site->trap,
                          .stepsLeft = countdownAt(*site, context, *state, roles) };
 }
@@ -139,7 +139,8 @@ void applyTrap(platform::IFaultContext& context,
     state->pending.kind = compiler::PendingKind::Trap;
     state->pending.code = trap.trap;
     state->pending.subject = compiler::SubjectPresence::Absent;
-    context.redirect(trap.trapExit);
+    // A return the shadow stack holds, not a jump: Windows admits no other continuation under enforced CET.
+    context.redirect(trap.resume);
 }
 
 } // namespace isoline::execution

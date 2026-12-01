@@ -38,12 +38,10 @@ constexpr auto Sites = std::to_array<FaultSite>({ { .codeOffset = 4 }, { .codeOf
 constexpr auto ParityLayout = isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 4 } << 30,
                                                                .guardBytes = uint64_t { 32 } << 20 };
 
-/// A region of 0x100 bytes at @p begin, its trap exit at 0xF0 into it.
+/// A region of 0x100 bytes at @p begin.
 CodeRegion regionAt(std::uintptr_t begin)
 {
-    return CodeRegion {
-        .begin = begin, .end = begin + 0x100, .sites = Sites, .layout = ParityLayout, .trapExit = begin + 0xF0
-    };
+    return CodeRegion { .begin = begin, .end = begin + 0x100, .sites = Sites, .layout = ParityLayout };
 }
 
 /// @p registry's registration of regionAt(@p begin), which must succeed.
@@ -110,12 +108,6 @@ TEST_CASE("CodeRegistry.wellFormedRegions")
     auto noSites = regionAt(0x1000);
     noSites.sites = {};
     CHECK(isWellFormed(noSites));
-    for (auto const trapExit: { std::uintptr_t { 0x0FFF }, std::uintptr_t { 0x1100 } })
-    {
-        auto region = regionAt(0x1000);
-        region.trapExit = trapExit;
-        CHECK_FALSE(isWellFormed(region));
-    }
 }
 
 TEST_CASE("CodeRegistry.registrationsMove")
@@ -256,17 +248,6 @@ TEST_CASE("Contract.CodeRegistry.sitesAreSorted", "[.contract]")
     auto registry = CodeRegistry { 2 };
     auto region = regionAt(0x1000);
     region.sites = Unsorted;
-    std::ignore = registry.add(region, nullptr);
-    FAIL("SURVIVED");
-}
-
-TEST_CASE("Contract.CodeRegistry.trapExitIsWithinTheRegion", "[.contract]")
-{
-    // A fault redirected past the module's code would resume at an address it never generated.
-    isoline::runtime::testing::endAtContractViolation();
-    auto registry = CodeRegistry { 2 };
-    auto region = regionAt(0x1000);
-    region.trapExit = region.end;
     std::ignore = registry.add(region, nullptr);
     FAIL("SURVIVED");
 }

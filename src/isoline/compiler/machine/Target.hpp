@@ -155,9 +155,11 @@ class ITarget
 
     /// Emits the module's entry trampoline at @p buffer's current offset, which is EntryTrampoline's entry:
     /// the host's callee-saved registers saved per the host convention, the pinned registers set, the entry
-    /// stack pointer recorded, the adapter called; and binds @p trapExit, its trap exit, which every trap
-    /// site and failed stub of the module's functions jumps to (ModuleLabels::trapExit). Both ways out
-    /// restore every callee-saved register and return an EntryStatus.
+    /// stack pointer and the fault resumption recorded (ExecutionState::faultResume: the return site of its
+    /// call, which leaves through the trap exit when a trap is pending), the adapter called; and binds
+    /// @p trapExit, its trap exit, which every trap site and failed stub of the module's functions jumps to
+    /// (ModuleLabels::trapExit). Both ways out restore every callee-saved register and return an
+    /// EntryStatus.
     /// @param buffer The module's code buffer.
     /// @param trapExit The module's trap-exit label, not bound yet.
     virtual void emitEntryTrampoline(CodeBuffer& buffer, CodeLabel trapExit) const = 0;
