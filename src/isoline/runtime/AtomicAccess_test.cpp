@@ -209,6 +209,28 @@ void checkRow()
         }
 }
 
+/// A cell whose first compare-exchange loses a race: another agent writes RacingValue to the bytes just
+/// before it, so a compare-exchange loop must reload and retry. Every other operation is AtomicCell's.
+struct RacedOnceCell: AtomicCell
+{
+    static constexpr auto RacingValue = uint16_t { 0x0102 };
+    static inline auto RacesLeft = 0;
+
+    template <AtomicWidth T>
+    [[nodiscard]] static T compareExchange(std::byte* address,
+                                           std::type_identity_t<T> expected,
+                                           std::type_identity_t<T> replacement) noexcept
+    {
+        if (RacesLeft > 0)
+        {
+            --RacesLeft;
+            AtomicCell::store<std::memory_order_seq_cst, T>(address,
+                                                            std::byteswap(static_cast<T>(RacingValue)));
+        }
+        return AtomicCell::compareExchange<T>(address, expected, replacement);
+    }
+};
+
 } // namespace
 
 TEST_CASE("AtomicAccess.addIsLittleEndianOnEveryHost", "[atomics]")
@@ -302,6 +324,21 @@ TEST_CASE("AtomicAccess.cmpxchgWrapsExpected", "[atomics]")
             CHECK(valueIn<uint64_t, std::endian::native>(cell) == 0x1111'1111'CABB'A6E5);
         }
     });
+}
+
+TEST_CASE("AtomicAccess.compareExchangeLoopRetriesAfterARace", "[atomics]")
+{
+    // On a big-endian host, add and sub are a compare-exchange loop: when another agent writes between its
+    // load and its compare-exchange, it reloads and applies the operation to what that agent wrote, and
+    // returns that.
+    auto cell = Cell8 {};
+    place<uint16_t, std::endian::big>(cell, 0x00FF);
+    RacedOnceCell::RacesLeft = 1;
+    CHECK(atomicReadModifyWrite<AtomicOperation::Add, uint16_t, std::endian::big, RacedOnceCell>(
+              cell.bytes.data(), uint32_t { 1 })
+          == RacedOnceCell::RacingValue);
+    CHECK(RacedOnceCell::RacesLeft == 0);
+    CHECK(valueIn<uint16_t, std::endian::big>(cell) == static_cast<uint16_t>(RacedOnceCell::RacingValue + 1));
 }
 
 TEST_CASE("AtomicAccess.isAlwaysLockFree", "[atomics]")
