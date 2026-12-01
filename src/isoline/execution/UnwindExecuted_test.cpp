@@ -324,10 +324,12 @@ TEST_CASE("UnwindExecuted.exceptionDispatchedThroughCompiledFrames", "[windows]"
 
 TEST_CASE("UnwindExecuted.driverMatchesThePlatformRow")
 {
-    // The test unwinder is driven exactly where the platform registers x64 function tables, and where it is
-    // not a handler still runs its body (so a test that skips its checks still ran its code).
-    auto const registers = isoline::platform::ThisPlatform.unwind
-                           == isoline::platform::UnwindRegistrationKind::WindowsFunctionTableX64;
+    // The test unwinder is driven exactly where the platform registers function tables (x64's or arm64's),
+    // and where it is not a handler still runs its body (so a test that skips its checks still ran its code).
+    using isoline::platform::UnwindRegistrationKind;
+    auto const registers =
+        isoline::platform::ThisPlatform.unwind == UnwindRegistrationKind::WindowsFunctionTableX64
+        || isoline::platform::ThisPlatform.unwind == UnwindRegistrationKind::WindowsFunctionTableArm64;
     CHECK((isoline::platform::testing::virtualUnwinding() == VirtualUnwinding::Supported) == registers);
     auto ran = uint32_t { 0 };
     auto const taken = isoline::platform::testing::runUnderContinuingHandler(
