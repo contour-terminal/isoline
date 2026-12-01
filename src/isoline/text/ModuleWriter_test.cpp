@@ -36,6 +36,8 @@
 #include <isoline/text/TextError.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
+#include <isoline/validate/ValidationError.hpp>
+#include <isoline/validate/Validator.hpp>
 
 using isoline::FeatureSet;
 using isoline::binary::BranchHintSectionName;
@@ -750,6 +752,62 @@ TEST_CASE("ModuleWriter.roundTripsAtomics")
     auto const text = written(decoded(bytes));
     CHECK(text == Source);
     CHECK(compiled(text) == bytes);
+}
+
+TEST_CASE("ModuleWriter.roundTripsANonNaturalAtomicAlignment")
+{
+    // An atomic access's alignment must equal its natural one, but that is validation's rule, not the
+    // text format's: `align=2` on a 4-byte atomic load reads, encodes, and is written back as given, and
+    // only the validator refuses the module (atomic.wast's assert_invalid cases are modules that read).
+    constexpr auto Source = std::string_view { R"wat((module
+  (type (func (result i32)))
+  (func (type 0)
+    i32.const 0
+    i32.atomic.load align=2
+  )
+  (memory 1 1 shared)
+)
+)wat" };
+    auto const bytes = compiled(std::string { Source });
+    auto const module = decoded(bytes);
+    auto const text = written(module);
+    CHECK(text == Source);
+    CHECK(compiled(text) == bytes);
+    auto const validated = isoline::validate::validateModule(module, features());
+    REQUIRE_FALSE(validated.has_value());
+    CHECK(validated.error().code == isoline::validate::ValidationErrorCode::AtomicAlignmentMustBeNatural);
+    CHECK(isoline::validate::specMessage(validated.error()) == "atomic alignment must be natural");
+}
+
+TEST_CASE("ModuleWriter.roundTripsAMemory64AtomicOffsetAbove4GiB")
+{
+    // A memory64 atomic's offset is a u64: one above 2^32 reads, encodes and is written back whole, never
+    // truncated to the 32 bits a memory32 offset has.
+    constexpr auto Offset = (uint64_t { 1 } << 32) + 8;
+    auto const source = std::format(R"wat((module
+  (type (func (result i64)))
+  (func (type 0)
+    i64.const 0
+    i64.atomic.load offset={}
+  )
+  (memory i64 1 1 shared)
+)
+)wat",
+                                    Offset);
+    auto const bytes = compiled(source);
+    auto const module = decoded(bytes);
+    REQUIRE(module.code.size() == 1);
+    auto const& body = module.code.front().body;
+    auto const load = std::ranges::find(body, Opcode::I64AtomicLoad, &Instruction::opcode);
+    REQUIRE(load != body.end());
+    CHECK(load->c == Offset);
+    auto const text = written(module);
+    CHECK(text == source);
+    CHECK(compiled(text) == bytes);
+    // It types: the only refusal is the one every threads module meets until atomics run (P21 Tasks 9/12).
+    auto const validated = isoline::validate::validateModule(module, features());
+    REQUIRE_FALSE(validated.has_value());
+    CHECK(validated.error().code == isoline::validate::ValidationErrorCode::UnsupportedProposal);
 }
 
 TEST_CASE("ModuleWriter.namesAcrossScopes")
