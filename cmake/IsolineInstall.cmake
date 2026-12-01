@@ -350,6 +350,19 @@ function(isoline_add_install_tests)
                                                        FIXTURES_REQUIRED isoline-install-core-cpp)
         math(EXPR testCount "${testCount} + 1")
     endforeach()
+    # The examples, built standalone against the prefix the include-text mode installed and moved (components
+    # core and text), as examples/README.md tells an embedder to: check-install's EXAMPLES_ONLY form.
+    if(ISOLINE_BUILD_EXAMPLES AND TEST install-include-text-consumer)
+        set_tests_properties(install-include-text-consumer PROPERTIES FIXTURES_SETUP isoline-install-text-prefix)
+        add_test(NAME install-examples
+                 COMMAND "${CMAKE_COMMAND}" ${toolchainArguments}
+                         "-DPREFIX=${PROJECT_BINARY_DIR}/install-tests/include-text/moved-prefix"
+                         "-DEXAMPLES_SOURCE=${PROJECT_SOURCE_DIR}/examples" -DEXAMPLES_ONLY=ON
+                         -P "${PROJECT_SOURCE_DIR}/tests/cmake/check-install.cmake")
+        set_tests_properties(install-examples PROPERTIES LABELS install TIMEOUT 900
+                                                         FIXTURES_REQUIRED isoline-install-text-prefix)
+        math(EXPR testCount "${testCount} + 1")
+    endif()
     message(STATUS "[isoline] install tests: ${testCount} registered")
 endfunction()
 

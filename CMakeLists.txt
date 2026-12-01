@@ -79,5 +79,10 @@ if(ISOLINE_TESTING OR ISOLINE_BENCHMARKS)
     add_subdirectory(benchmarks)
 endif()
 
+# The examples, which embed Isoline as a project outside its tree does (examples/README.md).
+if(ISOLINE_BUILD_EXAMPLES)
+    add_subdirectory(examples)
+endif()
+
 # Last, because it installs and exports library targets every directory above has created.
 include(IsolineInstall)
