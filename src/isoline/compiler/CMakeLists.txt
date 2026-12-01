@@ -12,7 +12,10 @@
 # that constant folding is exact.
 target_sources(isoline_core
     PRIVATE
+        CodeDump.cpp
+        CodeMap.cpp
         CompileError.cpp
+        Compiler.cpp
         FeatureSupport.cpp
         FunctionArena.cpp
         intermediate/Dominators.cpp
@@ -26,6 +29,7 @@ target_sources(isoline_core
         machine/Liveness.cpp
         machine/MachineFunction.cpp
         machine/MachineVerifier.cpp
+        machine/TargetTable.cpp
         optimization/BoundsChecks.cpp
         optimization/ConstantFolding.cpp
         optimization/ControlFlow.cpp
@@ -40,13 +44,24 @@ target_sources(isoline_core
         translation/LoopAssignments.cpp
         translation/MemoryTranslation.cpp
         translation/Translator.cpp
+        x86_64/Disassembler.cpp
+        x86_64/Encoder.cpp
+        x86_64/InstructionText.cpp
+        x86_64/Lowering.cpp
+        x86_64/Selector.cpp
+        x86_64/Target.cpp
+        x86_64/Trampoline.cpp
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
             CancellationPoll.hpp
+            CodeDump.hpp
+            CodeMap.hpp
             CompileConfig.hpp
+            CompiledCode.hpp
             CompileError.hpp
             CompileLimits.hpp
+            Compiler.hpp
             ContextLayout.hpp
             FeatureSupport.hpp
             CountingSort.hpp
@@ -85,8 +100,22 @@ target_sources(isoline_core
             translation/LoopAssignments.hpp
             translation/MemoryTranslation.hpp
             translation/NumericRules.hpp
-            translation/Translator.hpp)
+            translation/Translator.hpp
+            x86_64/Disassembler.hpp
+            x86_64/Encoder.hpp
+            x86_64/Encodings.def
+            x86_64/EncodingSamples.hpp
+            x86_64/Instructions.hpp
+            x86_64/InstructionText.hpp
+            x86_64/Lowering.hpp
+            x86_64/Registers.hpp
+            x86_64/Selection.def
+            x86_64/Selector.hpp
+            x86_64/SlotCopies.hpp
+            x86_64/Target.hpp)
 
 # When a compile verifies its functions (optimization::Verification, Compiler.cpp's BuildVerification): after
 # each pass in a debug build, where a pass's bug is found at the pass, and once after the pipeline in an
 # optimized one. A value, not a switch in the logic.
+set_property(SOURCE Compiler.cpp TARGET_DIRECTORY isoline_core APPEND PROPERTY COMPILE_DEFINITIONS
+    "ISOLINE_COMPILE_VERIFICATION=$<IF:$<CONFIG:Debug>,AfterEachPass,AtEnd>")

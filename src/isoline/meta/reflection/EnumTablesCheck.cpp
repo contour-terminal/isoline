@@ -183,24 +183,46 @@ namespace
 #undef ISOLINE_LAST_ENUMERATOR
 #undef ISOLINE_SOURCE_LOCAL_TABLE
 
-    static_assert(unlistedNames(Discovered, fieldOf(&RegistryRow::table, registersTable)).empty(),
-                  "enum-first tables EnumTables.def does not register (add a row): "
-                      + unlistedNames(Discovered, fieldOf(&RegistryRow::table, registersTable)));
+    /// A discovery check's problem: @p what, then @p names; empty when no name is listed.
+    /// @param what What the names are, and what to do about them.
+    /// @param names The names, separated by ", ".
+    /// @return The message.
+    consteval std::string discoveryProblem(std::string_view what, std::string const& names)
+    {
+        if (names.empty())
+            return {};
+        return std::string { what } + ": " + names;
+    }
 
-    static_assert(
-        unlistedNames(fieldOf(&RegistryRow::table, isDiscoverable), Discovered).empty(),
-        "EnumTables.def rows discovery does not find (a stale row, or a table that no longer starts "
-        "with a scoped enum): "
-            + unlistedNames(fieldOf(&RegistryRow::table, isDiscoverable), Discovered));
+    // The discovery checks, each message built once, as a static string the assertion prints as it is: a
+    // message built as a std::string in the static_assert itself took GCC 16 past 12 GB (some 30 GB in CI)
+    // once it named a few hundred tables, so that a failing check ran out of memory instead of failing.
 
-    static_assert(unlistedNames(DiscoveredLasts, fieldOf(&RegistryRow::last, checksLast)).empty(),
-                  "Last constants no row of EnumTables.def checks (add the row of its table, or an "
-                  "ISOLINE_LAST_ENUMERATOR row where reflection reaches none): "
-                      + unlistedNames(DiscoveredLasts, fieldOf(&RegistryRow::last, checksLast)));
+    /// The enum-first tables EnumTables.def does not register.
+    constexpr auto UnregisteredTables = std::string_view { std::define_static_string(
+        discoveryProblem("enum-first tables EnumTables.def does not register (add a row)",
+                         unlistedNames(Discovered, fieldOf(&RegistryRow::table, registersTable)))) };
+    static_assert(UnregisteredTables.empty(), UnregisteredTables);
 
-    static_assert(unclassifiedNamespaces(DiscoveryRoot, DiscoveredNamespaces).empty(),
-                  "namespaces under the root that DiscoveredNamespaces does not list (add a row): "
-                      + unlistedNames(unclassifiedNamespaces(DiscoveryRoot, DiscoveredNamespaces), {}));
+    /// The EnumTables.def rows discovery does not find.
+    constexpr auto StaleRows = std::string_view { std::define_static_string(discoveryProblem(
+        "EnumTables.def rows discovery does not find (a stale row, or a table that no longer "
+        "starts with a scoped enum)",
+        unlistedNames(fieldOf(&RegistryRow::table, isDiscoverable), Discovered))) };
+    static_assert(StaleRows.empty(), StaleRows);
+
+    /// The Last constants no row checks.
+    constexpr auto UncheckedLasts = std::string_view { std::define_static_string(
+        discoveryProblem("Last constants no row of EnumTables.def checks (add the row of its table, or an "
+                         "ISOLINE_LAST_ENUMERATOR row where reflection reaches none)",
+                         unlistedNames(DiscoveredLasts, fieldOf(&RegistryRow::last, checksLast)))) };
+    static_assert(UncheckedLasts.empty(), UncheckedLasts);
+
+    /// The namespaces under the root DiscoveredNamespaces does not list.
+    constexpr auto UnclassifiedNamespaces = std::string_view { std::define_static_string(
+        discoveryProblem("namespaces under the root that DiscoveredNamespaces does not list (add a row)",
+                         unlistedNames(unclassifiedNamespaces(DiscoveryRoot, DiscoveredNamespaces), {}))) };
+    static_assert(UnclassifiedNamespaces.empty(), UnclassifiedNamespaces);
 } // namespace
 
 } // namespace isoline::meta::reflection

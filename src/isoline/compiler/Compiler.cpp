@@ -1,0 +1,532 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <isoline/compiler/Compiler.hpp>
+
+#include <core/Assert.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <limits>
+#include <memory_resource>
+#include <new>
+#include <optional>
+#include <ranges>
+#include <utility>
+#include <vector>
+
+#include <isoline/binary/BodyUnits.hpp>
+#include <isoline/binary/Module.hpp>
+#include <isoline/compiler/CancellationPoll.hpp>
+#include <isoline/compiler/FeatureSupport.hpp>
+#include <isoline/compiler/FunctionArena.hpp>
+#include <isoline/compiler/LiveInCharge.hpp>
+#include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/registerallocation/LinearScan.hpp>
+#include <isoline/meta/Check.hpp>
+#include <isoline/runtime/FloatEnvironment.hpp>
+
+namespace isoline::compiler
+{
+
+namespace
+{
+    /// When the passes verify on this build (ISOLINE_COMPILE_VERIFICATION, set by CMake from the build type):
+    /// after each pass in a debug build, once after the pipeline in a release one.
+    constexpr auto BuildVerification = optimization::Verification::ISOLINE_COMPILE_VERIFICATION;
+
+    /// How many functions @p module imports.
+    [[nodiscard]] uint32_t importedFunctionsOf(binary::Module const& module) noexcept
+    {
+        return static_cast<uint32_t>(std::ranges::count_if(module.imports, [](binary::Import const& entry) {
+            return entry.kind == binary::ExternKind::Func;
+        }));
+    }
+
+    /// Cancelled, at @p function when one is being compiled.
+    [[nodiscard]] CompileError cancelled(std::optional<uint32_t> function) noexcept
+    {
+        return CompileError { .code = CompileErrorCode::Cancelled, .function = function };
+    }
+
+    /// What a compile builds across its functions; every container draws on the compile's arena.
+    struct ModuleState
+    {
+        ModuleState(validate::ValidatedModule const& module, std::pmr::memory_resource& arena):
+            index { module.module(), arena },
+            minimums { optimization::memoryMinimumBytesOf(module, arena) },
+            buffer { arena },
+            labels { &arena }
+        {
+        }
+
+        translation::ModuleIndex index;
+        std::pmr::vector<uint64_t> minimums;
+        machine::CodeBuffer buffer;
+        std::pmr::vector<machine::CodeLabel> labels;
+    };
+
+    /// The arena's refusal as the compile's error, at @p function.
+    [[nodiscard]] CompileError refusalOf(runtime::ICountingArena const& arena,
+                                         std::optional<uint32_t> function)
+    {
+        auto const refusal = arena.lastRefusal();
+        auto const code = refusal && refusal->reason == runtime::ArenaRefusalReason::Budget
+                              ? CompileErrorCode::BudgetExceeded
+                              : CompileErrorCode::HostMemoryExhausted;
+        return CompileError { .code = code,
+                              .function = function,
+                              .requested = refusal ? refusal->requested : 0,
+                              .limit = arena.budget() };
+    }
+
+    /// The imported functions' host-call scratch cells (CompiledCode::hostScratchValues).
+    [[nodiscard]] std::vector<uint32_t> hostScratchValuesOf(binary::Module const& module)
+    {
+        auto values = std::vector<uint32_t> {};
+        for (auto const& entry: module.imports)
+        {
+            if (entry.kind != binary::ExternKind::Func)
+                continue;
+            auto const& type = module.types[entry.typeIndex];
+            values.push_back(static_cast<uint32_t>(std::max(type.params.size(), type.results.size())));
+        }
+        return values;
+    }
+
+    /// The offsets @p offsets as CompiledCode keeps them: within the artifact's cap, so each fits 32 bits.
+    [[nodiscard]] std::vector<uint32_t> narrowed(std::span<uint64_t const> offsets)
+    {
+        auto narrow = std::vector<uint32_t> {};
+        narrow.reserve(offsets.size());
+        for (auto const offset: offsets)
+        {
+            Require(offset <= std::numeric_limits<uint32_t>::max());
+            narrow.push_back(static_cast<uint32_t>(offset));
+        }
+        return narrow;
+    }
+
+    /// The live-in entries of a function's liveness, charged to the compile's arena on top of the function's
+    /// reservation, CompileLiveInEntryBytes each: what the function allocates for them is then drawn on what
+    /// it reserved.
+    class ArenaLiveInCharge final: public ILiveInCharge
+    {
+      public:
+        /// A charge on @p arena, which must outlive it.
+        explicit ArenaLiveInCharge(runtime::ICountingArena& arena) noexcept: _arena { &arena } {}
+
+        [[nodiscard]] std::expected<void, CompileError> charge(uint64_t entries) override
+        {
+            // maxLiveInEntries keeps the entries to 32 bits: their bytes stay far from uint64_t's range.
+            auto const bytes = entries * CompileLiveInEntryBytes;
+            if (auto const reserved = _arena->reserve(bytes); !reserved)
+                return std::unexpected { CompileError { .code = CompileErrorCode::BudgetExceeded,
+                                                        .requested = bytes,
+                                                        .limit = _arena->budget() } };
+            return {};
+        }
+
+      private:
+        runtime::ICountingArena* _arena;
+    };
+
+    /// The offset or size @p value as CompiledCode keeps it (narrowed()).
+    [[nodiscard]] uint32_t narrowedOffset(uint64_t value)
+    {
+        return narrowed(std::span { &value, 1 }).front();
+    }
+
+    /// The runs of @p buffer that are data, as CompiledCode keeps them.
+    [[nodiscard]] std::vector<CodeRange> dataRangesOf(machine::CodeBuffer const& buffer)
+    {
+        auto ranges = std::vector<CodeRange> {};
+        for (auto const& range: buffer.dataRanges())
+            ranges.push_back(
+                CodeRange { .offset = narrowedOffset(range.offset), .size = narrowedOffset(range.size) });
+        return ranges;
+    }
+
+    /// One compile of one module.
+    class ModuleCompile
+    {
+      public:
+        ModuleCompile(CompileConfig const& config,
+                      machine::ITarget const& target,
+                      runtime::ICountingArena& arena,
+                      CompileCancellation const& cancellation,
+                      validate::ValidatedModule const& module,
+                      ICodeSealer* sealer):
+            _config { config },
+            _target { target },
+            _arena { arena },
+            _cancellation { cancellation },
+            _interruption { cancellation },
+            _module { module },
+            _sealer { sealer }
+        {
+        }
+
+        /// Compiles every function, then the trampoline and the adapters.
+        [[nodiscard]] std::expected<CompiledCode, CompileError> run()
+        {
+            if (auto const checked = checkModule(_module); !checked)
+                return std::unexpected { checked.error() };
+            try
+            {
+                auto compiled = compileModule();
+                _arena.release(_arena.reserved());
+                return compiled;
+            }
+            catch (std::bad_alloc const&)
+            {
+                // What was allocated unwound with the throw; what is left of the reservation goes back.
+                _arena.release(_arena.reserved());
+                return std::unexpected { refusalOf(_arena, _current) };
+            }
+        }
+
+      private:
+        [[nodiscard]] std::expected<CompiledCode, CompileError> compileModule()
+        {
+            auto const& module = _module.module();
+            auto const functionCount = static_cast<uint32_t>(module.code.size());
+            auto state = ModuleState { _module, _arena };
+            auto& buffer = state.buffer;
+            state.labels.reserve(functionCount);
+            for ([[maybe_unused]] auto const function: std::views::iota(uint32_t { 0 }, functionCount))
+                state.labels.push_back(buffer.createLabel());
+            auto const labels =
+                machine::ModuleLabels { .functions = state.labels, .trapExit = buffer.createLabel() };
+            // Never executed: zeros, which no target needs to decode.
+            buffer.emit(std::array<uint8_t, LeadingPadBytes> {});
+            auto functions = std::vector<uint64_t> {};
+            functions.reserve(functionCount);
+            // Per code index, the code its function took: its adapter's cap is what is left of it.
+            auto functionBytes = std::vector<uint64_t> {};
+            functionBytes.reserve(functionCount);
+            for (auto const codeIndex: std::views::iota(uint32_t { 0 }, functionCount))
+            {
+                _current = codeIndex;
+                if (_cancellation.poll() == CancellationState::Cancelled)
+                    return std::unexpected { cancelled(codeIndex) };
+                buffer.bind(state.labels[codeIndex]);
+                functions.push_back(buffer.offset());
+                if (auto const compiled = compileFunction(state, labels, codeIndex); !compiled)
+                    return std::unexpected { compiled.error() };
+                functionBytes.push_back(buffer.offset() - functions.back());
+                if (auto const capped = checkCap(buffer, functionBytes.back(), codeIndex); !capped)
+                    return std::unexpected { capped.error() };
+            }
+            _current = std::nullopt;
+            auto const trampoline = buffer.offset();
+            _target.emitEntryTrampoline(buffer, labels.trapExit);
+            if (auto const capped = checkCap(buffer, buffer.offset() - trampoline, std::nullopt); !capped)
+                return std::unexpected { capped.error() };
+            auto adapters = std::vector<uint64_t> {};
+            adapters.reserve(functionCount);
+            auto adapterAreas = std::vector<uint64_t> {};
+            adapterAreas.reserve(functionCount);
+            for (auto const codeIndex: std::views::iota(uint32_t { 0 }, functionCount))
+            {
+                auto const& type = module.types[module.functions[codeIndex]];
+                adapters.push_back(buffer.offset());
+                _target.emitEntryAdapter(type, buffer);
+                adapterAreas.push_back(_target.entryAdapterAreaBytes(type));
+                if (auto const capped = checkCap(
+                        buffer, functionBytes[codeIndex] + (buffer.offset() - adapters.back()), codeIndex);
+                    !capped)
+                    return std::unexpected { capped.error() };
+            }
+            return buffer.resolve().transform([&] {
+                return codeOf(
+                    buffer, functions, trampoline, labels.trapExit, adapters, std::move(adapterAreas));
+            });
+        }
+
+        /// The module's code once resolved, with its metadata.
+        [[nodiscard]] CompiledCode codeOf(machine::CodeBuffer const& buffer,
+                                          std::span<uint64_t const> functions,
+                                          uint64_t trampoline,
+                                          machine::CodeLabel trapExit,
+                                          std::span<uint64_t const> adapters,
+                                          std::vector<uint64_t> adapterAreas) const
+        {
+            auto const& module = _module.module();
+            auto const functionCount = static_cast<uint32_t>(module.code.size());
+            auto frameCosts = std::vector<uint64_t> {};
+            frameCosts.reserve(functionCount);
+            for (auto const codeIndex: std::views::iota(uint32_t { 0 }, functionCount))
+                frameCosts.push_back(_module.frameCost(codeIndex));
+            auto const bytes = std::as_bytes(buffer.bytes());
+            // Sealed from the buffer, the code is never copied: the copy would lie outside the budget.
+            auto code = std::vector<std::byte> {};
+            if (_sealer != nullptr)
+                _sealer->seal(bytes);
+            else
+                code.assign(bytes.begin(), bytes.end());
+            return CompiledCode { .config = _config,
+                                  .code = std::move(code),
+                                  .codeBytes = narrowedOffset(bytes.size()),
+                                  .functionOffsets = narrowed(functions),
+                                  .adapterOffsets = narrowed(adapters),
+                                  .trampolineOffset = narrowed(std::span { &trampoline, 1 }).front(),
+                                  .trapExitOffset = narrowedOffset(*buffer.labelOffset(trapExit)),
+                                  .frameCosts = std::move(frameCosts),
+                                  .hostScratchValues = hostScratchValuesOf(module),
+                                  .adapterAreaBytes = std::move(adapterAreas),
+                                  .dataRanges = dataRangesOf(buffer) };
+        }
+
+        /// Compiles the function of @p codeIndex at the buffer's offset, its bound reserved first.
+        [[nodiscard]] std::expected<void, CompileError> compileFunction(ModuleState& state,
+                                                                        machine::ModuleLabels const& labels,
+                                                                        uint32_t codeIndex)
+        {
+            auto const& source = _module.module().code[codeIndex];
+            auto const units = binary::bodyUnits(source);
+            if (units > _config.limits.maxFunctionBodyUnits)
+                return std::unexpected { CompileError { .code = CompileErrorCode::FunctionTooLarge,
+                                                        .function = codeIndex,
+                                                        .requested = units,
+                                                        .limit = _config.limits.maxFunctionBodyUnits } };
+            // The function's bound, charged before any of its work: what is left of the previous one's goes
+            // back first, so that a reservation never piles on another.
+            _arena.release(_arena.reserved());
+            auto const reservation = compileReservationOf(source);
+            if (auto const reserved = _arena.reserve(reservation); !reserved)
+                return std::unexpected { CompileError { .code = CompileErrorCode::BudgetExceeded,
+                                                        .function = codeIndex,
+                                                        .requested = reservation,
+                                                        .limit = _arena.budget() } };
+            auto const input = FunctionInput { .module = _module,
+                                               .index = state.index,
+                                               .config = _config,
+                                               .target = _target,
+                                               .cancellation = _cancellation,
+                                               .memoryMinimumBytes = state.minimums,
+                                               .verification = BuildVerification,
+                                               .importedFunctions = importedFunctionsOf(_module.module()),
+                                               .codeIndex = codeIndex };
+            auto charge = ArenaLiveInCharge { _arena };
+            auto const allocator = registerallocation::LinearScanAllocator { _config.limits, charge };
+            // Every temporary of the function, from its own monotonic arena: given back chunk by chunk once
+            // the function is done or cancelled, not allocation by allocation. Declared first, so it outlives
+            // everything allocated from it.
+            auto memory = FunctionArena { _arena, _cancellation };
+            auto selected = selectFunction(input, memory);
+            return selected.and_then([&](machine::MachineFunction& function) {
+                return allocator
+                    .allocate(function, _target, _module.frameCost(codeIndex), _interruption, memory)
+                    .and_then([&](machine::FrameLayout const& frame) {
+                        return _target.encode(function, frame, labels, state.buffer, _interruption);
+                    })
+                    .transform_error([&](CompileError error) {
+                        // Allocation and encoding know no code index: the function they refused is this one.
+                        error.function = codeIndex;
+                        return error;
+                    });
+            });
+        }
+
+        /// Nothing while @p bytes, the code of @p function and what of its adapter is built (the entry
+        /// trampoline's without a function), are within its cap and the module's code within
+        /// MaxModuleCodeBytes; ArtifactTooLarge otherwise, at @p function, or at none past the module's.
+        [[nodiscard]] std::expected<void, CompileError> checkCap(machine::CodeBuffer const& buffer,
+                                                                 uint64_t bytes,
+                                                                 std::optional<uint32_t> function) const
+        {
+            if (buffer.offset() > MaxModuleCodeBytes)
+                // uncovered-begin(module-code-past-offsets)
+                return std::unexpected { CompileError { .code = CompileErrorCode::ArtifactTooLarge,
+                                                        .requested = buffer.offset(),
+                                                        .limit = MaxModuleCodeBytes } };
+            // uncovered-end(module-code-past-offsets)
+            auto const shape = function ? artifactShapeOf(_module.module(), *function) : ArtifactShape {};
+            auto const cap = artifactCapOf(_config.limits, _config.target.architecture, shape);
+            if (bytes <= cap)
+                return {};
+            return std::unexpected { CompileError { .code = CompileErrorCode::ArtifactTooLarge,
+                                                    .function = function,
+                                                    .requested = bytes,
+                                                    .limit = cap } };
+        }
+
+        CompileConfig const& _config;
+        machine::ITarget const& _target;
+        runtime::ICountingArena& _arena;
+        CompileCancellation const& _cancellation;
+        CancellationInterruption _interruption; ///< _cancellation, as allocation and encoding ask it.
+        validate::ValidatedModule const& _module;
+        ICodeSealer* _sealer; ///< Where the code is sealed from the buffer; none to hold it in CompiledCode.
+        std::optional<uint32_t> _current {}; ///< The function being compiled, which a refusal names.
+    };
+} // namespace
+
+namespace
+{
+    static_assert(
+        [] {
+            auto index = std::size_t { 0 };
+            for (auto const& row: CompileWeightImmediates)
+                if (std::to_underlying(row.immediate) != index++)
+                    return false;
+            return index == std::to_underlying(binary::ImmediateKind::MemArgLane) + std::size_t { 1 };
+        }(),
+        "CompileWeightImmediates must hold one row per ImmediateKind, at the index of its enumerator");
+
+    // No opcode the compiler compiles reserves as Plain by omission: one whose immediate does not decide its
+    // class has a row. The row lookup is a lambda of the check, not a function: MSVC refuses a consteval call
+    // inside the lambda as not a constant expression (C7595), and a constexpr function no code calls at run
+    // time is a function no test covers.
+    static_assert(
+        std::ranges::all_of(binary::OpcodeTable,
+                            [](binary::OpcodeInfo const& info) {
+                                return !compiledFeatures().includes(info.required)
+                                       || CompileWeightImmediates[std::to_underlying(info.immediate)].weight
+                                              != ImmediateWeight::NeedsRow
+                                       || std::ranges::any_of(CompileWeightOpcodes,
+                                                              [&](CompileWeightOpcode const& row) {
+                                                                  return row.opcode == info.opcode;
+                                                              });
+                            }),
+        "an opcode the compiler compiles whose immediate names a function, a table, a segment, a memory, a "
+        "type or a tag needs a CompileWeightOpcodes row (and a weight probe, Hostile_test.cpp)");
+
+    /// Every opcode's weight class, by its index: CompileWeightOpcodes' rows, its immediate's elsewhere
+    /// (Plain for a row-less opcode the compiler does not compile, which is refused before it reserves).
+    constexpr auto WeightClassOfOpcode = [] {
+        auto classes = std::array<CompileWeightClass, binary::OpcodeCount> {};
+        for (auto const& info: binary::OpcodeTable)
+            classes[std::to_underlying(info.opcode)] =
+                CompileWeightImmediates[std::to_underlying(info.immediate)].weight
+                        == ImmediateWeight::MemoryAccess
+                    ? CompileWeightClass::MemoryAccess
+                    : CompileWeightClass::Plain;
+        for (auto const& row: CompileWeightOpcodes)
+            classes[std::to_underlying(row.opcode)] = row.weightClass;
+        return classes;
+    }();
+
+    /// The bytes a unit of @p weightClass reserves.
+    [[nodiscard]] constexpr uint64_t weightOf(CompileWeightClass weightClass) noexcept
+    {
+        return CompileWeights[std::to_underlying(weightClass)].bytesPerUnit;
+    }
+
+    // A body has at most a few million units (DecodeLimits, maxFunctionBodyUnits) and a weight is a few
+    // kilobytes: their products and sums stay far from uint64_t's range.
+    static_assert(std::ranges::all_of(CompileWeights, [](CompileWeightRow const& row) {
+        return row.bytesPerUnit < (1U << 20);
+    }));
+} // namespace
+
+CompileWeightClass classOf(binary::Opcode opcode) noexcept
+{
+    return WeightClassOfOpcode[std::to_underlying(opcode)];
+}
+
+uint64_t compileReservationOf(binary::Function const& function) noexcept
+{
+    auto bytes = CompileFunctionOverheadBytes;
+    for (auto const& instruction: function.body)
+        bytes += weightOf(WeightClassOfOpcode[std::to_underlying(instruction.opcode)]);
+    bytes += weightOf(CompileWeightClass::SwitchLabel) * function.brTableLabels.size();
+    bytes +=
+        weightOf(CompileWeightClass::Plain) * (function.catchClauses.size() + function.selectTypes.size());
+    bytes += weightOf(CompileWeightClass::Local) * uint64_t { function.localCount };
+    return bytes;
+}
+
+ArtifactShape artifactShapeOf(binary::Module const& module, uint32_t codeIndex) noexcept
+{
+    ISOLINE_PRECONDITION(codeIndex < module.code.size() && codeIndex < module.functions.size());
+    auto const& function = module.code[codeIndex];
+    auto const& type = module.types[module.functions[codeIndex]];
+    return ArtifactShape { .bodyUnits = binary::bodyUnits(function),
+                           .locals =
+                               uint64_t { function.localCount } + type.params.size() + type.results.size() };
+}
+
+uint64_t artifactCapOf(CompileLimits const& limits,
+                       machine::Architecture architecture,
+                       ArtifactShape shape) noexcept
+{
+    auto const& row = ArtifactExpansionTable[std::to_underlying(architecture)];
+    // A body has at most a few million units and a function at most a few million locals (DecodeLimits),
+    // and an expansion is a few hundred bytes: the products and their sum stay far from uint64_t's range.
+    auto const derived = (row.bytesPerUnit * shape.bodyUnits) + (row.bytesPerLocal * shape.locals);
+    return std::min(limits.artifactBytesCeiling, std::max(limits.artifactBytesFloor, derived));
+}
+
+std::expected<machine::MachineFunction, CompileError> selectFunction(FunctionInput const& input,
+                                                                     std::pmr::memory_resource& memory)
+{
+    auto translated =
+        translation::translate(translation::TranslationInput { .module = input.module,
+                                                               .index = input.index,
+                                                               .codeIndex = input.codeIndex,
+                                                               .mode = input.config.mode,
+                                                               .limits = input.config.limits,
+                                                               .cancellation = input.cancellation },
+                               memory);
+    auto const interruption = CancellationInterruption { input.cancellation };
+    auto const selection = machine::SelectionContext { .config = input.config,
+                                                       .module = input.module,
+                                                       .codeIndex = input.codeIndex,
+                                                       .importedFunctions = input.importedFunctions,
+                                                       .interruption = interruption,
+                                                       .memory = memory,
+                                                       .memoryMinimumBytes = input.memoryMinimumBytes };
+    return translated.and_then([&](intermediate::Function& function) {
+        auto passes = optimization::PassContext { .module = input.module,
+                                                  .config = input.config,
+                                                  .interruption = interruption,
+                                                  .memory = memory,
+                                                  .verification = input.verification,
+                                                  .codeIndex = input.codeIndex,
+                                                  .memoryMinimumBytes = input.memoryMinimumBytes };
+        return optimization::runPasses(function, passes, optimization::PassTable)
+            .and_then([&] { return input.target.select(function, selection); })
+            .and_then([&](machine::MachineFunction&& selected)
+                          -> std::expected<machine::MachineFunction, CompileError> {
+                // The IR is done with: given back pool by pool, polled, before the allocation's first
+                // question.
+                auto poll = intermediate::InterruptionPoll { &interruption };
+                if (function.release(poll) == intermediate::WalkControl::Stop)
+                    return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
+                return std::move(selected);
+            });
+    });
+}
+
+Compiler::Compiler(CompileConfig config,
+                   machine::ITarget const& target,
+                   runtime::ICountingArena& arena,
+                   CompileCancellation const& cancellation):
+    _config { config }, _target { &target }, _arena { &arena }, _cancellation { &cancellation }
+{
+    Require(target.description() == _config.target);
+}
+
+std::expected<CompiledCode, CompileError> Compiler::compile(validate::ValidatedModule const& module) const
+{
+    return compileWith(module, nullptr);
+}
+
+std::expected<CompiledCode, CompileError> Compiler::compile(validate::ValidatedModule const& module,
+                                                            ICodeSealer& sealer) const
+{
+    return compileWith(module, &sealer);
+}
+
+std::expected<CompiledCode, CompileError> Compiler::compileWith(validate::ValidatedModule const& module,
+                                                                ICodeSealer* sealer) const
+{
+    // Constant folding runs on host float arithmetic: the IEEE defaults, whatever the caller's environment.
+    auto const environment = runtime::FloatEnvironmentScope { runtime::libraryRoundingMode() };
+    return ModuleCompile { _config, *_target, *_arena, *_cancellation, module, sealer }.run();
+}
+
+} // namespace isoline::compiler
