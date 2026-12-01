@@ -1061,8 +1061,8 @@ namespace
         }
 
         /// Whether a MemoryCopy stub call of @p operands (destination memory, source memory, destination,
-        /// source, count) copies between 32-bit memories: its memories constants, its offsets and count below
-        /// 2^32.
+        /// source, count) has operands below 2^32: its memories constants, its offsets and count narrow
+        /// (narrowOf()), whatever its memories' address type.
         [[nodiscard]] bool copiesThirtyTwoBit(std::span<ValueId const> operands) const noexcept
         {
             return constantOf(operands[0]).has_value() && constantOf(operands[1]).has_value()
@@ -1070,7 +1070,7 @@ namespace
                                           [this](ValueId value) { return narrowOf(value).has_value(); });
         }
 
-        /// memory.copy between 32-bit memories, as Pseudo::CopyMemory: the destination, source and count
+        /// memory.copy of operands below 2^32, as Pseudo::CopyMemory: the destination, source and count
         /// zero-extended into the registers its constraints fix, its fast path's call and its out-of-line
         /// stub call a call site of the host convention.
         void copyMemory(std::span<ValueId const> operands)

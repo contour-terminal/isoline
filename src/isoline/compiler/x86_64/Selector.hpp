@@ -49,8 +49,9 @@ enum class Pattern : uint8_t
     ScaledIndexAdd,    ///< An add of a shl by 1, 2 or 3 of one use, in the block: lea with the index scaled.
     CompareIntoBranch, ///< A branch on an integer comparison of one use, in the block: cmp and jcc.
     CompareIntoSelect, ///< A select on an integer comparison of one use, in the block: cmp and cmovcc.
-    /// A MemoryCopy stub call between 32-bit memories: its memories constants, its offsets and count I32s
-    /// translation zero-extended, the extensions of one use folded.
+    /// A MemoryCopy stub call whose operands lie below 2^32: its memories constants, its offsets and count
+    /// I32s translation zero-extended (a 32-bit memory's), or I64 constants below 2^32 (a 64-bit memory's
+    /// too), the extensions of one use folded.
     NarrowMemoryCopy,
     /// The function's entry: the FunctionEntry poll first in the entry block, or the frame's charge first or
     /// right after it. Both run in the prologue, before the frame is allocated (enterFrame()).

@@ -728,7 +728,16 @@ TEST_CASE("RuntimeStubs.compiledCopyTakesTheStubsChecks")
     (memory.copy 0 1 (i32.const 8) (i32.const 0) (i32.const 16))
     (i64.add (i64.load (i32.const 8)) (i64.load (i32.const 16)))))
 )" },
+        // Operands of a 64-bit memory that are no constants below 2^32 may reach past it: the stub copies.
         { .name = "of a 64-bit memory, through the stub",
+          .wat = R"((module (memory i64 1) (data (i64.const 0) "0123456789abcdef")
+  (global $to (mut i64) (i64.const 4)) (global $from (mut i64) (i64.const 0)) (global $count (mut i64) (i64.const 8))
+  (func (export "run") (result i64)
+    (memory.copy (global.get $to) (global.get $from) (global.get $count))
+    (i64.load (i64.const 4))))
+)" },
+        // Constants below 2^32 of a 64-bit memory copy inline, as a 32-bit memory's do.
+        { .name = "of a 64-bit memory, constants below 2^32",
           .wat = R"((module (memory i64 1) (data (i64.const 0) "0123456789abcdef")
   (func (export "run") (result i64)
     (memory.copy (i64.const 4) (i64.const 0) (i64.const 8))

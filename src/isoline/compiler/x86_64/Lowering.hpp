@@ -1155,11 +1155,12 @@ void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<machine:
 /// trap exit, the countdown reloaded, back to the fast path's end.
 void pollSlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 
-/// memory.copy of 32-bit memories (Pseudo::CopyMemory): its count of 1 to BulkPollBytes bytes, no interrupt
-/// raised, both ranges within their memories, then its granule's step taken from the stored countdown, and
-/// the copy through ExecutionState::copyBytes; the same checks in the same order as the MemoryCopy stub's
-/// one-granule path, which every copy that fails one of them takes out of line (copyMemorySlowPath()). Under
-/// SpectreGuard::Enabled a mispredicted range check copies no bytes: the count is clamped to 0.
+/// memory.copy of operands below 2^32 (Pseudo::CopyMemory): its count of 1 to BulkPollBytes bytes, no
+/// interrupt raised, both ranges within their memories, then its granule's step taken from the stored
+/// countdown, and the copy through ExecutionState::copyBytes; the same checks in the same order as the
+/// MemoryCopy stub's one-granule path, which every copy that fails one of them takes out of line
+/// (copyMemorySlowPath()). Under SpectreGuard::Enabled a mispredicted range check copies no bytes: the count
+/// is clamped to 0.
 void copyMemory(FunctionEmitter& emitter, uint32_t instruction);
 
 /// memory.copy's out-of-line path: the borrow of an exhausted countdown undone, the stub's operands stored
