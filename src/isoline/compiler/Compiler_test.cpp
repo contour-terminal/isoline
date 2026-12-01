@@ -344,7 +344,8 @@ TEST_CASE("Compiler.refusesPastTheBudgetAtTheFirstOverrun")
         body.append(" (drop (local.get ").append(std::to_string(index)).append("))");
     auto const wat =
         "(module (func $small) (func (param i32) (local" + repeated(" i64", 50'000) + ")" + body + "))";
-    auto const reservation = isoline::compiler::compileReservationOf(moduleOf(wat)->module().code[1]);
+    auto const reservation =
+        isoline::compiler::compileReservationOf(moduleOf(wat)->module().code[1], config.target.architecture);
     auto const compiled = compileOf(wat, config, arena, CompileCancellation {});
     REQUIRE_FALSE(compiled.has_value());
     CHECK(compiled.error().code == CompileErrorCode::BudgetExceeded);
@@ -611,10 +612,10 @@ TEST_CASE("Compiler.refusesAFunctionTooLarge")
     // Before its bound is reserved: a body over the cap is refused for its size, never for a budget its
     // reservation would exceed.
     auto const tightWat = std::string_view { "(module (func (drop (i32.add (i32.const 1) (i32.const 2)))))" };
-    auto arena =
-        CountingArena { isoline::compiler::compileReservationOf(moduleOf(tightWat)->module().code.front())
-                            - 1,
-                        *std::pmr::new_delete_resource() };
+    auto arena = CountingArena { isoline::compiler::compileReservationOf(
+                                     moduleOf(tightWat)->module().code.front(), config.target.architecture)
+                                     - 1,
+                                 *std::pmr::new_delete_resource() };
     auto const tight = compileOf(tightWat, config, arena, CompileCancellation {});
     REQUIRE_FALSE(tight.has_value());
     CHECK(tight.error().code == CompileErrorCode::FunctionTooLarge);
@@ -624,12 +625,11 @@ TEST_CASE("Compiler.reservationSumsItsUnitsWeights")
 {
     // A function's reservation is the weight of each of its units, by class (CompileWeights), plus the
     // overhead: here a call, a call_indirect, a memory.fill, a load, a division, a br_table of 3 labels and 5
-    // declared locals in two runs, beside its plain instructions.
+    // declared locals in two runs, beside its plain instructions. Each architecture's reservation sums its
+    // own column.
     using isoline::compiler::CompileWeightClass;
     using isoline::compiler::CompileWeights;
-    auto const weight = [](CompileWeightClass weightClass) {
-        return CompileWeights[static_cast<std::size_t>(weightClass)].bytesPerUnit;
-    };
+    using isoline::compiler::machine::Architecture;
     auto const config = hostConfig(ExecutionMode::Production, {});
     auto const target = isoline::compiler::machine::createTarget(config.target);
     REQUIRE(target.has_value());
@@ -649,16 +649,24 @@ TEST_CASE("Compiler.reservationSumsItsUnitsWeights")
             (block (block (br_table 0 1 0 (local.get 0)))))))");
     auto const& function = module->module().code.front();
     auto const plain = function.body.size() - 5;
-    CHECK(isoline::compiler::compileReservationOf(function)
-          == isoline::compiler::CompileFunctionOverheadBytes + weight(CompileWeightClass::MemoryAccess)
-                 + weight(CompileWeightClass::CheckedArithmetic) + weight(CompileWeightClass::Call)
-                 + weight(CompileWeightClass::CallIndirect) + weight(CompileWeightClass::StubCall)
-                 + (3 * weight(CompileWeightClass::SwitchLabel)) + (5 * weight(CompileWeightClass::Local))
-                 + (plain * weight(CompileWeightClass::Plain)));
-    // An empty body (its end alone) reserves the overhead and one plain unit.
     auto const empty = moduleOf("(module (func))");
-    CHECK(isoline::compiler::compileReservationOf(empty->module().code.front())
-          == isoline::compiler::CompileFunctionOverheadBytes + weight(CompileWeightClass::Plain));
+    for (auto const architecture: { Architecture::X64, Architecture::Arm64 })
+    {
+        auto const column = static_cast<std::size_t>(architecture);
+        auto const weight = [column](CompileWeightClass weightClass) {
+            return CompileWeights[static_cast<std::size_t>(weightClass)].bytesPerUnit[column];
+        };
+        auto const overhead = isoline::compiler::CompileFunctionOverheadBytes[column];
+        CHECK(isoline::compiler::compileReservationOf(function, architecture)
+              == overhead + weight(CompileWeightClass::MemoryAccess)
+                     + weight(CompileWeightClass::CheckedArithmetic) + weight(CompileWeightClass::Call)
+                     + weight(CompileWeightClass::CallIndirect) + weight(CompileWeightClass::StubCall)
+                     + (3 * weight(CompileWeightClass::SwitchLabel)) + (5 * weight(CompileWeightClass::Local))
+                     + (plain * weight(CompileWeightClass::Plain)));
+        // An empty body (its end alone) reserves the overhead and one plain unit.
+        CHECK(isoline::compiler::compileReservationOf(empty->module().code.front(), architecture)
+              == overhead + weight(CompileWeightClass::Plain));
+    }
 }
 
 TEST_CASE("Compiler.compilesABrTableOfOnlyItsDefault")

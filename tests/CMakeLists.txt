@@ -1068,10 +1068,16 @@ set(isolineHostileCases
     "Hostile.specFunctionsStayWithinTheirReservation|900"
     "LoopAssignments.refusesPastTheTotalCap|300"
     "MemoryTranslation.wideIndirectCallsRefuseAtThePoolCap|300"
-    "Translator.branchArgumentsAreCharged|300")
-# Hostile.eachWeightClassStaysWithinItsWeight, one case per weight class (Hostile_test.cpp registers one per
-# row of CompileWeights), named after the row's name, read from the table itself: from its opening line to the
-# first line that closes a table, since the header holds other tables with names of their own.
+    "Translator.branchArgumentsAreCharged|300"
+    # arm64's (P6 Task 15): compiled on every host; its executed large functions run where the host runs
+    # arm64 code.
+    "Arm64Hostile.threeMebibyteFunctionRuns|600"
+    "Arm64Hostile.largestBrTable|600"
+    "Arm64Hostile.specFunctionsStayWithinTheirReservation|900")
+# Hostile.eachWeightClassStaysWithinItsWeight, one case per weight class and column (Hostile_test.cpp registers
+# one per row of CompileWeights for x86-64 and, as Arm64Hostile.…, for arm64), named after the row's name, read
+# from the table itself: from its opening line to the first line that closes a table, since the header holds
+# other tables with names of their own.
 set(isolineWeightTable "${PROJECT_SOURCE_DIR}/src/isoline/compiler/Compiler.hpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${isolineWeightTable}")
 file(READ "${isolineWeightTable}" isolineWeightText)
@@ -1086,16 +1092,20 @@ string(REGEX MATCHALL "\n *\\.name = \"[^\"]+\",\n" isolineWeightRows "${isoline
 foreach(row IN LISTS isolineWeightRows)
     string(REGEX REPLACE "^\n *\\.name = \"([^\"]+)\",\n$" "\\1" weightClass "${row}")
     string(REPLACE " " "_" weightClass "${weightClass}")
-    list(APPEND isolineHostileCases "Hostile.eachWeightClassStaysWithinItsWeight.${weightClass}|1200")
+    list(APPEND isolineHostileCases "Hostile.eachWeightClassStaysWithinItsWeight.${weightClass}|1200"
+                                    "Arm64Hostile.eachWeightClassStaysWithinItsWeight.${weightClass}|1200")
 endforeach()
-# Hostile.hostileShapesStayWithinTheBudget, one case per hostile shape (Hostile_test.cpp registers one per row
-# of HostileShapes), named after the row's entry, read from the table itself.
+# Hostile.hostileShapesStayWithinTheBudget, one case per suite and hostile shape (Hostile_test.cpp registers one
+# per row of HostileShapes in each of its shapeSuites(): x86-64's, and arm64's with and without pads), named
+# after the row's entry, read from the table itself.
 set(isolineHostileShapeTable "${PROJECT_SOURCE_DIR}/src/isoline/compiler/Hostile_test.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${isolineHostileShapeTable}")
 file(STRINGS "${isolineHostileShapeTable}" isolineHostileShapeRows REGEX "\\.entry = \"[a-z_]+\"")
 foreach(row IN LISTS isolineHostileShapeRows)
     string(REGEX MATCH "\\.entry = \"([a-z_]+)\"" match "${row}")
-    list(APPEND isolineHostileCases "Hostile.hostileShapesStayWithinTheBudget.${CMAKE_MATCH_1}|900")
+    list(APPEND isolineHostileCases "Hostile.hostileShapesStayWithinTheBudget.${CMAKE_MATCH_1}|900"
+                                    "Arm64Hostile.hostileShapesStayWithinTheBudget.${CMAKE_MATCH_1}|900"
+                                    "Arm64Hostile.hostileShapesStayWithinTheBudgetUnpadded.${CMAKE_MATCH_1}|900")
 endforeach()
 set(isolineHostileNames "")
 foreach(row IN LISTS isolineHostileCases)
@@ -1104,6 +1114,7 @@ foreach(row IN LISTS isolineHostileCases)
     list(GET fields 1 seconds)
     list(APPEND isolineHostileNames "${case}")
     string(REGEX REPLACE "^Hostile\\." "" entry "${case}")
+    string(REGEX REPLACE "^Arm64Hostile\\." "arm64." entry "${entry}")
     isolineAddHostileTest(isoline_hostile.${entry} "${case}" ${seconds})
 endforeach()
 # Every [.hostile] case has its entry, and every entry a case: a case without one would never run.

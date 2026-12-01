@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/Utils.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <format>
 #include <fstream>
@@ -186,19 +189,24 @@ std::vector<std::string> compilerConstantLines()
     auto const limits = isoline::compiler::CompileLimits {};
     auto constants = std::vector<CompilerConstant> {};
     for (auto const& row: isoline::compiler::CompileWeights)
+        for (auto const [column, architecture]:
+             core::views::enumerate(isoline::compiler::CompileArchitectureNames))
+            constants.push_back(CompilerConstant {
+                .name = std::format("CompileWeights {} ({})", row.name, architecture),
+                .value = row.bytesPerUnit[static_cast<std::size_t>(column)],
+                .unit = "bytes per unit",
+                .rule = std::format("the compile memory a unit of the class reserves, measured on {}",
+                                    row.measuredBy) });
+    for (auto const [column, architecture]:
+         core::views::enumerate(isoline::compiler::CompileArchitectureNames))
         constants.push_back(CompilerConstant {
-            .name = std::format("CompileWeights {}", row.name),
-            .value = row.bytesPerUnit,
-            .unit = "bytes per unit",
-            .rule = std::format("the compile memory a unit of the class reserves, measured on {}",
-                                row.measuredBy) });
+            .name = std::format("CompileFunctionOverheadBytes ({})", architecture),
+            .value = isoline::compiler::CompileFunctionOverheadBytes[static_cast<std::size_t>(column)],
+            .unit = "bytes",
+            .rule = "what every function reserves besides, however small its body" });
     constants.insert(
         constants.end(),
         {
-            { .name = "CompileFunctionOverheadBytes",
-              .value = isoline::compiler::CompileFunctionOverheadBytes,
-              .unit = "bytes",
-              .rule = "what every function reserves besides, however small its body" },
             { .name = "CompileLiveInEntryBytes",
               .value = isoline::compiler::CompileLiveInEntryBytes,
               .unit = "bytes per live-in entry",

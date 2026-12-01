@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <core/Utils.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <format>
+#include <fstream>
+#include <optional>
+#include <ranges>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+#include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/arm64/Target.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
+#include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/Value.hpp>
+
+// arm64's hostile shapes past what Arm64Target_test compiles: a function past the ±1 MiB reach of its
+// conditional branches, run; the largest br_table, run; and the code limit's published block. P5's shapes and
+// arm64's weight column are Hostile_test.cpp's (Arm64Hostile.hostileShapesStayWithinTheBudget,
+// Arm64Hostile.eachWeightClassStaysWithinItsWeight), beside the checks they share with x86-64. Every case
+// compiles on every host; the code runs where the host runs arm64 code (qemu included).
+
+using isoline::compiler::machine::Architecture;
+using isoline::compiler::machine::OperatingSystemAbi;
+using isoline::execution::testing::CompiledInstance;
+using isoline::execution::testing::configFor;
+using isoline::execution::testing::hostRuns;
+using isoline::execution::testing::InstanceOptions;
+using isoline::execution::testing::Interruption;
+using isoline::execution::testing::moduleOf;
+using isoline::execution::testing::runReference;
+using isoline::runtime::I32;
+using isoline::runtime::I64;
+using isoline::runtime::TrapCode;
+using isoline::runtime::Value;
+
+namespace
+{
+
+/// Every arm64 ABI row: its hardening (and so its landing pads) differs by row.
+constexpr auto Arm64Abis =
+    std::to_array({ OperatingSystemAbi::SystemV, OperatingSystemAbi::Apple, OperatingSystemAbi::Windows });
+
+/// A Deterministic arm64 compile under @p abi, on every host.
+[[nodiscard]] isoline::compiler::CompileConfig arm64Config(OperatingSystemAbi abi)
+{
+    auto config = configFor(Architecture::Arm64, isoline::runtime::ExecutionMode::Deterministic, {});
+    config.target.abi = abi;
+    return config;
+}
+
+/// The trap code of @p outcome; none where it returned or ended otherwise.
+[[nodiscard]] std::optional<TrapCode> trapOf(
+    std::expected<std::vector<Value>, isoline::runtime::Abrupt> const& outcome)
+{
+    if (outcome)
+        return std::nullopt;
+    auto const* trap = std::get_if<isoline::runtime::Trap>(&outcome.error());
+    return trap != nullptr ? std::optional { trap->code } : std::nullopt;
+}
+
+} // namespace
+
+TEST_CASE("Arm64Hostile.threeMebibyteFunctionRuns", "[.hostile]")
+{
+    // Review Focus 4, executed: one function of more than 3 MiB of code. Its entry poll and the countdown
+    // loop at its start branch to their slow paths, and its first division to its trap sites, all placed
+    // after the body, more than 1 MiB past the b.cond and cbz that reach them; its last division traps from
+    // the far end. So those branches are relaxed (the inverse over a b), and each is taken: the result equals
+    // the reference interpreter's, a divisor of 0 traps at the start, one of 1 at the far end, and an
+    // interrupted store's first poll ends the call through the entry poll's slow path.
+    constexpr auto Xors = uint64_t { 170'000 };
+    auto wat = std::string { "(module (func (param i32 i64) (result i64) (local i32)"
+                             " (local.set 2 (i32.const 3))"
+                             " (loop $countdown (local.set 2 (i32.sub (local.get 2) (i32.const 1)))"
+                             "   (br_if $countdown (local.get 2)))"
+                             " (local.set 1 (i64.add (local.get 1)"
+                             "   (i64.extend_i32_s (i32.div_s (i32.const 7) (local.get 0)))))" };
+    for (auto const index: std::views::iota(uint64_t { 0 }, Xors))
+        wat +=
+            std::format(" (local.set 1 (i64.xor (local.get 1) (i64.const {})))",
+                        static_cast<int64_t>(0x0123'4567'89AB'CDEFULL ^ (index * 0x9E37'79B9'7F4A'7C15ULL)));
+    wat += " (i64.add (local.get 1) (i64.extend_i32_s"
+           "   (i32.div_s (i32.const 100) (i32.sub (local.get 0) (i32.const 1)))))))";
+    auto const module = moduleOf(wat);
+    for (auto const abi: Arm64Abis)
+    {
+        INFO("ABI " << static_cast<int>(abi));
+        auto const compiled = isoline::execution::testing::compileModule(*module, arm64Config(abi));
+        if (!compiled)
+            FAIL(isoline::compiler::describe(compiled.error()));
+        auto const& code = (*compiled)->compiled();
+        CHECK(code.code.size() > (uint64_t { 3 } << 20));
+    }
+    if (!hostRuns(Architecture::Arm64))
+        return;
+    auto instance = CompiledInstance::create(module, arm64Config(OperatingSystemAbi::SystemV));
+    REQUIRE(instance.has_value());
+    for (auto const divisor: { 7U, 0U, 1U })
+    {
+        INFO("divisor " << divisor);
+        auto const arguments = std::vector<Value> { I32 { divisor }, I64 { 0x5555'AAAA'0000'FFFFULL } };
+        auto const outcome = (*instance)->call(0, arguments);
+        CHECK(outcome == runReference(module, 0, arguments).outcome);
+        CHECK(trapOf(outcome)
+              == (divisor == 7U ? std::nullopt : std::optional { TrapCode::IntegerDivideByZero }));
+    }
+    auto interrupted = CompiledInstance::create(module,
+                                                arm64Config(OperatingSystemAbi::SystemV),
+                                                InstanceOptions { .interruption = Interruption::Pending });
+    REQUIRE(interrupted.has_value());
+    auto const arguments = std::vector<Value> { I32 { 7U }, I64 { 1U } };
+    CHECK(trapOf((*interrupted)->call(0, arguments)) == TrapCode::Interrupted);
+}
+
+TEST_CASE("Arm64Hostile.largestBrTable", "[.hostile]")
+{
+    // The largest br_table a body takes, 65'520 targets with a block argument: its adr reaches the table four
+    // words on and each entry its block from there, whatever the table's size; under SystemV every target is
+    // a BTI landing pad, which the production verifier checks on every compile (a target without one is
+    // refused InternalVerificationFailed). Run at the last label (65'519), its neighbour, the first, and
+    // 2^32 − 1 (the default), against the reference interpreter.
+    constexpr auto Labels = uint32_t { 65'520 };
+    auto labels = std::string {};
+    labels.reserve(std::size_t { Labels } * 2);
+    for (auto const label: std::views::iota(uint32_t { 0 }, Labels))
+        labels += label % 2 == 0 ? " 0" : " 1";
+    auto const wat = std::format("(module (func (param i32) (result i32)"
+                                 " (i32.add (block $outer (result i32)"
+                                 "   (i32.add (block $inner (result i32)"
+                                 "     (br_table{} 0 (i32.const 7) (local.get 0)))"
+                                 "    (i32.const 100)))"
+                                 "  (i32.const 1000))))",
+                                 labels);
+    auto const module = moduleOf(wat);
+    for (auto const abi: Arm64Abis)
+    {
+        INFO("ABI " << static_cast<int>(abi));
+        auto const compiled = isoline::execution::testing::compileModule(*module, arm64Config(abi));
+        if (!compiled)
+            FAIL(isoline::compiler::describe(compiled.error()));
+    }
+    if (!hostRuns(Architecture::Arm64))
+        return;
+    auto instance = CompiledInstance::create(module, arm64Config(OperatingSystemAbi::SystemV));
+    REQUIRE(instance.has_value());
+    for (auto const index: { Labels - 1, Labels - 2, 0U, 0xFFFF'FFFFU })
+    {
+        INFO("index " << index);
+        auto const arguments = std::vector<Value> { I32 { index } };
+        auto const outcome = (*instance)->call(0, arguments);
+        CHECK(outcome == runReference(module, 0, arguments).outcome);
+        CHECK(outcome == std::vector<Value> { I32 { index % 2 == 1 && index < Labels ? 1'007U : 1'107U } });
+    }
+}
+
+TEST_CASE("Arm64Hostile.codeLimitIsPublished")
+{
+    // docs/conformance.md's code-limits block names each architecture's ITarget::codeLimit(): x86-64's
+    // 2 GiB − 1, arm64's Arm64CodeLimit, the reach of its b and bl.
+    auto expected = std::vector<std::string> {};
+    for (auto const [column, name]: core::views::enumerate(isoline::compiler::CompileArchitectureNames))
+    {
+        auto description =
+            configFor(static_cast<Architecture>(column), isoline::runtime::ExecutionMode::Production, {})
+                .target;
+        auto const target = isoline::compiler::machine::createTarget(description);
+        REQUIRE(target.has_value());
+        expected.push_back(std::format("- {}: {} bytes.", name, (*target)->codeLimit()));
+    }
+    CHECK(expected.back() == std::format("- arm64: {} bytes.", isoline::compiler::arm64::Arm64CodeLimit));
+    auto file = std::ifstream { std::string { ISOLINE_SOURCE_DIR "/docs/conformance.md" } };
+    REQUIRE(file.good());
+    auto lines = std::vector<std::string> {};
+    auto inBlock = false;
+    for (auto line = std::string {}; std::getline(file, line);)
+    {
+        if (line == "<!-- code-limits:end -->")
+            break;
+        if (inBlock)
+            lines.push_back(line);
+        inBlock = inBlock || line == "<!-- code-limits:begin -->";
+    }
+    auto joined = std::string {};
+    for (auto const& line: expected)
+        joined += line + '\n';
+    INFO("docs/conformance.md's code-limits block should read:\n" << joined);
+    CHECK(lines == expected);
+}

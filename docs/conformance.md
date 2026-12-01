@@ -440,26 +440,20 @@ FEAT_AFP) and its `cortex-a53` (ARMv8.0, none of them).
 (`ITarget::codeLimit()`), which its call and branch forms must reach from its first byte to its last. x86-64's
 `call` and `jmp rel32` reach 2 GiB − 1; arm64's `b` and `bl` reach ±128 MiB, so `compiler::arm64::Arm64CodeLimit`
 is 128 MiB. A module past its target's cap is refused `ArtifactTooLarge` before it is encoded, and no spec module
-comes near either.
+comes near either (checked against the code by `Arm64Hostile.codeLimitIsPublished`):
 
-**Known arm64 limitations, until P6 Task 15.** Two, both removed by that task, and neither reached by a spec
-module:
+<!-- code-limits:begin -->
+- x86-64: 2147483647 bytes.
+- arm64: 134217728 bytes.
+<!-- code-limits:end -->
 
-- *A function's code past about 1 MiB is refused.* arm64's conditional branch to a trap site or a poll's slow
-  path, which lie out of line past the function's last instruction, reaches ±1 MiB, and those branches are not
-  yet relaxed. A function whose code passes the reach is refused `BranchOutOfRange`, never miscompiled
-  (`Arm64Target.refusesAFunctionPastTheBranchReach`, compiled on every host); x86-64 has no such limit below its
-  code cap.
-- *A function's compile memory can pass its reservation.* The weights a function reserves before its work
-  (`compiler::CompileWeights`, `docs/compiler.md`) were measured on x86-64, and arm64's compile of a unit can
-  allocate more: P5's hostile shape of 70 `br_table`s of 65'520 labels peaked at 940'043'164 bytes against a
-  reservation of 881'311'068 (6.7% past it). Past its reservation a function draws on the rest of
-  `LoadLimits::maxCompileBytes` and is refused `BudgetExceeded` at the first allocation past the budget, so
-  the budget still bounds the compile; what arm64 loses is the refusal *before* the work that the reservation
-  promises. Task 15 gives the weights an arm64 column.
-
-P5's hostile-input suite (`Hostile.*`) runs against x86-64 for these two reasons; Task 15's `Arm64Hostile.*`
-runs it against arm64.
+Within a function, arm64's conditional branches reach ±1 MiB (`b.cond`, `cbz`, `cbnz`) and ±32 KiB (`tbz`,
+`tbnz`). A branch past its reach, to a block or to an out-of-line path or trap site after the body, is relaxed
+into the inverted branch over a `b`, selected per branch by its row's fixup range, so a function of any size
+within the code limit compiles (`Arm64Hostile.threeMebibyteFunctionRuns` runs one of more than 3 MiB). Each
+architecture reserves a function's compile memory by its own weight column (`docs/compiler.md`), measured on
+its own backend, so the refusal before a function's peak holds on both. P5's hostile-input suite runs against
+x86-64 (`Hostile.*`) and against arm64 under each of its ABI rows (`Arm64Hostile.*`).
 
 **Derived scripts.** A file whose deferred skips are a few fields of a module that is otherwise in scope runs on
 compiled code as a derivation too: `scripts/derive-spec-tests.py` strips the fields that use typed function
