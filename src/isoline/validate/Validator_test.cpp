@@ -2472,7 +2472,31 @@ TEST_CASE("Validator.threadsInstructionsAreUnsupported")
         ++refused;
     }
     CHECK(refused == 67);
-    CHECK(isoline::validate::UnvalidatedProposals == FeatureSet::none().with(Feature::Threads));
+    CHECK(isoline::validate::UnrunnableProposals == FeatureSet::none().with(Feature::Threads));
+}
+
+TEST_CASE("Validator.unsupportedInstructionNamesItsFunctionAfterImports")
+{
+    // The refusal names the function in the function index space, imports first: two imported functions,
+    // then a defined function without atomics, then the one with an atomic store, function 3.
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {})
+        .type(FuncType { .params = { I32 }, .results = {} })
+        .importFunction("m", "a", 0)
+        .importFunction("m", "b", 0)
+        .function(0, {}, { 0x01 })
+        .function(1, {}, { 0x20, 0x00, 0x20, 0x00, 0xFE, 0x17, 0x02, 0x00 })
+        .memory(MemoryType { .limits = { .min = 1, .max = 1 } });
+    auto const bytes = builder.build();
+    auto const module = decodeModule(bytes, FeatureSet::all());
+    REQUIRE(module.has_value());
+    auto const result = validateModule(*module, FeatureSet::all());
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().code == ValidationErrorCode::UnsupportedProposal);
+    CHECK(result.error().function == 3U);
+    // After its two operands: local.get 0, local.get 0, i32.atomic.store.
+    CHECK(result.error().instruction == 2U);
+    CHECK(module->code.at(1).body.at(2).opcode == isoline::binary::Opcode::I32AtomicStore);
 }
 
 TEST_CASE("Validator.sharedMemoryNeedsMaximum")
@@ -2506,7 +2530,7 @@ TEST_CASE("Validator.sharedMemoryNeedsMaximum")
 TEST_CASE("Validator.sharedMemoryIsUnsupported")
 {
     // A valid shared memory, defined or imported, of every address type and page size, is refused with an
-    // error naming threads until a store can hold one (UnvalidatedProposals), so that guest input never
+    // error naming threads until a store can hold one (UnrunnableProposals), so that guest input never
     // reaches runtime::Store::addMemory's precondition.
     auto const threads = FeatureSet::all();
     for (auto const addressType: { isoline::binary::AddressType::I32, isoline::binary::AddressType::I64 })

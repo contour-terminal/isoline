@@ -1425,6 +1425,8 @@ TEST_CASE("Engine.threadsInstructionsAreRefusedNotRun")
             REQUIRE(invalid != nullptr);
             CHECK(invalid->code == isoline::validate::ValidationErrorCode::UnsupportedProposal);
             CHECK(isoline::api::isUnsupported(loaded.error()));
+            // No feature switch admits it: threads is on already, and the engines cannot run it.
+            CHECK_FALSE(isoline::api::requiredFeature(loaded.error()).has_value());
         }
     }
 }
@@ -1454,6 +1456,7 @@ TEST_CASE("Engine.sharedMemoryIsRefusedNotInstantiated")
             CHECK(invalid->code == isoline::validate::ValidationErrorCode::UnsupportedProposal);
             CHECK(isoline::api::isUnsupported(loaded.error()));
             CHECK_FALSE(isoline::api::isImplementationLimit(loaded.error()));
+            CHECK_FALSE(isoline::api::requiredFeature(loaded.error()).has_value());
         }
     // An invalid module, a malformed one and one past a limit are not unsupported.
     auto const engine = Engine { EngineConfig { .features = FeatureSet::all() } };
