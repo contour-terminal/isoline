@@ -15,6 +15,14 @@
 # Requires (a section id where bytes are left, a defvaltype byte typeEntry() peeked), the tails after exhaustive switches were folded
 # into their last case, and what P11's refused gates keep out (🔧, 🧵②, 🪙) is the three exclusions below.
 #
+# src/isoline/api/Imports.cpp's branch entry was lowered from 90.00 to 89.28 when memory and table limits matching moved into
+# validate::limitsFitButSize() and validate::memoryTypeFitsButSize() (P21 Task 3): four covered branches left the file, and its
+# six uncovered ones are now a larger share of fewer (50 of 56). No branch lost its coverage.
+#
+# src/isoline/text/ModuleReader.cpp's branch entry was lowered from 99.04 to 99.03 when FieldReader::readMemory() took the
+# shared memory type reader (P21 Task 4, readMemoryType()): two covered branches left the file, and its five uncovered ones are now
+# a larger share of fewer (514 of 519). No branch lost its coverage.
+#
 # Lowered with P11 Task 23b (the typed layer's direct route), every uncovered line marked: runtime/Calls.cpp's lines
 # from 98.60 to 96.01 and branches from 91.19 to 88.15 (NoHandleOps, the handle operations a direct call never asks
 # for, and the failing sides of directCall()'s and directPlanOf()'s preconditions); canonical/Strings.cpp's lines from
@@ -761,12 +769,13 @@ src/isoline/api/EngineIdentity.hpp                        100.00 -
 src/isoline/api/ExecutionEngines.cpp                      100.00 94.11
 src/isoline/api/Extern.cpp                                100.00 66.66
 src/isoline/api/Extern.hpp                                100.00 -
-src/isoline/api/Imports.cpp                               100.00 90.00
+src/isoline/api/Imports.cpp                               100.00 89.28
 src/isoline/api/Imports.hpp                               100.00 -
 src/isoline/api/Module.cpp                                100.00 91.42
 src/isoline/api/Module.hpp                                100.00 -
 src/isoline/api/Store.cpp                                 100.00 95.23
 src/isoline/api/Store.hpp                                 100.00 100.00
+src/isoline/binary/AtomicAccess.hpp                       100.00 100.00
 src/isoline/binary/BodyUnits.hpp                          100.00 -
 src/isoline/binary/BranchHints.cpp                        100.00 100.00
 src/isoline/binary/BranchHints.hpp                        100.00 -
@@ -1020,6 +1029,8 @@ src/isoline/reference/ReferenceInterpreter.cpp            98.64 94.18
 src/isoline/reference/ReferenceInterpreter.hpp            100.00 -
 src/isoline/reference/Simd.cpp                            100.00 72.72
 src/isoline/runtime/Abrupt.hpp                            100.00 -
+src/isoline/runtime/AtomicAccess.cpp                      100.00 -
+src/isoline/runtime/AtomicAccess.hpp                      100.00 100.00
 src/isoline/runtime/ConstantExpression.cpp                94.73 81.35
 src/isoline/runtime/CountingArena.cpp                     100.00 88.88
 src/isoline/runtime/CountingArena.hpp                     100.00 -
@@ -1042,6 +1053,8 @@ src/isoline/runtime/PollGate.cpp                          100.00 80.00
 src/isoline/runtime/PollGate.hpp                          100.00 81.25
 src/isoline/runtime/RawValue.hpp                          100.00 -
 src/isoline/runtime/Segment.hpp                           97.72 96.42
+src/isoline/runtime/SharedBulk.cpp                        100.00 50.00
+src/isoline/runtime/SharedBulk.hpp                        100.00 100.00
 src/isoline/runtime/StableVector.hpp                      100.00 100.00
 src/isoline/runtime/Store.cpp                             99.68 82.50
 src/isoline/runtime/Store.hpp                             100.00 77.14
@@ -1067,7 +1080,7 @@ src/isoline/text/Keywords.cpp                             100.00 93.75
 src/isoline/text/Lexer.cpp                                100.00 97.02
 src/isoline/text/Lexer.hpp                                100.00 -
 src/isoline/text/LiteralError.hpp                         100.00 -
-src/isoline/text/ModuleReader.cpp                         100.00 99.04
+src/isoline/text/ModuleReader.cpp                         100.00 99.03
 src/isoline/text/ModuleReader.hpp                         100.00 -
 src/isoline/text/ModuleWriter.cpp                         98.70 94.51
 src/isoline/text/ModuleWriter.hpp                         100.00 -
