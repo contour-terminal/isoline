@@ -16,3 +16,7 @@ add_test(NAME determinism-two-processes
                  "-DMODULES=${isolineDeterminismModules}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/CompareRuns.cmake")
 set_tests_properties(determinism-two-processes PROPERTIES LABELS unit)
+# A module it cannot digest ends it with an error that names why.
+add_test(NAME determinism-names-its-refusal COMMAND isoline_determinism "${CMAKE_CURRENT_SOURCE_DIR}/missing.wat")
+set_tests_properties(determinism-names-its-refusal PROPERTIES
+                     LABELS unit PASS_REGULAR_EXPRESSION "missing[.]wat: cannot be read")
