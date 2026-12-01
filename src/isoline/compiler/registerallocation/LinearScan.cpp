@@ -1154,14 +1154,22 @@ namespace
                 return false;
             });
             Require(resume != None);
-            auto cut = std::max(_layout.splitBefore(resume), _children[holder].from);
+            return loopEntryCut(holder, std::max(_layout.splitBefore(resume), _children[holder].from));
+        }
+
+        /// @p cut, a split point of @p holder; or, where that is inside loops the holder is live at the entry
+        /// of and reads or writes nowhere in from their headers up to @p cut, the entry of the outermost of
+        /// them. That is the holder's own start where it begins at such a loop's header (a parameter the loop
+        /// carries through untouched): it then holds no register in the loop at all.
+        [[nodiscard]] uint32_t loopEntryCut(uint32_t holder, uint32_t cut) const
+        {
             auto const& child = _children[holder];
             auto const uses = _facts.uses.of(child.reg);
             for (auto head = _layout.loopHead(_layout.slotOf(cut)); head != None;
                  head = _layout.parentLoopHead(head))
             {
                 auto const entry = _layout.start(head);
-                if (entry <= child.from || entry >= cut)
+                if (entry < child.from || entry >= cut)
                     break;
                 auto const first = std::ranges::lower_bound(uses, entry, {}, &UseSite::position);
                 if (first != uses.end() && first->position < cut)

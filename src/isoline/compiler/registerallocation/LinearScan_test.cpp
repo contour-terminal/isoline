@@ -2163,6 +2163,50 @@ TEST_CASE("LinearScan.slotToSlotMovesGoThroughAFreeRegister")
     });
 }
 
+TEST_CASE("LinearScan.loopParametersALoopDoesNotTouchStayInTheirSlots")
+{
+    // A loop carries a value it neither reads nor writes, and passes two arguments in every iteration,
+    // fixed to g0 and g1, which evict the value the header gave a register. The eviction cuts it at the
+    // loop's entry, which is its own start: rather than taking a register at every back edge and being
+    // stored again before the arguments, the parameter waits in its slot through the loop (base64's decoder
+    // loaded and stored such values in every iteration): no move in the loop touches a slot. The checker
+    // sees the value arrive after the loop.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto const allocation = allocateAndCheck(
+        [&](Builder& b) {
+            auto& f = b.function();
+            auto const entry = f.createBlock(Hotness::Normal);
+            auto const header = f.createBlock(Hotness::Normal);
+            auto const latch = f.createBlock(Hotness::Normal);
+            auto const exit = f.createBlock(Hotness::Normal);
+            auto const initial = b.general();
+            b.constant(entry, initial, 7);
+            auto const carried = b.general();
+            b.jumpWith(entry, header, std::vector<VirtualRegister> { initial });
+            f.setParameters(header, std::vector<VirtualRegister> { carried });
+            auto const first = b.general();
+            auto const second = b.general();
+            b.constant(header, second, 2);
+            b.constant(header, first, 1);
+            b.append(header, FakeOpcode::PassArguments, { use(f, first), use(f, second) });
+            auto const condition = b.general();
+            b.constant(header, condition, 1);
+            b.branch(header, condition, latch, exit);
+            b.jumpWith(latch, header, std::vector<VirtualRegister> { carried });
+            b.ret(exit, carried);
+        },
+        memory,
+        FakeTarget {});
+    auto const& after = allocation.after;
+    auto slotMoves = std::size_t { 0 };
+    for (auto const block: { BlockId { 1 }, BlockId { 2 } })
+        for (auto const instruction: after.instructions(block))
+            for (auto const& move: after.movesBefore(instruction))
+                if (move.from.kind == LocationKind::Slot || move.to.kind == LocationKind::Slot)
+                    ++slotMoves;
+    CHECK(slotMoves == 0);
+}
+
 TEST_CASE("LinearScan.moveCyclesGoThroughAFreeRegister")
 {
     // Two values a loop swaps on its back edge, with a register to spare: the edge's parallel moves are a
