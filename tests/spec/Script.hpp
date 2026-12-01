@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include <isoline/binary/Types.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/text/TextError.hpp>
 
@@ -87,6 +88,11 @@ struct ExpectedValue
         AnyNullRef,      ///< The null reference of any heap.
         Lanes,           ///< A v128 whose float lanes each match their own pattern of lanes.
         Either,          ///< Any one of alternatives.
+        AnyRef,          ///< Any non-null reference but a function's: the script's `(ref)`.
+        AnyEqRef,        ///< Any non-null eqref.
+        AnyI31Ref,       ///< Any non-null i31ref.
+        AnyStructRef,    ///< Any non-null structref.
+        AnyArrayRef,     ///< Any non-null arrayref.
     };
 
     Pattern pattern = Pattern::Exact; ///< How to compare.
@@ -103,6 +109,51 @@ struct ExpectedValue
     /// @return Whether every member is equal.
     [[nodiscard]] bool operator==(ExpectedValue const& other) const;
 };
+
+/// One pattern of a non-null reference result: how a script spells it, and the abstract heap the reference
+/// must belong to (the reference interpreter's RefTypePat).
+struct ReferencePattern
+{
+    ExpectedValue::Pattern pattern; ///< The pattern.
+    std::string_view keyword;       ///< Its list's keyword: `(ref.func)` and so on.
+    binary::AbstractHeapType heap;  ///< The heap a matching reference belongs to.
+};
+
+/// Every pattern of a non-null reference, by heap. The reader reads one by its keyword, the checker spells
+/// one by it and matches it by its heap. Adding one is adding a row.
+constexpr auto ReferencePatterns = std::to_array<ReferencePattern>({
+    { .pattern = ExpectedValue::Pattern::AnyFunctionRef,
+      .keyword = "ref.func",
+      .heap = binary::AbstractHeapType::Func },
+    { .pattern = ExpectedValue::Pattern::AnyExternRef,
+      .keyword = "ref.extern",
+      .heap = binary::AbstractHeapType::Extern },
+    { .pattern = ExpectedValue::Pattern::AnyExceptionRef,
+      .keyword = "ref.exn",
+      .heap = binary::AbstractHeapType::Exn },
+    { .pattern = ExpectedValue::Pattern::AnyRef, .keyword = "ref", .heap = binary::AbstractHeapType::Any },
+    { .pattern = ExpectedValue::Pattern::AnyEqRef,
+      .keyword = "ref.eq",
+      .heap = binary::AbstractHeapType::Eq },
+    { .pattern = ExpectedValue::Pattern::AnyI31Ref,
+      .keyword = "ref.i31",
+      .heap = binary::AbstractHeapType::I31 },
+    { .pattern = ExpectedValue::Pattern::AnyStructRef,
+      .keyword = "ref.struct",
+      .heap = binary::AbstractHeapType::Struct },
+    { .pattern = ExpectedValue::Pattern::AnyArrayRef,
+      .keyword = "ref.array",
+      .heap = binary::AbstractHeapType::Array },
+});
+
+/// The ReferencePatterns row of @p pattern.
+/// @param pattern Any pattern.
+/// @return Its row, or nullptr when it is no pattern of a non-null reference.
+[[nodiscard]] constexpr ReferencePattern const* referencePatternOf(ExpectedValue::Pattern pattern) noexcept
+{
+    auto const found = std::ranges::find(ReferencePatterns, pattern, &ReferencePattern::pattern);
+    return found == ReferencePatterns.end() ? nullptr : &*found;
+}
 
 /// The facts of one LaneShape: how its lane pattern token is spelled and what its lanes are.
 struct LaneFormat

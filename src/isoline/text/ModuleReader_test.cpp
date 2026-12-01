@@ -163,6 +163,43 @@ TEST_CASE("ModuleReader.implicitTypesAppend")
     CHECK(repeated.functions == std::vector<uint32_t> { 0 });
 }
 
+TEST_CASE("ModuleReader.implicitTypesSkipGroupedAndOpenTypes")
+{
+    // Spec §6.6.3: an implicit type use names a final function type without a supertype, alone in its group;
+    // a type of a larger group or an open one is not reused, however its signature reads.
+    using isoline::binary::I32;
+    auto const grouped =
+        readModule("(rec (type (func (param i32))) (type (func (param i32)))) (func (param i32))");
+    CHECK(grouped.types.size() == 3);
+    CHECK(grouped.functions == std::vector<uint32_t> { 2 });
+
+    auto const open = readModule("(type (sub (func (param i32)))) (func (param i32))");
+    CHECK(open.types.size() == 2);
+    CHECK(open.functions == std::vector<uint32_t> { 1 });
+
+    auto const closed = readModule("(type (sub final (func (param i32)))) (func (param i32))");
+    CHECK(closed.types == std::vector { signature({ I32 }) });
+    CHECK(closed.functions == std::vector<uint32_t> { 0 });
+}
+
+TEST_CASE("ModuleReader.typeUseOfAStructType")
+{
+    // A struct type has no parameters: a local's index starts at 0, and no inline signature matches it.
+    // The validator refuses the function (NonFunctionType), not the reader.
+    auto const bare = readModule("(type $s (struct)) (func (type $s) (local $x i32) (local.get $x))");
+    CHECK(bare.functions == std::vector<uint32_t> { 0 });
+    auto const names = namesOf(bare);
+    auto const& locals = names.indirect[static_cast<std::size_t>(NameKind::Local)];
+    REQUIRE(locals.size() == 1);
+    CHECK(locals[0].names == std::vector { NameAssoc { .index = 0, .name = "x" } });
+    auto const validated = isoline::validate::validateModule(bare, FeatureSet::all());
+    REQUIRE_FALSE(validated.has_value());
+    CHECK(validated.error().code == isoline::validate::ValidationErrorCode::NonFunctionType);
+
+    auto const error = readError("(type $s (struct)) (func (type $s) (param i32))");
+    CHECK(error.code == TextErrorCode::InlineFunctionType);
+}
+
 TEST_CASE("ModuleReader.manyImplicitTypesLinear")
 {
     // 100'000 functions with distinct parameter lists: the binary spelling of each one's ordinal, as
@@ -733,6 +770,7 @@ TEST_CASE("ModuleReader.malformedFields")
         { .source = R"wat((func $"\ef"))wat", .code = MalformedUtf8 },
         { .source = R"wat((start $"\ef"))wat", .code = MalformedUtf8 },
         { .source = R"wat((func (param $"\ef" i32)))wat", .code = MalformedUtf8 },
+        { .source = R"wat((type (struct (field $"\ef" i32))))wat", .code = MalformedUtf8 },
         // Types.
         { .source = "(type)", .code = UnexpectedToken },
         { .source = "(type x)", .code = UnknownOperator },
@@ -1181,21 +1219,212 @@ TEST_CASE("ModuleReader.unknownOperator")
     CHECK(readError("(func param)").code == TextErrorCode::UnexpectedToken);
 }
 
-TEST_CASE("ModuleReader.garbageCollectionImmediatesRefusedUntilRead")
+TEST_CASE("ModuleReader.recursionGroupWithNames")
 {
-    // The text format reads GC's immediates from P20 Task 6 on: until then, one instruction of each immediate
-    // kind is refused where its immediate starts. ref.test_null's row, HeapTypeNullable, has no text name:
-    // the text spells it ref.test of a nullable type.
-    for (auto const instruction: { "struct.get",
-                                   "array.new_fixed",
-                                   "array.new_data",
-                                   "array.new_elem",
-                                   "array.copy",
-                                   "ref.test",
-                                   "br_on_cast" })
+    // A recursion group of two types that name each other, then a final sub type of the second and a struct
+    // naming both: rec, sub, final, struct and array types, named and unnamed fields, mut and packed storage.
+    using isoline::binary::concreteRef;
+    using isoline::binary::FieldType;
+    using isoline::binary::Finality;
+    using isoline::binary::Mutability;
+    using isoline::binary::Nullable;
+    using isoline::binary::PackedType;
+    using isoline::binary::RecursionGroup;
+    using isoline::binary::StructType;
+    auto const module = readModule(R"((rec
+            (type $node (struct (field $next (ref null $node)) (field $value i32) (field i8 (mut i16))))
+            (type $list (sub (array (mut (ref null $node))))))
+        (type $leaf (sub final $list (array (mut (ref null $node)))))
+        (type $pair (struct (field $left (ref $leaf)) (field $right (mut (ref $list)))))
+        (rec)
+        (type $empty (sub (struct))))");
+    REQUIRE(module.types.size() == 5);
+    CHECK(module.recursionGroups
+          == std::vector<RecursionGroup> { { .first = 0, .count = 2 },
+                                           { .first = 2, .count = 1 },
+                                           { .first = 3, .count = 1 },
+                                           { .first = 4, .count = 0 },
+                                           { .first = 4, .count = 1 } });
+    auto const field = [](ValueType type, Mutability mutability = Mutability::Const) {
+        return FieldType { .storage = { .value = type }, .mutability = mutability };
+    };
+    auto const packed = [](PackedType type, Mutability mutability = Mutability::Const) {
+        return FieldType { .storage = { .packed = type }, .mutability = mutability };
+    };
+    CHECK(module.types[0]
+          == SubType { .composite = StructType { .fields = { field(concreteRef(0, Nullable::Yes)),
+                                                             field(isoline::binary::I32),
+                                                             packed(PackedType::I8),
+                                                             packed(PackedType::I16, Mutability::Var) } } });
+    auto const listElement = field(concreteRef(0, Nullable::Yes), Mutability::Var);
+    CHECK(module.types[1]
+          == SubType { .finality = Finality::Open,
+                       .composite = isoline::binary::ArrayType { .element = listElement } });
+    CHECK(module.types[2]
+          == SubType { .supertype = 1, .composite = isoline::binary::ArrayType { .element = listElement } });
+    CHECK(module.types[3]
+          == SubType { .composite = StructType {
+                           .fields = { field(concreteRef(2, Nullable::No)),
+                                       field(concreteRef(1, Nullable::No), Mutability::Var) } } });
+    CHECK(module.types[4] == SubType { .finality = Finality::Open, .composite = StructType {} });
+
+    auto const names = namesOf(module);
+    CHECK(namesOf(names, NameKind::Type)
+          == std::vector { NameAssoc { .index = 0, .name = "node" },
+                           NameAssoc { .index = 1, .name = "list" },
+                           NameAssoc { .index = 2, .name = "leaf" },
+                           NameAssoc { .index = 3, .name = "pair" },
+                           NameAssoc { .index = 4, .name = "empty" } });
+    auto const& fields = names.indirect[static_cast<std::size_t>(NameKind::Field)];
+    REQUIRE(fields.size() == 2);
+    CHECK(fields[0].index == 0);
+    CHECK(fields[0].names
+          == std::vector { NameAssoc { .index = 0, .name = "next" },
+                           NameAssoc { .index = 1, .name = "value" } });
+    CHECK(fields[1].index == 3);
+    CHECK(fields[1].names
+          == std::vector { NameAssoc { .index = 0, .name = "left" },
+                           NameAssoc { .index = 1, .name = "right" } });
+
+    // A function type in a group of its own is what an inline type use finds; not one in a larger group,
+    // not an open one, and not one with a supertype.
+    auto const implicit = readModule(R"((rec (type (func)) (type (struct)))
+        (type (sub (func)))
+        (type (sub final 1 (func)))
+        (func))");
+    CHECK(implicit.types.size() == 5);
+    CHECK(implicit.code[0].typeIndex == 4);
+    CHECK(readModule("(type (struct)) (type (func)) (func)").code[0].typeIndex == 1);
+
+    // Field names are per type, and unique within one; a type identifier is unique across groups.
+    CHECK(readModule("(type (struct (field $x i32))) (type (struct (field $x i64)))").types.size() == 2);
+    CHECK(readError("(type (struct (field $x i32) (field $x i64)))").code
+          == TextErrorCode::DuplicateIdentifier);
+    CHECK(readError("(rec (type $t (struct))) (type $t (struct))").code
+          == TextErrorCode::DuplicateIdentifier);
+}
+
+TEST_CASE("ModuleReader.malformedGcTypesRefused")
+{
+    // Every way a GC type definition, or a GC instruction's immediates, can be malformed is refused where
+    // it is read, inside a recursion group as outside one.
+    auto const sources = std::to_array<std::string_view>({
+        "(rec (type $a (struct)) (func))",
+        "(rec (type $a (struct)) 1)",
+        "(type $a (struct)) (rec (type $a (struct)))",
+        "(rec (type (struct (field i33))))",
+        "(type (sub $missing (struct)))",
+        "(type (sub))",
+        "(type (sub (struct (field i33))))",
+        "(type (array))",
+        "(type (array i33))",
+        "(type (struct (param i32)))",
+        "(type (struct 1))",
+        "(type (struct (field $x)))",
+        "(type (struct (field $x i33)))",
+        "(type (struct (field $x i32 i64)))",
+        "(type (struct (field i32 i33)))",
+        "(type (struct (field (mut))))",
+        "(type (struct (field (mut i33))))",
+        "(func array.new_fixed)",
+        "(func br_on_cast)",
+    });
+    for (auto const source: sources)
+        readError(source);
+
+    // More than one supertype reads, each kept; the validator refuses it.
+    auto const twice = readModule("(type $a (sub (struct))) (type (sub $a $a (struct)))");
+    REQUIRE(twice.types.size() == 2);
+    CHECK(twice.types[1].supertype == 0U);
+    CHECK(twice.types[1].furtherSupertypes == std::vector<uint32_t> { 0 });
+}
+
+TEST_CASE("ModuleReader.fieldIdentifiersResolve")
+{
+    // A field identifier names a field of the struct type before it: the same name may stand for another
+    // field of another type.
+    auto const module = readModule(R"((type $point (struct (field $x i32) (field $y (mut i32))))
+        (type $other (struct (field $y (mut i32)) (field $x i32)))
+        (func (param (ref $point) (ref $other))
+            (drop (struct.get $point $x (local.get 0)))
+            (drop (struct.get $other $x (local.get 1)))
+            (struct.set $point $y (local.get 0) (i32.const 1))
+            (struct.set $other $y (local.get 1) (i32.const 1))
+            (drop (struct.get 1 0 (local.get 1)))))");
+    auto const& body = module.code[0].body;
+    auto const fields = [&](std::size_t index) {
+        return fieldsOf(body[index]);
+    };
+    CHECK(fields(1) == Fields { .opcode = Opcode::StructGet, .a = 0, .b = 0 });
+    CHECK(fields(4) == Fields { .opcode = Opcode::StructGet, .a = 1, .b = 1 });
+    CHECK(fields(8) == Fields { .opcode = Opcode::StructSet, .a = 0, .b = 1 });
+    CHECK(fields(11) == Fields { .opcode = Opcode::StructSet, .a = 1, .b = 0 });
+    CHECK(fields(13) == Fields { .opcode = Opcode::StructGet, .a = 1, .b = 0 });
+
+    // A field the type does not name is unknown; a type that is no struct names no field.
+    auto const unknown =
+        readError(R"((type $point (struct (field $x i32))) (type $other (struct (field $z i32)))
+        (func (param (ref $point)) (drop (struct.get $point $z (local.get 0)))))");
+    CHECK(unknown.code == TextErrorCode::UnknownIdentifier);
+    CHECK(readError("(type $a (array i32)) (func (drop (struct.get $a $x (unreachable))))").code
+          == TextErrorCode::UnknownIdentifier);
+    CHECK(readError("(func (drop (struct.get $none $x (unreachable))))").code
+          == TextErrorCode::UnknownIdentifier);
+    CHECK(readError("(type $p (struct)) (func (drop (struct.get $p)))").code
+          == TextErrorCode::UnexpectedToken);
+}
+
+TEST_CASE("ModuleReader.brOnCastText")
+{
+    // br_on_cast and br_on_cast_fail take a label and two reference types, the source's nullability and the
+    // target's going to the flags; ref.test and ref.cast of a nullable type read as their null forms.
+    using isoline::binary::concreteRef;
+    using isoline::binary::Nullable;
+    auto const anyRef = ValueType { .kind = isoline::binary::ValueKind::Ref,
+                                    .nullable = Nullable::Yes,
+                                    .heap = { .kind = AbstractHeapType::Any } };
+    auto const module = readModule(R"((type $s (struct))
+        (func (param anyref) (result anyref)
+            (block $out (result anyref)
+                (br_on_cast $out anyref (ref $s) (local.get 0))
+                (br_on_cast_fail 0 (ref null any) (ref null $s))
+                (drop (ref.test (ref null $s)))
+                (ref.test (ref $s) (local.get 0))
+                (drop)
+                (drop (ref.cast (ref null $s) (local.get 0)))
+                (ref.cast structref (local.get 0)))))");
+    auto const& body = module.code[0].body;
+    auto const cast = body[2];
+    CHECK(cast.opcode == Opcode::BrOnCast);
+    CHECK(cast.a == 0);
+    CHECK(cast.castSource() == anyRef);
+    CHECK(cast.type == concreteRef(0, Nullable::No));
+    auto const fail = body[3];
+    CHECK(fail.opcode == Opcode::BrOnCastFail);
+    CHECK(fail.a == 0);
+    CHECK(fail.castSource() == anyRef);
+    CHECK(fail.type == concreteRef(0, Nullable::Yes));
+    CHECK(fieldsOf(body[4])
+          == Fields { .opcode = Opcode::RefTestNull, .type = concreteRef(0, Nullable::Yes) });
+    CHECK(fieldsOf(body[7]) == Fields { .opcode = Opcode::RefTest, .type = concreteRef(0, Nullable::No) });
+    CHECK(fieldsOf(body[10])
+          == Fields { .opcode = Opcode::RefCastNull, .type = concreteRef(0, Nullable::Yes) });
+    // ref.cast structref is ref.cast (ref null struct): its null form.
+    CHECK(fieldsOf(body[13])
+          == Fields { .opcode = Opcode::RefCastNull,
+                      .type = ValueType { .kind = isoline::binary::ValueKind::Ref,
+                                          .nullable = Nullable::Yes,
+                                          .heap = { .kind = AbstractHeapType::Struct } } });
+
+    // Both types are required, and each is a reference type.
+    for (auto const source: { "(func (block (br_on_cast 0 anyref)))",
+                              "(func (block (br_on_cast 0)))",
+                              "(func (block (br_on_cast 0 i32 anyref)))",
+                              "(func (ref.test))",
+                              "(func (ref.cast i32))" })
     {
-        CAPTURE(instruction);
-        CHECK(readError(std::format("(func {} 0 0)", instruction)).code == TextErrorCode::UnexpectedToken);
+        CAPTURE(source);
+        CHECK(readError(source).code == TextErrorCode::UnexpectedToken);
     }
 }
 
@@ -1862,6 +2091,21 @@ constexpr auto FixtureValueTypes = std::to_array<ValueTypeText>({
     { .type = isoline::binary::ExnRef, .text = "exnref" },
     { .type = isoline::binary::NonNullFuncRef, .text = "(ref func)" },
     { .type = isoline::binary::testing::RefNullType0, .text = "(ref null 0)" },
+    { .type = isoline::binary::testing::nullableReference(AbstractHeapType::Any), .text = "anyref" },
+    { .type = isoline::binary::testing::nullableReference(AbstractHeapType::Eq), .text = "eqref" },
+    { .type = isoline::binary::testing::nullableReference(AbstractHeapType::I31), .text = "i31ref" },
+    { .type = isoline::binary::testing::nullableReference(AbstractHeapType::Array), .text = "arrayref" },
+    { .type = ValueType { .kind = isoline::binary::ValueKind::Ref,
+                          .nullable = isoline::binary::Nullable::No,
+                          .heap = { .kind = AbstractHeapType::I31 } },
+      .text = "(ref i31)" },
+    { .type = isoline::binary::concreteRef(2, isoline::binary::Nullable::No), .text = "(ref 2)" },
+    { .type = isoline::binary::concreteRef(2, isoline::binary::Nullable::Yes), .text = "(ref null 2)" },
+    { .type = isoline::binary::concreteRef(3, isoline::binary::Nullable::No), .text = "(ref 3)" },
+    { .type = isoline::binary::concreteRef(3, isoline::binary::Nullable::Yes), .text = "(ref null 3)" },
+    { .type = isoline::binary::concreteRef(4, isoline::binary::Nullable::No), .text = "(ref 4)" },
+    { .type = isoline::binary::concreteRef(4, isoline::binary::Nullable::Yes), .text = "(ref null 4)" },
+    { .type = isoline::binary::concreteRef(5, isoline::binary::Nullable::Yes), .text = "(ref null 5)" },
 });
 
 /// The text of @p types, each after a space; a type no FixtureValueTypes row names fails the test.
@@ -1916,7 +2160,7 @@ std::string_view immediateText(isoline::binary::ImmediateKind kind)
         case MemoryInit:
         case DataIndex:
         case HeapType:
-        // GC's, whose rows the text format reads from P20 Task 6 on.
+        // GC's: every row of these has a SpecialBodies row naming the context's GC types.
         case TypeField:
         case TypeLength:
         case TypeData:
@@ -1987,6 +2231,43 @@ constexpr auto SpecialBodies = std::to_array<SpecialBody>({
     { .opcode = Opcode::RefAsNonNull, .body = "(ref.as_non_null (local.get 0))" },
     { .opcode = Opcode::BrOnNull, .body = "(block (br_on_null 0 (local.get 0)) (drop))" },
     { .opcode = Opcode::BrOnNonNull, .body = "(br_on_non_null 0 (local.get 0)) unreachable" },
+    // GC's, against the context's struct type 2 and array types 3 (i32), 4 (funcref) and 5 (i8).
+    { .opcode = Opcode::RefEq, .body = "(ref.eq (local.get 0) (local.get 1))" },
+    { .opcode = Opcode::StructNew, .body = "(struct.new 2 (local.get 0) (local.get 1))" },
+    { .opcode = Opcode::StructNewDefault, .body = "struct.new_default 2" },
+    { .opcode = Opcode::StructGet, .body = "(struct.get 2 0 (local.get 0))" },
+    { .opcode = Opcode::StructGetS, .body = "(struct.get_s 2 1 (local.get 0))" },
+    { .opcode = Opcode::StructGetU, .body = "(struct.get_u 2 1 (local.get 0))" },
+    { .opcode = Opcode::StructSet, .body = "(struct.set 2 0 (local.get 0) (local.get 1))" },
+    { .opcode = Opcode::ArrayNew, .body = "(array.new 3 (local.get 0) (local.get 1))" },
+    { .opcode = Opcode::ArrayNewDefault, .body = "(array.new_default 3 (local.get 0))" },
+    { .opcode = Opcode::ArrayNewFixed, .body = "(array.new_fixed 3 2 (local.get 0) (local.get 1))" },
+    { .opcode = Opcode::ArrayNewData, .body = "(array.new_data 3 0 (local.get 0) (local.get 1))" },
+    { .opcode = Opcode::ArrayNewElem, .body = "(array.new_elem 4 0 (local.get 0) (local.get 1))" },
+    { .opcode = Opcode::ArrayGet, .body = "(array.get 3 (local.get 0) (local.get 1))" },
+    { .opcode = Opcode::ArrayGetS, .body = "(array.get_s 5 (local.get 0) (local.get 1))" },
+    { .opcode = Opcode::ArrayGetU, .body = "(array.get_u 5 (local.get 0) (local.get 1))" },
+    { .opcode = Opcode::ArraySet, .body = "(array.set 3 (local.get 0) (local.get 1) (local.get 2))" },
+    { .opcode = Opcode::ArrayLen, .body = "(array.len (local.get 0))" },
+    { .opcode = Opcode::ArrayFill,
+      .body = "(array.fill 3 (local.get 0) (local.get 1) (local.get 2) (local.get 3))" },
+    { .opcode = Opcode::ArrayCopy,
+      .body = "(array.copy 3 3 (local.get 0) (local.get 1) (local.get 2) (local.get 3) (local.get 4))" },
+    { .opcode = Opcode::ArrayInitData,
+      .body = "(array.init_data 3 0 (local.get 0) (local.get 1) (local.get 2) (local.get 3))" },
+    { .opcode = Opcode::ArrayInitElem,
+      .body = "(array.init_elem 4 0 (local.get 0) (local.get 1) (local.get 2) (local.get 3))" },
+    { .opcode = Opcode::RefTest, .body = "(ref.test (ref 2) (local.get 0))" },
+    { .opcode = Opcode::RefTestNull, .body = "(ref.test (ref null 2) (local.get 0))" },
+    { .opcode = Opcode::RefCast, .body = "(ref.cast (ref 2) (local.get 0))" },
+    { .opcode = Opcode::RefCastNull, .body = "(ref.cast (ref null 2) (local.get 0))" },
+    { .opcode = Opcode::BrOnCast, .body = "(br_on_cast 0 anyref (ref 2) (local.get 0))" },
+    { .opcode = Opcode::BrOnCastFail, .body = "(br_on_cast_fail 0 anyref (ref 2) (local.get 0))" },
+    { .opcode = Opcode::AnyConvertExtern, .body = "(any.convert_extern (local.get 0))" },
+    { .opcode = Opcode::ExternConvertAny, .body = "(extern.convert_any (local.get 0))" },
+    { .opcode = Opcode::RefI31, .body = "(ref.i31 (local.get 0))" },
+    { .opcode = Opcode::I31GetS, .body = "(i31.get_s (local.get 0))" },
+    { .opcode = Opcode::I31GetU, .body = "(i31.get_u (local.get 0))" },
 });
 
 /// The text body of @p row's fixture: its SpecialBodies row, or else the instruction folded over its
@@ -2007,11 +2288,19 @@ std::string bodyTextOf(isoline::binary::OpcodeInfo const& row,
 /// test, function 1 of type 1, whose body is @p body.
 std::string moduleTextOf(isoline::binary::testing::OpcodeRowFixture const& fixture, std::string_view body)
 {
-    return std::format("(type (func)) (type (func (param{}) (result{}))) (func (type 0)) (func (type 1) {})"
+    // A GC row's context adds its types after the function under test's, as moduleOf() does.
+    auto const garbageCollectionTypes =
+        isoline::binary::testing::isGarbageCollectionRow(fixture.opcode)
+            ? std::
+                  string_view { " (type (struct (field (mut i32)) (field (mut i8)))) (type (array (mut i32)))"
+                                " (type (array (mut funcref))) (type (array (mut i8)))" }
+            : std::string_view {};
+    return std::format("(type (func)) (type (func (param{}) (result{}))){} (func (type 0)) (func (type 1) {})"
                        " (table 1 funcref) (memory 1) (global (mut i32) (i32.const 0)) (tag (type 0))"
                        " (elem func 0) (data \"\")",
                        textOf(fixture.params),
                        textOf(fixture.results),
+                       garbageCollectionTypes,
                        body);
 }
 
@@ -2027,9 +2316,6 @@ TEST_CASE("ModuleReader.everyOpcodeRowRoundTrips")
     for (auto const index: std::views::iota(std::size_t { 0 }, OpcodeTable.size()))
     {
         auto const& row = OpcodeTable[index];
-        // The text format reads GC's types and immediates from P20 Task 6 on.
-        if (isoline::binary::testing::isGarbageCollectionRow(row.opcode))
-            continue;
         auto const fixture = isoline::binary::testing::fixtureOf(row);
         auto const source = moduleTextOf(fixture, bodyTextOf(row, fixture));
         INFO(source);

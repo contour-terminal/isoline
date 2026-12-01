@@ -19,9 +19,10 @@ namespace isoline::text
 /// The index is ordered, not hashed: a source chooses its types, so a hash of them could be collided on
 /// purpose into a scan per use (as binary/TypeCanon.cpp orders its types for the same reason).
 ///
-/// It refers to the module's type list, which it appends to, each type a final function type in a
-/// recursion group of its own; the module must outlive it, and its types and recursion groups change
-/// through it only.
+/// It refers to the module's type list, which it appends to: explicit recursion groups of any types, and
+/// implicit types, each a final function type in a recursion group of its own. Only such a type is what an
+/// implicit type may be: a type of a larger group, an open one, or one with a supertype never is. The module
+/// must outlive it, and its types and recursion groups change through it only.
 class FunctionTypes
 {
   public:
@@ -35,10 +36,17 @@ class FunctionTypes
     FunctionTypes& operator=(FunctionTypes&&) = delete;
     ~FunctionTypes() = default;
 
-    /// Appends an explicit type, which is a type of its own even when it repeats an earlier one.
+    /// Appends an explicit function type in a recursion group of its own, a type of its own even when it
+    /// repeats an earlier one.
     /// @param type The type.
     /// @return Its index.
     uint32_t define(binary::FuncType type);
+
+    /// Appends an explicit recursion group, each of its types a type of its own even when it repeats an
+    /// earlier one.
+    /// @param group The group's types, in order; it may be empty.
+    /// @return The index of its first type.
+    uint32_t defineGroup(std::vector<binary::SubType> group);
 
     /// The index of an implicit type: the first type identical to @p type, appended when there is none.
     /// @param type The type.

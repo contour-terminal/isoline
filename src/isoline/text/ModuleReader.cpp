@@ -102,6 +102,10 @@ namespace
           .bind = &FieldReader::bindNamed,
           .define = &FieldReader::defineType,
           .read = &FieldReader::skip },
+        { .keyword = "rec",
+          .bind = &FieldReader::bindRecursionGroup,
+          .define = &FieldReader::defineRecursionGroup,
+          .read = &FieldReader::skip },
         { .keyword = "import",
           .bind = &FieldReader::bindImport,
           .define = &FieldReader::skip,
@@ -491,6 +495,22 @@ Outcome FieldReader::bindNamed(NodeId field)
     });
 }
 
+Outcome FieldReader::bindRecursionGroup(NodeId field)
+{
+    // Each `(type …)` of the group binds its identifier, as a type field does; anything else is left to
+    // phase 2, which reports it.
+    auto cursor = bodyOf(field);
+    while (!cursor.atEnd())
+    {
+        auto const child = cursor.take();
+        if (!isListOf(child, "type"))
+            continue;
+        if (auto const bound = bindNamed(child); !bound)
+            return bound;
+    }
+    return {};
+}
+
 Outcome FieldReader::bindTable(NodeId field)
 {
     // A table with an inline `(elem …)` defines an element segment too, after the table.
@@ -572,25 +592,146 @@ Outcome FieldReader::bindImport(NodeId field)
 
 Outcome FieldReader::defineType(NodeId field)
 {
+    // A type outside `(rec …)` is a recursion group of its own.
+    auto const index = static_cast<uint32_t>(_module.types.size());
+    return readTypeDefinition(field, index).transform([&](binary::SubType type) {
+        _types.defineGroup(std::vector { std::move(type) });
+    });
+}
+
+Outcome FieldReader::defineRecursionGroup(NodeId field)
+{
+    auto const first = static_cast<uint32_t>(_module.types.size());
+    auto group = std::vector<binary::SubType> {};
+    auto cursor = bodyOf(field);
+    while (!cursor.atEnd())
+    {
+        auto const child = cursor.take();
+        if (!isListOf(child, "type"))
+            return std::unexpected { isList(child) ? unexpectedHead(child) : unexpected(child) };
+        auto type = readTypeDefinition(child, first + static_cast<uint32_t>(group.size()));
+        if (!type)
+            return std::unexpected { std::move(type.error()) };
+        group.push_back(std::move(*type));
+    }
+    _types.defineGroup(std::move(group));
+    return {};
+}
+
+std::expected<binary::SubType, TextError> FieldReader::readTypeDefinition(NodeId field, uint32_t index)
+{
     auto cursor = bodyOf(field);
     skipIdentifier(cursor);
     auto const definition = required(cursor);
     if (!definition)
         return std::unexpected { definition.error() };
-    if (!isListOf(*definition, "func"))
-        return std::unexpected { isList(*definition) ? unexpectedHead(*definition)
-                                                     : unexpected(*definition) };
-    auto inner = bodyOf(*definition);
+    auto type = readSubType(*definition, index);
+    if (!type)
+        return type;
+    return expectEnd(cursor).transform([&] { return std::move(*type); });
+}
+
+std::expected<binary::SubType, TextError> FieldReader::readSubType(NodeId node, uint32_t index)
+{
+    // `(sub final? x* comptype)`, or a composite type alone: final, without a supertype.
+    if (!isListOf(node, "sub"))
+        return readCompositeType(node, index).transform([](binary::CompositeType composite) {
+            return binary::SubType { .composite = std::move(composite) };
+        });
+    auto cursor = bodyOf(node);
+    auto type = binary::SubType { .finality = binary::Finality::Open };
+    if (isKeyword(cursor.peek(), "final"))
+    {
+        cursor.take();
+        type.finality = binary::Finality::Final;
+    }
+    // Every supertype is kept, so that the validator refuses more than one, as the reference does.
+    while (isIndex(cursor.peek()))
+    {
+        auto const supertype = lookup(IndexSpace::Type, cursor.take());
+        if (!supertype)
+            return std::unexpected { supertype.error() };
+        if (type.supertype)
+            type.furtherSupertypes.push_back(*supertype);
+        else
+            type.supertype = *supertype;
+    }
+    auto const compositeNode = required(cursor);
+    if (!compositeNode)
+        return std::unexpected { compositeNode.error() };
+    auto composite = readCompositeType(*compositeNode, index);
+    if (!composite)
+        return std::unexpected { std::move(composite.error()) };
+    type.composite = std::move(*composite);
+    return expectEnd(cursor).transform([&] { return std::move(type); });
+}
+
+std::expected<binary::CompositeType, TextError> FieldReader::readCompositeType(NodeId node, uint32_t index)
+{
+    auto cursor = bodyOf(node);
+    if (isListOf(node, "struct"))
+        return readStructType(cursor, index).transform([](binary::StructType structure) {
+            return binary::CompositeType { std::move(structure) };
+        });
+    if (isListOf(node, "array"))
+    {
+        auto const elementNode = required(cursor);
+        if (!elementNode)
+            return std::unexpected { elementNode.error() };
+        auto const element = readFieldType(*elementNode);
+        if (!element)
+            return std::unexpected { element.error() };
+        return expectEnd(cursor).transform(
+            [&] { return binary::CompositeType { binary::ArrayType { .element = *element } }; });
+    }
+    if (!isListOf(node, "func"))
+        return std::unexpected { isList(node) ? unexpectedHead(node) : unexpected(node) };
     auto use = TypeUse {};
-    if (auto const signature = readSignature(inner, use, ParamNames::Allowed); !signature)
-        return signature;
-    if (auto const end = expectEndAfterLists(inner); !end)
-        return end;
-    if (auto const end = expectEnd(cursor); !end)
-        return end;
-    auto const index = _types.define(std::move(use.inlineType));
+    if (auto const signature = readSignature(cursor, use, ParamNames::Allowed); !signature)
+        return std::unexpected { signature.error() };
+    if (auto const end = expectEndAfterLists(cursor); !end)
+        return std::unexpected { end.error() };
     addParamNames(NameKind::Parameter, index, use.paramNames);
-    return {};
+    return binary::CompositeType { std::move(use.inlineType) };
+}
+
+std::expected<binary::StructType, TextError> FieldReader::readStructType(Cursor& cursor, uint32_t index)
+{
+    // `(field $id fieldtype)` binds one field, `(field fieldtype*)` any number without names.
+    auto structure = binary::StructType {};
+    while (!cursor.atEnd())
+    {
+        auto const list = cursor.take();
+        if (!isListOf(list, "field"))
+            return std::unexpected { isList(list) ? unexpectedHead(list) : unexpected(list) };
+        auto inner = bodyOf(list);
+        auto const identifier = isAtom(inner.peek(), TokenKind::Identifier) ? inner.take() : NoNode;
+        if (identifier != NoNode)
+        {
+            if (auto const bound =
+                    bindField(index, identifier, static_cast<uint32_t>(structure.fields.size()));
+                !bound)
+                return std::unexpected { bound.error() };
+            auto const typeNode = required(inner);
+            if (!typeNode)
+                return std::unexpected { typeNode.error() };
+            auto const field = readFieldType(*typeNode);
+            if (!field)
+                return std::unexpected { field.error() };
+            structure.fields.push_back(*field);
+            if (auto const end = expectEnd(inner); !end)
+                return std::unexpected { end.error() };
+            continue;
+        }
+        while (!inner.atEnd())
+        {
+            auto const field = readFieldType(inner.take());
+            if (!field)
+                return std::unexpected { field.error() };
+            structure.fields.push_back(*field);
+        }
+    }
+    return structure;
 }
 
 // ---------------------------------------------------------------------------------------------

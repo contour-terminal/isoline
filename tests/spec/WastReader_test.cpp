@@ -312,6 +312,37 @@ TEST_CASE("WastReader.referenceValues")
                            pattern(Pattern::AnyExceptionRef) });
 }
 
+TEST_CASE("WastReader.garbageCollectionValues")
+{
+    // The pinned suite's GC script values: the null of every GC heap and a host reference as arguments, and
+    // the patterns of a non-null reference by its heap as results. A pattern is no argument.
+    using isoline::binary::AbstractHeapType;
+    auto const nullOf = [](AbstractHeapType heap) {
+        return Ref { .kind = RefKind::Null, .heap = { .kind = heap }, .address = 0 };
+    };
+    CHECK(argumentsOf("(ref.null any) (ref.null none) (ref.null eq) (ref.null i31) (ref.null struct) "
+                      "(ref.null array) (ref.host 5)")
+          == std::vector<Value> {
+              nullOf(AbstractHeapType::Any),
+              nullOf(AbstractHeapType::None),
+              nullOf(AbstractHeapType::Eq),
+              nullOf(AbstractHeapType::I31),
+              nullOf(AbstractHeapType::Struct),
+              nullOf(AbstractHeapType::Array),
+              Ref { .kind = RefKind::Extern, .heap = { .kind = AbstractHeapType::Any }, .address = 5 } });
+    CHECK(expectedOf("(ref) (ref.eq) (ref.i31) (ref.struct) (ref.array) (ref.host 2)")
+          == std::vector { pattern(Pattern::AnyRef),
+                           pattern(Pattern::AnyEqRef),
+                           pattern(Pattern::AnyI31Ref),
+                           pattern(Pattern::AnyStructRef),
+                           pattern(Pattern::AnyArrayRef),
+                           exactly(Ref { .kind = RefKind::Extern,
+                                         .heap = { .kind = AbstractHeapType::Any },
+                                         .address = 2 }) });
+    CHECK_FALSE(parseWast("(invoke \"f\" (ref.struct))", TextLimits {}).has_value());
+    CHECK_FALSE(parseWast("(invoke \"f\" (ref.host))", TextLimits {}).has_value());
+}
+
 TEST_CASE("WastReader.either")
 {
     auto const expected = expectedOf("(either (i32.const 1) (f32.const nan:canonical))");
@@ -473,12 +504,15 @@ TEST_CASE("WastReader.refusesMalformedScripts")
              { .script = "(assert_return (get \"g\" (i32.const 1)))",
                .line = 1,
                .message = "expected ')' in 'get'" },
-             { .script = "(assert_return (invoke \"f\") (ref.i31))",
+             { .script = "(assert_return (invoke \"f\") (ref.i31 1))",
                .line = 1,
-               .message = "expected a value" },
-             { .script = "(assert_return (invoke \"f\") (ref.host 1))",
+               .message = "expected ')' in 'ref.i31', got '1'" },
+             { .script = "(assert_return (invoke \"f\") (ref.host))",
                .line = 1,
-               .message = "expected a value" },
+               .message = "expected a number in 'ref.host'" },
+             { .script = "(invoke \"f\" (ref.null func1))",
+               .line = 1,
+               .message = "expected a heap type in 'ref.null', got 'func1'" },
              { .script = "(assert_return (invoke \"f\") 7)", .line = 1, .message = "expected a value" },
              { .script = "(assert_trap (invoke \"f\"))", .line = 1, .message = "expected a string" },
              { .script = R"((assert_exhaustion (get "f") "m" "n"))", .line = 1, .message = "expected ')'" },
@@ -605,9 +639,6 @@ TEST_CASE("WastReader.refusesMalformedScripts")
              { .script = "(invoke \"f\" (ref.null))",
                .line = 1,
                .message = "a pattern is no argument: '(ref.null)'" },
-             { .script = "(invoke \"f\" (ref.null any))",
-               .line = 1,
-               .message = "expected a heap type of func, extern or exn" },
              { .script = "(invoke \"f\" (ref.null $t))", .line = 1, .message = "expected a heap type" },
              { .script = "(invoke \"f\" (ref.null func extern))",
                .line = 1,

@@ -29,6 +29,7 @@
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/binary/testing/ModuleEquality.hpp>
 #include <isoline/binary/testing/OpcodeRowModules.hpp>
 #include <isoline/text/Instructions.hpp>
 #include <isoline/text/Lexer.hpp>
@@ -37,6 +38,7 @@
 #include <isoline/text/TextError.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
+#include <isoline/text/testing/ReadModule.hpp>
 
 using isoline::FeatureSet;
 using isoline::binary::BranchHintSectionName;
@@ -283,9 +285,6 @@ TEST_CASE("ModuleWriter.roundTripsSpecCorpus")
         auto const module = decodeModule(bytes, features());
         if (!module)
             return;
-        // A module of GC's, which decodes only with it: the text format reads those from P20 Task 6 on.
-        if (!decodeModule(bytes, features().without(isoline::Feature::GarbageCollection)))
-            return;
         ++checked;
         countNormalizations(*module, seen);
         checkCanonicalRoundTrip(bytes);
@@ -313,15 +312,47 @@ TEST_CASE("ModuleWriter.roundTripsEveryOpcodeRow")
     for (auto const& row: isoline::binary::OpcodeTable)
     {
         INFO(row.text);
-        auto const bytes = moduleOf(fixtureOf(row)).build();
-        // The text format reads GC's types and immediates from P20 Task 6 on: written, not read back.
-        if (isGarbageCollectionRow(row.opcode))
-        {
-            CHECK(written(decoded(bytes)).contains(isoline::text::textName(row.opcode)));
-            continue;
-        }
-        checkCanonicalRoundTrip(bytes);
+        checkCanonicalRoundTrip(moduleOf(fixtureOf(row)).build());
     }
+}
+
+TEST_CASE("ModuleWriter.roundTripsEveryGcRow")
+{
+    // Every GC row, written and read back, is the module it was written from, and so is a module of every
+    // GC type form whose types and fields are named: write -> read -> equal module.
+    auto const roundTrips = [](Module const& module) {
+        auto const text = written(module);
+        INFO(text);
+        auto const again = isoline::text::testing::readModuleText(text, TextLimits {});
+        if (!again)
+            INFO(isoline::text::specMessage(again.error()));
+        REQUIRE(again.has_value());
+        CHECK(isoline::binary::testing::sameModule(module, *again));
+        CHECK(written(*again) == text);
+    };
+    for (auto const& row: isoline::binary::OpcodeTable)
+    {
+        if (!isGarbageCollectionRow(row.opcode))
+            continue;
+        INFO(row.text);
+        roundTrips(decoded(moduleOf(fixtureOf(row)).build()));
+    }
+    auto const named = compiled(R"((module
+        (rec
+            (type $node (struct (field $next (ref null $node)) (field $value (mut i32)) (field i8 (mut i16))))
+            (type $list (sub (array (mut (ref null $node))))))
+        (type $leaf (sub final $list (array (mut (ref null $node)))))
+        (type $empty (sub (struct)))
+        (type $child (sub $empty (struct (field $only f64))))
+        (rec)
+        (func (param (ref $node)) (result i32)
+            (struct.get $node $value (local.get 0)))))");
+    auto const module = decoded(named);
+    auto const text = written(module);
+    CHECK(text.contains("(field $next (ref null 0))"));
+    CHECK(text.contains("(field $only f64)"));
+    roundTrips(module);
+    checkCanonicalRoundTrip(named);
 }
 
 TEST_CASE("ModuleWriter.indentationIsCapped")
@@ -801,8 +832,8 @@ TEST_CASE("ModuleWriter.unnameableEntitiesKeepTheNameSectionRaw")
         { "a parameter of no type", named(oneFunction({}), indirect(NameKind::Parameter, 3)) },
         { "a parameter of no tag", named(oneFunction({}), indirect(NameKind::TagParameter, 0)) },
         { "a parameter of an imported tag", named(withImportedTag, indirect(NameKind::TagParameter, 0)) },
-        { "a field, which the reader names from P20 Task 6 on",
-          named(oneFunction({}), indirect(NameKind::Field, 0)) },
+        { "a field of a type that is no struct", named(oneFunction({}), indirect(NameKind::Field, 0)) },
+        { "a field of no type", named(oneFunction({}), indirect(NameKind::Field, 3)) },
     });
     for (auto const& entry: cases)
     {

@@ -244,10 +244,38 @@ Outcome FieldReader::bindLocal(LocalScope& scope, NodeId identifier, uint32_t in
     return {};
 }
 
+Outcome FieldReader::bindField(uint32_t type, NodeId identifier, uint32_t field)
+{
+    auto name = identifierOf(identifier);
+    if (!name)
+        return std::unexpected { std::move(name.error()) };
+    if (!_fieldSymbols[type].try_emplace(*name, field).second)
+        return std::unexpected { TextError { TextErrorCode::DuplicateIdentifier,
+                                             _tree.positionOf(identifier),
+                                             std::string { rowOf(IndexSpace::Field).category } + ' '
+                                                 + printedIdentifier(*name) } };
+    // A type's fields are read in order, so its names go to one map, the last one when it is its type's.
+    auto& maps = _names.indirect[std::to_underlying(binary::NameKind::Field)];
+    if (maps.empty() || maps.back().index != type)
+        maps.push_back(binary::IndirectNameMap { .index = type, .names = {} });
+    maps.back().names.push_back(NameAssoc { .index = field, .name = std::move(*name) });
+    return {};
+}
+
 std::expected<uint32_t, TextError> FieldReader::lookup(IndexSpace space, NodeId node) const
 {
     Require(std::to_underlying(space) < ModuleSpaceCount);
     return lookup(_symbols[std::to_underlying(space)], space, node);
+}
+
+std::expected<uint32_t, TextError> FieldReader::lookupField(uint32_t type, NodeId node) const
+{
+    // A type that binds no field identifier looks its fields up in an empty space: a number reads, an
+    // identifier is unknown.
+    auto const found = _fieldSymbols.find(type);
+    if (found == _fieldSymbols.end())
+        return lookup(Symbols {}, IndexSpace::Field, node);
+    return lookup(found->second, IndexSpace::Field, node);
 }
 
 std::expected<uint32_t, TextError> FieldReader::lookup(Symbols const& symbols,
@@ -383,6 +411,34 @@ std::expected<ValueType, TextError> FieldReader::readReferenceType(Cursor& curso
     if (type && type->kind != ValueKind::Ref)
         return std::unexpected { unexpected(*node) };
     return type;
+}
+
+std::expected<binary::StorageType, TextError> FieldReader::readStorageType(NodeId node) const
+{
+    auto const packed =
+        isAtom(node, TokenKind::Keyword)
+            ? std::ranges::find(PackedTypeKeywords, _tree.textOf(node), &PackedTypeKeyword::keyword)
+            : PackedTypeKeywords.end();
+    if (packed != PackedTypeKeywords.end())
+        return binary::StorageType { .packed = packed->packed };
+    return readValueType(node).transform(
+        [](ValueType type) { return binary::StorageType { .value = type }; });
+}
+
+std::expected<binary::FieldType, TextError> FieldReader::readFieldType(NodeId node) const
+{
+    if (!isListOf(node, "mut"))
+        return readStorageType(node).transform(
+            [](binary::StorageType storage) { return binary::FieldType { .storage = storage }; });
+    auto inner = bodyOf(node);
+    auto const storageNode = required(inner);
+    if (!storageNode)
+        return std::unexpected { storageNode.error() };
+    auto const storage = readStorageType(*storageNode);
+    if (!storage)
+        return std::unexpected { storage.error() };
+    return expectEnd(inner).transform(
+        [&] { return binary::FieldType { .storage = *storage, .mutability = binary::Mutability::Var }; });
 }
 
 std::expected<binary::GlobalType, TextError> FieldReader::readGlobalType(Cursor& cursor) const

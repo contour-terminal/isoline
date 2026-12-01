@@ -417,8 +417,14 @@ namespace
         binary::AbstractHeapType heap; ///< The heap of its null.
     };
 
-    /// The heaps whose null a script value may be; the GC proposal's heaps are not Isoline's.
+    /// The heaps whose null a script value may be: every abstract heap the pinned lexer names.
     constexpr auto NullHeaps = std::to_array<NullHeap>({
+        { .keyword = "any", .heap = binary::AbstractHeapType::Any },
+        { .keyword = "none", .heap = binary::AbstractHeapType::None },
+        { .keyword = "eq", .heap = binary::AbstractHeapType::Eq },
+        { .keyword = "i31", .heap = binary::AbstractHeapType::I31 },
+        { .keyword = "struct", .heap = binary::AbstractHeapType::Struct },
+        { .keyword = "array", .heap = binary::AbstractHeapType::Array },
         { .keyword = "func", .heap = binary::AbstractHeapType::Func },
         { .keyword = "nofunc", .heap = binary::AbstractHeapType::NoFunc },
         { .keyword = "extern", .heap = binary::AbstractHeapType::Extern },
@@ -437,7 +443,7 @@ namespace
                               ? std::ranges::find(NullHeaps, tree.textOf(cursor.peek()), &NullHeap::keyword)
                               : NullHeaps.end();
         if (heap == NullHeaps.end())
-            return std::unexpected { unexpected(tree, cursor, "a heap type of func, extern or exn") };
+            return std::unexpected { unexpected(tree, cursor, "a heap type") };
         cursor.take();
         auto const null = Ref { .kind = RefKind::Null, .heap = { .kind = heap->heap }, .address = 0 };
         return finished(tree, cursor, exact(null));
@@ -459,11 +465,28 @@ namespace
         }));
     }
 
-    /// `(ref.exn)`, any non-null exception reference: there is no exception to name by address.
-    [[nodiscard]] Result<ExpectedValue> readAnyException(Reader const& reader, Cursor& cursor, ValueUse use)
+    /// `(ref.exn)`, `(ref.struct)` and the other patterns of a non-null reference no address names: no
+    /// exception and no GC object has an address a script could know.
+    template <Pattern Any>
+    [[nodiscard]] Result<ExpectedValue> readAnyReference(Reader const& reader, Cursor& cursor, ValueUse use)
     {
-        return finished(
-            reader.tree, cursor, patternFor(reader.tree, cursor.list(), Pattern::AnyExceptionRef, use));
+        return finished(reader.tree, cursor, patternFor(reader.tree, cursor.list(), Any, use));
+    }
+
+    /// `(ref.host N)`, the host reference of address N as an anyref: a host reference internalized (P20, D2).
+    [[nodiscard]] Result<ExpectedValue> readHostReference(Reader const& reader,
+                                                          Cursor& cursor,
+                                                          ValueUse /*use*/)
+    {
+        auto const address = literal(reader.tree, cursor, [&](std::string_view text) {
+            return text::parseInteger(
+                text, text::IntegerWidth::I32, text::IntegerSyntax::Unsigned, reader.limits);
+        });
+        return finished(reader.tree, cursor, address.transform([](uint64_t value) {
+            return exact(Ref { .kind = RefKind::Extern,
+                               .heap = { .kind = binary::AbstractHeapType::Any },
+                               .address = static_cast<uint32_t>(value) });
+        }));
     }
 
     [[nodiscard]] Result<ExpectedValue> readEither(Reader const& reader, Cursor& cursor, ValueUse use);
@@ -490,7 +513,13 @@ namespace
           .read = &readReference<RefKind::Extern, binary::AbstractHeapType::Extern, Pattern::AnyExternRef> },
         { .keyword = "ref.func",
           .read = &readReference<RefKind::Func, binary::AbstractHeapType::Func, Pattern::AnyFunctionRef> },
-        { .keyword = "ref.exn", .read = &readAnyException },
+        { .keyword = "ref.exn", .read = &readAnyReference<Pattern::AnyExceptionRef> },
+        { .keyword = "ref.host", .read = &readHostReference },
+        { .keyword = "ref", .read = &readAnyReference<Pattern::AnyRef> },
+        { .keyword = "ref.eq", .read = &readAnyReference<Pattern::AnyEqRef> },
+        { .keyword = "ref.i31", .read = &readAnyReference<Pattern::AnyI31Ref> },
+        { .keyword = "ref.struct", .read = &readAnyReference<Pattern::AnyStructRef> },
+        { .keyword = "ref.array", .read = &readAnyReference<Pattern::AnyArrayRef> },
         { .keyword = "either", .read = &readEither },
     });
 

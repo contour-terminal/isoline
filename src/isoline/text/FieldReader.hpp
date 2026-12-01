@@ -61,6 +61,7 @@ inline constexpr auto SpaceRows = std::to_array<SpaceRow>({
     { .space = IndexSpace::Data, .category = "data segment", .names = binary::NameKind::Data },
     { .space = IndexSpace::Local, .category = "local", .names = binary::NameKind::Local },
     { .space = IndexSpace::Label, .category = "label", .names = binary::NameKind::Label },
+    { .space = IndexSpace::Field, .category = "field", .names = binary::NameKind::Field },
 });
 
 static_assert(meta::firstMisplacedRow<LastIndexSpace>(SpaceRows, &SpaceRow::space) == meta::NoMisplacedRow,
@@ -262,7 +263,9 @@ class FieldReader
     Outcome bindMemory(NodeId field);
     Outcome bindImport(NodeId field);
     Outcome skip(NodeId field);
+    Outcome bindRecursionGroup(NodeId field);
     Outcome defineType(NodeId field);
+    Outcome defineRecursionGroup(NodeId field);
     Outcome readFunction(NodeId field);
     Outcome readTable(NodeId field);
     Outcome readMemory(NodeId field);
@@ -313,6 +316,11 @@ class FieldReader
     /// Looks an index up in a module index space: an identifier by name, a `nat` as written.
     [[nodiscard]] std::expected<uint32_t, TextError> lookup(IndexSpace space, NodeId node) const;
     /// Looks an index up in the identifiers of @p symbols, which bind into @p space.
+    /// The index of a field of a struct type: a number as written, or a field identifier the type binds.
+    /// @param type The type index the instruction names before the field; any index, a struct's or not.
+    /// @param node The field's index or identifier.
+    /// @return The field index, or UnknownIdentifier for an identifier the type does not bind.
+    [[nodiscard]] std::expected<uint32_t, TextError> lookupField(uint32_t type, NodeId node) const;
     [[nodiscard]] std::expected<uint32_t, TextError> lookup(Symbols const& symbols,
                                                             IndexSpace space,
                                                             NodeId node) const;
@@ -361,6 +369,19 @@ class FieldReader
     [[nodiscard]] std::expected<uint8_t, TextError> readPageSize(NodeId list) const;
     [[nodiscard]] std::expected<binary::TableType, TextError> readTableType(Cursor& cursor) const;
     [[nodiscard]] std::expected<binary::MemoryType, TextError> readMemoryType(Cursor& cursor) const;
+    /// Reads a `(type $id? subtype)` of the type section; its identifier was bound in phase 1.
+    /// @param field The `(type …)` list.
+    /// @param index The type index it defines, which its param and field names name.
+    /// @return The type.
+    [[nodiscard]] std::expected<binary::SubType, TextError> readTypeDefinition(NodeId field, uint32_t index);
+    [[nodiscard]] std::expected<binary::SubType, TextError> readSubType(NodeId node, uint32_t index);
+    [[nodiscard]] std::expected<binary::CompositeType, TextError> readCompositeType(NodeId node,
+                                                                                    uint32_t index);
+    [[nodiscard]] std::expected<binary::StructType, TextError> readStructType(Cursor& cursor, uint32_t index);
+    [[nodiscard]] std::expected<binary::FieldType, TextError> readFieldType(NodeId node) const;
+    [[nodiscard]] std::expected<binary::StorageType, TextError> readStorageType(NodeId node) const;
+    /// Binds a field identifier of struct type @p type to @p field, and names the field after it.
+    [[nodiscard]] Outcome bindField(uint32_t type, NodeId identifier, uint32_t field);
     [[nodiscard]] Outcome readParams(NodeId list, TypeUse& use, ParamNames names) const;
     [[nodiscard]] Outcome readSignature(Cursor& cursor, TypeUse& use, ParamNames names) const;
     [[nodiscard]] std::expected<uint32_t, TextError> paramCountOf(TypeUse const& use) const;
@@ -407,7 +428,8 @@ class FieldReader
 
     FunctionTypes _types; ///< _module.types, with the index implicit types are looked up in.
 
-    std::array<Symbols, ModuleSpaceCount> _symbols;   ///< Each module index space's identifiers.
+    std::array<Symbols, ModuleSpaceCount> _symbols; ///< Each module index space's identifiers.
+    std::map<uint32_t, Symbols> _fieldSymbols;      ///< Each struct type's field identifiers, by type index.
     std::array<uint32_t, ModuleSpaceCount> _bound {}; ///< Phase 1's next index per space.
     std::array<uint32_t, ModuleSpaceCount> _next {};  ///< Phase 3's next index per space.
     binary::NameSection _names;                       ///< The names the identifiers give.

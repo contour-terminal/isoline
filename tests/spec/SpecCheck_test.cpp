@@ -255,6 +255,46 @@ TEST_CASE("SpecCheck.anyReferenceOfAKind")
           == "ref.extern ref.exn");
 }
 
+TEST_CASE("SpecCheck.refStructMatchesOnlyAStruct")
+{
+    // A pattern of a non-null reference by its heap matches a reference of every kind below that heap, as the
+    // reference interpreter's match_ref_pat does: (ref) any but a function, (ref.struct) a struct only. No
+    // RefKind is a struct until the store holds GC objects (P20 Task 11 adds its ReferencePatternKinds row),
+    // so (ref.struct), (ref.array), (ref.eq) and (ref.i31) match none of today's kinds.
+    using isoline::binary::AbstractHeapType;
+    auto const function = Ref { .kind = RefKind::Func, .heap = FuncHeap, .address = 1 };
+    auto const host = Ref { .kind = RefKind::Extern, .heap = ExternHeap, .address = 2 };
+    auto const internalized =
+        Ref { .kind = RefKind::Extern, .heap = { .kind = AbstractHeapType::Any }, .address = 3 };
+    auto const exception =
+        Ref { .kind = RefKind::Exn, .heap = { .kind = AbstractHeapType::Exn }, .address = 4 };
+    auto const none = Ref { .kind = RefKind::Null, .heap = { .kind = AbstractHeapType::None }, .address = 0 };
+    for (auto const kind:
+         { Pattern::AnyStructRef, Pattern::AnyArrayRef, Pattern::AnyEqRef, Pattern::AnyI31Ref })
+    {
+        CAPTURE(static_cast<int>(kind));
+        for (auto const& actual: { function, host, internalized, exception, none })
+            CHECK_FALSE(matches(pattern(kind), actual));
+        CHECK_FALSE(matches(pattern(kind), I32 { 0 }));
+    }
+    CHECK(matches(pattern(Pattern::AnyRef), host));
+    CHECK(matches(pattern(Pattern::AnyRef), internalized));
+    CHECK(matches(pattern(Pattern::AnyRef), exception));
+    CHECK_FALSE(matches(pattern(Pattern::AnyRef), function));
+    CHECK_FALSE(matches(pattern(Pattern::AnyRef), none));
+    CHECK(describeAll(std::vector { pattern(Pattern::AnyRef),
+                                    pattern(Pattern::AnyEqRef),
+                                    pattern(Pattern::AnyI31Ref),
+                                    pattern(Pattern::AnyStructRef),
+                                    pattern(Pattern::AnyArrayRef) })
+          == "ref ref.eq ref.i31 ref.struct ref.array");
+    // A null of any's hierarchy is spelled by it, and matches the suite's null of any GC heap.
+    CHECK(describeAll(std::vector<Value> { none, internalized }) == "ref.null:any ref.any:3");
+    CHECK(
+        matches(exactly(Ref { .kind = RefKind::Null, .heap = { .kind = AbstractHeapType::Struct } }), none));
+    CHECK_FALSE(matches(exactly(Ref { .kind = RefKind::Null, .heap = FuncHeap }), none));
+}
+
 TEST_CASE("SpecCheck.nullOfAConcreteTypeIsANullFunc")
 {
     // The suite writes the null of a function type (ref null $t) as ref.null func: a null matches the

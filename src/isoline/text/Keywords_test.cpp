@@ -49,8 +49,62 @@ TEST_CASE("Keywords.vocabulary")
     CHECK(isKnownKeyword("pagesize"));
     CHECK(isKnownKeyword("i32.add")); // An instruction's name.
     CHECK_FALSE(isKnownKeyword("anyfunc"));
-    CHECK_FALSE(isKnownKeyword("struct")); // GC's: Isoline implements no GC.
     CHECK_FALSE(isKnownKeyword("select_t"));
+}
+
+TEST_CASE("Keywords.gcKeywordsKnown")
+{
+    // The GC keywords of the pinned reference lexer: the type syntax, the reference type abbreviations, the
+    // heap types, the script's reference results and every GC instruction's name.
+    for (auto const keyword: { "struct",
+                               "array",
+                               "field",
+                               "mut",
+                               "sub",
+                               "final",
+                               "rec",
+                               "i8",
+                               "i16",
+                               "any",
+                               "eq",
+                               "i31",
+                               "none",
+                               "nofunc",
+                               "noextern",
+                               "anyref",
+                               "eqref",
+                               "i31ref",
+                               "structref",
+                               "arrayref",
+                               "nullref",
+                               "nullfuncref",
+                               "nullexternref",
+                               "ref.struct",
+                               "ref.array",
+                               "ref.host",
+                               "ref.extern",
+                               "ref.exn",
+                               "ref.eq",
+                               "ref.i31",
+                               "struct.new",
+                               "struct.get_s",
+                               "array.new_fixed",
+                               "array.init_elem",
+                               "ref.test",
+                               "ref.cast",
+                               "br_on_cast",
+                               "br_on_cast_fail",
+                               "any.convert_extern",
+                               "extern.convert_any",
+                               "i31.get_u" })
+    {
+        CAPTURE(keyword);
+        CHECK(isKnownKeyword(keyword));
+    }
+    // A GC keyword out of place is an unexpected token, not an unknown operator.
+    auto const misplaced = isoline::text::testing::readModuleText("(module (struct))", TextLimits {});
+    REQUIRE_FALSE(misplaced.has_value());
+    CHECK(misplaced.error().code == TextErrorCode::UnexpectedToken);
 }
 
 TEST_CASE("Keywords.everyKindOfAtom")

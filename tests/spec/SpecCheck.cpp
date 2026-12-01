@@ -17,6 +17,7 @@
 
 #include <isoline/binary/Types.hpp>
 #include <isoline/component/Features.hpp>
+#include <isoline/meta/EnumRows.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/validate/Subtyping.hpp>
 
@@ -133,6 +134,41 @@ namespace
 
     [[nodiscard]] std::string describeExpected(ExpectedValue const& expected);
 
+    /// Which pattern heaps (ReferencePatterns) a non-null reference of one kind matches, as the reference
+    /// interpreter's match_ref_pat decides: `(ref)` any reference but a function's. `(ref.extern)` matches an
+    /// externref only, which is what an externref result is.
+    struct ReferencePatternKind
+    {
+        runtime::RefKind kind;                           ///< The reference kind; equal to the row's index.
+        std::span<binary::AbstractHeapType const> heaps; ///< The heaps whose patterns it matches.
+    };
+
+    constexpr auto FunctionPatternHeaps = std::to_array({ binary::AbstractHeapType::Func });
+    constexpr auto ExternPatternHeaps =
+        std::to_array({ binary::AbstractHeapType::Extern, binary::AbstractHeapType::Any });
+    constexpr auto ExceptionPatternHeaps =
+        std::to_array({ binary::AbstractHeapType::Exn, binary::AbstractHeapType::Any });
+
+    /// Every RefKind's pattern heaps, in enumerator order: a null matches none. P20 Task 11's struct, array
+    /// and i31 kinds add theirs (struct, eq and any for a struct).
+    constexpr auto ReferencePatternKinds = std::to_array<ReferencePatternKind>({
+        { .kind = runtime::RefKind::Null, .heaps = {} },
+        { .kind = runtime::RefKind::Func, .heaps = FunctionPatternHeaps },
+        { .kind = runtime::RefKind::Extern, .heaps = ExternPatternHeaps },
+        { .kind = runtime::RefKind::Exn, .heaps = ExceptionPatternHeaps },
+    });
+
+    static_assert(meta::firstMisplacedRow<runtime::LastRefKind>(ReferencePatternKinds,
+                                                                &ReferencePatternKind::kind)
+                      == meta::NoMisplacedRow,
+                  "ReferencePatternKinds must hold one row per RefKind, at the index of its enumerator");
+
+    /// The pattern heaps a non-null reference of @p kind matches.
+    [[nodiscard]] std::span<binary::AbstractHeapType const> heapsMatchedBy(runtime::RefKind kind) noexcept
+    {
+        return ReferencePatternKinds.at(static_cast<std::size_t>(kind)).heaps;
+    }
+
     /// The top of the hierarchy a reference's heap belongs to. A concrete heap counts as func's: the
     /// harness holds no store to ask a type's composite kind, and until nulls are stored as their
     /// hierarchy's bottom (P20, D2) the only concrete nulls the imported suites return are function
@@ -150,6 +186,7 @@ namespace
         {
             case binary::AbstractHeapType::Extern: return "extern";
             case binary::AbstractHeapType::Exn: return "exn";
+            case binary::AbstractHeapType::Any: return "any";
             default: return "func";
         }
     }
@@ -170,9 +207,14 @@ namespace
             case Pattern::ArithmeticNan32: return "f32:nan:arithmetic";
             case Pattern::CanonicalNan64: return "f64:nan:canonical";
             case Pattern::ArithmeticNan64: return "f64:nan:arithmetic";
-            case Pattern::AnyFunctionRef: return "ref.func";
-            case Pattern::AnyExternRef: return "ref.extern";
-            case Pattern::AnyExceptionRef: return "ref.exn";
+            case Pattern::AnyFunctionRef:
+            case Pattern::AnyExternRef:
+            case Pattern::AnyExceptionRef:
+            case Pattern::AnyRef:
+            case Pattern::AnyEqRef:
+            case Pattern::AnyI31Ref:
+            case Pattern::AnyStructRef:
+            case Pattern::AnyArrayRef: return std::string { referencePatternOf(expected.pattern)->keyword };
             case Pattern::AnyNullRef: return "ref.null";
             case Pattern::Lanes: return describeLanes(expected);
             case Pattern::Either: return describeEither(expected);
@@ -202,9 +244,19 @@ bool matches(ExpectedValue const& expected, Value const& actual)
             auto const bits = floatBits<runtime::F64>(actual);
             return bits && isNan(expected.pattern, *bits);
         }
-        case Pattern::AnyFunctionRef: return actualRef && actualRef->kind == runtime::RefKind::Func;
-        case Pattern::AnyExternRef: return actualRef && actualRef->kind == runtime::RefKind::Extern;
-        case Pattern::AnyExceptionRef: return actualRef && actualRef->kind == runtime::RefKind::Exn;
+        case Pattern::AnyFunctionRef:
+        case Pattern::AnyExternRef:
+        case Pattern::AnyExceptionRef:
+        case Pattern::AnyRef:
+        case Pattern::AnyEqRef:
+        case Pattern::AnyI31Ref:
+        case Pattern::AnyStructRef:
+        case Pattern::AnyArrayRef: {
+            if (actualRef == nullptr)
+                return false;
+            auto const heaps = heapsMatchedBy(actualRef->kind);
+            return std::ranges::find(heaps, referencePatternOf(expected.pattern)->heap) != heaps.end();
+        }
         case Pattern::AnyNullRef: return actualRef && actualRef->kind == runtime::RefKind::Null;
         case Pattern::Lanes: return lanesMatch(expected, actual);
         case Pattern::Either:

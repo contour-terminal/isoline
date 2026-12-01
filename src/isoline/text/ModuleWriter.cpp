@@ -290,8 +290,15 @@ namespace
                     return std::nullopt;
                 return labelCountOf(module.code.at(outer - spaces.importedFunctions));
             case NameKind::Parameter: return paramCountOf(module, outer);
-            // The text reader names no field yet (P20 Task 6): a section naming one is written raw.
-            case NameKind::Field: return std::nullopt;
+            case NameKind::Field: {
+                // A struct type's fields; the reader names no other type's.
+                if (outer >= module.types.size())
+                    return std::nullopt;
+                auto const* structure = std::get_if<binary::StructType>(&module.types[outer].composite);
+                if (structure == nullptr)
+                    return std::nullopt;
+                return structure->fields.size();
+            }
             case NameKind::TagParameter:
                 if (outer < spaces.importedTags || outer >= spaces.tagTypes.size())
                     return std::nullopt;
@@ -727,7 +734,8 @@ namespace
             };
             auto const& [first, second] = row.operands;
             putNumber(field(first));
-            if (row.arity == IndexArity::NoneOrTwo || row.arity == IndexArity::OneOrTwo)
+            if (row.arity == IndexArity::NoneOrTwo || row.arity == IndexArity::OneOrTwo
+                || row.arity == IndexArity::Two)
                 putNumber(field(second));
         }
 
@@ -813,6 +821,10 @@ namespace
                 case ImmediateKind::MemoryCopy:
                 case ImmediateKind::MemoryInit:
                 case ImmediateKind::DataIndex:
+                case ImmediateKind::TypeField:
+                case ImmediateKind::TypeData:
+                case ImmediateKind::TypeElement:
+                case ImmediateKind::TypeType:
                     // Every index-only kind has an IndexImmediates row.
                     putIndices(*indexImmediateOf(kind), instruction);
                     return;
@@ -865,11 +877,7 @@ namespace
                     put(' ');
                     putHeapType(instruction.type.heap);
                     return;
-                case ImmediateKind::TypeField:
                 case ImmediateKind::TypeLength:
-                case ImmediateKind::TypeData:
-                case ImmediateKind::TypeElement:
-                case ImmediateKind::TypeType:
                     putNumber(instruction.a);
                     putNumber(instruction.b);
                     return;
@@ -998,11 +1006,14 @@ namespace
             }
             else if (auto const* const structure = std::get_if<binary::StructType>(&type.composite))
             {
+                auto const names = innerNames(NameKind::Field, index);
                 put(" (struct");
-                for (auto const& field: structure->fields)
+                for (auto const field: std::views::iota(std::size_t { 0 }, structure->fields.size()))
                 {
-                    put(" (field ");
-                    putFieldType(field);
+                    put(" (field");
+                    put(names.of(static_cast<uint32_t>(field)));
+                    put(' ');
+                    putFieldType(structure->fields[field]);
                     put(')');
                 }
                 put(')');

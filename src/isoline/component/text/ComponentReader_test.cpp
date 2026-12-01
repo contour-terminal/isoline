@@ -314,7 +314,8 @@ TEST_CASE("ComponentReader.refusals")
         // `binary` is a binary form's only after the head; anywhere else, nothing it could start.
         { .source = R"wat((component (type u8) binary "\00asm\0d\00\01\00"))wat",
           .code = TextErrorCode::UnexpectedToken },
-        { .source = "(component (core rec))", .code = TextErrorCode::UnknownOperator },
+        // rec, struct: GC's keywords, which the core text format reads, but no component core type form.
+        { .source = "(component (core rec))", .code = TextErrorCode::UnexpectedToken },
         { .source = "(component (bogus))", .code = TextErrorCode::UnknownOperator },
         { .source = "(component x)", .code = TextErrorCode::UnknownOperator },
         { .source = "(component (type $t u8) (type $t u8))", .code = TextErrorCode::DuplicateIdentifier },
@@ -335,7 +336,7 @@ TEST_CASE("ComponentReader.refusals")
           .code = TextErrorCode::UnexpectedToken },
         { .source = "(component (type (resource (rep v128))))", .code = TextErrorCode::UnexpectedToken },
         { .source = "(component (type (resource (x))))", .code = TextErrorCode::UnexpectedToken },
-        { .source = "(component (core type (struct)))", .code = TextErrorCode::UnknownOperator },
+        { .source = "(component (core type (struct)))", .code = TextErrorCode::UnexpectedToken },
         { .source = "(component (core type (func (param i33))))", .code = TextErrorCode::UnknownOperator },
         { .source = "(component (core type (func (param $x))))", .code = TextErrorCode::UnexpectedToken },
         { .source = "(component (core type (func (param (ref bogus)))))",
@@ -347,7 +348,7 @@ TEST_CASE("ComponentReader.refusals")
         { .source = R"wat((component (core type (module (import "a" "b" (memory 1 (pagesize 3)))))))wat",
           .code = TextErrorCode::InvalidCustomPageSize },
         { .source = "(component (core type (module (type (struct)))))",
-          .code = TextErrorCode::UnknownOperator },
+          .code = TextErrorCode::UnexpectedToken },
         { .source = "(component (core type (module (alias outer 0 0 (func))))))",
           .code = TextErrorCode::UnexpectedToken },
         { .source = R"wat((component (core type (module (export "e" (func (type $nope)))))))wat",

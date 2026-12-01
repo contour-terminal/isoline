@@ -648,12 +648,8 @@
 # - src/isoline/runtime/Value.hpp, branches 94.44 to 93.47 (43 of 46): SectionKinds Requires that its index names a type of
 #   the section, and bottomOf(HeapType) that its heap is abstract; neither failing side is taken. The third untaken branch is
 #   defaultValue()'s switch exit past every ValueKind, as before.
-# - src/isoline/text/FieldReader.cpp, branches 97.89 to 97.10 (235 of 242): paramCountOf() and resolve() answer for a
-#   struct or array type that a type use names, which the text format cannot define until P20 Task 6 reads struct and
-#   array types; Task 6 covers both and raises this entry back.
-# - src/isoline/text/InstructionReader.cpp, branches 96.17 to 96.09 (443 of 461): readImmediates()' HeapTypeNullable case
-#   (ref.test and ref.cast of a nullable type), whose rows have no text keyword until P20 Task 6 reads the heap type; its
-#   line counts as covered through the cases falling into it.
+# - src/isoline/text/InstructionReader.cpp, lines 100.00 to 99.87: the HeapTypeNullable case of readImmediates() is the
+#   nullable-cast-text exclusion (no text names the nullable cast opcodes; readCastType() selects them after the type).
 # - src/isoline/validate/Subtyping.cpp, branches 89.65 to 86.55 (103 of 119): the GC rewrite brought subtyping's
 #   preconditions and invariants (ISOLINE_PRECONDITION, ISOLINE_INVARIANT: indices within the section, supertypes before
 #   their sub types, abstract heaps only, one supertype), whose failing sides no validated module takes, and
@@ -777,6 +773,7 @@ exclude src/isoline/runtime/ConstantExpression.cpp integer-width-exhausted core:
 exclude src/isoline/runtime/Interrupt.hpp exhaustive-switch the fall-through after stepsCharged()'s switch over StepCharge, whose every case returns; -Wswitch makes a new enumerator without a case a build error
 exclude src/isoline/runtime/LinearMemory.cpp bad-alloc std::bad_alloc from HeapMemoryAllocator's std::vector or its make_unique: the heap allocator uses the standard allocator, which no test can make fail without exhausting the host (a size past max_size is refused before allocating, which HeapMemoryAllocator.refusesWhatNoVectorHolds covers)
 exclude src/isoline/runtime/Store.cpp bad-alloc std::bad_alloc from a table's std::vector<Ref>: tables use the standard allocator, which no test can make fail without exhausting the host (a size past max_size is refused before allocating, which Instantiate.tableAllocationRefused covers)
+exclude src/isoline/text/InstructionReader.cpp nullable-cast-text readImmediates()' HeapTypeNullable case: opcodeNamed() names only the non-null ref.test and ref.cast, and readCastType() turns them into the nullable form after reading the type, so no text reaches the case with a nullable opcode
 exclude src/isoline/text/ModuleWriter.cpp non-indirect-kind innerLimitOf() of a name kind whose NameSubsections row is not Indirect: every kind has a case and the direct ones end in core::unreachable(), as namesAreInRange() asks it of the Indirect rows only
 exclude src/isoline/validate/Validator.cpp special-default a Special opcode without a case: every one has a case or a MemoryAccessTable row
 
@@ -1088,7 +1085,7 @@ src/isoline/text/FieldReader.hpp                          100.00 100.00
 src/isoline/text/FloatLiteral.cpp                         100.00 98.48
 src/isoline/text/FunctionTypes.cpp                        100.00 100.00
 src/isoline/text/FunctionTypes.hpp                        100.00 -
-src/isoline/text/InstructionReader.cpp                    100.00 96.09
+src/isoline/text/InstructionReader.cpp                    99.87 96.09
 src/isoline/text/InstructionReader.hpp                    100.00 -
 src/isoline/text/Instructions.cpp                         100.00 100.00
 src/isoline/text/Instructions.hpp                         100.00 -
@@ -1097,7 +1094,7 @@ src/isoline/text/Keywords.cpp                             100.00 93.75
 src/isoline/text/Lexer.cpp                                100.00 97.02
 src/isoline/text/Lexer.hpp                                100.00 -
 src/isoline/text/LiteralError.hpp                         100.00 -
-src/isoline/text/ModuleReader.cpp                         100.00 99.04
+src/isoline/text/ModuleReader.cpp                         100.00 98.96
 src/isoline/text/ModuleReader.hpp                         100.00 -
 src/isoline/text/ModuleWriter.cpp                         98.70 94.51
 src/isoline/text/ModuleWriter.hpp                         100.00 -

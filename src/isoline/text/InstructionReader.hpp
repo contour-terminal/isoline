@@ -144,7 +144,7 @@ class InstructionReader
     [[nodiscard]] Outcome emitDeferred(Frame const& frame);
     [[nodiscard]] Outcome readInstruction(Cursor& cursor, uint32_t base);
     void skipImmediates(Cursor& cursor) const noexcept;
-    [[nodiscard]] bool isTypeUseList(NodeId node) const noexcept;
+    [[nodiscard]] bool isImmediateList(NodeId node) const noexcept;
     void emit(binary::Instruction const& instruction, uint32_t offset);
     [[nodiscard]] uint32_t startOf(NodeId node) const noexcept;
     [[nodiscard]] uint32_t endOf(NodeId node) const noexcept;
@@ -165,6 +165,9 @@ class InstructionReader
     [[nodiscard]] Outcome readShuffle(Cursor& cursor, NodeId node, binary::Instruction& instruction);
     [[nodiscard]] std::expected<std::size_t, TextError> countNumbers(Cursor const& cursor) const;
     [[nodiscard]] Outcome readHeapType(Cursor& cursor, binary::Instruction& instruction) const;
+    [[nodiscard]] Outcome readTypeLength(Cursor& cursor, binary::Instruction& instruction) const;
+    [[nodiscard]] Outcome readCastType(Cursor& cursor, binary::Instruction& instruction) const;
+    [[nodiscard]] Outcome readCastBranch(Cursor& cursor, binary::Instruction& instruction) const;
 
     // Blocks and labels.
     [[nodiscard]] Outcome readBlock(Cursor& cursor, NodeId node, binary::Instruction& instruction);

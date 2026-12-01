@@ -5,6 +5,7 @@
 #include <array>
 #include <string_view>
 
+#include <isoline/binary/Encodings.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/text/SExpression.hpp>
@@ -13,13 +14,16 @@
 namespace isoline::text
 {
 
-/// Every keyword of the text format that names no instruction, sorted: the reference lexer's keyword
-/// cases (`interpreter/text/lexer.mll`) that are no opcode's text, without the GC proposal's (the text
-/// format reads no GC yet, P20 Task 6: neither its heap types, nofunc and noextern among them, though
-/// HeapTypeKeywords spells them for the writer, nor their reference types), with custom-page-sizes'
-/// `pagesize`. With opcodeNamed() it is the vocabulary
-/// that tells a misplaced keyword from an unknown one; isKnownKeyword() adds the component model's.
+/// Every keyword of the text format that names no instruction, sorted: the pinned reference lexer's keyword
+/// cases (`interpreter/text/lexer.mll`) that are no opcode's text, GC's type syntax, reference types, heap
+/// types and script results among them, with custom-page-sizes' `pagesize`. With opcodeNamed() it is the
+/// vocabulary that tells a misplaced keyword from an unknown one; isKnownKeyword() adds the component
+/// model's.
 inline constexpr auto Keywords = std::to_array<std::string_view>({
+    "any",
+    "anyref",
+    "array",
+    "arrayref",
     "assert_exception",
     "assert_exhaustion",
     "assert_invalid",
@@ -41,6 +45,8 @@ inline constexpr auto Keywords = std::to_array<std::string_view>({
     "elem",
     "else",
     "end",
+    "eq",
+    "eqref",
     "exn",
     "exnref",
     "export",
@@ -50,15 +56,21 @@ inline constexpr auto Keywords = std::to_array<std::string_view>({
     "f32x4",
     "f64",
     "f64x2",
+    "field",
+    "final",
     "func",
     "funcref",
     "get",
     "global",
+    "i16",
     "i16x8",
+    "i31",
+    "i31ref",
     "i32",
     "i32x4",
     "i64",
     "i64x2",
+    "i8",
     "i8x16",
     "import",
     "input",
@@ -72,18 +84,33 @@ inline constexpr auto Keywords = std::to_array<std::string_view>({
     "nan:arithmetic",
     "nan:canonical",
     "noexn",
+    "noextern",
+    "nofunc",
+    "none",
     "null",
     "nullexnref",
+    "nullexternref",
+    "nullfuncref",
+    "nullref",
     "offset",
     "output",
     "pagesize",
     "param",
     "quote",
+    "rec",
     "ref",
+    "ref.array",
+    "ref.exn",
+    "ref.extern",
+    "ref.host",
+    "ref.struct",
     "register",
     "result",
     "script",
     "start",
+    "struct",
+    "structref",
+    "sub",
     "table",
     "tag",
     "then",
@@ -102,7 +129,7 @@ struct ValueTypeKeyword
 };
 
 /// Every value type a keyword spells: the number and vector types, and the abbreviated reference
-/// types (spec §6.4.2, without the GC proposal's). The writer spells a type by its row, if it has one.
+/// types (spec §6.4.2). The writer spells a type by its row, if it has one.
 inline constexpr auto ValueTypeKeywords = std::to_array<ValueTypeKeyword>({
     { .keyword = "i32", .type = binary::I32 },
     { .keyword = "i64", .type = binary::I64 },
@@ -113,6 +140,14 @@ inline constexpr auto ValueTypeKeywords = std::to_array<ValueTypeKeyword>({
     { .keyword = "externref", .type = binary::ExternRef },
     { .keyword = "exnref", .type = binary::ExnRef },
     { .keyword = "nullexnref", .type = binary::NullExnRef },
+    { .keyword = "anyref", .type = binary::nullableReferenceTo(binary::AbstractHeapType::Any) },
+    { .keyword = "eqref", .type = binary::nullableReferenceTo(binary::AbstractHeapType::Eq) },
+    { .keyword = "i31ref", .type = binary::nullableReferenceTo(binary::AbstractHeapType::I31) },
+    { .keyword = "structref", .type = binary::nullableReferenceTo(binary::AbstractHeapType::Struct) },
+    { .keyword = "arrayref", .type = binary::nullableReferenceTo(binary::AbstractHeapType::Array) },
+    { .keyword = "nullref", .type = binary::nullableReferenceTo(binary::AbstractHeapType::None) },
+    { .keyword = "nullfuncref", .type = binary::nullableReferenceTo(binary::AbstractHeapType::NoFunc) },
+    { .keyword = "nullexternref", .type = binary::nullableReferenceTo(binary::AbstractHeapType::NoExtern) },
 });
 
 static_assert(meta::firstRepeatedKey(ValueTypeKeywords, &ValueTypeKeyword::keyword) == meta::NoRepeatedKey,
