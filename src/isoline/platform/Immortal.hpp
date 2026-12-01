@@ -24,7 +24,7 @@ union Immortal {
     auto operator=(Immortal&&) -> Immortal& = delete;
 
     // Destroys nothing: the object outlives every use of it.
-    ~Immortal() {} // uncovered(immortal-static)
+    ~Immortal() {}
 };
 
 } // namespace isoline::platform

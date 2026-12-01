@@ -274,6 +274,16 @@ static_assert(
     return UnwindTableFormatTable[unwindTableFormatIndex(target.abi, target.architecture)].format;
 }
 
+/// The arm64 code @p record takes in @p form: its pattern with the record's scaled size (and register, where
+/// the form encodes one) or-ed into their fields.
+/// @param form One of the record's operation's forms (WindowsArm64UnwindCode::forms).
+/// @param record The record.
+/// @return The code, its bytes as read big-endian; none where the record does not fit the form (a size that
+/// is
+///         not a whole number of its scale, below its bias or past its field; a register outside its field).
+[[nodiscard]] std::optional<uint32_t> arm64UnwindCodeOf(Arm64UnwindForm const& form,
+                                                        UnwindRecord const& record);
+
 /// The Windows unwind table of @p frames: one RUNTIME_FUNCTION per frame, in its order (Require: ascending,
 /// none empty, none overlapping), laid out as @p architecture's (platform::functionEntryLayoutOf()), then
 /// each frame's unwind blob, DWORD-aligned, the first right after the last entry. Every address an RVA from
