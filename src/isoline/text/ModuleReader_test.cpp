@@ -19,6 +19,7 @@
 #include <isoline/Features.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Module.hpp>
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/Encoder.hpp>
 #include <isoline/binary/Module.hpp>
@@ -2044,4 +2045,95 @@ TEST_CASE("ModuleReader.threadsInstructionsAreRefusedNotRun")
             CHECK(invalid->code == isoline::validate::ValidationErrorCode::UnsupportedProposal);
         }
     }
+}
+
+TEST_CASE("ModuleReader.sharedMemoryType")
+{
+    // The threads proposal's `shared` follows a memory type's limits, before a custom page size, in a
+    // defined memory, an imported one and an inline import alike.
+    using isoline::binary::Sharing;
+    auto const defined = readModule("(module (memory 1 2 shared))");
+    REQUIRE(defined.memories.size() == 1);
+    CHECK(defined.memories[0].sharing == Sharing::Shared);
+    CHECK(defined.memories[0].limits.min == 1);
+    CHECK(defined.memories[0].limits.max == 2U);
+
+    auto const wide = readModule("(module (memory i64 1 2 shared (pagesize 1)))");
+    REQUIRE(wide.memories.size() == 1);
+    CHECK(wide.memories[0].sharing == Sharing::Shared);
+    CHECK(wide.memories[0].limits.addressType == AddressType::I64);
+    CHECK(wide.memories[0].pageSizeLog2 == 0);
+
+    auto const imported = readModule(R"wat((module (import "m" "mem" (memory 0 1 shared))))wat");
+    REQUIRE(imported.imports.size() == 1);
+    CHECK(imported.imports[0].memory.sharing == Sharing::Shared);
+
+    auto const inlineImport = readModule(R"wat((module (memory (import "m" "mem") 1 1 shared)))wat");
+    REQUIRE(inlineImport.imports.size() == 1);
+    CHECK(inlineImport.imports[0].memory.sharing == Sharing::Shared);
+
+    auto const unshared = readModule("(module (memory 1 2))");
+    REQUIRE(unshared.memories.size() == 1);
+    CHECK(unshared.memories[0].sharing == Sharing::Unshared);
+
+    // `shared` comes before the page size, and a table is never shared.
+    CHECK(readError("(module (memory 1 2 (pagesize 1) shared))").code == TextErrorCode::UnexpectedToken);
+    CHECK(readError("(module (table 1 2 shared funcref))").code == TextErrorCode::UnexpectedToken);
+}
+
+TEST_CASE("ModuleReader.sharedWithoutMaximumIsInvalidNotMalformed")
+{
+    // memory.wast's `(memory 1 shared)` is assert_invalid, not assert_malformed: the text reads, and the
+    // validator refuses it, defined or imported.
+    for (auto const source: { std::string_view { "(module (memory 1 shared))" },
+                              std::string_view { R"wat((module (import "m" "mem" (memory 1 shared))))wat" } })
+    {
+        INFO(source);
+        auto const module = readModule(source);
+        auto const validated = isoline::validate::validateModule(module, FeatureSet::all());
+        REQUIRE_FALSE(validated.has_value());
+        CHECK(validated.error().code == isoline::validate::ValidationErrorCode::SharedMemoryMustHaveMaximum);
+        CHECK(isoline::validate::specMessage(validated.error()) == "shared memory must have maximum");
+    }
+}
+
+TEST_CASE("ModuleReader.everyAtomicKeyword")
+{
+    // Every threads row of the opcode table is a keyword of the text format, spelled as its row's text:
+    // read both bare and with every memory argument written out, it is that row's instruction.
+    using isoline::binary::OpcodeTable;
+    auto keywords = std::size_t { 0 };
+    for (auto const& row: OpcodeTable)
+    {
+        if (!isoline::binary::testing::isThreadsRow(row.opcode))
+            continue;
+        INFO(row.text);
+        ++keywords;
+        CHECK(isoline::text::opcodeNamed(row.text) == row.opcode);
+        auto const fixture = isoline::binary::testing::fixtureOf(row);
+        auto operands = std::string {};
+        for (auto const index: std::views::iota(std::size_t { 0 }, fixture.params.size()))
+            operands += std::format(" (local.get {})", index);
+        auto const natural = isoline::binary::naturalAlignmentOf(row.opcode);
+        auto const memoryArgument =
+            natural ? std::format(" 0 offset=8 align={}", uint32_t { 1 } << *natural) : std::string {};
+        for (auto const& immediates: { std::string {}, memoryArgument })
+        {
+            auto const source =
+                moduleTextOf(fixture, std::format("({}{}{})", row.text, immediates, operands));
+            INFO(source);
+            auto const module = readModule(source);
+            REQUIRE(module.code.size() == 2);
+            auto const& body = module.code[1].body;
+            auto const found = std::ranges::find(body, row.opcode, &isoline::binary::Instruction::opcode);
+            REQUIRE(found != body.end());
+            if (!natural)
+                continue;
+            // MemArg: alignment exponent in a, memory in b, offset in c; the default alignment is natural.
+            CHECK(found->a == *natural);
+            CHECK(found->b == 0);
+            CHECK(found->c == (immediates.empty() ? 0U : 8U));
+        }
+    }
+    CHECK(keywords == 67);
 }
