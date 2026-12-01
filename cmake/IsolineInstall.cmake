@@ -302,6 +302,29 @@ function(isoline_add_install_tests)
     set_tests_properties(install-core-cpp PROPERTIES LABELS install TIMEOUT 900
                                                      FIXTURES_SETUP isoline-install-core-cpp)
     set(testCount 2)
+    # Every installed object marked for CET, where the build marks them (ISOLINE_CET_MARKING on Linux x86-64).
+    if(isolineCetMarked)
+        set(readelf "${CMAKE_READELF}")
+        if(NOT readelf)
+            find_program(readelf NAMES readelf llvm-readelf)
+        endif()
+        set(cetComponents "")
+        set(rows ${ISOLINE_INSTALL_LIBRARIES})
+        while(rows)
+            list(POP_FRONT rows rowLibrary rowExportName rowExportSet rowComponent rowIsExcludedFromAll)
+            if(NOT rowIsExcludedFromAll AND NOT rowComponent IN_LIST cetComponents)
+                list(APPEND cetComponents "${rowComponent}")
+            endif()
+        endwhile()
+        list(JOIN cetComponents "|" cetComponentArgument)
+        add_test(NAME install-cet-marked
+                 COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${PROJECT_BINARY_DIR}"
+                         "-DPREFIX=${PROJECT_BINARY_DIR}/install-tests/cet-marked/prefix"
+                         "-DCOMPONENTS=${cetComponentArgument}" "-DREADELF=${readelf}" "-DCONFIG=$<CONFIG>"
+                         -P "${PROJECT_SOURCE_DIR}/tests/cmake/check-cet-marked.cmake")
+        set_tests_properties(install-cet-marked PROPERTIES LABELS install TIMEOUT 300)
+        math(EXPR testCount "${testCount} + 1")
+    endif()
     isoline_consumer_mode("" every)
     foreach(mode IN LISTS everyKnownModes)
         isoline_consumer_mode("${mode}" consumer)
