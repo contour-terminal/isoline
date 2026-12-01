@@ -1535,15 +1535,14 @@ TEST_CASE("Verifier.memoryGuardsTakeTheirMemorysBase")
 TEST_CASE("Verifier.everyMemoryMotionRowIsPinned")
 {
     // MemoryMotionTable as it must read, hard-coded: every call (direct, indirect, import, stub) and every
-    // poll, frame charge and frame release may run code that grows or moves a memory; nothing else does,
-    // storeContext included. A wrong row in the shared table fails here, where the pass and the verifier,
-    // which both read it, would agree with it.
+    // poll may run code that grows or moves a memory; nothing else does, storeContext, trapCountdown and the
+    // frame's charge and release included (they run no code). A wrong row in the shared table fails here,
+    // where the pass and the verifier, which both read it, would agree with it.
     using isoline::compiler::intermediate::MemoryMotion;
     using isoline::compiler::intermediate::memoryMotionOf;
     auto const moves =
-        std::set<Operation> { Operation::Call,       Operation::CallIndirect, Operation::CallImport,
-                              Operation::CallStub,   Operation::Poll,         Operation::PollStored,
-                              Operation::EnterFrame, Operation::LeaveFrame };
+        std::set<Operation> { Operation::Call,     Operation::CallIndirect, Operation::CallImport,
+                              Operation::CallStub, Operation::Poll,         Operation::PollStored };
     for (auto const& row: isoline::compiler::intermediate::OperationTable)
     {
         INFO(isoline::compiler::intermediate::nameOf(row.operation));
@@ -1558,9 +1557,7 @@ TEST_CASE("Verifier.everyMemoryMotionRowIsPinned")
     };
     for (auto const& between:
          { Between { Operation::CallImport, { 0 } },
-           Between { Operation::PollStored, { std::to_underlying(PollSite::FunctionEntry) } },
-           Between { Operation::EnterFrame, { 1 } },
-           Between { Operation::LeaveFrame, { 1 } } })
+           Between { Operation::PollStored, { std::to_underlying(PollSite::FunctionEntry) } } })
     {
         INFO(isoline::compiler::intermediate::nameOf(between.operation));
         auto fixture = Fixture {};

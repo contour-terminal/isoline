@@ -11,6 +11,7 @@
 #include <vector>
 
 #include <isoline/compiler/intermediate/Function.hpp>
+#include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/optimization/PassTable.hpp>
 #include <isoline/compiler/optimization/Rewrite.hpp>
@@ -59,16 +60,16 @@ namespace
         }(),
         "KnownBytesTable must hold one row per Effect, in Effect order");
 
-    /// The operations whose effect's row does not say what they do to the known bytes: the Poll ones that
-    /// write only the execution state (the countdown, the frame accounting) and never run the host, unlike a
-    /// poll, whose slow path does; and a global's store, which writes its cell, never linear memory.
+    /// The operations whose effect's row does not say what they do to the known bytes, besides the Poll ones
+    /// that run no code (intermediate::MemoryMotionTable's, which write only the execution state): a global's
+    /// store, which writes its cell, never linear memory.
     inline constexpr auto KnownBytesExceptions = std::to_array<std::pair<Operation, KnownBytes>>({
-        { Operation::StoreContext, KnownBytes::Kept },
-        { Operation::TrapCountdown, KnownBytes::Kept },
-        { Operation::EnterFrame, KnownBytes::Kept },
-        { Operation::LeaveFrame, KnownBytes::Kept },
         { Operation::StoreGlobal, KnownBytes::Kept },
     });
+
+    static_assert(intermediate::isInOperationOrder(KnownBytesExceptions,
+                                                   &std::pair<Operation, KnownBytes>::first),
+                  "KnownBytesExceptions must name each operation once, in Operation order");
 
     /// What an instruction of @p operation does to the known bytes.
     [[nodiscard]] constexpr KnownBytes knownBytesAfter(Operation operation) noexcept
@@ -77,6 +78,10 @@ namespace
             std::ranges::find(KnownBytesExceptions, operation, &std::pair<Operation, KnownBytes>::first);
         if (exception != KnownBytesExceptions.end())
             return exception->second;
+        // A Poll operation that runs no code (it moves no memory) writes none either.
+        if (intermediate::effectOf(operation) == Effect::Poll
+            && intermediate::memoryMotionOf(operation) == intermediate::MemoryMotion::None)
+            return KnownBytes::Kept;
         return KnownBytesTable[std::to_underlying(intermediate::effectOf(operation))].second;
     }
 

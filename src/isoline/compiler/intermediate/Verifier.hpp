@@ -140,14 +140,17 @@ struct CountdownRuleRow
 /// The operations whose rule is not their effect's: every MayTrap operation is a TrapSite and every Call one
 /// a Call; of the rest, these.
 inline constexpr auto CountdownRuleTable = std::to_array<CountdownRuleRow>({
-    { .operation = Operation::Trap, .rule = CountdownRule::TrapSite },
-    { .operation = Operation::PollStored, .rule = CountdownRule::ReadsStored },
-    { .operation = Operation::EnterFrame, .rule = CountdownRule::TrapSite },
-    { .operation = Operation::Poll, .rule = CountdownRule::Changes },
+    { .operation = Operation::LoadContext, .rule = CountdownRule::Reloads },
     { .operation = Operation::StoreContext, .rule = CountdownRule::Stores },
     { .operation = Operation::TrapCountdown, .rule = CountdownRule::TrapsStore },
-    { .operation = Operation::LoadContext, .rule = CountdownRule::Reloads },
+    { .operation = Operation::Poll, .rule = CountdownRule::Changes },
+    { .operation = Operation::PollStored, .rule = CountdownRule::ReadsStored },
+    { .operation = Operation::EnterFrame, .rule = CountdownRule::TrapSite },
+    { .operation = Operation::Trap, .rule = CountdownRule::TrapSite },
 });
+
+static_assert(isInOperationOrder(CountdownRuleTable, &CountdownRuleRow::operation),
+              "CountdownRuleTable must name each operation once, in Operation order");
 
 /// What @p operation does to the step countdown's place.
 [[nodiscard]] constexpr CountdownRule countdownRuleOf(Operation operation) noexcept

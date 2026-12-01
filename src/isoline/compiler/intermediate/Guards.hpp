@@ -466,12 +466,19 @@ struct MemoryMotionRow
 
 /// The operations whose MemoryMotion is not their effect's. Every Call operation (a call, an import, a stub:
 /// memory.grow is one) and every Poll one (a poll's slow path may run the store's observer, host code) may
-/// move a memory; of those, storeContext only writes a field of the execution state, and trapCountdown
-/// writes nothing.
+/// move a memory; of those, storeContext only writes a field of the execution state, trapCountdown writes
+/// nothing, and enterFrame and leaveFrame only charge and release the frame's depth and stack values (a
+/// failed charge traps; neither runs code). The one column that says which Poll operations run no code: store
+/// forwarding reads it too (such an operation also leaves guest memory alone).
 inline constexpr auto MemoryMotionTable = std::to_array<MemoryMotionRow>({
     { .operation = Operation::StoreContext, .motion = MemoryMotion::None },
     { .operation = Operation::TrapCountdown, .motion = MemoryMotion::None },
+    { .operation = Operation::EnterFrame, .motion = MemoryMotion::None },
+    { .operation = Operation::LeaveFrame, .motion = MemoryMotion::None },
 });
+
+static_assert(isInOperationOrder(MemoryMotionTable, &MemoryMotionRow::operation),
+              "MemoryMotionTable must name each operation once, in Operation order");
 
 /// Whether @p operation may grow or move a memory.
 [[nodiscard]] constexpr MemoryMotion memoryMotionOf(Operation operation) noexcept

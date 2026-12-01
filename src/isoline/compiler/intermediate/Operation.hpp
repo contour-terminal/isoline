@@ -6,9 +6,11 @@
 // tables they name. The verifier checks instructions against these rows and the Printer renders them
 // from them, so adding an operation is adding a row to Operations.def.
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <span>
@@ -765,6 +767,17 @@ static_assert(Operation {} == Operation::Removed, "a value-initialized instructi
     if (index < schema.fixed.size())
         return schema.fixed[index];
     return schema.repeated[(index - schema.fixed.size()) % schema.repeated.size()];
+}
+
+/// Whether @p rows, a table of the operations an effect's rule does not cover, name each operation at most
+/// once, in Operation's order: the row-order check of such an exception table.
+/// @param rows The table.
+/// @param operation Its rows' operation.
+/// @return Whether they do.
+template <typename Rows, typename Projection>
+[[nodiscard]] constexpr bool isInOperationOrder(Rows const& rows, Projection operation) noexcept
+{
+    return std::ranges::adjacent_find(rows, std::greater_equal<> {}, operation) == std::ranges::end(rows);
 }
 
 } // namespace isoline::compiler::intermediate
