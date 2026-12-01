@@ -19,6 +19,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
+#include <isoline/runtime/Forwarders.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
@@ -278,7 +279,8 @@ class Store
     Store(Store&&) = delete;
     Store& operator=(Store const&) = delete;
     Store& operator=(Store&&) = delete;
-    ~Store() = default;
+    /// Precondition (checked): no invocation is held (SharedInvocationScope, abandonHeldInvocations()).
+    ~Store();
 
     /// Interns a function type: the TypeId of the type equal to it, added if there is none. A type
     /// added gets the next TypeId, typeCount() before the call, so that instantiation can tell the
@@ -491,7 +493,8 @@ class Store
 
     /// Polls: what an executor calls at every PollSite. It notifies the poll observer, checks the
     /// interrupt, then charges what the site's PollSiteTable row charges against
-    /// StoreLimits::maxSteps: at one poll, Interrupted beats StepLimitExceeded.
+    /// StoreLimits::maxSteps (stepsCharged(), of no work for a StepCharge::PerGranule row): at one
+    /// poll, Interrupted beats StepLimitExceeded.
     /// @param site Where execution polls.
     /// @return Nothing to go on; Trap{Interrupted} once the store was interrupted; or
     ///         Trap{StepLimitExceeded}, no step charged, when the outermost invocation took
@@ -509,6 +512,36 @@ class Store
         ++_steps;
         return {};
     }
+
+    /// Polls at @p site after @p bytes of the host's own work: poll(), charging stepsCharged() of the
+    /// site's row for @p bytes, whole or not at all. What the embedder's bulk work polls by
+    /// (PollSite::HostBulk). Precondition (checked): an invocation is in progress or held
+    /// (InvocationScope, SharedInvocationScope), whose budget the steps are charged to.
+    /// @param site Where the host polls.
+    /// @param bytes The bytes of work done since its last poll.
+    /// @return Nothing to go on; Trap{Interrupted} once the store was interrupted; or
+    ///         Trap{StepLimitExceeded}, no step charged, when the budget cannot take the charge whole.
+    [[nodiscard]] std::expected<void, Trap> poll(PollSite site, uint64_t bytes) noexcept;
+
+    /// Whether an invocation is held open across calls (SharedInvocationScope), at any depth.
+    /// @return Whether one is.
+    [[nodiscard]] bool isInvocationHeld() const noexcept { return _heldDepth.has_value(); }
+
+    /// The invocation depth (invocationDepth()) at which the innermost SharedInvocationScope holding a
+    /// record was opened: the calls made at that depth record into its record.
+    /// @return It; nullopt when none is held.
+    [[nodiscard]] std::optional<uint32_t> heldInvocationDepth() const noexcept { return _heldDepth; }
+
+    /// Whether the step budget is held across calls: a SharedInvocationScope opened with no invocation
+    /// in progress holds it, and the outermost calls made in it share it.
+    /// @return Whether it is.
+    [[nodiscard]] bool isStepBudgetHeld() const noexcept { return _stepsHeld == StepsHeld::Yes; }
+
+    /// Lets go of every held invocation (SharedInvocationScope), whose scopes then end nothing: what an
+    /// owner whose scopes may outlive the store (api::Store) does before the store is destroyed. Their
+    /// destructors must then not reach the store (SharedInvocationScope::abandon()). Precondition
+    /// (checked): no invocation is in progress: a store is never destroyed while a call runs in it.
+    void abandonHeldInvocations() noexcept;
 
     /// How many module instances the store holds.
     /// @return Their count.
@@ -642,6 +675,23 @@ class Store
         return _moduleInstances[address];
     }
 
+    /// Binds function import @p function of module instance @p instance to the function its forwarder calls
+    /// (Forwarders.hpp): the element of the forwarder's table, read now, if it is of the forwarder's type. A
+    /// call of the import then enters that function at once, as the forwarder would, without the forwarder's
+    /// frame, its poll at entry and its call_indirect. That is the forwarder's call only while the element
+    /// stays what it is, so the caller binds only an import whose forwarder's table no code can change any
+    /// more: the component runtime, which proves it of its plans (component/runtime/Forwarding.hpp).
+    /// What the forwarder's frame cost is skipped with it: its poll at entry, one step against
+    /// StoreLimits::maxSteps per call, and the call depth and stack it charged. A host function the element
+    /// holds sees the importer as its caller (HostContext::callerInstance()), where the forwarder's instance
+    /// made the call before.
+    /// Precondition (checked): the instance exists and has code, and @p function is one of its function
+    /// imports.
+    /// @param instance The importing module instance's address.
+    /// @param function The import's function index.
+    /// @return Bound; or why the import was kept as it was.
+    [[nodiscard]] ForwarderBinding bindForwarder(uint32_t instance, uint32_t function);
+
     /// Grows a memory by @p deltaPages zeroed pages, as memory.grow does, and charges them against
     /// StoreLimits::maxMemoryBytes.
     /// @param address The memory's address.
@@ -691,6 +741,7 @@ class Store
     friend class RefusalScope;
     friend class HostCallScope;
     friend class InvocationScope;
+    friend class SharedInvocationScope;
     friend class ExceptionRootsRegistration;
     friend class PollGate;
 
@@ -701,6 +752,13 @@ class Store
     /// Records the steps the outermost invocation took: what PollGate::commit() writes back.
     /// @param steps Its steps, at most StoreLimits::maxSteps.
     void setStepsTaken(uint64_t steps) noexcept { _steps = steps; }
+
+    /// Whether the step budget is held across outermost calls (SharedInvocationScope).
+    enum class StepsHeld : uint8_t
+    {
+        No,  ///< Every outermost call or instantiation starts a fresh budget.
+        Yes, ///< The outermost calls and instantiations share the held budget.
+    };
 
     /// What an exception arena slot holds.
     enum class ExceptionSlot : uint8_t
@@ -735,16 +793,18 @@ class Store
     /// _interrupter's, raw: what every poll loads through, sparing the shared_ptr's indirection.
     Interrupter const* _interrupt;
     StoreLimits _limits;
-    GrowthRecord _growthRecord;       ///< The current refusal scope's first refused grow per kind.
-    uint64_t _exceptionValues = 0;    ///< The payload values of every exception held.
-    uint64_t _memoryBytes = 0;        ///< The bytes of every memory, charged against maxMemoryBytes.
-    uint64_t _memoryGeneration = 0;   ///< Every successful growth of a memory (memoryGeneration()).
-    uint64_t _tableElements = 0;      ///< The slots of every table, charged against maxTableElements.
-    uint64_t _typeUnits = 0;          ///< The type units of every interned type, charged against maxTypes.
-    uint32_t _hostCalls = 0;          ///< The host functions running, nested ones included.
-    uint32_t _invocationDepth = 0;    ///< The invocations in progress, nested ones included.
-    uint64_t _steps = 0;              ///< The steps the latest outermost invocation took.
-    uint64_t _chargedStackValues = 0; ///< The static costs of the frames in progress.
+    GrowthRecord _growthRecord;         ///< The current refusal scope's first refused grow per kind.
+    uint64_t _exceptionValues = 0;      ///< The payload values of every exception held.
+    uint64_t _memoryBytes = 0;          ///< The bytes of every memory, charged against maxMemoryBytes.
+    uint64_t _memoryGeneration = 0;     ///< Every successful growth of a memory (memoryGeneration()).
+    uint64_t _tableElements = 0;        ///< The slots of every table, charged against maxTableElements.
+    uint64_t _typeUnits = 0;            ///< The type units of every interned type, charged against maxTypes.
+    uint32_t _hostCalls = 0;            ///< The host functions running, nested ones included.
+    uint32_t _invocationDepth = 0;      ///< The invocations in progress, nested ones included.
+    uint64_t _steps = 0;                ///< The steps the latest outermost invocation took.
+    std::optional<uint32_t> _heldDepth; ///< The depth of the innermost held record, if any.
+    StepsHeld _stepsHeld = StepsHeld::No; ///< Whether the step budget is held across outermost calls.
+    uint64_t _chargedStackValues = 0;     ///< The static costs of the frames in progress.
     StableVector<FunctionInstance> _functions;
     StableVector<TableInstance> _tables;
     StableVector<MemoryInstance> _memories;
@@ -864,6 +924,88 @@ class InvocationScope
   private:
     Store* _store;
     FloatEnvironmentScope _floatEnvironment; ///< The IEEE defaults, for as long as the invocation runs.
+};
+
+/// Holds one invocation open on a store across several calls, for as long as it lives: what the
+/// embedder opens (api::Store::openInvocation()) around the calls of one component call, its realloc,
+/// the callee and its post-return. It holds a GrowthRecord at the invocation depth it was opened at:
+/// each call made at that depth (invokeChecked()) records its refused grows in it, not in a record of
+/// its own, and the record found when it began is given back when it ends. Opened with no invocation in
+/// progress, it also holds the step budget: it starts a fresh one, and the outermost calls and
+/// instantiations made in it share it, instead of each starting its own. Opened from a host function,
+/// the budget is the call's that reached the host, as ever. It counts no invocation
+/// (StoreLimits::maxNestedInvocations): a call made in it counts one while it runs, and each hop a host
+/// function makes counts one more. Opened while a scope holds a record at the same depth, it joins
+/// that scope: it changes and counts nothing.
+///
+/// It sets no floating-point environment: each call pins its own (InvocationScope). Move-only.
+class SharedInvocationScope
+{
+  public:
+    /// Holds an invocation open on @p store at its current depth, or joins the scope holding one there.
+    /// @param store The store; must outlive the scope, or let go of it first (abandon()).
+    /// Inline, as every direct component call opens one (Task 23b).
+    explicit SharedInvocationScope(Store& store) noexcept:
+        _store { &store },
+        _role { store._heldDepth == store._invocationDepth ? Role::Joins : Role::Holds },
+        _depth { store._invocationDepth },
+        _outerDepth { store._heldDepth },
+        _outer { _role == Role::Holds ? std::exchange(store._growthRecord, GrowthRecord {})
+                                      : GrowthRecord {} }
+    {
+        if (_role == Role::Joins)
+            return;
+        store._heldDepth = _depth;
+        // Only a scope opened outside every call holds the budget; within one, the call's budget goes on.
+        if (_depth == 0)
+        {
+            store._steps = 0;
+            store._stepsHeld = Store::StepsHeld::Yes;
+        }
+    }
+
+    /// Ends the invocation it holds, restoring the record saved when it began; a joined one ends nothing.
+    /// Precondition (checked): no call made in it is still running (the depth is the one it was opened at).
+    ~SharedInvocationScope()
+    {
+        if (_role == Role::Joins)
+            return;
+        Require(_store->_invocationDepth == _depth && _store->_heldDepth == _depth);
+        _store->_growthRecord = _outer;
+        _store->_heldDepth = _outerDepth;
+        if (_depth == 0)
+            _store->_stepsHeld = Store::StepsHeld::No;
+    }
+
+    /// Takes over @p other's invocation; @p other is left holding none.
+    SharedInvocationScope(SharedInvocationScope&& other) noexcept;
+
+    SharedInvocationScope(SharedInvocationScope const&) = delete;
+    SharedInvocationScope& operator=(SharedInvocationScope const&) = delete;
+    SharedInvocationScope& operator=(SharedInvocationScope&&) = delete;
+
+    /// The first refused grow of each kind of the invocation, its calls' included: for a joined scope,
+    /// the record of the scope it joined.
+    /// @return The store's current record.
+    [[nodiscard]] GrowthRecord const& refusedGrowth() const noexcept;
+
+    /// Lets go of the store, which Store::abandonHeldInvocations() released already: the scope then ends
+    /// nothing, and its destructor does not reach the store.
+    void abandon() noexcept;
+
+  private:
+    /// What the scope does to its store.
+    enum class Role : uint8_t
+    {
+        Joins, ///< It joined an invocation in progress or held, or was moved from: it ends nothing.
+        Holds, ///< It holds the invocation, and ends it.
+    };
+
+    Store* _store;
+    Role _role;
+    uint32_t _depth;                     ///< The invocation depth it was opened at.
+    std::optional<uint32_t> _outerDepth; ///< The held depth it found, given back when it ends.
+    GrowthRecord _outer;                 ///< The record saved when it began holding.
 };
 
 /// Counts a host function call in progress on a store (Store::hostCallsInProgress()) for as long as it

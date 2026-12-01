@@ -212,8 +212,10 @@ jobs:
         run: ctest --preset "${{ matrix.preset }}" --output-on-failure
 
   # The one big-endian host: s390x, cross-compiled with GCC, the tests under qemu-user. Wasm memory and the
-  # interpreter's slots stay little-endian, so every byte-order slip fails here. The gcc-s390x test preset
-  # selects -L "unit|interpreter" -LE "perf|wallclock"; scripts/s390x-podman.sh runs the same locally.
+  # interpreter's slots stay little-endian, and so do the canonical ABI's lowered values, so every byte-order
+  # slip (a native-order list copy, a host-order core value) fails here. The gcc-s390x test preset selects
+  # -L "unit|interpreter|component-spec|memory|c-api" -LE "perf|wallclock|benchmark"; scripts/s390x-podman.sh
+  # runs the same locally.
   linux-gcc-s390x-qemu:
     name: Linux GCC (s390x big-endian, qemu)
     runs-on: ubuntu-24.04
@@ -223,6 +225,8 @@ jobs:
       # threaded dispatches (GCC 14 has labels as values, not guaranteed tail calls), so that a label,
       # registration or probe change cannot shrink the big-endian run unnoticed.
       MIN_SPEC_INTERPRETER_TESTS: 496
+      # The fewest component-spec tests: all 190 of the three imported suites, for the same reason.
+      MIN_COMPONENT_SPEC_TESTS: 190
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install the s390x cross GCC ${{ env.GCC_VERSION }}, qemu-user and Ninja
@@ -239,6 +243,12 @@ jobs:
           echo "spec.interpreter.* tests selected: $count (at least $MIN_SPEC_INTERPRETER_TESTS)"
           if [ "$count" -lt "$MIN_SPEC_INTERPRETER_TESTS" ]; then
             echo "::error::the s390x selection holds $count spec.interpreter.* tests, fewer than $MIN_SPEC_INTERPRETER_TESTS"
+            exit 1
+          fi
+          count=$(ctest --preset gcc-s390x -N -L '^component-spec$' | grep -c ' Test *#')
+          echo "component-spec tests selected: $count (at least $MIN_COMPONENT_SPEC_TESTS)"
+          if [ "$count" -lt "$MIN_COMPONENT_SPEC_TESTS" ]; then
+            echo "::error::the s390x selection holds $count component-spec tests, fewer than $MIN_COMPONENT_SPEC_TESTS"
             exit 1
           fi
       - name: Test
@@ -866,3 +876,50 @@ jobs:
           git add -- *.json
           git commit --quiet --message "badges: ${GITHUB_SHA}"
           git push --force --quiet "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/badges
+
+  extension-guests:
+    name: The extension world's prebuilt guests match their sources
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # The pinned tools' archives and the clock extension's crates, in the workspace (ignored by git), as the
+      # build jobs keep theirs: the Rust toolchain is 210 MB a run would otherwise download.
+      TOOLS_CACHE: .cache/isoline-tools
+      CRATES_CACHE: .cache/contour-clock-crates
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # The archives only, keyed by the lock file that pins them: a changed row is a new key.
+      - name: Restore the pinned tools' archives
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ env.TOOLS_CACHE }}/downloads
+          key: isoline-extension-tools-${{ runner.os }}-${{ hashFiles('scripts/tools.lock') }}
+      # The crates Contour's Cargo.lock names, which the pinned Contour commit (a row of the lock) fixes.
+      - name: Restore the clock extension's crates
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ env.CRATES_CACHE }}
+          key: contour-clock-crates-${{ runner.os }}-${{ hashFiles('scripts/tools.lock') }}
+      - name: Rebuild them with the pinned tools and compare
+        # tests/component/extension/build-guests.sh --check: wasm-tools parse of extension.wat, and the C
+        # toolchain's build of guest.c, each byte for byte against the committed .wasm.
+        run: |
+          fetch() { python3 -I scripts/fetch-tools.py --tool "$1" --cache "$GITHUB_WORKSPACE/$TOOLS_CACHE"; }
+          WASM_TOOLS="$(fetch wasm-tools)"
+          WIT_BINDGEN="$(fetch wit-bindgen)"
+          WASI_SDK="$(dirname "$(dirname "$(fetch wasi-sdk)")")"
+          export WASM_TOOLS WIT_BINDGEN WASI_SDK
+          tests/component/extension/build-guests.sh --check
+      - name: Rebuild Contour's clock extension with the pinned tools and compare
+        # tests/component/contour-clock/build-clock.sh --check: Contour's clock crate at the commit tools.lock records,
+        # built with the pinned Rust for wasm32-wasip1 and componentized with the pinned adapter, byte for byte
+        # against the committed clock.wasm.
+        run: |
+          fetch() { python3 -I scripts/fetch-tools.py --tool "$1" --cache "$GITHUB_WORKSPACE/$TOOLS_CACHE"; }
+          WASM_TOOLS="$(fetch wasm-tools)"
+          RUST_INSTALLER="$(fetch rust)"
+          RUST_STD_INSTALLER="$(fetch rust-std-wasm32-wasip1)"
+          WASI_ADAPTER="$(fetch wasi-preview1-adapter)"
+          CARGO_REGISTRY_CACHE="$GITHUB_WORKSPACE/$CRATES_CACHE"
+          export WASM_TOOLS RUST_INSTALLER RUST_STD_INSTALLER WASI_ADAPTER CARGO_REGISTRY_CACHE
+          tests/component/contour-clock/build-clock.sh --check

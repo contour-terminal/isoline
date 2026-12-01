@@ -87,9 +87,9 @@ feature added as one row, and which probes run with which flags.
 
 ## What a native path changes
 
-- **Contracts native:** `isoline_core` and `isoline_text`, the libraries whose checks are spelled through the
-  seam, compile as C++26 with the contracts row's flags, then the pinned
-  semantic's flag as the last PRIVATE option `isoline_apply_language_features()` adds, and links
+- **Contracts native:** `isoline_core`, `isoline_text`, `isoline_component` and `isoline_component_text`, the
+  libraries whose checks are spelled through the seam, compile as C++26 with the contracts row's flags, then
+  the pinned semantic's flag as the last PRIVATE option `isoline_apply_language_features()` adds, and links
   `stdc++exp` PRIVATE. A static library's PRIVATE link items reach consumers as `$<LINK_ONLY:…>`. Its
   headers' declarations then carry contracts (`ISOLINE_PRE`, `ISOLINE_POST`; "Declaration contracts"
   below), so its interface asks every consumer, the tests and an installed package's included, for the
@@ -161,8 +161,8 @@ by the name at its invocation, so a macro invoked through another macro is not s
 | `src/isoline/**/*.cpp`, tests and `testing/` directories left out | a `Require(` or `Guarantee(` beyond the file's throwing-site rows, fewer than they count, or a row whose file is gone or no longer defines its function (the name before a parameter list a definition's tail follows, not a call) | use `ISOLINE_PRECONDITION`/`ISOLINE_INVARIANT` in a `noexcept` function, or add a row |
 
 Comments are never code, and literals are blanked for every pattern but an `#include`. On success the lint
-prints how many `Require()`s the installed headers keep (21). They are inline header code, where a
-contract would be evaluated under the consumer's semantic, so they stay `Require()`.
+prints how many `Require()`s the installed headers keep (56, the component layer's among them). They are
+inline header code, where a contract would be evaluated under the consumer's semantic, so they stay `Require()`.
 
 ### Declaration contracts
 
@@ -491,8 +491,12 @@ same on both paths. Where reflection is native, two targets exist that the fallb
 (`isoline_add_reflection_check()`, built with the tests):
 
 - `isoline_meta_reflection_test` (label `unit`) tests the checks on fixtures of its own.
-- `isoline_enum_tables_check` is compile-only: its `static_assert`s are the check, and the build fails
-  when one does.
+- `isoline_enum_tables_check` and `isoline_component_enum_tables_check` are compile-only: their
+  `static_assert`s are the check, and the build fails when one does. They are one source,
+  `meta/reflection/EnumTablesCheck.cpp`, built once per scope: a row of `src/isoline/CMakeLists.txt`'s
+  `isolineEnumTablesChecks` names the target, its scope header (the discovery root, its namespaces and its
+  registry: `CoreEnumTablesScope.hpp` against `meta/EnumTables.def`, `ComponentEnumTablesScope.hpp` against
+  `component/EnumTables.def`), the libraries whose headers it reads and what it leaves out. A layer is a row.
 - `isoline_meta_surface_reflection` prints module isoline's reflected surface, which the lint test
   `meta-module-surface.reflection` compares with the export lint's ("The reflected module surface").
 - `isoline_c_api_check`, where the C API is built, is compile-only too: the C API's enum mirrors and struct
@@ -563,10 +567,12 @@ The CLI's `Refusals`, indexed by `Refusal`, is an `ENUM` row.
 
 ### Discovery
 
-The check compiles one generated umbrella header, which includes every `.hpp` of the header sets of
-`isoline_core`, `isoline_text` and `isoline_cli` (an X-macro `.def` is left out), and every other
-`.hpp` under their sources: the private headers, but not `testing/` or `meta/reflection/`. A table in a
-new header is therefore reached without a row. Over those headers it asserts:
+Each check compiles one generated umbrella header, which includes every `.hpp` of the header sets of its
+scope's libraries (`isoline_core`, `isoline_text` and `isoline_cli` for the core one, `isoline_component` and
+`isoline_component_text` for the component model's; an X-macro `.def` is left out), and every other `.hpp`
+under their sources: the private headers, but not `testing/`, `meta/reflection/`, or, for the core one,
+`component/`. A table in a new header is therefore reached without a row. Over those headers it asserts,
+from its scope's root down (`isoline`, or `isoline::component`):
 
 - every namespace-scope `std::array` whose row's first member is a scoped enum, anywhere under
   `isoline`, is a row of `EnumTables.def`. Discovery walks every namespace but a `testing` one, at any
@@ -613,6 +619,20 @@ declaration form with the tree's Clang.
 <!-- source-local-tables:begin -->
 - `c/detail/ErrorRows.hpp`: `Rows`, EnumErrorRows<Enum>'s member, one per error enumeration the C API reports; rowsAreComplete() checks each
 - `c/detail/Convert.cpp`: `TypeRefusalRows`, indexed by TypeRefusal (c/detail/Convert.hpp); its rows hold the messages only the file's typeRefusalError() reads
+- `component/runtime/Forwarding.cpp`: `SortsOfKinds`, the two core kinds a forwarded import follows (its function, its table), read only by the file's followed()
+- `runtime/Forwarders.cpp`: `TableWrites`, the table instructions that change a table and where they name it, read only by the file's writtenTable()
+- `component/api/Linker.cpp`: `EntityWords`, indexed by EntityWord; its rows hold the words only the file's linker messages read
+- `component/binary/Decoder.cpp`: `CoreReadErrors`, keyed by the core ByteReader's errors; its rows hold the component decoder's error for each, read by the file's reader alone
+- `component/binary/Encoder.cpp`: `AbstractHeapCodes`, keyed by AbstractHeapType, a subset: the heaps a decoded core type names; its rows hold the codes only the file's core type writer reads
+- `component/binary/Encoder.cpp`: `CoreNumberTypes`, keyed by the core number and vector types, a subset of ValueType; its rows hold the codes only the file's core type writer reads
+- `component/canonical/Layout.cpp`: `LayoutRuleTable`, indexed by ValueKind; its rows hold the layout rules only the file's LayoutBuilder reads
+- `component/canonical/LiftLower.cpp`: `CoreKindTable`, indexed by CoreValueKind; its rows hold what only the file's flat lifting and lowering read
+- `component/canonical/LiftLower.cpp`: `JoinTable`, keyed by a pair of distinct CoreValueKinds; its rows hold the joins only the file's flat lifting and lowering read
+- `component/canonical/Strings.cpp`: `SourceForms`, keyed by StringEncoding with the SimpleEncoding it admits; its rows name the forms only the file's transcoder walks
+- `component/canonical/Values.cpp`: `BuildStepTable`, indexed by BuildStep; its rows hold what only the file's ValueBuilder reads
+- `component/runtime/Calls.cpp`: `CoreValueTypes`, indexed by CoreValueKind, no row struct; read by the file's loweredCoreType() alone
+- `component/validate/Names.cpp`: `SemanticVersionErrorTexts`, indexed by SemanticVersionErrorKind; its rows hold the semver crate's messages only the file's name errors read
+- `component/validate/Validator.cpp`: `SortLimitTable`, indexed by Sort; its rows hold the limits only the file's validator reads
 - `binary/Encoder.cpp`: `SectionWriters`, keyed by SectionAnchor; its rows name ModuleEncoder's member functions
 - `binary/NameSection.cpp`: `ShapeCodecs`, indexed by NameShape; its rows name the file's codec functions
 - `reference/Numerics.cpp`: `NumericTable`, keyed by Opcode, a subset; its rows name the file's evaluators
@@ -963,9 +983,12 @@ the pull, which is how to check that a pin is in force.
 - `-fcontracts` needs `-std=c++26`. Without `-fcontracts` on the link line, or without `-lstdc++exp`,
   the link fails with an undefined `handle_contract_violation`. The probe passes the flags to the
   compile only, as a target does, so it fails the same way when the library is missing.
-- `isoline_enum_tables_check` compiles in 2.7 s and 547 MB on GCC 16.2.1, against 1.4 s and 364 MB to
+- `isoline_enum_tables_check` compiled in 2.7 s and 547 MB on GCC 16.2.1, against 1.4 s and 364 MB to
   parse its umbrella header (70 headers) as C++23: reflection about doubles the cost of one translation
-  unit, which only native lanes compile.
+  unit, which only native lanes compile. Reflecting over the component model's headers in the same unit,
+  from `isoline` down, ran past 11 GB (refused at an 11 GB address-space cap after 31 s, and killed on CI's
+  runners): split into one unit per scope, the core one peaks at 763 MB and the component model's at
+  737 MB (GCC 16.2.1, `/usr/bin/time -v`, 2026-11-28).
 - Clang 22.1.8 accepts neither `-freflection` nor `-fcontracts`.
 - `std::meta::members_of` over a namespace reports its classes, enumerations, variables, functions (each
   overload), aliases, typedefs, concepts, the templates of each, and its nested namespaces. It does not

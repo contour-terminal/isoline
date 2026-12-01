@@ -21,6 +21,7 @@
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
+#include <isoline/runtime/Forwarders.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -591,6 +592,33 @@ uint64_t Store::used(Limit limit) const noexcept
     return Usages[static_cast<std::size_t>(limit)].held(*this);
 }
 
+Store::~Store()
+{
+    ISOLINE_PRECONDITION(!isInvocationHeld());
+}
+
+void Store::abandonHeldInvocations() noexcept
+{
+    // A store destroyed while a call runs is a programmer error, never a silent abandon.
+    ISOLINE_PRECONDITION(_invocationDepth == 0);
+    _heldDepth.reset();
+    _stepsHeld = StepsHeld::No;
+}
+
+std::expected<void, Trap> Store::poll(PollSite site, uint64_t bytes) noexcept
+{
+    ISOLINE_PRECONDITION(_invocationDepth > 0 || isInvocationHeld());
+    if (_pollObserver != nullptr)
+        _pollObserver->onPoll(site);
+    if (_interrupt->state() == InterruptState::Interrupted)
+        return trap(TrapCode::Interrupted);
+    auto const steps = stepsCharged(PollSiteTable[static_cast<std::size_t>(site)].charge, bytes);
+    if (steps > _limits.maxSteps - std::min(_steps, _limits.maxSteps))
+        return trap(TrapCode::StepLimitExceeded);
+    _steps += steps;
+    return {};
+}
+
 uint32_t Store::hostCallsInProgress() const noexcept
 {
     return _hostCalls;
@@ -658,6 +686,30 @@ ExceptionInstance const& Store::exception(ExnAddr address) const
     return _exceptions[address].instance;
 }
 
+ForwarderBinding Store::bindForwarder(uint32_t instance, uint32_t function)
+{
+    auto& importer = moduleInstance(instance);
+    Require(importer.module != nullptr
+            && function < importer.module->importedCount(binary::ExternKind::Func));
+    auto const& bound = this->function(importer.functions[function]);
+    if (bound.isHost())
+        return ForwarderBinding::NotForwarder;
+    auto const& owner = moduleInstance(bound.moduleInstance);
+    auto const forwarder = forwarderOf(*owner.module, bound.codeIndex);
+    if (!forwarder)
+        return ForwarderBinding::NotForwarder;
+    auto const& elements = table(owner.tables[forwarder->table]).elements;
+    if (forwarder->element >= elements.size() || elements[forwarder->element].kind == RefKind::Null)
+        return ForwarderBinding::Unfilled;
+    // The check call_indirect makes, and the import's own: the function stays of the type it was bound at.
+    auto const target = elements[forwarder->element].address;
+    auto const typeId = this->function(target).typeId;
+    if (typeId != owner.types[forwarder->typeIndex] || typeId != bound.typeId)
+        return ForwarderBinding::TypeMismatch;
+    importer.functions[function] = target;
+    return ForwarderBinding::Bound;
+}
+
 std::expected<uint64_t, Refusal> Store::growMemory(MemAddr address, uint64_t deltaPages)
 {
     auto& instance = memory(address);
@@ -711,10 +763,30 @@ InvocationScope::InvocationScope(Store& store) noexcept:
     _store { &store }, _floatEnvironment { *store._roundingMode }
 {
     ISOLINE_PRECONDITION(_store->checkInvocationNesting().has_value());
-    // The outermost invocation's budget is fresh; nested ones share it.
-    if (_store->_invocationDepth == 0)
+    // The outermost invocation's budget is fresh, unless a held one (SharedInvocationScope) began it;
+    // nested ones share it.
+    if (_store->_invocationDepth == 0 && !_store->isStepBudgetHeld())
         _store->_steps = 0;
     ++_store->_invocationDepth;
+}
+
+SharedInvocationScope::SharedInvocationScope(SharedInvocationScope&& other) noexcept:
+    _store { other._store },
+    _role { std::exchange(other._role, Role::Joins) },
+    _depth { other._depth },
+    _outerDepth { other._outerDepth },
+    _outer { other._outer }
+{
+}
+
+void SharedInvocationScope::abandon() noexcept
+{
+    _role = Role::Joins;
+}
+
+GrowthRecord const& SharedInvocationScope::refusedGrowth() const noexcept
+{
+    return _store->_growthRecord;
 }
 
 HostCallScope::HostCallScope(Store& store) noexcept: _store { &store }

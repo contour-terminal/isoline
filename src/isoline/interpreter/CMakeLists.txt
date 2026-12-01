@@ -150,6 +150,10 @@ function(isoline_probe_threaded resultVar)
     isoline_target_policy_flags(compileOptions linkOptions)
     isoline_dispatch_probe_errors(errorOptions)
     list(APPEND compileOptions ${errorOptions})
+    # The standard and flags the library compiles at: its headers' declaration contracts need C++26 and the
+    # contracts flag where contracts are native.
+    isoline_language_feature_compile(probeStandard featureOptions)
+    list(APPEND compileOptions ${featureOptions})
     if(CMAKE_BUILD_TYPE)
         set(CMAKE_TRY_COMPILE_CONFIGURATION "${CMAKE_BUILD_TYPE}")
     endif()
@@ -163,7 +167,7 @@ function(isoline_probe_threaded resultVar)
         SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/ThreadedProbe.cpp"
         CMAKE_FLAGS "-DINCLUDE_DIRECTORIES=${probeInclude};${PROJECT_SOURCE_DIR}/src"
         COMPILE_DEFINITIONS ${compileOptions}
-        CXX_STANDARD 23
+        CXX_STANDARD ${probeStandard}
         CXX_STANDARD_REQUIRED ON
         CXX_EXTENSIONS OFF
         OUTPUT_VARIABLE probeOutput
@@ -188,6 +192,10 @@ function(isoline_probe_tail_call resultVar)
     # which are no tail calls at all.
     isoline_dispatch_probe_errors(errorOptions)
     list(APPEND compileOptions ${errorOptions})
+    # The standard and flags the library compiles at: its headers' declaration contracts need C++26 and the
+    # contracts flag where contracts are native.
+    isoline_language_feature_compile(probeStandard featureOptions)
+    list(APPEND compileOptions ${featureOptions})
     # The build's own configuration, so that the probe compiles at the build's optimization level. A
     # multi-config generator has none to name; its probe compiles unoptimized, which is the stricter case: a
     # tail call that is guaranteed there (no call inlined away, every local in memory) is guaranteed optimized.
@@ -214,7 +222,7 @@ function(isoline_probe_tail_call resultVar)
             CMAKE_FLAGS "-DINCLUDE_DIRECTORIES=${includes}"
             COMPILE_DEFINITIONS ${compileOptions}
             ${coreLinks}
-            CXX_STANDARD 23
+            CXX_STANDARD ${probeStandard}
             CXX_STANDARD_REQUIRED ON
             CXX_EXTENSIONS OFF
             OUTPUT_VARIABLE probeOutput

@@ -56,6 +56,7 @@ using runtime::Abrupt;
 using runtime::HostFailure;
 using runtime::HostFailureKind;
 using runtime::MismatchKind;
+using runtime::specMessage;
 using runtime::Thrown;
 using runtime::Trap;
 using runtime::TrapCode;
@@ -67,10 +68,14 @@ using runtime::IHostFunction;
 using runtime::makeHostFunction;
 
 // --- Interruption and polling ---
+using runtime::BulkPollBytes;
 using runtime::Interrupter;
 using runtime::InterruptState;
 using runtime::IPollObserver;
 using runtime::PollSite;
+using runtime::PollSiteTable;
+using runtime::StepCharge;
+using runtime::stepsCharged;
 
 // --- Memory allocation ---
 using runtime::GrowRequest;

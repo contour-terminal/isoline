@@ -1,0 +1,591 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <core/Assert.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <map>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <variant>
+
+#include <isoline/Inline.hpp>
+#include <isoline/api/Engine.hpp>
+#include <isoline/api/Store.hpp>
+#include <isoline/api/Types.hpp>
+#include <isoline/component/api/CallError.hpp>
+#include <isoline/component/api/Component.hpp>
+#include <isoline/component/canonical/Trap.hpp>
+#include <isoline/component/canonical/Values.hpp>
+#include <isoline/component/runtime/Calls.hpp>
+#include <isoline/component/runtime/ComponentStore.hpp>
+#include <isoline/component/runtime/Resources.hpp>
+
+namespace isoline::component::api
+{
+
+class ComponentStore;
+class Linker;
+
+using canonical::ResourceValue;
+using runtime::HostResourceIdentity;
+using runtime::IHostResourceDestructor;
+
+/// A resource type the host defines (Linker::defineResource()): a name for messages and what destroys
+/// one.
+///
+/// Its identity is one shared token: copies of one HostResourceType are the same resource type, so two
+/// imports a linker satisfies with copies of one (`resource1` and `resource1-again`) pass handles
+/// between them. Two types constructed apart are two, whatever their names.
+class HostResourceType
+{
+  public:
+    /// A fresh resource type.
+    /// @param name Its name, for messages; Linker::defineResource() refuses one that is not UTF-8.
+    /// @param destructor What destroys one, once per own dropped or left in a guest table at the store's
+    ///                   end; null for a type with nothing to destroy.
+    /// @throws std::bad_alloc When the identity cannot be stored.
+    HostResourceType(std::string name, std::shared_ptr<IHostResourceDestructor> destructor);
+
+    /// Its name.
+    [[nodiscard]] std::string const& name() const noexcept { return _identity->name; }
+
+    /// Its identity token, shared by its copies.
+    [[nodiscard]] std::shared_ptr<HostResourceIdentity const> const& identity() const noexcept
+    {
+        return _identity;
+    }
+
+    /// What destroys one; null for nothing.
+    [[nodiscard]] std::shared_ptr<IHostResourceDestructor> const& destructor() const noexcept
+    {
+        return _destructor;
+    }
+
+    /// Two types are equal when they share an identity: when one is a copy of the other.
+    [[nodiscard]] bool operator==(HostResourceType const& other) const noexcept
+    {
+        return _identity == other._identity;
+    }
+
+  private:
+    friend class ComponentInstance;
+
+    HostResourceType(std::shared_ptr<HostResourceIdentity const> identity,
+                     std::shared_ptr<IHostResourceDestructor> destructor) noexcept:
+        _identity { std::move(identity) }, _destructor { std::move(destructor) }
+    {
+    }
+
+    std::shared_ptr<HostResourceIdentity const> _identity;
+    std::shared_ptr<IHostResourceDestructor> _destructor;
+};
+
+/// What a host function is given beside its values: the store it runs in.
+class HostComponentContext
+{
+  public:
+    /// The context of a call in @p store.
+    /// @param store The store; outlives the context.
+    explicit HostComponentContext(ComponentStore& store) noexcept: _store { &store } {}
+
+    /// The store the call runs in: a host function may call back into its instances (synchronous
+    /// re-entrance), but not instantiate in it, nor move it.
+    [[nodiscard]] ComponentStore& store() noexcept { return *_store; }
+
+    /// An own of a host resource, to return to the guest: the guest's table takes it when it is lowered.
+    /// @param type The resource's type, one the store's instantiations imported.
+    /// @param rep The host's representation of the resource.
+    /// @return The handle value; or WrongResource when no instantiation of the store imported @p type.
+    /// @throws std::bad_alloc When the trap's message cannot be stored.
+    [[nodiscard]] std::expected<ResourceValue, canonical::Trap> newOwn(HostResourceType const& type,
+                                                                       uint32_t rep) const;
+
+    /// Drops an own the host holds: ComponentStore::drop() of the store the call runs in.
+    /// @param value The own.
+    /// @return As ComponentStore::drop().
+    [[nodiscard]] std::expected<void, ComponentCallError> drop(ResourceValue value) const noexcept;
+
+  private:
+    ComponentStore* _store;
+};
+
+/// A host function's direct route (D7's typed route, Task 23b): it lifts its arguments from the caller's core
+/// values and memory, and lowers its results into them, itself, with no canonical::Values between.
+/// IHostComponentFunction::direct() gives it.
+class IDirectHostComponentFunction
+{
+  public:
+    virtual ~IDirectHostComponentFunction() = default;
+
+    /// Whether a caller of @p type in @p arena takes the route: its type is the one the function lifts and
+    /// lowers, labels of parameters aside. Asked once, when the caller's `canon lower` is made.
+    /// @param arena The caller's types.
+    /// @param type The caller's view of the function's type.
+    /// @return true when the route takes it.
+    [[nodiscard]] virtual bool takes(types::TypeArena const& arena,
+                                     types::FunctionTypeInfo const& type) const = 0;
+
+    /// Runs the function for @p call: as runtime::IDirectHostCallee::call(), with the store's context.
+    /// @param context The store the call runs in.
+    /// @param call The caller's side and core values.
+    /// @return Nothing, or the trap or host failure the call ended in.
+    [[nodiscard]] virtual std::expected<void, runtime::CallError> call(
+        HostComponentContext& context, runtime::DirectHostCall& call) noexcept = 0;
+
+  protected:
+    IDirectHostComponentFunction() = default;
+    IDirectHostComponentFunction(IDirectHostComponentFunction const&) = default;
+    IDirectHostComponentFunction& operator=(IDirectHostComponentFunction const&) = default;
+    IDirectHostComponentFunction(IDirectHostComponentFunction&&) = default;
+    IDirectHostComponentFunction& operator=(IDirectHostComponentFunction&&) = default;
+};
+
+/// A component function the host implements, bound to a name by Linker::defineFunction().
+class IHostComponentFunction
+{
+  public:
+    virtual ~IHostComponentFunction() = default;
+
+    /// Runs the function. @p args are of the importer's view of the function type, which the linker
+    /// matched against the type it was defined with; @p results takes values of its result type, which
+    /// ValueBuilder::finish() checks after the call (a mismatch is HostFailure{ResultMismatch} and locks
+    /// the store down). An own among @p args is the host's now (R12): it drops it with
+    /// ComponentStore::drop(), or hands it back. Destroying @p args runs no destructor.
+    ///
+    /// It must not throw: the function is noexcept, so an exception ends the process, and nothing
+    /// unwinds into the guest. A host that fails returns its failure, which ends the call, as a trap
+    /// does, and locks the store down.
+    /// @param context The store the call runs in.
+    /// @param args The arguments, one root per parameter.
+    /// @param results Receives the results, one root per result.
+    /// @return Nothing, or the host's failure.
+    [[nodiscard]] virtual std::expected<void, isoline::api::HostFailure> call(
+        HostComponentContext& context,
+        canonical::Values const& args,
+        canonical::ValueBuilder& results) noexcept = 0;
+
+    /// Its direct route, if it has one: callers whose type it takes call it there instead of call(). None by
+    /// default.
+    /// @return The route, valid while the function lives; or null.
+    [[nodiscard]] virtual IDirectHostComponentFunction* direct() noexcept { return nullptr; }
+
+  protected:
+    IHostComponentFunction() = default;
+    IHostComponentFunction(IHostComponentFunction const&) = default;
+    IHostComponentFunction& operator=(IHostComponentFunction const&) = default;
+    IHostComponentFunction(IHostComponentFunction&&) = default;
+    IHostComponentFunction& operator=(IHostComponentFunction&&) = default;
+};
+
+/// A function an instance exports, as ComponentInstance::function() found it: valid for calls through
+/// any instance of the store it came from, while that store lives.
+class ComponentFunction
+{
+  public:
+    /// The function's type, in its component's arena: its parameters and result.
+    /// @return It; null once its store is gone, as the arena may be gone with it.
+    [[nodiscard]] types::FunctionTypeInfo const* type() const noexcept;
+
+    /// The arena its type's ids are of.
+    /// @return It; null once its store is gone, as type() is.
+    [[nodiscard]] types::TypeArena const* types() const noexcept
+    {
+        return _alive.expired() ? nullptr : _arena;
+    }
+
+    /// Two handles are equal when they name one function of one store.
+    [[nodiscard]] bool operator==(ComponentFunction const& other) const noexcept;
+
+  private:
+    friend class ComponentInstance;
+
+    ComponentFunction(uint64_t serial,
+                      std::weak_ptr<void const> alive,
+                      runtime::ComponentFunction function,
+                      runtime::InstanceSide side,
+                      types::FunctionTypeId type) noexcept:
+        _serial { serial },
+        _alive { std::move(alive) },
+        _function { std::move(function) },
+        _arena { side.arena },
+        _side { side },
+        _type { type }
+    {
+    }
+
+    uint64_t _serial;
+    std::weak_ptr<void const> _alive; ///< The store's alive-token; expired once the store is gone.
+    /// What it calls: a function an instance lifts, or a host function an instance re-exports.
+    runtime::ComponentFunction _function;
+    types::TypeArena const* _arena;
+    /// The types and resource bindings its arguments and results are of: the lifting instance's, or the
+    /// re-exporting one's; its pointers are the store's, read only while the store lives.
+    runtime::InstanceSide _side;
+    types::FunctionTypeId _type;
+};
+
+struct StoreState;
+
+/// An instance of a component in a ComponentStore: its exports, called through the canonical ABI.
+///
+/// Cheap to copy; it refers to its store without keeping it alive, and keeps its component alive. Once
+/// the store is gone every member refuses (StoreDeleted) rather than reach it.
+class ComponentInstance
+{
+  public:
+    /// The function exported at @p path: export names joined by `#` (`api#run` for the export `run` of
+    /// the instance the root exports as `api`).
+    /// @param path The path.
+    /// @return The function: one the instance lifts, or a host function it re-exports from its imports,
+    ///         typed as the instance exports it; none for no such export or an export of another sort; or
+    ///         StoreDeleted once the store is gone.
+    [[nodiscard]] std::expected<std::optional<ComponentFunction>, ComponentCallError> function(
+        std::string_view path) const;
+
+    /// The core module exported at @p path (function()'s paths), as Wasmtime's script runner defines a named
+    /// component's modules in its linker.
+    /// @param path The path.
+    /// @return The module; none for no such export or an export of another sort; or StoreDeleted once
+    ///         the store is gone.
+    [[nodiscard]] std::expected<std::optional<isoline::api::Module>, ComponentCallError> module(
+        std::string_view path) const;
+
+    /// The resource type exported at @p path (function()'s paths) as a host resource type, which a Linker
+    /// defines (Linker::defineResource()) for another store's components to import: a host's resource
+    /// type the instance re-exports is that type; a guest's has an identity of its own, one per store and
+    /// runtime type however often it is asked for, and no host destructor (its guest destroys it). As
+    /// Wasmtime's script runner defines a named component's resources in its linker.
+    /// @param path The path.
+    /// @return The type; none for no such export or an export of another sort; or StoreDeleted once the
+    ///         store is gone.
+    /// @throws std::bad_alloc When a guest type's identity cannot be stored.
+    [[nodiscard]] std::expected<std::optional<HostResourceType>, ComponentCallError> resource(
+        std::string_view path) const;
+
+    /// Calls @p function with @p args, which the call lends and the caller keeps. Before anything runs
+    /// it refuses a store that is gone (StoreDeleted), a function of another store (ForeignFunction), a
+    /// locked-down store (LockedDown), and arguments not of the function's arena, count or types,
+    /// handles not of the resource types its parameters name, or owns the host does not hold
+    /// (ArgumentMismatch); none of these changes the store. The owns among @p args pass to the guest, so
+    /// the host holds them no longer; the owns among the results are the host's. Any failure past them locks
+    /// the store down (D6). As canonical calls do, the host running out of memory ends the process. A host
+    /// function the instance re-exports is called as a guest calls it (runtime::callComponentFunction()):
+    /// the owns among @p args pass to the host function, which holds them as its arguments, and the owns
+    /// it returns pass back to the caller.
+    /// @param function A function of this instance's store.
+    /// @param args One root per parameter, built in the function's arena (argumentsFor()).
+    /// @return The results, one root per result, in the function's arena; or how the call failed.
+    [[nodiscard]] std::expected<canonical::Values, ComponentCallError> call(
+        ComponentFunction const& function, canonical::Values const& args) noexcept;
+
+    /// The plan of direct calls of @p function (runtime::directPlanOf()), for callDirect(): made once, at a
+    /// binding. Its calls lease at most @p scratchBuffers of the store's scratch buffers at once, which the
+    /// store then holds, so that no call allocates one.
+    /// @param function A function.
+    /// @param signature The caller's flattening of it (checked: equal to the function's).
+    /// @param scratchBuffers The buffers a call leases at once at most.
+    /// @return The plan; none for a host function an instance re-exports, a function whose type holds a
+    ///         handle, another store's, or once the store is gone.
+    /// @throws std::bad_alloc When the plan or the buffers cannot be allocated.
+    [[nodiscard]] std::optional<runtime::DirectPlan> planDirect(ComponentFunction const& function,
+                                                                canonical::CoreSignature const& signature,
+                                                                std::size_t scratchBuffers);
+
+    /// Calls @p function with the caller's own lowering and lifting (D7's typed route): @p lower writes the
+    /// arguments' core values and @p lift reads the results', each through the callee's side, with no
+    /// canonical::Values between (runtime::canonLiftDirect()). As call(), it refuses a store that is gone,
+    /// a function of another store and a locked-down store before anything runs, and any failure past them
+    /// locks the store down. @p lower and @p lift are the canonical ABI's lowering and lifting, run on the
+    /// call's behalf through a view of the callee's memory: neither may call into the store (another call,
+    /// which could grow and move that memory), a contract violation (checked: runtime::CallerCode).
+    /// @param function A function of this instance's store.
+    /// @param plan Its plan (planDirect()).
+    /// @param values Its core values, as many each way as @p plan says (checked). Arguments @p lower leaves
+    ///        not of the function's core types fail the call ArgumentMismatch (a host failure), the callee
+    ///        not run.
+    /// @param lower Lowers the arguments into them, called directly:
+    ///        `std::expected<void, runtime::CallError>(canonical::LiftContext&)`.
+    /// @param lift Lifts the results from them, as @p lower.
+    /// @return Nothing; or how the call failed.
+    template <typename Lower, typename Lift>
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE std::expected<void, ComponentCallError> callDirect(
+        ComponentFunction const& function,
+        runtime::DirectPlan const& plan,
+        runtime::DirectValues values,
+        Lower& lower,
+        Lift& lift) noexcept
+    {
+        auto const store = directStore(function, plan);
+        if (!store)
+            return std::unexpected { callError(store.error()) };
+        if (auto called = runtime::canonLiftDirect(**store, plan, values, lower, lift); !called)
+            return std::unexpected { directFailure(std::move(called.error())) };
+        return {};
+    }
+
+    /// A builder of @p function's arguments: its arena, one root per parameter, charged to the store's
+    /// live-bytes budget.
+    /// @param function A function.
+    /// @return The builder; or StoreDeleted once the store is gone (the budget is the store's).
+    /// @throws std::bad_alloc When the builder cannot be stored.
+    [[nodiscard]] std::expected<canonical::ValueBuilder, ComponentCallError> argumentsFor(
+        ComponentFunction const& function) const;
+
+    /// The component it is an instance of.
+    [[nodiscard]] Component const& component() const noexcept { return _component; }
+
+    /// The runtime resource type that @p handle, an own or borrow type of @p function's arena, names in
+    /// this store: what a handle passed there must be of.
+    /// @param function A function of this instance's store.
+    /// @param handle A type of its arena.
+    /// @return The runtime type; none for a type that names no resource, a function of another store, or
+    ///         a store that is gone.
+    [[nodiscard]] std::optional<canonical::ResourceTypeIndex> resourceTypeOf(
+        ComponentFunction const& function, types::TypeId handle) const;
+
+    /// The runtime resource type a host resource type is in this store.
+    /// @param type The host resource type.
+    /// @return It; none while no instantiation of the store imported @p type, or once the store is gone.
+    [[nodiscard]] std::optional<canonical::ResourceTypeIndex> hostResourceTypeOf(
+        HostResourceType const& type) const;
+
+    /// How many owns of @p own's resource the host holds in this store (ComponentStore::hostHolds()).
+    /// @return The count; 0 once the store is gone.
+    [[nodiscard]] uint32_t hostHolds(ResourceValue const& own) const noexcept;
+
+    /// Whether it belongs to @p store.
+    [[nodiscard]] bool belongsTo(ComponentStore const& store) const noexcept;
+
+  private:
+    friend class ComponentStore;
+    friend class Linker;
+
+    ComponentInstance(StoreState& state,
+                      uint64_t serial,
+                      uint32_t instance,
+                      Component const& component) noexcept;
+
+    /// The store's state, or null once the store is gone.
+    [[nodiscard]] StoreState* live() const noexcept { return _alive.expired() ? nullptr : _state; }
+
+    /// callDirect()'s refusals before anything runs: a store that is gone, a function of another store, a
+    /// locked-down store; and its precondition (checked) that @p plan is @p function's, in this store.
+    /// @return The runtime store to call in; or the refusal, its error built only where it is taken.
+    [[nodiscard]] ISOLINE_HOT std::expected<runtime::ComponentStore*, ComponentCallFailure> directStore(
+        ComponentFunction const& function, runtime::DirectPlan const& plan) const noexcept;
+
+    /// What a direct call that failed past its refusals fails with, the store's pending failure first.
+    /// @param error The runtime's.
+    /// @return The call's error.
+    [[nodiscard]] ISOLINE_COLD ComponentCallError directFailure(runtime::CallError error) const noexcept;
+
+    /// The value exported at @p path of the instance in @p state; none for no such export.
+    [[nodiscard]] std::optional<runtime::SlotValue> exportAt(StoreState& state, std::string_view path) const;
+
+    StoreState* _state;
+    std::weak_ptr<void const> _alive; ///< The store's alive-token; expired once the store is gone.
+    uint64_t _serial;
+    uint32_t _instance;
+    Component _component;
+};
+
+/// An import no definition of the linker satisfies.
+struct UnsatisfiedImport
+{
+    std::string name; ///< The import's name.
+
+    /// Two refusals are equal when they name one import.
+    bool operator==(UnsatisfiedImport const&) const = default;
+};
+
+/// An import whose definition is not of its type.
+struct ImportTypeMismatch
+{
+    std::string name;   ///< The import's name.
+    std::string detail; ///< Why not, in wasm-tools' words: its contexts, then the mismatch.
+
+    /// Two refusals are equal when their fields are.
+    bool operator==(ImportTypeMismatch const&) const = default;
+};
+
+/// An import a linker satisfies with an instance of another store than the one instantiating.
+struct ForeignInstance
+{
+    std::string name; ///< The import's name.
+
+    /// Two refusals are equal when they name one import.
+    bool operator==(ForeignInstance const&) const = default;
+};
+
+/// Why ComponentStore::instantiate() failed. A component of another engine, an unsatisfied import, a
+/// mistyped one and a foreign instance are refused before anything runs; so are the runtime's
+/// refusals before its first step (a locked-down store among them). Any later failure, a start
+/// function's trap or host failure included, is the runtime's InstantiationFailure and locked the store
+/// down.
+using InstantiateComponentError = std::variant<isoline::api::EngineMismatch,
+                                               UnsatisfiedImport,
+                                               ImportTypeMismatch,
+                                               ForeignInstance,
+                                               runtime::InstantiationFailure>;
+
+/// The store-side state every handle of a ComponentStore reaches: the runtime store, at a fixed address
+/// for the store's life however the ComponentStore moves.
+struct StoreState final: runtime::IHostOwnSink
+{
+    /// @copydoc ComponentStore::ComponentStore
+    StoreState(isoline::api::Engine const& engine,
+               isoline::api::IMemoryAllocator& allocator,
+               ComponentConfig const& config,
+               isoline::api::IPollObserver* observer);
+
+    StoreState(StoreState const&) = delete;
+    StoreState& operator=(StoreState const&) = delete;
+    StoreState(StoreState&&) = delete;
+    StoreState& operator=(StoreState&&) = delete;
+    /// Destroys every own the host still holds once, by its host type's destructor (no guest destructor
+    /// runs), and releases the table's charge. The alive-token expires first and the table is moved out
+    /// before its loop, so a destructor that calls back into the store meets a refusal (StoreDeleted).
+    ~StoreState() override;
+
+    /// The host holds @p owns again: a lowering failed to deliver them to a guest (hostOwns).
+    void returned(std::span<canonical::ResourceValue const> owns) noexcept override;
+
+    runtime::ComponentStore runtime;     ///< The runtime store.
+    ComponentStore* owner = nullptr;     ///< The ComponentStore holding it: re-pointed when it moves.
+    uint64_t serial = 0;                 ///< Unique in the process: what tells its handles apart.
+    isoline::api::EngineIdentity engine; ///< The engine its components must be of.
+    ComponentLimits limits;              ///< Its caps.
+    /// Expires when the state is destroyed: what every handle checks before it reaches the store.
+    std::shared_ptr<void const> alive = std::make_shared<char const>('\0');
+    /// The owns the host holds, by (runtime type, rep), with how many of each (R12): what a lift to the
+    /// host or hostResource(Own) adds, and a drop or a lowering to the guest takes.
+    std::map<std::pair<uint32_t, uint32_t>, uint32_t> hostOwns {};
+    uint64_t hostOwnCount = 0;      ///< The owns hostOwns counts together, at most limits.maxHostOwns.
+    std::size_t chargedEntries = 0; ///< The entries of hostOwns charged to the live-bytes budget.
+    /// The host resource types that stand for the store's guest resource types outside it
+    /// (ComponentInstance::resource()), by runtime type: one identity each, made when first asked for.
+    std::map<uint32_t, HostResourceType> guestResourceTypes {};
+    /// A failure a host callee recorded for the call to return in place of the HostFailure it reported:
+    /// ResourceExhausted when the owns lifted to it could not be held.
+    std::optional<ComponentCallError> pendingFailure {};
+};
+
+/// How many owns of @p own's resource the host holds in @p state.
+[[nodiscard]] uint32_t hostHoldsIn(StoreState const& state, ResourceValue const& own) noexcept;
+
+/// The live-value bytes one entry of the host's owns table is charged: a (resource type, rep, count) node of
+/// a std::map, rounded up to cover each standard library's node.
+inline constexpr uint64_t HostOwnEntryBytes = 64;
+
+/// A store of component instances (D2), the embedder's handle on a runtime::ComponentStore.
+///
+/// Move-only (R11): its instances and functions refer to its state, which stays where it is; moving the
+/// store while a call of it runs is a precondition violation (checked). One thread at a time; its
+/// interrupter may be raised from any.
+class ComponentStore
+{
+  public:
+    /// An empty, live store.
+    /// @param engine The engine whose components it instantiates; outlives the store.
+    /// @param allocator Allocates every linear memory; outlives the store.
+    /// @param config Its caps (ComponentConfig::limits); the features are the components'.
+    /// @param observer Observes every poll; none when null; outlives the store.
+    /// @throws std::bad_alloc When the host has no memory for the empty store.
+    ComponentStore(isoline::api::Engine const& engine,
+                   isoline::api::IMemoryAllocator& allocator,
+                   ComponentConfig const& config,
+                   isoline::api::IPollObserver* observer = nullptr);
+
+    ComponentStore(ComponentStore const&) = delete;
+    ComponentStore& operator=(ComponentStore const&) = delete;
+    /// Takes @p other's state; @p other is left empty, for destruction or assignment only. Precondition
+    /// (checked): no call of it runs.
+    ComponentStore(ComponentStore&& other) noexcept;
+    /// As the move constructor; this store's own state is destroyed first, while the store names none.
+    /// Precondition (checked): no call of either runs.
+    ComponentStore& operator=(ComponentStore&& other) noexcept;
+    /// Destroys the state after the store stops naming it: a host destructor that runs in the teardown
+    /// and calls the store, or an instance or function of it, is refused (StoreDeleted; a Reentrant
+    /// instantiation failure; a StoreDeleted trap from hostResource()).
+    ~ComponentStore();
+
+    /// The store's interrupter: interrupt() it from any thread to stop the call running in the store,
+    /// which then fails Interrupted and locks the store down.
+    [[nodiscard]] std::shared_ptr<isoline::api::Interrupter> const& interrupter() const noexcept;
+
+    /// Instantiates @p component with the definitions of @p linker. Before anything runs it refuses a
+    /// component of another engine, an import the linker does not satisfy, one it satisfies with a
+    /// definition not of the import's type, and an instance of another store; then the runtime
+    /// instantiates (runtime::ComponentStore::instantiate()), refusing a call re-entering the store and a
+    /// locked-down store before its first step. Nothing is thrown: the host running out of memory is the
+    /// runtime's HostMemoryExhausted.
+    /// @param component The component.
+    /// @param linker The definitions; the store keeps what it binds of them.
+    /// @return The instance; or why not.
+    [[nodiscard]] std::expected<ComponentInstance, InstantiateComponentError> instantiate(
+        Component const& component, Linker const& linker) noexcept;
+
+    /// Drops an own the host holds (R12): a host type's destructor runs, once for this drop; a guest
+    /// type's destructor runs through the canonical ABI, as `resource.drop` would run it. The store
+    /// tracks the owns the host holds, so each is dropped or passed on once. Refused, nothing run: a
+    /// moved-from store (StoreDeleted), a drop while the store instantiates (Instantiating), a borrow, a
+    /// resource type the store does not have, an own the host does not hold (ArgumentMismatch), and a
+    /// guest drop in a locked-down store (LockedDown).
+    /// @param value The own.
+    /// @return Nothing; or the refusal; or the guest destructor's Trap, Interrupted or HostFailure, which
+    ///         lock the store down.
+    [[nodiscard]] std::expected<void, ComponentCallError> drop(ResourceValue value) noexcept;
+
+    /// A handle value of a host resource, for the embedder to pass to a guest: an own the guest's table
+    /// takes when it is lowered, or a borrow lent for one call.
+    /// @param type The resource's type, one the store's instantiations imported.
+    /// @param rep The host's representation of the resource.
+    /// @param ownership Own, which the host then holds (drop() or a call takes it), or Borrow.
+    /// @return The handle value; or WrongResource when no instantiation of the store imported @p type.
+    /// @throws std::bad_alloc When the trap's message or the held own cannot be stored.
+    [[nodiscard]] std::expected<ResourceValue, canonical::Trap> hostResource(HostResourceType const& type,
+                                                                             uint32_t rep,
+                                                                             canonical::Ownership ownership);
+
+    /// How many owns of @p own's resource (its type and rep) the host holds: what a drop or a call may
+    /// still take.
+    /// @return The count; 0 for a moved-from store.
+    [[nodiscard]] uint32_t hostHolds(ResourceValue const& own) const noexcept;
+
+    /// Whether a trap locked the store down (D6): no guest code of it runs again.
+    [[nodiscard]] bool isLockedDown() const noexcept;
+
+    /// Whether a call or an instantiation of the store runs: when moving it is a precondition violation,
+    /// which a C wrapper refuses as an error value instead.
+    [[nodiscard]] bool isBusy() const noexcept;
+
+    /// The runtime store, for what the api does not cover.
+    /// @return It (checked: the store is not gone).
+    [[nodiscard]] runtime::ComponentStore& runtime() noexcept
+    {
+        Require(_state != nullptr);
+        return _state->runtime;
+    }
+
+  private:
+    friend class ComponentInstance;
+    friend class HostComponentContext;
+    friend class Linker;
+
+    /// The runtime's view of a host function of a linker, bound to @p state: it calls @p function with a
+    /// HostComponentContext of the store, its arguments lifted within @p maxCallBytes when it has one.
+    [[nodiscard]] static std::shared_ptr<runtime::IHostCallee> hostCallee(
+        StoreState& state,
+        std::shared_ptr<IHostComponentFunction> function,
+        std::optional<uint64_t> maxCallBytes);
+
+    std::unique_ptr<StoreState> _state;
+};
+
+} // namespace isoline::component::api

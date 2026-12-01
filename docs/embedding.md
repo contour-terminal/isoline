@@ -151,6 +151,8 @@ hardware choices), as the compiler will; an embedder that needs bit-identical re
     `StoreDeleted` (`CallFailure::StoreDeleted`), `memoryRange()`, `memorySize()` and `exportAt()` fail
     with `StoreDeleted`, and the by-name lookups (`function()`, `memory()`, `global()`, `table()`,
     `tag()`) find nothing: a deleted store names no export.
+  - A `MemoryBytes` (`Store::memoryBytes()`) keeps the token too: its `view()` fails with
+    `StoreDeleted` once the store is gone.
   - `Function::type()`, `Tag::type()` and every handle's `store()` return a reference into the store, so
     they check that it is alive and abort when it is not (a checked precondition violation, never
     undefined behaviour); `Imports::define()` of an instance or an extern reads the store and checks it
@@ -163,8 +165,9 @@ hardware choices), as the compiler will; an embedder that needs bit-identical re
     refuses it as `ForeignImport`. The only checks that abort on a handle's store are those above: the
     accessors returning a reference into it (`Function::type()`, `Tag::type()`, `store()`), and
     `Imports::define()` of an instance or an extern, a builder the C API does not reach.
-- A memory view (`Store::memoryRange()`, `Instance::memoryRange()`) is valid until the next call into the
-  store or grow of the memory, either of which may move it.
+- A memory view (`Store::memoryRange()`, `Store::memoryView()`, `Instance::memoryRange()`, a
+  `MemoryBytes::view()`) is valid until the next call into the store or grow of the memory, either of
+  which may move it.
 
 ## Memory provision
 
@@ -225,6 +228,8 @@ without an instance:
 | `memorySize(memory)` | its `MemorySize`, in pages and bytes | `ForeignHandle` |
 | `memoryType(memory)` | its `MemoryType`, its minimum the current size in pages | `ForeignHandle` |
 | `memoryRange(memory, offset, length)` | a view of its bytes | `ForeignHandle`, `OutOfBounds` |
+| `memoryView(memory)` | a view of all its bytes, empty for an empty memory | `ForeignHandle` |
+| `memoryBytes(memory)` | a `MemoryBytes`: where its whole view is renewed from, with no look-up | `ForeignHandle` |
 | `growMemory(memory, deltaPages)` | the old size in pages | `MemoryGrowthError`: `ForeignHandle`, or a `Refusal` |
 
 A refused call changes nothing. A value is checked as a call's arguments are: of the global's type, or
@@ -254,9 +259,16 @@ host may pass, not a stored one, and it never equals what comes back; the stored
 `Limit`, or the memory's own `Embedder` or `HostMemory`), and a refusal during a call is recorded in its
 `refusedGrowth.memory`. Each growth error is a variant of what its call can produce, so a `Refusal`
 alternative always means the guest's own refusal: `MemoryGrowthError` is `ForeignHandle` or a `Refusal`,
-`TableGrowthError` adds `InitValueMismatch`. A view of a memory (`memoryRange()`, or
+`TableGrowthError` adds `InitValueMismatch`. A view of a memory (`memoryRange()`, `memoryView()`, or
 `Instance::memoryRange()`) is valid until the next call into the store or grow of that memory; a view
 of length 0 is valid at any offset.
+
+`memoryView()` is `memoryRange()` of the whole memory, one look-up for a caller that reads and writes many
+times before it next calls into the store. `memoryBytes()` goes one further, for a caller that renews a view
+of the same memory on every call (a component's direct call, below): its `MemoryBytes` is looked up once and
+gives the memory's current view with `view()`, which follows the memory as it grows and moves. It is
+copyable and may outlive the store, keeping the store's alive-token as a handle does: once the store is gone,
+`view()` fails with `StoreDeleted` and reads nothing of it.
 
 `Store::function(ref)` names the function a funcref refers to, one read from a table or a global,
 returned by a call or passed to a host function, as a `Function` to call or to ask the type of, an
@@ -309,6 +321,33 @@ nests N + 1 invocations, within the same limit. The frames of every invocation i
 stack budget (`maxStackValues`), one call depth (`maxCallDepth`: a Wasm frame a host function's
 `invoke()` reaches is one deeper than the frame that called the host) and one step budget (`maxSteps`,
 opened by the outermost).
+
+**One invocation across calls.** A component call is several core calls: `realloc`, the callee and
+`post-return`. `Store::openInvocation()` returns an `InvocationScope` (move-only) that holds one
+invocation open across them until it is destroyed: every call made through the store with no other
+call running shares its step budget and one `GrowthRecord` (read with `refusedGrowth()`, and reported
+as each failed call's `refusedGrowth`), and is the one outermost invocation for `maxNestedInvocations`,
+counted while it runs, the scope counting none of its own. Each hop a host function makes back into the
+guest counts one more, as ever. A scope opened from a host function while a call runs holds a record of
+its own for the calls the host function makes in it, while the budget stays the call's; the outer
+call's refusals stay in the outer record. A scope opened while another is open at the same depth joins
+it and changes nothing. An instantiation made in a scope shares its step budget, its start function
+included, but keeps its refused grows to itself. Destroying a scope while a call made in it still runs
+is a contract violation (checked); destroying it after its store is fine, and does nothing.
+
+`Store::openBoundInvocation(key)` opens the same invocation as a `BoundInvocationScope`, for a caller the
+store is known to outlive, one that opens and closes it within one call of its own: it keeps no alive-token,
+so opening and closing it counts no reference, and it is neither copied nor moved. Its `BoundInvocationKey`
+is a passkey only the component runtime makes: `ComponentRuntimeAccess`'s factory is private to
+`runtime::DirectCall`, which `ComponentInstance::callDirect()` constructs once it has refused a store that is
+gone, so no embedder holds one past its store; an embedder opens an `InvocationScope`.
+
+**Polling host work.** Host work done on a call's behalf (a component call's copies and transcodes)
+polls with `Store::poll(BulkGranule { bytes })` at least every `BulkPollBytes` (65536) bytes, from a
+host function or inside an `InvocationScope`: it notifies the observer at `PollSite::HostBulk`, checks
+the interrupter, and charges `max(1, bytes / BulkPollBytes)` steps against the invocation's budget,
+whole or not at all (`stepsCharged()`, the `host bulk` row below). It fails as a call would: with
+`Trap { Interrupted }`, else `Trap { StepLimitExceeded }`.
 
 Host functions are `IHostFunction`s, or `makeHostFunction()` of a `noexcept` callable. A host function
 reads its arguments, writes its results, or ends the call abruptly:
@@ -494,9 +533,10 @@ The block is generated from `runtime::LimitTable` and `StoreLimits {}`; `Publish
 fails, printing the block as it should read, when the two part. A frame costs its static size against
 `maxStackValues` (params, locals, its most operands, its deepest label nesting, and 1; a host frame its
 params, results and 1), so the call that exhausts the stack is the same in every engine. `maxSteps`
-counts one step per poll of a site that charges one (below); every outermost call and every outermost
-instantiation starts a fresh budget, while an instantiation a host function makes shares the budget of
-the call that reached it. The default is no limit.
+counts the steps each poll site charges (below); every outermost call and every outermost
+instantiation outside any `InvocationScope` starts a fresh budget, while one made inside a scope shares
+the scope's, its start function included, and an instantiation a host function makes shares the budget
+of the call that reached it. The default is no limit.
 
 `LoadLimits` bound loading: `maxModuleBytes` (64 MiB), and the decode limits of
 `binary::DecodeLimits` (function body size, locals, operand height and the rest), so that what loading
@@ -526,6 +566,463 @@ the reference interpreter's, which checks the default label's types first and po
 mismatch` there. Every way the operands themselves fail is one `type mismatch`, so which of them fails
 first is not observable.
 
+A component is decoded under `component::ComponentLimits`: `maxComponentBytes` (256 MiB), `maxNesting`
+(100 scopes, the outermost component counted), `maxDefinitions` (1000000 per component), `maxNameBytes`
+(100000) and `maxDecodedItems` (1000000), which counts every definition, nested component and element
+of a definition's vectors of the component and all components nested in it, each before it is read.
+The decoded pool then holds at most about `maxDecodedItems` × the largest item's size × 2 (vector
+growth), plus its copy of the input and the names copied out of it, each at most `maxComponentBytes`.
+The largest item is a nested component, its definition and its pool entry: 112 bytes with libstdc++ on
+x86-64, so the defaults bound the pool at about 1000000 × 112 × 2 = 224 MB beyond 2 × 256 MiB. The
+sizes differ with libc++ and the MSVC STL. Component and instance types are scopes too: `maxNesting` counts them together
+with the components around them, the outermost component included, where wasm-tools caps the nesting
+of component types (100) apart from that of components, so a type nested 100 deep inside the outermost
+component is refused here and accepted there.
+
+Loading a component (`component::api::Component::load`) takes time linear in its bytes, bounded by
+the same caps: one decode pass, one validation pass, each charged as it goes (the type caps,
+`maxSubtypingSteps`, `maxCoreMatchingSteps`), one SHA-256 pass over the bytes, then each embedded core
+module validated decode-only and, only once the whole component validated, loaded once through the
+`ICoreModuleLoader` (each within the engine's `LoadLimits::maxModuleBytes`), then one plan step per
+definition. Nothing in it is interruptible but the loader, which may refuse a module and so end the
+load; an embedder that loads untrusted components lowers `maxComponentBytes` to bound the time, as
+Contour's extension host (P9) does for extensions. The loaded modules must be the engine's: a module
+of another engine identity, or a validator whose core features are not the engine's, is refused at
+load (`CoreModuleEngineMismatch`, `CoreFeaturesMismatch`), so a module cache keys by the engine
+identity as well as by the component hash and ordinal. A loader must hand back the module the bytes it
+is given hold: each module's imports and exports are checked against what validation found for its
+ordinal, names, kinds and types (concrete type indices aside), and a module of another shape is refused
+(`CoreModuleShapeMismatch`), the mark of a cache keyed too coarsely.
+
+A component store's handles are capped by `maxHandles` (1000000), where the component model's
+`definitions.py` caps only each table's indices (2^28 − 1) and has no store-wide cap at all. The cap
+counts handle *slots*, every table's together, plus the handles lent to calls in progress: a table
+keeps a slot it grew by once the handle in it is gone (`definitions.py`'s array never shrinks, and its
+free list hands the slot out again), and gives it back only when the store goes. So the store's handle
+memory is bounded however handles move, at a price the reference does not have: moving handles from
+one instance's table to another's can trap `Handles` at a full budget although fewer handles are live,
+and a call passing a `list<borrow<r>>` of N handles to another instance costs about 3N: the caller's N
+handles, N lends while the call runs, and N slots in the callee's table, which the callee keeps.
+
+A component store (`component::runtime::ComponentStore`) holds every core instance of every component
+instance in one core `Store`, of its engine's limits, allocator and interrupter. Instantiating runs the
+component's plans on an explicit stack, so nesting takes no host stack, and counts each component
+instance (`maxComponentInstances`), core instance (`maxCoreInstances`) and plan step, a frame's slots
+included (`maxInstantiationSteps`), before what it counts is created. All core instantiations of one
+`instantiate` share one invocation, so one step budget, start functions included. A refusal before the
+first step (a store already instantiating or calling, code of another engine, imports that do not fit,
+no instance left) changes nothing; **any failure after it locks the store down**, as does any failure of
+a component call: a trap, an interrupt, the step limit, an uncaught core exception, a host function's
+failure, and a nested trap even when a host function swallowed it. A locked-down store runs no guest code
+again (`CannotEnter`); core instances alone keep the core contract, staying callable after a trap. The
+embedder drops the store and instantiates afresh. One component call runs in one invocation scope, so the
+argument `realloc`s, the callee and `post-return` share one step budget; synchronous re-entrance, a host
+function calling back into the store, is allowed, and each such hop is one more nested invocation of
+the store's core store. Arguments a call lifts are destroyed once lowered into the callee, so a chain of
+hops holds one copy of them live at a time. The host running out of memory during a call (`canonLift`,
+`callComponentFunction`, a lowered function) terminates the process, as it does in a core call;
+`instantiate` reports it as `HostMemoryExhausted`.
+
+**Stack per hop.** Each hop takes host stack on the calling thread, more than a core-only nesting does,
+so the component store's core store nests at most the lower of `ComponentLimits::maxNestedCalls` (80)
+and the engine's `maxNestedInvocations` (100): the component limit only ever tightens the engine's, and an
+embedder that chose a lower one for a small stack keeps it. One more traps `CallStackExhausted` and locks
+the store down. The thread that calls into a component store needs
+
+    stack >= hops × bytes per hop + reserve
+
+with `hops` the store's nesting limit (the lower of the two), the bytes per hop of the build below, and
+a reserve for what the embedder's own frames and the outermost call take (the base column, plus the
+embedder's frames).
+Measured with `isoline_component_test "Calls.stackPerHop"` (a lowered import of a lifted export
+calling itself) and `"Typed.stackPerDirectReentryHop"` (P9's re-entry shape: a guest calling a typed
+host function that calls back into the guest on the direct route, `TypedFunction` and `callDirect()`),
+each between depth 10 and 40 on the Reference engine; the margin column takes the larger of the two:
+
+| Build                        | Bytes per hop | Base   | Direct re-entry hop | Its base | 80 hops, 2× margin |
+|------------------------------|---------------|--------|---------------------|----------|--------------------|
+| clang, release               | 4 704         | 5 264  | 3 840               | 3 584    | 753 KB             |
+| MSVC (cl.exe), release       | 5 824         | 8 016  | 5 728               | 5 424    | 932 KB             |
+| GCC, debug                   | 8 128         | 10 432 | 9 392               | 8 992    | 1.50 MB            |
+| clang, debug + ASan + UBSan  | 11 744        | 13 408 | 14 176              | 13 760   | 2.27 MB            |
+| MSVC (cl.exe), debug         | 15 760        | 19 584 | 16 160              | 15 760   | 2.59 MB            |
+
+So 80 hops fit the 1 MiB a Windows thread reserves by default with a 2× margin in release builds, and
+fit an 8 MiB Linux or macOS main thread in every build; a debug build on Windows, or an embedder that
+raises `maxNestedCalls`, runs component calls on a thread sized by the formula.
+
+**The embedding API.** `component::api` wraps the runtime for an embedder (D7). A `Linker` holds what
+components are instantiated with, each under a *path* of extern names joined by `#`: `ns:p/i@0.1.2#f` is
+the function `f` of the interface instance `ns:p/i@0.1.2`, and its leading segments make the linker's
+instances. It defines host functions (`defineFunction`, a `FunctionTypeSpec` of its own arena's types),
+host resource types (`defineResource`), an instance of a store (`defineInstance`), an instance of no
+definitions yet (`defineEmptyInstance(path)`, as Wasmtime's `Linker::instance`), a core module (`defineModule`)
+and a component (`defineComponent`). Every misuse is a named `LinkerError` and leaves
+the linker as it was: a path that is not extern names (`InvalidPath`), one defined already
+(`Redefinition`: nothing is replaced), one inside or around another definition (`PathConflict`), a null
+function, a type not of the linker's arena, a parameter label that is not kebab-case or repeats, a
+resource name not in UTF-8. Once built, a linker is read by any number of stores and threads.
+
+An import matches the definition of its exact name; else, for an interface name, the highest
+semver-compatible version (from 1.0.0 the major, `0.M.x` the major and minor, `0.0.N` only itself); else,
+for an instance import that `implements` an interface, that interface. An import Wasmtime would check
+against no definition needs none: a type that is no resource, a resource `eq` to one an earlier import
+bound, or an instance of only such exports and of instances of them, however deep (WIT's `use
+types.{…}`). A defined core module satisfies an import of a module type only as a subtype of it, checked
+when the import links, as Wasmtime checks one: its type is read from the module's descriptions and its
+type section (`api::Module::types()`). Types match by subtyping as
+wasm-tools decides it, and a mismatch names the import and says why in wasm-tools' words
+(`ImportTypeMismatch`); `Linker::resolve` reports every import's outcome without a store. A function's
+parameter names are part of its type, as the Explainer compares them, so a host function is matched under
+its labels (`ParameterNames::Named`, the default) and two guests under theirs. A host function defined with
+`FunctionTypeSpec::names = ParameterNames::Unnamed` names no parameter, as a Wasmtime `func_wrap` names
+none: it satisfies an import whatever the import calls its parameters, their count, their types (equal, as
+value types are) and the result still compared; a mismatch is reported under the import's parameter name.
+The wast runner's spectest defines its host functions so. Host resource
+types match by identity: copies of one `HostResourceType` are one resource type, so two imports defined
+with copies pass handles between them. `ComponentStore::instantiate` refuses a component of another
+engine, an unsatisfied or mistyped import, and an instance of another store before anything runs.
+
+`ComponentInstance::module(path)` and `ComponentInstance::resource(path)` give a core module and a
+resource type an instance exports, as Wasmtime's script runner defines a named component's in its linker:
+the resource type as a `HostResourceType` another store's linker defines with `defineResource`, a host's
+type re-exported being that type, a guest's one identity per store and runtime type, without a host
+destructor.
+
+`ComponentInstance::function(path)` gives a function the instance lifts, and as well a host function it
+re-exports from its imports (Wasmtime's `restrictions.wast` refuses such a component; the component model
+does not). The host calls the latter as a guest would: its arguments are checked against, and its results
+built in, the types the instance exports it with, its handles' resources bound as the instance binds them;
+the owns among the arguments pass from the host to the host function, which holds them as its arguments,
+and the owns it returns pass back, so `hostHolds` counts each as one call through a guest does.
+
+`ComponentInstance::call` lends its arguments and checks them first: a function of another store
+(`ForeignFunction`), a locked-down store (`LockedDown`), and arguments not of the function's arena, count
+or types, or a handle of another resource type than its parameter's (`ArgumentMismatch`) are refused
+without entering a guest or locking the store down. Every failure is a `ComponentCallError` whose
+failure is a row of `ComponentCallFailureTable`, which names its detail and what it does to the store:
+
+<!-- component-call-failures:begin -->
+- `Trap` (`canonical::Trap`): locked down; component call trapped.
+- `Interrupted` (`canonical::Trap`): locked down; component call interrupted.
+- `HostFailure` (`isoline::api::HostFailure`): locked down; host function failed.
+- `LockedDown` (`std::monostate`): unchanged; component store is locked down.
+- `ArgumentMismatch` (`canonical::ValueError`): unchanged; arguments do not match the function.
+- `ForeignFunction` (`std::monostate`): unchanged; function or resource of another component store.
+- `StoreDeleted` (`std::monostate`): unchanged; component store is gone.
+- `Instantiating` (`std::monostate`): unchanged; component store is instantiating.
+- `ResourceExhausted` (`canonical::Trap`): locked down; component store resources exhausted.
+<!-- component-call-failures:end -->
+
+The block is generated from `api::ComponentCallFailureTable`; `CallError.docsMatchTable` fails, printing
+the block as it should read, when the two part. An instance or function whose store is gone refuses with
+`StoreDeleted` rather than reach it.
+
+A host function (`IHostComponentFunction`) is `noexcept`: it fails by returning a `HostFailure`, which
+ends the call and locks the store down; results not of its type are `HostFailure{ResultMismatch}`. An
+own handle among its arguments is the host's (lifting removed it from the guest's table). The store keeps
+a table of the owns the host holds, as Wasmtime does: lifting an own to the host, as an argument or a
+call's result, and `hostResource(Own)` add one; `drop`, passing it to a call and returning it from a host
+function take one, and an own the host does not hold is refused (`ArgumentMismatch`, or the host
+function's `HostFailure`), so a resource is destroyed once. The table is capped by `maxHostOwns`
+(1000000), and each of its entries is charged `HostOwnEntryBytes` (64) to `maxLiveValueBytes`, so no
+guest grows it without bound: an own past either cap fails the call that would hand it to the host
+(`ResourceExhausted`, which locks the store down; the owns it could not hold are destroyed at the store's
+end), and `hostResource` refuses it (`HostOwns` or `LiveValueBytes`). The store's end destroys every own
+the host still holds once, by its host type's destructor (no guest destructor runs, as for the owns guest
+tables hold), so an own the host forgot no longer outlives the store. A host destructor that calls back
+into the store during that teardown (a parent's destructor dropping a child's own) is refused with
+`StoreDeleted`: the store names no state once its teardown starts, and its instances' tokens have expired. The host hands an own back or drops it with
+`ComponentStore::drop`, which runs a host type's destructor, or a guest
+type's through the canonical ABI (refused in a locked-down store), and refuses a borrow. A host type's
+destructor also runs once for each own a guest table still holds when the store is destroyed, never at
+lockdown. The store is move-only; its instances and functions stay valid across a move, and moving it
+while a call or an instantiation of it runs is a precondition violation (`isBusy()` tells). A drop while
+the store instantiates, from a host function a start function calls, is refused (`Instantiating`).
+
+**Typed bindings.** `component::api::typed` (`Typed.hpp`) puts C++ types over the same calls, one
+`TypeOf<T>` row per type: `bool`, the integers, `float`, `double`, `char32_t`, `std::string`,
+`std::vector<T>` (`list`), `std::optional<T>`, `std::tuple<T…>`, `std::expected<T, E>` (`result`, with
+`Unit` for a case without payload), `std::map<K, V>` (a duplicated key read from a guest keeps its last
+value), records and enums and flags the embedder describes by specializing `Record`, `Enum` and `Flags`,
+`std::variant` of `Case<"label", T>` alternatives, and `Own<R>` and `Borrow<R>` for the host resource type
+a `ResourceTypes<R…>` binds to `R`. `functionType<Signature>(linker)` gives `defineFunction` the type of
+`Result(Params…)`, its parameters labelled `p0`, `p1`, … unless named; `makeTypedHostFunction<Signature>`
+takes a `noexcept` callable (with or without the `HostComponentContext&` first, returning the result or
+`std::expected<Result, HostFailure>`) and refuses arguments not of their types with
+`HostFailure{ArgumentMismatch}`; a callable that may throw does not compile. `TypedFunction<Signature>::bind`
+finds an export of that type (labels of parameters aside) or none. Every value crosses as `Values`, one
+copy. An `Own` is move-only and dropped explicitly by design, as Wasmtime's `Resource<T>` is: destroying one
+runs nothing, and the store keeps the own until it is dropped or the store ends. `typed::drop` and a
+call (which takes owns as non-const rvalues only) consume an own exactly when the store no longer holds
+it afterwards: a drop or call that ran, the owns a failed call's lowering took, never a refusal. An
+empty own is refused before the store sees it (`ArgumentMismatch`; a host body returning one fails
+`HostFailure{ResultMismatch}`), so no own is dropped twice. `TypedFunction::bind(instance, path,
+resources)` checks that an `Own<R>` or `Borrow<R>` of an `R` bound in `resources` names that host
+resource type; a resource the guest defines, which no `HostResourceType` stands for, matches by kind. `HostResourceTable<T>` keeps the host's objects behind their reps: a rep carries its slot
+and the slot's generation, so an erased object's rep finds nothing however the slot is reused, and a slot
+whose generations run out is retired; a full table is a `Handles` trap.
+
+## Components
+
+A component is hosted in five steps: describe its world's types in C++, define the host's side in a
+`Linker`, load the component once, instantiate it in a `ComponentStore` of its own, and call its exports.
+`src/isoline/component/api/Extension_test.cpp` does all five for a world shaped like Contour's
+extensions (`tests/component/extension/extension.wit`: Contour's status-line world, a host-owned
+`surface` resource and a control-shaped interface), against two guests of it, one written by hand in the
+text format and one built by the C toolchain (`wit-bindgen c` and wasi-sdk). It is written only against
+`component::api` and its typed bindings, and is the template for an embedder; the excerpts below are
+from it and from the status-line world's types it shares (`src/isoline/component/api/testing/StatuslineWorld.hpp`).
+
+`tests/component/contour-clock` hosts one of Contour's own extensions the same way: its Rust clock, built for
+`wasm32-wasip1` as Contour builds it and componentized with the preview-1 reactor adapter. Such a component imports a
+narrow part of WASI 0.2 besides its world, which the embedder binds in its own `Linker` (Isoline ships no WASI 0.2);
+its README lists the interfaces and what the adapter imports of each.
+
+### Hosting an extension
+
+**The world's types.** Each WIT type is a C++ type with a `TypeOf` row: records, enums and flags by
+specializing `Record`, `Enum` and `Flags`, variants as `std::variant`s of `Case`s, `result` as
+`std::expected`, `option` as `std::optional`, and a host resource as a tag type that `Own` and `Borrow`
+name:
+
+```cpp
+struct Size { uint32_t cols = 0; uint32_t rows = 0; };
+template <> struct Record<Size> {
+    static constexpr auto Fields = std::tuple { field("cols", &Size::cols), field("rows", &Size::rows) };
+};
+using Event = std::variant<Case<"title", std::string>, /* … */ Case<"timer", Unit>, Case<"reply", std::vector<uint8_t>>>;
+struct Surface {};                                     // host.surface
+```
+
+**The host's side.** A `Linker` holds every definition, each under the path of its interface's name and
+version: `isoline-test:extension/host@0.1.0#log`. A host resource type is a `HostResourceType`, its
+destructor erasing the host's object; the objects themselves sit in a `HostResourceTable`, whose reps the
+handles carry. Each function is `functionType<Signature>()` and `makeTypedHostFunction<Signature>()` over a
+`noexcept` body:
+
+```cpp
+auto surface = HostResourceType { "surface", std::make_shared<SurfaceDestructor>(surfaces, destroyed) };
+auto resources = ResourceTypes<Surface> { surface };
+if (auto defined = linker.defineResource("isoline-test:extension/host@0.1.0#surface", surface); !defined)
+    return std::unexpected { defined.error() };                     // a LinkerError: the linker is unchanged
+// A host body fails with a HostFailure whose code says which failure it was.
+auto const failure = [](HostError error) {
+    return HostFailure { .kind = HostFailureKind::Embedder, .code = static_cast<uint32_t>(error), .mismatch = {} };
+};
+auto spec = functionType<Own<Surface>()>(linker, resources);
+spec->maxCallBytes = 64 * 1024;                                     // Contour's maxHostCallBytes
+linker.defineFunction("isoline-test:extension/host@0.1.0#open-surface", *spec,
+    makeTypedHostFunction<Own<Surface>()>(
+        [&](HostComponentContext& context) noexcept -> std::expected<Own<Surface>, HostFailure> {
+            auto const rep = surfaces.insert(SurfaceObject {});
+            if (!rep)
+                return std::unexpected { failure(HostError::SurfaceTableFull) };
+            auto own = hostOwn<Surface>(context.store(), resources, *rep);   // the guest's own, once returned
+            if (!own)
+            {
+                surfaces.erase(*rep);                                // the store holds no own of it
+                return std::unexpected { failure(HostError::OwnRefused) };   // maxHostOwns or maxLiveValueBytes
+            }
+            return std::move(*own);
+        }));
+```
+
+The functions of `host` are labelled as the WIT names their parameters (`functionType`'s third argument),
+which an import must match (`ParameterNames::Named`); those of `control`, a generated catalog, are defined
+`ParameterNames::Unnamed`, matching whatever the import calls them. `FunctionTypeSpec::maxCallBytes` caps
+the host bytes the arguments of one call take once lifted from the guest, within the store's
+`maxLiveValueBytes`: one byte more traps `HostCallBytes` before the body runs, and locks the store down. It
+is no part of the type, so an import matches the function whatever it is. The `types` interface and the world's
+`use` of its types are imports of types only and need no definition. A body that is given an `Own` drops
+it (`typed::drop(context.store(), own)`) unless it hands it back: an own it forgets stays held, against
+`maxHostOwns`, until the store ends.
+
+**Loading.** `Component::load` decodes and validates the component, then loads each embedded core module
+through the `ICoreModuleLoader` it is given, keyed by the component's SHA-256 and the module's ordinal: the
+hand-written guest has two core modules, the C toolchain's three (its code, and wit-component's shim and
+fixup). A `Component` is immutable and shared, so it is loaded once and instantiated any number of times.
+
+**Instantiating.** Each instance of an extension gets a store of its own, with an allocator of its own:
+
+```cpp
+auto store = ComponentStore { engine, allocator, ComponentConfig { .limits = limits } };
+auto instance = store.instantiate(component, linker);
+```
+
+`Linker::resolve(component)` reports how each import resolves without a store. A guest built against
+`@0.1.0` links to a host that defines `@0.1.2` (0.M.x matches on the major and minor); one defining
+`@0.2.0` leaves the import unsatisfied, refused before anything runs.
+
+**Calling.** `TypedFunction<Signature>::bind(instance, "render")` finds an export of that type, or none.
+Each call converts its arguments, lends them, and converts the results back:
+
+```cpp
+auto render = TypedFunction<std::vector<uint8_t>(uint32_t, uint32_t)>::bind(instance, "render");
+auto const bytes = (*render)(80, 1);   // std::expected<std::vector<uint8_t>, ComponentCallError>
+```
+
+**Direct calls.** `bind` routes a signature without handles through
+`ComponentInstance::callDirect()`, which an embedder of its own lowering may call too. `planDirect(function,
+signature, scratchBuffers)` makes the function's `DirectPlan` once, at binding: the core signature (checked
+against the function's), whether the call needs a task, the callee's `MemoryBytes`, and the scratch buffers
+a call leases at most, which the store then holds. It answers none for a function whose type holds a
+handle, a host function an instance re-exports, another store's function, or once the store is gone.
+`callDirect(function, plan, values, lower, lift)` then calls it with no `canonical::Values` in between:
+`lower` writes the arguments' core values and `lift` reads the results', each through a view of the callee's
+memory. It refuses a store that is gone, a function of another store and a locked-down store before
+anything runs (`StoreDeleted`, `ForeignFunction`, `LockedDown`), and any failure past them locks the store
+down, as `call()`; a plan made for another function is a contract violation (checked, aborting). **`lower` and `lift` must not call into the store**: they
+are the canonical ABI's lowering and lifting, run on the call's behalf, and another call from inside them
+could grow and move the memory the call's view points into. Such a call is a contract violation, checked
+(`runtime::CallerCode`) and aborting, never a stale read; an instantiate there is refused `Reentrant`, as
+from inside any call.
+
+A watchdog on another thread stops a call that runs past its deadline (`render`, or `load` itself) with
+`store.interrupter()->interrupt()`: the call fails `Interrupted` and the store is locked down, so every
+later call fails `LockedDown`. The embedder then drops the store and instantiates the component afresh in
+a new one, of the same caps and with a fresh memory provision (the old store is destroyed before its
+allocator). The guests' `mode` configuration makes them misbehave, each contained:
+
+| The guest | Fails |
+|---|---|
+| returns a list its memory does not hold (a `list<u8>` of 2^28 − 1 bytes from one page) | `Trap` `OutOfBounds`, before the host allocates a byte of it, whatever the store's `maxLiveValueBytes` |
+| returns 4 MiB its memory holds, against a `maxLiveValueBytes` of 1 MiB | `Trap` `LiveValueBytes`, charged before it is allocated |
+| passes 80 KiB to a host function of a 64 KiB `maxCallBytes` | `Trap` `HostCallBytes`, before the host function runs |
+| executes `unreachable` | `Trap` `Core` (`unreachable`) |
+| keeps every surface it opens, until the host's 64-slot table is full | the host body's `HostFailure`, its code `SurfaceTableFull`; the store's end destroys the 64 it kept |
+| hands out memory it does not have from `cabi_realloc` while `host.state` is lowered | `Trap` `OutOfBounds`, before a byte is written |
+
+Each locks the store down.
+
+**Embedder memory.** Contour hands each extension one memory of 32 MiB followed by a 32 MiB guard, refusing
+any further request (`ProvidedMemoryAllocator` models it). Both guests allocate exactly one memory, so
+each runs there; a second instance in the same store is refused (`AllocationFailure { Memory, Embedder }`),
+and so is a provision smaller than the guest's initial memory. The Reference engine needs no guard
+(`Engine::requiredGuardBytes()` is 0), so no guard is too small for it; an engine that compiles will need
+one, and refuse a memory with less (`Refusal::Guard`).
+
+### Component limits
+
+Every cap a component, its store and its calls are held to, with its default:
+
+<!-- component-limits:begin -->
+- `maxComponentBytes` (268435456): bytes of one encoded component, refused before the decoder copies it.
+- `maxNesting` (100): scopes open at once, the outermost component counted: nested components, component and instance types, nested scopes, in the binary and the text format.
+- `maxTypeDepth` (100): nesting depth of one value, function, component or instance type, refused where it is defined.
+- `maxTypeSize` (1000000): effective type size of one type, and the sum of the effective sizes of the types aliased into one component from outside it, as wasm-tools measures them; refused when reached.
+- `maxTypes` (1000000): entries of every index space of sort type, per component.
+- `maxDefinitions` (1000000): definitions of every section, custom sections included, per component.
+- `maxDecodedItems` (1000000): items of one decoded component and every component nested in it: definitions, nested components, and the elements of the vectors inside definitions (arguments, inline exports, attributes), charged before each is read.
+- `maxNameBytes` (100000): bytes of one name, attribute or custom section name, refused before it is copied.
+- `maxCoreInstances` (10000): core instances of one ComponentStore.
+- `maxComponentInstances` (10000): component instances of one ComponentStore.
+- `maxInstantiationSteps` (1000000): plan steps one instantiate() executes.
+- `maxResourceTypes` (100000): runtime resource types of one ComponentStore, one per resource definition executed; and the resource types one validation mints, one per resource definition and `(sub resource)` import or export.
+- `maxHandles` (1000000): handle slots of every handle table of one ComponentStore together, each kept by its table for reuse once freed, plus the handles lent to calls in progress; one table hands out indices up to 2^28 - 1.
+- `maxLiveValueBytes` (268435456): host bytes of every live Values of one ComponentStore, and of what a typed call lifts while it runs, counted as a Values would hold it.
+- `maxSubtypingSteps` (1000000): steps of one type relation: a whole validation's subtype checks together (instantiations and ascribed exports share one relation), or one linker resolve; one per pair of types compared and per name looked up or compared, plus one per 64 bytes of the names compared; it bounds the relation's memo at as many entries.
+- `maxSubstitutedTypes` (1000000): units the resource substitutions of one type arena charge, one per type created plus one per type it names: each instantiation, and each import or export of an instance type that defines resources, rewrites the types naming them, sharing their names.
+- `maxModules` (1000): entries of one component's core module index space: embedded, imported, aliased and exported modules.
+- `maxComponents` (1000): entries of one component's component index space: nested, imported, aliased and exported components.
+- `maxInstances` (4096): entries of one component's core and component instance index spaces together.
+- `maxFunctions` (1000000): entries of one component's core and component function index spaces together.
+- `maxExports` (1000000): exports of one component.
+- `maxCoreTables` (1000000): entries of one component's core table index space, each an alias of a core instance's export.
+- `maxCoreMemories` (1000000): entries of one component's core memory index space, each an alias of a core instance's export.
+- `maxCoreGlobals` (1000000): entries of one component's core global index space, each an alias of a core instance's export.
+- `maxCoreTags` (1000000): entries of one component's core tag index space, each an alias of a core instance's export.
+- `maxCoreMatchingSteps` (10000000): steps of all core instantiations of one validation: one per import looked up and matched, and per export or inline export measured, plus one per 64 bytes of the names its lookups compare.
+- `maxNestedCalls` (80): invocations in progress at once in one ComponentStore's core store: the outermost component call and each hop back into a guest; one more traps CallStackExhausted.
+- `maxHostOwns` (1000000): owns one ComponentStore's host holds at once, each lifted to a host function or a call's caller or made by hostResource(); one more fails the call ResourceExhausted.
+<!-- component-limits:end -->
+
+The block is generated from `component::LimitTable` and `ComponentLimits {}`; `Limits.docsMatchTable`
+fails, printing the block as it should read, when the two part. The decode caps are fixed when a
+component is loaded (`ComponentConfig::limits` given to `Component::load`), the store's when it is
+constructed, and the linker's (`maxSubtypingSteps` for one resolve) when it is.
+
+### Mapping failures
+
+An embedder reports a failed extension in its own terms. Contour's extension host has four
+(`ExtensionError`: `Trapped`, `DeadlineExceeded`, `OutputTooLarge`, `WorldMismatch`), and maps Isoline's
+failures onto them by a table, the first matching row winning, as `Extension_test.cpp` does:
+
+| `ComponentCallFailure` | Its trap | `ExtensionError` |
+|---|---|---|
+| `Trap` | `LiveValueBytes` (Contour's `maxRenderBytes`, the store's `maxLiveValueBytes`) | `OutputTooLarge` |
+| `Trap` | `HostCallBytes` (Contour's `maxHostCallBytes`, a host function's `maxCallBytes`) | `OutputTooLarge` |
+| `Trap` | any other | `Trapped` |
+| `Interrupted` | | `DeadlineExceeded` |
+| `ArgumentMismatch`, `ForeignFunction` | | `WorldMismatch` |
+| `HostFailure`, `LockedDown`, `StoreDeleted`, `Instantiating`, `ResourceExhausted` | | `Trapped` |
+
+A failed instantiation (`InstantiateComponentError`) is a `WorldMismatch` when the component is of another
+engine or an import is unsatisfied, mistyped or foreign (`ImportMismatch` among the runtime's failures), and
+`Trapped` otherwise; an export `TypedFunction::bind` does not find at its type is a `WorldMismatch` too. A host
+body's own failures are told apart by their `HostFailure::code`: the extension test's host reports a refused
+own (a `HostOwns` cap breach inside a body) as `OwnRefused`, and a full table as `SurfaceTableFull`.
+
+### Lockdown and core modules
+
+A component store locks down whole on the first failure whose row says so (D6): a trap, an interrupt, the
+step limit, a host function's failure, a nested trap even when a host swallowed it, and any failure of an
+instantiation after its first step. No guest code of that store runs again. That is the component model's
+rule, and it is stricter than the core's: a core `Store`'s instances stay callable after a trap, and a
+store built on the core API alone keeps that contract. What lockdown leaves untouched is the `Component`:
+its core modules were loaded once, are shared and immutable, and serve every new store, so re-instantiating
+after a lockdown costs an instantiation, not a load (nor, with a cache behind the loader, a compile).
+
+### Calls, budgets and teardown
+
+What a component store takes from the core store under it, and what it gives back:
+
+- **Nesting.** Each component call is one invocation of the store's core store, and each hop back into a
+  guest (a lowered import reaching a lifted export, a host function calling an export) one more: a chain of
+  N hops nests N + 1 invocations, against the lower of `ComponentLimits::maxNestedCalls` and the engine's
+  `StoreLimits::maxNestedInvocations` (Calls and re-entrancy, above; Stack per hop for the thread's stack).
+- **Steps.** One component call runs in one invocation scope, so its argument `realloc`s, the callee, its
+  `post-return` and every hop it nests share the one step budget (`maxSteps`) the outermost call opened.
+  One `instantiate` is one invocation too: every core instantiation and start function in it shares one
+  budget, beside `maxInstantiationSteps`, which counts the plan's own steps.
+- **Memory provision.** A store on an allocator that provides one memory (Memory provision, above) holds
+  one memory in all, across every core instance of every component instance: a component whose core
+  instances define two fails to instantiate with `AllocationFailure { Memory, Embedder }`. Give each
+  `ComponentStore` an allocator of its own.
+- **Host destructors.** A host resource's destructor runs when its own handle is dropped, by the guest or the
+  host, and for every own the host still holds when the store is destroyed: once each, then. Lockdown runs
+  none; the store's destruction does, after the store refuses further calls, so a destructor that calls back
+  meets `StoreDeleted` (a call, a drop, a host own), and one that instantiates is refused `Reentrant`, as an
+  instantiate from inside the store is. Keep what the destructors reach alive until the store is gone.
+- **No re-entrant instantiate.** `instantiate` while the store is instantiating or running a call (from a
+  host function, say) is refused (`Reentrant`) before its first step, so it changes nothing and does not
+  lock the store down. Instantiate before calling, or in a store of its own.
+
+### Checklist for an embedder hosting extensions
+
+What Contour's extension host (P9) does, each item shown by `Extension_test.cpp`:
+
+- Load each extension's component once, through an `ICoreModuleLoader` backed by the module cache, keyed by
+  the engine's identity, the component's hash and the module's ordinal.
+- Give every instance a `ComponentStore` of its own, with an allocator of its own: Contour's provision holds
+  one memory, and each guest's instantiation allocates one.
+- Set the caps: a lower `maxComponentBytes` for untrusted components, `maxLiveValueBytes` (Contour's
+  `maxRenderBytes`), each host function's `maxCallBytes` (Contour's `maxHostCallBytes`), `maxHostOwns`, and
+  the engine's `maxSteps` as a backstop for the interrupt.
+- Run component calls on a thread whose stack fits the store's nesting limit (the formula above).
+- Define each interface at the host's own version; older guests link by semver. Interfaces of types only
+  need no definition.
+- Label host functions as the WIT does, or define a generated catalog's `ParameterNames::Unnamed`.
+- Write every host body `noexcept`, failing with a `HostFailure`, never by throwing.
+- Drop every `Own` a body is given and does not hand back.
+- Keep the host's resource objects (the `HostResourceTable`, and what its destructors reach) alive until
+  the store is gone: the store's end destroys every own the host still holds, once.
+- Interrupt a call past its deadline from a watchdog thread; after any failure that locks the store down,
+  drop the store and instantiate afresh.
+- Refuse an extension whose exports `TypedFunction::bind` does not find at their types.
+- Map every failure onto the embedder's own errors by a table (Mapping failures, above), and tell a host
+  body's failures apart by their codes.
+
 ## Interrupts and poll sites
 
 `Store::interrupter()` returns the store's `Interrupter`, shared. `interrupt()` is one release store to
@@ -550,6 +1047,7 @@ At one poll the interrupt is checked before the step charge, so `Interrupted` be
 - **instantiation** (one step): on entry to instantiation, and before the start function when the module has one.
 - **unwind** (no step): every 4096 labels, catch clauses and frames an exception unwinds past.
 - **exception sweep** (one step): before every 4096 items an exception sweep visits, the first included, when an exception is allocated on a full arena and no host function is running; the items, in order: each value of the payload being allocated, each global, each slot of each table of exn type, each item of each element segment not dropped, each operand and each local of every active frame (every one, none pruned as dead), each slot of the exception arena (which grows to the high-water mark of slots not Free, reusing the lowest free address first), then each payload value of each exception found reachable, once per exception; a sweep a poll ends reclaims nothing, and the allocation ends with that poll's trap.
+- **host bulk** (a step per 65536 bytes, at least one): where the embedder polls its own bulk work (Store::poll), at least every 65536 bytes of a component call's copies and transcodes; it charges the step budget of the invocation in progress, which an invocation scope (Store::openInvocation) shares between the calls made directly in it, and a charge the budget cannot take whole is refused, charging nothing.
 <!-- poll-sites:end -->
 
 The block is generated from `runtime::PollSiteTable`, as the limits are. An `IPollObserver` given to the
@@ -566,6 +1064,20 @@ module's size but not interruptible midway:
   resolving and checking its imports, allocating its functions and its tags (`maxTags`), evaluating
   its globals' initializers and allocating the globals (up to `DecodeLimits::maxGlobals`, a million),
   re-filling each table that has an initializer with its value, and building the instance's exports.
+
+The component layer adds its own, each bounded by a cap but not interruptible midway:
+
+- loading a component (`Component::load()`): decoding, validating and planning, bounded by
+  `maxComponentBytes` and the type caps (only the `ICoreModuleLoader` may end it, by refusing);
+- the `canonical::Values` route's reads after a call: `StringValue::utf8()`, which `TypedFunction` uses
+  to read a `std::string` result off that route, converts a string the guest gave in UTF-16 or Latin-1 in
+  one pass, reserved once at the most it can take, bounded by `maxLiveValueBytes`; the direct route's
+  typed lift converts a granule at a time and polls each (`api::BulkPollBytes`);
+- building and destroying a `canonical::Values` on the host's side, bounded by `maxLiveValueBytes`;
+- `ComponentInstance::call()`'s argument checks, the structural type comparison and the walk over the
+  arguments' handles, bounded by the function's types and the arguments' size;
+- a store's teardown, destroying the host resources its tables and the host still hold, bounded by
+  `maxHandles` and `maxHostOwns` (each `destroy()` is the embedder's).
 
 **Latency.** The specification bounds the 99th percentile of interrupt-to-return at 10 ms on the
 reference machine, a fifth of the 50 ms Contour gives a guest before it kills the helper. Release builds

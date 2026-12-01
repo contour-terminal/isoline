@@ -116,7 +116,10 @@ auto const called =
 
 [docs/embedding.md](docs/embedding.md) is the embedder's contract as it stands: the life cycle, the thread
 and lifetime rules, every limit with its default, every place a running guest can be interrupted, and
-every way a load, a call or an instantiation fails.
+every way a load, a call or an instantiation fails. Components are hosted through `component::api`: a
+`Linker` for the host's side, `Component::load` once, a `ComponentStore` that holds the instances (one
+store holds many; an extension host gives each extension a store of its own), and typed bindings over C++
+types ([docs/embedding.md, Components](docs/embedding.md#components)).
 
 ## Platforms
 
@@ -138,10 +141,13 @@ ctest --preset clang-asan
 ```
 
 Other presets: `clang-release`, `clang-coverage`, `gcc-debug`, `gcc-release`, `macos-clang` and `msvc-debug`
-(from a Visual Studio Developer Command Prompt). Every preset builds into `out/<preset>/`.
+(from a Visual Studio Developer Command Prompt); `clang-fuzz` and `clang-fuzz-asan` build the fuzz targets
+with libFuzzer. Every preset builds into `out/<preset>/`.
 
 A top-level build installs as the CMake package `isoline` (`-DISOLINE_INSTALL=OFF` turns that off), with
-the components `core` (`isoline::core`) and `text` (`isoline::text`, the text format). Its one dependency,
+the components `core` (`isoline::core`) and `text` (`isoline::text`, the text format). The component model
+(`isoline::component`, `isoline::component_text`) is not installed yet: an embedder of components builds
+Isoline as a subproject (`add_subdirectory`) for now. Its one dependency,
 [core-cpp](https://github.com/contour-terminal/core-cpp), is not installed with it: install core-cpp
 first, into the same prefix, built by the same compiler and standard library as the consumer.
 
@@ -191,8 +197,9 @@ isoline disassemble app.wasm -o app.wat    # a binary module to text
 write a binary to a terminal, and both verbs refuse an output that names their input. Options may
 come before or after the input. `--features wasm3` accepts WebAssembly 3.0 alone; the default,
 `--features all`, also accepts every proposal Isoline implements. `compile` decodes and validates what
-it compiles; `disassemble` writes any module that decodes, valid or not. A component, as text or as a
-binary, is refused until Isoline has the component model. Diagnostics go to standard error, one line
+it compiles; `disassemble` writes any module that decodes, valid or not. Both take components too:
+`compile` reads component text and validates the component under the WASI 0.3 features, and
+`disassemble` writes a component's text, its core modules nested. Diagnostics go to standard error, one line
 each, as `app.wat:3:7: error: …` for text, `app.wasm: error at offset 0x1f: …` for a binary, and
 `app.wat: error: function 0, instruction 2: …` for a module that does not validate.
 
@@ -228,7 +235,6 @@ The exit status says why a run failed:
 | 1 | the text is malformed |
 | 1 | the binary is malformed |
 | 1 | the module is invalid |
-| 1 | the binary is a component |
 | 1 | the module's text would be too large |
 | 1 | a page size the text format cannot say |
 
@@ -239,6 +245,11 @@ arithmetic, custom page sizes and compact import section proposals. It runs the 
 suite and each proposal's suite, every script read by Isoline's own text format: only the assertions
 about garbage collection are skipped. [docs/conformance.md](docs/conformance.md) pins every suite and
 lists each excluded file and skipped assertion with its reason.
+
+The synchronous component model runs three suites: the component model's own `test/`, wasm-tools' and a
+curated part of Wasmtime's, each pinned there with its skips (async is decoded and refused until it lands).
+Hostile components are held to linear memory and their caps by a memory suite and three fuzz targets,
+of the decoder, the canonical ABI's lift and the component text (docs/conformance.md, Hostile components).
 
 ## Contributing
 

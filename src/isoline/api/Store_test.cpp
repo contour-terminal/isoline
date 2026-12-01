@@ -1,18 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/Assert.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <expected>
+#include <iostream>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <ranges>
 #include <span>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <tuple>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -28,10 +38,13 @@
 #include <isoline/api/testing/RuntimeAccess.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
 
 using isoline::FeatureSet;
 using isoline::api::Abrupt;
 using isoline::api::AllocationFailure;
+using isoline::api::BulkGranule;
+using isoline::api::BulkPollBytes;
 using isoline::api::CallError;
 using isoline::api::CallFailure;
 using isoline::api::Engine;
@@ -53,6 +66,8 @@ using isoline::api::I64;
 using isoline::api::Imports;
 using isoline::api::Instance;
 using isoline::api::InstantiateError;
+using isoline::api::InvocationScope;
+using isoline::api::IPollObserver;
 using isoline::api::Limit;
 using isoline::api::Linkage;
 using isoline::api::LinkError;
@@ -62,6 +77,7 @@ using isoline::api::MemoryAccessError;
 using isoline::api::MemorySize;
 using isoline::api::MismatchKind;
 using isoline::api::Module;
+using isoline::api::PollSite;
 using isoline::api::Ref;
 using isoline::api::RefKind;
 using isoline::api::Refusal;
@@ -89,6 +105,7 @@ using isoline::binary::testing::i32Const;
 using isoline::binary::testing::memoryAccess;
 using isoline::binary::testing::memoryGrow;
 using isoline::binary::testing::ModuleBuilder;
+using isoline::binary::testing::tableGrow;
 using isoline::binary::testing::unreachable;
 
 namespace
@@ -571,6 +588,41 @@ TEST_CASE("Store.memoryRangeIsBoundsChecked")
     }
     CHECK_FALSE(instance.memory("absent").has_value());
     CHECK_FALSE(instance.function("memory").has_value()); // a memory, not a function
+}
+
+TEST_CASE("Store.memoryViewIsTheWholeMemory")
+{
+    // One view of all of a memory, its bytes the ones a range of it reaches; another store's memory has none.
+    auto builder = ModuleBuilder {};
+    builder.memory(pages(1)).exportEntity("memory", ExternKind::Memory, 0);
+    auto fixture = Fixture {};
+    auto instance = fixture.instantiate(builder);
+    auto const memory = instance.memory("memory");
+    REQUIRE(memory.has_value());
+    auto const whole = fixture.store.memoryView(*memory);
+    REQUIRE(whole.has_value());
+    CHECK(whole->size() == 65'536);
+    auto const range = fixture.store.memoryRange(*memory, 100, 4);
+    REQUIRE(range.has_value());
+    CHECK(range->data() == whole->data() + 100);
+    auto other = Fixture {};
+    CHECK(errorOf(other.store.memoryView(*memory)) == MemoryAccessError::ForeignHandle);
+    // Its MemoryBytes give the same view, with no look-up, and none for another store's memory.
+    auto const bytes = fixture.store.memoryBytes(*memory);
+    REQUIRE(bytes.has_value());
+    auto const viewed = bytes->view();
+    REQUIRE(viewed.has_value());
+    CHECK(viewed->data() == whole->data());
+    CHECK(viewed->size() == whole->size());
+    CHECK(errorOf(other.store.memoryBytes(*memory)) == MemoryAccessError::ForeignHandle);
+    // It stays the memory's source as the memory grows and moves.
+    REQUIRE(fixture.store.growMemory(*memory, 1).has_value());
+    auto const regrown = bytes->view();
+    REQUIRE(regrown.has_value());
+    CHECK(regrown->size() == std::size_t { 131'072 }); // two pages
+    auto const grown = fixture.store.memoryView(*memory);
+    REQUIRE(grown.has_value());
+    CHECK(regrown->data() == grown->data());
 }
 
 TEST_CASE("Store.grownMemoryIsVisible")
@@ -1137,4 +1189,546 @@ TEST_CASE("Store.nestingOverrideIsHonoured", "[api]")
     auto plain = Store { engine, allocator };
     CHECK(run(plain).has_value());
     CHECK(entries == Ceiling);
+}
+
+namespace
+{
+
+/// Counts the polls of one site, and ignores the rest.
+class SitePolls final: public IPollObserver
+{
+  public:
+    explicit SitePolls(PollSite site) noexcept: _site { site } {}
+
+    void onPoll(PollSite site) noexcept override
+    {
+        if (site == _site)
+            ++_count;
+    }
+
+    /// The polls of the site seen so far.
+    [[nodiscard]] uint64_t count() const noexcept { return _count; }
+
+  private:
+    PollSite _site;
+    uint64_t _count = 0;
+};
+
+/// The calls one invocation of a component call makes, each a step (its function entry): "realloc"
+/// refuses itself a page of memory, "callee" refuses itself table elements and then traps, and
+/// "post-return" does nothing. Neither memory nor table may grow in a store of one page and one element.
+ModuleBuilder invocationModule()
+{
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {})
+        .memory(pages(1))
+        .table(TableType { .element = isoline::binary::FuncRef, .limits = pages(1) })
+        .function(0, {}, code({ i32Const(1), memoryGrow(), drop() }))
+        .function(0, {}, code({ { 0xD0, 0x70 }, i32Const(1), tableGrow(0), drop(), unreachable() }))
+        .function(0, {}, {})
+        .exportFunction("realloc", 0)
+        .exportFunction("callee", 1)
+        .exportFunction("post-return", 2);
+    return builder;
+}
+
+/// A store of @p row's engine under @p limits, with @p module instantiated in it.
+struct InvocationFixture
+{
+    InvocationFixture(isoline::api::testing::EngineRow const& row,
+                      StoreLimits const& limits,
+                      ModuleBuilder const& module,
+                      Imports const& imports = {}):
+        engine { configOf(limits, row) }
+    {
+        auto loaded = engine.load(module.build());
+        REQUIRE(loaded.has_value());
+        auto instantiated = store.instantiate(*loaded, imports);
+        REQUIRE(instantiated.has_value());
+        instance = *instantiated;
+    }
+
+    /// Calls @p name, of no params and no results.
+    [[nodiscard]] std::expected<void, CallError> call(std::string_view name)
+    {
+        return store.call(exportedFunction(*instance, name), {}, {});
+    }
+
+    Engine engine;
+    HeapMemoryAllocator allocator;
+    Store store { engine, allocator };
+    std::optional<Instance> instance;
+};
+
+/// The limits of the invocation cases: @p maxSteps, one page of memory and one table element.
+StoreLimits invocationLimits(uint64_t maxSteps)
+{
+    auto limits = StoreLimits {};
+    limits.maxSteps = maxSteps;
+    limits.maxMemoryBytes = 65'536;
+    limits.maxTableElements = 1;
+    return limits;
+}
+
+} // namespace
+
+TEST_CASE("Store.bulkPollChargesSteps", "[api]")
+{
+    // A poll charges a step per BulkPollBytes of host work, at least one, whole or not at all: of 8
+    // steps, two polls of three granules take 6, and a third is refused, charging nothing.
+    auto const row = GENERATE(from_range(engineRows()));
+    auto const engine = Engine { configOf(invocationLimits(8), row) };
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { engine, allocator };
+    {
+        auto const invocation = store.openInvocation();
+        CHECK(store.poll(BulkGranule { .bytes = 3 * BulkPollBytes }).has_value());
+        CHECK(store.used(Limit::Steps) == 3);
+        CHECK(store.poll(BulkGranule { .bytes = (4 * BulkPollBytes) - 1 }).has_value());
+        CHECK(store.used(Limit::Steps) == 6);
+        auto const refused = store.poll(BulkGranule { .bytes = 3 * BulkPollBytes });
+        CHECK(errorOf(refused).detail == CallError::Detail { Trap { TrapCode::StepLimitExceeded } });
+        CHECK(store.used(Limit::Steps) == 6);
+        // What is left is still there to take: less than a granule is one step, as is none.
+        CHECK(store.poll(BulkGranule { .bytes = BulkPollBytes }).has_value());
+        CHECK(store.poll(BulkGranule { .bytes = 0 }).has_value());
+        CHECK(store.used(Limit::Steps) == 8);
+        CHECK_FALSE(store.poll(BulkGranule { .bytes = BulkPollBytes - 1 }).has_value());
+    }
+    // The next invocation starts a budget of its own.
+    auto const invocation = store.openInvocation();
+    CHECK(store.poll(BulkGranule { .bytes = 8 * BulkPollBytes }).has_value());
+    CHECK(store.used(Limit::Steps) == 8);
+}
+
+TEST_CASE("Store.boundInvocationSharesOneBudget", "[api]")
+{
+    // A bound scope holds one invocation as an InvocationScope does: its polls share one budget of 8 steps,
+    // and the next scope starts a budget of its own.
+    auto const row = GENERATE(from_range(engineRows()));
+    auto const engine = Engine { configOf(invocationLimits(8), row) };
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { engine, allocator };
+    {
+        auto const invocation =
+            store.openBoundInvocation(isoline::api::testing::RuntimeAccess::boundInvocationKey());
+        CHECK(store.poll(BulkGranule { .bytes = 5 * BulkPollBytes }).has_value());
+        CHECK(store.poll(BulkGranule { .bytes = 3 * BulkPollBytes }).has_value());
+        CHECK(store.used(Limit::Steps) == 8);
+        CHECK_FALSE(store.poll(BulkGranule { .bytes = BulkPollBytes }).has_value());
+    }
+    auto const invocation =
+        store.openBoundInvocation(isoline::api::testing::RuntimeAccess::boundInvocationKey());
+    CHECK(store.poll(BulkGranule { .bytes = 8 * BulkPollBytes }).has_value());
+    CHECK(store.used(Limit::Steps) == 8);
+}
+
+TEST_CASE("Store.bulkPollNotifiesAndInterrupts", "[api]")
+{
+    // Each poll is seen once at PollSite::HostBulk, before the interrupt is checked; once interrupted,
+    // a poll ends with Interrupted, which beats a spent budget.
+    auto const row = GENERATE(from_range(engineRows()));
+    auto const engine = Engine { configOf(invocationLimits(1), row) };
+    auto allocator = HeapMemoryAllocator {};
+    auto polls = SitePolls { PollSite::HostBulk };
+    auto store = Store { engine, allocator, StoreOptions { .limits = std::nullopt, .observer = &polls } };
+    auto const invocation = store.openInvocation();
+    CHECK(store.poll(BulkGranule { .bytes = BulkPollBytes }).has_value());
+    CHECK(polls.count() == 1);
+    CHECK(errorOf(store.poll(BulkGranule { .bytes = 0 })).detail
+          == CallError::Detail { Trap { TrapCode::StepLimitExceeded } });
+    CHECK(polls.count() == 2);
+    store.interrupter()->interrupt();
+    auto const interrupted = store.poll(BulkGranule { .bytes = 0 });
+    CHECK(errorOf(interrupted).failure() == CallFailure::Interrupted);
+    CHECK(errorOf(interrupted).detail == CallError::Detail { Trap { TrapCode::Interrupted } });
+    CHECK(polls.count() == 3);
+}
+
+TEST_CASE("Store.invocationScopeSharesBudget", "[api]")
+{
+    // realloc, the callee and post-return, a step each. Outside a scope each call has a budget of its
+    // own, so a budget of 2 lets all three through; in one scope they share it, and the third is refused.
+    auto const row = GENERATE(from_range(engineRows()));
+    auto fixture = InvocationFixture { row, invocationLimits(2), invocationModule() };
+    CHECK(fixture.call("realloc").has_value());
+    CHECK(fixture.call("post-return").has_value());
+    CHECK(fixture.call("post-return").has_value());
+    CHECK(fixture.store.used(Limit::Steps) == 1);
+    {
+        auto const invocation = fixture.store.openInvocation();
+        CHECK(fixture.store.used(Limit::Steps) == 0);
+        CHECK(fixture.call("realloc").has_value());
+        CHECK(fixture.call("post-return").has_value());
+        CHECK(fixture.store.used(Limit::Steps) == 2);
+        CHECK(errorOf(fixture.call("post-return")).detail
+              == CallError::Detail { Trap { TrapCode::StepLimitExceeded } });
+        // A bulk poll charges the same budget.
+        CHECK_FALSE(fixture.store.poll(BulkGranule { .bytes = 0 }).has_value());
+    }
+    // used(Steps) keeps the scope's total; the next call starts afresh.
+    CHECK(fixture.store.used(Limit::Steps) == 2);
+    CHECK(fixture.call("post-return").has_value());
+    CHECK(fixture.store.used(Limit::Steps) == 1);
+}
+
+TEST_CASE("Store.invocationScopeSharesGrowth", "[api]")
+{
+    // realloc is refused a memory.grow, then the callee a table.grow: within one scope they share one
+    // GrowthRecord, which the callee's error and the scope report; alone, each call has its own.
+    auto const row = GENERATE(from_range(engineRows()));
+    auto fixture = InvocationFixture { row, invocationLimits(100), invocationModule() };
+    auto const both = GrowthRecord { .memory = Refusal::Limit, .table = Refusal::Limit };
+    CHECK(fixture.call("realloc").has_value());
+    CHECK(errorOf(fixture.call("callee")).refusedGrowth
+          == GrowthRecord { .memory = {}, .table = Refusal::Limit });
+    {
+        auto const invocation = fixture.store.openInvocation();
+        CHECK(invocation.refusedGrowth() == GrowthRecord {});
+        CHECK(fixture.call("realloc").has_value());
+        CHECK(invocation.refusedGrowth() == GrowthRecord { .memory = Refusal::Limit, .table = {} });
+        auto const failed = fixture.call("callee");
+        CHECK(errorOf(failed).failure() == CallFailure::Trap);
+        CHECK(errorOf(failed).refusedGrowth == both);
+        CHECK(fixture.call("post-return").has_value());
+        CHECK(invocation.refusedGrowth() == both);
+    }
+    CHECK(errorOf(fixture.call("callee")).refusedGrowth
+          == GrowthRecord { .memory = {}, .table = Refusal::Limit });
+}
+
+TEST_CASE("Store.invocationScopeNesting", "[api]")
+{
+    // A call made directly in a scope is the outermost invocation, the scope adding none; each hop a
+    // host function makes back into the guest adds one. Of 2 nested invocations, the call and one hop
+    // run, and the second hop is refused, in a scope as without one.
+    auto const row = GENERATE(from_range(engineRows()));
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {})
+        .importFunction("env", "reenter", 0)
+        .function(0, {}, call(0))
+        .exportFunction("nest", 1);
+    auto store = static_cast<Store*>(nullptr);
+    auto nest = std::optional<Function> {};
+    auto depths = std::vector<uint64_t> {};
+    auto hop = std::optional<CallError> {};
+    auto imports = Imports {};
+    imports.define(
+        "env",
+        "reenter",
+        FuncType {},
+        makeHostFunction([&](HostContext&, std::span<Value const>, std::span<Value>) noexcept -> Outcome {
+            depths.push_back(store->used(Limit::NestedInvocations));
+            if (auto const nested = store->call(*nest, {}, {}); !nested)
+                hop = nested.error();
+            return {};
+        }));
+    auto limits = invocationLimits(100);
+    limits.maxNestedInvocations = 2;
+    auto fixture = InvocationFixture { row, limits, builder, imports };
+    store = &fixture.store;
+    nest = exportedFunction(*fixture.instance, "nest");
+    auto const run = [&] {
+        depths.clear();
+        hop.reset();
+        CHECK(fixture.call("nest").has_value());
+        CHECK(depths == std::vector<uint64_t> { 1, 2 });
+        REQUIRE(hop.has_value());
+        CHECK(hop->detail == CallError::Detail { Trap { TrapCode::CallStackExhausted } });
+    };
+    run();
+    auto const invocation = fixture.store.openInvocation();
+    CHECK(fixture.store.used(Limit::NestedInvocations) == 0);
+    run();
+    run();
+}
+
+TEST_CASE("Store.invocationScopeJoinsWhenNested", "[api]")
+{
+    // A scope opened while one is open at the same depth joins it: it counts nothing, keeps the budget
+    // and reports the record of the scope it joined.
+    auto const row = GENERATE(from_range(engineRows()));
+    STATIC_CHECK_FALSE(std::is_copy_constructible_v<InvocationScope>);
+    STATIC_CHECK_FALSE(std::is_copy_assignable_v<InvocationScope>);
+    STATIC_CHECK(std::is_nothrow_move_constructible_v<InvocationScope>);
+    auto fixture = InvocationFixture { row, invocationLimits(4), invocationModule() };
+    {
+        auto const outer = fixture.store.openInvocation();
+        CHECK(fixture.call("post-return").has_value());
+        {
+            auto inner = fixture.store.openInvocation();
+            auto const moved = std::move(inner);
+            CHECK(fixture.store.used(Limit::Steps) == 1);
+            CHECK(fixture.call("realloc").has_value());
+            CHECK(moved.refusedGrowth() == outer.refusedGrowth());
+        }
+        // The joined scope closed and the outer one holds on: its budget and its record.
+        CHECK(fixture.store.used(Limit::Steps) == 2);
+        CHECK(outer.refusedGrowth() == GrowthRecord { .memory = Refusal::Limit, .table = {} });
+        CHECK(fixture.call("post-return").has_value());
+        CHECK(fixture.store.used(Limit::Steps) == 3);
+    }
+    // A scope moved from holds nothing: the invocation ends with the scope it moved to.
+    {
+        auto taken = std::optional<InvocationScope> {};
+        {
+            auto opened = fixture.store.openInvocation();
+            CHECK(fixture.call("post-return").has_value());
+            taken.emplace(std::move(opened));
+        }
+        CHECK(fixture.call("post-return").has_value());
+        CHECK(fixture.store.used(Limit::Steps) == 2);
+    }
+    CHECK(fixture.call("post-return").has_value());
+    CHECK(fixture.store.used(Limit::Steps) == 1);
+}
+
+TEST_CASE("Store.invocationScopeInAHostFunction", "[api]")
+{
+    // Opened from a host function, a scope holds a record of its own for the hops the host makes in
+    // it, while the budget stays the call's: "grow-then-hop" is refused a page and calls the host, which
+    // opens a scope and calls "grow-table", refused an element, twice. The scope sees the table refusal
+    // only; the outer call, trapping after the host returns, the memory refusal only.
+    auto const row = GENERATE(from_range(engineRows()));
+    auto store = static_cast<Store*>(nullptr);
+    auto growTable = std::optional<Function> {};
+    auto stepsAtOpen = std::optional<uint64_t> {};
+    auto scopeRecord = std::optional<GrowthRecord> {};
+    auto imports = Imports {};
+    imports.define(
+        "env",
+        "hop",
+        FuncType {},
+        makeHostFunction([&](HostContext&, std::span<Value const>, std::span<Value>) noexcept -> Outcome {
+            auto const scope = store->openInvocation();
+            // The call's entry, then the host function's: the call's budget goes on.
+            stepsAtOpen = store->used(Limit::Steps);
+            CHECK(scope.refusedGrowth() == GrowthRecord {});
+            CHECK(store->call(*growTable, {}, {}).has_value());
+            CHECK(store->call(*growTable, {}, {}).has_value());
+            scopeRecord = scope.refusedGrowth();
+            return {};
+        }));
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {})
+        .importFunction("env", "hop", 0)
+        .memory(pages(1))
+        .table(TableType { .element = isoline::binary::FuncRef, .limits = pages(1) })
+        .function(0, {}, code({ { 0xD0, 0x70 }, i32Const(1), tableGrow(0), drop() }))
+        .function(0, {}, code({ i32Const(1), memoryGrow(), drop(), call(0), unreachable() }))
+        .exportFunction("grow-table", 1)
+        .exportFunction("grow-then-hop", 2);
+    auto fixture = InvocationFixture { row, invocationLimits(100), builder, imports };
+    store = &fixture.store;
+    growTable = exportedFunction(*fixture.instance, "grow-table");
+    auto const failed = fixture.call("grow-then-hop");
+    CHECK(errorOf(failed).failure() == CallFailure::Trap);
+    CHECK(errorOf(failed).refusedGrowth == GrowthRecord { .memory = Refusal::Limit, .table = {} });
+    CHECK(stepsAtOpen == std::optional<uint64_t> { 2 });
+    CHECK(scopeRecord
+          == std::optional<GrowthRecord> { GrowthRecord { .memory = {}, .table = Refusal::Limit } });
+
+    // Within an outer scope alike; once the host's scope ends, the outer one holds on, and a later call
+    // made in it records into it.
+    scopeRecord.reset();
+    auto const outer = fixture.store.openInvocation();
+    CHECK(errorOf(fixture.call("grow-then-hop")).refusedGrowth
+          == GrowthRecord { .memory = Refusal::Limit, .table = {} });
+    CHECK(scopeRecord
+          == std::optional<GrowthRecord> { GrowthRecord { .memory = {}, .table = Refusal::Limit } });
+    CHECK(fixture.store.call(*growTable, {}, {}).has_value());
+    CHECK(outer.refusedGrowth() == GrowthRecord { .memory = Refusal::Limit, .table = Refusal::Limit });
+}
+
+TEST_CASE("Store.instantiationInsideAScope", "[api]")
+{
+    // An instantiation in a scope shares its budget, its start function included, but keeps its refused
+    // grows to itself. Instantiating costs 3 steps (its entry, before the start function, and the start
+    // function's entry): of 3, it fits alone, but not after a call in the scope took one.
+    auto const row = GENERATE(from_range(engineRows()));
+    auto starter = ModuleBuilder {};
+    starter.type(FuncType {})
+        .memory(pages(1))
+        .function(0, {}, code({ i32Const(100), memoryGrow(), drop() }))
+        .start(0);
+    auto limits = invocationLimits(3);
+    limits.maxMemoryBytes =
+        uint64_t { 8 } * 65'536; // room for every instance's page, none for the start's 100
+    auto fixture = InvocationFixture { row, limits, invocationModule() };
+    auto const module = fixture.engine.load(starter.build());
+    REQUIRE(module.has_value());
+    CHECK(fixture.store.instantiate(*module, {}).has_value());
+    CHECK(fixture.store.used(Limit::Steps) == 3);
+    {
+        auto const invocation = fixture.store.openInvocation();
+        CHECK(fixture.call("post-return").has_value());
+        auto const refused = callErrorOf(fixture.store.instantiate(*module, {}));
+        CHECK(refused.detail == CallError::Detail { Trap { TrapCode::StepLimitExceeded } });
+        CHECK(fixture.store.used(Limit::Steps) == 3);
+    }
+    {
+        // Within the budget, the start function's refused page stays out of the scope's record.
+        auto const invocation = fixture.store.openInvocation();
+        CHECK(fixture.store.instantiate(*module, {}).has_value());
+        CHECK(invocation.refusedGrowth() == GrowthRecord {});
+    }
+}
+
+TEST_CASE("Store.hostPollsOutsideAScope", "[api]")
+{
+    // A host function polls with no scope open: the call's own budget pays. Of 4 steps, the call's
+    // entry and the host function's take 2, a poll of two granules the rest, and one more is refused;
+    // the next call starts a budget of its own.
+    auto const row = GENERATE(from_range(engineRows()));
+    auto store = static_cast<Store*>(nullptr);
+    auto outcomes = std::vector<bool> {};
+    auto imports = Imports {};
+    imports.define(
+        "env",
+        "work",
+        FuncType {},
+        makeHostFunction([&](HostContext&, std::span<Value const>, std::span<Value>) noexcept -> Outcome {
+            outcomes.push_back(store->poll(BulkGranule { .bytes = 2 * BulkPollBytes }).has_value());
+            outcomes.push_back(store->used(Limit::Steps) == 4);
+            auto const refused = store->poll(BulkGranule { .bytes = 0 });
+            outcomes.push_back(!refused.has_value()
+                               && refused.error().detail
+                                      == CallError::Detail { Trap { TrapCode::StepLimitExceeded } });
+            return {};
+        }));
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {})
+        .importFunction("env", "work", 0)
+        .function(0, {}, call(0))
+        .exportFunction("work", 1);
+    auto fixture = InvocationFixture { row, invocationLimits(4), builder, imports };
+    store = &fixture.store;
+    for ([[maybe_unused]] auto const round: std::views::iota(0, 2))
+    {
+        outcomes.clear();
+        // The host return's step is past the budget: the call ends there.
+        CHECK(errorOf(fixture.call("work")).detail
+              == CallError::Detail { Trap { TrapCode::StepLimitExceeded } });
+        CHECK(outcomes == std::vector<bool> { true, true, true });
+    }
+}
+
+TEST_CASE("Store.scopeOutlivesItsStore", "[api]")
+{
+    // Destroying the store first lets go of its scope, whose end then does nothing (ASan sees no use
+    // after free).
+    auto const row = GENERATE(from_range(engineRows()));
+    auto const engine = Engine { configOf(invocationLimits(10), row) };
+    auto allocator = HeapMemoryAllocator {};
+    auto store = std::make_unique<Store>(engine, allocator);
+    auto scope = std::optional<InvocationScope> {};
+    scope.emplace(store->openInvocation());
+    CHECK(store->poll(BulkGranule { .bytes = 0 }).has_value());
+    store.reset();
+    scope.reset();
+    CHECK_FALSE(scope.has_value());
+}
+
+TEST_CASE("Store.bulkPollInterruptedFromAnotherThread", "[api][threading]")
+{
+    // A host bulk-poll loop in a scope, interrupted by a watchdog thread once it runs: the loop ends with
+    // Interrupted. The loop is bounded, so a missed interrupt fails rather than hangs.
+    auto const row = GENERATE(from_range(engineRows()));
+    auto const engine = Engine { configOf(invocationLimits(std::numeric_limits<uint64_t>::max()), row) };
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { engine, allocator };
+    auto const interrupter = store.interrupter();
+    auto started = std::atomic<bool> { false };
+    auto watchdog = std::thread { [&] {
+        while (!started.load(std::memory_order_acquire))
+            std::this_thread::yield();
+        interrupter->interrupt();
+    } };
+    auto outcome = std::optional<CallError> {};
+    {
+        auto const invocation = store.openInvocation();
+        for ([[maybe_unused]] auto const round: std::views::iota(uint64_t { 0 }, uint64_t { 100'000'000 }))
+        {
+            started.store(true, std::memory_order_release);
+            if (auto polled = store.poll(BulkGranule { .bytes = BulkPollBytes }); !polled)
+            {
+                outcome = polled.error();
+                break;
+            }
+        }
+    }
+    started.store(true, std::memory_order_release);
+    watchdog.join();
+    REQUIRE(outcome.has_value());
+    CHECK(outcome->failure() == CallFailure::Interrupted);
+}
+
+TEST_CASE("Store.hopOutsideAScopeKeepsItsRecord", "[api]")
+{
+    // In a scope opened outside every call, a host function hops into a guest without opening a scope
+    // of its own: the hop is refused a table element and traps; its refusal is its own CallError's,
+    // never the scope's.
+    auto const row = GENERATE(from_range(engineRows()));
+    auto store = static_cast<Store*>(nullptr);
+    auto growTable = std::optional<Function> {};
+    auto hop = std::optional<CallError> {};
+    auto imports = Imports {};
+    imports.define(
+        "env",
+        "hop",
+        FuncType {},
+        makeHostFunction([&](HostContext&, std::span<Value const>, std::span<Value>) noexcept -> Outcome {
+            if (auto const nested = store->call(*growTable, {}, {}); !nested)
+                hop = nested.error();
+            return {};
+        }));
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {})
+        .importFunction("env", "hop", 0)
+        .table(TableType { .element = isoline::binary::FuncRef, .limits = pages(1) })
+        .function(0, {}, code({ { 0xD0, 0x70 }, i32Const(1), tableGrow(0), drop(), unreachable() }))
+        .function(0, {}, call(0))
+        .exportFunction("grow-table-then-trap", 1)
+        .exportFunction("hop", 2);
+    auto fixture = InvocationFixture { row, invocationLimits(100), builder, imports };
+    store = &fixture.store;
+    growTable = exportedFunction(*fixture.instance, "grow-table-then-trap");
+    auto const outer = fixture.store.openInvocation();
+    CHECK(fixture.call("hop").has_value());
+    REQUIRE(hop.has_value());
+    CHECK(hop->failure() == CallFailure::Trap);
+    CHECK(hop->refusedGrowth == GrowthRecord { .memory = {}, .table = Refusal::Limit });
+    CHECK(outer.refusedGrowth() == GrowthRecord {});
+}
+
+TEST_CASE("Contract.Store.destroyedMidCall", "[.contract]")
+{
+    // Destroying the store from a host function while a call made in a scope runs ends the process: never
+    // a silent abandon of the scope. Hidden: CTest runs it alone (tests/CMakeLists.txt's contract rows).
+    isoline::runtime::testing::endAtContractViolation();
+    auto const engine = Engine { configOf(invocationLimits(100), engineRows().front()) };
+    auto allocator = HeapMemoryAllocator {};
+    auto store = std::make_unique<Store>(engine, allocator);
+    auto imports = Imports {};
+    imports.define(
+        "env",
+        "destroy",
+        FuncType {},
+        makeHostFunction([&](HostContext&, std::span<Value const>, std::span<Value>) noexcept -> Outcome {
+            store.reset();
+            return {};
+        }));
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {})
+        .importFunction("env", "destroy", 0)
+        .function(0, {}, call(0))
+        .exportFunction("destroy", 1);
+    auto const module = engine.load(builder.build());
+    REQUIRE(module.has_value());
+    auto const instance = store->instantiate(*module, imports);
+    REQUIRE(instance.has_value());
+    auto const scope = store->openInvocation();
+    CHECK(scope.refusedGrowth() == GrowthRecord {});
+    std::ignore = instance->call(exportedFunction(*instance, "destroy"), {}, {});
+    FAIL("SURVIVED: the store was destroyed mid-call without a contract violation");
 }

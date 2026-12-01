@@ -4,6 +4,8 @@
     "^out/",
     "^\\.superpowers/",
     "^tests/spec/[^/]+/[^/]+/.+\\.wast$",
+    "^tests/component-[^/]+/.+\\.wast$",
+    "^tests/fuzz/(seeds|regressions)/",
     "\\.wasm$"
   ],
   "Disable": {

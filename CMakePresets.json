@@ -408,8 +408,8 @@
             "description": "What the hardened-stdlib label's tests run",
             "targets": ["isoline_hardened_stdlib_tests"]
         },
-        { "name": "clang-fuzz", "configurePreset": "clang-fuzz", "targets": [ "isoline_differential_fuzzer", "isoline_load_fuzzer", "isoline_text_fuzzer", "isoline-fuzz-module", "isoline-fuzz-seeds", "isoline_fuzz_tools_test" ] },
-        { "name": "clang-fuzz-asan", "configurePreset": "clang-fuzz-asan", "targets": [ "isoline_differential_fuzzer", "isoline_load_fuzzer", "isoline_text_fuzzer", "isoline-fuzz-module", "isoline-fuzz-seeds", "isoline_fuzz_tools_test" ] },
+        { "name": "clang-fuzz", "configurePreset": "clang-fuzz", "targets": [ "isoline_differential_fuzzer", "isoline_load_fuzzer", "isoline_text_fuzzer", "isoline_component_decode_fuzzer", "isoline_component_lift_fuzzer", "isoline_component_text_fuzzer", "isoline-fuzz-module", "isoline-fuzz-seeds", "isoline_fuzz_tools_test" ] },
+        { "name": "clang-fuzz-asan", "configurePreset": "clang-fuzz-asan", "targets": [ "isoline_differential_fuzzer", "isoline_load_fuzzer", "isoline_text_fuzzer", "isoline_component_decode_fuzzer", "isoline_component_lift_fuzzer", "isoline_component_text_fuzzer", "isoline-fuzz-module", "isoline-fuzz-seeds", "isoline_fuzz_tools_test" ] },
         { "name": "gcc-debug", "configurePreset": "gcc-debug" },
         { "name": "gcc-release", "configurePreset": "gcc-release" },
         { "name": "gcc-cxx26", "configurePreset": "gcc-cxx26" },
@@ -508,10 +508,10 @@
             "name": "gcc-s390x",
             "inherits": "isoline-test-base",
             "configurePreset": "gcc-s390x",
-            "description": "What CI's big-endian job runs under qemu: the unit and interpreter labels, but neither perf nor wallclock, which assert wall-clock time an emulator does not keep",
+            "description": "What CI's big-endian job runs under qemu: the unit, interpreter, component spec, memory and C API labels, but neither perf, wallclock nor benchmark, which time what an emulator does not keep",
             "filter": {
-                "include": { "label": "unit|interpreter" },
-                "exclude": { "label": "perf|wallclock" }
+                "include": { "label": "unit|interpreter|component-spec|memory|c-api" },
+                "exclude": { "label": "perf|wallclock|benchmark" }
             },
             "execution": { "noTestsAction": "error" }
         }

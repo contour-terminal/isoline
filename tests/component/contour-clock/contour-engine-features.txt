@@ -1,0 +1,30 @@
+# Contour's EngineFeatures table (src/vtextension/wasm/EngineFeatures.hpp at extension.contour.commit in
+# scripts/tools.lock): one `<row name> <On|Off>` line per row, in the table's order. The one source of truth for
+# both sides: build-clock.sh fails when Contour's table at the pinned commit differs from it, and ContourClock_test
+# configures its engine from its On rows.
+bulk-memory On
+sign-extension On
+saturating-float-to-int On
+mutable-globals On
+multi-value On
+reference-types On
+gc Off
+exceptions Off
+threads Off
+memory64 Off
+multi-memory Off
+tail-call Off
+simd Off
+relaxed-simd Off
+component-model Off
+extended-const On
+function-references Off
+relaxed-simd-deterministic Off
+wide-arithmetic Off
+branch-hinting Off
+custom-page-sizes Off
+stack-switching Off
+component-model-async Off
+component-model-async-builtins Off
+component-model-async-stackful Off
+component-model-map Off

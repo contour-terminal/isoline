@@ -140,8 +140,12 @@ InvocationResult invokeChecked(Store& store,
         return InvocationResult { .entry = Entry::Entered,
                                   .outcome = std::unexpected { Abrupt { nesting.error() } },
                                   .refusedGrowth = {} };
+    // A call made at the depth a SharedInvocationScope holds a record at records into that record.
+    auto const isHeldDirectly = store.heldInvocationDepth() == store.invocationDepth();
     auto const invocation = InvocationScope { store };
-    auto const scope = RefusalScope { store };
+    auto scope = std::optional<RefusalScope> {};
+    if (!isHeldDirectly)
+        scope.emplace(store);
     // A host's null enters as its hierarchy's bottom, as every engine stores it: here, the one checked entry
     // into a guest or a host function, for every engine. Only a null that is not yet stored so is copied.
     auto stored = std::vector<Value> {};
@@ -155,7 +159,7 @@ InvocationResult invokeChecked(Store& store,
     // Initializers run in order, so the record is read after the invocation, while the scope holds it.
     return InvocationResult { .entry = Entry::Entered,
                               .outcome = executor.invoke(store, function, entryArgs, results),
-                              .refusedGrowth = scope.record() };
+                              .refusedGrowth = store.growthRecord() };
 }
 
 std::expected<void, Abrupt> checkHostOutcome(Store const& store,

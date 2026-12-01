@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SpecEngine.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <expected>
 #include <format>
@@ -16,6 +17,26 @@
 
 namespace isoline::spectest
 {
+
+std::expected<FeatureSet, std::string> featuresNamed(std::string_view value)
+{
+    auto const setName = value.substr(0, value.find(','));
+    auto features = featureSetNamed(setName);
+    if (!features)
+        return std::unexpected { std::format("no feature set is named '{}'", setName) };
+    for (auto const part: std::views::split(value, ',') | std::views::drop(1))
+    {
+        auto const text = std::string_view { part.begin(), part.end() };
+        auto const row =
+            std::ranges::find(FeatureTable, text.substr(text.starts_with('-') ? 1 : 0), &FeatureRow::name);
+        if (!text.starts_with('-') || row == FeatureTable.end())
+            return std::unexpected { std::format("'{}' switches off no feature", text) };
+        features = features->without(row->feature);
+    }
+    if (!features->checkPrerequisites())
+        return std::unexpected { std::format("'{}' switches off a feature another needs", value) };
+    return *features;
+}
 
 std::expected<RunOptions, std::string> parseOptions(std::span<char const* const> arguments)
 {
@@ -33,9 +54,10 @@ std::expected<RunOptions, std::string> parseOptions(std::span<char const* const>
         {
             if (features)
                 return std::unexpected { repeated };
-            features = featureSetNamed(value);
-            if (!features)
-                return std::unexpected { std::format("no feature set is named '{}'", value) };
+            auto named = featuresNamed(value);
+            if (!named)
+                return std::unexpected { named.error() };
+            features = *named;
         }
         else if (name == "--engine")
         {

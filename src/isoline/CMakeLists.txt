@@ -2,6 +2,18 @@
 
 # The project version, as constants Version.hpp reads.
 configure_file(VersionConfig.hpp.in "${PROJECT_BINARY_DIR}/include/isoline/VersionConfig.hpp" @ONLY)
+# The compiler's spellings of a forced inline, a cold path and a hot one (isoline/Inline.hpp), fixed per
+# build as an installed header's expansion must be.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    set(ISOLINE_ALWAYS_INLINE_SPELLING "[[msvc::forceinline]]")
+    set(ISOLINE_COLD_SPELLING "__declspec(noinline)")
+    set(ISOLINE_HOT_SPELLING "")
+else()
+    set(ISOLINE_ALWAYS_INLINE_SPELLING "[[gnu::always_inline]]")
+    set(ISOLINE_COLD_SPELLING "[[gnu::cold, gnu::noinline]]")
+    set(ISOLINE_HOT_SPELLING "[[gnu::hot]]")
+endif()
+configure_file(Inline.hpp.in "${PROJECT_BINARY_DIR}/include/isoline/Inline.hpp" @ONLY)
 
 add_library(isoline_core STATIC)
 
@@ -163,6 +175,7 @@ target_sources(isoline_core
         runtime/ConstantExpression.cpp
         runtime/CountingArena.cpp
         runtime/FloatEnvironment.cpp
+        runtime/Forwarders.cpp
         runtime/HostCall.cpp
         runtime/HostFunction.cpp
         runtime/Instantiate.cpp
@@ -172,6 +185,7 @@ target_sources(isoline_core
         runtime/ValueCheck.cpp
         runtime/ValueWords.cpp
         validate/Subtyping.cpp
+        validate/TypeMatching.cpp
         validate/ValidatedModule.cpp
         validate/Validator.cpp
     PUBLIC FILE_SET HEADERS
@@ -213,6 +227,7 @@ target_sources(isoline_core
             runtime/CountingArena.hpp
             runtime/ExecutionMode.hpp
             runtime/FloatEnvironment.hpp
+            runtime/Forwarders.hpp
             runtime/HostCall.hpp
             runtime/HostFunction.hpp
             runtime/Instantiate.hpp
@@ -231,11 +246,13 @@ target_sources(isoline_core
             runtime/ValueCheckTables.hpp
             runtime/ValueWords.hpp
             validate/Subtyping.hpp
+            validate/TypeMatching.hpp
             validate/ValidatedModule.hpp
             validate/ValidationError.hpp
             validate/Validator.hpp
             Version.hpp
             "${PROJECT_BINARY_DIR}/include/isoline/Contracts.hpp"
+            "${PROJECT_BINARY_DIR}/include/isoline/Inline.hpp"
             "${PROJECT_BINARY_DIR}/include/isoline/VersionConfig.hpp"
             "${PROJECT_BINARY_DIR}/include/isoline/runtime/NestedInvocationBytes.hpp"
             "${PROJECT_BINARY_DIR}/include/isoline/runtime/OptimizationBarrier.hpp")
@@ -268,8 +285,9 @@ isoline_add_module(
     # of the operation bodies' forced inlining where the front end has it, and of the threaded dispatch's
     # function, of the indeterminate invocation, and of the call path's steps kept out of line. And
     # isoline/interpreter/Threaded.hpp's: the threaded dispatch's jump, pc pin and label mark. And
-    # isoline/runtime/Segment.hpp's: the forced inlining of the bulk helpers where the attribute exists.
-    DEFINED_MACROS ISOLINE_DECLARATION_CONTRACTS ISOLINE_PRE ISOLINE_POST ISOLINE_INTERPRETER_MUSTTAIL
+    # isoline/runtime/Segment.hpp's: the forced inlining of the bulk helpers where the attribute exists. And
+    # isoline/Inline.hpp's: the forced inlining, cold and hot paths of the component call route.
+    DEFINED_MACROS ISOLINE_ALWAYS_INLINE ISOLINE_COLD ISOLINE_HOT ISOLINE_DECLARATION_CONTRACTS ISOLINE_PRE ISOLINE_POST ISOLINE_INTERPRETER_MUSTTAIL
                    ISOLINE_INTERPRETER_BODY ISOLINE_INTERPRETER_THREADED_FUNCTION
                    ISOLINE_INTERPRETER_THREADED_JUMP ISOLINE_INTERPRETER_THREADED_PIN
                    ISOLINE_INTERPRETER_THREADED_MARK ISOLINE_RUNTIME_BULK
@@ -294,6 +312,9 @@ if(ISOLINE_TESTING)
     list(FILTER isolineTestSources EXCLUDE REGEX "/posix/[^/]*_test\\.cpp$")
     # The C API's C++ tests link the C library, so they are a binary of their own (src/isoline/c/).
     list(FILTER isolineTestSources EXCLUDE REGEX "^${CMAKE_CURRENT_SOURCE_DIR}/c/")
+    # The component model's tests are a binary of their own (component/CMakeLists.txt), as isoline_core
+    # links no component code.
+    list(FILTER isolineTestSources EXCLUDE REGEX "/component/")
     if(UNIX)
         file(GLOB_RECURSE isolinePosixTestSources CONFIGURE_DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/*/posix/*_test.cpp")
@@ -409,6 +430,7 @@ if(ISOLINE_TESTING)
         "Threads"
         "Trap"
         "TypeCanon"
+        "TypeMatching"
         "Types"
         "ValidatedModule"
         "Validator"
@@ -504,12 +526,6 @@ if(ISOLINE_TESTING)
             target_include_directories(isoline_c_api_check PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/isoline_c_api_check.headers")
         endif()
     endif()
-    isoline_add_reflection_check(isoline_enum_tables_check
-        SOURCES meta/reflection/EnumTablesCheck.cpp
-        LINK_LIBRARIES ${isolineEnumTablesLinks}
-        UMBRELLA isoline/meta/reflection/EnumTablesUmbrella.hpp
-        HEADER_TARGETS isoline_core isoline_text isoline_cli
-        EXCLUDE ${isolineEnumTablesExcludes})
     # The noexcept rule of declaration contracts, only where contracts are native: every header of the
     # libraries, the test helpers' included (Catch2 for their StringMakers), read through the proving
     # expansion of <isoline/Contracts.hpp> (isoline_add_declaration_contracts_proof()).
@@ -528,4 +544,41 @@ if(ISOLINE_TESTING)
         target_compile_definitions(isoline_declaration_contracts_check
                                    PRIVATE ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes})
     endif()
+endif()
+
+# The component model, on isoline_core.
+add_subdirectory(component)
+
+# The exhaustive enum-table checks, only where reflection is native: one translation unit per scope, each
+# over its libraries' headers, installed or private, but the test helpers' and the checks' own, against
+# that scope's registry (meta/reflection/EnumTablesCheck.cpp). One unit reflecting over every layer at once
+# passes a CI runner's memory, so a layer is a row here. Each row: target|scope header|header targets|links|
+# excludes, the lists ;-separated within a column.
+if(ISOLINE_TESTING)
+    list(JOIN isolineEnumTablesLinks "," isolineCoreEnumTablesLinks)
+    list(JOIN isolineEnumTablesExcludes "," isolineCoreEnumTablesExcludes)
+    set(isolineEnumTablesChecks
+        "isoline_enum_tables_check|isoline/meta/reflection/CoreEnumTablesScope.hpp|isoline_core,isoline_text,isoline_cli|${isolineCoreEnumTablesLinks}|${isolineCoreEnumTablesExcludes},^isoline/component/"
+        "isoline_component_enum_tables_check|isoline/meta/reflection/ComponentEnumTablesScope.hpp|isoline_component,isoline_component_text|isoline::component,isoline::component_text|/testing/")
+    foreach(row IN LISTS isolineEnumTablesChecks)
+        string(REPLACE "|" ";" columns "${row}")
+        list(GET columns 0 checkTarget)
+        list(GET columns 1 checkScope)
+        list(GET columns 2 checkHeaders)
+        list(GET columns 3 checkLinks)
+        list(GET columns 4 checkExcludes)
+        string(REPLACE "," ";" checkHeaders "${checkHeaders}")
+        string(REPLACE "," ";" checkLinks "${checkLinks}")
+        string(REPLACE "," ";" checkExcludes "${checkExcludes}")
+        isoline_add_reflection_check(${checkTarget}
+            SOURCES meta/reflection/EnumTablesCheck.cpp
+            LINK_LIBRARIES ${checkLinks}
+            UMBRELLA isoline/meta/reflection/EnumTablesUmbrella.hpp
+            HEADER_TARGETS ${checkHeaders}
+            EXCLUDE ${checkExcludes})
+        # Made only where reflection is native.
+        if(TARGET ${checkTarget})
+            target_compile_definitions(${checkTarget} PRIVATE "ISOLINE_ENUM_TABLES_SCOPE=<${checkScope}>")
+        endif()
+    endforeach()
 endif()

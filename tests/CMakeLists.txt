@@ -2,6 +2,8 @@
 
 # Suites that are not unit tests of one module.
 add_subdirectory(spec)
+# Contour's clock extension, componentized with the preview-1 adapter, on a test double of WASI 0.2.
+add_subdirectory(component/contour-clock)
 # Isoline through `import isoline;` (ISOLINE_MODULES): the in-tree consumers of the module targets.
 if(ISOLINE_MODULES)
     add_subdirectory(modules)
@@ -12,7 +14,7 @@ if(ISOLINE_C_API)
 endif()
 # The differential harness: every engine on the same modules, and Wasmtime as the oracle.
 add_subdirectory(differential)
-# The module generator and the fuzz targets, on the differential harness.
+# The module generator and the fuzz targets, on the differential harness, and the component model's.
 add_subdirectory(fuzz)
 # The guest suites: real programs compiled to WebAssembly, run on every engine (docs/javascript-guests.md).
 add_subdirectory(guests/quickjs)
@@ -109,8 +111,117 @@ add_test(NAME spec-features-wasm2
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-features" 0 --features wasm2)
 set_tests_properties(spec-features-wasm2 PROPERTIES LABELS unit PASS_REGULAR_EXPRESSION "passed 0, failed 2, skipped 0")
 
-# The command line: a skip count and a feature set are required, and the set must be one it knows.
-foreach(usage IN ITEMS "1" "1;--features" "1;--features;wasm4" "x;--features;wasm2" "1;--feature;wasm2")
+# The component runner (D12), on the reference engine under the component suites' rules. component-good
+# passes every command: a component given as text, binary and quote, called with record, option, float
+# and integer values, a core trap worded as Wasmtime words it and the locked-down instance after it, a
+# definition instantiated twice in stores of their own, the spectest's host functions, a component that
+# is malformed, invalid, unlinkable and uninstantiable, and a core module beside them; its components
+# given as text agree with the oracle's binaries, one of which (component-good.9.wasm) pads a section size
+# so that only the canonical comparison agrees. component-wrong fails exactly one command, line 10's
+# wrong expected value, which is pinned by its line and both values.
+add_test(NAME spec-selftest-component
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-good" 0
+                 --features wasm3 --suite component --engine reference)
+set_tests_properties(spec-selftest-component PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "^passed 27, failed 0, skipped 0\n$")
+add_test(NAME spec-selftest-component-wrong
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-wrong" 0
+                 --features wasm3 --suite component)
+set_tests_properties(spec-selftest-component-wrong PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "^[^\n]*component-wrong.wast:10: 'add': expected [(]u32.const 5[)], got [(]u32.const 4[)]\npassed 4, failed 1, skipped 0\n$")
+add_test(NAME spec-selftest-component-wrong-exit
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-wrong" 0
+                 --features wasm3 --suite component)
+set_tests_properties(spec-selftest-component-wrong-exit PROPERTIES LABELS unit WILL_FAIL TRUE)
+# The layer checks: a component value given to a core function or expected of it, a core value given to a
+# component function or expected of it, a global read of a component, a call of an export it lacks, a
+# register of a component instance, and an assert_exception of a component call that returns, each the
+# harness's failure, at its line; a core module's register, a component call and one of a host function it
+# re-exports pass.
+add_test(NAME spec-selftest-component-layers
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-layers" 0
+                 --features wasm3 --suite component)
+set_tests_properties(spec-selftest-component-layers PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "component-layers.wast:13: a component value passed to the core function 'f'.*component-layers.wast:14: 'f': a component value expected of a core function.*component-layers.wast:15: a core value passed to the component function 'f'.*component-layers.wast:16: 'f': a core pattern expected of a component function.*component-layers.wast:17: a component exports no global 'g'.*component-layers.wast:18: no export 'three'.*component-layers.wast:19: register: a component instance where a core module is expected.*component-layers.wast:20: expected execute failure 'uncaught exception', but it succeeded.*passed 5, failed 8, skipped 0")
+# A component suite's skips: one for a SkipReasons row's reason counts against its pinned skip; one for
+# any other reason fails the file.
+add_test(NAME spec-selftest-component-skips
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-skips" 1
+                 --features wasm3 --suite component)
+set_tests_properties(spec-selftest-component-skips PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "passed 0, failed 0, skipped 1")
+add_test(NAME spec-selftest-component-bad-skip
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-bad-skip" 1
+                 --features wasm3 --suite component)
+set_tests_properties(spec-selftest-component-bad-skip PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "skipped for 'because it is hard', which is no SkipReasons row")
+add_test(NAME spec-selftest-component-bad-skip-exit
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-bad-skip" 1
+                 --features wasm3 --suite component)
+set_tests_properties(spec-selftest-component-bad-skip-exit PROPERTIES LABELS unit WILL_FAIL TRUE)
+# A component suite's parity divergences: one recorded for a reason no SkipReasons row of a divergence
+# gives fails the file; one for a Binary.md reason is admitted, and its record then checked (and fails, as
+# the encodings agree).
+add_test(NAME spec-selftest-component-bad-parity
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-bad-parity" 0
+                 --features wasm3 --suite component)
+set_tests_properties(spec-selftest-component-bad-parity PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "records a parity divergence for 'because', which is no SkipReasons row")
+add_test(NAME spec-selftest-component-recorded-parity
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-recorded-parity"
+                 0 --features wasm3 --suite component)
+set_tests_properties(spec-selftest-component-recorded-parity PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "the recorded parity divergence at 0x8 does not occur: the encodings agree.*passed 0, failed 1, skipped 0")
+# A component under the core suites' rules, whose reasons go unpoliced, fails its file before anything runs.
+add_test(NAME spec-selftest-component-core-suite
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-wrong" 0
+                 --features wasm3)
+set_tests_properties(spec-selftest-component-core-suite PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "command 0 [(]line 3[)] is a component, which runs under the component suites' rules only")
+# Under the core suites' rules the same skip passes: their importer words its own reasons.
+add_test(NAME spec-selftest-component-core-skip
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-bad-skip" 1
+                 --features wasm3)
+set_tests_properties(spec-selftest-component-core-skip PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "passed 0, failed 0, skipped 1")
+
+# The component model's suites (D12), imported by `scripts/import-spec-tests.py --suite component` into
+# tests/<source>/<path>/: one test per row of component-files.txt, named spec.<source>.<path with / as .>,
+# run under the component suites' rules with the features the row pins, which fails unless the file skips
+# exactly as many commands as the row pins. An `exclude` row names a file that is deliberately not imported.
+# The rules each source's files run by: wasm-tools' own tests validate their components and run nothing
+# else, so a component of them is instantiated only when a command acts on it.
+set(componentSuite_component-model component)
+set(componentSuite_component-wasm-tools wasm-tools)
+set(componentSuite_component-wasmtime component)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS component-files.txt)
+file(STRINGS component-files.txt componentSpecFiles REGEX "^[^#]" ENCODING UTF-8)
+foreach(entry IN LISTS componentSpecFiles)
+    if(entry MATCHES "^[^ ]+ +[^ ]+ +exclude .+$")
+        continue()
+    endif()
+    if(NOT entry MATCHES "^([^ ]+) +([^ ]+) +([0-9]+) +([^ ]+) +([^ ]+)$")
+        message(FATAL_ERROR "tests/component-files.txt: expected '<source> <path> <skips> <features> "
+                            "<component features>' or '<source> <path> exclude <reason>', got '${entry}'")
+    endif()
+    if(NOT DEFINED componentSuite_${CMAKE_MATCH_1})
+        message(FATAL_ERROR "tests/component-files.txt: no suite for the source '${CMAKE_MATCH_1}'")
+    endif()
+    string(REPLACE "/" "." testName "spec.${CMAKE_MATCH_1}.${CMAKE_MATCH_2}")
+    add_test(NAME ${testName}
+             COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/${CMAKE_MATCH_1}/${CMAKE_MATCH_2}"
+                     "${CMAKE_MATCH_3}" --features "${CMAKE_MATCH_4}" --suite "${componentSuite_${CMAKE_MATCH_1}}"
+                     --component-features "${CMAKE_MATCH_5}")
+    set_tests_properties(${testName} PROPERTIES LABELS component-spec)
+endforeach()
+
+# The command line: a skip count and a feature set are required, the set must be one it knows, and so
+# must every other option's value; no option is given twice.
+foreach(usage IN ITEMS "1" "1;--features" "1;--features;wasm4" "x;--features;wasm2" "1;--feature;wasm2"
+                       "1;--features;wasm2;--engine;jit" "1;--features;wasm2;--suite;gc"
+                       "1;--features;wasm2;--component-features;cm-nope"
+                       "1;--features;wasm2;--features;wasm3" "1;--features;all,-nope" "1;--features;all,simd"
+                       "1;--features;wasm3,-reference-types" "1;--features;wasm2;--suite;wasm-toolz")
     string(REPLACE ";" "-" usageName "${usage}")
     add_test(NAME spec-usage-${usageName}
              COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-skips" ${usage})
@@ -253,8 +364,11 @@ foreach(row IN LISTS isolineContractsConsumerRows)
     set(consumerStandard "${CMAKE_MATCH_4}")
     separate_arguments(consumerFlags UNIX_COMMAND "${CMAKE_MATCH_5}")
     set(consumerMessage "${CMAKE_MATCH_6}")
+    # A standard this CMake cannot ask the compiler for is left out, as a generate-time error otherwise:
+    # Ubuntu 24.04's CMake 3.28 knows no C++26 for GCC 14 (the s390x container).
     if(NOT consumerPath STREQUAL ISOLINE_CONTRACTS_PATH
-       OR NOT (consumerCompiler STREQUAL "*" OR consumerCompiler STREQUAL CMAKE_CXX_COMPILER_ID))
+       OR NOT (consumerCompiler STREQUAL "*" OR consumerCompiler STREQUAL CMAKE_CXX_COMPILER_ID)
+       OR NOT "cxx_std_${consumerStandard}" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
         continue()
     endif()
     set(consumerTarget "isoline_contracts_consumer_${consumerName}")
@@ -640,10 +754,10 @@ if(ISOLINE_MODULE_LINT_CLANG)
     set_tests_properties(compare-module-surface-selftest PROPERTIES LABELS lint TIMEOUT 300 SKIP_RETURN_CODE 77)
 endif()
 
-# The memory bounds: what decoding a module, and instantiating it, may hold, measured by a replaced
-# global operator new (AllocationCounter.cpp). The replacement is program-wide, hence a binary of its
-# own. TSan's runtime defines operator new itself, not replaceably, so a TSan build leaves it out; the
-# bounds hold under every other build.
+# The memory bounds: what decoding a module or a component, and instantiating a module, may hold,
+# measured by a replaced global operator new (AllocationCounter.cpp). The replacement is program-wide,
+# hence a binary of its own. TSan's runtime defines operator new itself, not replaceably, so a TSan
+# build leaves it out; the bounds hold under every other build.
 if(NOT ISOLINE_SANITIZE STREQUAL "thread")
     add_executable(isoline_memory_test
                    memory/AllocationCounter.cpp memory/AmplifyingModules.cpp memory/MemoryBounds_test.cpp)
@@ -668,6 +782,34 @@ if(NOT ISOLINE_SANITIZE STREQUAL "thread")
     # them to. Validator_test counts their type checks, which holds in every build.
     add_test(NAME isoline_branch_cost_test COMMAND isoline_memory_test "[branch-cost]")
     set_tests_properties(isoline_branch_cost_test PROPERTIES LABELS unit TIMEOUT 120)
+
+    # What a component may make the host hold, measured the same way: decoding, validating, planning,
+    # instantiating and calling, under hostile inputs (deep and doubling types, deep nesting, exponential
+    # instantiation, lying lengths, handles to the store's cap, reverse drops). A binary of its own, since
+    # only it links the component model, which the core memory test must not.
+    add_executable(isoline_component_memory_test memory/AllocationCounter.cpp memory/ComponentMemory_test.cpp)
+    # The recursion runs on a thread of a measured stack size (runtime/testing/StackThread.hpp).
+    if(WIN32)
+        target_sources(isoline_component_memory_test PRIVATE
+                       "${PROJECT_SOURCE_DIR}/src/isoline/component/runtime/testing/StackThreadWindows.cpp")
+    else()
+        target_sources(isoline_component_memory_test PRIVATE
+                       "${PROJECT_SOURCE_DIR}/src/isoline/component/runtime/testing/StackThreadPosix.cpp")
+    endif()
+    target_link_libraries(isoline_component_memory_test PRIVATE isoline::component isoline::text
+                          Catch2::Catch2WithMain core::testing_dialogs)
+    isoline_apply_target_policy(isoline_component_memory_test TEST)
+    # [host-memory] as isoline_memory_test's, for MSVC's debug STL.
+    isoline_add_capped_test(NAME isoline_component_memory_test TARGET isoline_component_memory_test LABELS unit
+        ARGS "$<IF:$<AND:$<BOOL:${MSVC}>,$<CONFIG:Debug>>,~[host-memory],>" TIMEOUT ${isolineMemoryTestTimeout})
+    # The [heavy] case copies 40 GB (100 hops of a 200 MiB list, twice): an optimized native build without a
+    # sanitizer runs it in seconds; a debug or sanitizer build, or one under an emulator (qemu-s390x did not
+    # within ten minutes), would not within any timeout.
+    if(NOT ISOLINE_SANITIZE AND NOT CMAKE_CROSSCOMPILING_EMULATOR
+       AND CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo)$")
+        isoline_add_capped_test(NAME isoline_component_memory_test_heavy TARGET isoline_component_memory_test
+                                LABELS unit ARGS "[heavy]" TIMEOUT ${isolineMemoryTestTimeout})
+    endif()
 
     # What reading text may hold, measured the same way: a binary of its own, since only it links the
     # text format, which the core memory test must not.
@@ -750,6 +892,7 @@ set(isolineContractRows
     "Contract.RawValue.globalAssignsItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
     "Contract.Store.addGlobalOfItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
     "Contract.Store.grownMemoryKeepsItsTail|keepsItsTail\\(\\*_memory\\)"
+    "Contract.Store.destroyedMidCall|_invocationDepth == 0"
     "Contract.Lowering.dispatchMustBeAvailable|isAvailable\\(config\\.dispatch\\)"
     "Contract.Listing.wholeOperations|row\\.words <= code\\.size\\(\\)"
     "Contract.Interpreter.dispatchMustBeAvailable|isAvailable\\(dispatch\\)"

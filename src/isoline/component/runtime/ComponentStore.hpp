@@ -1,0 +1,576 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <core/Assert.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <expected>
+#include <map>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include <isoline/api/EngineIdentity.hpp>
+#include <isoline/api/Extern.hpp>
+#include <isoline/api/Module.hpp>
+#include <isoline/api/Store.hpp>
+#include <isoline/api/Types.hpp>
+#include <isoline/component/Limits.hpp>
+#include <isoline/component/binary/Component.hpp>
+#include <isoline/component/canonical/Layout.hpp>
+#include <isoline/component/canonical/LiftLower.hpp>
+#include <isoline/component/canonical/Trap.hpp>
+#include <isoline/component/canonical/Values.hpp>
+#include <isoline/component/runtime/Builtins.hpp>
+#include <isoline/component/runtime/ComponentPlan.hpp>
+#include <isoline/component/runtime/Forwarding.hpp>
+#include <isoline/component/runtime/Resources.hpp>
+#include <isoline/component/types/TypeArena.hpp>
+#include <isoline/component/validate/ValidatedComponent.hpp>
+
+namespace isoline::component::runtime
+{
+
+class ComponentStore;
+
+/// Whether a direct call's caller is running its own code on the call's behalf, its lowering or its lifting
+/// (ComponentInstance::callDirect()): code that may not call into the store, since the call holds a view of
+/// the callee's memory that a nested call could grow and move.
+enum class CallerCode : uint8_t
+{
+    Outside, ///< No caller is lowering or lifting: the store may be entered.
+    Running, ///< A caller is lowering or lifting: entering the store is a contract violation.
+};
+
+/// Whether a ComponentStore may still run guest code (D6, Component Invariant #1).
+enum class StoreState : uint8_t
+{
+    Live,          ///< It may.
+    Instantiating, ///< It may, and an instantiate() runs: a nested one is refused (Reentrant).
+    LockedDown,    ///< A trap ended a call or an instantiation: no guest code of it runs again.
+};
+
+/// How a component call failed: a trap of the canonical ABI or of a core call, or a host function's
+/// failure (R13), which the api layer reports as such rather than as a trap. Either locks the store down.
+using CallError = std::variant<canonical::Trap, isoline::api::HostFailure>;
+
+/// What a host callee's direct route works with (D7's typed route): the caller's side and core values, which
+/// it lifts its arguments from and lowers its results into itself, with no canonical::Values between.
+struct DirectHostCall
+{
+    ComponentStore& store;           ///< The store the call runs in.
+    canonical::LiftContext& context; ///< The caller's side: its memory, `realloc`, encoding and polls.
+    canonical::LiveBytesBudget&
+        budget; ///< The store's: what the lifted arguments are charged to while it runs.
+    /// The callee's own cap on them (maxArgumentBytes()), charged within the store's; none for none.
+    std::optional<uint64_t> callCap {};
+    std::span<isoline::api::Value const> args; ///< The flat arguments, or one pointer to their tuple.
+    std::span<isoline::api::Value> results;    ///< The flat results; none when they spill.
+    std::optional<uint32_t> resultPointer {};  ///< Where spilled results go, a tuple of them.
+};
+
+/// A host callee's direct route: what IHostCallee::directFor() gives for a caller it takes.
+class IDirectHostCallee
+{
+  public:
+    virtual ~IDirectHostCallee() = default;
+
+    /// Lifts the arguments from @p call's core values, runs the host, re-checks the store (recheckStore())
+    /// once the host returns, and lowers the results into the caller. Synchronous re-entrance is allowed.
+    /// @param call The call.
+    /// @return Nothing, or the trap or host failure the call ended in, which locks the store down.
+    [[nodiscard]] virtual std::expected<void, CallError> call(DirectHostCall& call) noexcept = 0;
+
+  protected:
+    IDirectHostCallee() = default;
+    IDirectHostCallee(IDirectHostCallee const&) = default;
+    IDirectHostCallee& operator=(IDirectHostCallee const&) = default;
+    IDirectHostCallee(IDirectHostCallee&&) = default;
+    IDirectHostCallee& operator=(IDirectHostCallee&&) = default;
+};
+
+/// A component function the host implements, as a ComponentStore calls it: the runtime half of the api
+/// layer's host functions (R4), which its Linker adapts onto this.
+class IHostCallee
+{
+  public:
+    virtual ~IHostCallee() = default;
+
+    /// Runs the function. @p args are lifted from the caller in the types of the caller's `canon lower`,
+    /// and @p results takes values of that function's result types; ValueBuilder::finish() checks them
+    /// (a mismatch is HostFailure{ResultMismatch}). The host may call back into the store (canonLift()):
+    /// synchronous re-entrance is allowed.
+    /// @param store The store the call runs in.
+    /// @param args The arguments, one root per parameter.
+    /// @param results Receives the results, one root per result.
+    /// @return Nothing, or the host's failure, which ends the call and locks the store down.
+    [[nodiscard]] virtual std::expected<void, isoline::api::HostFailure> call(
+        ComponentStore& store, canonical::Values const& args, canonical::ValueBuilder& results) noexcept = 0;
+
+    /// Checks the results call() built, once ValueBuilder::finish() found them of their types and before
+    /// they are lowered into the caller: the api layer takes the owns among them from those the host
+    /// holds here. Nothing by default.
+    /// @param store The store the call runs in.
+    /// @param results The results.
+    /// @return Nothing, or the host's failure, which ends the call and locks the store down.
+    [[nodiscard]] virtual std::expected<void, isoline::api::HostFailure> checkResults(
+        ComponentStore& store, canonical::Values const& results) noexcept
+    {
+        std::ignore = store;
+        std::ignore = results;
+        return {};
+    }
+
+    /// The direct route a caller of @p type in @p arena takes (D7's typed route): a callee that lifts its
+    /// arguments and lowers its results itself, decided once, when the caller's `canon lower` is made.
+    /// None by default, and for a type the callee does not take directly.
+    /// @param arena The caller's types.
+    /// @param type The caller's view of the function's type there.
+    /// @return The route, valid while the callee lives; or null.
+    [[nodiscard]] virtual IDirectHostCallee* directFor(types::TypeArena const& arena,
+                                                       types::FunctionTypeInfo const& type) noexcept
+    {
+        std::ignore = arena;
+        std::ignore = type;
+        return nullptr;
+    }
+
+    /// The most host bytes the arguments a guest passes to one call may take once lifted, counted against
+    /// the store's live-bytes budget as well; one more traps HostCallBytes before the callee runs. None by
+    /// default: only the store's cap.
+    /// @return The cap, or none.
+    [[nodiscard]] virtual std::optional<uint64_t> maxArgumentBytes() const noexcept { return std::nullopt; }
+
+  protected:
+    IHostCallee() = default;
+    IHostCallee(IHostCallee const&) = default;
+    IHostCallee& operator=(IHostCallee const&) = default;
+    IHostCallee(IHostCallee&&) = default;
+    IHostCallee& operator=(IHostCallee&&) = default;
+};
+
+/// Who passed the owns a lowering failed to deliver: the host (the embedder's arguments, a host function's
+/// results), or a guest whose table they were lifted from.
+enum class OwnHolder : uint8_t
+{
+    Host,  ///< The embedder or a host function.
+    Guest, ///< A guest's table.
+};
+
+/// Where the owns a lowering failed to deliver to a guest go back when the host passed them: the api
+/// layer's table of the owns the host holds.
+class IHostOwnSink
+{
+  public:
+    virtual ~IHostOwnSink() = default;
+
+    /// The host holds @p owns again.
+    /// @param owns The owns.
+    virtual void returned(std::span<canonical::ResourceValue const> owns) noexcept = 0;
+
+  protected:
+    IHostOwnSink() = default;
+    IHostOwnSink(IHostOwnSink const&) = default;
+    IHostOwnSink& operator=(IHostOwnSink const&) = default;
+    IHostOwnSink(IHostOwnSink&&) = default;
+    IHostOwnSink& operator=(IHostOwnSink&&) = default;
+};
+
+/// The canonical options of one `canon lift` or `canon lower`, resolved to the core entities of the
+/// instance that defines it.
+struct ResolvedOptions
+{
+    std::optional<isoline::api::Memory> memory {};                        ///< `memory`, if given.
+    std::optional<isoline::api::Function> realloc {};                     ///< `realloc`, if given.
+    std::optional<isoline::api::Function> postReturn {};                  ///< `post-return`, if given.
+    canonical::StringEncoding encoding = canonical::StringEncoding::Utf8; ///< `string-encoding`.
+};
+
+/// What one side of a canonical call is typed in and bound by: the component's arena and layouts, and
+/// the instance whose resources its types name.
+struct InstanceSide
+{
+    uint32_t instance = 0;                           ///< The component instance.
+    types::TypeArena const* arena = nullptr;         ///< Its component's types; never null.
+    canonical::LayoutTable const* layouts = nullptr; ///< Their layouts; never null.
+    ResourceBindings const* bindings = nullptr;      ///< Its resource bindings; never null.
+};
+
+/// A component function made by `canon lift`: a core function of an instance, called through the
+/// canonical ABI.
+struct LiftedFunction
+{
+    InstanceSide side;             ///< The instance it belongs to, and its types.
+    isoline::api::Function core;   ///< The core function lifted.
+    types::FunctionTypeId type {}; ///< Its component type, in the side's arena.
+    ResolvedOptions options {};    ///< Its canonical options.
+};
+
+/// A lifted function of a store, by its number there: stable for the store's life.
+struct LiftedRef
+{
+    uint32_t index = 0; ///< Its number.
+};
+
+/// A component function: one an instance lifts, or one the host implements.
+using ComponentFunction = std::variant<LiftedRef, std::shared_ptr<IHostCallee>>;
+
+/// A core instance of a store, by its number there: an instantiated module's, or one of inline
+/// exports.
+struct CoreInstanceRef
+{
+    uint32_t index = 0; ///< Its number.
+};
+
+/// A component instance's exports, by its number among the store's instance values.
+struct InstanceRef
+{
+    uint32_t index = 0; ///< Its number.
+
+    /// Two references are equal when their numbers are.
+    bool operator==(InstanceRef const&) const = default;
+};
+
+/// What a component instance's exports are while its plan has not run to its end: no instance value.
+inline constexpr auto UnfinishedInstance = InstanceRef { .index = UINT32_MAX };
+
+/// The code a ComponentStore instantiates: a validated component, its plans and its loaded core modules,
+/// and what keeps them alive. The store keeps @ref owner for its own life, as its instances read the
+/// rest.
+struct ComponentCode
+{
+    std::shared_ptr<void const> owner;                       ///< Keeps the others alive; never null.
+    validate::ValidatedComponent const* validated = nullptr; ///< The component; never null.
+    ComponentPlans const* plans = nullptr;                   ///< Its plans; never null.
+    std::span<isoline::api::Module const> modules;           ///< Its core modules, by ordinal.
+    /// Its plans' forwarded imports, by plan index (planForwarding()), which each run binds as it ends.
+    std::span<std::vector<ForwardedImport> const> forwarding;
+    isoline::api::EngineIdentity engine; ///< The engine its modules are for.
+};
+
+struct Frame;
+
+/// A component, as a slot of sort component holds it: a plan of some code, and the frame its
+/// definition ran in, which its outer aliases read (the lexical chain), whoever instantiates it.
+struct ComponentRef
+{
+    ComponentCode const* code = nullptr; ///< Its code, kept by the store; never null.
+    uint32_t plan = 0;                   ///< Its plan.
+    Frame const* lexical = nullptr;      ///< The frame that defined it; null for a root.
+};
+
+/// What a slot of a plan holds at run time (ComponentPlan.hpp): empty for a static entry (a type
+/// that is no resource, a core type, a value).
+using SlotValue = std::variant<std::monostate,
+                               isoline::api::Function,
+                               isoline::api::Table,
+                               isoline::api::Memory,
+                               isoline::api::Global,
+                               isoline::api::Tag,
+                               isoline::api::Module,
+                               CoreInstanceRef,
+                               ComponentFunction,
+                               ResourceTypeIndex,
+                               ComponentRef,
+                               InstanceRef>;
+
+/// One run of a plan: the component instance it makes, its slots, and the frame its component was
+/// defined in. The store owns every frame for its life, so a component value's lexical frame never
+/// dangles.
+struct Frame
+{
+    uint32_t instance = 0;                                          ///< The component instance it makes.
+    ComponentRef component {};                                      ///< The component it runs.
+    std::array<std::vector<SlotValue>, binary::SortCount> slots {}; ///< By sort, then slot.
+};
+
+/// A named value: an export of an instance value.
+struct NamedValue
+{
+    std::string_view name; ///< Its name: the plan's, or the store's copy of the host's.
+    SlotValue value;       ///< Its value.
+};
+
+/// A host resource type imported into a store: its identity token and destructor (HostImplementor).
+struct HostResourceImport
+{
+    std::shared_ptr<HostResourceIdentity const> identity;   ///< Its identity; never null.
+    std::shared_ptr<IHostResourceDestructor> destructor {}; ///< What destroys one; null for nothing.
+};
+
+/// An instance the host supplies: its exports, each an entry of ResolvedImports::values before it.
+struct HostInstanceImport
+{
+    std::vector<std::pair<std::string, uint32_t>> exports {}; ///< Name and value index, each below its own.
+};
+
+/// A component the host supplies for a component-typed import.
+struct ComponentImport
+{
+    ComponentCode code; ///< Its code, of the store's engine.
+};
+
+/// One value supplied for an import: nothing for an instance of types only (D8's SatisfiedByTypes), a
+/// host function, a host resource type, a core module, a component, an instance of host values, or an
+/// instance of this store.
+using ResolvedValue = std::variant<std::monostate,
+                                   std::shared_ptr<IHostCallee>,
+                                   HostResourceImport,
+                                   isoline::api::Module,
+                                   ComponentImport,
+                                   HostInstanceImport,
+                                   InstanceRef>;
+
+/// What a root component's imports are bound to: a flat table of values, nested instances by index so
+/// that nothing recurses, and the value of each import of the root plan, in its order.
+struct ResolvedImports
+{
+    std::vector<ResolvedValue> values {}; ///< Every value; an instance's exports precede it.
+    std::vector<uint32_t> imports {};     ///< Per import of the root plan, its value's index.
+};
+
+/// Why ComponentStore::instantiate() failed.
+enum class InstantiationFailureKind : uint8_t
+{
+    Reentrant,      ///< Called while a call or instantiation of the store runs (a host function).
+    LockedDown,     ///< The store is locked down.
+    EngineMismatch, ///< The code is of another engine than the store's: nothing ran.
+    /// The imports do not fit: before the first step nothing ran (detail: the import); later, a value an
+    /// import supplied lacks what the component reads of it (an export, a resource type).
+    ImportMismatch,
+    LimitExceeded,       ///< A component cap (detail: which).
+    CoreInstantiation,   ///< A core instantiation failed (detail: the core error).
+    CoreDefinition,      ///< A lowered function or built-in could not be added (detail: the core error).
+    Trap,                ///< A trap: a start function's lowered import, a built-in, a resource type cap.
+    HostFailure,         ///< A host function a start function called failed.
+    HostMemoryExhausted, ///< The host ran out of memory.
+};
+
+/// A failed instantiation. Every failure after the first executed step locked the store down.
+struct InstantiationFailure
+{
+    InstantiationFailureKind kind = InstantiationFailureKind::Reentrant; ///< Why.
+    /// The import (ImportMismatch, when known), the limit (LimitExceeded), the core error
+    /// (CoreInstantiation, CoreDefinition), the trap (Trap) or the host's failure (HostFailure); else
+    /// nothing.
+    std::variant<std::monostate,
+                 uint32_t,
+                 ComponentLimit,
+                 isoline::api::InstantiateError,
+                 isoline::api::DefineError,
+                 canonical::Trap,
+                 isoline::api::HostFailure>
+        detail {};
+};
+
+/// A component store (D2): one api::Store holding every core instance of every component instance,
+/// the canonical ABI's per-instance state, the resource types and tasks, the store-wide budgets, and
+/// whether it is locked down (D6).
+///
+/// Neither copied nor moved: its functions and frames point at it. One thread at a time, as its
+/// api::Store; its interrupter (coreStore().interrupter()) may be raised from any.
+class ComponentStore final: public IBuiltinHost
+{
+  public:
+    /// An empty, live store.
+    /// @param engine The engine whose modules it instantiates; its configuration is copied, and its core
+    ///               store keeps to its store limits but nests at most limits.maxNestedCalls invocations
+    ///               (the lower of that and the engine's maxNestedInvocations).
+    /// @param allocator Allocates every linear memory; outlives the store.
+    /// @param limits The component caps it enforces.
+    /// @param observer Observes every poll; none when null; outlives the store.
+    /// @param hostOwns Takes back the owns the host passed that a lowering failed to deliver; when null,
+    ///                 they are kept for the store's end as a guest's are (undeliver()); outlives the store.
+    /// @throws std::bad_alloc When the host has no memory for the empty store.
+    ComponentStore(isoline::api::Engine const& engine,
+                   isoline::api::IMemoryAllocator& allocator,
+                   ComponentLimits const& limits,
+                   isoline::api::IPollObserver* observer = nullptr,
+                   IHostOwnSink* hostOwns = nullptr);
+
+    ComponentStore(ComponentStore const&) = delete;
+    ComponentStore& operator=(ComponentStore const&) = delete;
+    ComponentStore(ComponentStore&&) = delete;
+    ComponentStore& operator=(ComponentStore&&) = delete;
+    ~ComponentStore() override;
+
+    /// The core store every core instance lives in.
+    [[nodiscard]] isoline::api::Store& coreStore() noexcept { return *_store; }
+
+    /// Whether guest code may run.
+    [[nodiscard]] StoreState state() const noexcept { return _state; }
+
+    /// Locks the store down for good: later calls fail CannotEnter and instantiations LockedDown, without
+    /// entering a guest. Idempotent (Component Invariant #1). For the thread that owns the store only,
+    /// as every other member: another thread stops a running call with coreStore().interrupter().
+    void lockDown() noexcept { _state = StoreState::LockedDown; }
+
+    /// The carrier of a trap crossing core frames (canonical::PendingTrap).
+    [[nodiscard]] canonical::PendingTrap& pendingTrap() noexcept override { return _pendingTrap; }
+
+    /// The store-wide budget of live lifted values (maxLiveValueBytes).
+    [[nodiscard]] std::shared_ptr<canonical::LiveBytesBudget> const& liveBytes() const noexcept
+    {
+        return _liveBytes;
+    }
+
+    /// The host buffers its calls' lifts and lowers lease (canonical::ScratchPool).
+    [[nodiscard]] canonical::ScratchPool& scratch() noexcept { return _scratch; }
+
+    /// The resource state: handle tables, resource types, tasks.
+    [[nodiscard]] ResourceStore& resources() noexcept override { return _resources; }
+
+    /// Instantiates @p code's root plan with @p imports, executing its plans on an explicit stack of
+    /// frames (D1). Before any step: refuses a call re-entering the store (Reentrant), a locked-down store,
+    /// code of another engine, and imports that do not fit; none of these locks down. Each component
+    /// instance, core instance and step is counted before what it counts is created, and a frame's slots
+    /// are charged as steps before they are allocated. All core instantiations share one invocation, so
+    /// one step budget, their start functions included. Any failure past those refusals locks down, the
+    /// root's own slot charge included, as the store has begun converting the imports by then.
+    /// @param code The code; kept by the store for its life.
+    /// @param imports The root plan's imports.
+    /// @return The root component instance's number; or why it failed.
+    [[nodiscard]] std::expected<uint32_t, InstantiationFailure> instantiate(
+        ComponentCode const& code, ResolvedImports const& imports) noexcept;
+
+    /// The exports of a component instance instantiate() returned.
+    /// @param instance Its number (checked).
+    /// @return Its exports, ordered by name; none for an instance a failed instantiation left unfinished.
+    [[nodiscard]] std::span<NamedValue const> exportsOf(uint32_t instance) const noexcept;
+
+    /// The exports of an instance value.
+    /// @param instance It (checked).
+    /// @return Its exports, ordered by name.
+    [[nodiscard]] std::span<NamedValue const> exportsOf(InstanceRef instance) const noexcept;
+
+    /// The instance value of a component instance instantiate() returned: what another instantiation of
+    /// the store imports it as (ResolvedValue's InstanceRef).
+    /// @param instance Its number (checked, and finished: one instantiate() returned).
+    /// @return Its exports' instance value.
+    [[nodiscard]] InstanceRef instanceValueOf(uint32_t instance) const noexcept;
+
+    /// The export @p name of @p instance's root, if a function.
+    /// @param instance A number instantiate() returned (checked).
+    /// @param name The export's name.
+    /// @return The function; none for no such export, another sort, or an unfinished instance.
+    [[nodiscard]] std::optional<ComponentFunction> function(uint32_t instance, std::string_view name) const;
+
+    /// The runtime resource type a host resource type is bound to in the store, as a host function
+    /// names it in the handles it returns.
+    /// @param identity The host type's identity.
+    /// @return Its runtime type; none while no instantiation imported it.
+    [[nodiscard]] std::optional<ResourceTypeIndex> hostResourceTypeOf(
+        HostResourceIdentity const& identity) const;
+
+    /// The resource bindings of a component instance: the runtime type of each resource its types name.
+    /// @param instance Its number (checked).
+    /// @return Them; they live as long as the store.
+    [[nodiscard]] ResourceBindings const& bindings(uint32_t instance) const noexcept;
+
+    /// A lifted function of the store.
+    /// @param function Its reference (checked).
+    /// @return It.
+    [[nodiscard]] LiftedFunction const& lifted(LiftedRef function) const noexcept;
+
+    /// The component instance's canonical state.
+    /// @param instance Its number (checked).
+    [[nodiscard]] ComponentInstanceState& instanceState(uint32_t instance) noexcept
+    {
+        return _resources.instances()[instance];
+    }
+
+    /// The one undo of every lowering that failed (canon lift's arguments, canon lower's results): the
+    /// owns among the values it could not deliver were lifted out of their holder's table, and the failed
+    /// lowering added none to the receiver's (ResourceOperations::rollBackLoweredOwns()). They go back to
+    /// their holder: the host's to the sink, if any; a guest's, whose trap locks the store down, to the
+    /// store's end, which destroys each host resource among them once.
+    /// @param owns The owns.
+    /// @param holder Who passed them.
+    void undeliver(std::span<canonical::ResourceValue const> owns, OwnHolder holder) noexcept;
+
+    /// The calls of the store in progress, nested ones included: what refuses a re-entrant instantiate().
+    [[nodiscard]] uint32_t activeCalls() const noexcept { return _activeCalls; }
+
+    /// Counts a call in progress (Calls.cpp), so instantiate() refuses to run inside it. Precondition
+    /// (checked): no direct call's caller is lowering or lifting (CallerCode::Running).
+    void enterCall() noexcept
+    {
+        requireOutsideCallerCode();
+        ++_activeCalls;
+    }
+
+    /// Precondition (checked) of every way into the store's handles and calls: no direct call's caller is
+    /// lowering or lifting (CallerCode::Running), which may not reach the store.
+    void requireOutsideCallerCode() const noexcept { Require(_callerCode == CallerCode::Outside); }
+
+    /// Marks a direct call's caller as running its lowering or lifting, or as done with it
+    /// (DirectCall::runCallerCode()).
+    void setCallerCode(CallerCode code) noexcept { _callerCode = code; }
+
+    /// Ends what enterCall() counted.
+    void leaveCall() noexcept { --_activeCalls; }
+
+    [[nodiscard]] std::expected<void, canonical::Trap> callGuestDestructor(
+        GuestImplementor const& implementor, uint32_t callerInstance, uint32_t rep) override;
+
+  private:
+    struct Instantiation;
+
+    /// The exports of a core instance, ordered by name.
+    struct CoreInstanceExports
+    {
+        std::vector<std::pair<std::string_view, isoline::api::Extern>> exports {};
+        /// The module instance; none for a synthesized core instance.
+        std::optional<isoline::api::Instance> instance {};
+    };
+
+    [[nodiscard]] std::expected<void, InstantiationFailure> checkImports(
+        ComponentCode const& code, ResolvedImports const& imports) const;
+    [[nodiscard]] std::expected<uint32_t, InstantiationFailure> run(ComponentCode const& code,
+                                                                    ResolvedImports const& imports);
+    [[nodiscard]] std::expected<SlotValue, InstantiationFailure> importValue(
+        ResolvedValue const& value, std::span<SlotValue const> converted);
+    [[nodiscard]] std::expected<ResourceTypeIndex, InstantiationFailure> hostResourceType(
+        HostResourceImport const& resource);
+    [[nodiscard]] ComponentCode const& keep(ComponentCode const& code);
+    [[nodiscard]] InstanceRef addInstance(std::vector<NamedValue> exports);
+
+    friend struct Instantiation;
+
+    ComponentLimits _limits;
+    IHostOwnSink* _hostOwns;
+    isoline::api::EngineIdentity _identity;
+    std::unique_ptr<isoline::api::Store> _store;
+    ResourceStore _resources;
+    std::shared_ptr<canonical::LiveBytesBudget> _liveBytes;
+    canonical::ScratchPool _scratch {}; ///< The buffers lifts and lowers lease, reused across calls.
+    canonical::PendingTrap _pendingTrap {};
+    StoreState _state = StoreState::Live;
+    uint32_t _activeCalls = 0;
+    CallerCode _callerCode = CallerCode::Outside; ///< Whether a direct call's caller lowers or lifts.
+    uint32_t _coreInstances = 0;                  ///< Core instances created, against maxCoreInstances.
+    std::deque<ComponentCode> _codes {};          ///< Every code instantiated, kept for the store's life.
+    /// _codes by identity (owner, plans), so keep() finds one in O(log n).
+    std::map<std::pair<void const*, ComponentPlans const*>, std::size_t> _codeIndex {};
+    uint64_t _hostNameBytes = 0;  ///< The bytes of _hostNames, charged to _liveBytes until the store goes.
+    std::deque<Frame> _frames {}; ///< Every plan run.
+    std::deque<ResourceBindings> _bindings {};               ///< Per component instance, by its number.
+    std::deque<LiftedFunction> _lifted {};                   ///< Every lifted function, by LiftedRef.
+    std::deque<CoreInstanceExports> _coreInstanceExports {}; ///< Every core instance, by CoreInstanceRef.
+    std::deque<std::vector<NamedValue>> _instanceValues {};  ///< Every instance value, by InstanceRef.
+    /// Per component instance, its exports; UnfinishedInstance while its plan has not run to its end.
+    std::vector<InstanceRef> _roots {};
+    std::deque<std::string> _hostNames {}; ///< The host's export names, copied.
+    std::map<HostResourceIdentity const*, ResourceTypeIndex> _hostResources {};  ///< By identity.
+    std::vector<std::shared_ptr<HostResourceIdentity const>> _hostIdentities {}; ///< Keeps them alive.
+};
+
+} // namespace isoline::component::runtime

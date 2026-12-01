@@ -130,7 +130,11 @@ Store::Store(Engine const& engine, IMemoryAllocator& allocator, StoreOptions con
 {
 }
 
-Store::~Store() = default;
+Store::~Store()
+{
+    // Its InvocationScopes may outlive it: they find its alive-token expired and end nothing.
+    _runtime.abandonHeldInvocations();
+}
 
 std::shared_ptr<Interrupter> const& Store::interrupter() const noexcept
 {
@@ -426,6 +430,20 @@ std::expected<std::span<std::byte>, MemoryAccessError> Store::memoryRange(Memory
     return bytes.subspan(static_cast<std::size_t>(offset), static_cast<std::size_t>(length));
 }
 
+std::expected<MemoryBytes, MemoryAccessError> Store::memoryBytes(Memory const& memory) noexcept
+{
+    if (!memory.isOf(*_id))
+        return std::unexpected { MemoryAccessError::ForeignHandle };
+    return MemoryBytes { _runtime.memory(memory.address()), _alive };
+}
+
+std::expected<std::span<std::byte>, MemoryAccessError> Store::memoryView(Memory const& memory) noexcept
+{
+    if (!memory.isOf(*_id))
+        return std::unexpected { MemoryAccessError::ForeignHandle };
+    return _runtime.memory(memory.address()).bytes();
+}
+
 std::expected<uint64_t, MemoryGrowthError> Store::growMemory(Memory const& memory,
                                                              uint64_t deltaPages) noexcept
 {
@@ -562,6 +580,24 @@ std::expected<void, CallError> Store::callThrough(Function const& function,
                                              .refusedGrowth = invoked.refusedGrowth } };
     }
     return std::unexpected { callError(invoked.outcome.error(), invoked.refusedGrowth) };
+}
+
+std::expected<void, CallError> Store::poll(BulkGranule granule) noexcept
+{
+    return _runtime.poll(PollSite::HostBulk, granule.bytes).transform_error([this](Trap const& trap) {
+        return CallError { .detail = trap, .refusedGrowth = _runtime.growthRecord() };
+    });
+}
+
+GrowthRecord const& InvocationScope::refusedGrowth() const noexcept
+{
+    ISOLINE_PRECONDITION(!_alive.expired());
+    return _held.refusedGrowth();
+}
+
+InvocationScope Store::openInvocation() noexcept
+{
+    return InvocationScope { _runtime, _alive };
 }
 
 Store const& Store::ownerOf(Extern const& value) noexcept
@@ -741,6 +777,14 @@ std::expected<MemorySize, MemoryAccessError> Instance::memorySize(Memory const& 
     if (!isAlive())
         return std::unexpected { MemoryAccessError::StoreDeleted };
     return _store->memorySize(memory);
+}
+
+runtime::ForwarderBinding Store::bindForwarder([[maybe_unused]] ForwarderKey key,
+                                               Instance const& importer,
+                                               uint32_t function)
+{
+    Require(importer._store == this && importer.isAlive());
+    return _runtime.bindForwarder(importer._address, function);
 }
 
 } // namespace isoline::api

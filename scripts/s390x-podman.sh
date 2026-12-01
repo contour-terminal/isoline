@@ -10,7 +10,8 @@
 #   --jobs <n>     build and test with n jobs; default $ISOLINE_S390X_JOBS, else every processor
 #   --build-only   configure and build, run no test
 #   <ctest ...>    passed to `ctest --preset gcc-s390x` after the preset's own selection (the CI one,
-#                  -L "unit|interpreter" -LE "perf|wallclock"), e.g. -R LittleEndian
+#                  -L "unit|interpreter|component-spec|memory|c-api" -LE "perf|wallclock|benchmark"),
+#                  e.g. -R LittleEndian
 #
 # The source tree is mounted read-only at its own path, out/gcc-s390x writable, so that the build tree's
 # paths are the host's. The toolchain image is built once and kept as localhost/isoline-s390x:<tag>; a
@@ -34,7 +35,7 @@ while [ $# -gt 0 ]; do
         --jobs) [ $# -ge 2 ] || { echo "s390x-podman: --jobs needs a number" >&2; exit 2; }
                 jobs="$2"; shift 2 ;;
         --build-only) buildOnly=yes; shift ;;
-        -h|--help) sed -n '4,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '4,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         --) shift; break ;;
         *) break ;;
     esac
@@ -59,6 +60,9 @@ fi
 # keep-id: the build tree belongs to the caller, not to a subordinate uid. No SELinux label separation: a
 # relabel (:z) would rewrite the labels of the caller's whole source tree, and without one the container
 # cannot read it on an enforcing host (Fedora).
+# The container runs on the CPUs this script may use (as `taskset` gives them), which it does not inherit:
+# pinned inside it, since rootless podman is usually given no cpuset controller.
+cpus="$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)"
 exec podman run --rm --userns=keep-id --security-opt label=disable --env HOME=/tmp \
     --volume "$source:$source:ro" --volume "$build:$build" --workdir "$source" \
-    "$image" sh -c "$script" "$jobs" "$@"
+    "$image" taskset -c "$cpus" sh -c "$script" "$jobs" "$@"

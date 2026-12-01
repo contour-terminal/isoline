@@ -22,6 +22,14 @@ struct RuntimeAccess
     /// @param instance The instance.
     /// @return Its address in its store.
     [[nodiscard]] static uint32_t addressOf(Instance const& instance) noexcept { return instance._address; }
+
+    /// A key to Store::openBoundInvocation(), which only the component runtime makes otherwise.
+    /// @return The key.
+    [[nodiscard]] static BoundInvocationKey boundInvocationKey() noexcept { return {}; }
+
+    /// A key to Store::bindForwarder(), which only the component runtime makes otherwise.
+    /// @return The key.
+    [[nodiscard]] static ForwarderKey forwarderKey() noexcept { return {}; }
 };
 
 /// The runtime store @p store wraps (RuntimeAccess::runtimeOf()).

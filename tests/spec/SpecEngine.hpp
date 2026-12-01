@@ -4,6 +4,7 @@
 #include <expected>
 #include <span>
 #include <string>
+#include <string_view>
 
 #include <isoline/Features.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
@@ -31,7 +32,15 @@ struct RunOptions
     SpecEngine engine;   ///< The engine the script runs on.
 };
 
-/// Reads the options of a command line: `--features <wasm2|wasm3|all>`, required, then
+/// The core features a `--features` value names: a named set (featureSetNamed()), then any of its
+/// features switched off as `-name` (FeatureTable's names), joined by commas.
+/// @param value The value, such as `wasm3` or `all,-gc`.
+/// @return The features, closed over their prerequisites; or why the value names none: no set of that
+///         name, a part that switches off no feature, or one that switches off a feature another needs.
+[[nodiscard]] std::expected<FeatureSet, std::string> featuresNamed(std::string_view value);
+
+/// Reads the options of a command line: `--features <wasm2|wasm3|all>[,-name…]` (featuresNamed()), required,
+/// then
 /// `--engine <name>` (an api::engines row; reference unless named) and, for the interpreter only,
 /// `--dispatch <name>` (a interpreter::dispatchNamed() name; this build's fastest unless named), each at
 /// most once, in any order.

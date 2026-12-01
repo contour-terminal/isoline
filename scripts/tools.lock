@@ -20,6 +20,108 @@ wasm-tools.sha256.aarch64-linux = 773b5e6bf957f0d93a9a337c9c5fc4c35509706301a807
 wasm-tools.sha256.aarch64-macos = b568f04746a699c4068b8d751779b60b501cf2cab6d259a3bc973eb5eeb1f62b
 wasm-tools.sha256.x86_64-windows = 0803df158b4dbea6b029d11f4206c414f432f0447af91542817061e4f0bd912e
 
+# The C toolchain of the extension world's C guest (tests/component/extension/build-guests.sh): wit-bindgen
+# generates its bindings, and wasi-sdk's clang builds it for wasm32-unknown-unknown without a libc. Neither is
+# needed by a build: the guest is committed prebuilt. The SHA-256 are the digests GitHub reports for the
+# release assets; the x86_64-linux ones were verified by scripts/fetch-tools.py on 2026-11-28.
+wit-bindgen.version = 0.63.0
+wit-bindgen.url = https://github.com/bytecodealliance/wit-bindgen/releases/download/v{version}/{archive}
+wit-bindgen.archive.x86_64-linux = wit-bindgen-{version}-x86_64-linux.tar.gz
+wit-bindgen.archive.aarch64-linux = wit-bindgen-{version}-aarch64-linux.tar.gz
+wit-bindgen.archive.aarch64-macos = wit-bindgen-{version}-aarch64-macos.tar.gz
+wit-bindgen.archive.x86_64-windows = wit-bindgen-{version}-x86_64-windows.zip
+wit-bindgen.executable.x86_64-linux = wit-bindgen-{version}-x86_64-linux/wit-bindgen
+wit-bindgen.executable.aarch64-linux = wit-bindgen-{version}-aarch64-linux/wit-bindgen
+wit-bindgen.executable.aarch64-macos = wit-bindgen-{version}-aarch64-macos/wit-bindgen
+wit-bindgen.executable.x86_64-windows = wit-bindgen-{version}-x86_64-windows/wit-bindgen.exe
+wit-bindgen.sha256.x86_64-linux = bf4efe883ab70d34a4740253911dda20caf895d58a003af58369506b04684cbe
+wit-bindgen.sha256.aarch64-linux = 1f9b4fb9f3af15374e2a2d026f6a1fcd8b48f37655f59f48a32cb421e169cbe4
+wit-bindgen.sha256.aarch64-macos = cccbf4b17e00c11b020b389ddfcd4d3a214bc072295566263fc8b358b336815a
+wit-bindgen.sha256.x86_64-windows = 213393e4a8b4875a3f19856e943e43067d0315141fca5743e4cfb7795bc9af14
+
+wasi-sdk.version = 34.0
+wasi-sdk.url = https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/{archive}
+wasi-sdk.archive.x86_64-linux = wasi-sdk-{version}-x86_64-linux.tar.gz
+wasi-sdk.archive.aarch64-linux = wasi-sdk-{version}-arm64-linux.tar.gz
+wasi-sdk.archive.aarch64-macos = wasi-sdk-{version}-arm64-macos.tar.gz
+wasi-sdk.archive.x86_64-windows = wasi-sdk-{version}-x86_64-windows.tar.gz
+wasi-sdk.executable.x86_64-linux = wasi-sdk-{version}-x86_64-linux/bin/clang
+wasi-sdk.executable.aarch64-linux = wasi-sdk-{version}-arm64-linux/bin/clang
+wasi-sdk.executable.aarch64-macos = wasi-sdk-{version}-arm64-macos/bin/clang
+wasi-sdk.executable.x86_64-windows = wasi-sdk-{version}-x86_64-windows/bin/clang.exe
+wasi-sdk.sha256.x86_64-linux = b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4
+wasi-sdk.sha256.aarch64-linux = f7e243dff54d60bcc576e94d6166b69f410f2500ae4a9ceef34315be10e77971
+wasi-sdk.sha256.aarch64-macos = 9c59398106b417f8f14913380fdf0097a8cc0ff4af9eb3ce0065a859e88d49e9
+wasi-sdk.sha256.x86_64-windows = cccb5c323a9b34f0349a9b09e8804a0a7632c68c3310f4b5f437ed57d7e71d8f
+
+# The Rust toolchain of Contour's clock extension (tests/component/contour-clock/build-clock.sh): Contour's own pin
+# (scripts/install-rust-wasm.sh's RUST_TOOLCHAIN at the commit below), its host toolchain and its wasm32-wasip1 standard
+# library, each an archive whose install.sh build-clock.sh runs into a directory of its own. The Rust crate wit-bindgen
+# the extension is built with is Contour's Cargo.lock's, the release wit-bindgen.version above pins (build-clock.sh
+# checks it). Neither is needed by a build: clock.wasm is committed prebuilt. The SHA-256 are the digests
+# static.rust-lang.org publishes beside each archive (.sha256); the x86_64-linux ones were verified by
+# scripts/fetch-tools.py on 2026-11-28. The aarch64-linux, aarch64-macos and x86_64-windows digests are unverified:
+# copied from the .sha256 files, never fetched against.
+rust.version = 1.100.0
+rust.url = https://static.rust-lang.org/dist/{archive}
+rust.archive.x86_64-linux = rust-{version}-x86_64-unknown-linux-gnu.tar.xz
+rust.archive.aarch64-linux = rust-{version}-aarch64-unknown-linux-gnu.tar.xz
+rust.archive.aarch64-macos = rust-{version}-aarch64-apple-darwin.tar.xz
+rust.archive.x86_64-windows = rust-{version}-x86_64-pc-windows-msvc.tar.xz
+rust.executable.x86_64-linux = rust-{version}-x86_64-unknown-linux-gnu/install.sh
+rust.executable.aarch64-linux = rust-{version}-aarch64-unknown-linux-gnu/install.sh
+rust.executable.aarch64-macos = rust-{version}-aarch64-apple-darwin/install.sh
+rust.executable.x86_64-windows = rust-{version}-x86_64-pc-windows-msvc/install.sh
+rust.sha256.x86_64-linux = 98ee6bec240e1cfe944f17e7092412dc5ef6e008484bb668c6936d35a7d15acd
+rust.sha256.aarch64-linux = a21f6a21818df07c1e2e7addb570af5444b3fa9dd61e3a207f4fb1c5a5e665c9
+rust.sha256.aarch64-macos = 68ba729fe20df0f74309ef55ffbe518fc982177f327651b06112ef11e8e1de0d
+rust.sha256.x86_64-windows = 8c9dabd0a03ebb9d9b8f64fc5298b22ce3c5de7c80e38a075fcc6d81a0e1e7ec
+
+# The wasm32-wasip1 standard library of the Rust release above: one archive for every host.
+rust-std-wasm32-wasip1.version = 1.100.0
+rust-std-wasm32-wasip1.url = https://static.rust-lang.org/dist/{archive}
+rust-std-wasm32-wasip1.archive.x86_64-linux = rust-std-{version}-wasm32-wasip1.tar.xz
+rust-std-wasm32-wasip1.archive.aarch64-linux = rust-std-{version}-wasm32-wasip1.tar.xz
+rust-std-wasm32-wasip1.archive.aarch64-macos = rust-std-{version}-wasm32-wasip1.tar.xz
+rust-std-wasm32-wasip1.archive.x86_64-windows = rust-std-{version}-wasm32-wasip1.tar.xz
+rust-std-wasm32-wasip1.executable.x86_64-linux = rust-std-{version}-wasm32-wasip1/install.sh
+rust-std-wasm32-wasip1.executable.aarch64-linux = rust-std-{version}-wasm32-wasip1/install.sh
+rust-std-wasm32-wasip1.executable.aarch64-macos = rust-std-{version}-wasm32-wasip1/install.sh
+rust-std-wasm32-wasip1.executable.x86_64-windows = rust-std-{version}-wasm32-wasip1/install.sh
+rust-std-wasm32-wasip1.sha256.x86_64-linux = 7a506aa6fcc8ed4308780fc412ba5713eb1c97bf5b1e940eaa2cf1f70299c777
+rust-std-wasm32-wasip1.sha256.aarch64-linux = 7a506aa6fcc8ed4308780fc412ba5713eb1c97bf5b1e940eaa2cf1f70299c777
+rust-std-wasm32-wasip1.sha256.aarch64-macos = 7a506aa6fcc8ed4308780fc412ba5713eb1c97bf5b1e940eaa2cf1f70299c777
+rust-std-wasm32-wasip1.sha256.x86_64-windows = 7a506aa6fcc8ed4308780fc412ba5713eb1c97bf5b1e940eaa2cf1f70299c777
+
+# The preview-1 reactor adapter `wasm-tools component new --adapt` componentizes the clock extension with: Wasmtime
+# 51.0.0's, the release the component suites are imported from (source.component-wasmtime below). A bare module, no
+# archive, the same for every host. The SHA-256 is the digest GitHub reports for the release asset, verified by
+# scripts/fetch-tools.py on 2026-11-28.
+wasi-preview1-adapter.version = 51.0.0
+wasi-preview1-adapter.url = https://github.com/bytecodealliance/wasmtime/releases/download/v{version}/{archive}
+wasi-preview1-adapter.archive.x86_64-linux = wasi_snapshot_preview1.reactor.wasm
+wasi-preview1-adapter.archive.aarch64-linux = wasi_snapshot_preview1.reactor.wasm
+wasi-preview1-adapter.archive.aarch64-macos = wasi_snapshot_preview1.reactor.wasm
+wasi-preview1-adapter.archive.x86_64-windows = wasi_snapshot_preview1.reactor.wasm
+wasi-preview1-adapter.executable.x86_64-linux = wasi_snapshot_preview1.reactor.wasm
+wasi-preview1-adapter.executable.aarch64-linux = wasi_snapshot_preview1.reactor.wasm
+wasi-preview1-adapter.executable.aarch64-macos = wasi_snapshot_preview1.reactor.wasm
+wasi-preview1-adapter.executable.x86_64-windows = wasi_snapshot_preview1.reactor.wasm
+wasi-preview1-adapter.sha256.x86_64-linux = a5b12003abaa6d23bdac26146cccb4c7e85ef51d0fc6f8a202529fe812149da5
+wasi-preview1-adapter.sha256.aarch64-linux = a5b12003abaa6d23bdac26146cccb4c7e85ef51d0fc6f8a202529fe812149da5
+wasi-preview1-adapter.sha256.aarch64-macos = a5b12003abaa6d23bdac26146cccb4c7e85ef51d0fc6f8a202529fe812149da5
+wasi-preview1-adapter.sha256.x86_64-windows = a5b12003abaa6d23bdac26146cccb4c7e85ef51d0fc6f8a202529fe812149da5
+
+# The Contour commit whose bundled clock extension (extensions/bundled/clock) clock.wasm is built from, and the
+# repository it is fetched from: the head of feature/out-of-process-extension-host on 2026-11-28. What is built is
+# its trees, which build-clock.sh checks: extensions/ (the crate's workspace) and wit/ (the WIT it binds). Any commit
+# of the same two trees builds the same clock.wasm, so a re-pin to one needs no rebuild
+# (tests/component/contour-clock/README.md).
+extension.contour.repository = https://github.com/contour-terminal/contour
+extension.contour.commit = 54387ba8140a81e62e92a2b1beb9a76b591be04f
+extension.contour.tree.extensions = 6909ca68d32e76de84ab88cb09b27a14652e371e
+extension.contour.tree.wit = de74159f1ce27bd95fd922131247285bdad7864e
+
 # The CMake and Ninja the C++ module lanes build with (.github/workflows/build.yml): CMake 4.3 is
 # the modules floor (cmake/IsolineModuleSupport.cmake), and neither runner image ships it.
 cmake.version = 4.3.0
@@ -121,3 +223,31 @@ source.compact-imports.commit = 0624de829e2663da799e708444dec80337a3fe54
 # features, the 3.0 release without GC plus the proposals above. scripts/import-spec-tests.py skips
 # every module it rejects for GC, and the commands that use one, in the files of every source.
 cut.features = wasm3,-gc,wide-arithmetic,compact-imports,custom-page-sizes
+
+# The component model's suites (D12), imported by `scripts/import-spec-tests.py --suite component` under
+# the rows of tests/component-files.txt: `source.<name>.tests` is the directory of the source's .wast files,
+# and `source.<name>.features-from` says where a file's wasm-tools features come from: its `;; RUN:` line
+# (run-line), its Wasmtime `;;!` directives (directives), or `source.<name>.features` (lock).
+source.component-model.repository = https://github.com/WebAssembly/component-model
+source.component-model.commit = f78ac03c178ad0f51b307852087792f1f164dc34
+source.component-model.tests = test
+source.component-model.features-from = lock
+# The features test/README.md runs the reference tests with, as Wasmtime's `-W` flags name them.
+source.component-model.features = cm-more-async-builtins,cm-threading,cm-async-stackful,cm-implements,cm-fixed-length-lists,cm-map
+# The wasm-tools release the oracle is (wasm-tools.version above).
+source.component-wasm-tools.repository = https://github.com/bytecodealliance/wasm-tools
+source.component-wasm-tools.commit = 7a2fa422cdf9aeeaf488a2acac8bc94a078bfa32
+source.component-wasm-tools.tests = tests/cli/component-model
+source.component-wasm-tools.features-from = run-line
+# Wasmtime 51.0.0.
+source.component-wasmtime.repository = https://github.com/bytecodealliance/wasmtime
+source.component-wasmtime.commit = 32656dc4873fcec5c8662aa937bd01acda3b2e85
+source.component-wasmtime.tests = tests/misc_testsuite/component-model
+source.component-wasmtime.features-from = directives
+
+# The component cut: the language Isoline's component layer accepts is what the pinned wasm-tools validates
+# with these features: the core cut, less the shared memories of threads (which the core suites never
+# reach, and Isoline does not implement), with the component model and the two gates Isoline implements
+# (src/isoline/component/Features.hpp); every other gate is off, as `wasm3` resets them. A command whose
+# verdict the cut changes is skipped for the gate (or core feature) that gives the suite's verdict back.
+component.cut.features = wasm3,-gc,-threads,wide-arithmetic,compact-imports,custom-page-sizes,component-model,cm-map,cm-implements

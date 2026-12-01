@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// isoline_spec_runner <dir> <skips> --features <set>: runs one imported .wast file of the spec suite,
-// <dir>/<name>.wast with its oracle <dir>/<name>.oracle, against the text reader, the decoder, the validator
-// and the reference interpreter, with the features of <set> on (wasm2, wasm3 or all). It fails when a command
-// fails, when a module given as text does not encode as the oracle's binary does, and when the script skips
-// other than <skips> commands: every skip is pinned in tests/spec/files.txt, so none appears unnoticed.
+// isoline_spec_runner <dir> <skips> --features <set> [--engine <e>] [--dispatch <d>] [--suite <s>]
+// [--component-features <f>]:
+// runs one imported .wast file of a spec suite, <dir>/<name>.wast with its oracle <dir>/<name>.oracle,
+// against the text reader, the decoder, the validator and the reference interpreter, with the features of
+// <set> on (wasm2, wasm3 or all). A component, told apart by its preamble (layerOf()), is loaded through the
+// component api on engine <e>, each in a store of its own, and linked against the component spectest; a
+// component suite (<s> = component) asserts its messages by substring and words core traps as Wasmtime
+// does (D12). It fails when a command fails, when a module given as text does not encode as the oracle's
+// binary does, and when the script skips other than <skips> commands: every skip is pinned in
+// tests/spec/files.txt, so none appears unnoticed.
 
 #include <core/Sha256.hpp>
 #include <core/Utils.hpp>
@@ -35,6 +40,10 @@
 #include <variant>
 #include <vector>
 
+#include "ComponentSpectest.hpp"
+#include "ComponentValues.hpp"
+#include "ComponentWording.hpp"
+#include "CoreTrapWording.hpp"
 #include "Oracle.hpp"
 #include "Script.hpp"
 #include "SpecCheck.hpp"
@@ -43,13 +52,30 @@
 #include "WastReader.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/EngineIdentity.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
+#include <isoline/api/Types.hpp>
 #include <isoline/binary/BranchHints.hpp>
 #include <isoline/binary/DecodeError.hpp>
 #include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/Encoder.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/component/Features.hpp>
+#include <isoline/component/Limits.hpp>
+#include <isoline/component/api/CallError.hpp>
+#include <isoline/component/api/Component.hpp>
+#include <isoline/component/api/ComponentStore.hpp>
+#include <isoline/component/api/Linker.hpp>
+#include <isoline/component/binary/Decoder.hpp>
+#include <isoline/component/binary/Encoder.hpp>
+#include <isoline/component/canonical/Trap.hpp>
+#include <isoline/component/canonical/Values.hpp>
+#include <isoline/component/runtime/ComponentStore.hpp>
+#include <isoline/component/text/Forms.hpp>
+#include <isoline/component/types/TypeArena.hpp>
+#include <isoline/component/validate/Names.hpp>
+#include <isoline/component/validate/Validator.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/HostFunction.hpp>
@@ -142,7 +168,7 @@ namespace
         auto const stage = TextErrorStages.at(static_cast<std::size_t>(text::stageOf(error.code)));
         auto const& at = error.position;
         auto const where =
-            source.form == ModuleForm::Text
+            source.form == ModuleForm::Text || source.form == ModuleForm::ComponentText
                 ? std::format("{}:{}",
                               source.position.line + at.line - 1,
                               at.line == 1 ? source.position.column + at.column - 1 : at.column)
@@ -151,22 +177,33 @@ namespace
                          .message = std::format("{} at {}", text::specMessage(error), where) };
     }
 
-    /// The bytes of a command's module: a binary's strings, or the text compiled.
+    /// Compiles a command's module or component given as text: a `(component quote …)`'s strings as a
+    /// component's fields, as wasm-tools reads them.
+    /// @param source The module or component, of a text form (isTextForm()).
+    /// @return Its bytes, or the text's first error.
+    [[nodiscard]] std::expected<std::vector<std::byte>, text::TextError> compileSource(
+        ModuleSource const& source)
+    {
+        if (source.form == ModuleForm::ComponentQuote)
+            return text::compileText(
+                std::format("(component {})", source.text), text::TextLimits {}, component::text::Forms);
+        if (source.form == ModuleForm::ComponentText)
+            return text::compileText(source.text, text::TextLimits {}, component::text::Forms);
+        return text::compileText(source.text, text::TextLimits {}, text::CoreForms);
+    }
+
+    /// The bytes of a command's module or component: a binary's strings, or the text compiled.
     /// @param source The module.
     /// @return The bytes, or the failure of malformed text.
     [[nodiscard]] std::expected<std::vector<std::byte>, Failure> moduleBytesOf(ModuleSource const& source)
     {
-        switch (source.form)
+        if (!isTextForm(source.form))
         {
-            case ModuleForm::Binary: {
-                auto const bytes = std::as_bytes(std::span { source.text });
-                return std::vector<std::byte> { bytes.begin(), bytes.end() };
-            }
-            case ModuleForm::Text:
-            case ModuleForm::Quote: break;
+            auto const bytes = std::as_bytes(std::span { source.text });
+            return std::vector<std::byte> { bytes.begin(), bytes.end() };
         }
-        return text::compileText(source.text, text::TextLimits {})
-            .transform_error([&](text::TextError const& error) { return textFailure(source, error); });
+        return compileSource(source).transform_error(
+            [&](text::TextError const& error) { return textFailure(source, error); });
     }
 
     /// The `spectest` module every script may import from, as the spec interpreter defines it.
@@ -259,15 +296,216 @@ namespace
         Skipped,
     };
 
-    /// Runs the commands of one script against one store, as the spec interpreter runs a .wast file.
+    /// How a suite's assertions word a core trap that reached a component call (canonical::Trap of code
+    /// Core).
+    enum class CoreTrapText : uint8_t
+    {
+        Isoline,  ///< As the component layer reports it: the core's spec message.
+        Wasmtime, ///< As Wasmtime words it (CoreTrapWording), which the component suites assert.
+    };
+
+    /// Which reasons a suite's oracles may skip a command, or record a parity divergence, for.
+    enum class SkipPolicy : uint8_t
+    {
+        AnyReason,   ///< Any: the core suites' importer words its own. Such a file may hold no component.
+        SkipReasons, ///< Only a SkipReasons row's of its use (D12); any other reason fails the file.
+    };
+
+    /// How far a suite's commands run.
+    enum class Execution : uint8_t
+    {
+        Run, ///< Every command, as the reference interpreter and Wasmtime run a script.
+        /// Short of executing anything, as wasm-tools' `wast` checks its own tests: a module command and an
+        /// assertion that a module links or instantiates assert only that it is valid (a component that
+        /// imports what no runner provides is), and an action is read, never performed (`map.wast` calls a
+        /// function that is `unreachable`).
+        ValidateOnly,
+    };
+
+    /// One suite a file can come from: how `--suite` names it, and the rules its files run by.
+    struct SuiteRow
+    {
+        std::string_view name;  ///< What `--suite` spells it as.
+        MessageRule rule;       ///< How an assertion's expected message must occur in the actual one.
+        CoreTrapText coreTraps; ///< How a core trap a component call met is worded.
+        SkipPolicy skips;       ///< Which skip reasons its oracles may give.
+        /// How it words what Isoline words otherwise (ComponentWording), which its assertions may hold.
+        std::span<WordingRow const> wordings;
+        Execution execution; ///< How far its commands run.
+    };
+
+    /// Every suite. The core suites hold to the reference interpreter's rules, the component suites to
+    /// Wasmtime's (D12). Adding a suite is adding a row.
+    constexpr auto Suites = std::to_array<SuiteRow>({
+        { .name = "core",
+          .rule = MessageRule::Prefix,
+          .coreTraps = CoreTrapText::Isoline,
+          .skips = SkipPolicy::AnyReason,
+          .wordings = {},
+          .execution = Execution::Run },
+        { .name = "component",
+          .rule = MessageRule::Substring,
+          .coreTraps = CoreTrapText::Wasmtime,
+          .skips = SkipPolicy::SkipReasons,
+          .wordings = ComponentWording,
+          .execution = Execution::Run },
+        { .name = "wasm-tools",
+          .rule = MessageRule::Substring,
+          .coreTraps = CoreTrapText::Wasmtime,
+          .skips = SkipPolicy::SkipReasons,
+          .wordings = ComponentWording,
+          .execution = Execution::ValidateOnly },
+    });
+
+    /// What a file runs with: the core options (features, engine and dispatch) and its suite's rules.
+    struct ScriptOptions
+    {
+        RunOptions run;                  ///< The features and the engine, as parseOptions() reads them.
+        SuiteRow suite = Suites.front(); ///< The suite's rules.
+        /// The gated component features: wasm-tools' defaults, which enable implements, unless
+        /// `--component-features` names others (the importer maps them per file).
+        component::ComponentFeatureSet componentFeatures =
+            component::ComponentFeatureSet::defaults().with(component::ComponentFeature::Implements);
+    };
+
+    /// One row of CallFailureStages: the stage a component call's failure is reported at, and the
+    /// message it is reported with, empty for the failure's own.
+    struct CallFailureRow
+    {
+        component::api::ComponentCallFailure failure; ///< The failure; equal to the row's index.
+        Stage stage;                                  ///< Where it is reported.
+        std::string_view text;                        ///< Its message; empty for the failure's own.
+    };
+
+    /// How each failure of a component call is reported, in ComponentCallFailure's order. A store a trap
+    /// locked down refuses every later call, which Wasmtime reports as the trap of entering it.
+    constexpr auto CallFailureStages = std::to_array<CallFailureRow>({
+        { .failure = component::api::ComponentCallFailure::Trap, .stage = Stage::Execute, .text = "" },
+        { .failure = component::api::ComponentCallFailure::Interrupted, .stage = Stage::Execute, .text = "" },
+        { .failure = component::api::ComponentCallFailure::HostFailure, .stage = Stage::Execute, .text = "" },
+        { .failure = component::api::ComponentCallFailure::LockedDown,
+          .stage = Stage::Execute,
+          .text = component::canonical::trapCodeRow(component::canonical::TrapCode::CannotEnter).format },
+        { .failure = component::api::ComponentCallFailure::ArgumentMismatch,
+          .stage = Stage::Harness,
+          .text = "" },
+        { .failure = component::api::ComponentCallFailure::ForeignFunction,
+          .stage = Stage::Harness,
+          .text = "" },
+        { .failure = component::api::ComponentCallFailure::StoreDeleted,
+          .stage = Stage::Harness,
+          .text = "" },
+        { .failure = component::api::ComponentCallFailure::Instantiating,
+          .stage = Stage::Harness,
+          .text = "" },
+        { .failure = component::api::ComponentCallFailure::ResourceExhausted,
+          .stage = Stage::Execute,
+          .text = "" },
+    });
+
+    static_assert(
+        [] {
+            auto index = std::size_t { 0 };
+            for (auto const& row: CallFailureStages)
+                if (static_cast<std::size_t>(row.failure) != index++)
+                    return false;
+            return index == static_cast<std::size_t>(component::api::LastComponentCallFailure) + 1;
+        }(),
+        "CallFailureStages holds one row per ComponentCallFailure, at the index of its enumerator");
+
+    /// One row of InstantiationStages: the stage a failed component instantiation is reported at.
+    struct InstantiationFailureRow
+    {
+        component::runtime::InstantiationFailureKind kind; ///< The failure; equal to the row's index.
+        Stage stage;                                       ///< Where it is reported.
+        std::string_view text;                             ///< Its message, before its detail.
+    };
+
+    /// How each failure of a component instantiation is reported, in InstantiationFailureKind's order.
+    constexpr auto InstantiationStages = std::to_array<InstantiationFailureRow>({
+        { .kind = component::runtime::InstantiationFailureKind::Reentrant,
+          .stage = Stage::Harness,
+          .text = "instantiation re-entered its store" },
+        { .kind = component::runtime::InstantiationFailureKind::LockedDown,
+          .stage = Stage::Harness,
+          .text = "instantiation in a locked-down store" },
+        { .kind = component::runtime::InstantiationFailureKind::EngineMismatch,
+          .stage = Stage::Harness,
+          .text = "component of another engine" },
+        { .kind = component::runtime::InstantiationFailureKind::ImportMismatch,
+          .stage = Stage::Link,
+          .text = "import has the wrong type" },
+        { .kind = component::runtime::InstantiationFailureKind::LimitExceeded,
+          .stage = Stage::Instantiate,
+          .text = "component limit exceeded" },
+        { .kind = component::runtime::InstantiationFailureKind::CoreInstantiation,
+          .stage = Stage::Instantiate,
+          .text = "core instantiation failed" },
+        { .kind = component::runtime::InstantiationFailureKind::CoreDefinition,
+          .stage = Stage::Instantiate,
+          .text = "core definition failed" },
+        { .kind = component::runtime::InstantiationFailureKind::Trap,
+          .stage = Stage::Instantiate,
+          .text = "" },
+        { .kind = component::runtime::InstantiationFailureKind::HostFailure,
+          .stage = Stage::Instantiate,
+          .text = "host function failed" },
+        { .kind = component::runtime::InstantiationFailureKind::HostMemoryExhausted,
+          .stage = Stage::Harness,
+          .text = "host out of memory" },
+    });
+
+    static_assert(
+        [] {
+            auto index = std::size_t { 0 };
+            for (auto const& row: InstantiationStages)
+                if (static_cast<std::size_t>(row.kind) != index++)
+                    return false;
+            return index
+                   == static_cast<std::size_t>(
+                          component::runtime::InstantiationFailureKind::HostMemoryExhausted)
+                          + 1;
+        }(),
+        "InstantiationStages holds one row per InstantiationFailureKind, at the index of its enumerator");
+
+    /// A component instance and the store it alone lives in: each component command gets a fresh store,
+    /// as Wasmtime's runner gives it (D12).
+    struct ComponentRun
+    {
+        std::unique_ptr<component::api::ComponentStore> store; ///< Its store.
+        component::api::ComponentInstance instance;            ///< The instance.
+    };
+
+    /// What a command acts on: a core module instance of the runner's store, or a component instance.
+    using Target = std::variant<uint32_t, std::shared_ptr<ComponentRun>>;
+
+    /// What a definition names: a validated core module, or a loaded component.
+    using Definition =
+        std::variant<std::shared_ptr<validate::ValidatedModule const>, component::api::Component>;
+
+    /// A component function's results, with the function that returned them.
+    struct ComponentResults
+    {
+        component::api::ComponentFunction function; ///< The function called.
+        component::canonical::Values values;        ///< Its results, in its arena.
+    };
+
+    /// Runs the commands of one script against one store, as the spec interpreter runs a .wast file; a
+    /// component, as Wasmtime's runner does, against a store of its own.
     class Runner
     {
       public:
-        Runner(FeatureSet features, SpecEngine const& engine):
-            _features { features },
-            _engine { engine },
-            _executor { engine.row->executor(engine.dispatch) },
-            _store { runtime::StoreLimits {}, runtime::StoreServices { .allocator = _allocator } }
+        explicit Runner(ScriptOptions const& options):
+            _options { options },
+            _executor { options.run.engine.row->executor(options.run.engine.dispatch) },
+            _store { runtime::StoreLimits {}, runtime::StoreServices { .allocator = _allocator } },
+            _engine { isoline::api::EngineConfig { .features = options.run.features,
+                                                   .engine = options.run.engine.row->engine,
+                                                   .dispatch = options.run.engine.dispatch } },
+            _loader { _engine },
+            _validator { _engine },
+            _componentConfig { .features = options.componentFeatures, .limits = {} },
+            _linker { linkSpectest(_engine, _componentConfig) }
         {
             _registered.emplace("spectest", _store.addModuleInstance(makeSpectest(_store)));
         }
@@ -287,7 +525,24 @@ namespace
       private:
         using Outcome = std::expected<void, std::string>;
 
+        /// The component spectest, or an exception: a runner that cannot define it runs nothing.
+        [[nodiscard]] static component::api::Linker linkSpectest(
+            isoline::api::Engine const& engine, component::api::ComponentConfig const& config)
+        {
+            auto linker = makeComponentSpectest(engine, config);
+            if (!linker)
+                throw std::runtime_error { linker.error() };
+            return std::move(*linker);
+        }
+
         [[nodiscard]] Outcome execute(Command const& command)
+        {
+            return _options.suite.execution == Execution::ValidateOnly ? validateOnly(command)
+                                                                       : performCommand(command);
+        }
+
+        /// Runs a command in full.
+        [[nodiscard]] Outcome performCommand(Command const& command)
         {
             switch (command.kind)
             {
@@ -295,27 +550,23 @@ namespace
                 case CommandKind::ModuleDefinition: return defineDefinition(command);
                 case CommandKind::ModuleInstance: return instantiateDefinition(command);
                 case CommandKind::Register: return registerModule(command);
-                case CommandKind::Invoke:
-                    return perform(command.action)
-                        .transform([](auto const&) {})
-                        .transform_error(&describeFailure);
+                case CommandKind::Invoke: return performAny(command).transform_error(&describeFailure);
                 case CommandKind::AssertReturn: return assertReturn(command);
                 case CommandKind::AssertTrap:
                 case CommandKind::AssertExhaustion:
-                    return expectFailure(command, perform(command.action), Stage::Execute);
+                    return expectFailure(command, performAny(command), Stage::Execute);
                 case CommandKind::AssertTrapModule:
                 case CommandKind::AssertUninstantiable:
                     return expectFailure(command, instantiateCommandModule(command), Stage::Instantiate);
                 case CommandKind::AssertInvalid:
-                    return expectFailure(command, loadModule(command), Stage::Validate);
+                    return expectFailure(command, loadDefinition(command), Stage::Validate);
                 case CommandKind::AssertMalformed:
-                    return expectFailure(command, loadModule(command), Stage::Decode);
+                    return expectFailure(command, loadDefinition(command), Stage::Decode);
                 case CommandKind::AssertMalformedCustom:
                     return expectFailure(command, loadModule(command), Stage::MalformedCustom);
                 case CommandKind::AssertUnlinkable:
                     return expectFailure(command, instantiateCommandModule(command), Stage::Link);
-                case CommandKind::AssertException:
-                    return expectFailure(command, perform(command.action), Stage::Exception);
+                case CommandKind::AssertException: return assertException(command);
                 case CommandKind::AssertInvalidCustom: return assertInvalidCustom(command);
                 case CommandKind::Skip: return {};
             }
@@ -328,14 +579,37 @@ namespace
                                                    : std::format("unexpected failure: {}", failure.message);
         }
 
-        /// Checks that @p result failed at @p stage with a message starting with the expected one.
+        /// Checks that @p result failed at @p stage with a message holding the expected one, as the
+        /// suite's rule finds it.
         template <typename T>
-        [[nodiscard]] static Outcome expectFailure(Command const& command,
-                                                   std::expected<T, Failure> const& result,
-                                                   Stage stage)
+        [[nodiscard]] Outcome expectFailure(Command const& command,
+                                            std::expected<T, Failure> const& result,
+                                            Stage stage) const
         {
-            return checkFailure(
-                stage, command.text, result ? std::nullopt : std::optional { result.error() });
+            return checkFailure(stage,
+                                command.text,
+                                result ? std::nullopt : std::optional { result.error() },
+                                _options.suite.rule,
+                                _options.suite.wordings);
+        }
+
+        /// assert_exception: a core invocation must throw; a component call must trap with the uncaught
+        /// exception's trap, as no exception crosses the component boundary.
+        [[nodiscard]] Outcome assertException(Command const& command)
+        {
+            auto const target = instanceNamed(command.action.module);
+            if (!target)
+                return std::unexpected { target.error().message };
+            if (std::holds_alternative<uint32_t>(*target))
+                return expectFailure(command, perform(command.action), Stage::Exception);
+            auto const uncaught =
+                component::canonical::trapCodeRow(component::canonical::TrapCode::UncaughtException).format;
+            auto const result = performComponent(command, *std::get<std::shared_ptr<ComponentRun>>(*target));
+            return checkFailure(Stage::Execute,
+                                uncaught,
+                                result ? std::nullopt : std::optional { result.error() },
+                                MessageRule::Substring,
+                                _options.suite.wordings);
         }
 
         /// Checks that a module loads, and that one of the custom sections the decoder interpreted was
@@ -380,7 +654,7 @@ namespace
                     return Failure { .stage = Stage::Validate, .message = validate::specMessage(error) };
                 }
             };
-            return validate::ValidatedModule::load(bytes, _features, binary::DecodeLimits {})
+            return validate::ValidatedModule::load(bytes, _options.run.features, binary::DecodeLimits {})
                 .transform_error(
                     [](validate::ModuleError const& error) { return std::visit(Describe {}, error); });
         }
@@ -391,6 +665,84 @@ namespace
         {
             return moduleBytes(command).and_then(
                 [this](std::vector<std::byte> const& bytes) { return loadModule(bytes); });
+        }
+
+        /// Loads a component on the runner's engine.
+        [[nodiscard]] std::expected<component::api::Component, Failure> loadComponent(
+            std::span<std::byte const> bytes)
+        {
+            struct Describe
+            {
+                Failure operator()(component::binary::DecodeError const& error) const
+                {
+                    return Failure { .stage = Stage::Decode,
+                                     .message = component::binary::specMessage(error) };
+                }
+                Failure operator()(component::validate::ValidationError const& error) const
+                {
+                    // An embedded module that does not decode makes the component malformed, as wasmparser,
+                    // which reads the module as part of the component, reports it.
+                    auto const malformed =
+                        error.coreModule
+                        && std::holds_alternative<binary::DecodeError>(error.coreModule->error);
+                    return Failure { .stage = malformed ? Stage::Decode : Stage::Validate,
+                                     .message = component::validate::specMessage(error) };
+                }
+                Failure operator()(component::api::CoreModuleLoadError const& error) const
+                {
+                    return Failure { .stage = Stage::Validate,
+                                     .message =
+                                         std::format("core module {} refused at load", error.ordinal) };
+                }
+                Failure operator()(component::api::CoreModuleEngineMismatch const& error) const
+                {
+                    return harnessFailure(std::format("core module {} is of another engine", error.ordinal));
+                }
+                Failure operator()(component::api::CoreModuleShapeMismatch const& error) const
+                {
+                    return harnessFailure(std::format("core module {} is of another shape", error.ordinal));
+                }
+                Failure operator()(component::api::CoreFeaturesMismatch const&) const
+                {
+                    return harnessFailure("the core module validator's features are not the engine's");
+                }
+                Failure operator()(isoline::api::HostMemoryExhausted const&) const
+                {
+                    return harnessFailure("the host ran out of memory loading a component");
+                }
+            };
+            return component::api::Component::load(_engine, bytes, _componentConfig, _loader, _validator)
+                .transform_error([](component::api::ComponentLoadError const& error) {
+                    return std::visit(Describe {}, error);
+                });
+        }
+
+        /// Whether a command's bytes are a component: by their preamble (layerOf()), or, for bytes of no
+        /// layer, by the form the script gives them in, which decides whose decoder reports them.
+        [[nodiscard]] static bool isComponent(ModuleSource const& source,
+                                              std::span<std::byte const> bytes) noexcept
+        {
+            switch (component::binary::layerOf(bytes))
+            {
+                case component::binary::LayerKind::Component: return true;
+                case component::binary::LayerKind::CoreModule: return false;
+                case component::binary::LayerKind::Unknown: break;
+            }
+            return isComponentForm(source.form);
+        }
+
+        /// Loads a command's module or component, by the layer of its bytes.
+        [[nodiscard]] std::expected<Definition, Failure> loadDefinition(Command const& command)
+        {
+            auto const bytes = moduleBytes(command);
+            if (!bytes)
+                return std::unexpected { bytes.error() };
+            if (isComponent(command.source, *bytes))
+                return loadComponent(*bytes).transform(
+                    [](component::api::Component component) { return Definition { std::move(component) }; });
+            return loadModule(*bytes).transform([](std::shared_ptr<validate::ValidatedModule const> module) {
+                return Definition { std::move(module) };
+            });
         }
 
         /// Resolves a module's imports against the registered modules, in import order.
@@ -424,10 +776,10 @@ namespace
             auto const imports = resolveImports(module->module());
             if (!imports)
                 return std::unexpected { imports.error() };
-            auto code =
-                _engine.row->code(*module,
-                                  api::engines::CodeRequest { .dispatch = _engine.dispatch,
-                                                              .budget = api::LoadLimits {}.maxCompileBytes });
+            auto code = _options.run.engine.row->code(
+                *module,
+                api::engines::CodeRequest { .dispatch = _options.run.engine.dispatch,
+                                            .budget = api::LoadLimits {}.maxCompileBytes });
             if (!code)
                 return std::unexpected { harnessFailure(
                     std::format("lowering refused the module at function {}", code.error().codeIndex)) };
@@ -461,41 +813,121 @@ namespace
             return std::unexpected { std::visit(Describe {}, instance.error()) };
         }
 
-        [[nodiscard]] std::expected<uint32_t, Failure> instantiateCommandModule(Command const& command)
+        /// The text of a component trap: a core trap as the suite words it, else the trap's own.
+        [[nodiscard]] std::string trapText(component::canonical::Trap const& trap) const
         {
-            return loadModule(command).and_then([&](std::shared_ptr<validate::ValidatedModule const> module) {
-                return instantiateModule(std::move(module));
-            });
+            if (trap.code == component::canonical::TrapCode::Core && trap.core
+                && _options.suite.coreTraps == CoreTrapText::Wasmtime)
+                return std::string { coreTrapWording(*trap.core) };
+            return trap.message();
         }
 
-        /// Instantiates a module and makes it current. A name names both the instance and, as in
-        /// the reference interpreter's scripts, a definition for ModuleInstance.
+        /// Instantiates a component in a store of its own, against the component spectest.
+        [[nodiscard]] std::expected<std::shared_ptr<ComponentRun>, Failure> instantiateComponent(
+            component::api::Component const& component)
+        {
+            auto store = std::make_unique<component::api::ComponentStore>(
+                _engine, _componentAllocator, _componentConfig);
+            auto instance = store->instantiate(component, _linker);
+            if (instance)
+                return std::make_shared<ComponentRun>(
+                    ComponentRun { .store = std::move(store), .instance = std::move(*instance) });
+            auto const describe = [this](component::api::InstantiateComponentError const& error) -> Failure {
+                if (auto const* missing = std::get_if<component::api::UnsatisfiedImport>(&error))
+                    return Failure { .stage = Stage::Link,
+                                     .message = std::format("import `{}` was not found", missing->name) };
+                if (auto const* mismatch = std::get_if<component::api::ImportTypeMismatch>(&error))
+                    return Failure { .stage = Stage::Link,
+                                     .message = std::format("import `{}` has the wrong type: {}",
+                                                            mismatch->name,
+                                                            mismatch->detail) };
+                if (std::holds_alternative<isoline::api::EngineMismatch>(error))
+                    return harnessFailure("a component of another engine");
+                if (auto const* foreign = std::get_if<component::api::ForeignInstance>(&error))
+                    return harnessFailure(std::format("import `{}` of another store", foreign->name));
+                auto const& failure = std::get<component::runtime::InstantiationFailure>(error);
+                auto const& row = InstantiationStages.at(static_cast<std::size_t>(failure.kind));
+                if (auto const* trap = std::get_if<component::canonical::Trap>(&failure.detail))
+                    return Failure { .stage = row.stage, .message = trapText(*trap) };
+                return Failure { .stage = row.stage, .message = std::string { row.text } };
+            };
+            return std::unexpected { describe(instance.error()) };
+        }
+
+        /// Instantiates a definition: a core module in the runner's store, a component in one of its own.
+        [[nodiscard]] std::expected<Target, Failure> instantiateDefinition(Definition const& definition)
+        {
+            if (auto const* component = std::get_if<component::api::Component>(&definition))
+                return instantiateComponent(*component).transform([](std::shared_ptr<ComponentRun> run) {
+                    return Target { std::move(run) };
+                });
+            return instantiateModule(std::get<std::shared_ptr<validate::ValidatedModule const>>(definition))
+                .transform([](uint32_t instance) { return Target { instance }; });
+        }
+
+        [[nodiscard]] std::expected<Target, Failure> instantiateCommandModule(Command const& command)
+        {
+            return loadDefinition(command).and_then(
+                [&](Definition const& definition) { return instantiateDefinition(definition); });
+        }
+
+        /// Instantiates a module or a component and makes it current. A name names both the instance and,
+        /// as in the reference interpreter's scripts, a definition for ModuleInstance.
         [[nodiscard]] Outcome defineModule(Command const& command)
         {
             _current = std::nullopt; // the commands after a module that failed fail too
-            auto module = loadModule(command);
-            if (!module)
-                return std::unexpected { describeFailure(module.error()) };
+            auto const definition = loadDefinition(command);
+            if (!definition)
+                return std::unexpected { describeFailure(definition.error()) };
             if (command.name)
-                _definitions[*command.name] = *module;
-            auto const instance = instantiateModule(std::move(*module));
-            if (!instance)
-                return std::unexpected { describeFailure(instance.error()) };
-            _current = *instance;
-            if (command.name)
-                _named[*command.name] = *instance;
-            return {};
+                _definitions.insert_or_assign(*command.name, *definition);
+            return makeCurrent(command, instantiateDefinition(*definition));
         }
 
-        /// Decodes and validates a module without instantiating it; a name keeps it for
+        /// Runs a command short of executing anything (Execution::ValidateOnly): a module, and a module that
+        /// must link or instantiate, must load; an instance must name a definition; an assertion about a
+        /// module that must fail to load is checked as ever; an action is read only.
+        [[nodiscard]] Outcome validateOnly(Command const& command)
+        {
+            switch (command.kind)
+            {
+                case CommandKind::Module:
+                case CommandKind::ModuleDefinition: return defineDefinition(command);
+                case CommandKind::AssertTrapModule:
+                case CommandKind::AssertUnlinkable:
+                case CommandKind::AssertUninstantiable:
+                    return loadDefinition(command)
+                        .transform([](Definition const&) {})
+                        .transform_error(&describeFailure);
+                case CommandKind::ModuleInstance:
+                    if (!_definitions.contains(command.definition))
+                        return std::unexpected { std::format("no module definition named {}",
+                                                             command.definition) };
+                    return {};
+                case CommandKind::Register:
+                case CommandKind::Invoke:
+                case CommandKind::AssertReturn:
+                case CommandKind::AssertTrap:
+                case CommandKind::AssertExhaustion:
+                case CommandKind::AssertException: return {};
+                case CommandKind::AssertInvalid:
+                case CommandKind::AssertMalformed:
+                case CommandKind::AssertMalformedCustom:
+                case CommandKind::AssertInvalidCustom:
+                case CommandKind::Skip: break;
+            }
+            return performCommand(command);
+        }
+
+        /// Decodes and validates a module or a component without instantiating it; a name keeps it for
         /// ModuleInstance.
         [[nodiscard]] Outcome defineDefinition(Command const& command)
         {
-            auto module = loadModule(command);
-            if (!module)
-                return std::unexpected { describeFailure(module.error()) };
+            auto const definition = loadDefinition(command);
+            if (!definition)
+                return std::unexpected { describeFailure(definition.error()) };
             if (command.name)
-                _definitions[*command.name] = std::move(*module);
+                _definitions.insert_or_assign(*command.name, *definition);
             return {};
         }
 
@@ -506,16 +938,90 @@ namespace
             auto const definition = _definitions.find(command.definition);
             if (definition == _definitions.end())
                 return std::unexpected { std::format("no module definition named {}", command.definition) };
-            auto const instance = instantiateModule(definition->second);
+            return makeCurrent(command, instantiateDefinition(definition->second));
+        }
+
+        /// Makes an instantiated target current, under the command's name if it gives one. A named
+        /// component's modules and resources become the linker's, under its name (nameComponent()).
+        [[nodiscard]] Outcome makeCurrent(Command const& command,
+                                          std::expected<Target, Failure> const& instance)
+        {
             if (!instance)
                 return std::unexpected { describeFailure(instance.error()) };
             _current = *instance;
             if (command.name)
-                _named[*command.name] = *instance;
+            {
+                _named.insert_or_assign(*command.name, *instance);
+                if (auto const* run = std::get_if<std::shared_ptr<ComponentRun>>(&*instance))
+                    return nameComponent(*command.name, (*run)->instance);
+            }
             return {};
         }
 
-        [[nodiscard]] std::expected<uint32_t, Failure> instanceNamed(
+        /// Defines a named component instance's exported core modules and resource types in the linker as
+        /// an instance of its name (without its `$`), replacing one of that name, as Wasmtime's script runner
+        /// does (crates/wast/src/wast.rs:400-427): its other exports are not reflected, as there. The linker
+        /// never replaces a definition, so it is built again, the spectest's and every named instance's.
+        [[nodiscard]] Outcome nameComponent(std::string const& name,
+                                            component::api::ComponentInstance const& instance)
+        {
+            auto definitions = std::vector<NamedDefinition> {};
+            for (auto const& entry: instance.component().exports())
+            {
+                auto const& exportName = entry.name.str();
+                if (std::holds_alternative<component::types::CoreModuleTypeId>(entry.type))
+                {
+                    auto const module = instance.module(exportName);
+                    if (!module || !*module)
+                        return std::unexpected { std::format("register: no module export '{}'", exportName) };
+                    definitions.push_back({ .name = exportName, .definition = **module });
+                }
+                else if (auto const* type = std::get_if<component::types::TypeExtern>(&entry.type);
+                         type != nullptr
+                         && std::holds_alternative<component::types::ResourceTypeId>(type->type))
+                {
+                    auto const resource = instance.resource(exportName);
+                    if (!resource || !*resource)
+                        return std::unexpected { std::format("register: no resource export '{}'",
+                                                             exportName) };
+                    definitions.push_back({ .name = exportName, .definition = **resource });
+                }
+            }
+            _namedComponents.insert_or_assign(
+                std::string { std::string_view { name }.substr(name.starts_with('$') ? 1 : 0) },
+                std::move(definitions));
+            auto linker = linkSpectest(_engine, _componentConfig);
+            for (auto const& [instanceName, exports]: _namedComponents)
+            {
+                // No import can name an instance whose name is no extern name (`$Strings`), so it is not
+                // defined: Wasmtime's linker takes any string, Isoline's only the names imports have.
+                if (!component::validate::parseExternName(instanceName, _componentConfig.features))
+                    continue;
+                auto defined = linker.defineEmptyInstance(instanceName);
+                for (auto const& [exportName, definition]: exports)
+                {
+                    if (!defined)
+                        break;
+                    auto const path =
+                        std::format("{}{}{}", instanceName, component::api::PathSeparator, exportName);
+                    defined = std::visit(core::Overloaded {
+                                             [&](isoline::api::Module const& module) {
+                                                 return linker.defineModule(path, module);
+                                             },
+                                             [&](component::api::HostResourceType const& resource) {
+                                                 return linker.defineResource(path, resource);
+                                             },
+                                         },
+                                         definition);
+                }
+                if (!defined)
+                    return std::unexpected { std::format("register: {}", defined.error().message()) };
+            }
+            _linker = std::move(linker);
+            return {};
+        }
+
+        [[nodiscard]] std::expected<Target, Failure> instanceNamed(
             std::optional<std::string> const& name) const
         {
             if (!name)
@@ -530,21 +1036,49 @@ namespace
             return found->second;
         }
 
+        /// The core module instance @p name names.
+        [[nodiscard]] std::expected<uint32_t, Failure> coreInstanceNamed(
+            std::optional<std::string> const& name) const
+        {
+            return instanceNamed(name).and_then([](Target const& target) -> std::expected<uint32_t, Failure> {
+                if (auto const* instance = std::get_if<uint32_t>(&target))
+                    return *instance;
+                return std::unexpected { harnessFailure(
+                    "a component instance where a core module is expected") };
+            });
+        }
+
+        /// Registers a core module instance for later imports. A component instance lives in a store of its
+        /// own, which no other store's instantiation reaches, so it is no exporter (as in Wasmtime's runner).
         [[nodiscard]] Outcome registerModule(Command const& command)
         {
-            auto const instance = instanceNamed(command.name);
+            auto const instance = coreInstanceNamed(command.name);
             if (!instance)
-                return std::unexpected { instance.error().message };
+                return std::unexpected { std::format("register: {}", instance.error().message) };
             _registered[command.text] = *instance;
             return {};
         }
 
-        /// Invokes an exported function or reads an exported global.
+        /// Performs an action on its target, whichever layer it is of, its results unchecked.
+        [[nodiscard]] std::expected<void, Failure> performAny(Command const& command)
+        {
+            auto const target = instanceNamed(command.action.module);
+            if (!target)
+                return std::unexpected { target.error() };
+            if (auto const* run = std::get_if<std::shared_ptr<ComponentRun>>(&*target))
+                return performComponent(command, **run).transform([](auto const&) {});
+            return perform(command.action).transform([](auto const&) {});
+        }
+
+        /// Invokes an exported function or reads an exported global of a core module instance.
         [[nodiscard]] std::expected<std::vector<Value>, Failure> perform(Action const& action)
         {
-            auto const instance = instanceNamed(action.module);
+            auto const instance = coreInstanceNamed(action.module);
             if (!instance)
                 return std::unexpected { instance.error() };
+            if (action.args.size() != action.arity)
+                return std::unexpected { harnessFailure(
+                    std::format("a component value passed to the core function '{}'", action.field)) };
             auto const target = exportOf(*instance, action.field);
             if (!target)
                 return std::unexpected { harnessFailure(std::format("no export '{}'", action.field)) };
@@ -572,8 +1106,66 @@ namespace
             return results;
         }
 
+        /// The failure of a component call, as CallFailureStages reports it.
+        [[nodiscard]] Failure callFailure(component::api::ComponentCallError const& error) const
+        {
+            auto const& row = CallFailureStages.at(static_cast<std::size_t>(error.failure));
+            if (!row.text.empty())
+                return Failure { .stage = row.stage, .message = std::string { row.text } };
+            if (auto const* trap = std::get_if<component::canonical::Trap>(&error.detail))
+                return Failure { .stage = row.stage, .message = trapText(*trap) };
+            return Failure { .stage = row.stage, .message = error.message() };
+        }
+
+        /// Calls an exported function of a component instance with the command's component arguments.
+        [[nodiscard]] std::expected<ComponentResults, Failure> performComponent(Command const& command,
+                                                                                ComponentRun& run) const
+        {
+            auto const& action = command.action;
+            if (action.kind == ActionKind::Get)
+                return std::unexpected { harnessFailure(
+                    std::format("a component exports no global '{}'", action.field)) };
+            if (command.componentArgs.size() != action.arity)
+                return std::unexpected { harnessFailure(
+                    std::format("a core value passed to the component function '{}'", action.field)) };
+            auto const found = run.instance.function(action.field);
+            if (!found)
+                return std::unexpected { callFailure(found.error()) };
+            if (!*found)
+                return std::unexpected { harnessFailure(std::format("no export '{}'", action.field)) };
+            auto const& function = **found;
+            auto builder = run.instance.argumentsFor(function);
+            if (!builder)
+                return std::unexpected { callFailure(builder.error()) };
+            auto const* type = function.type();
+            auto const* arena = function.types();
+            if (type == nullptr || arena == nullptr)
+                return std::unexpected { harnessFailure("the component store is gone") };
+            auto parameters = std::vector<component::types::TypeId> {};
+            for (auto const& [label, parameter]: type->params)
+                parameters.push_back(parameter);
+            if (auto const built = buildComponentValues(command.componentArgs, *arena, parameters, *builder);
+                !built)
+                return std::unexpected { built.error() };
+            auto const arguments = builder->finish();
+            if (!arguments)
+                return std::unexpected { harnessFailure(arguments.error().message()) };
+            auto results = run.instance.call(function, *arguments);
+            if (!results)
+                return std::unexpected { callFailure(results.error()) };
+            return ComponentResults { .function = function, .values = std::move(*results) };
+        }
+
         [[nodiscard]] Outcome assertReturn(Command const& command)
         {
+            auto const target = instanceNamed(command.action.module);
+            if (!target)
+                return std::unexpected { target.error().message };
+            if (auto const* run = std::get_if<std::shared_ptr<ComponentRun>>(&*target))
+                return assertComponentReturn(command, **run);
+            if (command.expected.size() != command.expectedCount)
+                return std::unexpected { std::format("'{}': a component value expected of a core function",
+                                                     command.action.field) };
             auto const results = perform(command.action);
             if (!results)
                 return std::unexpected { describeFailure(results.error()) };
@@ -582,17 +1174,67 @@ namespace
             });
         }
 
-        FeatureSet _features;
-        SpecEngine _engine;
+        /// assert_return of a component function: each result equal to its expected value
+        /// (canonical::equal(), every NaN equal to every NaN), built against the result's type.
+        [[nodiscard]] Outcome assertComponentReturn(Command const& command, ComponentRun& run) const
+        {
+            auto const& field = command.action.field;
+            if (command.componentExpected.size() != command.expectedCount)
+                return std::unexpected { std::format("'{}': a core pattern expected of a component function",
+                                                     field) };
+            auto const results = performComponent(command, run);
+            if (!results)
+                return std::unexpected { describeFailure(results.error()) };
+            auto const* type = results->function.type();
+            auto const* arena = results->function.types();
+            if (type == nullptr || arena == nullptr)
+                return std::unexpected { std::string { "the component store is gone" } };
+            auto resultTypes = std::vector<component::types::TypeId> {};
+            if (type->result)
+                resultTypes.push_back(*type->result);
+            auto const expected = componentValuesOf(command.componentExpected,
+                                                    *arena,
+                                                    resultTypes,
+                                                    std::make_shared<component::canonical::LiveBytesBudget>(
+                                                        _componentConfig.limits.maxLiveValueBytes));
+            if (!expected)
+                return std::unexpected { std::format("'{}': {}", field, expected.error().message) };
+            auto const& actual = results->values;
+            for (auto const index: std::views::iota(std::size_t { 0 }, actual.rootCount()))
+                if (!component::canonical::equal(expected->root(index), actual.root(index)))
+                    return std::unexpected { std::format(
+                        "'{}': expected {}, got {}",
+                        field,
+                        component::canonical::toText(*arena, expected->root(index)),
+                        component::canonical::toText(*arena, actual.root(index))) };
+            return {};
+        }
+
+        ScriptOptions _options;
         std::unique_ptr<runtime::ICodeExecutor> _executor;
         runtime::HeapMemoryAllocator _allocator;
         runtime::Store _store;
-        std::optional<uint32_t> _current;
-        std::map<std::string, uint32_t, std::less<>> _named;
+        isoline::api::Engine _engine;
+        component::api::EngineCoreModuleLoader _loader;
+        component::api::EngineCoreModuleValidator _validator;
+        isoline::api::HeapMemoryAllocator _componentAllocator;
+        component::api::ComponentConfig _componentConfig;
+        component::api::Linker _linker;
+        /// What a named component instance defines in the linker: an export's name and its module or
+        /// resource type.
+        struct NamedDefinition
+        {
+            std::string name;                                                                ///< The export.
+            std::variant<isoline::api::Module, component::api::HostResourceType> definition; ///< Its value.
+        };
+        /// The named component instances' definitions, by name without its `$`: what the linker holds
+        /// beside the spectest's (nameComponent()).
+        std::map<std::string, std::vector<NamedDefinition>> _namedComponents;
+        std::optional<Target> _current;
+        std::map<std::string, Target, std::less<>> _named;
         std::map<std::string, uint32_t, std::less<>> _registered;
-        std::map<std::string, std::shared_ptr<validate::ValidatedModule const>, std::less<>> _definitions;
+        std::map<std::string, Definition, std::less<>> _definitions;
     };
-
     /// The commands of a script, and the oracle its modules given as text are checked against.
     struct Script
     {
@@ -627,10 +1269,58 @@ namespace
                              .message = std::format("{}:{}: {}", path.string(), error.line, error.message) };
     }
 
-    /// Reads `<name>.wast` and its oracle, which must count its commands alike and whose every entry
-    /// must fit the command it lands on (checkEntries), and marks the commands the oracle skips: they are
-    /// never compiled nor run.
-    [[nodiscard]] std::expected<Script, ScriptError> readWast(std::filesystem::path const& scriptPath)
+    /// The reason of a recorded parity divergence, `0x<offset> sha256:<digest> <reason>`: what follows its
+    /// second space.
+    [[nodiscard]] std::string_view parityReasonOf(std::string_view parity) noexcept
+    {
+        auto const digest = parity.find(' ');
+        auto const reason = digest == std::string_view::npos ? digest : parity.find(' ', digest + 1);
+        return reason == std::string_view::npos ? std::string_view {} : parity.substr(reason + 1);
+    }
+
+    /// Checks a script and its oracle against @p policy. Under SkipReasons, every skip's reason and every
+    /// parity divergence's must be a SkipReasons row of its use. Under AnyReason, whose reasons go unpoliced,
+    /// the script may hold no component: a component suite's file run without its rules (`--suite
+    /// component`) would accept any reason.
+    [[nodiscard]] std::expected<void, std::string> checkReasons(Oracle const& oracle,
+                                                                std::span<Command const> commands,
+                                                                SkipPolicy policy)
+    {
+        if (policy == SkipPolicy::AnyReason)
+        {
+            for (auto const [ordinal, command]: core::views::enumerate(commands))
+                if (isComponentForm(command.source.form))
+                    return std::unexpected { std::format(
+                        "command {} (line {}) is a component, which runs under the component suites' rules "
+                        "only (--suite component)",
+                        ordinal,
+                        command.line) };
+            return {};
+        }
+        for (auto const& [ordinal, entry]: oracle.entries)
+        {
+            if (entry.skip && reasonRowOf(*entry.skip, ReasonUse::Skip) == nullptr)
+                return std::unexpected { std::format(
+                    "command {} (line {}) is skipped for '{}', which is no SkipReasons row of a skip",
+                    ordinal,
+                    entry.line,
+                    *entry.skip) };
+            if (entry.parity && reasonRowOf(parityReasonOf(*entry.parity), ReasonUse::Parity) == nullptr)
+                return std::unexpected { std::format("command {} (line {}) records a parity divergence for "
+                                                     "'{}', which is no SkipReasons row of a "
+                                                     "parity divergence",
+                                                     ordinal,
+                                                     entry.line,
+                                                     parityReasonOf(*entry.parity)) };
+        }
+        return {};
+    }
+
+    /// Reads `<name>.wast` and its oracle, which must count its commands alike, whose every entry must fit
+    /// the command it lands on (checkEntries) and which must hold to @p policy (checkReasons), and
+    /// marks the commands the oracle skips: they are never compiled nor run.
+    [[nodiscard]] std::expected<Script, ScriptError> readWast(std::filesystem::path const& scriptPath,
+                                                              SkipPolicy policy)
     {
         auto const text = readText(scriptPath);
         if (!text)
@@ -646,9 +1336,9 @@ namespace
         auto oracle = parseOracle(*manifest);
         if (!oracle)
             return std::unexpected { parseFailure(oraclePath, oracle.error()) };
-        auto const aligned = checkAlignment(*oracle, commands->size()).and_then([&] {
-            return checkEntries(*oracle, *commands);
-        });
+        auto const aligned = checkAlignment(*oracle, commands->size())
+                                 .and_then([&] { return checkEntries(*oracle, *commands); })
+                                 .and_then([&] { return checkReasons(*oracle, *commands, policy); });
         if (!aligned)
             return std::unexpected { ScriptError {
                 .status = 1,
@@ -695,6 +1385,30 @@ namespace
         return digest;
     }
 
+    /// The canonical form of a module or a component, by the layer of its bytes: binary::canonicalize, or
+    /// component::binary::canonicalizeComponent under every gated feature, as the text is compiled.
+    /// @param bytes A module or a component.
+    /// @param features The core features the decoder accepts.
+    /// @return The canonical bytes, or the decoder's message.
+    [[nodiscard]] std::expected<std::vector<std::byte>, std::string> canonicalOf(
+        std::span<std::byte const> bytes, FeatureSet const& features)
+    {
+        if (component::binary::layerOf(bytes) == component::binary::LayerKind::Component)
+        {
+            auto modules = component::text::P10CoreModules {};
+            return component::binary::canonicalizeComponent(bytes,
+                                                            component::text::everyComponentFeature(),
+                                                            component::ComponentLimits {},
+                                                            modules)
+                .transform_error([](component::binary::DecodeError const& error) {
+                    return component::binary::specMessage(error);
+                });
+        }
+        return binary::canonicalize(bytes, features).transform_error([](binary::DecodeError const& error) {
+            return std::string { binary::specMessage(error) };
+        });
+    }
+
     /// Checks that a module given as text encodes as the oracle's binary does, canonically
     /// (binary::canonicalize): encoding choices aside, the two must mean the same module. Two that do not
     /// decode are compared byte for byte; one that decodes and one that does not differ.
@@ -708,8 +1422,7 @@ namespace
                                                                  std::filesystem::path const& directory,
                                                                  FeatureSet const& features)
     {
-        if (!entry || !entry->wasm
-            || (command.source.form != ModuleForm::Text && command.source.form != ModuleForm::Quote))
+        if (!entry || !entry->wasm || !isTextForm(command.source.form))
             return Parity {};
         auto const ours = moduleBytesOf(command.source);
         if (!ours)
@@ -717,16 +1430,15 @@ namespace
         auto const theirs = readFile(directory / *entry->wasm);
         if (!theirs)
             return std::unexpected { theirs.error().message };
-        auto const ourCanonical = binary::canonicalize(*ours, features);
-        auto const theirCanonical = binary::canonicalize(*theirs, features);
+        auto const ourCanonical = canonicalOf(*ours, features);
+        auto const theirCanonical = canonicalOf(*theirs, features);
         auto const& left = ourCanonical ? *ourCanonical : *ours;
         auto parity = Parity { .kind = ParityKind::Differs, .digest = digestOf(left) };
         if (ourCanonical.has_value() != theirCanonical.has_value())
         {
-            parity.difference = std::format(
-                "encoding differs from the oracle: {} does not decode ({})",
-                ourCanonical ? "the oracle's" : "Isoline's",
-                binary::specMessage(ourCanonical ? theirCanonical.error() : ourCanonical.error()));
+            parity.difference = std::format("encoding differs from the oracle: {} does not decode ({})",
+                                            ourCanonical ? "the oracle's" : "Isoline's",
+                                            ourCanonical ? theirCanonical.error() : ourCanonical.error());
             return parity;
         }
         auto const& right = theirCanonical ? *theirCanonical : *theirs;
@@ -807,7 +1519,7 @@ namespace
     [[nodiscard]] std::expected<void, std::string> checkDivergence(Command const& command,
                                                                    std::string_view message)
     {
-        auto const compiled = text::compileText(command.source.text, text::TextLimits {});
+        auto const compiled = compileSource(command.source);
         if (compiled)
             return std::unexpected { std::format(
                 "expected the recorded divergence '{}', but the text compiles", message) };
@@ -824,24 +1536,24 @@ namespace
     /// Runs the script in @p directory: `<name>.wast` against `<name>.oracle`.
     /// @param directory The directory of one imported .wast file.
     /// @param expectedSkips How many of its commands are skipped.
-    /// @param options The features the decoder and the validator accept, and the engine the script runs on.
+    /// @param options The features the decoder and the validator accept, the engine and the suite's rules.
     /// @return 0 when every command passed and exactly @p expectedSkips were skipped, 1 when not or when
     ///         the oracle does not describe the script, and 2 when a file cannot be read.
     [[nodiscard]] int runDirectory(std::filesystem::path directory,
                                    std::size_t expectedSkips,
-                                   RunOptions const& options)
+                                   ScriptOptions const& options)
     {
         if (!directory.has_filename())
             directory = directory.parent_path();
         auto const scriptPath = directory / (directory.filename().string() + ".wast");
-        auto const script = readWast(scriptPath);
+        auto const script = readWast(scriptPath, options.suite.skips);
         if (!script)
         {
             (script.error().status == 2 ? std::cerr : std::cout) << script.error().message << '\n';
             return script.error().status;
         }
 
-        auto runner = Runner { options.features, options.engine };
+        auto runner = Runner { options };
         auto counts = std::array<std::size_t, 3> {};
         auto const location = scriptPath.string();
         for (auto const [ordinal, command]: core::views::enumerate(script->commands))
@@ -851,7 +1563,7 @@ namespace
             auto const parity =
                 command.kind == CommandKind::Skip
                     ? std::expected<void, std::string> {}
-                    : holdToRecord(checkParity(command, oracleEntry, directory, options.features),
+                    : holdToRecord(checkParity(command, oracleEntry, directory, options.run.features),
                                    oracleEntry);
             if (!parity)
                 std::cout << std::format("{}:{}: {}\n", location, command.line, parity.error());
@@ -892,6 +1604,112 @@ namespace
             return std::nullopt;
         return count;
     }
+
+    /// Reads an option's value into the options, or says why it names nothing.
+    using OptionReader = std::expected<void, std::string> (*)(ScriptOptions& options, std::string_view value);
+
+    /// One of the runner's own options: its flag, what reads its value, and its value for the usage line.
+    /// Each is optional; the core options are parseOptions()'s.
+    struct OptionRow
+    {
+        std::string_view flag;  ///< `--suite` and its siblings.
+        OptionReader read;      ///< What reads its value.
+        std::string_view usage; ///< Its value, for the usage line.
+    };
+
+    /// The row of @p rows whose `name` is @p name, or nullptr.
+    template <typename Row, std::size_t Count>
+    [[nodiscard]] constexpr Row const* rowNamed(std::array<Row, Count> const& rows,
+                                                std::string_view name) noexcept
+    {
+        auto const found = std::ranges::find(rows, name, &Row::name);
+        return found == rows.end() ? nullptr : &*found;
+    }
+
+    /// The gated features a `--component-features` value names: `none`, or feature names (wasm-tools'
+    /// `--features` spellings) joined by commas.
+    [[nodiscard]] std::expected<component::ComponentFeatureSet, std::string> componentFeaturesNamed(
+        std::string_view value)
+    {
+        auto features = component::ComponentFeatureSet::defaults();
+        if (value == "none")
+            return features;
+        for (auto const name: std::views::split(value, ','))
+        {
+            auto const text = std::string_view { name.begin(), name.end() };
+            auto const row = std::ranges::find(
+                component::ComponentFeatureTable, text, &component::ComponentFeatureRow::name);
+            if (row == component::ComponentFeatureTable.end())
+                return std::unexpected { std::format("no component feature named '{}'", text) };
+            features = features.with(row->feature);
+        }
+        return features;
+    }
+
+    /// The runner's own options. Adding one is adding a row.
+    constexpr auto Options = std::to_array<OptionRow>({
+        { .flag = "--suite",
+          .read = [](ScriptOptions& options, std::string_view value) -> std::expected<void, std::string> {
+              auto const* const row = rowNamed(Suites, value);
+              if (row == nullptr)
+                  return std::unexpected { std::format("no suite named '{}'", value) };
+              options.suite = *row;
+              return {};
+          },
+          .usage = "<core|component|wasm-tools>" },
+        { .flag = "--component-features",
+          .read = [](ScriptOptions& options, std::string_view value) -> std::expected<void, std::string> {
+              return componentFeaturesNamed(value).transform(
+                  [&](component::ComponentFeatureSet features) { options.componentFeatures = features; });
+          },
+          .usage = "<none|name,name…>" },
+    });
+
+    /// The options a command line gives after its directory and skip count, as `--flag value` pairs: the
+    /// runner's own (Options), each at most once, and the core ones, which parseOptions() reads.
+    /// @param arguments The pairs.
+    /// @return The options; or why they are none (an unknown or repeated flag, a bad value, a missing one).
+    [[nodiscard]] std::expected<ScriptOptions, std::string> parseScriptOptions(
+        std::span<char const* const> arguments)
+    {
+        if (arguments.size() % 2 != 0)
+            return std::unexpected { std::string { "every option takes one value" } };
+        auto options = ScriptOptions {};
+        auto given = std::array<std::size_t, Options.size()> {};
+        auto core = std::vector<char const*> {};
+        for (auto const index: std::views::iota(std::size_t { 0 }, arguments.size() / 2))
+        {
+            auto const flag = std::string_view { arguments[2 * index] };
+            auto const row = std::ranges::find(Options, flag, &OptionRow::flag);
+            if (row == Options.end())
+            {
+                core.push_back(arguments[2 * index]);
+                core.push_back(arguments[(2 * index) + 1]);
+                continue;
+            }
+            if (++given.at(static_cast<std::size_t>(row - Options.begin())) > 1)
+                return std::unexpected { std::format("{} is given twice", flag) };
+            if (auto const read = row->read(options, arguments[(2 * index) + 1]); !read)
+                return std::unexpected { read.error() };
+        }
+        auto run = parseOptions(core);
+        if (!run)
+            return std::unexpected { run.error() };
+        options.run = *run;
+        return options;
+    }
+
+    /// The command line's usage, every option listed.
+    [[nodiscard]] std::string usage()
+    {
+        auto text = std::string {
+            "usage: isoline_spec_runner <directory> <expected skips> --features <wasm2|wasm3|all>[,-feature…]"
+            " [--engine <reference|interpreter>] [--dispatch <switch|threaded|tailcall>]"
+        };
+        for (auto const& option: Options)
+            text += std::format(" [{} {}]", option.flag, option.usage);
+        return text;
+    }
 } // namespace
 
 } // namespace isoline::spectest
@@ -901,16 +1719,16 @@ int main(int argc, char const* argv[])
     auto const arguments = std::span { argv, static_cast<std::size_t>(argc) };
     auto const expectedSkips =
         arguments.size() >= 3 ? isoline::spectest::parseCount(arguments[2]) : std::nullopt;
-    auto const options = arguments.size() >= 3
-                             ? isoline::spectest::parseOptions(arguments.subspan(3))
-                             : std::expected<isoline::spectest::RunOptions, std::string> { std::unexpected {
-                                   std::string { "a directory and its expected skips are required" } } };
+    auto const options =
+        arguments.size() >= 3
+            ? isoline::spectest::parseScriptOptions(arguments.subspan(3))
+            : std::expected<isoline::spectest::ScriptOptions, std::string> { std::unexpect,
+                                                                             "no directory and skip count" };
     if (!expectedSkips || !options)
     {
         if (!options)
             std::cerr << "isoline_spec_runner: " << options.error() << '\n';
-        std::cerr << "usage: isoline_spec_runner <directory> <expected skips> --features <wasm2|wasm3|all>"
-                     " [--engine <reference|interpreter>] [--dispatch <switch|threaded|tailcall>]\n";
+        std::cerr << isoline::spectest::usage() << '\n';
         return 2;
     }
     try
