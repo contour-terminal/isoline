@@ -12,8 +12,10 @@
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
+#include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/intermediate/MemoryStretches.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
+#include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
 #include <isoline/compiler/intermediate/testing/GuardEdges.hpp>
 
 using isoline::compiler::intermediate::guardFunctionAddress;
@@ -150,8 +152,41 @@ TEST_CASE("Guards.stretchesOfAnEmptyFunction")
     std::pmr::monotonic_buffer_resource memory;
     auto const function = isoline::compiler::intermediate::Function { memory };
     auto const graph = isoline::compiler::intermediate::controlFlowGraphOf(function, memory);
-    std::ignore = isoline::compiler::intermediate::MemoryStretches { function, graph, memory };
+    auto poll = isoline::compiler::intermediate::InterruptionPoll { nullptr };
+    std::ignore = isoline::compiler::intermediate::MemoryStretches { function, graph, poll, memory };
     CHECK(graph.blockCount() == 0);
+}
+
+TEST_CASE("Guards.stretchesStopAtTheirPoll")
+{
+    // The stretches' walk takes a step of its poll per instruction: stopped, it ends where it is, the blocks
+    // after unreached; not stopped, it reaches them.
+    using isoline::compiler::intermediate::Type;
+    std::pmr::monotonic_buffer_resource memory;
+    auto function = isoline::compiler::intermediate::Function { memory };
+    auto builder = isoline::compiler::intermediate::Builder { function };
+    auto const entry = builder.createBlock();
+    auto const next = builder.createBlock();
+    builder.switchTo(entry);
+    std::ignore = builder.addParameter(entry, Type::I32);
+    std::ignore = builder.emit(isoline::compiler::intermediate::Operation::MemoryBase,
+                               std::array { Type::Pointer },
+                               {},
+                               std::array<uint64_t, 1> { 0 });
+    builder.jump(next, {});
+    builder.switchTo(next);
+    builder.ret({});
+    auto const graph = isoline::compiler::intermediate::controlFlowGraphOf(function, memory);
+    auto running = isoline::compiler::intermediate::InterruptionPoll { nullptr };
+    auto const reached =
+        isoline::compiler::intermediate::MemoryStretches { function, graph, running, memory };
+    CHECK(reached.entryOf(next) != isoline::compiler::intermediate::UnreachedStretch);
+    auto const stopping = isoline::compiler::intermediate::testing::StoppingInterruption { 0, 1 };
+    auto stopped = isoline::compiler::intermediate::InterruptionPoll { &stopping };
+    auto const partial =
+        isoline::compiler::intermediate::MemoryStretches { function, graph, stopped, memory };
+    CHECK(stopped.control() == isoline::compiler::intermediate::WalkControl::Stop);
+    CHECK(partial.entryOf(next) == isoline::compiler::intermediate::UnreachedStretch);
 }
 
 TEST_CASE("Guards.rootGuardOfANonGuardIsItself")

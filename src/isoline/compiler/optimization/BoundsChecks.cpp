@@ -25,6 +25,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <limits>
 #include <memory_resource>
 #include <optional>
@@ -33,9 +34,12 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/compiler/CancellationPoll.hpp>
+#include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
+#include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/intermediate/MemoryStretches.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/optimization/PassTable.hpp>
@@ -96,7 +100,9 @@ namespace
             _graph { intermediate::controlFlowGraphOf(function, context.memory) },
             _tree { _graph, context.memory },
             _definitions { definitionsOf(function, context.memory) },
-            _stretches { function, _graph, context.memory },
+            _interruption { context.cancellation },
+            _walkPoll { &_interruption },
+            _stretches { function, _graph, _walkPoll, context.memory },
             _heads(function.valueCount(), Unnumbered, &context.memory),
             _facts(&context.memory),
             _undo(&context.memory),
@@ -107,6 +113,10 @@ namespace
 
         [[nodiscard]] PassOutcome run()
         {
+            // The stretches' walk polls the cancellation as it goes; stopped, they are incomplete.
+            if (_walkPoll.control() == intermediate::WalkControl::Stop)
+                return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled,
+                                                        .function = _context.codeIndex } };
             if (auto walked = walk(); !walked)
                 return walked;
             if (!_substitution.isEmpty())
@@ -301,6 +311,9 @@ namespace
         intermediate::ControlFlowGraph _graph;
         intermediate::DominatorTree _tree;
         std::pmr::vector<uint32_t> _definitions;
+        CancellationInterruption
+            _interruption; ///< The compile's cancellation, as the stretches' walk asks it.
+        intermediate::InterruptionPoll _walkPoll; ///< The stretches' walk's poll of it.
         intermediate::MemoryStretches _stretches; ///< The stretches no memory motion interrupts.
         std::pmr::vector<uint32_t> _heads; ///< Per value, its newest fact as an index; Unnumbered if none.
         std::pmr::vector<Fact> _facts;     ///< Every fact recorded, in order; at most one per check.
@@ -468,19 +481,36 @@ namespace
         CancellationPoll _cancellation;
     };
 
-    /// Whether @p function has a checkMemory: none, and the pass has nothing to do.
-    [[nodiscard]] bool hasMemoryCheck(intermediate::Function const& function) noexcept
+    /// Whether a function has a checkMemory.
+    enum class MemoryChecks : uint8_t
     {
+        None, ///< It has none: the pass has nothing to do.
+        Some, ///< It has one at least.
+    };
+
+    /// Whether @p function has a checkMemory, a step of the cancellation's poll per instruction looked at.
+    /// @return It; or Cancelled.
+    [[nodiscard]] std::expected<MemoryChecks, CompileError> memoryChecksOf(
+        intermediate::Function const& function, PassContext const& context) noexcept
+    {
+        auto cancellation = CancellationPoll { context };
         for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+        {
+            if (auto stepped = cancellation.step(1); !stepped)
+                return std::unexpected { stepped.error() };
             if (function.instruction(index).operation == Operation::CheckMemory)
-                return true;
-        return false;
+                return MemoryChecks::Some;
+        }
+        return MemoryChecks::None;
     }
 } // namespace
 
 PassOutcome eliminateBoundsChecks(intermediate::Function& function, PassContext& context)
 {
-    if (!hasMemoryCheck(function))
+    auto const checks = memoryChecksOf(function, context);
+    if (!checks)
+        return std::unexpected { checks.error() };
+    if (*checks == MemoryChecks::None)
         return {};
     if (auto widened = Widening { function, context }.run(); !widened)
         return widened;

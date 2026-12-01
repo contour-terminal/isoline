@@ -21,6 +21,7 @@
 
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
+#include <isoline/compiler/intermediate/Interruption.hpp>
 
 namespace isoline::compiler::intermediate
 {
@@ -37,12 +38,16 @@ inline constexpr auto UnreachedStretch = std::numeric_limits<Stretch>::max();
 class MemoryStretches
 {
   public:
-    /// The stretches of @p function, whose control-flow graph is @p graph.
+    /// The stretches of @p function, whose control-flow graph is @p graph, a step of @p poll per instruction
+    /// walked. Stopped by it, the walk ends where it is, its entries incomplete: the caller asks @p poll and
+    /// discards them.
     /// @param function A function whose terminators are well-formed.
     /// @param graph Its control-flow graph; need not outlive this.
+    /// @param poll What the walk asks whether to go on.
     /// @param memory What this allocates from.
     MemoryStretches(Function const& function,
                     ControlFlowGraph const& graph,
+                    InterruptionPoll& poll,
                     std::pmr::memory_resource& memory);
 
     /// The stretch @p block's entry is in; UnreachedStretch when no path reaches it.

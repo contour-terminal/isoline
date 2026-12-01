@@ -7,6 +7,7 @@
 #include <vector>
 
 #include <isoline/compiler/intermediate/Guards.hpp>
+#include <isoline/compiler/intermediate/Interruption.hpp>
 
 namespace isoline::compiler::intermediate
 {
@@ -20,6 +21,7 @@ Stretch MemoryStretches::after(Function const& function, uint32_t index, Stretch
 
 MemoryStretches::MemoryStretches(Function const& function,
                                  ControlFlowGraph const& graph,
+                                 InterruptionPoll& poll,
                                  std::pmr::memory_resource& memory):
     _entries(function.blockCount(), UnreachedStretch, &memory)
 {
@@ -34,7 +36,11 @@ MemoryStretches::MemoryStretches(Function const& function,
         worklist.pop_back();
         auto exit = _entries[std::to_underlying(block)];
         for (auto const index: function.block(block).instructions)
+        {
+            if (poll.take(1) == WalkControl::Stop)
+                return;
             exit = after(function, index, exit);
+        }
         for (auto const successor: graph.successors(block))
         {
             auto& entry = _entries[std::to_underlying(successor)];

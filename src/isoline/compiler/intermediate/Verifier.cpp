@@ -993,13 +993,16 @@ namespace
         {
             auto const hasGuard = std::ranges::any_of(
                 std::views::iota(uint32_t { 0 }, _function.instructionCount()), [this](uint32_t index) {
-                    return guardRowOf(_function.instruction(index).operation).has_value();
+                    return _poll.take(1) == WalkControl::Stop
+                           || guardRowOf(_function.instruction(index).operation).has_value();
                 });
-            if (!hasGuard)
-                return {}; // no guard, so no use of a guarded pointer either (checkGuardedUse())
+            if (!hasGuard || _poll.control() == WalkControl::Stop)
+                return {}; // no guard, so no use of a guarded pointer either (checkGuardedUse()); or stopped
             auto& memory = _function.memory();
             auto const graph = controlFlowGraphOf(_function, memory);
-            auto const stretches = MemoryStretches { _function, graph, memory };
+            auto const stretches = MemoryStretches { _function, graph, _poll, memory };
+            if (_poll.control() == WalkControl::Stop)
+                return {};
             auto const bases = baseMemoriesOf();
             auto at = std::pmr::vector<Stretch>(_function.instructionCount(), UnreachedStretch, &memory);
             for (auto const block: blocksOf(_function))

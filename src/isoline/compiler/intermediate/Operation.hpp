@@ -348,12 +348,13 @@ namespace detail
     inline constexpr auto IndexMaximum = uint64_t { std::numeric_limits<uint32_t>::max() };
 } // namespace detail
 
-/// Every immediate field, in ImmediateField order.
 /// The most bytes one check covers past its address (ImmediateField::Span): what bounds-check elimination
 /// widens a check to at most, past every access's own width. A bound on the displacements its accesses then
 /// take, well within a 32-bit displacement and every memory's guard arithmetic.
 inline constexpr auto MaximumCheckSpan = uint64_t { 4'096 };
 
+/// Every immediate field, in ImmediateField order: its name in the Printer's text, and the values it may
+/// hold (ImmediateValues), each checked by the verifier.
 inline constexpr auto ImmediateFieldTable = std::to_array<ImmediateFieldRow>({
     { .field = ImmediateField::Value,
       .name = "value",
