@@ -474,6 +474,8 @@ namespace
 
 std::expected<Memory, DefineError> Store::defineMemory(MemoryType const& type) noexcept
 {
+    // The memory functions below reach a memory's bytes as a span, which a shared memory has none of (D5).
+    ISOLINE_PRECONDITION(type.sharing == binary::Sharing::Unshared);
     if (!hasValidPageSize(type))
         return std::unexpected { DefineError { InvalidType { .reason = InvalidTypeReason::PageSize } } };
     // A module's own memory's path: the same charges and refusals, each before anything is allocated.
@@ -520,7 +522,7 @@ std::expected<MemorySize, MemoryAccessError> Store::memorySize(Memory const& mem
     if (!memory.isOf(*_id))
         return std::unexpected { MemoryAccessError::ForeignHandle };
     auto const& instance = _runtime.memory(memory.address());
-    auto const bytes = static_cast<uint64_t>(instance.bytes().size());
+    auto const bytes = instance.sizeBytes();
     return MemorySize { .pages = bytes / binary::pageSize(instance.type), .bytes = bytes };
 }
 
@@ -530,7 +532,7 @@ std::expected<MemoryType, MemoryAccessError> Store::memoryType(Memory const& mem
         return std::unexpected { MemoryAccessError::ForeignHandle };
     auto const& instance = _runtime.memory(memory.address());
     auto type = instance.type;
-    type.limits.min = static_cast<uint64_t>(instance.bytes().size()) / binary::pageSize(instance.type);
+    type.limits.min = instance.sizeBytes() / binary::pageSize(instance.type);
     return type;
 }
 

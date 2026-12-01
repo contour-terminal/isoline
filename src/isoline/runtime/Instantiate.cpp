@@ -76,11 +76,11 @@ namespace
     [[nodiscard]] bool memoryMatches(MemoryInstance const& memory,
                                      binary::MemoryType const& required) noexcept
     {
-        auto const current = binary::MemoryType { .limits = currentLimits(memory.bytes().size()
-                                                                              / binary::pageSize(memory.type),
-                                                                          memory.type.limits),
-                                                  .pageSizeLog2 = memory.type.pageSizeLog2,
-                                                  .sharing = memory.type.sharing };
+        auto const current =
+            binary::MemoryType { .limits = currentLimits(memory.sizeBytes() / binary::pageSize(memory.type),
+                                                         memory.type.limits),
+                                 .pageSizeLog2 = memory.type.pageSizeLog2,
+                                 .sharing = memory.type.sharing };
         return validate::memoryTypeMatches(current, required);
     }
 
@@ -544,6 +544,25 @@ namespace
             return {};
         }
 
+        /// Copies an active data segment's @p source into shared @p memory from @p offset on, in relaxed
+        /// steps, as memory.init does there (copySegmentToShared()); its bounds checked against one load of
+        /// the length, as instantiation's bounds checks are atomic.
+        // uncovered-begin(shared-data-segment)
+        [[nodiscard]] std::expected<void, Trap> copyToShared(SharedLinearMemory& memory,
+                                                             std::span<std::byte const> source,
+                                                             uint64_t offset)
+        {
+            return copySegmentToShared(source,
+                                       0,
+                                       source.size(),
+                                       memory.base(),
+                                       memory.sizeBytes(),
+                                       offset,
+                                       TrapCode::OutOfBoundsMemoryAccess,
+                                       granulePoll());
+        }
+        // uncovered-end(shared-data-segment)
+
         /// Copies each active data segment into its memory, as memory.init then data.drop. Traps at
         /// the first segment out of the memory's bounds.
         [[nodiscard]] Step initializeMemories()
@@ -555,15 +574,18 @@ namespace
                     continue;
                 auto const offset = evaluate(segment.offset);
                 auto const source = std::span<std::byte const> { segment.bytes };
-                auto const bytes = _store.memory(instance().memories[segment.memory]).bytes();
-                if (auto const copied = copySegment(source,
-                                                    0,
-                                                    source.size(),
-                                                    bytes,
-                                                    addressOf(offset),
-                                                    TrapCode::OutOfBoundsMemoryAccess,
-                                                    granulePoll());
-                    !copied)
+                auto& memory = _store.memory(instance().memories[segment.memory]);
+                // A shared memory's bytes may be read by another agent meanwhile (D5): relaxed steps.
+                auto const copied = memory.shared() != nullptr
+                                        ? copyToShared(*memory.shared(), source, addressOf(offset))
+                                        : copySegment(source,
+                                                      0,
+                                                      source.size(),
+                                                      memory.bytes(),
+                                                      addressOf(offset),
+                                                      TrapCode::OutOfBoundsMemoryAccess,
+                                                      granulePoll());
+                if (!copied)
                     return std::unexpected { copied.error() };
                 instance().data[index].reset();
             }

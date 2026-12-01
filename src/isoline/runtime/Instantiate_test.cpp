@@ -499,6 +499,25 @@ TEST_CASE("Instantiate.memoryLimitsSubtyping")
     }
 }
 
+TEST_CASE("Instantiate.unsharedImportRefusesASharedMemory")
+{
+    // A module importing an unshared memory, given a shared one of the same store: refused by the link, which
+    // reads the shared memory's size without its bytes (a shared memory has no span; bytes() would end the
+    // process).
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto executor = StubExecutor {};
+    auto builder = ModuleBuilder {};
+    builder.importMemory("m", "mem", atLeast(1));
+    auto const module = moduleOf(builder);
+    auto const shared =
+        store.addMemory(MemoryType { .limits = between(1, 2), .sharing = isoline::binary::Sharing::Shared });
+    REQUIRE(shared.has_value());
+    auto const imports = std::vector { ExternValue { .kind = ExternKind::Memory, .address = *shared } };
+    CHECK(errorOf(instantiate(store, executor, module, imports))
+          == InstantiationError { LinkError { LinkErrorCode::IncompatibleImportType, 0 } });
+}
+
 TEST_CASE("Instantiate.tableAndGlobalImports")
 {
     auto allocator = HeapMemoryAllocator {};

@@ -172,4 +172,71 @@ class HeapMemoryAllocator final: public IMemoryAllocator
         MemoryRequest const& request) noexcept override;
 };
 
+/// A shared memory's address space (SharedLinearMemory): reserved once, at its largest, and committed from
+/// its start as the memory grows. Its base never moves, so every agent of every store may keep it.
+class ISharedMemoryReservation
+{
+  public:
+    virtual ~ISharedMemoryReservation() = default;
+
+    /// The first byte of the reservation; the same for its whole life.
+    /// @return The base.
+    [[nodiscard]] virtual std::byte* base() const noexcept = 0;
+
+    /// How many bytes it reserves from base(): what it was reserved with, or more. Past what is committed,
+    /// they are inaccessible: an access there faults rather than reaching other memory.
+    /// @return The reserved bytes.
+    [[nodiscard]] virtual uint64_t reservedBytes() const noexcept = 0;
+
+    /// Makes the first @p bytes readable and writable, those not committed before zeroed; the committed
+    /// bytes before them keep their contents, and the base stays where it is. Called with a growing count,
+    /// under its memory's lock, before the memory publishes its new length.
+    /// @param bytes How many bytes from base() are to be committed, at most reservedBytes() (checked by
+    ///              the caller).
+    /// @return Nothing; or, nothing committed past what was, HostMemory when the host has no memory for it,
+    ///         or Embedder when the embedder declines it.
+    [[nodiscard]] virtual std::expected<void, Refusal> commit(uint64_t bytes) noexcept = 0;
+};
+
+/// Reserves the address space of shared memories: the seam an embedder provides it through, and a test a
+/// host's limits (a FreeBSD-like address-space cap, a reservation that fails, a commit held on a latch).
+/// Unlike an IMemoryAllocator's memory, a reservation never moves: shared memories are reached by several
+/// agents at once, so none could follow a move.
+class ISharedMemoryAllocator
+{
+  public:
+    virtual ~ISharedMemoryAllocator() = default;
+
+    /// The most address space one reservation may take: the host's cap (RLIMIT_AS, a 32-bit address space),
+    /// which clamps a shared memory's maximum (D4, MaximumClamp::Reservable).
+    /// @return The reservable bytes; the largest uint64_t where the host sets no cap.
+    [[nodiscard]] virtual uint64_t reservableBytes() const noexcept = 0;
+
+    /// Reserves @p bytes of address space, nothing of it committed.
+    /// @param bytes How many bytes, at most reservableBytes().
+    /// @return The reservation, of at least @p bytes and never null (checked); or HostMemory when the host
+    ///         cannot reserve them, or Embedder when the embedder declines.
+    [[nodiscard]] virtual std::expected<std::unique_ptr<ISharedMemoryReservation>, Refusal> reserve(
+        uint64_t bytes) noexcept = 0;
+};
+
+/// The default shared memory allocator: address space from the operating system, reserved inaccessible
+/// (mmap with PROT_NONE, VirtualAlloc with MEM_RESERVE) and committed in whole host pages as a memory grows
+/// (mprotect, MEM_COMMIT), zeroed by the system. Stateless, so one instance serves every store.
+class ReservedSharedMemoryAllocator final: public ISharedMemoryAllocator
+{
+  public:
+    /// @copydoc ISharedMemoryAllocator::reservableBytes
+    [[nodiscard]] uint64_t reservableBytes() const noexcept override;
+
+    /// @copydoc ISharedMemoryAllocator::reserve
+    [[nodiscard]] std::expected<std::unique_ptr<ISharedMemoryReservation>, Refusal> reserve(
+        uint64_t bytes) noexcept override;
+};
+
+/// The process's ReservedSharedMemoryAllocator: what a store reserves its shared memories through unless
+/// its StoreServices name another. It holds no state, so sharing it couples nothing.
+/// @return The allocator.
+[[nodiscard]] ISharedMemoryAllocator& reservedSharedMemoryAllocator() noexcept;
+
 } // namespace isoline::runtime

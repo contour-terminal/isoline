@@ -427,10 +427,10 @@ TEST_CASE("ScriptRunner.harnessExceptionsCrossThePromise", "[threading]")
     CHECK(unknown.output == "script.wast:2: the thread ended: an exception of an unknown type\n");
 }
 
-TEST_CASE("ScriptRunner.importsFromASharedModuleNeedTask7", "[threading]")
+TEST_CASE("ScriptRunner.importsFromASharedModuleNeedTask10", "[threading]")
 {
     // A thread's import from a module another agent shares names the task that brings shared memories to the
-    // stores, whatever it imports.
+    // API (cross-store imports), whatever it imports.
     auto const ran = run("(module $M)\n"
                          "(thread $T (shared (module $M))\n"
                          "  (register \"m\" $M)\n"
@@ -441,8 +441,8 @@ TEST_CASE("ScriptRunner.importsFromASharedModuleNeedTask7", "[threading]")
     constexpr auto F = Verdict::Failed;
     CHECK(ran.verdicts == std::vector { P, P, P, F, P });
     CHECK(ran.output
-          == "script.wast:4: importing 'f' from another agent's store needs the shared-memory "
-             "runtime (P21 Task 7)\n");
+          == "script.wast:4: importing 'f' from another agent's store needs the API's shared "
+             "memories (P21 Task 10)\n");
 }
 
 namespace
