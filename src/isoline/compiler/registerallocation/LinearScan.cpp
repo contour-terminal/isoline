@@ -1577,6 +1577,7 @@ namespace
                  Placements const& placements,
                  BlockOrder const& order,
                  CancellationPoll& poll,
+                 ScanWork* work,
                  std::pmr::memory_resource& memory):
             _function { function },
             _facts { facts },
@@ -1584,6 +1585,7 @@ namespace
             _placements { placements },
             _order { order },
             _poll { poll },
+            _work { work },
             _memory { memory },
             _moves { &memory }
         {
@@ -1653,7 +1655,12 @@ namespace
                     auto const& before = parts[index - 1];
                     auto const& after = parts[index];
                     auto const handover = handoverOf(reg, copied, before, after);
-                    if (handover && !refillsItsSlot(reg, copied, parts, index))
+                    if (!handover)
+                        continue;
+                    auto const refills = refillsItsSlot(reg, copied, parts, index);
+                    if (!refills)
+                        return std::unexpected { refills.error() };
+                    if (!*refills)
                         add(handover->gap,
                             handover->phase,
                             _placements.locationOf(before),
@@ -1684,9 +1691,7 @@ namespace
             auto const atRead = _layout.isInstruction(boundary);
             auto const gap = atRead ? boundary - 1 : boundary;
             // That store runs after the gap's splits and copies out, which may write the register.
-            auto const isCopiedOut =
-                !atRead
-                && std::ranges::any_of(copied, [&](FixedCopy const& copy) { return copy.gap == gap; });
+            auto const isCopiedOut = !atRead && std::ranges::binary_search(copied, gap, {}, &FixedCopy::gap);
             if (before.to != boundary || !(atRead || _layout.isGap(boundary))
                 || !isLiveAt(_facts, reg, boundary - 1) || !isLiveAt(_facts, reg, boundary) || isCopiedOut)
                 return std::nullopt;
@@ -1696,12 +1701,16 @@ namespace
         /// Whether the store of @p reg from its register child parts[@p index − 1] into its slot child
         /// parts[@p index] would write what the slot holds already: the child before the register one was in
         /// the same slot and was reloaded from it in the same block (a window around a use, typically), and
-        /// nothing from that reload up to the store writes the value. The slot is the value's alone over its
-        /// lifetime (Placements), so it still holds the value.
-        [[nodiscard]] bool refillsItsSlot(uint32_t reg,
-                                          std::span<FixedCopy const> copied,
-                                          std::span<Child const> parts,
-                                          std::size_t index) const
+        /// nothing from that reload up to the store writes the value: no use that writes it, and no copy out
+        /// of a fixed register (in @p copied), which a fixed definition writes it with. The slot is the
+        /// value's alone over its lifetime (Placements), so it still holds the value. Only the uses and
+        /// copies in between are looked at, each counted on the poll: the children's spans are disjoint, so a
+        /// register's walks look at each of them about once.
+        /// @return Whether the store is left out; or Cancelled.
+        [[nodiscard]] std::expected<bool, CompileError> refillsItsSlot(uint32_t reg,
+                                                                       std::span<FixedCopy const> copied,
+                                                                       std::span<Child const> parts,
+                                                                       std::size_t index)
         {
             if (index < 2)
                 return false;
@@ -1714,10 +1723,20 @@ namespace
             if (_layout.slotOf(held.from) != _layout.slotOf(after.from))
                 return false;
             auto const uses = _facts.uses.of(reg);
-            auto const first = std::ranges::lower_bound(uses, held.from - 1, {}, &UseSite::position);
-            return std::ranges::none_of(first, uses.end(), [&](UseSite const& use) {
-                return use.position <= after.from && use.kind == UseKind::Write;
-            });
+            auto const between =
+                std::ranges::subrange { std::ranges::lower_bound(uses, held.from - 1, {}, &UseSite::position),
+                                        std::ranges::upper_bound(uses, after.from, {}, &UseSite::position) };
+            auto const copiedBetween =
+                std::ranges::subrange { std::ranges::lower_bound(copied, held.from, {}, &FixedCopy::gap),
+                                        std::ranges::upper_bound(copied, after.from, {}, &FixedCopy::gap) };
+            auto const looked = 1 + between.size() + copiedBetween.size();
+            if (_work != nullptr)
+                _work->moveSteps += looked;
+            if (auto polled = _poll.step(looked); !polled)
+                return std::unexpected { polled.error() };
+            return copiedBetween.empty() && std::ranges::none_of(between, [](UseSite const& use) {
+                       return use.kind == UseKind::Write;
+                   });
         }
 
         /// Per laid-out block, the values live into it, its parameters left out: counted by block, then
@@ -1834,6 +1853,7 @@ namespace
         Placements const& _placements;
         BlockOrder const& _order;
         CancellationPoll& _poll;
+        ScanWork* _work; ///< Where the work of leaving out stores is counted, if anywhere.
         std::pmr::memory_resource& _memory;
         std::pmr::vector<GapMove> _moves;
     };
@@ -2031,7 +2051,7 @@ namespace
         auto const scratch = Location::slot(RegisterClass::General, static_cast<uint32_t>(scratchOffset));
 
         enterPhase(work, AllocationPhase::GapMoves);
-        auto moves = GapMoves { function, facts, layout, placements, order, poll, memory }.collect();
+        auto moves = GapMoves { function, facts, layout, placements, order, poll, work, memory }.collect();
         if (!moves)
             return std::unexpected { moves.error() };
         enterPhase(work, AllocationPhase::Sequentialization);

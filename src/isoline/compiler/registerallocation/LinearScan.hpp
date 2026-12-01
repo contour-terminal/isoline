@@ -106,7 +106,8 @@ enum class AllocationPhase : uint8_t
 /// (Hostile.cancelsAfterTheScanPromptly).
 struct ScanWork
 {
-    uint64_t steps = 0; ///< Children taken off the queue, live ranges visited, and holders ranked.
+    uint64_t steps = 0;     ///< Children taken off the queue, live ranges visited, and holders ranked.
+    uint64_t moveSteps = 0; ///< The uses and fixed copies the gap moves looked at to leave out a store.
     AllocationPhase phase = AllocationPhase::BeforeScan; ///< The phase it entered last.
 };
 

@@ -1888,23 +1888,95 @@ TEST_CASE("LinearScan.keepsPhysicalRegistersFromEntryToRead")
     CHECK(std::ranges::any_of(moves, [](Move const& move) { return move.to.kind == LocationKind::Slot; }));
 }
 
+namespace
+{
+
+/// A value that calls evict at once, then read between each two of @p reads calls: each read reloads it, and
+/// going back to its slot after it asks whether the slot still holds it.
+Build readsBetweenCalls(uint32_t reads)
+{
+    return [=](Builder& b) {
+        auto& f = b.function();
+        auto const block = f.createBlock(Hotness::Normal);
+        auto const value = b.general();
+        b.constant(block, value, 5);
+        for ([[maybe_unused]] auto const read: std::views::iota(0U, reads))
+        {
+            b.call(block);
+            auto const sum = b.general();
+            b.add(block, sum, value, value);
+            b.store(block, sum);
+        }
+        b.ret(block, value);
+    };
+}
+
+/// The work the gap moves of an allocation of @p build do to leave out stores.
+uint64_t moveWorkOf(Build const& build)
+{
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto function = MachineFunction { memory };
+    auto builder = Builder { function };
+    build(builder);
+    auto work = ScanWork {};
+    auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
+    auto const frame = LinearScanAllocator { CompileLimits {}, work }.allocate(
+        function, FakeTarget {}, 64, neverInterrupted, *allocationArena);
+    REQUIRE(frame.has_value());
+    return work.moveSteps;
+}
+
+} // namespace
+
+TEST_CASE("LinearScan.slotRefillsAreLinearInTheReads")
+{
+    // Counted rather than timed: whether a value's slot still holds it after a read looks only at the uses
+    // and fixed copies between its reload and its return to the slot, so four times the reads are about four
+    // times the work, not sixteen.
+    auto const quarter = moveWorkOf(readsBetweenCalls(1'000));
+    auto const full = moveWorkOf(readsBetweenCalls(4'000));
+    CHECK(quarter >= 1'000); // each read's return to the slot is looked at
+    INFO("1'000: " << quarter << " steps, 4'000: " << full << " steps");
+    CHECK(full < quarter * 5);
+}
+
+TEST_CASE("LinearScan.slotRefillsOfManyReadsAreQuick", "[.perf]")
+{
+    // A value evicted early and read 100'000 times later: well under a second.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto const started = std::chrono::steady_clock::now();
+    auto const allocation = allocateBuilt(readsBetweenCalls(100'000), FakeTarget {}, 64, memory);
+    auto const elapsed = std::chrono::steady_clock::now() - started;
+    REQUIRE(allocation.frame.has_value());
+    INFO(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() << " ms");
+    CHECK(elapsed < std::chrono::milliseconds { 1'000 });
+}
+
 TEST_CASE("LinearScan.storesAValueToItsSlotOnlyWhenItChanged")
 {
     // A value live across calls, which clobber every register, waits in its slot and is reloaded around each
     // use: stored once, after its definition. Going back to the slot after a use writes what the slot holds
-    // already, so it is not stored again; nor across a block entry, nor after a tied operand rewrote it (each
-    // a store more), and the assignment checker sees the slot hold the value wherever it is read from it.
+    // already, so it is not stored again; nor across a block entry, nor after a tied operand or a definition
+    // fixed to a register rewrote it (each a store more), and the assignment checker sees the slot hold the
+    // value wherever it is read from it.
+    enum class Rewrite : uint8_t
+    {
+        None,  ///< Nothing rewrites the value.
+        Tied,  ///< A tied add rewrites it after its second use.
+        Fixed, ///< A division, its result fixed to g0, rewrites it after its second use.
+    };
     struct Row
     {
         std::string_view name;
-        bool rewrites; ///< Whether a tied add rewrites the value after its second use.
-        bool jumps;    ///< Whether a block boundary lies between its second use and the next call.
+        Rewrite rewrite;
+        bool jumps; ///< Whether a block boundary lies between its second use and the next call.
         std::ptrdiff_t stores;
     };
     auto const rows = std::to_array<Row>({
-        { "used between calls", false, false, 1 },
-        { "rewritten in place", true, false, 2 },
-        { "reloaded in another block", false, true, 2 },
+        { "used between calls", Rewrite::None, false, 1 },
+        { "rewritten in place", Rewrite::Tied, false, 2 },
+        { "rewritten by a fixed definition", Rewrite::Fixed, false, 2 },
+        { "reloaded in another block", Rewrite::None, true, 2 },
     });
     for (auto const& row: rows)
     {
@@ -1922,8 +1994,10 @@ TEST_CASE("LinearScan.storesAValueToItsSlotOnlyWhenItChanged")
                     auto const sum = b.general();
                     b.add(block, sum, value, value);
                     b.store(block, sum);
-                    if (round == 1 && row.rewrites)
+                    if (round == 1 && row.rewrite == Rewrite::Tied)
                         b.append(block, FakeOpcode::AddTied, { useDef(f, value), use(f, value) });
+                    if (round == 1 && row.rewrite == Rewrite::Fixed)
+                        b.append(block, FakeOpcode::Divide, { def(f, value), use(f, value), use(f, value) });
                     if (round == 1 && row.jumps)
                     {
                         auto const next = f.createBlock(Hotness::Normal);
@@ -1944,6 +2018,42 @@ TEST_CASE("LinearScan.storesAValueToItsSlotOnlyWhenItChanged")
         });
         CHECK(stores == row.stores);
     }
+}
+
+TEST_CASE("LinearScan.storesAValueAFixedDefinitionRewrote")
+{
+    // A value waits in its slot past two fixed arguments that take both registers, is reloaded before its
+    // read and kept in a register up to a call, read once more after a division whose result is fixed to g0
+    // rewrote it in between: going back to the slot before the call must store it, though no use in between
+    // writes it (the fixed definition writes it through its copy out of g0). The checker sees the value read
+    // after the call from the slot.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    allocateAndCheck(
+        [&](Builder& b) {
+            auto& f = b.function();
+            auto const block = f.createBlock(Hotness::Normal);
+            auto const value = b.general();
+            b.constant(block, value, 7);
+            auto const first = b.general();
+            auto const second = b.general();
+            b.constant(block, first, 1);
+            b.constant(block, second, 2);
+            b.append(block, FakeOpcode::PassArguments, { use(f, first), use(f, second) });
+            auto const sum = b.general();
+            b.add(block, sum, value, value);
+            b.store(block, sum);
+            b.append(block, FakeOpcode::Divide, { def(f, value), use(f, value), use(f, value) });
+            auto const quotient = b.general();
+            b.add(block, quotient, value, value);
+            b.store(block, quotient);
+            b.call(block);
+            auto const again = b.general();
+            b.add(block, again, value, value);
+            b.store(block, again);
+            b.ret(block, value);
+        },
+        memory,
+        FakeTarget {});
 }
 
 TEST_CASE("LinearScan.readsAnIndirectCallsTargetFromARegister")
