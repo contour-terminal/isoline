@@ -30,6 +30,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
+#include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/validate/ValidationError.hpp>
 
@@ -642,6 +643,11 @@ TEST_CASE("Engine.compiledLoadsAndRuns")
     REQUIRE(loaded->code() != nullptr);
     CHECK(loaded->code()->engine() == ExecutionEngine::Compiled);
     CHECK(loaded->engine() == compiledConfig().identity());
+    // Sealed straight from the compile's code buffer: the module keeps the metadata, not a copy of the code.
+    auto const& compiled =
+        std::static_pointer_cast<isoline::execution::CompiledModuleCode const>(loaded->code())->compiled();
+    CHECK(compiled.code.empty());
+    CHECK(compiled.codeBytes > 0);
     auto allocator = isoline::api::HeapMemoryAllocator {};
     auto store = isoline::api::Store { engine, allocator };
     auto const instance = store.instantiate(*loaded, isoline::api::Imports {});

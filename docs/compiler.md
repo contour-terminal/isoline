@@ -151,7 +151,8 @@ generated functions, the spec suite and a function of 1'000 parameters re-enteri
 again), never under `CompileLimits::artifactBytesFloor` (64 KiB) nor over
 `artifactBytesCeiling` (64 MiB). Past it, the module is refused `ArtifactTooLarge`, naming the function, its
 bytes and its cap; a module's code past what a 32-bit offset addresses is refused naming no function. The cap
-bounds code, not memory: the code buffer draws on the same budget.
+bounds code, not memory: the code buffer draws on the same budget, and the engine seals the code straight from
+it (`compiler::ICodeSealer`), so no copy of the code lies outside the budget or outlives the sealing.
 
 A function allocates its temporaries from an arena of its own (`compiler::FunctionArena`), chunks of 4 KiB
 doubling to 64 KiB over the counting arena, a block of its own past 16 KiB, and a freed small block kept for the

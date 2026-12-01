@@ -112,7 +112,7 @@ compiler/x86_64/Trampoline.cpp | X64Target::emitEntryAdapter | 2 | calls a funct
 execution/CompiledExecutor.cpp | abruptOf | 1 | a throwing interface
 execution/CompiledExecutor.cpp | CompiledExecutor::bindingOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/CompiledExecutor.cpp | CompiledExecutor::enter | 6 | calls a function that may throw
-execution/CompiledModuleCode.cpp | CompiledModuleCode::create | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+execution/CompiledModuleCode.cpp | CompiledModuleCode::create | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/CompiledModuleCode.cpp | CompiledModuleCode::CompiledModuleCode | 1 | a throwing interface
 execution/CompiledModuleCode.cpp | CompiledModuleCode::function | 1 | a throwing interface
 execution/CompiledModuleCode.cpp | CompiledModuleCode::adapter | 1 | a throwing interface

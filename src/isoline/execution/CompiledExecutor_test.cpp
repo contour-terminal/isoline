@@ -935,6 +935,7 @@ TEST_CASE("Contract.executorDescribesItself")
         std::make_shared<isoline::compiler::CompiledCode const>(
             isoline::compiler::CompiledCode { .config = hostConfig(Production, {}),
                                               .code = {},
+                                              .codeBytes = 0,
                                               .functionOffsets = {},
                                               .adapterOffsets = {},
                                               .trampolineOffset = 0,

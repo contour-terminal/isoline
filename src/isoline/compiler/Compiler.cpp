@@ -156,13 +156,15 @@ namespace
                       machine::ITarget const& target,
                       runtime::ICountingArena& arena,
                       CompileCancellation const& cancellation,
-                      validate::ValidatedModule const& module):
+                      validate::ValidatedModule const& module,
+                      ICodeSealer* sealer):
             _config { config },
             _target { target },
             _arena { arena },
             _cancellation { cancellation },
             _interruption { cancellation },
-            _module { module }
+            _module { module },
+            _sealer { sealer }
         {
         }
 
@@ -258,8 +260,15 @@ namespace
             for (auto const codeIndex: std::views::iota(uint32_t { 0 }, functionCount))
                 frameCosts.push_back(_module.frameCost(codeIndex));
             auto const bytes = std::as_bytes(buffer.bytes());
+            // Sealed from the buffer, the code is never copied: the copy would lie outside the budget.
+            auto code = std::vector<std::byte> {};
+            if (_sealer != nullptr)
+                _sealer->seal(bytes);
+            else
+                code.assign(bytes.begin(), bytes.end());
             return CompiledCode { .config = _config,
-                                  .code = std::vector<std::byte>(bytes.begin(), bytes.end()),
+                                  .code = std::move(code),
+                                  .codeBytes = narrowedOffset(bytes.size()),
                                   .functionOffsets = narrowed(functions),
                                   .adapterOffsets = narrowed(adapters),
                                   .trampolineOffset = narrowed(std::span { &trampoline, 1 }).front(),
@@ -350,6 +359,7 @@ namespace
         CompileCancellation const& _cancellation;
         CancellationInterruption _interruption; ///< _cancellation, as allocation and encoding ask it.
         validate::ValidatedModule const& _module;
+        ICodeSealer* _sealer; ///< Where the code is sealed from the buffer; none to hold it in CompiledCode.
         std::optional<uint32_t> _current {}; ///< The function being compiled, which a refusal names.
     };
 } // namespace
@@ -502,9 +512,21 @@ Compiler::Compiler(CompileConfig config,
 
 std::expected<CompiledCode, CompileError> Compiler::compile(validate::ValidatedModule const& module) const
 {
+    return compileWith(module, nullptr);
+}
+
+std::expected<CompiledCode, CompileError> Compiler::compile(validate::ValidatedModule const& module,
+                                                            ICodeSealer& sealer) const
+{
+    return compileWith(module, &sealer);
+}
+
+std::expected<CompiledCode, CompileError> Compiler::compileWith(validate::ValidatedModule const& module,
+                                                                ICodeSealer* sealer) const
+{
     // Constant folding runs on host float arithmetic: the IEEE defaults, whatever the caller's environment.
     auto const environment = runtime::FloatEnvironmentScope { runtime::libraryRoundingMode() };
-    return ModuleCompile { _config, *_target, *_arena, *_cancellation, module }.run();
+    return ModuleCompile { _config, *_target, *_arena, *_cancellation, module, sealer }.run();
 }
 
 } // namespace isoline::compiler

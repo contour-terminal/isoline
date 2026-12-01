@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 #include <isoline/compiler/CompileConfig.hpp>
@@ -37,8 +38,10 @@ struct CodeRange
 /// for byte (Compiler.isDeterministic).
 struct CompiledCode
 {
-    CompileConfig config;                  ///< How it was compiled: its target, mode, guard and caps.
-    std::vector<std::byte> code;           ///< The code.
+    CompileConfig config; ///< How it was compiled: its target, mode, guard and caps.
+    /// The code; empty when it was sealed straight from the compile's code buffer (ICodeSealer).
+    std::vector<std::byte> code;
+    uint32_t codeBytes = 0;                ///< The code's size, held in code or sealed.
     std::vector<uint32_t> functionOffsets; ///< Per code index, its function's offset into code.
     std::vector<uint32_t> adapterOffsets;  ///< Per code index, its entry adapter's offset into code.
     uint32_t trampolineOffset = 0;         ///< The entry trampoline's offset into code.
@@ -58,6 +61,25 @@ struct CompiledCode
 
     /// Whether both are the same code with the same metadata.
     [[nodiscard]] bool operator==(CompiledCode const&) const = default;
+};
+
+/// Where a module's code is sealed straight from the compile's code buffer, once it is resolved and before
+/// the buffer is freed (Compiler::compile()): the engine's code memory, so that the compile never copies the
+/// code out of its budget (LoadLimits::maxCompileBytes) and CompiledCode holds no second copy past sealing.
+class ICodeSealer
+{
+  public:
+    ICodeSealer() = default;
+    ICodeSealer(ICodeSealer const&) = delete;
+    ICodeSealer(ICodeSealer&&) = delete;
+    ICodeSealer& operator=(ICodeSealer const&) = delete;
+    ICodeSealer& operator=(ICodeSealer&&) = delete;
+    virtual ~ICodeSealer() = default;
+
+    /// Seals @p code, a module's whole code; an implementation keeps its outcome, which the compile does not
+    /// read (a sealing failure is the engine's, not a compile error).
+    /// @param code The code, valid for the call only.
+    virtual void seal(std::span<std::byte const> code) = 0;
 };
 
 } // namespace isoline::compiler

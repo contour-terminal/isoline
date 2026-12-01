@@ -385,6 +385,65 @@ TEST_CASE("Compiler.refusesLivenessPastTheBudget")
     CHECK(refusedInLiveness);
 }
 
+namespace
+{
+
+/// Records what it is told to seal, and what the compile's arena charged then.
+class RecordingSealer final: public isoline::compiler::ICodeSealer
+{
+  public:
+    explicit RecordingSealer(isoline::runtime::ICountingArena const& arena) noexcept: _arena { arena } {}
+
+    void seal(std::span<std::byte const> code) override
+    {
+        sealed.emplace_back(code.begin(), code.end());
+        chargedThen = _arena.charged();
+    }
+
+    std::vector<std::vector<std::byte>> sealed; ///< Every code it was told to seal, in order.
+    uint64_t chargedThen = 0;                   ///< What the arena charged at the last seal.
+
+  private:
+    isoline::runtime::ICountingArena const& _arena;
+};
+
+} // namespace
+
+TEST_CASE("Compiler.sealsStraightFromTheCodeBuffer")
+{
+    // Given a sealer, the compile hands it the code while the code buffer still holds it, within the budget,
+    // and keeps no copy of its own (D3): the code is the same bytes a compile without one holds.
+    auto const config = hostConfig(ExecutionMode::Production, {});
+    auto const held = compileOf(Mixed, config);
+    REQUIRE(held.has_value());
+    CHECK(held->codeBytes == held->code.size());
+    auto const target = isoline::compiler::x86_64::X64Target::create(config.target);
+    REQUIRE(target.has_value());
+    auto arena = CountingArena { LargeBudget, *std::pmr::new_delete_resource() };
+    auto const cancellation = CompileCancellation {};
+    auto sealer = RecordingSealer { arena };
+    auto const sealed = Compiler { config, *target, arena, cancellation }.compile(*moduleOf(Mixed), sealer);
+    REQUIRE(sealed.has_value());
+    REQUIRE(sealer.sealed.size() == 1);
+    CHECK(sealer.sealed.front() == held->code);
+    CHECK(sealer.chargedThen >= held->code.size());
+    CHECK(sealed->code.empty());
+    CHECK(sealed->codeBytes == held->codeBytes);
+    auto metadata = *held;
+    metadata.code.clear();
+    CHECK(*sealed == metadata);
+    SECTION("a refused compile seals nothing")
+    {
+        auto tight = config;
+        tight.limits.artifactBytesCeiling = 1;
+        auto refusing = RecordingSealer { arena };
+        auto const refused =
+            Compiler { tight, *target, arena, cancellation }.compile(*moduleOf(Mixed), refusing);
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refusing.sealed.empty());
+    }
+}
+
 TEST_CASE("Compiler.mapsTheHostRunningOutOfMemory")
 {
     // The host refuses the arena an allocation midway through a function: the compile fails

@@ -258,6 +258,7 @@ TEST_CASE("CodeDump.aTargetPastTheCodeHasNoRegion")
     auto const code = isoline::compiler::CompiledCode { .config = isoline::execution::testing::hostConfig(
                                                             isoline::runtime::ExecutionMode::Production, {}),
                                                         .code = codeOf("e9 00 01 00 00"),
+                                                        .codeBytes = 5,
                                                         .functionOffsets = { 0 },
                                                         .adapterOffsets = { 5 },
                                                         .trampolineOffset = 5,
@@ -291,6 +292,7 @@ TEST_CASE("CodeDump.noDisassemblerForAnArchitectureWithoutARow")
                     .features = {} },
                 isoline::runtime::ExecutionMode::Production },
         .code = {},
+        .codeBytes = 0,
         .functionOffsets = {},
         .adapterOffsets = {},
         .trampolineOffset = 0,
@@ -327,6 +329,7 @@ constexpr auto DataRunsPerFunction = uint32_t { 8 };
         .code = isoline::compiler::CompiledCode { .config = isoline::execution::testing::hostConfig(
                                                       isoline::runtime::ExecutionMode::Production, {}),
                                                   .code = {},
+                                                  .codeBytes = 0,
                                                   .functionOffsets = {},
                                                   .adapterOffsets = {},
                                                   .trampolineOffset = 0,
@@ -352,6 +355,7 @@ constexpr auto DataRunsPerFunction = uint32_t { 8 };
                 result.code.code.push_back(std::byte { 0 });
         }
         result.code.functionOffsets.push_back(offset);
+        result.code.codeBytes = static_cast<uint32_t>(result.code.code.size());
         result.map.push_back(
             isoline::compiler::CodeRegion { .kind = isoline::compiler::CodeRegionKind::Function,
                                             .functionIndex = static_cast<uint32_t>(index),

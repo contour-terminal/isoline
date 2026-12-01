@@ -421,16 +421,29 @@ class Compiler
              runtime::ICountingArena& arena,
              CompileCancellation const& cancellation);
 
-    /// Compiles @p module.
+    /// Compiles @p module, its code held in the result (a copy of the code buffer, outside the budget).
     /// @param module The module.
     /// @return Its code; or the first compile error.
     [[nodiscard]] std::expected<CompiledCode, CompileError> compile(
         validate::ValidatedModule const& module) const;
 
+    /// Compiles @p module and seals its code through @p sealer straight from the code buffer, before the
+    /// buffer is freed: the compile's peak stays within the budget, and the result holds no code (its
+    /// CompiledCode::code is empty, codeBytes its size). @p sealer is told nothing when the compile fails.
+    /// @param module The module.
+    /// @param sealer Where the code is sealed.
+    /// @return Its metadata; or the first compile error.
+    [[nodiscard]] std::expected<CompiledCode, CompileError> compile(validate::ValidatedModule const& module,
+                                                                    ICodeSealer& sealer) const;
+
     /// How it compiles.
     [[nodiscard]] CompileConfig const& config() const noexcept { return _config; }
 
   private:
+    /// Compiles @p module, sealed through @p sealer when given, else held.
+    [[nodiscard]] std::expected<CompiledCode, CompileError> compileWith(
+        validate::ValidatedModule const& module, ICodeSealer* sealer) const;
+
     CompileConfig _config;
     machine::ITarget const* _target;
     runtime::ICountingArena* _arena;

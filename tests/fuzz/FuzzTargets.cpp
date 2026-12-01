@@ -329,6 +329,7 @@ std::expected<void, std::string> runDisassembly(std::span<std::byte const> bytes
                                                 .features = {} },
                                             runtime::ExecutionMode::Production },
         .code = { bytes.begin(), bytes.end() },
+        .codeBytes = static_cast<uint32_t>(bytes.size()),
         .functionOffsets = { 0 },
         .adapterOffsets = {},
         .trampolineOffset = 0,

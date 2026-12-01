@@ -19,7 +19,8 @@ namespace isoline::execution
 /// store, since the code is position independent.
 ///
 /// It keeps the CompiledCode it was sealed from, for the metadata the executor reads (offsets, adapter
-/// areas), and the sealed bytes, unmapped when the last instance lets go of it.
+/// areas), and the sealed bytes, unmapped when the last instance lets go of it. The engine seals straight
+/// from the compile's code buffer, so its CompiledCode holds no copy of the code past sealing.
 class CompiledModuleCode final: public runtime::ModuleCode
 {
   public:
@@ -30,6 +31,15 @@ class CompiledModuleCode final: public runtime::ModuleCode
     /// @return The module's code; or why the system refused to seal it.
     [[nodiscard]] static std::expected<std::shared_ptr<CompiledModuleCode const>, CodeMemoryError> create(
         std::shared_ptr<compiler::CompiledCode const> code, ICodeMemory& memory);
+
+    /// The module's code of @p code, already sealed as @p sealed straight from the compile's code buffer
+    /// (compiler::ICodeSealer; @p code holds no bytes of its own).
+    /// Precondition (checked): neither is null, and @p sealed holds @p code's codeBytes.
+    /// @param code The compiled code's metadata.
+    /// @param sealed Its code, sealed.
+    /// @return The module's code.
+    [[nodiscard]] static std::shared_ptr<CompiledModuleCode const> create(
+        std::shared_ptr<compiler::CompiledCode const> code, std::unique_ptr<ISealedCode> sealed);
 
     /// The code and its metadata.
     [[nodiscard]] compiler::CompiledCode const& compiled() const noexcept { return *_code; }

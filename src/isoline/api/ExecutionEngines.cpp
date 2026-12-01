@@ -26,6 +26,7 @@
 #include <isoline/execution/Profiler.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
 #include <isoline/interpreter/Lowering.hpp>
+#include <isoline/meta/Check.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/NestedInvocationBytes.hpp>
@@ -100,7 +101,7 @@ namespace
     {
         auto const& compiled = code.compiled();
         auto const map = compiler::codeMapOf(compiled, compiler::functionNamesOf(module.module()));
-        auto const sealed = std::span { static_cast<std::byte const*>(code.at(0)), compiled.code.size() };
+        auto const sealed = std::span { static_cast<std::byte const*>(code.at(0)), compiled.codeBytes };
         return execution::recordCode(
                    config.profilerOutput,
                    sink,
@@ -108,6 +109,30 @@ namespace
                        .map = map, .sealed = sealed, .architecture = compiled.config.target.architecture })
             .transform_error(&profilerRefusalOf);
     }
+
+    /// Seals a compile's code through an engine's code memory straight from the code buffer, keeping the
+    /// outcome for the load to read once the compile returns.
+    class CodeMemorySealer final: public compiler::ICodeSealer
+    {
+      public:
+        explicit CodeMemorySealer(execution::ICodeMemory& memory) noexcept: _memory { memory } {}
+
+        void seal(std::span<std::byte const> code) override { _sealed = _memory.seal(code); }
+
+        /// The sealed code, or why the code memory refused it (Require: seal() ran, as every compiled
+        /// module's compile calls it).
+        [[nodiscard]] std::expected<std::unique_ptr<execution::ISealedCode>, execution::CodeMemoryError>
+        take() noexcept
+        {
+            ISOLINE_PRECONDITION(_sealed.has_value());
+            return std::move(*_sealed);
+        }
+
+      private:
+        execution::ICodeMemory& _memory;
+        std::optional<std::expected<std::unique_ptr<execution::ISealedCode>, execution::CodeMemoryError>>
+            _sealed {};
+    };
 
     /// The compiled engine's code of @p module for @p target under @p config: compiled within
     /// LoadLimits::maxCompileBytes, then sealed through the engine's code memory, then told to the profiler
@@ -128,13 +153,16 @@ namespace
             arena,
             cancellation
         };
-        auto compiled = compiler.compile(module);
+        auto fallback = execution::PortableCodeMemory {};
+        auto sealer = CodeMemorySealer { config.codeMemory != nullptr ? *config.codeMemory : fallback };
+        auto compiled = compiler.compile(module, sealer);
         if (!compiled)
             return std::unexpected { loadErrorOf(compiled.error()) };
-        auto fallback = execution::PortableCodeMemory {};
-        auto& memory = config.codeMemory != nullptr ? *config.codeMemory : fallback;
-        return execution::CompiledModuleCode::create(
-                   std::make_shared<compiler::CompiledCode const>(std::move(*compiled)), memory)
+        return sealer.take()
+            .transform([&](std::unique_ptr<execution::ISealedCode>&& sealed) {
+                return execution::CompiledModuleCode::create(
+                    std::make_shared<compiler::CompiledCode const>(std::move(*compiled)), std::move(sealed));
+            })
             .transform_error([](execution::CodeMemoryError /*error*/) {
                 return LoadError { EngineUnavailable { EngineUnavailableReason::CodeMemoryRefused } };
             })

@@ -72,7 +72,7 @@ std::vector<binary::NameAssoc> functionNamesOf(binary::Module const& module)
 
 std::vector<CodeRegion> codeMapOf(CompiledCode const& code, std::span<binary::NameAssoc const> functionNames)
 {
-    auto const end = static_cast<uint32_t>(code.code.size());
+    auto const end = code.codeBytes;
     auto const functions = code.functionOffsets.size();
     Require(code.adapterOffsets.size() == functions);
     // Imported functions come first in the function index space: one host-call row each.
