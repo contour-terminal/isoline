@@ -1184,8 +1184,8 @@ TEST_CASE("ModuleReader.unknownOperator")
 TEST_CASE("ModuleReader.garbageCollectionImmediatesRefusedUntilRead")
 {
     // The text format reads GC's immediates from P20 Task 6 on: until then, one instruction of each immediate
-    // kind is refused where its immediate starts. ref.test_null's row, HeapTypeNullable, has no text name: the
-    // text spells it ref.test of a nullable type.
+    // kind is refused where its immediate starts. ref.test_null's row, HeapTypeNullable, has no text name:
+    // the text spells it ref.test of a nullable type.
     for (auto const instruction: { "struct.get",
                                    "array.new_fixed",
                                    "array.new_data",
