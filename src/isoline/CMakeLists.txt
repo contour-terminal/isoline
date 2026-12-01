@@ -330,6 +330,7 @@ isoline_apply_language_features(isoline_core)
 
 add_subdirectory(numerics)
 add_subdirectory(compiler)
+add_subdirectory(execution)
 add_subdirectory(interpreter)
 add_subdirectory(text)
 add_subdirectory(cli)
@@ -343,7 +344,7 @@ isoline_add_module(
     SOURCE isoline.cppm
     NAMESPACES isoline isoline::api isoline::api::engines isoline::config
     INTERNAL_NAMESPACES isoline::binary isoline::runtime isoline::validate isoline::interpreter isoline::reference
-                        isoline::compiler isoline::numerics isoline::meta
+                        isoline::compiler isoline::execution isoline::numerics isoline::meta
     # isoline/Contracts.hpp's: the declarations of the set spell their contracts through them. And
     # isoline/interpreter/DispatchAvailability.hpp's: the spelling of the tail calls the probe row passed with,
     # of the operation bodies' forced inlining where the front end has it, and of the threaded dispatch's
@@ -422,13 +423,15 @@ if(ISOLINE_TESTING)
     endif()
     # The compiled-code harness (execution/testing/CompileOne.hpp) and the platform's half of the page
     # protection the code memory tests read (execution/testing/PageProtection.hpp), one row per platform.
-    list(APPEND isolineTestSources )
+    list(APPEND isolineTestSources execution/testing/CompileOne.cpp)
     if(ISOLINE_TARGET_WINDOWS)
-        list(APPEND isolineTestSources )
+        list(APPEND isolineTestSources execution/testing/PageProtectionWindows.cpp)
+        set_source_files_properties(execution/testing/PageProtectionWindows.cpp
+            PROPERTIES COMPILE_DEFINITIONS "NOMINMAX;WIN32_LEAN_AND_MEAN")
     elseif(ISOLINE_TARGET_APPLE)
-        list(APPEND isolineTestSources )
+        list(APPEND isolineTestSources execution/testing/PageProtectionMacOS.cpp)
     else()
-        list(APPEND isolineTestSources )
+        list(APPEND isolineTestSources execution/testing/PageProtectionLinux.cpp)
     endif()
     # The encoding oracle's samples (compiler/x86_64/EncodingSamples.hpp): test support, built into the unit
     # tests and tests/encoding's isoline_encoding_samples, never into the library.

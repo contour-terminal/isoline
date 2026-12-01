@@ -192,6 +192,12 @@ ISOLINE_LAST_ENUMERATOR(compiler::x86_64::LastPattern, "Pattern indexes no table
 ISOLINE_LAST_ENUMERATOR(compiler::x86_64::LastSequence, "Sequence indexes no table: an emitter names the sequence it writes")
 
 // isoline::execution
+ISOLINE_ENUM_TABLE(execution::RuntimeStubTable, compiler::LastRuntimeStub, execution::RuntimeStubRow::stub)
+ISOLINE_ENUM_TABLE(execution::RuntimeHelperTable, execution::LastRuntimeHelper, execution::RuntimeHelperRow::helper)
+ISOLINE_KEYED_TABLE(execution::CpuidFeatureTable, "one row per CpuFeature that CPUID alone reports, in enumerator order: AVX and AVX2 also need the operating system's support")
+ISOLINE_ENUM_TABLE(execution::ProfilerOutputs, execution::LastProfilerOutput, execution::ProfilerOutputRow::output)
+ISOLINE_ENUM_TABLE(execution::JitDumpMachines, compiler::machine::LastArchitecture, execution::JitDumpMachine::architecture)
+ISOLINE_ENUM_TABLE(execution::ProfilerFiles, execution::LastProfilerFile, execution::ProfilerFileRow::file)
 
 // Source files: tables reflection cannot reach (scripts/check-enum-tables.py checks them).
 ISOLINE_SOURCE_LOCAL_TABLE("c/detail/ErrorRows.hpp", Rows, "EnumErrorRows<Enum>'s member, one per error enumeration the C API reports; rowsAreComplete() checks each")
