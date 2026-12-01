@@ -1308,29 +1308,38 @@ TEST_CASE("ModuleReader.malformedGcTypesRefused")
 {
     // Every way a GC type definition, or a GC instruction's immediates, can be malformed is refused where
     // it is read, inside a recursion group as outside one.
-    auto const sources = std::to_array<std::string_view>({
-        "(rec (type $a (struct)) (func))",
-        "(rec (type $a (struct)) 1)",
-        "(type $a (struct)) (rec (type $a (struct)))",
-        "(rec (type (struct (field i33))))",
-        "(type (sub $missing (struct)))",
-        "(type (sub))",
-        "(type (sub (struct (field i33))))",
-        "(type (array))",
-        "(type (array i33))",
-        "(type (struct (param i32)))",
-        "(type (struct 1))",
-        "(type (struct (field $x)))",
-        "(type (struct (field $x i33)))",
-        "(type (struct (field $x i32 i64)))",
-        "(type (struct (field i32 i33)))",
-        "(type (struct (field (mut))))",
-        "(type (struct (field (mut i33))))",
-        "(func array.new_fixed)",
-        "(func br_on_cast)",
+    struct Case
+    {
+        std::string_view source; ///< The module's fields.
+        TextErrorCode code;      ///< The error it is refused with.
+    };
+    auto const cases = std::to_array<Case>({
+        { .source = "(rec (type $a (struct)) (func))", .code = TextErrorCode::UnexpectedToken },
+        { .source = "(rec (type $a (struct)) 1)", .code = TextErrorCode::UnexpectedToken },
+        { .source = "(type $a (struct)) (rec (type $a (struct)))",
+          .code = TextErrorCode::DuplicateIdentifier },
+        { .source = "(rec (type (struct (field i33))))", .code = TextErrorCode::UnknownOperator },
+        { .source = "(type (sub $missing (struct)))", .code = TextErrorCode::UnknownIdentifier },
+        { .source = "(type (sub))", .code = TextErrorCode::UnexpectedToken },
+        { .source = "(type (sub (struct (field i33))))", .code = TextErrorCode::UnknownOperator },
+        { .source = "(type (array))", .code = TextErrorCode::UnexpectedToken },
+        { .source = "(type (array i33))", .code = TextErrorCode::UnknownOperator },
+        { .source = "(type (struct (param i32)))", .code = TextErrorCode::UnexpectedToken },
+        { .source = "(type (struct 1))", .code = TextErrorCode::UnexpectedToken },
+        { .source = "(type (struct (field $x)))", .code = TextErrorCode::UnexpectedToken },
+        { .source = "(type (struct (field $x i33)))", .code = TextErrorCode::UnknownOperator },
+        { .source = "(type (struct (field $x i32 i64)))", .code = TextErrorCode::UnexpectedToken },
+        { .source = "(type (struct (field i32 i33)))", .code = TextErrorCode::UnknownOperator },
+        { .source = "(type (struct (field (mut))))", .code = TextErrorCode::UnexpectedToken },
+        { .source = "(type (struct (field (mut i33))))", .code = TextErrorCode::UnknownOperator },
+        { .source = "(func array.new_fixed)", .code = TextErrorCode::UnexpectedToken },
+        { .source = "(func br_on_cast)", .code = TextErrorCode::UnexpectedToken },
     });
-    for (auto const source: sources)
-        readError(source);
+    for (auto const& [source, code]: cases)
+    {
+        INFO(source);
+        CHECK(readError(source).code == code);
+    }
 
     // More than one supertype reads, each kept; the validator refuses it.
     auto const twice = readModule("(type $a (sub (struct))) (type (sub $a $a (struct)))");
