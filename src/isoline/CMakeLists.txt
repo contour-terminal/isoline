@@ -357,9 +357,9 @@ isoline_build_identity_alternatives(TARGET isoline_core
     FILES runtime/FloatControlArm64.cpp runtime/FloatControlPortable.cpp runtime/FloatControlX86_64.cpp)
 # How shared memory's bytes are reached atomically (runtime/AtomicSupport.hpp, runtime/AtomicAccess.hpp):
 # std::atomic_ref where its probe passes (ISOLINE_ATOMIC_REF_PATH, cmake/IsolineLanguageFeatures.cmake), else the
-# front end's own builtins; and the per-target kernel of sharedCopy() (runtime/SharedBulk.hpp, plan D5), one row
-# per target: `<source>|<language>`, where the source is assembled with the language. A target without a row, or
-# a build for several architectures at once, copies in relaxed C++ steps. MSVC/x86-64 has no MASM kernel yet.
+# front end's own builtins; and the per-target kernel of sharedCopy() (runtime/SharedBulk.hpp, plan D5), chosen by
+# cmake/IsolineSharedCopyKernel.cmake's rows from the target's architecture, system and front end. A target
+# without a kernel, or a build for several architectures at once, copies in relaxed C++ steps.
 if(ISOLINE_ATOMIC_REF_PATH STREQUAL "native")
     set(isolineHasStdAtomicRef 1)
 else()
@@ -375,18 +375,42 @@ else()
     set(isolineHasGnuAtomicBuiltins 0)
     set(isolineHasInterlockedIntrinsics 0)
 endif()
-set(isolineSharedCopyKernel "")
-if(isolineOsxArchitectureCount LESS_EQUAL 1 AND isolineBarrierFrontend STREQUAL "GNU")
-    if(ISOLINE_TARGET_X86_64_GNU AND NOT ISOLINE_TARGET_ARM64EC)
-        set(isolineSharedCopyKernel runtime/SharedCopyX86_64.S)
-    elseif(ISOLINE_TARGET_ARM64_GNU)
-        set(isolineSharedCopyKernel runtime/SharedCopyArm64.S)
+include(IsolineSharedCopyKernel)
+if(isolineOsxArchitectureCount GREATER 1)
+    set(isolineKernelArchitecture several)
+elseif((ISOLINE_TARGET_X86_64_GNU OR ISOLINE_TARGET_X86_64_MSVC) AND NOT ISOLINE_TARGET_ARM64EC)
+    set(isolineKernelArchitecture x86_64)
+elseif(ISOLINE_TARGET_ARM64EC)
+    set(isolineKernelArchitecture arm64ec)
+else()
+    check_cxx_symbol_exists(_M_ARM64 "" ISOLINE_TARGET_ARM64_MSVC)
+    if(ISOLINE_TARGET_ARM64_GNU OR ISOLINE_TARGET_ARM64_MSVC)
+        set(isolineKernelArchitecture arm64)
+    else()
+        set(isolineKernelArchitecture "${CMAKE_SYSTEM_PROCESSOR}")
     endif()
 endif()
+# The compiler's own target decides the convention, not the toolchain's CMAKE_SYSTEM_NAME.
+check_cxx_symbol_exists(_WIN32 "" ISOLINE_TARGET_WINDOWS)
+if(ISOLINE_TARGET_WINDOWS)
+    set(isolineKernelSystem Windows)
+else()
+    set(isolineKernelSystem other)
+endif()
+isoline_shared_copy_kernel_decision(isolineSharedCopyKernel isolineSharedCopyKernelAbi isolineSharedCopyKernelRefusal
+                                    "${isolineKernelArchitecture}" "${isolineKernelSystem}"
+                                    "${isolineBarrierFrontend}" "${ISOLINE_SHARED_COPY_KERNEL_ROWS}")
+if(isolineSharedCopyKernelRefusal)
+    message(FATAL_ERROR "[isoline] ${isolineSharedCopyKernelRefusal} (cmake/IsolineSharedCopyKernel.cmake)")
+endif()
 if(isolineSharedCopyKernel)
-    enable_language(ASM)
+    if(isolineSharedCopyKernel MATCHES "[.]asm$")
+        enable_language(ASM_MASM)
+    else()
+        enable_language(ASM)
+    endif()
     set(isolineHasSharedCopyKernelValue true)
-    message(STATUS "[isoline] shared copy kernel: ${isolineSharedCopyKernel}")
+    message(STATUS "[isoline] shared copy kernel: ${isolineSharedCopyKernel} (${isolineSharedCopyKernelAbi})")
     target_sources(isoline_core PRIVATE ${isolineSharedCopyKernel})
     # Only the source that calls the kernel declares it; no header carries the macro.
     set_property(SOURCE runtime/SharedBulk.cpp APPEND PROPERTY COMPILE_DEFINITIONS ISOLINE_HAS_SHARED_COPY_KERNEL=1)
