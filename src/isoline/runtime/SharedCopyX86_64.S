@@ -241,7 +241,12 @@ ISOLINE_SYMBOL(isolineSharedCopyHostTier):
     .seh_endprologue
 #endif
     // AVX2 needs the CPU's AVX (CPUID.1:ECX.28) and OSXSAVE (ECX.27), the OS saving XMM and YMM state (XCR0
-    // bits 1 and 2), and the CPU's AVX2 (CPUID.(7,0):EBX.5).
+    // bits 1 and 2), and the CPU's AVX2 (CPUID.(7,0):EBX.5). Leaf 7 exists only where leaf 0 reports a maximum
+    // of at least 7: above the maximum, a CPU answers with the data of its highest basic leaf.
+    xor     %eax, %eax
+    cpuid
+    cmp     $7, %eax
+    jb      1f
     mov     $1, %eax
     cpuid
     mov     %ecx, %r8d
