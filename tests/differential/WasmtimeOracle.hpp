@@ -145,7 +145,7 @@ struct OracleError
     std::string detail;                              ///< What it saw: the message, the output.
 };
 
-/// The flags the oracle runs Wasmtime with: the cut's features (scripts/tools.lock), the deterministic
+/// The flags the oracle runs Wasmtime with: the corpus's features (scripts/tools.lock), the deterministic
 /// relaxed-SIMD profile, canonical NaNs, and its timeout.
 /// @param timeout How long Wasmtime may run one call.
 /// @return The `run` arguments before `--invoke`.

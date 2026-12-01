@@ -414,6 +414,18 @@ struct SpecExclusion
 
 /// Every spec module a lane leaves out. Lane 1 (Deterministic) is exact on every module: no row names it.
 constexpr auto SpecExclusions = std::to_array<SpecExclusion>({
+    { .module = "wasm3/core/float_exprs/float_exprs.385.wasm",
+      .lane = Lane::Production,
+      .reason = "the f32 loop-invariant divisor test's init stores its floats at any address, so the bytes "
+                "of two make a NaN the loop then divides, and check loads its words at any address: a "
+                "quotient NaN's payload, which lane 2 leaves as the CPU made it, is read across a word "
+                "boundary as a number" },
+    { .module = "wasm3/core/float_exprs/float_exprs.399.wasm",
+      .lane = Lane::Production,
+      .reason = "the f64 loop-invariant divisor test's init stores its floats at any address, so the bytes "
+                "of two make a NaN the loop then divides, and check loads its words at any address: a "
+                "quotient NaN's payload, which lane 2 leaves as the CPU made it, is read across a word "
+                "boundary as a number" },
     { .module = "wasm3/core/float_exprs/float_exprs.856.wasm",
       .lane = Lane::Production,
       .reason =

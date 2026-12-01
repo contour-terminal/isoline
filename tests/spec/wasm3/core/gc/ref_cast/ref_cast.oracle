@@ -1,0 +1,3 @@
+commands 45
+0 3 wasm ref_cast.0.wasm
+42 99 wasm ref_cast.42.wasm

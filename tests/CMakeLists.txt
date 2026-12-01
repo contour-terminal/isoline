@@ -95,6 +95,47 @@ add_test(NAME spec-native-miscount-exit
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/miscount" 0 --features wasm3)
 set_tests_properties(spec-native-miscount-exit PROPERTIES LABELS unit WILL_FAIL TRUE)
 
+# The pinned pending count (tests/spec/SpecCheck.hpp's PendingRows): a module the engine refuses for work a
+# later P20 task does is pending, waiting for instantiation, and so are the commands that use it: an
+# action on it as the current module or by name (waiting for execution), its registration, and a module or
+# assert_unlinkable importing from that, an instance of a pending definition and an action on it. An
+# assert_invalid of an invalid GC module and a plain module after it pass. The script passes with its nine
+# pending commands pinned, and fails with eight pinned, and with ten: fewer pending than pinned is a pending
+# command that started passing, whose pin must come down with it.
+add_test(NAME spec-native-pending
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3 --pending 9)
+set_tests_properties(spec-native-pending PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "pending.wast:4: pending: reference [(]P20 Task 11[)]: unsupported GC construct.*pending.wast:7: pending: reference [(]P20 Task 12[)]: unsupported GC construct.*pending.wast:8: pending: reference [(]P20 Task 11[)].*pending.wast:9: pending: reference [(]P20 Task 11[)].*pending.wast:10: pending: reference [(]P20 Task 11[)].*pending.wast:14: pending: reference [(]P20 Task 12[)].*pending.wast:15: pending: reference [(]P20 Task 11[)].*pending.wast:16: pending: reference [(]P20 Task 11[)].*pending.wast:17: pending: reference [(]P20 Task 12[)].*passed 3, failed 0, skipped 0, pending 9")
+add_test(NAME spec-native-pending-miscount
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3 --pending 8)
+set_tests_properties(spec-native-pending-miscount PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "9 pending, but 8 are pinned")
+add_test(NAME spec-native-pending-miscount-exit
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3 --pending 8)
+set_tests_properties(spec-native-pending-miscount-exit PROPERTIES LABELS unit WILL_FAIL TRUE)
+add_test(NAME spec-native-pending-overcount
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3 --pending 10)
+set_tests_properties(spec-native-pending-overcount PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "9 pending, but 10 are pinned")
+add_test(NAME spec-native-pending-overcount-exit
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3 --pending 10)
+set_tests_properties(spec-native-pending-overcount-exit PROPERTIES LABELS unit WILL_FAIL TRUE)
+# The fast interpreter's pending executions wait for P20 Task 17, its instantiations for Task 11.
+add_test(NAME spec-native-pending-interpreter
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3 --pending 9
+                 --engine interpreter)
+set_tests_properties(spec-native-pending-interpreter PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "pending.wast:4: pending: interpreter [(]P20 Task 11[)].*pending.wast:7: pending: interpreter [(]P20 Task 17[)].*passed 3, failed 0, skipped 0, pending 9")
+# A pending refusal comes after validation, so it never answers an assert_invalid: the valid GC module
+# under one fails the assertion, and the script.
+add_test(NAME spec-native-pending-invalid
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending-invalid" 0 --features wasm3)
+set_tests_properties(spec-native-pending-invalid PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "pending-invalid.wast:4: expected validate failure 'type mismatch', got pending failure 'unsupported GC construct'.*passed 0, failed 1, skipped 0, pending 0")
+add_test(NAME spec-native-pending-invalid-exit
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending-invalid" 0 --features wasm3)
+set_tests_properties(spec-native-pending-invalid-exit PROPERTIES LABELS unit WILL_FAIL TRUE)
+
 # The pinned skip count: a script whose oracle skips its one command passes with one skip pinned, and
 # fails with none pinned or two.
 add_test(NAME spec-skips COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-skips" 1 --features wasm2)
@@ -128,12 +169,12 @@ add_test(NAME spec-selftest-component
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-good" 0
                  --features wasm3 --suite component --engine reference)
 set_tests_properties(spec-selftest-component PROPERTIES LABELS unit
-                     PASS_REGULAR_EXPRESSION "^passed 27, failed 0, skipped 0\n$")
+                     PASS_REGULAR_EXPRESSION "^passed 27, failed 0, skipped 0, pending 0\n$")
 add_test(NAME spec-selftest-component-wrong
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-wrong" 0
                  --features wasm3 --suite component)
 set_tests_properties(spec-selftest-component-wrong PROPERTIES LABELS unit
-                     PASS_REGULAR_EXPRESSION "^[^\n]*component-wrong.wast:10: 'add': expected [(]u32.const 5[)], got [(]u32.const 4[)]\npassed 4, failed 1, skipped 0\n$")
+                     PASS_REGULAR_EXPRESSION "^[^\n]*component-wrong.wast:10: 'add': expected [(]u32.const 5[)], got [(]u32.const 4[)]\npassed 4, failed 1, skipped 0, pending 0\n$")
 add_test(NAME spec-selftest-component-wrong-exit
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-wrong" 0
                  --features wasm3 --suite component)

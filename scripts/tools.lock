@@ -258,10 +258,15 @@ source.custom-page-sizes.commit = 61c873a1860acad2772539164f284cc5110f1b1b
 source.compact-imports.repository = https://github.com/WebAssembly/compact-import-section
 source.compact-imports.commit = 0624de829e2663da799e708444dec80337a3fe54
 
-# The GC cut: the language Isoline accepts is what the pinned wasm-tools validates with these
-# features, the 3.0 release without GC plus the proposals above. scripts/import-spec-tests.py skips
-# every module it rejects for GC, and the commands that use one, in the files of every source.
-cut.features = wasm3,-gc,wide-arithmetic,compact-imports,custom-page-sizes
+# The oracle's features: the language Isoline accepts is what the pinned wasm-tools validates with
+# these, the 3.0 release (GC included) plus the proposals above. scripts/import-spec-tests.py checks
+# the module of every command of every source against it, and a disagreement with the suite fails the
+# import; nothing is skipped.
+oracle.features = wasm3,wide-arithmetic,compact-imports,custom-page-sizes
+
+# The features scripts/make-differential-corpus.py generates and validates the differential corpus with:
+# the oracle's without GC, which no engine executes yet; P20 Task 14 brings GC module generation.
+differential.features = wasm3,-gc,wide-arithmetic,compact-imports,custom-page-sizes
 
 # The component model's suites (D12), imported by `scripts/import-spec-tests.py --suite component` under
 # the rows of tests/component-files.txt: `source.<name>.tests` is the directory of the source's .wast files,
@@ -285,8 +290,8 @@ source.component-wasmtime.tests = tests/misc_testsuite/component-model
 source.component-wasmtime.features-from = directives
 
 # The component cut: the language Isoline's component layer accepts is what the pinned wasm-tools validates
-# with these features: the core cut, less the shared memories of threads (which the core suites never
-# reach, and Isoline does not implement), with the component model and the two gates Isoline implements
-# (src/isoline/component/Features.hpp); every other gate is off, as `wasm3` resets them. A command whose
-# verdict the cut changes is skipped for the gate (or core feature) that gives the suite's verdict back.
+# with these features: the oracle's, less GC and the shared memories of threads (which the core suites
+# never reach, and Isoline does not implement), with the component model and the two gates Isoline
+# implements (src/isoline/component/Features.hpp); every other gate is off, as `wasm3` resets them. A command
+# whose verdict the cut changes is skipped for the gate (or core feature) that gives the suite's verdict back.
 component.cut.features = wasm3,-gc,-threads,wide-arithmetic,compact-imports,custom-page-sizes,component-model,cm-map,cm-implements

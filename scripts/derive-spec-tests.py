@@ -247,22 +247,22 @@ TOTALS_ROW = re.compile(r"^\| (Production|Deterministic) \| ([0-9']+) \| ([0-9']
 
 def checkPinnedTotals(spec, doc):
     """Fails unless docs/conformance.md pins, for each mode, the deferred skips tests/spec/compiled-skips.txt
-    sums to, and the GC cut's files.txt sums to."""
+    sums to, and the skips files.txt pins."""
     def total(path, column):
         lines = path.read_text(encoding="utf-8").splitlines()
         fields = [line.split() for line in lines if line.strip() and not line.startswith("#")]
         return sum(int(row[column]) for row in fields if len(row) > column and row[column].isdigit())
 
     deferred = total(spec / "compiled-skips.txt", 2)
-    cut = total(spec / "files.txt", 2)
+    pinned = total(spec / "files.txt", 2)
     rows = [TOTALS_ROW.match(line) for line in doc.read_text(encoding="utf-8").splitlines()]
     rows = [row for row in rows if row]
     if {row[1] for row in rows} != {"Production", "Deterministic"}:
         raise SystemExit(f"{doc}: expected the compiled engine's totals table with a row per mode")
     for row in rows:
-        if int(row[3].replace("'", "")) != cut or int(row[4].replace("'", "")) != deferred:
-            raise SystemExit(f"{doc}: the {row[1]} row pins {row[3]} cut and {row[4]} deferred skips, but "
-                             f"files.txt sums to {cut} and compiled-skips.txt to {deferred}")
+        if int(row[3].replace("'", "")) != pinned or int(row[4].replace("'", "")) != deferred:
+            raise SystemExit(f"{doc}: the {row[1]} row pins {row[3]} pinned and {row[4]} deferred skips, but "
+                             f"files.txt sums to {pinned} and compiled-skips.txt to {deferred}")
 
 
 def main():

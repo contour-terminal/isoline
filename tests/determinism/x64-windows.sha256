@@ -918,6 +918,7 @@ f0ad1205c2807012bb9e8fa381a0480aa9ffeae44f98fbbf278a6ea165445f0c  wasm3/core/con
 63f6c628d869bc3c95d5f891e935cafafe7995c23c7e621f916ada7c27ab9f53  wasm3/core/conversions/conversions.0.wasm
 dad335fae3a120044af771e8d0e747282a87a36175fc85840b06570ae88b2298  wasm3/core/data/data.0.wasm
 dad335fae3a120044af771e8d0e747282a87a36175fc85840b06570ae88b2298  wasm3/core/data/data.1.wasm
+dad335fae3a120044af771e8d0e747282a87a36175fc85840b06570ae88b2298  wasm3/core/data/data.10.wasm
 dad335fae3a120044af771e8d0e747282a87a36175fc85840b06570ae88b2298  wasm3/core/data/data.11.wasm
 dad335fae3a120044af771e8d0e747282a87a36175fc85840b06570ae88b2298  wasm3/core/data/data.12.wasm
 dad335fae3a120044af771e8d0e747282a87a36175fc85840b06570ae88b2298  wasm3/core/data/data.13.wasm
@@ -959,6 +960,7 @@ dad335fae3a120044af771e8d0e747282a87a36175fc85840b06570ae88b2298  wasm3/core/dat
 dad335fae3a120044af771e8d0e747282a87a36175fc85840b06570ae88b2298  wasm3/core/data/data.6.wasm
 dad335fae3a120044af771e8d0e747282a87a36175fc85840b06570ae88b2298  wasm3/core/data/data.7.wasm
 dad335fae3a120044af771e8d0e747282a87a36175fc85840b06570ae88b2298  wasm3/core/data/data.8.wasm
+dad335fae3a120044af771e8d0e747282a87a36175fc85840b06570ae88b2298  wasm3/core/data/data.9.wasm
 28b9cf265b8bd3f0261a4150112b55cf7d47e46bf75f114ff35902b0c025b011  wasm3/core/elem/elem.0.wasm
 28b9cf265b8bd3f0261a4150112b55cf7d47e46bf75f114ff35902b0c025b011  wasm3/core/elem/elem.1.wasm
 6aa9193278be541fc82af8e20ab7e2c576370d46c2cc9b160ea1c5d6eb759653  wasm3/core/elem/elem.103.wasm
@@ -975,6 +977,8 @@ dad335fae3a120044af771e8d0e747282a87a36175fc85840b06570ae88b2298  wasm3/core/ele
 446aa3b812b5882b28ef6345c1473a0478c0634bb56b8dc9d5a2638c18068621  wasm3/core/elem/elem.142.wasm
 446aa3b812b5882b28ef6345c1473a0478c0634bb56b8dc9d5a2638c18068621  wasm3/core/elem/elem.145.wasm
 446aa3b812b5882b28ef6345c1473a0478c0634bb56b8dc9d5a2638c18068621  wasm3/core/elem/elem.148.wasm
+338b367b7bc86d19e7d223bf13c5536f208971bb0482f29a4fc908d9a15cb171  wasm3/core/elem/elem.15.wasm
+338b367b7bc86d19e7d223bf13c5536f208971bb0482f29a4fc908d9a15cb171  wasm3/core/elem/elem.16.wasm
 338b367b7bc86d19e7d223bf13c5536f208971bb0482f29a4fc908d9a15cb171  wasm3/core/elem/elem.17.wasm
 338b367b7bc86d19e7d223bf13c5536f208971bb0482f29a4fc908d9a15cb171  wasm3/core/elem/elem.18.wasm
 dad335fae3a120044af771e8d0e747282a87a36175fc85840b06570ae88b2298  wasm3/core/elem/elem.19.wasm
@@ -1029,6 +1033,9 @@ dad335fae3a120044af771e8d0e747282a87a36175fc85840b06570ae88b2298  wasm3/core/ele
 52aac50f514dbf43a15eb1de79be24150aa2159ed3c11ae70ab42791bc52f306  wasm3/core/endianness/endianness.0.wasm
 refused 0  wasm3/core/exceptions/tag/tag.0.wasm
 refused 0  wasm3/core/exceptions/tag/tag.2.wasm
+refused 0  wasm3/core/exceptions/tag/tag.5.wasm
+refused 0  wasm3/core/exceptions/tag/tag.7.wasm
+refused 0  wasm3/core/exceptions/tag/tag.8.wasm
 refused 0  wasm3/core/exceptions/tag/tag.9.wasm
 refused 0  wasm3/core/exceptions/throw/throw.0.wasm
 refused 0  wasm3/core/exceptions/throw_ref/throw_ref.0.wasm
@@ -1214,10 +1221,60 @@ b5e4e018526b58c8f7d49213ed5dac9371b149cbb6cf30fce1a0501b7f8e8638  wasm3/core/fun
 2b6ebbfa959a5f439db73db070e53265e8dbb40ff4fd2e01d70629cd6a2d0ba3  wasm3/core/func_ptrs/func_ptrs.0.wasm
 d53e27a8f4e628dc0da159ccd8ed280fcb0e5eebb44d079cf471524e3fe891f6  wasm3/core/func_ptrs/func_ptrs.12.wasm
 58c29d868dbb179fced12177bfdc29431422b29090ea6dd5c01053bb4f1a9c39  wasm3/core/func_ptrs/func_ptrs.33.wasm
+refused 0  wasm3/core/gc/array/array.0.wasm
+refused 0  wasm3/core/gc/array/array.2.wasm
+dad335fae3a120044af771e8d0e747282a87a36175fc85840b06570ae88b2298  wasm3/core/gc/i31/i31.42.wasm
+refused 0  wasm3/core/gc/struct/struct.0.wasm
+refused 0  wasm3/core/gc/struct/struct.2.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.0.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.1.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.11.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.110.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.12.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.13.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.14.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.2.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.3.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.30.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.4.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.5.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.52.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.54.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.55.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.56.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.57.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.58.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.6.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.60.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.61.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.62.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.64.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.65.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.67.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.68.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.7.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.70.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.71.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.73.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.74.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.76.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.77.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.79.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.8.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.80.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.82.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.83.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.85.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.86.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.88.wasm
+refused 0  wasm3/core/gc/type-subtyping/type-subtyping.9.wasm
 2d6a20910db241193a6f14e41519fc1b0fc75d1cf874d2366c3398ac6272e149  wasm3/core/global/global.0.wasm
 dad335fae3a120044af771e8d0e747282a87a36175fc85840b06570ae88b2298  wasm3/core/global/global.111.wasm
+3996c7c1d2b2cd6e79c23a8fbb8d39a3e316740d4e7ad07aa81a001e4de44540  wasm3/core/global/global.113.wasm
 dad335fae3a120044af771e8d0e747282a87a36175fc85840b06570ae88b2298  wasm3/core/global/global.65.wasm
 dad335fae3a120044af771e8d0e747282a87a36175fc85840b06570ae88b2298  wasm3/core/global/global.66.wasm
+dad335fae3a120044af771e8d0e747282a87a36175fc85840b06570ae88b2298  wasm3/core/global/global.82.wasm
+dad335fae3a120044af771e8d0e747282a87a36175fc85840b06570ae88b2298  wasm3/core/global/global.83.wasm
 dad335fae3a120044af771e8d0e747282a87a36175fc85840b06570ae88b2298  wasm3/core/global/global.85.wasm
 dad335fae3a120044af771e8d0e747282a87a36175fc85840b06570ae88b2298  wasm3/core/global/global.88.wasm
 8b0d5ac6fe7feab39b157aef9d6f380fa8963cf5989a62e704da653479ea0b69  wasm3/core/i32/i32.0.wasm
@@ -1953,6 +2010,8 @@ refused 0  wasm3/core/ref_as_non_null/ref_as_non_null.6.wasm
 c04744c5cb14347f37d1a1ec552f9d61de598c7b1cbfcde972d4dff79a4dd06b  wasm3/core/ref_func/ref_func.2.wasm
 refused 0  wasm3/core/ref_is_null/ref_is_null.0.wasm
 refused 0  wasm3/core/ref_is_null/ref_is_null.19.wasm
+refused 0  wasm3/core/ref_null/ref_null.0.wasm
+refused 0  wasm3/core/ref_null/ref_null.6.wasm
 refused 0  wasm3/core/relaxed-simd/i16x8_relaxed_q15mulr_s/i16x8_relaxed_q15mulr_s.0.wasm
 refused 0  wasm3/core/relaxed-simd/i32x4_relaxed_trunc/i32x4_relaxed_trunc.0.wasm
 refused 0  wasm3/core/relaxed-simd/i8x16_relaxed_swizzle/i8x16_relaxed_swizzle.0.wasm
@@ -2523,14 +2582,42 @@ ac4c557a439fde9b41b167a7f6d05ffcd695872a9ccb638b2b2496701a58dfb4  wasm3/core/tra
 e63e1d19f1aefc3eeddd466e8e843319b1c01a1ded2e42ef3c760e067ae44736  wasm3/core/traps/traps.12.wasm
 90ca07f9843f6e85a234ae9bfc72872e91f39ddd5326c3c651cfa599de42a76f  wasm3/core/traps/traps.21.wasm
 2e1659361b0a42a9355bbaabad755b4314eb76398aca2af09c00044828a30103  wasm3/core/traps/traps.7.wasm
+refused 0  wasm3/core/type-canon/type-canon.0.wasm
+refused 0  wasm3/core/type-canon/type-canon.1.wasm
 refused 0  wasm3/core/type-equivalence/type-equivalence.0.wasm
 refused 0  wasm3/core/type-equivalence/type-equivalence.1.wasm
+refused 0  wasm3/core/type-equivalence/type-equivalence.10.wasm
+refused 0  wasm3/core/type-equivalence/type-equivalence.12.wasm
 refused 0  wasm3/core/type-equivalence/type-equivalence.14.wasm
 refused 0  wasm3/core/type-equivalence/type-equivalence.16.wasm
 refused 0  wasm3/core/type-equivalence/type-equivalence.17.wasm
 refused 0  wasm3/core/type-equivalence/type-equivalence.19.wasm
+refused 0  wasm3/core/type-equivalence/type-equivalence.2.wasm
+refused 0  wasm3/core/type-equivalence/type-equivalence.20.wasm
+refused 0  wasm3/core/type-equivalence/type-equivalence.22.wasm
+refused 0  wasm3/core/type-equivalence/type-equivalence.23.wasm
+refused 0  wasm3/core/type-equivalence/type-equivalence.25.wasm
+refused 0  wasm3/core/type-equivalence/type-equivalence.26.wasm
+refused 0  wasm3/core/type-equivalence/type-equivalence.28.wasm
+refused 0  wasm3/core/type-equivalence/type-equivalence.29.wasm
+refused 0  wasm3/core/type-equivalence/type-equivalence.3.wasm
+refused 0  wasm3/core/type-equivalence/type-equivalence.31.wasm
+refused 0  wasm3/core/type-equivalence/type-equivalence.4.wasm
 cefd1d6df4f1d842346685e4f6576c2912c5914baac1e7c3ec02cff03f2fae2f  wasm3/core/type-equivalence/type-equivalence.6.wasm
 refused 0  wasm3/core/type-equivalence/type-equivalence.8.wasm
+refused 0  wasm3/core/type-rec/type-rec.0.wasm
+refused 0  wasm3/core/type-rec/type-rec.13.wasm
+refused 0  wasm3/core/type-rec/type-rec.15.wasm
+refused 0  wasm3/core/type-rec/type-rec.16.wasm
+a5d4fd1737401459fba06047bbe265723e4f1983fd5efd3b18a84cae6e73f7a9  wasm3/core/type-rec/type-rec.17.wasm
+refused 0  wasm3/core/type-rec/type-rec.18.wasm
+refused 0  wasm3/core/type-rec/type-rec.20.wasm
+refused 0  wasm3/core/type-rec/type-rec.22.wasm
+refused 0  wasm3/core/type-rec/type-rec.24.wasm
+refused 0  wasm3/core/type-rec/type-rec.3.wasm
+refused 0  wasm3/core/type-rec/type-rec.4.wasm
+refused 0  wasm3/core/type-rec/type-rec.7.wasm
+refused 0  wasm3/core/type-rec/type-rec.8.wasm
 dad335fae3a120044af771e8d0e747282a87a36175fc85840b06570ae88b2298  wasm3/core/type/type.0.wasm
 290ffd44268fb096fcf5ccaed42374d82fb6f925796ddb50874abd1c83634534  wasm3/core/unreachable/unreachable.0.wasm
 refused 0  wasm3/core/unreached-valid/unreached-valid.0.wasm

@@ -1,7 +1,7 @@
 #!/usr/bin/env -S python3 -I
 # SPDX-License-Identifier: Apache-2.0
-"""Self-test of make-differential-corpus.py: the entropy of a seed, smith's flags for the cut, and which
-modules the corpus keeps, with a stand-in for wasm-tools."""
+"""Self-test of make-differential-corpus.py: the entropy of a seed, smith's flags for the corpus's features, and
+which modules the corpus keeps, with a stand-in for wasm-tools."""
 
 import importlib.util
 import os
@@ -60,9 +60,9 @@ class EntropyTest(unittest.TestCase):
 
 
 class FlagsTest(unittest.TestCase):
-    def test_everyFeatureOfTheCutHasARow(self):
+    def test_everyFeatureOfTheCorpusHasARow(self):
         lock = generator.loadFetchTools().readLock(generator.LOCK)
-        flags = generator.smithFlags(lock["cut.features"])
+        flags = generator.smithFlags(lock["differential.features"])
         self.assertIn("--gc-enabled", flags)
         self.assertEqual(flags[flags.index("--gc-enabled") + 1], "false")
         self.assertEqual(flags[flags.index("--wide-arithmetic-enabled") + 1], "true")

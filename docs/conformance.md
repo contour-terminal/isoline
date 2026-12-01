@@ -1,10 +1,11 @@
 # Conformance
 
-Isoline implements the WebAssembly core language of the 3.0 release without garbage collection, plus
-three proposals beyond 3.0. This page pins, for each feature, the proposal and specification revision it
-follows and the spec test suite that proves it. The suites are imported by
-`scripts/import-spec-tests.py` into `tests/spec/<source>/<path>/` and run by CTest (label `spec`), one
-test per file; `tests/spec/files.txt` names every imported file and pins its skip count.
+Isoline implements the WebAssembly core language of the 3.0 release, plus three proposals beyond 3.0;
+of garbage collection it decodes, validates and reads the text of everything, while executing it is
+pending (below). This page pins, for each feature, the proposal and specification revision it follows
+and the spec test suite that proves it. The suites are imported by `scripts/import-spec-tests.py` into
+`tests/spec/<source>/<path>/` and run by CTest (label `spec`), one test per file and engine;
+`tests/spec/files.txt` names every imported file and pins its skip and pending counts.
 
 ## The runner
 
@@ -24,8 +25,9 @@ command runs, rather than checking one command against another's binary. The kin
 
 - `wasm`: the oracle's binary, `<name>.<ordinal>.wasm`, of a command whose module is given as text. A
   module given as bytes (`module binary`) has none: the runner takes its bytes from the script.
-- `skip`: a command that is never compiled nor run, with its reason. Only the GC cut (below) writes
-  them; each file pins its count in `tests/spec/files.txt`, which CTest passes the runner.
+- `skip`: a command that is never compiled nor run, with its reason. The core suites have none: the
+  importer checks the module of every command against the oracle (below) and fails on a disagreement.
+  Each file pins its count, 0, in `tests/spec/files.txt`, which CTest passes the runner.
 - `message` and `parity`: the divergences `tests/spec/divergences.txt` records (below).
 
 ### Parity
@@ -150,9 +152,10 @@ only for a reason of `SkipReasons` (`tests/spec/SpecCheck.hpp`), which the runne
 - a rule of the importer's `FILE_SKIPS` skips a whole file: `async (P12)` for the async tests, `gated
   <emoji>` for a gate Isoline refuses (🧵②, 🐘, 📝, 🔧, 🪙), `core feature cut <name>` for GC and custom
   descriptors, `legacy text indices` for the legacy text syntax;
-- the component cut (`component.cut.features` in `scripts/tools.lock`: the core cut less shared memories,
-  with the component model and the gates Isoline implements) changes a command's verdict: it is skipped
-  for the gate or core feature that gives the suite's verdict back, as wasm-tools validates it;
+- the component cut (`component.cut.features` in `scripts/tools.lock`: the oracle's features less GC and
+  the shared memories of threads, with the component model and the gates Isoline implements) changes a
+  command's verdict: it is skipped for the gate or core feature that gives the suite's verdict back, as
+  wasm-tools validates it;
 - the pinned wasm-tools fails the directive: `upstream nyi.txt` in a file the suite's `nyi.txt` lists,
   else `oracle unavailable since <commit>`, recorded in `tests/component-skips.txt` with the suite's commit
   that introduced the expectation;
@@ -389,6 +392,7 @@ Suite paths are relative to the source's `test/` directory.
 | Typed function references | [function-references](https://github.com/WebAssembly/function-references) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `core/call_ref.wast`, `core/br_on_*null.wast`, `core/ref_as_non_null.wast`, `core/local_init.wast`, `core/type-equivalence.wast`, … |
 | Multiple memories | [multi-memory](https://github.com/WebAssembly/multi-memory) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `core/multi-memory/*.wast` |
 | Relaxed SIMD | [relaxed-simd](https://github.com/WebAssembly/relaxed-simd) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `core/relaxed-simd/*.wast` |
+| Garbage collection | [gc](https://github.com/WebAssembly/gc) | WebAssembly 3.0 (`wg-3.0`): decoding, validation and text; execution pending (see Pending) | `wasm3` | `core/gc/*.wast`, `core/ref_null.wast`, `core/type-canon.wast`, `core/type-rec.wast`, `core/type-equivalence.wast` |
 | Exception handling (`exnref`) | [exception-handling](https://github.com/WebAssembly/exception-handling) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `core/exceptions/*.wast` |
 | memory64 and table64 | [memory64](https://github.com/WebAssembly/memory64) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `core/memory64/*.wast` |
 | Branch hinting | [branch-hinting](https://github.com/WebAssembly/branch-hinting) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `custom/metadata.code.branch_hint/branch_hint.wast` |
@@ -405,7 +409,9 @@ modes: CTest registers `spec.compiled.production.<source>.<path>` and `spec.comp
 `isolineCompiledArchitectures` row of `src/isoline/CMakeLists.txt`, `compiler::machine::targetRows()`). The
 runner drives the compiler below the API, so the compiler refuses a module by its use of a feature, not by
 the feature set it was validated with: a module it refuses `UnsupportedFeature`, and every command on it or on
-a module importing from it, is skipped with the reason `compiler: <feature> deferred to P5b`.
+a module importing from it, is skipped with the reason `compiler: <feature> deferred to <plan>`, the plan
+being the feature's `compiler::CompilerFeatureTable` row's: P5b, or P20b for garbage collection, whose modules the
+validator refuses as pending until P20 Task 11 and the compiled engine skips as deferred.
 `tests/spec/compiled-skips.txt` pins those skips per file beside `files.txt`'s; every other refusal, and every
 failed command, fails the file. In Deterministic mode the runner grants each outermost invocation
 `requiredNativeStack()` of the default store limits and runs the script on a thread that holds it.
@@ -423,12 +429,12 @@ A function's compile memory is its units' weights by class plus 187'854 bytes (`
 `LoadLimits::maxCompileBytes`: the default 256 MiB compiles a function of about 270'400 plain units, or of 50'000
 units of calls, and refuses a larger one `BudgetExceeded` before any of its work.
 
-**Pinned totals**, for each mode alike, over the 248 imported files:
+**Pinned totals**, for each mode alike, over the 268 imported files:
 
-| Mode | Commands passed | Skipped: the GC cut's | Skipped: deferred to P5b | Failed |
+| Mode | Commands passed | Skipped: pinned in files.txt | Skipped: deferred | Failed |
 |---|---|---|---|---|
-| Production | 39'158 | 36 | 25'486 | 0 |
-| Deterministic | 39'158 | 36 | 25'486 | 0 |
+| Production | 39'248 | 0 | 26'238 | 0 |
+| Deterministic | 39'248 | 0 | 26'238 | 0 |
 
 **Derived scripts.** A file whose deferred skips are a few fields of a module that is otherwise in scope runs on
 compiled code as a derivation too: `scripts/derive-spec-tests.py` strips the fields that use typed function
@@ -460,91 +466,67 @@ except two, which no stripping keeps meaningful: `wasm3 core/type-equivalence` (
 references and recursive types throughout) and `compact-imports core/compact-import-section/imports-compact`
 (a compact import group's items are named by position, so dropping its tags renumbers every later import).
 
-## The GC cut
+## The oracle
 
-Isoline has typed function references but no garbage collection. The language it accepts is exactly
-what the pinned oracle accepts:
+The language Isoline accepts is exactly what the pinned oracle accepts:
 
 ```sh
-wasm-tools validate --features=wasm3,-gc,wide-arithmetic,compact-imports,custom-page-sizes <module.wasm>
+wasm-tools validate --features=wasm3,wide-arithmetic,compact-imports,custom-page-sizes <module.wasm>
 ```
 
-with `wasm-tools` at the version `scripts/tools.lock` pins, and the features its `cut.features` names.
-The importer runs the oracle on the module of every command of every suite source, a quote module's
-included. A module it rejects with a message of GC's becomes a `gc:` skip entry, together with every
-command that uses that module, and a whole file is excluded where all of it is about GC. Any other
-disagreement between the oracle and the suite fails the import, so the cut never hides a difference
-that is not GC's. These are the only skips: every module the suites give as text is read, and every
+with `wasm-tools` at the version `scripts/tools.lock` pins, and the features its `oracle.features` names:
+the whole 3.0 release, garbage collection included. The importer runs the oracle on the module of every
+command of every suite source, a quote module's included, and any disagreement between the oracle and
+the suite fails the import. Nothing is skipped: every module the suites give as text is read, and every
 assertion about text (`assert_malformed` of a quote module, `assert_malformed_custom`, the annotations
 of `annotations.wast`, `custom_annot.wast`, `name_annot.wast` and `branch_hint.wast`) runs.
+
+## Pending
+
+While P20 gives the engines garbage collection, an engine refuses a valid module that holds a GC
+instruction (`ValidationErrorCode::UnsupportedGarbageCollection`). The runner reports such a module as
+pending, and every command that uses it: an action on it, its registration, an instance of its
+definition, and a module or assertion importing from its registration. Each is pending for its engine and
+for what it waits for, `pending: <engine> (<task>)`, one row of `PendingRows`
+(`tests/spec/SpecCheck.hpp`) each: instantiation waits for P20 Task 11 on both engines, execution for
+Task 12 on the reference interpreter and Task 17 on the fast interpreter. A refusal never answers an
+assertion that a module is malformed or invalid: it comes after validation, so such an assertion fails.
+Each file pins its count per engine in `tests/spec/files.txt`, `pending reference:<n> interpreter:<n>`,
+which CTest passes the runner, so a pending command never appears or goes unnoticed; the task that does
+the work deletes its rows and the counts go to 0, and `scripts/check-conformance.py --gate`, run by P20
+Task 19's gate, refuses any count left. Generated and checked as the exclusions are,
+`<source> <path>: reference <n>, interpreter <n>`:
+
+<!-- pending:begin -->
+```text
+wasm3 core/gc/array: reference 46, interpreter 46
+wasm3 core/gc/array_copy: reference 31, interpreter 31
+wasm3 core/gc/array_fill: reference 14, interpreter 14
+wasm3 core/gc/array_init_data: reference 44, interpreter 44
+wasm3 core/gc/array_init_elem: reference 20, interpreter 20
+wasm3 core/gc/array_new_data: reference 28, interpreter 28
+wasm3 core/gc/array_new_elem: reference 22, interpreter 22
+wasm3 core/gc/br_on_cast: reference 31, interpreter 31
+wasm3 core/gc/br_on_cast_fail: reference 31, interpreter 31
+wasm3 core/gc/extern: reference 18, interpreter 18
+wasm3 core/gc/i31: reference 71, interpreter 71
+wasm3 core/gc/ref_cast: reference 45, interpreter 45
+wasm3 core/gc/ref_eq: reference 83, interpreter 83
+wasm3 core/gc/ref_test: reference 71, interpreter 71
+wasm3 core/gc/struct: reference 23, interpreter 23
+wasm3 core/gc/type-subtyping: reference 31, interpreter 31
+```
+<!-- pending:end -->
 
 ## Exclusions
 
 Generated by `scripts/check-conformance.py --update` from the `exclude` rows of
-`tests/spec/files.txt` and the `skip` entries of the imported oracles, all of them the cut's (any other
-fails the check); the CTest test
-`conformance-doc-current` fails when it is not current. Each line is an excluded file,
-`<source> <path>: <reason>`, or an assertion the cut skips, `<source> <path>:<wast line>: <oracle
-message>`; a command skipped because it uses a cut module names its root, `(root wast line N)`.
+`tests/spec/files.txt` (a `skip` entry of an imported oracle fails the check, as the importer writes
+none); the CTest test `conformance-doc-current` fails when it is not current. Each line is an excluded
+file, `<source> <path>: <reason>`.
 
 <!-- exclusions:begin -->
 ```text
-wasm3 core/data:89: constant expression required: global.get of locally defined global
-wasm3 core/data:90: constant expression required: global.get of locally defined global
-wasm3 core/elem:178: constant expression required: global.get of locally defined global
-wasm3 core/elem:182: constant expression required: global.get of locally defined global
-wasm3 core/exceptions/tag:30: rec group usage requires `gc` proposal to be enabled
-wasm3 core/exceptions/tag:38: rec group usage requires `gc` proposal to be enabled (root wast line 30)
-wasm3 core/exceptions/tag:40: rec group usage requires `gc` proposal to be enabled (root wast line 30)
-wasm3 core/exceptions/tag:49: rec group usage requires `gc` proposal to be enabled (root wast line 30)
-wasm3 core/exceptions/tag:60: rec group usage requires `gc` proposal to be enabled (root wast line 30)
-wasm3 core/gc/array: GC: the GC proposal's own tests
-wasm3 core/gc/array_copy: GC: the GC proposal's own tests
-wasm3 core/gc/array_fill: GC: the GC proposal's own tests
-wasm3 core/gc/array_init_data: GC: the GC proposal's own tests
-wasm3 core/gc/array_init_elem: GC: the GC proposal's own tests
-wasm3 core/gc/array_new_data: GC: the GC proposal's own tests
-wasm3 core/gc/array_new_elem: GC: the GC proposal's own tests
-wasm3 core/gc/binary-gc: GC: the GC proposal's own tests
-wasm3 core/gc/br_on_cast: GC: the GC proposal's own tests
-wasm3 core/gc/br_on_cast_fail: GC: the GC proposal's own tests
-wasm3 core/gc/extern: GC: the GC proposal's own tests
-wasm3 core/gc/i31: GC: the GC proposal's own tests
-wasm3 core/gc/ref_cast: GC: the GC proposal's own tests
-wasm3 core/gc/ref_eq: GC: the GC proposal's own tests
-wasm3 core/gc/ref_test: GC: the GC proposal's own tests
-wasm3 core/gc/struct: GC: the GC proposal's own tests
-wasm3 core/gc/type-subtyping: GC: the GC proposal's own tests
-wasm3 core/global:373: constant expression required: global.get of locally defined global
-wasm3 core/global:374: constant expression required: global.get of locally defined global
-wasm3 core/global:634: constant expression required: global.get of locally defined global
-wasm3 core/global:659: constant expression required: global.get of locally defined global (root wast line 634)
-wasm3 core/global:660: constant expression required: global.get of locally defined global (root wast line 634)
-wasm3 core/global:661: constant expression required: global.get of locally defined global (root wast line 634)
-wasm3 core/global:663: constant expression required: global.get of locally defined global (root wast line 634)
-wasm3 core/global:664: constant expression required: global.get of locally defined global (root wast line 634)
-wasm3 core/ref_null: GC: the nulls of GC's heap types and anyref
-wasm3 core/type-canon: GC: canonicalization of recursive type groups
-wasm3 core/type-equivalence:30: rec group usage requires `gc` proposal to be enabled
-wasm3 core/type-equivalence:38: unknown type 0: type index out of bounds because the GC proposal is disabled
-wasm3 core/type-equivalence:49: rec group usage requires `gc` proposal to be enabled
-wasm3 core/type-equivalence:136: rec group usage requires `gc` proposal to be enabled
-wasm3 core/type-equivalence:156: rec group usage requires `gc` proposal to be enabled (root wast line 136)
-wasm3 core/type-equivalence:161: rec group usage requires `gc` proposal to be enabled
-wasm3 core/type-equivalence:188: rec group usage requires `gc` proposal to be enabled (root wast line 161)
-wasm3 core/type-equivalence:233: rec group usage requires `gc` proposal to be enabled
-wasm3 core/type-equivalence:237: rec group usage requires `gc` proposal to be enabled (root wast line 233)
-wasm3 core/type-equivalence:238: rec group usage requires `gc` proposal to be enabled (root wast line 233)
-wasm3 core/type-equivalence:246: rec group usage requires `gc` proposal to be enabled
-wasm3 core/type-equivalence:256: rec group usage requires `gc` proposal to be enabled (root wast line 246)
-wasm3 core/type-equivalence:257: rec group usage requires `gc` proposal to be enabled (root wast line 246)
-wasm3 core/type-equivalence:268: rec group usage requires `gc` proposal to be enabled
-wasm3 core/type-equivalence:278: rec group usage requires `gc` proposal to be enabled (root wast line 268)
-wasm3 core/type-equivalence:279: rec group usage requires `gc` proposal to be enabled (root wast line 268)
-wasm3 core/type-equivalence:290: rec group usage requires `gc` proposal to be enabled
-wasm3 core/type-equivalence:307: rec group usage requires `gc` proposal to be enabled (root wast line 290)
-wasm3 core/type-equivalence:308: rec group usage requires `gc` proposal to be enabled (root wast line 290)
-wasm3 core/type-rec: GC: recursive type groups
 ```
 <!-- exclusions:end -->
 
@@ -577,6 +559,11 @@ sha256:<digest> <reason>`.
 
 <!-- parity-divergences:begin -->
 ```text
+wasm3 core/gc/type-subtyping:290: 0x18 sha256:b45171669dba4808fd0caea5d13b6fbf5e55d494c9c2227134cf8757aae1a489 wasm-tools takes the open (sub (func)) $t1 as an implicit type; the reference parser's inline_functype takes only a final one, $t2
+wasm3 core/gc/type-subtyping:319: 0x24 sha256:d6c5605c0bae65a39c291b26feface6da6fae9f12f0f845f5ae6175f531a8fd4 wasm-tools takes the open (sub (func)) $t1 as an implicit type; the reference parser's inline_functype takes only a final one, $t4
+wasm3 core/type-rec:45: 0x9 sha256:f42d91f12f80836a8e2d8ca253dcb1231f54d64a8bbabe338adde402ac811711 wasm-tools never takes a type written in (rec …) as a function's implicit type; the reference parser's inline_functype takes the first final function type alone in its group, $ft
+wasm3 core/type-rec:185: 0x9 sha256:6a1e443ba9cbe7844b86d121207b766e28d7dc5fc13b8537bf5f0f5244d4e18b wasm-tools never takes a type written in (rec …) as a function's implicit type; the reference parser's inline_functype takes the first final function type alone in its group, $f2
+wasm3 core/type-rec:197: 0x9 sha256:da5252406cfe8cc3f7b57689ee2126eb59cd6f7e124e04a027eb414e5b3f0aca wasm-tools never takes a type written in (rec …) as a function's implicit type; the reference parser's inline_functype takes the first final function type alone in its group, $t
 ```
 <!-- parity-divergences:end -->
 

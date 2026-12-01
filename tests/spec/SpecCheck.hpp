@@ -32,6 +32,10 @@ enum class Stage : uint8_t
     /// A module's text held a malformed custom annotation, as `assert_malformed_custom` expects: the
     /// reference interpreter tells these apart from every other malformed text (Decode).
     MalformedCustom,
+    /// The engine refused a valid module for work a later P20 task does (validate::ValidationErrorCode::
+    /// UnsupportedGarbageCollection), or the command uses such a module: never what an assertion expects,
+    /// and a command that expects its module to load meets it as pending (PendingRows), not failed.
+    Pending,
 };
 
 /// The name of @p stage, for failure reports.
@@ -142,6 +146,36 @@ struct WordingRow
 
 /// @copydoc describeAll(std::span<runtime::Value const>)
 [[nodiscard]] std::string describeAll(std::span<ExpectedValue const> values);
+
+/// What a command meeting a pending refusal waits for.
+enum class PendingWork : uint8_t
+{
+    Instantiation, ///< Loading, linking and instantiating its module: the module commands and assertions.
+    Execution,     ///< Running code of a module: the actions and the assertions about them.
+};
+
+/// One temporary class of pending commands: on which engine, waiting for which work, until which P20 task.
+/// A task that does the work deletes its rows, and P20 Task 19's gate refuses any pending count left.
+struct PendingRow
+{
+    std::string_view engine; ///< The engine, as `--engine` and tests/spec/files.txt name it.
+    PendingWork work;        ///< What its commands wait for.
+    std::string_view task;   ///< The task that does it.
+};
+
+/// Every class of pending commands; a pending refusal of no row's fails its command.
+inline constexpr auto PendingRows = std::to_array<PendingRow>({
+    { .engine = "reference", .work = PendingWork::Instantiation, .task = "P20 Task 11" },
+    { .engine = "reference", .work = PendingWork::Execution, .task = "P20 Task 12" },
+    { .engine = "interpreter", .work = PendingWork::Instantiation, .task = "P20 Task 11" },
+    { .engine = "interpreter", .work = PendingWork::Execution, .task = "P20 Task 17" },
+});
+
+/// The reason a command waiting for @p work on @p engine is pending for, `pending: <engine> (<task>)`.
+/// @param engine The engine's name.
+/// @param work What the command waits for.
+/// @return The reason, or nothing when no PendingRows row covers them: the command then fails.
+[[nodiscard]] std::optional<std::string> pendingReason(std::string_view engine, PendingWork work);
 
 /// What a skip reason's form takes between its fixed texts.
 enum class SkipArgument : uint8_t

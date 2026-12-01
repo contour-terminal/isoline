@@ -92,7 +92,7 @@ inline constexpr auto LoweringBudget = uint64_t { 256 } << 20;
 enum class Applicability : uint8_t
 {
     Compared,          ///< It loads, and its imports can be bound alike in every store.
-    Invalid,           ///< It does not decode or validate under the cut's features: no engine runs it.
+    Invalid,           ///< It does not decode or validate under the corpus's features: no engine runs it.
     UnsupportedImport, ///< An import names a concrete heap or a non-nullable reference (checkImports()).
 };
 

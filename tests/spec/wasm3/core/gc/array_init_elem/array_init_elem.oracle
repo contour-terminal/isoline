@@ -1,0 +1,5 @@
+commands 23
+0 6 wasm array_init_elem.0.wasm
+1 19 wasm array_init_elem.1.wasm
+2 32 wasm array_init_elem.2.wasm
+3 44 wasm array_init_elem.3.wasm

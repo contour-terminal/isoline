@@ -27,6 +27,8 @@ using isoline::spectest::ExpectedValue;
 using isoline::spectest::Failure;
 using isoline::spectest::LaneShape;
 using isoline::spectest::matches;
+using isoline::spectest::pendingReason;
+using isoline::spectest::PendingWork;
 using isoline::spectest::Stage;
 using isoline::spectest::stageName;
 
@@ -221,6 +223,18 @@ TEST_CASE("SpecCheck.newStages")
     // An exception is not a trap: assert_exception is not satisfied by an execute failure.
     auto const trap = Failure { .stage = Stage::Execute, .message = "unreachable" };
     CHECK_FALSE(checkFailure(Stage::Exception, "", trap).has_value());
+}
+
+TEST_CASE("SpecCheck.pendingReasons")
+{
+    CHECK(stageName(Stage::Pending) == "pending");
+    // One row per engine and work while P20 gives the engines GC.
+    CHECK(pendingReason("reference", PendingWork::Instantiation) == "pending: reference (P20 Task 11)");
+    CHECK(pendingReason("reference", PendingWork::Execution) == "pending: reference (P20 Task 12)");
+    CHECK(pendingReason("interpreter", PendingWork::Instantiation) == "pending: interpreter (P20 Task 11)");
+    CHECK(pendingReason("interpreter", PendingWork::Execution) == "pending: interpreter (P20 Task 17)");
+    // An engine without a row has no pending commands: a refusal fails its command there.
+    CHECK_FALSE(pendingReason("compiler", PendingWork::Execution).has_value());
 }
 
 TEST_CASE("SpecCheck.malformedCustomStage")

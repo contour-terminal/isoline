@@ -40,7 +40,10 @@ namespace
         "exception",
         "custom",
         "malformed custom",
+        "pending",
     });
+    static_assert(StageNames.size() == static_cast<std::size_t>(Stage::Pending) + 1,
+                  "StageNames names every Stage, in enumerator order");
 
     // A NaN is canonical when, apart from the sign, only the quiet bit is set, and arithmetic when
     // at least the quiet bit is set.
@@ -231,6 +234,16 @@ namespace
 std::string_view stageName(Stage stage)
 {
     return StageNames.at(static_cast<std::size_t>(stage));
+}
+
+std::optional<std::string> pendingReason(std::string_view engine, PendingWork work)
+{
+    auto const row = std::ranges::find_if(PendingRows, [&](PendingRow const& candidate) {
+        return candidate.engine == engine && candidate.work == work;
+    });
+    if (row == PendingRows.end())
+        return std::nullopt;
+    return std::format("pending: {} ({})", row->engine, row->task);
 }
 
 bool matches(ExpectedValue const& expected, Value const& actual)

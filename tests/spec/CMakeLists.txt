@@ -62,12 +62,13 @@ math(EXPR isolineSpecTestTimeout "120 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 ## spec.<source>.<path with / as .> (label spec), the interpreter under a dispatch as
 ## spec.interpreter.<dispatch>.<source>.<path> (labels spec and interpreter), the compiled one in an execution mode
 ## as spec.compiled.<mode>.<source>.<path> (labels spec and compiled). Each fails unless the file's script skips
-## exactly as many commands as files.txt pins, the same on every engine; the compiled engine skips besides
-## the commands on modules its compiler defers (compiled-skips.txt).
+## exactly as many commands as files.txt pins, the same on every engine, and exactly as many are pending on the
+## engine; the compiled engine skips besides the commands on modules its compiler defers (compiled-skips.txt).
 ## @param engine reference, interpreter or compiled.
 ## @param variant The interpreter's dispatch (switch, threaded or tailcall), the compiled engine's mode
 ##                (production or deterministic); empty for the reference.
-function(isoline_add_spec_test engine variant source path skips)
+## @param pending How many commands files.txt pins pending on the engine.
+function(isoline_add_spec_test engine variant source path skips pending)
     string(REPLACE "/" "." testName "${source}.${path}")
     set(engineArguments)
     if(engine STREQUAL "reference")
@@ -84,7 +85,7 @@ function(isoline_add_spec_test engine variant source path skips)
     endif()
     add_test(NAME ${testName}
              COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/${source}/${path}" "${skips}"
-                     --features "${specFeatures_${source}}" ${engineArguments})
+                     --features "${specFeatures_${source}}" --pending "${pending}" ${engineArguments})
     set_tests_properties(${testName} PROPERTIES LABELS "${labels}" TIMEOUT ${isolineSpecTestTimeout})
 endfunction()
 
@@ -111,26 +112,34 @@ get_property(specHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED
 set(specCompiledModes production deterministic)
 
 # One test per imported .wast file and engine, in files.txt's order (isoline_add_spec_test()). An `exclude`
-# row names a file that is deliberately not imported.
+# row names a file that is deliberately not imported; a row may pin pending counts per engine,
+# `pending reference:<n> interpreter:<n>`.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS files.txt)
 file(STRINGS files.txt specFiles REGEX "^[^#]" ENCODING UTF-8)
 foreach(entry IN LISTS specFiles)
     if(entry MATCHES "^[^ ]+ +[^ ]+ +exclude .+$")
         continue()
     endif()
-    if(NOT entry MATCHES "^([^ ]+) +([^ ]+) +([0-9]+)$")
-        message(FATAL_ERROR "tests/spec/files.txt: expected '<source> <path> <skips>' "
-                            "or '<source> <path> exclude <reason>', got '${entry}'")
+    if(NOT entry MATCHES "^([^ ]+) +([^ ]+) +([0-9]+)( +pending +reference:([0-9]+) +interpreter:([0-9]+))?$")
+        message(FATAL_ERROR "tests/spec/files.txt: expected '<source> <path> <skips>', '<source> <path> <skips> "
+                            "pending reference:<n> interpreter:<n>' or '<source> <path> exclude <reason>', "
+                            "got '${entry}'")
     endif()
     set(source "${CMAKE_MATCH_1}")
     set(path "${CMAKE_MATCH_2}")
     set(skips "${CMAKE_MATCH_3}")
+    set(referencePending 0)
+    set(interpreterPending 0)
+    if(CMAKE_MATCH_4)
+        set(referencePending "${CMAKE_MATCH_5}")
+        set(interpreterPending "${CMAKE_MATCH_6}")
+    endif()
     if(NOT DEFINED specFeatures_${source})
         message(FATAL_ERROR "tests/spec/files.txt: no feature set for the suite source '${source}'")
     endif()
-    isoline_add_spec_test(reference "" "${source}" "${path}" "${skips}")
+    isoline_add_spec_test(reference "" "${source}" "${path}" "${skips}" "${referencePending}")
     foreach(dispatch IN LISTS specDispatches)
-        isoline_add_spec_test(interpreter "${dispatch}" "${source}" "${path}" "${skips}")
+        isoline_add_spec_test(interpreter "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
     endforeach()
     list(REMOVE_ITEM specCompiledSkipFiles "${source}/${path}")
     if(specHostRunsCompiledCode)
@@ -139,7 +148,9 @@ foreach(entry IN LISTS specFiles)
             math(EXPR compiledSkips "${skips} + ${specCompiledSkips_${source}/${path}}")
         endif()
         foreach(mode IN LISTS specCompiledModes)
-            isoline_add_spec_test(compiled "${mode}" "${source}" "${path}" "${compiledSkips}")
+            # The compiled engine defers a GC module, so its commands skip there (compiled-skips.txt) rather
+            # than pend.
+            isoline_add_spec_test(compiled "${mode}" "${source}" "${path}" "${compiledSkips}" 0)
         endforeach()
     endif()
 endforeach()

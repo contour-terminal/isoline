@@ -17,25 +17,17 @@ A row is imported into tests/spec/<source>/<path>/:
   (`module binary`) gets none: the runner reads its bytes from the script. The JSON alone cannot tell
   the two apart, so scanScript() reads each command's form from the script, and the two must agree
   command for command.
-- `skip` entries, which are data, not a code path:
-  - the GC cut, for every source: the pinned oracle, `wasm-tools validate --features=<cut.features>`,
-    validates the module of every command in CUT_EXPECTATIONS, a quote module's included. One it
-    rejects with a message of GC_REJECTIONS (the innermost cause of the oracle's error) becomes a skip
-    `gc: <message>`, and a `module` or `module_definition` so cut is the root of a poisoning. Where the
-    suite expects the module valid, any other rejection fails the import; where it expects it invalid
-    or malformed, any other rejection keeps the assertion, and an acceptance fails the import. The cut
-    never hides a difference that is not GC's.
-  - every command that uses a poisoned module: an action or a `register` naming it, or naming no
-    module while it is the current one; a `module_instance` of a poisoned definition; a module that
-    imports from a name a poisoned module was registered under. A poisoned module, instance or
-    registration poisons in turn, and a module command that is not poisoned makes its name (and, as
-    the current module, the unnamed actions) clean again.
-  A skipped root's reason is `<reason> (wast line M)`, a poisoned command's names its root,
-  `<root's reason> (root wast line N; wast line M)`. Nothing else is skipped.
+- no `skip` entries: the pinned oracle, `wasm-tools validate --features=<oracle.features>`, validates the
+  module of every command in SUITE_EXPECTATIONS, a quote module's included, and any disagreement with what
+  the suite expects of it fails the import (checkOracle()). With GC among the features, the oracle accepts
+  the whole of the 3.0 release, so nothing is skipped.
 - `message` and `parity` entries, the divergences tests/spec/divergences.txt records for the file,
   each checked against the command it names (DIVERGENCE_KINDS); a stale one fails the import.
 Each row pins how many skips its file has; the import fails when a file's count differs, and so does
-the spec runner, which CTest passes the pinned count.
+the spec runner, which CTest passes the pinned count. A row may go on `pending reference:<n>
+interpreter:<n>`: how many of its commands each engine's runner reports pending, refused by the engine for
+work a later P20 task does (the runner's PendingRows); the importer reads and keeps the counts, which only
+the runner checks.
 
 Usage: python3 -I scripts/import-spec-tests.py [--source <name>=<checkout>]… [--wasm-tools <path>]
                                                [--out <tests/spec>]
@@ -85,19 +77,15 @@ class Unsupported(Exception):
 # The module commands that name a module: a skipped one poisons the name, and every command using it.
 MODULE_COMMANDS = {"module", "module_definition"}
 
-# The commands that link a module against the registered ones: a module among them that imports
-# from a poisoned registration is skipped too.
-LINKING_COMMANDS = {"module", "module_definition", "assert_unlinkable", "assert_uninstantiable"}
-
 # The commands whose action uses a module, by name or as the current one.
 ACTION_COMMANDS = {"action", "assert_return", "assert_trap", "assert_exhaustion", "assert_exception"}
 
-# What the suite expects of the binary module of a command the cut validates.
+# What the suite expects of the binary module of a command the oracle validates.
 VALID = "valid"
 REJECTED = "rejected"
 
-# The commands whose binary module the cut validates, and what the suite expects of it.
-CUT_EXPECTATIONS = {
+# The commands whose binary module the oracle validates, and what the suite expects of it.
+SUITE_EXPECTATIONS = {
     "module": VALID,
     "module_definition": VALID,
     "assert_unlinkable": VALID,
@@ -108,127 +96,12 @@ CUT_EXPECTATIONS = {
     "assert_malformed": REJECTED,
 }
 
-# The oracle's messages for a construct of the GC proposal: a module it rejects with one is cut.
-GC_REJECTIONS = (
-    "requires `gc`",
-    "without the gc feature",
-    "because the GC proposal is disabled",
-    "gc proposal must be enabled",
-    "gc support is not enabled",
-    "global.get of locally defined global",
-)
-
-
-def isGcRejection(message):
-    return any(rejection in message for rejection in GC_REJECTIONS)
-
-
 def definitionOf(command):
     """The definition a module_instance instantiates. Whether it is poisoned is known only by its name, so
     it must be named."""
     if "module" not in command:
         raise Unsupported("module_instance of the latest definition, without its name")
     return command["module"]
-
-
-def readLeb(data, position):
-    """Reads an unsigned LEB128 number at position; returns it and the position after it."""
-    value = 0
-    shift = 0
-    while True:
-        if position >= len(data):
-            raise Unsupported("a truncated LEB128 number in an import section")
-        byte = data[position]
-        position += 1
-        value |= (byte & 0x7F) << shift
-        shift += 7
-        if not byte & 0x80:
-            return value, position
-
-
-def skipReferenceOrValueType(data, position):
-    """Skips a value type or a reference type: one byte, or 0x63/0x64 and a heap type."""
-    kind = data[position]
-    if kind in (0x63, 0x64):
-        return readLeb(data, position + 1)[1]
-    return position + 1
-
-
-def skipLimits(data, position):
-    flags = data[position]
-    position = readLeb(data, position + 1)[1]
-    if flags & 0x01:  # a maximum
-        position = readLeb(data, position)[1]
-    if flags & 0x08:  # a custom page size
-        position = readLeb(data, position)[1]
-    return position
-
-
-# An import's kind byte -> how its descriptor is skipped to reach the next import.
-IMPORT_DESCRIPTORS = {
-    0x00: lambda data, position: readLeb(data, position)[1],  # func: a type index
-    0x01: lambda data, position: skipLimits(data, skipReferenceOrValueType(data, position)),  # table
-    0x02: skipLimits,  # memory
-    0x03: lambda data, position: skipReferenceOrValueType(data, position) + 1,  # global: type, mutability
-    0x04: lambda data, position: readLeb(data, position + 1)[1],  # tag: attribute, type index
-}
-
-# The byte after an empty field name that introduces a compact import group.
-COMPACT_NAMES_THEN_TYPES = 0x7F  # a list of (name, type)
-COMPACT_TYPE_THEN_NAMES = 0x7E  # one type, then a list of names
-
-
-def readName(data, position):
-    length, position = readLeb(data, position)
-    return data[position:position + length].decode("utf-8"), position + length
-
-
-def skipDescriptor(data, position):
-    kind = data[position]
-    if kind not in IMPORT_DESCRIPTORS:
-        raise Unsupported(f"import kind 0x{kind:02x}")
-    return IMPORT_DESCRIPTORS[kind](data, position + 1)
-
-
-def importModuleNames(data):
-    """The module names a binary module's import section imports from, in order."""
-    try:
-        return readImportModuleNames(data)
-    except (IndexError, UnicodeDecodeError) as error:
-        raise Unsupported(f"an import section that does not decode ({error})") from None
-
-
-def readImportModuleNames(data):
-    if data[:4] != b"\0asm":
-        raise Unsupported("a module without the wasm magic")
-    position = 8
-    while position < len(data):
-        section = data[position]
-        size, position = readLeb(data, position + 1)
-        end = position + size
-        if section != 2:
-            position = end
-            continue
-        names = []
-        count, position = readLeb(data, position)
-        for _ in range(count):
-            module, position = readName(data, position)
-            field, position = readName(data, position)
-            group = data[position] if position < end else None
-            if field == "" and group == COMPACT_NAMES_THEN_TYPES:
-                entries, position = readLeb(data, position + 1)
-                for _ in range(entries):
-                    position = skipDescriptor(data, readName(data, position)[1])
-            elif field == "" and group == COMPACT_TYPE_THEN_NAMES:
-                position = skipDescriptor(data, position + 1)
-                entries, position = readLeb(data, position)
-                for _ in range(entries):
-                    position = readName(data, position)[1]
-            else:
-                position = skipDescriptor(data, position)
-            names.append(module)
-        return names
-    return []
 
 
 def binaryModuleOf(command):
@@ -258,35 +131,14 @@ class Poison:
 
 
 class Poisoning:
-    """Which modules of one .wast file are skipped, command by command in order: those the GC cut removes,
-    and those that use a skipped one.
+    """Which modules of one file are skipped, command by command in order: the roots a subclass's skipOf()
+    finds, and those that use a skipped module: an action or a `register` naming it, or naming no module while
+    it is the current one, and a `module_instance` of a skipped definition."""
 
-    readImports(filename) returns the module names a binary module file imports from, and
-    validate(filename) the cut's message for a binary module file, or None when the cut accepts it;
-    validate is None for a source the cut does not apply to."""
-
-    def __init__(self, source, readImports, validate):
+    def __init__(self, source):
         self.source = source
-        self.readImports = readImports
-        self.validate = validate
         self.current = None  # the Poison of the current module, or None while it is usable
         self.names = {}  # module, definition and instance name -> its Poison, or None
-        self.registered = {}  # registered name -> the Poison of the module registered under it, or None
-
-    def skipOf(self, command):
-        """The reason the next command is skipped, or None when it is kept; records what it defines. Fails
-        the import on what the importer cannot read, and on a module the cut and the suite disagree on."""
-        where = command["line"]
-        try:
-            poison = self.poisonOf(command)
-            reason = poison.dependentReason(where) if poison else None
-            if poison is None:
-                poison = self.cutOf(command)
-                reason = poison.rootReason() if poison else None
-        except Unsupported as unsupported:
-            raise SystemExit(f"{self.source}:{where}: {unsupported}") from None
-        self.update(command, poison)
-        return reason
 
     def poisonOf(self, command):
         """The poison of the module command uses, or None when it uses none that is poisoned."""
@@ -296,11 +148,6 @@ class Poisoning:
             return self.current if name is None else self.names.get(name)
         if kind == "module_instance":
             return self.names.get(definitionOf(command))
-        filename = encodedModuleOf(command)
-        if kind in LINKING_COMMANDS and filename is not None and any(self.registered.values()):
-            for module in self.readImports(filename):
-                if self.registered.get(module):
-                    return self.registered[module]
         return None
 
     def update(self, command, poison):
@@ -311,47 +158,64 @@ class Poisoning:
         name = command.get("instance" if kind == "module_instance" else "name")
         if kind in MODULE_COMMANDS | {"module_instance"} and name is not None:
             self.names[name] = poison
-        if kind == "register":
-            self.registered[command["as"]] = poison
 
-    def cutOf(self, command):
-        """The Poison of a module the cut removes, or None when it keeps it. Fails the import when
-        the oracle disagrees with the suite on anything but GC."""
-        kind = command["type"]
-        filename = encodedModuleOf(command)
-        if self.validate is None or kind not in CUT_EXPECTATIONS or filename is None:
-            return None
-        where = command["line"]
-        message = self.validate(filename)
-        if message is not None and isGcRejection(message):
-            return Poison(f"gc: {message}", where)
-        if CUT_EXPECTATIONS[kind] == VALID and message is not None:
-            raise SystemExit(f"{self.source}:{where}: {kind}: the cut rejects a module the suite expects "
-                             f"valid, and not for GC: {message}")
-        if CUT_EXPECTATIONS[kind] == REJECTED and message is None:
-            raise SystemExit(f"{self.source}:{where}: {kind}: the cut accepts a module the suite expects "
-                             "rejected")
-        return None
+
+def checkOracle(source, command, validate):
+    """Checks the oracle, validate(filename) the message of `wasm-tools validate --features=<oracle.features>`
+    for a binary module file or None when it accepts it, against what the suite expects of the module of
+    command; fails the import when the two disagree. A command with no module, or with one wasm-tools could
+    not encode, is not checked."""
+    kind = command["type"]
+    filename = encodedModuleOf(command)
+    if kind not in SUITE_EXPECTATIONS or filename is None:
+        return
+    where = command["line"]
+    message = validate(filename)
+    if SUITE_EXPECTATIONS[kind] == VALID and message is not None:
+        raise SystemExit(f"{source}:{where}: {kind}: the oracle rejects a module the suite expects valid: "
+                         f"{message}")
+    if SUITE_EXPECTATIONS[kind] == REJECTED and message is None:
+        raise SystemExit(f"{source}:{where}: {kind}: the oracle accepts a module the suite expects rejected")
 
 
 class Row:
     """One row of files.txt: a suite source's .wast file, imported or excluded."""
 
-    def __init__(self, source, path, skips=None, exclude=None):
+    def __init__(self, source, path, skips=None, exclude=None, pending=None):
         self.source = source
         self.path = path
         self.skips = skips  # the pinned skip count of an imported file
         self.exclude = exclude  # why an excluded file is not imported
+        self.pending = pending or {}  # engine -> the pinned count of its pending commands, where not 0
 
     def __eq__(self, other):
         return vars(self) == vars(other)
 
     def __repr__(self):
-        return f"Row({self.source!r}, {self.path!r}, {self.skips!r}, {self.exclude!r})"
+        return f"Row({self.source!r}, {self.path!r}, {self.skips!r}, {self.exclude!r}, {self.pending!r})"
 
     def directory(self, root):
         """Where the import of the file lives under root, the tests/spec directory."""
         return root / self.source / self.path
+
+
+# The engines a files.txt row pins pending counts for, in the order the row names them.
+PENDING_ENGINES = ("reference", "interpreter")
+
+
+def pendingCounts(fields):
+    """The pending counts `pending reference:<n> interpreter:<n>` gives, by engine, or None when fields are
+    not that form; a count of 0 is left out."""
+    if len(fields) != 1 + len(PENDING_ENGINES) or fields[0] != "pending":
+        return None
+    counts = {}
+    for engine, field in zip(PENDING_ENGINES, fields[1:]):
+        name, _, count = field.partition(":")
+        if name != engine or not count.isdigit():
+            return None
+        if int(count) != 0:
+            counts[engine] = int(count)
+    return counts
 
 
 def readFiles(path):
@@ -361,18 +225,20 @@ def readFiles(path):
         if not line.strip() or line.startswith("#"):
             continue
         fields = line.split()
-        if len(fields) == 3 and fields[2].isdigit():
-            rows.append(Row(fields[0], fields[1], skips=int(fields[2])))
+        pending = pendingCounts(fields[3:]) if len(fields) > 3 else {}
+        if len(fields) >= 3 and fields[2].isdigit() and pending is not None:
+            rows.append(Row(fields[0], fields[1], skips=int(fields[2]), pending=pending))
         elif len(fields) >= 4 and fields[2] == "exclude":
             rows.append(Row(fields[0], fields[1], exclude=" ".join(fields[3:])))
         else:
-            raise SystemExit(f"{path}:{number}: expected '<source> <path> <skips>' or "
-                             f"'<source> <path> exclude <reason>', got '{line}'")
+            raise SystemExit(f"{path}:{number}: expected '<source> <path> <skips>', '<source> <path> <skips> "
+                             f"pending reference:<n> interpreter:<n>' or '<source> <path> exclude <reason>', "
+                             f"got '{line}'")
     return rows
 
 
 def oracleMessage(wasmTools, features, path):
-    """What the cut, `wasm-tools validate --features=<features>`, says of a binary module: None when
+    """What the oracle, `wasm-tools validate --features=<features>`, says of a binary module: None when
     it accepts it, else its message without the `error: ` prefix and the `(at offset …)` suffix."""
     result = subprocess.run([str(wasmTools), "validate", f"--features={features}", str(path)],
                             capture_output=True, text=True, check=False)
@@ -708,13 +574,13 @@ def applyDivergences(source, commands, forms, entries, divergences):
         entries[ordinal][divergence.kind] = hexOf(divergence.value)
 
 
-def oracleManifest(name, source, commands, forms, readImports, validate, divergences=()):
+def oracleManifest(name, source, commands, forms, validate, divergences=()):
     """The .oracle manifest of an imported file, and the binaries it names.
 
-    commands are its JSON commands, forms the form of each one's module (moduleForms), readImports and
-    validate as for Poisoning, and divergences the file's recorded ones. Returns the manifest's text,
-    the binaries to copy as {its file name: the JSON's file}, and how many commands it skips."""
-    poisoning = Poisoning(source, readImports, validate)
+    commands are its JSON commands, forms the form of each one's module (moduleForms), validate as for
+    checkOracle(), and divergences the file's recorded ones. Returns the manifest's text, the binaries to
+    copy as {its file name: the JSON's file}, and how many commands it skips: none, as the oracle accepts
+    or fails the import, but files.txt pins the count every runner checks."""
     entries = [{} for _ in commands]
     binaries = {}
     for ordinal, (command, form) in enumerate(zip(commands, forms)):
@@ -725,12 +591,10 @@ def oracleManifest(name, source, commands, forms, readImports, validate, diverge
             target = f"{name}.{ordinal}.wasm"
             binaries[target] = encoded
             entries[ordinal]["wasm"] = target
-        if kind in MODULE_BEARING and encoded is None and CUT_EXPECTATIONS.get(kind) == VALID:
+        if kind in MODULE_BEARING and encoded is None and SUITE_EXPECTATIONS.get(kind) == VALID:
             raise SystemExit(f"{source}:{where}: {kind}: wasm-tools gives no binary of a module the suite "
-                             "expects valid, so the cut cannot check it")
-        reason = poisoning.skipOf(command)
-        if reason is not None:
-            entries[ordinal]["skip"] = hexOf(reason)
+                             "expects valid, so the oracle cannot check it")
+        checkOracle(source, command, validate)
     applyDivergences(source, commands, forms, entries, divergences)
     lines = [f"commands {len(commands)}"]
     for ordinal, (command, entry) in enumerate(zip(commands, entries)):
@@ -756,10 +620,10 @@ def jsonFromWast(wasmTools, wast, work, cwd=None):
     return json.loads(jsonPath.read_text(encoding="utf-8"))["commands"]
 
 
-def convert(wasmTools, cutFeatures, wast, outDir, work, divergences):
+def convert(wasmTools, oracleFeatures, wast, outDir, work, divergences):
     """Imports one .wast file into outDir: the verbatim <name>.wast, its <name>.oracle manifest
     and the oracle's binaries of its modules given as text, as <name>.<ordinal>.wasm; using work as
-    scratch, and cutting what the oracle run with cutFeatures rejects as GC."""
+    scratch, and checking every module against the oracle run with oracleFeatures."""
     name = wast.stem
     commands = jsonFromWast(wasmTools, wast, work)
     script = wast.read_text(encoding="utf-8")
@@ -768,8 +632,8 @@ def convert(wasmTools, cutFeatures, wast, outDir, work, divergences):
     except Unsupported as unsupported:
         raise SystemExit(f"{wast.name}: {unsupported}") from None
     manifest, binaries, skipped = oracleManifest(
-        name, wast.name, commands, forms, lambda filename: importModuleNames((work / filename).read_bytes()),
-        lambda filename: oracleMessage(wasmTools, cutFeatures, work / filename), divergences)
+        name, wast.name, commands, forms, lambda filename: oracleMessage(wasmTools, oracleFeatures, work / filename),
+        divergences)
 
     if outDir.exists():
         shutil.rmtree(outDir)
@@ -1182,7 +1046,7 @@ class ComponentPoisoning(Poisoning):
     skipped module, which give their root's reason, a SkipReasons form with no line."""
 
     def __init__(self, source, oracle, fileFeatures, cutFeatures, candidates, nyi):
-        super().__init__(source, lambda filename: [], None)
+        super().__init__(source)
         self.oracle = oracle
         self.fileFeatures = fileFeatures  # the file's features, wasm-tools' `--features` value
         self.cutFeatures = cutFeatures  # Isoline's, the cut with the file's own disabled features
@@ -1214,18 +1078,18 @@ class ComponentPoisoning(Poisoning):
         """The reason of a command whose module Isoline's cut changes the verdict on, or None."""
         kind = command["type"]
         filename = encodedModuleOf(command)
-        if kind not in CUT_EXPECTATIONS or filename is None:
+        if kind not in SUITE_EXPECTATIONS or filename is None:
             return None
         where = command["line"]
         suite = self.oracle.validate(filename, self.fileFeatures)
-        if (suite is None) != (CUT_EXPECTATIONS[kind] == VALID):
+        if (suite is None) != (SUITE_EXPECTATIONS[kind] == VALID):
             raise SystemExit(f"{self.source}:{where}: {kind}: the pinned wasm-tools disagrees with the suite "
                              f"({suite or 'valid'})")
         isoline = self.oracle.validate(filename, self.cutFeatures)
         if isoline == suite:
             return None
         reason = self.candidateOf(filename, suite)
-        if reason is None and CUT_EXPECTATIONS[kind] == VALID:
+        if reason is None and SUITE_EXPECTATIONS[kind] == VALID:
             raise SystemExit(f"{self.source}:{where}: {kind}: the cut rejects a module the suite expects valid, and no "
                              f"gate it refuses explains it: {isoline}")
         return reason
@@ -1505,9 +1369,9 @@ def main():
         importComponents(wasmTools, lock, dict(arguments.source), arguments.out or COMPONENT_FILES.parent)
         return 0
     arguments.out = arguments.out or ROOT / "tests" / "spec"
-    cutFeatures = lock.get("cut.features")
-    if cutFeatures is None:
-        raise SystemExit(f"{LOCK.name} pins no cut.features")
+    oracleFeatures = lock.get("oracle.features")
+    if oracleFeatures is None:
+        raise SystemExit(f"{LOCK.name} pins no oracle.features")
     rows = [row for row in readFiles(arguments.out / "files.txt") if row.exclude is None]
     divergences = readDivergences(arguments.out / DIVERGENCES)
     checkDivergenceRows(divergences, rows)
@@ -1522,7 +1386,7 @@ def main():
                 checkouts[row.source] = checkout(row.source, lock, given, temporary)
             work = temporary / "json" / row.source / row.path
             wast = checkouts[row.source] / "test" / f"{row.path}.wast"
-            commands, skipped = convert(wasmTools, cutFeatures, wast, row.directory(arguments.out), work,
+            commands, skipped = convert(wasmTools, oracleFeatures, wast, row.directory(arguments.out), work,
                                         divergences.get((row.source, row.path), []))
             print(f"{row.source} {row.path}: {commands} commands, {skipped} skipped")
             if skipped != row.skips:

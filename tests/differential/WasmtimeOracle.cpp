@@ -54,7 +54,7 @@ namespace
     constexpr auto CanonicalF32 = uint32_t { 0x7FC0'0000 };
     constexpr auto CanonicalF64 = uint64_t { 0x7FF8'0000'0000'0000 };
 
-    /// The features of the cut (scripts/tools.lock's cut.features) Wasmtime enables only when asked.
+    /// The corpus's features (scripts/tools.lock's differential.features) Wasmtime enables only when asked.
     constexpr auto CutFeatures = std::to_array<std::string_view>({
         "exceptions",
         "function-references",

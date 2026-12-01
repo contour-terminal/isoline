@@ -1,12 +1,13 @@
 # The spec suites' .wast files scripts/import-spec-tests.py imports, one per line:
 # `<source> <path> <skips>`, the source a `source.<name>` of scripts/tools.lock and the path that of the
 # .wast file under its test/ directory, without `.wast`; the import lives in tests/spec/<source>/<path>/:
-# the verbatim .wast and its oracle manifest. <skips> is the number of commands the import skips, each
-# one the importer names a reason for (a module the GC cut rejects, or a command using a module it
-# skips). The import fails when a count differs, and so does its CTest test; a new skip is a deliberate
-# edit here, never a silent one. A row `<source> <path> exclude <reason…>` names a file that is
-# deliberately not imported, and why. docs/conformance.md lists every exclusion and every skip of the GC
-# cut.
+# the verbatim .wast and its oracle manifest. <skips> is the number of commands the import skips: none,
+# as the oracle checks every module and a disagreement fails the import. The import fails when a count
+# differs, and so does its CTest test. A row may go on `pending reference:<n> interpreter:<n>`: how many
+# commands each engine refuses for work a later P20 task does (the runner's PendingRows), pinned like the
+# skips, and refused by `scripts/check-conformance.py --gate` at P20 Task 19; a new pending command is a
+# deliberate edit here, never a silent one. A row `<source> <path> exclude <reason…>` names a file that is
+# deliberately not imported, and why. docs/conformance.md lists every exclusion and every pending count.
 wasm3 core/address                  0
 wasm3 core/align                    0
 wasm3 core/annotations              0
@@ -33,10 +34,10 @@ wasm3 core/comments                 0
 wasm3 core/const                    0
 wasm3 core/conversions              0
 wasm3 core/custom                   0
-wasm3 core/data                     2
-wasm3 core/elem                     2
+wasm3 core/data                     0
+wasm3 core/elem                     0
 wasm3 core/endianness               0
-wasm3 core/exceptions/tag           5
+wasm3 core/exceptions/tag           0
 wasm3 core/exceptions/throw         0
 wasm3 core/exceptions/throw_ref     0
 wasm3 core/exceptions/try_table     0
@@ -55,7 +56,7 @@ wasm3 core/float_misc               0
 wasm3 core/forward                  0
 wasm3 core/func                     0
 wasm3 core/func_ptrs                0
-wasm3 core/global                   8
+wasm3 core/global                   0
 wasm3 core/i32                      0
 wasm3 core/i64                      0
 wasm3 core/id                       0
@@ -236,7 +237,7 @@ wasm3 core/table_size               0
 wasm3 core/token                    0
 wasm3 core/traps                    0
 wasm3 core/type                     0
-wasm3 core/type-equivalence         19
+wasm3 core/type-equivalence         0
 wasm3 core/unreachable              0
 wasm3 core/unreached-invalid        0
 wasm3 core/unreached-valid          0
@@ -245,26 +246,26 @@ wasm3 core/utf8-custom-section-id   0
 wasm3 core/utf8-import-field        0
 wasm3 core/utf8-import-module       0
 wasm3 core/utf8-invalid-encoding    0
-wasm3 core/gc/array                 exclude GC: the GC proposal's own tests
-wasm3 core/gc/array_copy            exclude GC: the GC proposal's own tests
-wasm3 core/gc/array_fill            exclude GC: the GC proposal's own tests
-wasm3 core/gc/array_init_data       exclude GC: the GC proposal's own tests
-wasm3 core/gc/array_init_elem       exclude GC: the GC proposal's own tests
-wasm3 core/gc/array_new_data        exclude GC: the GC proposal's own tests
-wasm3 core/gc/array_new_elem        exclude GC: the GC proposal's own tests
-wasm3 core/gc/binary-gc             exclude GC: the GC proposal's own tests
-wasm3 core/gc/br_on_cast            exclude GC: the GC proposal's own tests
-wasm3 core/gc/br_on_cast_fail       exclude GC: the GC proposal's own tests
-wasm3 core/gc/extern                exclude GC: the GC proposal's own tests
-wasm3 core/gc/i31                   exclude GC: the GC proposal's own tests
-wasm3 core/gc/ref_cast              exclude GC: the GC proposal's own tests
-wasm3 core/gc/ref_eq                exclude GC: the GC proposal's own tests
-wasm3 core/gc/ref_test              exclude GC: the GC proposal's own tests
-wasm3 core/gc/struct                exclude GC: the GC proposal's own tests
-wasm3 core/gc/type-subtyping        exclude GC: the GC proposal's own tests
-wasm3 core/ref_null                 exclude GC: the nulls of GC's heap types and anyref
-wasm3 core/type-canon               exclude GC: canonicalization of recursive type groups
-wasm3 core/type-rec                 exclude GC: recursive type groups
+wasm3 core/gc/array                 0 pending reference:46 interpreter:46
+wasm3 core/gc/array_copy            0 pending reference:31 interpreter:31
+wasm3 core/gc/array_fill            0 pending reference:14 interpreter:14
+wasm3 core/gc/array_init_data       0 pending reference:44 interpreter:44
+wasm3 core/gc/array_init_elem       0 pending reference:20 interpreter:20
+wasm3 core/gc/array_new_data        0 pending reference:28 interpreter:28
+wasm3 core/gc/array_new_elem        0 pending reference:22 interpreter:22
+wasm3 core/gc/binary-gc             0
+wasm3 core/gc/br_on_cast            0 pending reference:31 interpreter:31
+wasm3 core/gc/br_on_cast_fail       0 pending reference:31 interpreter:31
+wasm3 core/gc/extern                0 pending reference:18 interpreter:18
+wasm3 core/gc/i31                   0 pending reference:71 interpreter:71
+wasm3 core/gc/ref_cast              0 pending reference:45 interpreter:45
+wasm3 core/gc/ref_eq                0 pending reference:83 interpreter:83
+wasm3 core/gc/ref_test              0 pending reference:71 interpreter:71
+wasm3 core/gc/struct                0 pending reference:23 interpreter:23
+wasm3 core/gc/type-subtyping        0 pending reference:31 interpreter:31
+wasm3 core/ref_null                 0
+wasm3 core/type-canon               0
+wasm3 core/type-rec                 0
 wasm3 custom/custom/custom_annot    0
 wasm3 custom/name/name_annot        0
 wasm3 custom/metadata.code.branch_hint/branch_hint 0
