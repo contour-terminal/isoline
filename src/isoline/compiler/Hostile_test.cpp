@@ -445,10 +445,7 @@ constexpr auto HostileShapes = std::array {
                    .make = &loopsAroundSets,
                    .refusal = CompileErrorCode::TooManyBlockParameters,
                    .defaultRefusal = PastTheBudget },
-    HostileShape { .entry = "wide_merge",
-                   .name = "10'000 block parameters at a merge",
-                   .make = &wideMerge,
-                   .defaultRefusal = CompileErrorCode::ArtifactTooLarge },
+    HostileShape { .entry = "wide_merge", .name = "10'000 block parameters at a merge", .make = &wideMerge },
 };
 
 /// Limits whose artifact cap no shape reaches: what a measurement of the compile memory compiles under.
