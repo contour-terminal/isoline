@@ -67,8 +67,9 @@ TEST_CASE("Types.subTypeDefaultsToFinalFunction")
     CHECK_FALSE(type.supertype.has_value());
     REQUIRE(std::holds_alternative<FuncType>(type.composite));
     CHECK(std::get<FuncType>(type.composite) == FuncType {});
-    REQUIRE(asFuncType(type) != nullptr);
-    CHECK(*asFuncType(type) == FuncType {});
+    auto const* const function = asFuncType(type);
+    REQUIRE(function != nullptr);
+    CHECK(*function == FuncType {});
     STATIC_CHECK(Finality {} == Finality::Open);
     STATIC_CHECK(PackedType {} == PackedType::None);
 }

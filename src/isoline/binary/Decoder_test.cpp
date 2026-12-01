@@ -2429,16 +2429,14 @@ TEST_CASE("Decoder.subtypeChainHostile")
             for ([[maybe_unused]] auto const extra: std::views::iota(uint32_t { 0 }, extraInGroup))
                 payload.insert(payload.end(), { 0x5F, 0x00 });
         }
-        auto bytes = std::vector<uint8_t> { 0x01 };
-        append(bytes, encodeU32(static_cast<uint32_t>(payload.size())));
-        append(bytes, payload);
-        auto module = std::vector<std::byte> {};
-        module.reserve(Preamble.size() + bytes.size());
-        for (auto const byte: Preamble)
-            module.push_back(std::byte { byte });
-        for (auto const byte: bytes)
-            module.push_back(std::byte { byte });
-        return module;
+        auto module = std::vector<uint8_t>(Preamble.begin(), Preamble.end());
+        module.push_back(0x01);
+        append(module, encodeU32(static_cast<uint32_t>(payload.size())));
+        append(module, payload);
+        // One construction from the whole range: GCC 14 at -O3 misreads a reserve() and push_back() loop
+        // of a million bytes as freeing a pointer into the buffer (-Wfree-nonheap-object).
+        auto const asBytes = module | std::views::transform([](uint8_t byte) { return std::byte { byte }; });
+        return std::vector<std::byte>(asBytes.begin(), asBytes.end());
     };
     auto const chain = decodeModule(chainOf(Types, 0), FeatureSet::wasm3());
     REQUIRE(chain.has_value());

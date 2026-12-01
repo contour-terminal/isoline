@@ -1022,7 +1022,10 @@ TEST_CASE("MemoryBounds.internRefusedMidwayLeavesTheTypesWhole", "[host-memory]"
     using isoline::binary::Finality;
     using isoline::binary::StructType;
     using isoline::binary::SubType;
-    auto const root = SubType { .finality = Finality::Open, .composite = StructType {} };
+    // The root's group is built once: GCC 14 at -O3 misreads a copy of a SubType made in the loop below as a
+    // null dereference (-Wnull-dereference).
+    auto const rootGroup = std::array { SubType { .finality = Finality::Open, .composite = StructType {} } };
+    auto const& root = rootGroup.front();
     // (struct (field i32) × count): one distinct final type per count.
     auto const filler = [](std::size_t count) {
         return SubType { .composite = StructType {
@@ -1049,7 +1052,7 @@ TEST_CASE("MemoryBounds.internRefusedMidwayLeavesTheTypesWhole", "[host-memory]"
             auto store =
                 isoline::runtime::Store { isoline::runtime::StoreLimits {},
                                           isoline::runtime::StoreServices { .allocator = allocator } };
-            REQUIRE(store.internRecursionGroup(std::array { root }) == 0U);
+            REQUIRE(store.internRecursionGroup(rootGroup) == 0U);
             for (auto const count: std::views::iota(uint32_t { 1 }, held))
                 REQUIRE(store.internRecursionGroup(std::array { filler(count) }) == count);
             auto const isInterned = [&] {
