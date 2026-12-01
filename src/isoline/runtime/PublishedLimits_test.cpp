@@ -121,7 +121,8 @@ std::vector<std::string> nativeStackLines()
 {
     auto const rule = isoline::compiler::x86_64::X64FrameRule;
     return {
-        std::format("- `bytesPerStackValue` (x86-64): {} bytes per Wasm stack value", rule.bytesPerStackValue),
+        std::format("- `bytesPerStackValue` (x86-64): {} bytes per Wasm stack value",
+                    rule.bytesPerStackValue),
         std::format("- `frameOverhead` (x86-64): {} bytes per call", rule.frameOverhead),
         std::format("- `StubReserve`: {} bytes", isoline::execution::StubReserve),
         std::format("- `NestedInvocationBytes`: {} bytes per nested invocation",
