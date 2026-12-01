@@ -43,8 +43,9 @@ TEST_CASE("GeneratedOracle.agreesWithWasmtime", "[differential]")
 
     auto verdicts = std::array<uint64_t, OracleVerdictCount> {};
     auto faults = uint64_t { 0 };
-    auto const modules =
-        isoline::fuzz::generatedSeeds(static_cast<uint32_t>(count), isoline::fuzz::GeneratorMode::Oracle);
+    auto const modules = isoline::fuzz::generatedSeeds(static_cast<uint32_t>(count),
+                                                       isoline::fuzz::GeneratorMode::Oracle,
+                                                       isoline::fuzz::GeneratorLimits {});
     for (auto const index: std::views::iota(std::size_t { 0 }, modules.size()))
     {
         for (auto const& comparison: compareWithOracle(oracle, modules[index], seedBytes(index)))

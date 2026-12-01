@@ -26,13 +26,19 @@ env:
   GCC_VERSION: "14"
 
 jobs:
+  # The suite under ASan takes over two hours serially, past any job's cap, so it runs as shards: each builds
+  # the tree and runs every shard-th ctest entry (ctest -I), which spreads the long hostile, cancellation and
+  # differential entries over them: by the durations of 2026-11-30 (85 minutes of tests) 31, 28, 10 and 16
+  # minutes, before the build's half hour. The third, the lightest, runs clang-tidy too, which doubles its
+  # build. A shard must end well within the cap; when one nears it, add a shard rather than raise the cap.
   linux-clang-asan:
-    name: Linux Clang (ASan + UBSan, clang-tidy)
+    name: Linux Clang (ASan + UBSan, shard ${{ matrix.shard }}/4${{ matrix.shard == 3 && ', clang-tidy' || '' }})
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    # The sanitizer badge reads the test step's outcome, so that a clang-tidy failure is not an ASan one.
-    outputs:
-      tests: ${{ steps.test.outcome }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
@@ -45,28 +51,47 @@ jobs:
           cmake --preset clang-asan
           -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
           -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
+          -DISOLINE_CLANG_TIDY=${{ matrix.shard == 3 && 'ON' || 'OFF' }}
           -DISOLINE_CLANG_TIDY_EXE="/usr/bin/clang-tidy-$LLVM_VERSION"
           -DISOLINE_FETCH_DEPS=ON
       - name: Build
         run: cmake --build --preset clang-asan
       - name: Test
-        id: test
-        # The JUnit report, written into the build tree, is the spec-tests badge's input (scripts/badges.py).
-        run: ctest --preset clang-asan --output-on-failure --output-junit ctest-junit.xml
+        # The JUnit reports, one per shard, written into the build tree, are the spec-tests badge's input
+        # (scripts/badges.py).
+        run: >
+          ctest --preset clang-asan -I ${{ matrix.shard }},,4 --output-on-failure
+          --output-junit ctest-junit-${{ matrix.shard }}.xml
       - name: Upload the test report
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: asan-ctest-junit
-          path: out/clang-asan/ctest-junit.xml
+          name: asan-ctest-junit-${{ matrix.shard }}
+          path: out/clang-asan/ctest-junit-${{ matrix.shard }}.xml
           retention-days: 7
 
+  # The ASan shards' verdict under the one name the ruleset requires: every shard passed.
+  linux-clang-asan-result:
+    name: Linux Clang (ASan + UBSan, clang-tidy)
+    if: ${{ !cancelled() }}
+    needs: [linux-clang-asan]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check that every shard passed
+        env:
+          SHARDS: ${{ needs.linux-clang-asan.result }}
+        run: test "$SHARDS" = success
+
+  # Sharded as the ASan job is: the unit label under TSan takes over an hour and a half serially.
   linux-clang-tsan:
-    name: Linux Clang (TSan)
+    name: Linux Clang (TSan, shard ${{ matrix.shard }}/2)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    outputs:
-      tests: ${{ steps.test.outcome }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
@@ -89,7 +114,7 @@ jobs:
         # TSan's shadow mapping cannot take the runner kernel's full mmap randomisation.
         run: |
           sudo sysctl vm.mmap_rnd_bits=28
-          ctest --preset clang-tsan -L unit --output-on-failure
+          ctest --preset clang-tsan -L unit -I ${{ matrix.shard }},,2 --output-on-failure
 
   linux-gcc:
     name: Linux GCC (${{ matrix.preset }})
@@ -254,10 +279,18 @@ jobs:
       - name: Test
         run: ctest --preset gcc-s390x -j "$(nproc)" --output-on-failure
 
-  linux-clang-coverage:
-    name: Linux Clang (coverage)
+  # The suite under coverage, sharded as the ASan job is: on a slow runner the build and the whole suite together
+  # reached the two-hour cap. Each shard builds the tree, runs every shard-th ctest entry (ctest -I) and hands on
+  # its profiles merged into one; the first shard hands on the instrumented binaries too. The report job builds
+  # nothing: it holds the shards' profiles, over those binaries, to the ratchet, as a local run does.
+  linux-clang-coverage-shard:
+    name: Linux Clang (coverage, shard ${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
@@ -276,7 +309,63 @@ jobs:
         run: cmake --build --preset clang-coverage
       - name: Test
         # The test preset writes each process's profile to out/clang-coverage/profiles/.
-        run: ctest --preset clang-coverage --output-on-failure
+        run: ctest --preset clang-coverage -I "${{ matrix.shard }},,${{ strategy.job-total }}" --output-on-failure
+      - name: Merge the profiles
+        # One indexed profile per shard, a few MB in place of the processes' GBs; the report merges them again.
+        run: |
+          mkdir -p out/clang-coverage/shard-profiles
+          "llvm-profdata-$LLVM_VERSION" merge -sparse out/clang-coverage/profiles/*.profraw \
+            -o "out/clang-coverage/shard-profiles/shard${{ matrix.shard }}.profdata"
+      - name: Upload the profile
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-profile-${{ matrix.shard }}
+          path: out/clang-coverage/shard-profiles/shard${{ matrix.shard }}.profdata
+          retention-days: 1
+      - name: Pack the instrumented binaries
+        if: ${{ matrix.shard == 1 }}
+        # Absolute paths (-P): every job checks out to the same directory, so they are the report job's too.
+        run: tar -cPf coverage-binaries.tar $(cat out/clang-coverage/coverage-binaries.txt)
+      - name: Upload the instrumented binaries
+        if: ${{ matrix.shard == 1 }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-binaries
+          path: coverage-binaries.tar
+          retention-days: 1
+
+  linux-clang-coverage:
+    name: Linux Clang (coverage)
+    needs: [linux-clang-coverage-shard]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
+        uses: ./.github/actions/install-llvm
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          packages: clang-tidy-${{ env.LLVM_VERSION }} ninja-build
+      - name: Configure
+        # Configured as the shards are, for the coverage target and the list of binaries; nothing is built.
+        run: >
+          cmake --preset clang-coverage
+          -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
+          -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
+          -DISOLINE_CLANG_TIDY_EXE="/usr/bin/clang-tidy-$LLVM_VERSION"
+          -DISOLINE_FETCH_DEPS=ON
+      - name: Download the shards' profiles
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-profile-*
+          path: out/clang-coverage/profiles
+          merge-multiple: true
+      - name: Download the instrumented binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-binaries
+      - name: Unpack the instrumented binaries
+        run: tar -xPf coverage-binaries.tar
       - name: Coverage report and ratchet
         # The binaries the build lists and the filter are cmake/IsolineCoverage.cmake's, which a local run reads too.
         run: cmake --build --preset clang-coverage --target isoline_coverage_check
@@ -379,7 +468,7 @@ jobs:
       - name: Build
         run: cmake --build --preset clang-fuzz-asan
       - name: Test the tools
-        # The five fuzz tools under libFuzzer: -h, an unknown option, and Ctrl+C (tests/fuzz/FuzzToolProcess_test.cpp).
+        # The seven fuzz tools under libFuzzer: -h, an unknown option, and Ctrl+C (tests/fuzz/FuzzToolProcess_test.cpp).
         run: ctest --test-dir out/clang-fuzz-asan -R '^isoline_fuzz_tools_test$' --output-on-failure
       - name: Seed
         # Each target's generated seeds within its -max_len (the table below), and the spec suite's binaries for
@@ -391,18 +480,22 @@ jobs:
           find tests/spec -name '*.wasm' -size -256k -print0 | while IFS= read -r -d '' module; do
             cp "$module" "out/fuzz/seeds/load/spec-$(sha256sum < "$module" | cut -c1-16).wasm"
           done
-          mkdir -p out/fuzz/seeds/differential
+          mkdir -p out/fuzz/seeds/differential out/fuzz/seeds/compile out/fuzz/seeds/disassembler
       - name: Fuzz
         # Five minutes per target and active lane, side by side on the runner's cores, from the committed inputs
         # (tests/fuzz/regressions/<target>) and the generated seeds. One row per run: its name, its target, its
-        # inputs, its -max_len, and the lane the differential target runs (empty: every active lane). Lane 2 is
-        # inactive until P5 (FuzzTargets.hpp's DifferentialLanes): it has no row.
+        # inputs, its -max_len, and the lane the differential target runs (empty: every active lane). Both lanes
+        # are active since P5 (FuzzTargets.hpp's DifferentialLanes), each with the compiled participant on this
+        # x86-64 runner; the compile target feeds the Compiler alone.
         run: |
           mkdir -p out/fuzz
           runs=(
             "differential|isoline_differential_fuzzer|differential|8192|deterministic"
+            "differential-production|isoline_differential_fuzzer|differential|8192|production"
+            "compile|isoline_compile_fuzzer|compile|262144|"
             "load|isoline_load_fuzzer|load|262144|"
             "text|isoline_text_fuzzer|text|262144|"
+            "disassembler|isoline_disassembler_fuzzer|disassembler|4096|"
           )
           pids=()
           for row in "${runs[@]}"; do
@@ -440,6 +533,54 @@ jobs:
             out/fuzz/*-leak-*
           if-no-files-found: ignore
 
+  # The x86-64 encoding oracle (tests/encoding, scripts/check-encodings.py): llvm-mc must read every sample of
+  # Encodings.def as the instruction it is meant to be. Only bin/llvm-mc of the pinned LLVM release is
+  # extracted, and the extracted tree is cached by the lock, so the ~2 GB archive is fetched once per change
+  # of scripts/tools.lock. A failed fetch or check fails the job, and --no-tests=error fails it when the
+  # oracle's test is not registered: it never passes by running nothing.
+  # The label is matched whole: ctest -L takes a regular expression, and oracle-nightly (tests/fuzz) is another.
+  linux-encoding-oracle:
+    name: Linux x86-64 encodings (llvm-mc oracle)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
+        run: |
+          wget -q https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh "$LLVM_VERSION"
+          sudo apt-get install -qy ninja-build
+      - name: Key the pinned llvm-mc
+        id: llvm-mc-key
+        run: |
+          set -euo pipefail
+          echo "version=$(python3 -I scripts/fetch-tools.py --tool llvm-mc --print-version)" >> "$GITHUB_OUTPUT"
+      - name: Restore the pinned llvm-mc
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/isoline-tools/llvm-mc-${{ steps.llvm-mc-key.outputs.version }}-x86_64-linux
+          key: llvm-mc-${{ hashFiles('scripts/tools.lock') }}
+      - name: Fetch and check the pinned llvm-mc
+        run: |
+          set -euo pipefail
+          llvm_mc=$(python3 -I scripts/fetch-tools.py --tool llvm-mc)
+          python3 -I scripts/fetch-tools.py --check-version "$llvm_mc" --tool llvm-mc
+          python3 -I scripts/fetch-tools.py --check-libraries "$llvm_mc"
+          echo "ISOLINE_LLVM_MC=$llvm_mc" >> "$GITHUB_ENV"
+      - name: Configure
+        # clang-tidy runs in the ASan job already.
+        run: >
+          cmake --preset clang-release
+          -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
+          -DISOLINE_CLANG_TIDY=OFF
+          -DISOLINE_FETCH_DEPS=ON
+          -DISOLINE_LLVM_MC="$ISOLINE_LLVM_MC"
+      - name: Build
+        run: cmake --build --preset clang-release --target isoline_encoding_samples
+      - name: Check every encoding against llvm-mc
+        run: ctest --test-dir out/clang-release -L "^oracle$" --no-tests=error --output-on-failure
+
   macos-clang:
     name: macOS Apple Clang
     runs-on: macos-15
@@ -455,10 +596,16 @@ jobs:
       - name: Test
         run: ctest --preset macos-clang --output-on-failure
 
+  # Sharded as the ASan job is: on a slow runner the build and the suite together reached the two-hour cap, so
+  # each shard builds the tree and runs every shard-th ctest entry (ctest -I).
   windows-msvc:
-    name: Windows MSVC
+    name: Windows MSVC (shard ${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: windows-latest
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Enter the MSVC developer environment
@@ -470,7 +617,22 @@ jobs:
       - name: Build
         run: cmake --build --preset msvc-debug
       - name: Test
-        run: ctest --preset msvc-debug --output-on-failure
+        # The shards are the matrix's rows; ctest -I takes every job-total-th entry from the shard's (quoted:
+        # PowerShell reads a bare comma list as an array).
+        run: ctest --preset msvc-debug -I "${{ matrix.shard }},,${{ strategy.job-total }}" --output-on-failure
+
+  # The MSVC shards' verdict under the one name the ruleset requires: every shard passed.
+  windows-msvc-result:
+    name: Windows MSVC
+    if: ${{ !cancelled() }}
+    needs: [windows-msvc]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check that every shard passed
+        env:
+          SHARDS: ${{ needs.windows-msvc.result }}
+        run: test "$SHARDS" = success
 
   # The C++ module lanes (ISOLINE_MODULES, docs/modules.md). Each lane is a matrix of rows, so a
   # toolchain is a row: `preset` to configure, build and test; `compiler`; `cmake` and `ninja`, where
@@ -842,11 +1004,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Download the test report
+      - name: Download the test reports
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: asan-ctest-junit
+          pattern: asan-ctest-junit-*
+          merge-multiple: true
           path: inputs/asan
       - name: Download the coverage totals
         continue-on-error: true
@@ -856,13 +1019,15 @@ jobs:
           path: inputs/coverage
       - name: Write the badges' JSON
         env:
-          # The sanitizer jobs' test steps, not the jobs: their lint and build failures are no sanitizer's.
-          ASAN_RESULT: ${{ needs.linux-clang-asan.outputs.tests }}
-          TSAN_RESULT: ${{ needs.linux-clang-tsan.outputs.tests }}
+          # The sanitizer jobs, every shard of each (a sharded job has no one test step to read): a build or
+          # clang-tidy failure counts as theirs.
+          ASAN_RESULT: ${{ needs.linux-clang-asan.result }}
+          TSAN_RESULT: ${{ needs.linux-clang-tsan.result }}
           COVERAGE_RESULT: ${{ needs.linux-clang-coverage.result }}
         run: >
           python3 -I scripts/badges.py json badges
-          --spec-junit inputs/asan/ctest-junit.xml
+          --spec-junit inputs/asan/ctest-junit-1.xml --spec-junit inputs/asan/ctest-junit-2.xml
+          --spec-junit inputs/asan/ctest-junit-3.xml --spec-junit inputs/asan/ctest-junit-4.xml
           --coverage-totals inputs/coverage/coverage-totals.json
           --job "asan=$ASAN_RESULT" --job "tsan=$TSAN_RESULT" --job "coverage=$COVERAGE_RESULT"
       - name: Publish to the badges branch

@@ -52,14 +52,18 @@ namespace isoline::lib
 inline int headerLocal()
 {
     static constexpr auto InHeaderFunction = std::to_array<HeaderRow>({ { Kind::A, 1 } });
-    return InHeaderFunction[0].payload;
+    return InHeaderFunction[static_cast<unsigned>(Kind::A)].payload;
 }
 } // namespace isoline::lib
 """
 
-# Every form the lint must see, each a table of enum-first rows, and the forms it must not flag.
+# Every form the lint must see, each a table an enum indexes or sizes, and the forms it must not flag:
+# those only integers index, whatever their rows begin with.
 FORMS = """\
 #include "Local.hpp"
+#include <algorithm>
+#include <cstddef>
+#include <utility>
 #define ISOLINE_FIXTURE_TABLE(name) constexpr auto name = std::to_array<Row>({ { Kind::A, 1 } });
 namespace isoline::lib
 {
@@ -126,6 +130,28 @@ namespace
     constexpr auto FromHelper = build();
 
     constexpr auto NotEnumFirst = std::to_array<IntRow>({ { 1, Kind::A } });
+    constexpr auto IntIndexed = std::to_array<Row>({ { Kind::A, 1 } });
+    constexpr auto KeyedByProjection = std::to_array<Row>({ { Kind::A, 1 } });
+    constexpr bool isFirstKind(Kind kind) { return kind == Kind::A; }
+    constexpr auto KeyedByValue = std::to_array<Kind>({ Kind::A });
+    constexpr auto KeyedByPredicate = std::to_array<Row>({ { Kind::A, 1 } });
+    constexpr auto KeyedContains = std::to_array<Row>({ { Kind::A, 1 } });
+    constexpr auto SearchedByInt = std::to_array<IntRow>({ { 1, Kind::A } });
+    using KindSizedRows = std::array<int, static_cast<std::size_t>(Kind::B) + 1>;
+    using SameRows = KindSizedRows;
+    constexpr KindSizedRows AliasSized {};
+    constexpr SameRows AliasOfAliasSized {};
+    using IntSizedRows = std::array<Row, 2>;
+    constexpr IntSizedRows IntAliasSized {};
+    template <typename E, typename T>
+    struct EnumArray
+    {
+        std::array<T, 2> values;
+    };
+    constexpr auto ByEnum = EnumArray<Kind, int> {};
+    constexpr std::array<int, static_cast<std::size_t>(Kind::B) + 1> SizedByType {};
+    constexpr auto SizedByCheck = std::to_array<int>({ 1, 2 });
+    static_assert(SizedByCheck.size() == static_cast<std::size_t>(Kind::B) + 1);
     constexpr auto UnscopedFirst = std::to_array<PlainRow>({ { P, 1 } });
     constexpr auto TemplateIntRow = std::to_array<Pair<int>>({ { 1, 1 } });
     constexpr auto Enums = std::to_array<Kind>({ Kind::A });
@@ -142,15 +168,42 @@ int locals()
     };
     static constexpr auto StaticLocal = std::to_array<Row>({ { Kind::A, 1 } });
     auto const plainLocal = std::to_array<Local>({ { Kind::B } });
-    return StaticLocal[0].payload + static_cast<int>(plainLocal[0].kind) + headerLocal();
+    return StaticLocal[std::to_underlying(Kind::A)].payload
+           + static_cast<int>(plainLocal[static_cast<std::size_t>(Kind::A)].kind) + headerLocal();
+}
+
+/// Each table indexed by an enum value, through each spelling an index comes in; the others by integers.
+int indexAll(Kind kind, Remote remote)
+{
+    auto const at = static_cast<std::size_t>(kind);
+    auto sum = WestConst[at].payload + EastConst[std::to_underlying(kind)].payload
+               + ArrayConst[static_cast<std::size_t>(Kind::A)].payload + AutoConst[(std::size_t)kind].payload
+               + Deduced[std::size_t(kind)].payload + Ctad[at].payload + TemplateRow[at].second
+               + EastMember[at].payload + AliasMember[at].payload
+               + UsingMember[static_cast<std::size_t>(remote)].payload + FromHeader[at].payload
+               + FromMacro[at].payload + FromHelper[at].payload + InNamespace[at].payload;
+    for (auto const index: { 0 })
+        sum += NotEnumFirst[index].number + static_cast<int>(UnscopedFirst[0].plain) + TemplateIntRow[0].first
+               + static_cast<int>(Enums[0]) + HeaderTable[0].payload + IntIndexed[index].payload + SizedByType[0]
+               + IntAliasSized[index].payload;
+    // Only the projection names the enum: the predicate is a function, whose type is no enum.
+    sum += std::ranges::find_if(KeyedByProjection, isFirstKind, &Row::kind)->payload;
+    sum += std::ranges::find(KeyedByValue, kind) == KeyedByValue.end() ? 0 : 1;
+    sum += std::ranges::find_if(KeyedByPredicate, [kind](Row const& row) { return row.kind == kind; })->payload;
+    sum += std::ranges::contains(KeyedContains, kind, &Row::kind) ? 1 : 0;
+    sum += std::ranges::find(SearchedByInt, 1, &IntRow::number)->number;
+    sum += AliasSized[0] + AliasOfAliasSized[0] + ByEnum.values[0];
+    return sum;
 }
 } // namespace isoline::lib
 """
 
 FLAGGED = {"WestConst", "EastConst", "ArrayConst", "AutoConst", "Deduced", "Ctad", "TemplateRow", "EastMember",
            "AliasMember", "UsingMember", "FromHeader", "FromMacro", "FromHelper", "InNamespace", "StaticLocal", "plainLocal",
-           "InHeaderFunction"}
-NOT_FLAGGED = {"NotEnumFirst", "UnscopedFirst", "TemplateIntRow", "Enums", "HeaderTable"}
+           "InHeaderFunction", "SizedByType", "SizedByCheck", "KeyedByProjection", "KeyedByValue", "KeyedByPredicate",
+           "KeyedContains", "AliasSized", "AliasOfAliasSized", "ByEnum"}
+NOT_FLAGGED = {"NotEnumFirst", "UnscopedFirst", "TemplateIntRow", "Enums", "HeaderTable", "IntIndexed", "SearchedByInt",
+               "IntAliasSized"}
 
 SIMPLE = """\
 #include "Thing.hpp"
@@ -165,12 +218,68 @@ namespace
     };
     constexpr auto Registered = std::to_array<Row>({ { Kind::A, 1 } });
 } // namespace
-int use() { return Registered[0].payload; }
+int use(Kind kind) { return Registered[static_cast<unsigned>(kind)].payload; }
 } // namespace isoline::lib
 """
 
 ROW = 'ISOLINE_SOURCE_LOCAL_TABLE("lib/Simple.cpp", Registered, "the reason")\n'
 DOC_LINE = "- `lib/Simple.cpp`: `Registered`, the reason"
+
+
+# An instruction's operand slots, as compiler/x86_64's roles and Instructions.hpp's constraints are: rows whose
+# first member is a scoped enum, read only at integer indices. None is a table of that enum, so none is
+# flagged, wherever it is declared: a source file's namespace, a function, or a header's class.
+SLOTS_HEADER = """\
+#pragma once
+#include <array>
+#include <cstddef>
+#include <cstdint>
+namespace isoline::lib
+{
+enum class OperandKind : uint8_t { General, Memory };
+enum class OperandRole : uint8_t { Use, Def };
+struct OperandSlot
+{
+    OperandKind kind;
+    OperandRole role;
+};
+struct Constraint
+{
+    OperandRole role;
+    int registerClass;
+};
+/// A header class's per-instruction lists: the lint's to read, being in a class.
+struct PseudoConstraints
+{
+    static constexpr auto Branch = std::to_array<Constraint>({ { OperandRole::Use, 0 } });
+    static constexpr auto Call = std::to_array<Constraint>({ { OperandRole::Use, 0 }, { OperandRole::Def, 1 } });
+};
+} // namespace isoline::lib
+"""
+
+SLOTS = """\
+#include "Slots.hpp"
+namespace isoline::lib
+{
+namespace roles
+{
+    constexpr auto Add32RR = std::to_array<OperandSlot>({ { OperandKind::General, OperandRole::Def },
+                                                          { OperandKind::General, OperandRole::Use } });
+    constexpr auto Add32RM = std::to_array<OperandSlot>({ { OperandKind::General, OperandRole::Def },
+                                                          { OperandKind::Memory, OperandRole::Use } });
+} // namespace roles
+int slots(std::size_t operand)
+{
+    static constexpr auto local = std::to_array<OperandSlot>({ { OperandKind::Memory, OperandRole::Use } });
+    auto count = 0;
+    for (auto const index: { std::size_t { 0 }, std::size_t { 1 } })
+        count += static_cast<int>(roles::Add32RR[index].kind) + static_cast<int>(PseudoConstraints::Call[index].role);
+    return count + static_cast<int>(local[0].role) + static_cast<int>(roles::Add32RM.size())
+           + PseudoConstraints::Branch[operand].registerClass
+           + (roles::Add32RR.size() == operand ? 1 : 0);
+}
+} // namespace isoline::lib
+"""
 
 
 # Arrays outside namespace isoline, where the dump does not reach: each is flagged by its line, whatever
@@ -422,7 +531,7 @@ class CheckEnumTablesTest(unittest.TestCase):
     def flagged(self, result):
         prefix = "src/isoline/"
         return {line.split(": ", 1)[1].split(" ", 1)[0] for line in result.stderr.splitlines()
-                if line.startswith(prefix) and "is an enum-first table" in line}
+                if line.startswith(prefix) and "is an enum-indexed table" in line}
 
     def test_registeredTablePasses(self):
         result = self.run_check()
@@ -438,7 +547,33 @@ class CheckEnumTablesTest(unittest.TestCase):
     def test_headerFunctionLocalIsNamedByItsHeader(self):
         self.addSource("lib/Forms.cpp", FORMS)
         result = self.run_check()
-        self.assertIn("src/isoline/lib/Local.hpp: InHeaderFunction is an enum-first table", result.stderr)
+        self.assertIn("src/isoline/lib/Local.hpp: InHeaderFunction is an enum-indexed table", result.stderr)
+
+    def test_deletingARealTablesRowFails(self):
+        # The criterion is the table's index type, not the registry: a registered table whose row goes away
+        # is flagged, not silently let go.
+        self.write("src/isoline/meta/EnumTables.def", "")
+        self.write("docs/language-features.md", document([]))
+        result = self.run_check()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.flagged(result), {"Registered"}, result.stderr)
+
+    def test_operandSlotListsAreNotTables(self):
+        self.write("src/isoline/lib/Slots.hpp", SLOTS_HEADER)
+        self.addSource("lib/Slots.cpp", SLOTS)
+        result = self.run_check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.flagged(result), set(), result.stderr)
+
+    def test_aSlotListAnEnumIndexesIsATable(self):
+        # The same lists, one of them read at an operand kind's index: that one is a table of OperandKind.
+        self.write("src/isoline/lib/Slots.hpp", SLOTS_HEADER)
+        self.addSource("lib/Slots.cpp", SLOTS.replace("roles::Add32RM.size()",
+                                                      "roles::Add32RM[static_cast<std::size_t>(OperandKind::Memory)].kind"
+                                                      " == OperandKind::Memory"))
+        result = self.run_check()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.flagged(result), {"Add32RM"}, result.stderr)
 
     def test_testsAndHelpersAreNotLinted(self):
         for relative in ("lib/Forms_test.cpp", "lib/testing/Forms.cpp", "meta/reflection/Forms.cpp"):

@@ -2,6 +2,7 @@
 #pragma once
 
 #include <expected>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -9,19 +10,21 @@
 #include <isoline/Features.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
+#include <isoline/runtime/ExecutionMode.hpp>
 
 namespace isoline::spectest
 {
 
-/// The engine a script runs on: an engine row (api::engines), and the dispatch its code is lowered for and
-/// run with, one this build compiled.
+/// The engine a script runs on: an engine row (api::engines), the dispatch its code is lowered for and run
+/// with, one this build compiled, and the execution mode its code is made and run in.
 struct SpecEngine
 {
     api::engines::EngineRow const* row =
-        api::engines::rowOf(runtime::ExecutionEngine::Reference); ///< Never null.
-    interpreter::Dispatch dispatch = interpreter::bestDispatch(); ///< The reference ignores it.
+        api::engines::rowOf(runtime::ExecutionEngine::Reference);     ///< Never null.
+    interpreter::Dispatch dispatch = interpreter::bestDispatch();     ///< The reference ignores it.
+    runtime::ExecutionMode mode = runtime::ExecutionMode::Production; ///< The execution mode.
 
-    /// Two engines are equal when row and dispatch are.
+    /// Two engines are equal when row, dispatch and mode are.
     bool operator==(SpecEngine const&) const = default;
 };
 
@@ -40,13 +43,17 @@ struct RunOptions
 [[nodiscard]] std::expected<FeatureSet, std::string> featuresNamed(std::string_view value);
 
 /// Reads the options of a command line: `--features <wasm2|wasm3|all>[,-name…]` (featuresNamed()), required,
-/// then
-/// `--engine <name>` (an api::engines row; reference unless named) and, for the interpreter only,
-/// `--dispatch <name>` (a interpreter::dispatchNamed() name; this build's fastest unless named), each at
-/// most once, in any order.
+/// then `--engine <name>` (an api::engines row; reference unless named), for the interpreter only,
+/// `--dispatch <name>` (a interpreter::dispatchNamed() name; this build's fastest unless named), and
+/// `--mode <production|deterministic>` (production unless named), each at most once, in any order.
 /// @param arguments The arguments after the directory and the expected skips.
 /// @return The options, or why the command line names none: an unknown or repeated option, a value no
-///         table names, a dispatch for the reference engine, or one this build did not compile.
+///         table names, a dispatch for an engine that lowers nothing, or one this build did not compile.
 [[nodiscard]] std::expected<RunOptions, std::string> parseOptions(std::span<char const* const> arguments);
+
+/// The execution mode named @p name: production or deterministic.
+/// @param name A name.
+/// @return The mode, or nothing when no mode has that name.
+[[nodiscard]] std::optional<runtime::ExecutionMode> modeNamed(std::string_view name) noexcept;
 
 } // namespace isoline::spectest

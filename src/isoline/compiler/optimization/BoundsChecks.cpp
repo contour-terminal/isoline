@@ -1,0 +1,518 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Bounds-check elimination (basics): the two rules of intermediate/Guards.hpp, and nothing else. A check is
+// removed only where a proof shows it can never trap and its clamp is kept or not needed:
+//  (a) its index is a constant and its access ends within the memory's declared minimum, which every size the
+//      memory can have reaches: it becomes inBoundsAddress, held to that minimum by the verifier;
+//  (b) a check of the same memory and SSA index dominates it, covering its bytes (guardCovers()), and no
+//      operation that may grow or move a memory (MemoryMotionTable) lies on any path between: it takes that
+//      check's address, through guardAddress when it lies further on. The dominating check's select is the
+//      clamp, and guardAddress keeps its 0.
+// No range analysis: an index is proved only by a constant or by the very SSA value an earlier check took.
+//
+// Before both rules, the checks of one index and memory within a window of a block (instructions that only
+// compute, load or check: no store, call, poll or other trap between) are widened into the first: it checks
+// the bytes from the lowest offset of the window's checks to their furthest end, up to MaximumCheckSpan of
+// them, and its own access moves on from there by guardAddress. A window's later checks then fall to rule
+// (b). Where any check of the window would trap, the widened one traps instead, at the same trap code, with
+// nothing observable between: the window holds no write and no other trap.
+//
+// Rule (b)'s "no motion between" is intermediate/MemoryStretches.hpp's numbering, which the verifier holds
+// every use of a guarded pointer to as well: the dominator-tree walk keeps, per index value, every check of
+// the current stretch in scope that no earlier one covers, and a check reads the newest FactsReadPerIndex of
+// them for one that covers it.
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <limits>
+#include <memory_resource>
+#include <optional>
+#include <ranges>
+#include <span>
+#include <utility>
+#include <vector>
+
+#include <isoline/compiler/CancellationPoll.hpp>
+#include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/intermediate/Dominators.hpp>
+#include <isoline/compiler/intermediate/Function.hpp>
+#include <isoline/compiler/intermediate/Guards.hpp>
+#include <isoline/compiler/intermediate/Interruption.hpp>
+#include <isoline/compiler/intermediate/MemoryStretches.hpp>
+#include <isoline/compiler/intermediate/Operation.hpp>
+#include <isoline/compiler/optimization/PassTable.hpp>
+#include <isoline/compiler/optimization/Rewrite.hpp>
+
+namespace isoline::compiler::optimization
+{
+
+namespace
+{
+    using intermediate::BlockId;
+    using intermediate::Operation;
+    using intermediate::Unnumbered;
+    using intermediate::ValueId;
+
+    using intermediate::Stretch;
+
+    /// How many facts of one index a lookup reads, newest first: a bound on its work, so that the walk stays
+    /// linear however many memories or widths one index is checked at. A fact past it is not found, and its
+    /// check is kept.
+    constexpr auto FactsReadPerIndex = 4U;
+
+    /// A check that dominates the rest of its subtree within its stretch: what rule (b) proves by.
+    struct Fact
+    {
+        uint64_t memory = 0;        ///< Its memory.
+        Stretch stretch = 0;        ///< The stretch it was made in.
+        ValueId address {};         ///< The address it returned, its select applied.
+        uint64_t offset = 0;        ///< Its static offset.
+        uint64_t size = 0;          ///< Its width.
+        uint32_t next = Unnumbered; ///< The fact of the same index it shadows; Unnumbered if none.
+    };
+
+    /// What a block's walk changed, to undo when its subtree is done.
+    struct Undo
+    {
+        ValueId index {};           ///< The index whose newest fact changed.
+        uint32_t head = Unnumbered; ///< Its newest fact before.
+    };
+
+    /// One block of the explicit-stack walk of the dominator tree.
+    struct Frame
+    {
+        BlockId block {};         ///< The block.
+        uint32_t nextChild = 0;   ///< Its next child to walk, among its children.
+        std::size_t undoMark = 0; ///< The undo log's size when the block was entered.
+    };
+
+    /// One run of the pass over one function.
+    class Elimination
+    {
+      public:
+        Elimination(intermediate::Function& function, PassContext& context):
+            _function { function },
+            _context { context },
+            _memory { context.memory },
+            _builder { function },
+            _graph { intermediate::controlFlowGraphOf(function, context.memory) },
+            _tree { _graph, context.memory },
+            _definitions { definitionsOf(function, context.memory) },
+            _walkPoll { &context.interruption },
+            _stretches { function, _graph, _walkPoll, context.memory },
+            _heads(function.valueCount(), Unnumbered, &context.memory),
+            _facts(&context.memory),
+            _undo(&context.memory),
+            _substitution { function.valueCount(), context.memory },
+            _cancellation { context }
+        {
+        }
+
+        [[nodiscard]] PassOutcome run()
+        {
+            // The stretches' walk polls the cancellation as it goes; stopped, they are incomplete.
+            if (_walkPoll.control() == intermediate::WalkControl::Stop)
+                return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled,
+                                                        .function = _context.codeIndex } };
+            if (auto walked = walk(); !walked)
+                return walked;
+            if (!_substitution.isEmpty())
+                _substitution.applyTo(_function);
+            return {};
+        }
+
+      private:
+        /// The children of every reachable block in the dominator tree, block after block:
+        /// children[begins[b], begins[b + 1]).
+        struct Children
+        {
+            std::pmr::vector<uint32_t> begins;
+            std::pmr::vector<BlockId> blocks;
+        };
+
+        [[nodiscard]] Children childrenOf() const
+        {
+            auto const count = _function.blockCount();
+            auto children = Children { .begins = std::pmr::vector<uint32_t>(count + 1, 0, &_memory),
+                                       .blocks = std::pmr::vector<BlockId>(&_memory) };
+            for (auto const block: _tree.reversePostorder())
+                if (auto const parent = _tree.immediateDominator(block))
+                    ++children.begins[std::to_underlying(*parent) + 1];
+            for (auto const index: std::views::iota(uint32_t { 0 }, count))
+                children.begins[index + 1] += children.begins[index];
+            children.blocks.resize(children.begins[count]);
+            auto cursors =
+                std::pmr::vector<uint32_t>(children.begins.begin(), children.begins.end() - 1, &_memory);
+            for (auto const block: _tree.reversePostorder())
+                if (auto const parent = _tree.immediateDominator(block))
+                    children.blocks[cursors[std::to_underlying(*parent)]++] = block;
+            return children;
+        }
+
+        /// The walk: each block in dominator-tree preorder, its facts undone when its subtree is done.
+        [[nodiscard]] PassOutcome walk()
+        {
+            auto const children = childrenOf();
+            auto stack = std::pmr::vector<Frame> { &_memory };
+            stack.push_back(Frame { .block = BlockId { 0 }, .undoMark = _undo.size() });
+            if (auto visited = visit(BlockId { 0 }); !visited)
+                return visited;
+            while (!stack.empty())
+            {
+                auto& frame = stack.back();
+                auto const parent = std::to_underlying(frame.block);
+                if (children.begins[parent] + frame.nextChild < children.begins[parent + 1])
+                {
+                    auto const child = children.blocks[children.begins[parent] + frame.nextChild++];
+                    stack.push_back(Frame { .block = child, .undoMark = _undo.size() });
+                    if (auto visited = visit(child); !visited)
+                        return visited;
+                    continue;
+                }
+                while (_undo.size() > frame.undoMark)
+                {
+                    _heads[std::to_underlying(_undo.back().index)] = _undo.back().head;
+                    _undo.pop_back();
+                }
+                stack.pop_back();
+            }
+            return {};
+        }
+
+        /// Applies both rules to the checks of @p block, in order.
+        [[nodiscard]] PassOutcome visit(BlockId block)
+        {
+            auto stretch = _stretches.entryOf(block);
+            for (auto const index: _function.block(block).instructions)
+            {
+                if (auto stepped = _cancellation.step(1); !stepped)
+                    return stepped;
+                if (_function.instruction(index).operation == Operation::CheckMemory)
+                    eliminate(index, stretch);
+                stretch = intermediate::MemoryStretches::after(_function, index, stretch);
+            }
+            return {};
+        }
+
+        /// Applies rule (a), else rule (b), to the checkMemory at @p index, made in @p stretch; records it as
+        /// a fact when it stays.
+        void eliminate(uint32_t index, Stretch stretch)
+        {
+            auto const& instruction = _function.instruction(index);
+            auto const operands = _function.operands(instruction.operands);
+            auto const immediates = _function.immediates(instruction.immediates);
+            auto const checked = operands[0];
+            auto const base = operands[1];
+            auto const memory = immediates[0];
+            auto const offset = immediates[1];
+            auto const size = immediates[2];
+            auto const address = _function.operands(instruction.results)[0];
+            if (auto const effective = provedByMinimum(checked, memory, offset, size))
+            {
+                rewrite(index,
+                        Operation::InBoundsAddress,
+                        std::array { base },
+                        std::array { memory, *effective, size });
+                _context.statistics.add(PassStatistic::ChecksProvedByMinimum);
+                return;
+            }
+            if (auto const covering = coveringFactOf(checked, memory, stretch, offset, size))
+            {
+                auto const& [fact, delta] = *covering;
+                if (delta == 0)
+                {
+                    _substitution.replace(address, fact.address);
+                    _function.remove(index);
+                    _context.statistics.add(PassStatistic::ChecksSharingDominatingAddress);
+                    return;
+                }
+                rewrite(index, Operation::GuardAddress, std::array { fact.address }, std::array { delta });
+                _context.statistics.add(PassStatistic::ChecksMovedFromDominatingAddress);
+                return;
+            }
+            // Kept: a fact for what it dominates, as no fact in scope covers it, whatever their reach.
+            // Translation never emits an end past 2^64 - 1 (staticEndOverflows()).
+            if (intermediate::staticEndOverflows(offset, size))
+                return;
+            record(checked,
+                   Fact { .memory = memory,
+                          .stretch = stretch,
+                          .address = address,
+                          .offset = offset,
+                          .size = size });
+        }
+
+        /// Rule (a): the offset of the access when @p checked is a constant and the access ends within the
+        /// memory's declared minimum (intermediate::guardMemoryAccess() against it); none otherwise.
+        [[nodiscard]] std::optional<uint64_t> provedByMinimum(ValueId checked,
+                                                              uint64_t memory,
+                                                              uint64_t offset,
+                                                              uint64_t size) const noexcept
+        {
+            auto const minimums = _context.memoryMinimumBytes;
+            if (memory >= minimums.size())
+                return std::nullopt;
+            auto const bits = constantOf(_function, _definitions, checked);
+            if (!bits)
+                return std::nullopt;
+            return intermediate::guardMemoryAccess(
+                _function.typeOf(checked), *bits, offset, size, minimums[static_cast<std::size_t>(memory)]);
+        }
+
+        /// A fact of @p checked for @p memory in @p stretch that covers the access of @p offset and @p size,
+        /// the newest among the first FactsReadPerIndex, and how far into its address the access lies; the
+        /// facts of a stretch are always the newest, so the first of another stretch ends the search.
+        [[nodiscard]] std::optional<std::pair<Fact, uint64_t>> coveringFactOf(
+            ValueId checked, uint64_t memory, Stretch stretch, uint64_t offset, uint64_t size) const noexcept
+        {
+            auto position = _heads[std::to_underlying(checked)];
+            for ([[maybe_unused]] auto const read: std::views::iota(0U, FactsReadPerIndex))
+            {
+                if (position == Unnumbered || _facts[position].stretch != stretch)
+                    return std::nullopt;
+                auto const& fact = _facts[position];
+                if (fact.memory == memory)
+                    if (auto const delta = intermediate::guardCovers(fact.offset, fact.size, offset, size))
+                        return std::pair { fact, *delta };
+                position = fact.next;
+            }
+            return std::nullopt;
+        }
+
+        /// Makes @p fact the newest of @p checked, until the walk leaves the current block's subtree.
+        void record(ValueId checked, Fact fact)
+        {
+            auto& head = _heads[std::to_underlying(checked)];
+            _undo.push_back(Undo { .index = checked, .head = head });
+            fact.next = head;
+            head = static_cast<uint32_t>(_facts.size());
+            _facts.push_back(fact);
+        }
+
+        /// Turns the instruction at @p index into @p operation over @p operands and @p immediates, keeping
+        /// its result: a Pointer either way.
+        void rewrite(uint32_t index,
+                     Operation operation,
+                     std::span<ValueId const> operands,
+                     std::span<uint64_t const> immediates)
+        {
+            _builder.replaceOperands(index, operands);
+            _builder.replaceImmediates(index, immediates);
+            _function.instruction(index).operation = operation;
+        }
+
+        intermediate::Function& _function;
+        PassContext& _context;
+        std::pmr::memory_resource& _memory;
+        intermediate::Builder _builder;
+        intermediate::ControlFlowGraph _graph;
+        intermediate::DominatorTree _tree;
+        std::pmr::vector<uint32_t> _definitions;
+        intermediate::InterruptionPoll
+            _walkPoll; ///< The stretches' walk's poll of the compile's cancellation.
+        intermediate::MemoryStretches _stretches; ///< The stretches no memory motion interrupts.
+        std::pmr::vector<uint32_t> _heads; ///< Per value, its newest fact as an index; Unnumbered if none.
+        std::pmr::vector<Fact> _facts;     ///< Every fact recorded, in order; at most one per check.
+        std::pmr::vector<Undo> _undo;      ///< The changes to _heads not yet undone, oldest first.
+        Substitution _substitution;        ///< The checks that share a dominating address.
+        CancellationPoll _cancellation;
+    };
+
+    /// Whether an instruction keeps a window of checks open (widening, above): one that checks, or only
+    /// computes, loads or reads the context.
+    [[nodiscard]] constexpr bool keepsWindowOpen(Operation operation) noexcept
+    {
+        if (operation == Operation::CheckMemory)
+            return true;
+        auto const effect = intermediate::effectOf(operation);
+        return effect == intermediate::Effect::Pure || effect == intermediate::Effect::ReadsMemory
+               || effect == intermediate::Effect::ReadsContext;
+    }
+
+    /// How many indices one window widens checks of at most: a bound on the work per check, so that the
+    /// walk stays linear; a window's further indices keep their checks.
+    constexpr auto WidenedIndicesPerWindow = std::size_t { 8 };
+
+    /// The checks of one index and memory in a window.
+    struct Group
+    {
+        ValueId index {};    ///< The index.
+        uint64_t memory = 0; ///< The memory.
+        uint32_t first = 0;  ///< Its first check, the one widened.
+        uint64_t lowest = 0; ///< The lowest offset of its checks.
+        /// The furthest end of its checks; none once one's passes 2^64 - 1 (staticEndOverflows()), which
+        /// keeps the group's checks as they are.
+        std::optional<uint64_t> end;
+    };
+
+    /// The widening of every block's windows (the file's comment), before the elimination: one walk of each
+    /// block, the checks it adds placed in one rebuild of the block's list.
+    class Widening
+    {
+      public:
+        Widening(intermediate::Function& function, PassContext& context):
+            _function { function },
+            _context { context },
+            _builder { function },
+            _groups { &context.memory },
+            _inserted { &context.memory },
+            _cancellation { context }
+        {
+        }
+
+        [[nodiscard]] PassOutcome run()
+        {
+            for (auto const block: std::views::iota(uint32_t { 0 }, _function.blockCount()))
+            {
+                _inserted.clear();
+                // By position over the block's list as it was: widen() appends to it, which may reallocate.
+                auto const count = _function.block(BlockId { block }).instructions.size();
+                for (auto const position: std::views::iota(std::size_t { 0 }, count))
+                {
+                    auto const index = _function.block(BlockId { block }).instructions[position];
+                    if (auto stepped = _cancellation.step(1 + _groups.size()); !stepped)
+                        return stepped;
+                    auto const operation = _function.instruction(index).operation;
+                    if (!keepsWindowOpen(operation))
+                        close(BlockId { block });
+                    else if (operation == Operation::CheckMemory)
+                        add(index);
+                }
+                close(BlockId { block });
+                placeInserted(BlockId { block });
+            }
+            return {};
+        }
+
+      private:
+        /// Counts the check at @p index into its group, or opens one.
+        void add(uint32_t index)
+        {
+            auto const& instruction = _function.instruction(index);
+            auto const checked = _function.operands(instruction.operands)[0];
+            auto const immediates = _function.immediates(instruction.immediates);
+            auto const memory = immediates[0];
+            auto const offset = immediates[1];
+            auto const size = immediates[2];
+            auto const end = intermediate::staticEndOverflows(offset, size) ? std::nullopt
+                                                                            : std::optional { offset + size };
+            auto const group = std::ranges::find_if(_groups, [&](Group const& entry) {
+                return entry.index == checked && entry.memory == memory;
+            });
+            if (group == _groups.end())
+            {
+                if (_groups.size() < WidenedIndicesPerWindow)
+                    _groups.push_back(Group {
+                        .index = checked, .memory = memory, .first = index, .lowest = offset, .end = end });
+                return;
+            }
+            group->lowest = std::min(group->lowest, offset);
+            group->end = group->end.and_then([&](uint64_t furthest) {
+                return end.transform([&](uint64_t reached) { return std::max(furthest, reached); });
+            });
+        }
+
+        /// Widens the first check of each group of the window that ends, then empties it.
+        void close(BlockId block)
+        {
+            for (auto const& group: _groups)
+                if (group.end && *group.end - group.lowest <= intermediate::MaximumCheckSpan)
+                    widen(block, group);
+            _groups.clear();
+        }
+
+        /// Widens @p group's first check to [lowest, end): in place when it starts at the lowest offset, else
+        /// by a new check before it, which it takes its address from through guardAddress.
+        void widen(BlockId block, Group const& group)
+        {
+            auto const first = group.first;
+            auto const immediates = _function.immediates(_function.instruction(first).immediates);
+            auto const offset = immediates[1];
+            auto const size = *group.end - group.lowest;
+            if (offset == group.lowest && immediates[2] == size)
+                return;
+            auto const widened = std::array { group.memory, group.lowest, size };
+            _context.statistics.add(PassStatistic::ChecksWidened);
+            if (offset == group.lowest)
+            {
+                _builder.replaceImmediates(first, widened);
+                return;
+            }
+            auto const operands = _function.operands(_function.instruction(first).operands);
+            auto const copied = std::array { operands[0], operands[1], operands[2] };
+            _builder.switchTo(block);
+            auto const address = _builder.emit(
+                Operation::CheckMemory, std::array { intermediate::Type::Pointer }, copied, widened)[0];
+            _inserted.emplace_back(first, _function.instructionCount() - 1);
+            _builder.replaceOperands(first, std::array { address });
+            _builder.replaceImmediates(first, std::array { offset - group.lowest });
+            _function.instruction(first).operation = Operation::GuardAddress;
+        }
+
+        /// Moves each check widen() appended to the block's end to just before the check it widens.
+        void placeInserted(BlockId block)
+        {
+            if (_inserted.empty())
+                return;
+            auto& instructions = _function.block(block).instructions;
+            auto const kept = instructions.size() - _inserted.size();
+            auto placed = std::pmr::vector<uint32_t> { &_context.memory };
+            placed.reserve(instructions.size());
+            auto next = _inserted.begin();
+            for (auto const index: std::span { instructions }.first(kept))
+            {
+                if (next != _inserted.end() && next->first == index)
+                    placed.push_back((next++)->second);
+                placed.push_back(index);
+            }
+            instructions.assign(placed.begin(), placed.end());
+        }
+
+        intermediate::Function& _function;
+        PassContext& _context;
+        intermediate::Builder _builder;
+        std::pmr::vector<Group> _groups; ///< The current window's groups.
+        /// The checks added in the current block: (the check widened, the one added before it), in order.
+        std::pmr::vector<std::pair<uint32_t, uint32_t>> _inserted;
+        CancellationPoll _cancellation;
+    };
+
+    /// Whether a function has a checkMemory.
+    enum class MemoryChecks : uint8_t
+    {
+        None, ///< It has none: the pass has nothing to do.
+        Some, ///< It has one at least.
+    };
+
+    /// Whether @p function has a checkMemory, a step of the cancellation's poll per instruction looked at.
+    /// @return It; or Cancelled.
+    [[nodiscard]] std::expected<MemoryChecks, CompileError> memoryChecksOf(
+        intermediate::Function const& function, PassContext const& context) noexcept
+    {
+        auto cancellation = CancellationPoll { context };
+        for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+        {
+            if (auto stepped = cancellation.step(1); !stepped)
+                return std::unexpected { stepped.error() };
+            if (function.instruction(index).operation == Operation::CheckMemory)
+                return MemoryChecks::Some;
+        }
+        return MemoryChecks::None;
+    }
+} // namespace
+
+PassOutcome eliminateBoundsChecks(intermediate::Function& function, PassContext& context)
+{
+    auto const checks = memoryChecksOf(function, context);
+    if (!checks)
+        return std::unexpected { checks.error() };
+    if (*checks == MemoryChecks::None)
+        return {};
+    if (auto widened = Widening { function, context }.run(); !widened)
+        return widened;
+    return Elimination { function, context }.run();
+}
+
+} // namespace isoline::compiler::optimization

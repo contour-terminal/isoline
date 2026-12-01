@@ -44,9 +44,20 @@ class Interrupter
         return static_cast<InterruptState>(_state.load(std::memory_order_acquire));
     }
 
+    /// The interrupt's word itself, for generated code, which tests it at every poll with one plain
+    /// load and no other way: InterruptState::Running is 0, anything else is Interrupted. The load is
+    /// only a hint. Acting on an interrupt goes through Store::poll(), which reads state() with
+    /// acquire, so the argument holds on every target and not by x86-64's store order alone.
+    /// @return The word's address; stable, and valid as long as the interrupter.
+    [[nodiscard]] std::atomic<uint8_t> const* flagForGeneratedCode() const noexcept { return &_state; }
+
   private:
     std::atomic<uint8_t> _state { static_cast<uint8_t>(InterruptState::Running) };
     static_assert(std::atomic<uint8_t>::is_always_lock_free, "interrupt() must be wait-free");
+    static_assert(sizeof(std::atomic<uint8_t>) == sizeof(uint8_t),
+                  "generated code reads the interrupt word as one byte");
+    static_assert(static_cast<uint8_t>(InterruptState::Running) == 0,
+                  "generated code tests the interrupt word against 0");
 };
 
 /// The places every executor polls the store (Store::poll()): the rows of PollSiteTable, in order.
@@ -195,14 +206,80 @@ static_assert(meta::firstMisplacedRow<LastPollSite>(PollSiteTable, &PollSiteRow:
                   == meta::NoMisplacedRow,
               "PollSiteTable must hold one row per PollSite, at the index of its enumerator");
 
+/// Whether a store's poll observer is running (Store::poll()).
+enum class PollObservation : uint8_t
+{
+    Idle,      ///< No observer is running.
+    Observing, ///< IPollObserver::onPoll() is running: the store must not change.
+};
+
+/// One entry point a poll observer must not call: it writes the store, which an executor may hold in its
+/// own state across the poll (memory 0's base and bound, a table's view, a global it cached, the countdown).
+struct ObserverRefusalRow
+{
+    std::string_view entryPoint; ///< The entry point, qualified.
+    std::string_view writes;     ///< What it writes.
+};
+
+/// Every entry point that writes the store, which Requires that no poll observer is running
+/// (Store::requireUnobserved(), PollObservation::Idle) and ends the process otherwise. Exhaustive for the
+/// embedder's reach: api::Store reaches the runtime only through these or through read-only paths, and its
+/// own writers are listed. Each row has a contract case of its own (api/ObserverContract_test.cpp, the
+/// "Contract.Observer." rows of tests/CMakeLists.txt). Not listed: the runtime's own poll machinery,
+/// PollGate::lend(), commit() (Store::setStepsTaken()) and settle(), which run around polls and never inside
+/// an observer, and Store::sweepExceptions(), which only addException() calls (checked there too).
+inline constexpr auto ObserverRefusedEntryPoints = std::to_array<ObserverRefusalRow>({
+    { .entryPoint = "runtime::Store::growMemory", .writes = "a memory's size, and maybe its base" },
+    { .entryPoint = "runtime::Store::growTable", .writes = "a table's size, and maybe its elements' place" },
+    { .entryPoint = "runtime::Store::internType", .writes = "the type registry" },
+    { .entryPoint = "runtime::Store::addHostFunction", .writes = "the functions and their dispatch rows" },
+    { .entryPoint = "runtime::Store::addModuleFunction", .writes = "the functions and their dispatch rows" },
+    { .entryPoint = "runtime::Store::addTable", .writes = "the tables" },
+    { .entryPoint = "runtime::Store::addMemory", .writes = "the memories" },
+    { .entryPoint = "runtime::Store::addGlobal", .writes = "the globals" },
+    { .entryPoint = "runtime::Store::addTag", .writes = "the tags" },
+    { .entryPoint = "runtime::Store::addException", .writes = "the exceptions, and may sweep them" },
+    { .entryPoint = "runtime::Store::addModuleInstance", .writes = "the module instances (instantiation)" },
+    { .entryPoint = "runtime::Store::releaseTrailing", .writes = "drops tables and memories" },
+    { .entryPoint = "runtime::Store::poll", .writes = "the step count (a re-entrant poll)" },
+    { .entryPoint = "runtime::Store::chargeFrame", .writes = "the charged stack values" },
+    { .entryPoint = "runtime::Store::releaseFrame", .writes = "the charged stack values" },
+    { .entryPoint = "runtime::Store::bindDispatch", .writes = "a dispatch row" },
+    { .entryPoint = "runtime::InvocationScope", .writes = "anything: an invocation re-enters the guest" },
+    { .entryPoint = "api::Store::setGlobal", .writes = "a global's value" },
+    { .entryPoint = "api::Store::tableSet", .writes = "a table element" },
+    { .entryPoint = "api::Store::memoryRange", .writes = "a memory's bytes (the mutable view)" },
+    { .entryPoint = "api::Instance::call", .writes = "anything: an invocation re-enters the guest" },
+    { .entryPoint = "api::Instance::memoryRange", .writes = "a memory's bytes (the mutable view)" },
+});
+
 /// Observes every poll of a store: what poll-counting tests and profilers use.
+///
+/// The observer may read the store and never write it, and that is a checked contract. It runs in the middle
+/// of an instruction, where an executor holds the store's state in its own registers: memory 0's base and
+/// bound, a table's view, globals it cached, the step countdown. A write from the observer would be missed or
+/// would leave a dangling pointer, so while onPoll() runs every entry point of ObserverRefusedEntryPoints
+/// Requires PollObservation::Idle and ends the process otherwise. Reads stay legal:
+/// api::Store::globalValue(), tableGet(), memorySize(), the read-only memoryRange(), and the types; they mark
+/// an escaped exception (Store::markEscaped()), which is bookkeeping that allocates and moves nothing. The
+/// observer may also interrupt the store (Interrupter::interrupt()).
+///
+/// The read-only memoryRange() is api::Store's const overload, so an observer reaches it through a const
+/// store: `std::as_const(store).memoryRange(memory, offset, length)`. Called on a non-const store, overload
+/// resolution picks the writable view, which is refused, and the process ends. api::Instance has no
+/// read-only view: its memoryRange() and call() are refused (their own rows above), so an observer reads an
+/// instance's memory through the const store.
+///
+/// Under the compiled engine onPoll() runs inside a runtime stub, on the stack generated code left: within
+/// the stub reserve its prologues keep free (16 KiB, the stub's own frames at most 8 KiB of it). An observer
+/// keeps its own frames shallow.
 class IPollObserver
 {
   public:
     virtual ~IPollObserver() = default;
 
-    /// Called at every poll, before the interrupt is checked. It runs on the executing thread, in the
-    /// middle of an instruction, so it must not touch the store; it may interrupt it.
+    /// Called at every poll, before the interrupt is checked, on the executing thread. It may read the store
+    /// and must not write it (the class's contract, checked).
     /// @param site Where execution polled.
     virtual void onPoll(PollSite site) noexcept = 0;
 };

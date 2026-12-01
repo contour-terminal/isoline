@@ -48,6 +48,8 @@ inline constexpr auto CoreTrapWording = std::to_array<CoreTrapWordingRow>({
     { .code = isoline::api::TrapCode::Interrupted, .text = "interrupt" },
     // Wasmtime's OutOfFuel: the step limit is Isoline's fuel.
     { .code = isoline::api::TrapCode::StepLimitExceeded, .text = "all fuel consumed by WebAssembly" },
+    // Isoline's own: an entry into compiled code on a thread whose stack bounds the system does not report.
+    { .code = isoline::api::TrapCode::StackBoundsUnavailable, .text = "stack bounds unavailable" },
 });
 
 static_assert(

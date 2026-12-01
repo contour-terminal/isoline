@@ -5,6 +5,7 @@
 // engine through a row, never through EngineConfig's default engine.
 #pragma once
 
+#include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_tostring.hpp>
 
 #include <algorithm>
@@ -17,11 +18,14 @@
 #include <string_view>
 #include <vector>
 
+#include <isoline/HostTarget.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/EngineIdentity.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/api/testing/ContractLimits.hpp>
+#include <isoline/compiler/FeatureSupport.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 
 namespace isoline::api::testing
 {
@@ -30,7 +34,7 @@ namespace isoline::api::testing
 /// (a JavaScript engine running a benchmark) runs its heaviest cases on the fast engines alone.
 enum class EngineCost : uint8_t
 {
-    Fast, ///< An engine meant to run guests: the interpreter under each dispatch, later the compiled engine.
+    Fast,   ///< An engine meant to run guests: the interpreter under each dispatch, and the compiled engine.
     Oracle, ///< The reference interpreter: the oracle, an order of magnitude or two slower than the
             ///< interpreter.
 };
@@ -44,10 +48,14 @@ struct EngineRow
     Dispatch dispatch = Dispatch::Switch;      ///< The interpreter's dispatch; the reference ignores it.
     FeatureSet features = FeatureSet::wasm3(); ///< The features modules load with.
     EngineCost cost = EngineCost::Fast;        ///< What it costs to run a heavy workload on.
+    /// The widest features its engine may be constructed with: every one for the interpreters, those it
+    /// compiles for the compiled engine (compiler::compiledFeatures()).
+    FeatureSet widest = FeatureSet::all();
 };
 
-/// Every engine row, in the order the cases run them: the reference engine, then the interpreter under each
-/// dispatch; a build runs those it compiled (engineRows()).
+/// Every engine row, in the order the cases run them: the reference engine, the interpreter under each
+/// dispatch, then the compiled one; a build runs those it compiled, and the compiled one where a backend
+/// generates code for the host (engineRows()).
 inline constexpr auto EngineRowTable = std::to_array<EngineRow>({
     { .name = "reference",
       .engine = ExecutionEngine::Reference,
@@ -65,15 +73,23 @@ inline constexpr auto EngineRowTable = std::to_array<EngineRow>({
       .engine = ExecutionEngine::Interpreter,
       .dispatch = Dispatch::TailCall,
       .features = FeatureSet::wasm3() },
+    // The compiled engine compiles a subset: its engine is constructed with that subset (P5 R11).
+    { .name = "compiled",
+      .engine = ExecutionEngine::Compiled,
+      .features = compiler::compiledFeatures(),
+      .widest = compiler::compiledFeatures() },
 });
 
-/// Whether this build runs @p row: the reference engine always, the interpreter under a dispatch it compiled.
+/// Whether this build runs @p row: the reference engine always, the interpreter under a dispatch it compiled,
+/// the compiled one on a host with a backend.
 /// @param row The row.
-/// @return Whether the row's engine can be constructed.
+/// @return Whether the row's engine can be constructed and run code.
 [[nodiscard]] inline bool isAvailable(EngineRow const& row) noexcept
 {
-    return engines::rowOf(row.engine)->dispatch == engines::DispatchUse::None
-           || interpreter::isAvailable(row.dispatch);
+    auto const* const engine = engines::rowOf(row.engine);
+    if (engine->compile == engines::CompileUse::Compiled)
+        return compiler::machine::targetRowOf(HostArchitecture) != nullptr;
+    return engine->dispatch == engines::DispatchUse::None || interpreter::isAvailable(row.dispatch);
 }
 
 /// Every engine row this build runs (EngineRowTable, isAvailable()), as GENERATE(from_range(…)) takes it.
@@ -88,9 +104,21 @@ inline constexpr auto EngineRowTable = std::to_array<EngineRow>({
     return rows;
 }
 
+/// Skips the case on @p row when its engine cannot be constructed with @p needed (the compiled engine defers
+/// exception handling, SIMD, tail calls, typed function references and wide arithmetic to P5b): what a case
+/// whose modules use one of them calls first.
+/// @param row The row.
+/// @param needed The features the case's modules use.
+inline void skipUnlessWithin(EngineRow const& row, FeatureSet needed)
+{
+    if (!row.widest.includes(needed))
+        SKIP(std::string { row.name } + " defers a feature the case's modules use (P5b)");
+}
+
 namespace contract
 {
-    /// An engine configuration of @p row's engine and features, under @p limits; @p maxSteps bounds a
+    /// An engine configuration of @p row's engine and features, the running CPU's features (which only the
+    /// compiled engine reads), under @p limits; @p maxSteps bounds a
     /// call that should have been interrupted.
     /// @param limits The store caps.
     /// @param row The engine and its features.
@@ -104,6 +132,7 @@ namespace contract
         config.features = row.features;
         config.engine = row.engine;
         config.dispatch = row.dispatch;
+        config.cpuFeatures = HostCpuFeatureProbe {}.features();
         config.store.maxMemoryBytes = limits.memoryBytes;
         config.store.maxTableElements = limits.tableElements;
         config.store.maxSteps = maxSteps;
@@ -120,6 +149,7 @@ namespace contract
         config.features = row.features;
         config.engine = row.engine;
         config.dispatch = row.dispatch;
+        config.cpuFeatures = HostCpuFeatureProbe {}.features();
         config.store = limits;
         return config;
     }

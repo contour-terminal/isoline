@@ -67,7 +67,7 @@ namespace
     {
         auto const current =
             binary::TableType { .element = table.type.element,
-                                .limits = currentLimits(table.elements.size(), table.type.limits) };
+                                .limits = currentLimits(table.elements().size(), table.type.limits) };
         return validate::tableTypeMatches(current, required, sameTypeId);
     }
 
@@ -343,6 +343,10 @@ namespace
                     allocateTags();
                     return allocateGlobals();
                 })
+                // The instance's functions and globals exist; no table is written yet, so whatever
+                // reaches one of its functions through a table, even after a segment traps, finds the
+                // instance prepared.
+                .transform([this] { _executor.prepareInstance(_store, _address); })
                 .and_then([this] { return fillInitializedTables(); })
                 .and_then([this] { return evaluateElements(); })
                 .transform([this] {
@@ -424,7 +428,7 @@ namespace
                     continue;
                 auto const value = evaluate(table.init);
                 Require(std::holds_alternative<Ref>(value));
-                auto& elements = _store.table(instance().tables.at(imported + index)).elements;
+                auto const elements = _store.table(instance().tables.at(imported + index)).elements();
                 std::ranges::fill(elements, std::get<Ref>(value));
             }
             return {};
@@ -523,7 +527,7 @@ namespace
                 {
                     auto const offset = evaluate(segment.offset);
                     auto const refs = std::span<Ref const> { *instance().elements[index] };
-                    auto& elements = _store.table(instance().tables[segment.table]).elements;
+                    auto const elements = _store.table(instance().tables[segment.table]).elements();
                     if (auto const copied = copySegment(refs,
                                                         0,
                                                         refs.size(),

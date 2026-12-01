@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <isoline/api/CallError.hpp>
+#include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
@@ -35,12 +36,13 @@ namespace
     static_assert(GuestRunErrorNames.size() == static_cast<std::size_t>(GuestRunError::CallFailed) + 1);
 
     /// What each kind of load error is, in api::LoadError's order.
-    constexpr auto LoadErrorNames =
-        std::to_array<std::string_view>({ "the module is too large",
-                                          "out of host memory",
-                                          "the module is malformed",
-                                          "the module is invalid",
-                                          "lowering it is past a compile limit" });
+    constexpr auto LoadErrorNames = std::to_array<std::string_view>({ "the module is too large",
+                                                                      "out of host memory",
+                                                                      "the module is malformed",
+                                                                      "the module is invalid",
+                                                                      "lowering it is past a compile limit",
+                                                                      "the compiler refused it",
+                                                                      "the engine cannot run on this host" });
     static_assert(LoadErrorNames.size() == std::variant_size_v<api::LoadError>);
 
     /// What each way a call can fail is, in api::CallFailure's order.
@@ -108,6 +110,17 @@ namespace
 std::string_view nameOf(GuestRunError error) noexcept
 {
     return GuestRunErrorNames[static_cast<std::size_t>(error)];
+}
+
+api::EngineConfig configuredForEngine(api::EngineConfig config, compiler::machine::CpuFeatures cpu)
+{
+    auto const* const row = api::engines::rowOf(config.engine);
+    if (row != nullptr && row->compile == api::engines::CompileUse::Compiled)
+    {
+        config.features = api::compiledFeatures();
+        config.cpuFeatures = cpu;
+    }
+    return config;
 }
 
 std::expected<GuestRunResult, GuestRunFailure> runGuest(api::EngineConfig const& config,

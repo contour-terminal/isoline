@@ -16,7 +16,7 @@ every static row's evidence, printing a diff when the block differs; --update re
 `json` writes the endpoint badges' JSON into a directory.
 
 Usage: python3 -I scripts/badges.py readme [--root <repository>] [--update]
-       python3 -I scripts/badges.py json <directory> [--spec-junit <ctest junit.xml>]
+       python3 -I scripts/badges.py json <directory> [--spec-junit <ctest junit.xml>]...
                   [--coverage-totals <coverage-check.py --totals json>] [--job <name>=<result>]...
 """
 
@@ -182,14 +182,19 @@ FAILURE = "failure"
 
 
 def specTests(inputs):
-    """Passed of all spec-labelled ctest tests, from ctest's --output-junit report."""
-    if inputs.specJunit is None or not inputs.specJunit.is_file():
+    """Passed of all spec-labelled ctest tests, from ctest's --output-junit reports: one per shard of the job,
+    each of which must be there, so that a missing shard never shows as fewer tests."""
+    if not inputs.specJunit:
         return None
-    try:
-        suite = xml.etree.ElementTree.parse(inputs.specJunit).getroot()
-    except xml.etree.ElementTree.ParseError:
-        return None
-    statuses = [case.get("status") for case in suite.iter("testcase")
+    suites = []
+    for report in inputs.specJunit:
+        if not report.is_file():
+            return None
+        try:
+            suites.append(xml.etree.ElementTree.parse(report).getroot())
+        except xml.etree.ElementTree.ParseError:
+            return None
+    statuses = [case.get("status") for suite in suites for case in suite.iter("testcase")
                 if any("spec" in prop.get("value", "").split(";")
                        for prop in case.iter("property") if prop.get("name") == "cmake_labels")]
     if not statuses:
@@ -234,7 +239,7 @@ MEASURES = {"specTests": specTests, "coverage": coverage, "sanitizers": sanitize
 
 @dataclasses.dataclass(frozen=True)
 class Inputs:
-    specJunit: pathlib.Path = None
+    specJunit: tuple = ()
     coverageTotals: pathlib.Path = None
     jobs: dict = dataclasses.field(default_factory=dict)
 
@@ -350,7 +355,7 @@ def writeJson(arguments):
         if not separator:
             raise SystemExit(f"--job {item}: expected <name>=<result>")
         jobs[name] = result
-    inputs = Inputs(specJunit=arguments.spec_junit, coverageTotals=arguments.coverage_totals, jobs=jobs)
+    inputs = Inputs(specJunit=tuple(arguments.spec_junit), coverageTotals=arguments.coverage_totals, jobs=jobs)
     arguments.directory.mkdir(parents=True, exist_ok=True)
     for badge in BADGES:
         if badge.kind == "endpoint":
@@ -368,7 +373,8 @@ def main(arguments=None):
     readmeParser.add_argument("--update", action="store_true", help="rewrite the block")
     jsonParser = commands.add_parser("json", help="write the endpoint badges' JSON")
     jsonParser.add_argument("directory", type=pathlib.Path)
-    jsonParser.add_argument("--spec-junit", type=pathlib.Path, help="ctest's --output-junit report of the spec tests")
+    jsonParser.add_argument("--spec-junit", type=pathlib.Path, action="append", default=[],
+                            help="ctest's --output-junit report of the spec tests, once per shard of the job")
     jsonParser.add_argument("--coverage-totals", type=pathlib.Path, help="coverage-check.py's --totals output")
     jsonParser.add_argument("--job", action="append", default=[], help="<name>=<result> of a CI job the badges read")
     arguments = parser.parse_args(arguments)

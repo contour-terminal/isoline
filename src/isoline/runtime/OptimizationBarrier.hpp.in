@@ -13,6 +13,12 @@
 // (shootout-memmove: 140 instructions a copy, beside the copy itself).
 @isolineRuntimeBulkDefinition@
 
+// What a runtime stub's slow path is declared with where its fast path must not pay for its frame (memory.copy's
+// settled path, execution/RuntimeStubs.cpp): cold and kept out of line where the compiler has the attribute.
+// Inlined, its callee-saved registers and stack protector are pushed on the fast path too (shootout-memmove: 73
+// instructions a copy, beside the copy itself).
+@ISOLINE_RUNTIME_COLD_DEFINITION@
+
 namespace isoline::runtime
 {
 

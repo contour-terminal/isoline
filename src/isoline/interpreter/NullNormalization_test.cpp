@@ -379,7 +379,7 @@ TEST_CASE("NullNormalization.everyEngineStoresTheBottom")
     // What the engine left in the store: every table slot and global, and an uncaught exception's payload.
     auto const& instance = harness.instance();
     for (auto const address: instance.tables)
-        for (auto const& element: harness.store().table(address).elements)
+        for (auto const& element: harness.store().table(address).elements())
         {
             auto const bottom =
                 harness.store().table(address).type.element.heap.kind == AbstractHeapType::Extern
@@ -414,7 +414,7 @@ TEST_CASE("HostBoundary.hostNullIsNormalized")
         store.addTable(TableType { .element = binary::FuncRef, .limits = { .min = 1, .max = 2 } }, HostNull);
     REQUIRE(table.has_value());
     REQUIRE(store.growTable(*table, 1, HostNull).has_value());
-    for (auto const& element: store.table(*table).elements)
+    for (auto const& element: store.table(*table).elements())
         CHECK(isBottomNull(element, AbstractHeapType::NoFunc));
     auto const global =
         store.addGlobal(GlobalType { .type = binary::FuncRef, .mutability = Mutability::Var }, HostNull);

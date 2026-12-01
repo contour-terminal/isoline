@@ -13,10 +13,15 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Module.hpp>
+#include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/x86_64/Registers.hpp>
+#include <isoline/execution/StackBounds.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
 #include <isoline/interpreter/Lowering.hpp>
@@ -36,6 +41,9 @@ constexpr auto EmbeddingGuide = std::string_view { ISOLINE_SOURCE_DIR "/docs/emb
 
 /// The interpreter's guide, whose bounds block the interpreter's constants must match.
 constexpr auto InterpreterGuide = std::string_view { ISOLINE_SOURCE_DIR "/docs/interpreter.md" };
+
+/// The compiler's guide, whose generated block the compiler's published constants must match.
+constexpr auto CompilerGuide = std::string_view { ISOLINE_SOURCE_DIR "/docs/compiler.md" };
 
 /// The lines of @p stream, read line by line: slurped through an istreambuf_iterator instead, GCC 14's
 /// release build reports a potential null dereference of the stream buffer.
@@ -108,6 +116,24 @@ std::vector<std::string> compileLimitLines()
     return lines;
 }
 
+/// The native-stack block: the compiled engine's x86-64 frame rule, the published reserves, and the stack
+/// requiredNativeStack() asks of the default limits.
+std::vector<std::string> nativeStackLines()
+{
+    auto const rule = isoline::compiler::x86_64::X64FrameRule;
+    return {
+        std::format("- `bytesPerStackValue` (x86-64): {} bytes per Wasm stack value",
+                    rule.bytesPerStackValue),
+        std::format("- `frameOverhead` (x86-64): {} bytes per call", rule.frameOverhead),
+        std::format("- `StubReserve`: {} bytes", isoline::execution::StubReserve),
+        std::format("- `NestedInvocationBytes`: {} bytes per nested invocation",
+                    isoline::execution::NestedInvocationBytes),
+        std::format("- `EntryOverheadBytes`: {} bytes", isoline::execution::EntryOverheadBytes),
+        std::format("- `requiredNativeStack()` of the default limits (x86-64): {} bytes",
+                    isoline::execution::requiredNativeStack(rule, StoreLimits {})),
+    };
+}
+
 /// One published bound of the interpreter: its name, its value and its unit.
 struct InterpreterBound
 {
@@ -145,6 +171,67 @@ std::vector<std::string> interpreterBoundLines()
     return lines;
 }
 
+/// One published constant of the compiler: its name, its value and its unit, and what it bounds.
+struct CompilerConstant
+{
+    std::string name;
+    uint64_t value;
+    std::string_view unit;
+    std::string rule;
+};
+
+/// The compiler-constants block: one line per published constant of the compiler, with its value.
+std::vector<std::string> compilerConstantLines()
+{
+    auto const limits = isoline::compiler::CompileLimits {};
+    auto constants = std::vector<CompilerConstant> {};
+    for (auto const& row: isoline::compiler::CompileWeights)
+        constants.push_back(CompilerConstant {
+            .name = std::format("CompileWeights {}", row.name),
+            .value = row.bytesPerUnit,
+            .unit = "bytes per unit",
+            .rule = std::format("the compile memory a unit of the class reserves, measured on {}",
+                                row.measuredBy) });
+    constants.insert(
+        constants.end(),
+        {
+            { .name = "CompileFunctionOverheadBytes",
+              .value = isoline::compiler::CompileFunctionOverheadBytes,
+              .unit = "bytes",
+              .rule = "what every function reserves besides, however small its body" },
+            { .name = "CompileLiveInEntryBytes",
+              .value = isoline::compiler::CompileLiveInEntryBytes,
+              .unit = "bytes per live-in entry",
+              .rule =
+                  "what each value live into a block reserves past its function's bound, as liveness finds "
+                  "it" },
+            { .name = "artifactBytesFloor",
+              .value = limits.artifactBytesFloor,
+              .unit = "bytes",
+              .rule = "the code cap of the smallest function, its entry adapter included" },
+            { .name = "artifactBytesCeiling",
+              .value = limits.artifactBytesCeiling,
+              .unit = "bytes",
+              .rule = "the hard ceiling on a function's code cap, whatever its shape derives" },
+        });
+    for (auto const& row: isoline::compiler::ArtifactExpansionTable)
+        for (auto const& [term, value, unit]:
+             { std::tuple { "bytesPerUnit", uint64_t { row.bytesPerUnit }, "bytes per body unit" },
+               std::tuple { "bytesPerLocal",
+                            uint64_t { row.bytesPerLocal },
+                            "bytes per parameter, result or local" } })
+            constants.push_back(
+                CompilerConstant { .name = std::format("ArtifactExpansionTable {} {}", row.name, term),
+                                   .value = value,
+                                   .unit = unit,
+                                   .rule = "a function's code cap past the floor, per its shape" });
+    auto lines = std::vector<std::string> {};
+    for (auto const& constant: constants)
+        lines.push_back(
+            std::format("- `{}`: {} {}, {}.", constant.name, constant.value, constant.unit, constant.rule));
+    return lines;
+}
+
 /// The lines as one text, for a failure's message: what to paste into the guide.
 std::string joined(std::vector<std::string> const& lines)
 {
@@ -168,7 +255,8 @@ TEST_CASE("PublishedLimits.docsMatchTables")
     };
     for (auto const& [name, expected]: { Block { "limits", limitLines() },
                                          Block { "poll-sites", pollSiteLines() },
-                                         Block { "compile-limits", compileLimitLines() } })
+                                         Block { "compile-limits", compileLimitLines() },
+                                         Block { "native-stack", nativeStackLines() } })
     {
         INFO("block " << name << " of " << EmbeddingGuide << " should read:\n" << joined(expected));
         auto const block = blockOf(lines, name);
@@ -184,6 +272,18 @@ TEST_CASE("PublishedLimits.interpreterBoundsMatchDocs")
     auto const expected = interpreterBoundLines();
     INFO("block interpreter-bounds of " << InterpreterGuide << " should read:\n" << joined(expected));
     auto const block = blockOf(linesOf(file), "interpreter-bounds");
+    REQUIRE(block.has_value());
+    CHECK(*block == expected);
+}
+
+TEST_CASE("PublishedLimits.compilerConstantsMatchDocs")
+{
+    auto file = std::ifstream { std::string { CompilerGuide } };
+    REQUIRE(file.is_open());
+    auto const lines = linesOf(file);
+    auto const expected = compilerConstantLines();
+    INFO("block compiler-constants of " << CompilerGuide << " should read:\n" << joined(expected));
+    auto const block = blockOf(lines, "compiler-constants");
     REQUIRE(block.has_value());
     CHECK(*block == expected);
 }

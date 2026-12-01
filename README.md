@@ -237,6 +237,13 @@ The exit status says why a run failed:
 | 1 | the module is invalid |
 | 1 | the module's text would be too large |
 | 1 | a page size the text format cannot say |
+| 1 | the engine cannot run the module |
+
+### Inspecting the generated code
+
+What the compiled engine emits for each function can be read as a code map, as hex and as disassembled
+instructions, and `perf` can attribute its samples to the functions by name through a perf map or a jitdump;
+see [docs/inspecting-generated-code.md](docs/inspecting-generated-code.md).
 
 ## Conformance
 

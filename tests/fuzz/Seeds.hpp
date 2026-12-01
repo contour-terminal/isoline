@@ -40,7 +40,10 @@ struct HostileSeed
 /// @p count modules of the generator, from fixed entropy: seeds of the load and text targets.
 /// @param count How many.
 /// @param mode Whom they are for.
+/// @param limits The generator's limits.
 /// @return Their binaries.
-[[nodiscard]] std::vector<std::vector<std::byte>> generatedSeeds(uint32_t count, GeneratorMode mode);
+[[nodiscard]] std::vector<std::vector<std::byte>> generatedSeeds(uint32_t count,
+                                                                 GeneratorMode mode,
+                                                                 GeneratorLimits const& limits);
 
 } // namespace isoline::fuzz

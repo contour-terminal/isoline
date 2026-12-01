@@ -3,11 +3,16 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <memory>
+#include <numeric>
 #include <optional>
 #include <print>
 #include <ranges>
@@ -16,6 +21,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "Corpus.hpp"
@@ -26,6 +32,11 @@
 #include "testing/EnvironmentNumber.hpp"
 #include "testing/RecordedRunner.hpp"
 #include "testing/ScratchDirectory.hpp"
+#include <isoline/numerics/Float.hpp>
+#include <isoline/reference/ReferenceInterpreter.hpp>
+#include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/ModuleCode.hpp>
+#include <isoline/runtime/Value.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
@@ -38,13 +49,70 @@ namespace
 /// What a replay of the generated corpus must reach, per module of a shard, so that a generator or a loader
 /// that quietly stops producing comparable modules fails the replay. Measured on the 10'000-module corpus of
 /// scripts/make-differential-corpus.py (wasm-tools 1.263.0) in 8 shards: every module compared, 7.8 to 8.7
-/// export calls per module, and 1.10 to 1.69 calls Wasmtime agreed on per sampled module. In 24 shards at a
-/// 1/8 sample, a shard samples 52 modules, and the agreed calls per sampled module fall to 0.73 (shard 3,
-/// whose calls end on Isoline's own limits more often) and 0.77 (shard 20), every other shard at 0.8 or more.
-/// The agree floor sits just under that lowest shard, so a corpus that stops producing agreed calls fails.
+/// export calls per module.
 constexpr auto MinComparedShare = 0.95;
 constexpr auto MinCallsPerModule = 6.0;
-constexpr auto MinAgreesPerSampledModule = 0.65;
+
+/// What each shard of a pull request's replay (ISOLINE_DIFFERENTIAL_SHARDS 24, ISOLINE_DIFFERENTIAL_SAMPLE 8)
+/// gets Wasmtime to agree on, pinned: the corpus, its sample and Wasmtime are pinned, so a shard's agreements
+/// are the same on every run (measured with clang-release on 2026-11-29: 1'655 over 1'250 sampled modules,
+/// the same counts as Task 18's first measurement). A regression of the compiled engine, the harness or the
+/// generator lowers them.
+constexpr auto PinnedShards = uint64_t { 24 };
+constexpr auto PinnedSample = uint64_t { 8 };
+constexpr auto PinnedAgrees = std::to_array<uint64_t>(
+    { 103, 89, 72, 38, 60, 73, 66, 77, 65, 43, 98, 64, 68, 71, 70, 44, 54, 78, 56, 80, 40, 85, 74, 87 });
+static_assert(PinnedAgrees.size() == PinnedShards);
+
+/// The agreements per sampled module over the whole pinned replay (1'655 over 1'250): what a replay of
+/// another shape (the nightly run's sample of 1) is checked against, over all its shards.
+constexpr auto PinnedAgreesPerSampledModule = 1'655.0 / 1'250.0;
+
+/// How far one shard may fall below its pin: a quarter, so that a shard whose agreements halve fails.
+constexpr auto ShardTolerance = 0.25;
+
+/// How far the sum over every shard may fall below the pins' (or the pinned rate's): a twentieth, so that a
+/// drop of 15 % spread over every shard, which no single shard's tolerance sees, fails.
+constexpr auto TotalTolerance = 0.05;
+
+/// The fewest agreements @p shard of @p shards at @p sample may reach: its pin, less ShardTolerance; none for
+/// a replay of another shape, which only the total checks.
+[[nodiscard]] std::optional<double> minAgreesOf(uint64_t shard, uint64_t shards, uint64_t sample) noexcept
+{
+    if (shards != PinnedShards || sample != PinnedSample || shard >= PinnedAgrees.size())
+        return std::nullopt;
+    return static_cast<double>(PinnedAgrees[shard]) * (1.0 - ShardTolerance);
+}
+
+/// The fewest agreements every shard together may reach, of @p sampled modules: the pins' sum less
+/// TotalTolerance when the replay has the pinned shape, else the pinned rate's.
+[[nodiscard]] double minTotalAgreesOf(uint64_t shards, uint64_t sample, uint64_t sampled) noexcept
+{
+    auto const expected =
+        shards == PinnedShards && sample == PinnedSample
+            ? static_cast<double>(std::accumulate(PinnedAgrees.begin(), PinnedAgrees.end(), uint64_t { 0 }))
+            : PinnedAgreesPerSampledModule * static_cast<double>(sampled);
+    return expected * (1.0 - TotalTolerance);
+}
+
+/// Where each shard records what Wasmtime agreed on, for isoline_differential_corpus.total
+/// (CorpusReplay.everyShardTogetherAgrees): ISOLINE_DIFFERENTIAL_AGREES, which CMake sets; none outside
+/// ctest.
+[[nodiscard]] std::optional<std::filesystem::path> agreesDirectory()
+{
+    if (auto const directory = core::LiveEnvironment {}.get("ISOLINE_DIFFERENTIAL_AGREES");
+        directory && !directory->empty())
+        return std::filesystem::path { *directory };
+    return std::nullopt;
+}
+
+/// The file @p shard of @p shards records its agreements in.
+[[nodiscard]] std::filesystem::path agreesFileOf(std::filesystem::path const& directory,
+                                                 uint64_t shard,
+                                                 uint64_t shards)
+{
+    return directory / std::format("{}-of-{}.txt", shard, shards);
+}
 
 /// The corpus directory: ISOLINE_DIFFERENTIAL_CORPUS, or out/corpus/differential in the source tree, where
 /// scripts/make-differential-corpus.py writes it.
@@ -83,7 +151,7 @@ TEST_CASE("CorpusReplay.countsWhatItCannotCompare")
     writeFile(scratch.path() / "1.wasm", garbage);
     writeFile(scratch.path() / "2.wasm",
               compiled(R"((module (type $t (func)) (import "env" "f" (func (param (ref null $t))))))"));
-    auto const modules = corpusModules(scratch.path());
+    auto const modules = corpusModules(scratch.path(), ModuleNans::Arbitrary);
     REQUIRE(modules.size() == 3);
     auto const tally = replayCorpus(modules, ReplayScope {}, nullptr);
     INFO(describe(tally));
@@ -102,7 +170,7 @@ TEST_CASE("CorpusReplay.countsWhatWasmtimeRefusesOrRejects")
     auto const scratch = ScratchDirectory { std::filesystem::current_path() / "corpus-replay-oracle" };
     writeFile(scratch.path() / "0.wasm",
               compiled(R"((module (func (export "f") (param i32) (result i32) (local.get 0))))"));
-    auto const modules = corpusModules(scratch.path());
+    auto const modules = corpusModules(scratch.path(), ModuleNans::Arbitrary);
     REQUIRE(modules.size() == 1);
     auto files = testing::NamedModuleFiles {};
 
@@ -135,14 +203,15 @@ TEST_CASE("CorpusReplay.shardsCoverTheCorpusOnce")
 {
     auto modules = std::vector<CorpusModule> {};
     for (auto const seed: std::views::iota(uint64_t { 0 }, uint64_t { 10 }))
-        modules.emplace_back(std::format("{}.wasm", seed), seed);
+        modules.push_back(CorpusModule {
+            .path = std::format("{}.wasm", seed), .seed = seed, .nans = ModuleNans::Arbitrary });
     for (auto const shards: { std::size_t { 1 }, std::size_t { 3 }, std::size_t { 10 }, std::size_t { 16 } })
     {
         auto seen = std::vector<uint64_t> {};
         for (auto const shard: std::views::iota(std::size_t { 0 }, shards))
         {
             for (auto const& module: shardOf(modules, shard, shards))
-                seen.push_back(module.second);
+                seen.push_back(module.seed);
         }
         CHECK(seen == std::vector<uint64_t> { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 });
     }
@@ -159,14 +228,103 @@ TEST_CASE("CorpusReplay.samplesAFixedEighth")
 
 TEST_CASE("CorpusReplay.everyRegressionAgrees")
 {
-    // Every module a divergence was once found in, kept as tests/differential/regressions/<seed>.wasm.
-    auto const modules = corpusModules(std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "differential"
-                                       / "regressions");
-    auto const tally = replayCorpus(modules, ReplayScope {}, nullptr);
+    // Every module a divergence was once found in, kept as tests/differential/regressions/<seed>.wasm, each
+    // replayed by its <seed>.policy: a module lane 2 found canonicalized compares exactly.
+    auto const modules = regressionModules(std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests"
+                                           / "differential" / "regressions");
+    if (!modules)
+        UNSCOPED_INFO(modules.error());
+    REQUIRE(modules.has_value());
+    CHECK_FALSE(modules->empty());
+    auto const tally = replayCorpus(*modules, ReplayScope {}, nullptr);
     for (auto const& divergence: tally.divergences)
         UNSCOPED_INFO(divergence);
     CHECK(tally.divergences.empty());
     CHECK(tally.modules[std::to_underlying(Applicability::Invalid)] == 0);
+}
+
+namespace
+{
+
+/// The reference, and the reference whose every f32 NaN result carries a payload bit: a NaN bug, which only
+/// a canonicalized module's exact comparison sees in lane 2.
+[[nodiscard]] std::vector<Participant> withAPayloadBug(Lane /*lane*/)
+{
+    auto planted = referenceParticipant();
+    planted.name = "payload-bug";
+    planted.makeExecutor =
+        [](runtime::StoreLimits const& /*limits*/) -> std::unique_ptr<runtime::ICodeExecutor> {
+        class PayloadBug final: public runtime::ICodeExecutor
+        {
+          public:
+            [[nodiscard]] runtime::ExecutionEngine engine() const noexcept override
+            {
+                return _inner.engine();
+            }
+            [[nodiscard]] std::expected<void, runtime::Abrupt> invoke(
+                runtime::Store& store,
+                runtime::FuncAddr function,
+                std::span<runtime::Value const> const& args,
+                std::span<runtime::Value> const& results) override
+            {
+                auto outcome = _inner.invoke(store, function, args, results);
+                for (auto& result: results)
+                    if (auto* single = std::get_if<runtime::F32>(&result);
+                        single != nullptr && numerics::isNan(*single))
+                        single->bits |= 1U;
+                return outcome;
+            }
+
+          private:
+            reference::ReferenceInterpreter _inner;
+        };
+        return std::make_unique<PayloadBug>();
+    };
+    return { referenceParticipant(), std::move(planted) };
+}
+
+} // namespace
+
+TEST_CASE("CorpusReplay.regressionsReplayByTheirPolicy")
+{
+    // A regression lane 2 found on a canonicalized module keeps its policy: replayed by it, a NaN bug is a
+    // divergence; replayed as any module, the same bug would pass as NaN payloads.
+    auto const scratch = ScratchDirectory { std::filesystem::current_path() / "corpus-replay-policy" };
+    writeFile(
+        scratch.path() / "7.wasm",
+        compiled(R"((module (func (export "nan") (result f32) (f32.div (f32.const 0) (f32.const 0)))))"));
+    auto const policy = RegressionPolicy { .lane = Lane::Production, .nans = ModuleNans::Canonical };
+    auto const text = describe(policy);
+    writeFile(policyPathOf(scratch.path() / "7.wasm"), std::as_bytes(std::span { text }));
+    auto const parsed = parsePolicy(text);
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->lane == Lane::Production);
+    CHECK(parsed->nans == ModuleNans::Canonical);
+    auto const modules = regressionModules(scratch.path());
+    REQUIRE(modules.has_value());
+    REQUIRE(modules->size() == 1);
+    CHECK(modules->front().nans == ModuleNans::Canonical);
+    // Lane 1 compares exactly whatever the policy; lane 2 by it.
+    auto const laneTwoDivergences = [](ReplayTally const& tally) {
+        return std::ranges::count_if(tally.divergences, [](std::string const& divergence) {
+            return divergence.contains("production lane");
+        });
+    };
+    auto const replayed = replayCorpus(*modules, ReplayScope {}, nullptr, &withAPayloadBug);
+    CHECK(replayed.divergences.size() == 2);
+    CHECK(laneTwoDivergences(replayed) == 1);
+    auto arbitrary = *modules;
+    arbitrary.front().nans = ModuleNans::Arbitrary;
+    auto const lenient = replayCorpus(arbitrary, ReplayScope {}, nullptr, &withAPayloadBug);
+    CHECK(lenient.divergences.size() == 1);
+    CHECK(laneTwoDivergences(lenient) == 0);
+
+    // A module without a policy, or with a wrong one, is refused rather than replayed by a default.
+    writeFile(scratch.path() / "8.wasm", compiled(R"((module))"));
+    CHECK_FALSE(regressionModules(scratch.path()).has_value());
+    CHECK_FALSE(parsePolicy("lane production\n").has_value());
+    CHECK_FALSE(parsePolicy("lane sideways\nnans canonical\n").has_value());
+    CHECK_FALSE(parsePolicy("lane production\nnans canonical\nnans arbitrary\n").has_value());
 }
 
 TEST_CASE("CorpusReplay.everyCorpusModuleAgrees", "[differential]")
@@ -176,7 +334,8 @@ TEST_CASE("CorpusReplay.everyCorpusModuleAgrees", "[differential]")
     auto const directory = corpusDirectory();
     if (!std::filesystem::is_directory(directory))
         SKIP(std::format("no corpus at {}: run scripts/make-differential-corpus.py", directory.string()));
-    auto const all = corpusModules(directory);
+    // wasm-tools smith's modules: any NaN.
+    auto const all = corpusModules(directory, ModuleNans::Arbitrary);
     REQUIRE_FALSE(all.empty());
     auto const shards = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SHARDS", 1);
     auto const shard = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SHARD", 0);
@@ -201,6 +360,10 @@ TEST_CASE("CorpusReplay.everyCorpusModuleAgrees", "[differential]")
         oracle.emplace(std::filesystem::path { *wasmtime }, *runner, *files);
     }
 
+    // A record of an earlier run is never counted as this one's.
+    auto const agrees = agreesDirectory();
+    if (agrees)
+        std::filesystem::remove(agreesFileOf(*agrees, shard, shards));
     auto const tally = replayCorpus(modules, scope, oracle ? &*oracle : nullptr);
     std::println("shard {} of {}: {} modules, sample 1/{}\n{}",
                  shard,
@@ -220,7 +383,55 @@ TEST_CASE("CorpusReplay.everyCorpusModuleAgrees", "[differential]")
     CHECK(tally.harnessFaults() == 0);
     if (oracle)
     {
-        auto const agrees = tally.verdicts[std::to_underlying(OracleVerdict::Agrees)];
-        CHECK(static_cast<double>(agrees) >= MinAgreesPerSampledModule * static_cast<double>(tally.sampled));
+        auto const agreed = tally.verdicts[std::to_underlying(OracleVerdict::Agrees)];
+        if (auto const floor = minAgreesOf(shard, shards, scope.sample))
+        {
+            INFO("pinned " << PinnedAgrees[shard] << " agreements");
+            CHECK(static_cast<double>(agreed) >= *floor);
+        }
+        if (agrees)
+        {
+            std::filesystem::create_directories(*agrees);
+            auto stream = std::ofstream { agreesFileOf(*agrees, shard, shards) };
+            stream << agreed << ' ' << tally.sampled << '\n';
+            REQUIRE(stream.good());
+        }
     }
+}
+
+TEST_CASE("CorpusReplay.everyShardTogetherAgrees", "[differential]")
+{
+    // isoline_differential_corpus.total, after every shard (a ctest fixture): what Wasmtime agreed on over
+    // all of them, from each shard's record, against the pins' sum (or the pinned rate) less TotalTolerance.
+    // A shard missing its record fails; a replay without Wasmtime, which records none, skips.
+    auto const directory = agreesDirectory();
+    if (!directory)
+        SKIP("no ISOLINE_DIFFERENTIAL_AGREES: outside the corpus replay's ctest entries");
+    auto const shards = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SHARDS", 1);
+    auto const sample = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SAMPLE", 1);
+    auto missing = std::vector<uint64_t> {};
+    auto agreed = uint64_t { 0 };
+    auto sampled = uint64_t { 0 };
+    for (auto const shard: std::views::iota(uint64_t { 0 }, shards))
+    {
+        auto stream = std::ifstream { agreesFileOf(*directory, shard, shards) };
+        auto shardAgreed = uint64_t { 0 };
+        auto shardSampled = uint64_t { 0 };
+        if (!(stream >> shardAgreed >> shardSampled))
+        {
+            missing.push_back(shard);
+            continue;
+        }
+        agreed += shardAgreed;
+        sampled += shardSampled;
+    }
+    if (missing.size() == shards)
+        SKIP("no shard recorded its agreements: no Wasmtime (ISOLINE_WASMTIME)");
+    INFO(missing.size() << " shards recorded nothing");
+    REQUIRE(missing.empty());
+    std::println("every shard: {} agreements over {} sampled modules (at least {:.0f})",
+                 agreed,
+                 sampled,
+                 minTotalAgreesOf(shards, sample, sampled));
+    CHECK(static_cast<double>(agreed) >= minTotalAgreesOf(shards, sample, sampled));
 }

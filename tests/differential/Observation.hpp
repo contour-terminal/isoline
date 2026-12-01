@@ -20,6 +20,7 @@
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
+#include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
@@ -30,8 +31,10 @@ namespace isoline::differential
 
 /// The lanes of the specification's differential testing (§11): what the code is lowered for.
 ///
-/// Both compare every observable exactly. In P4 they are identical, since both execution modes lower every
-/// float operation to the canonical-NaN kernels; they part when a compiler lowers Production otherwise.
+/// The interpreters lower both modes alike, to the canonical-NaN kernels; the compiled engine lowers
+/// Production without canonicalizing a NaN. Lane 1 compares every observable exactly, and so does lane 2 on a
+/// module whose floats are canonicalized as they are made (ModuleNans::Canonical); on any other module lane 2
+/// tolerates a difference solely in NaN-valued float results and globals (Comparison.hpp's LaneRules).
 enum class Lane : uint8_t
 {
     Deterministic, ///< Lane 1: ExecutionMode::Deterministic.
@@ -47,19 +50,36 @@ enum class Lane : uint8_t
                                        : runtime::ExecutionMode::Production;
 }
 
-/// One engine under comparison: how to make its executor, and the code it runs for a module.
+/// Why an engine that lowers code did not lower a module.
+enum class LoweringRefusal : uint8_t
+{
+    /// It refused the module: a divergence of the field "lowering" (a frame, a budget, a limit).
+    Refused,
+    /// It refused a feature its engine defers to a later plan (the compiler's CompilerSupport::Deferred
+    /// rows): nothing to compare it on, so the module is Inconclusive for it.
+    DeferredFeature,
+};
+
+/// The code a participant runs a module with: null for an engine that runs the validated module itself (the
+/// reference); or why it did not lower the module.
+using LoweredCode = std::expected<std::shared_ptr<runtime::ModuleCode const>, LoweringRefusal>;
+
+/// One engine under comparison: how to make its executor, the code it runs for a module, and what its stores
+/// and threads need.
 struct Participant
 {
-    /// Its name in a Divergence: "reference", "interpreter.switch".
+    /// Its name in a Divergence: "reference", "interpreter.switch", "compiled.production".
     std::string_view name;
-    /// Makes a fresh executor, one per store.
-    std::function<std::unique_ptr<runtime::ICodeExecutor>()> makeExecutor;
-    /// The code its executor runs @p module with, lowered for the mode: null for an engine that runs the
-    /// validated module itself (the reference), and null for an engine that lowers when it refused to, which
-    /// the runner reports as a divergence of the field "lowering".
-    std::function<std::shared_ptr<runtime::ModuleCode const>(std::shared_ptr<validate::ValidatedModule const>,
-                                                             runtime::ExecutionMode)>
+    /// Makes a fresh executor for a store of the limits, one per store, on the thread that runs the store.
+    std::function<std::unique_ptr<runtime::ICodeExecutor>(runtime::StoreLimits const&)> makeExecutor;
+    /// The code its executor runs @p module with, lowered for the mode.
+    std::function<LoweredCode(std::shared_ptr<validate::ValidatedModule const>, runtime::ExecutionMode)>
         lowerModule;
+    /// Whether its stores keep dispatch rows: Kept for an executor whose code calls through them.
+    runtime::DispatchRows dispatchRows = runtime::DispatchRows::Omitted;
+    /// The stack of the thread its every run takes place on (runtime::testing::runOnSmallStack()), so that
+    /// its native stack limit lies where its executor needs it; none for the calling thread.
+    std::optional<std::size_t> threadStackBytes {};
 };
 
 /// The limits every participant's store gets, pinned so that a run is the same on every host and every
@@ -79,6 +99,18 @@ inline constexpr auto FuzzLimits = runtime::StoreLimits {
     .maxTypes = 100'000,
     .maxTags = 1'000,
     .maxSteps = 100'000,
+};
+
+/// What comparing the participants' observations of a module concluded, the least severe first: a run's
+/// verdict is the most severe of its participants'.
+enum class Verdict : uint8_t
+{
+    Agree,      ///< Every participant observed what the first one did, exactly.
+    NanPayload, ///< They differ, solely in NaN-valued float results and globals, which the lane tolerates.
+    /// A participant refused a feature its engine defers (LoweringRefusal::DeferredFeature), or the module
+    /// was not compared at all (DifferentialRunner::run() of a module observe() refuses).
+    Inconclusive,
+    Finding, ///< They differ otherwise: a bug, reported as a Divergence.
 };
 
 /// How a call ended: its results, or how it ended abruptly (a refused call too: the arguments do not fit).

@@ -21,15 +21,19 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "GuestRun.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/Module.hpp>
 #include <isoline/api/testing/EngineRows.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/compiler/CompileError.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
 
 using isoline::Feature;
 using isoline::FeatureSet;
@@ -161,14 +165,36 @@ std::vector<GuestRow> const& committedGuests()
     return guests;
 }
 
-/// An engine configuration of @p row's engine and dispatch, with every feature the guests may use.
+/// An engine configuration of @p row's engine and dispatch, with every feature the guests may use, and the
+/// host CPU's features for the compiled engine, which the embedder names.
 EngineConfig configOf(isoline::api::testing::EngineRow const& row)
 {
     auto config = EngineConfig {};
     config.engine = row.engine;
     config.dispatch = row.dispatch;
     config.features = row.features;
+    config.cpuFeatures = isoline::execution::HostCpuFeatureProbe {}.features();
     return config;
+}
+
+/// Whether @p row's engine refuses @p bytes for a feature it does not have: the compiled engine on the SIMD
+/// guest, whose features (compiler::compiledFeatures()) leave SIMD out until P5b, so that its instructions do
+/// not decode; or a compile refused for a feature the compiler defers. The reference loads the same bytes
+/// under every feature, so a decode or validation error here is the feature set's. Any other refusal is not
+/// one, and the checksum case still fails on it.
+[[nodiscard]] bool refusesForAFeatureItLacks(isoline::api::testing::EngineRow const& row,
+                                             std::span<std::byte const> bytes)
+{
+    auto const engine = isoline::api::Engine { configOf(row) };
+    auto const loaded = engine.load(bytes);
+    if (loaded)
+        return false;
+    if (std::holds_alternative<isoline::api::DecodeError>(loaded.error())
+        || std::holds_alternative<isoline::api::ValidationError>(loaded.error()))
+        return !row.features.includes(isoline::FeatureSet::all());
+    auto const* const refused = std::get_if<isoline::api::CompileRefused>(&loaded.error());
+    return refused != nullptr
+           && refused->error.code == isoline::compiler::CompileErrorCode::UnsupportedFeature;
 }
 
 /// A clock that moves one millisecond on at every reading, so that each phase runGuest() times between two
@@ -248,8 +274,11 @@ TEST_CASE("BenchmarkGuests.lockPinsEveryCommittedGuest", "[benchmark]")
 
 TEST_CASE("BenchmarkGuests.checksumsAgreeAcrossEngines", "[benchmark]")
 {
-    // Every guest's run(3) returns the same checksum on every engine of the build as on the reference; the
-    // QuickJS guests are the [javascript] case's.
+    // Every guest's run(3) returns the same checksum on every engine of the build as on the reference, the
+    // compiled one included where the build has a backend for the host, but on an engine whose compiler
+    // defers a feature the guest uses (refusesForAFeatureItLacks()): only the SIMD guest, whose SIMD the
+    // compiled engine defers to P5b, so that the compiled row runs every other guest rather than passing over
+    // it. The QuickJS guests are the [javascript] case's.
     auto const guest = GENERATE(
         filter([](GuestRow const& row) { return !isJavaScriptGuest(row); }, from_range(committedGuests())));
     CAPTURE(guest.file);
@@ -261,7 +290,14 @@ TEST_CASE("BenchmarkGuests.checksumsAgreeAcrossEngines", "[benchmark]")
     for (auto const& row: engineRows() | std::views::drop(1))
     {
         CAPTURE(row);
+        if (refusesForAFeatureItLacks(row, bytes))
+        {
+            CHECK(usesSimd(guest));
+            continue;
+        }
         auto const outcome = runGuest(configOf(row), request, clock);
+        if (!outcome)
+            FAIL_CHECK(std::string { nameOf(outcome.error().error) } + ": " + outcome.error().detail);
         REQUIRE(outcome.has_value());
         CHECK(outcome->checksum == reference->checksum);
     }
@@ -318,6 +354,30 @@ TEST_CASE("BenchmarkGuests.validateUnderContoursWamrFeatures", "[benchmark]")
             CHECK(loaded.has_value());
     }
     CHECK(simdGuests == 1);
+}
+
+TEST_CASE("GuestRun.configuresAnEngineAsItsEmbedderWould", "[benchmark]")
+{
+    // The compiled engine is given the subset it compiles and the CPU features named, whatever they are (here
+    // a set no CPU need have, so that the case shows they are passed rather than probed); the interpreters
+    // take their configuration as it is, with no CPU features.
+    using isoline::compiler::machine::CpuFeature;
+    using isoline::compiler::machine::CpuFeatures;
+    auto const named = CpuFeatures {}.with(CpuFeature::Popcnt).with(CpuFeature::Bmi1);
+    auto compiled = EngineConfig {};
+    compiled.engine = isoline::api::ExecutionEngine::Compiled;
+    auto const configured = isoline::benchmarks::configuredForEngine(compiled, named);
+    CHECK(configured.cpuFeatures == named);
+    CHECK(configured.features == isoline::api::compiledFeatures());
+    for (auto const engine:
+         { isoline::api::ExecutionEngine::Interpreter, isoline::api::ExecutionEngine::Reference })
+    {
+        auto interpreter = EngineConfig {};
+        interpreter.engine = engine;
+        auto const asItIs = isoline::benchmarks::configuredForEngine(interpreter, named);
+        CHECK_FALSE(asItIs.cpuFeatures.has_value());
+        CHECK(asItIs.features == FeatureSet::wasm3());
+    }
 }
 
 TEST_CASE("GuestRun.timesItsPhasesByTheInjectedClock", "[benchmark]")

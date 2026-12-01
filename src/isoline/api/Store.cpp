@@ -26,6 +26,7 @@
 #include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
+#include <isoline/execution/StackBounds.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
@@ -38,11 +39,41 @@ namespace isoline::api
 
 namespace
 {
-    /// A store's executor for @p config's engine, the interpreter running code lowered for its dispatch.
-    [[nodiscard]] std::unique_ptr<runtime::ICodeExecutor> makeExecutor(EngineConfig const& config)
+    /// Where the stacks of a store's threads end: its engine's bounds, else the system's.
+    [[nodiscard]] std::shared_ptr<execution::IStackBounds const> stackBoundsOf(EngineConfig const& config)
+    {
+        if (config.stackBounds != nullptr)
+            return config.stackBounds;
+        return std::make_shared<execution::ThreadStackBounds const>();
+    }
+
+    /// A store's executor for @p config's engine, under the store's effective @p limits.
+    [[nodiscard]] engines::ExecutorOutcome makeExecutor(EngineConfig const& config,
+                                                        StoreLimits const& limits,
+                                                        execution::IStackBounds const& stackBounds)
     {
         // Engine's constructor checked that its engine has a row.
-        return engines::rowOf(config.engine)->executor(config.dispatch);
+        return engines::rowOf(config.engine)
+            ->executor(
+                engines::ExecutorRequest { .config = config, .limits = limits, .stackBounds = stackBounds });
+    }
+
+    /// Whether the calling thread has the native stack a store of @p limits needs on @p config's engine
+    /// (EngineRow::threadStack), above the lowest address @p stackBounds reports.
+    /// @return Nothing; or NativeStackTooSmall. Unknown bounds pass: the compiled engine's executor refuses
+    ///         them itself, and an interpreter runs without them.
+    [[nodiscard]] std::expected<void, StoreError> checkThreadStack(EngineConfig const& config,
+                                                                   StoreLimits const& limits,
+                                                                   execution::IStackBounds const& stackBounds)
+    {
+        auto const lowest = stackBounds.lowestUsableAddress();
+        if (!lowest)
+            return {};
+        auto const here = execution::currentStackAddress();
+        auto const room = here > *lowest ? uint64_t { here - *lowest } : uint64_t { 0 };
+        if (room < engines::rowOf(config.engine)->threadStack(config, limits))
+            return std::unexpected { StoreError::NativeStackTooSmall };
+        return {};
     }
 
     /// Why the host may not define an entity of a value of @p type, if it may not: a concrete heap names
@@ -116,7 +147,36 @@ StoreId::StoreId() noexcept: _serial { nextStoreSerial() }
 {
 }
 
+std::expected<std::unique_ptr<Store>, StoreError> Store::create(Engine const& engine,
+                                                                IMemoryAllocator& allocator,
+                                                                StoreOptions const& options)
+{
+    auto const& config = engine.config();
+    auto const limits = options.limits.value_or(config.store);
+    auto stackBounds = stackBoundsOf(config);
+    if (auto const fits = checkThreadStack(config, limits, *stackBounds); !fits)
+        return std::unexpected { fits.error() };
+    auto executor = makeExecutor(config, limits, *stackBounds);
+    if (!executor)
+        return std::unexpected { executor.error() };
+    return std::unique_ptr<Store> { new Store {
+        engine, allocator, options, std::move(stackBounds), std::move(*executor) } };
+}
+
 Store::Store(Engine const& engine, IMemoryAllocator& allocator, StoreOptions const& options):
+    Store { engine, allocator, options, stackBoundsOf(engine.config()), nullptr }
+{
+    auto executor =
+        makeExecutor(engine.config(), options.limits.value_or(engine.config().store), *_stackBounds);
+    Require(executor.has_value());
+    _executor = std::move(*executor);
+}
+
+Store::Store(Engine const& engine,
+             IMemoryAllocator& allocator,
+             StoreOptions const& options,
+             std::shared_ptr<execution::IStackBounds const> stackBounds,
+             std::unique_ptr<runtime::ICodeExecutor> executor):
     _identity { engine.config().identity() },
     _id { std::make_shared<StoreId>() },
     _runtime { options.limits.value_or(engine.config().store),
@@ -124,8 +184,11 @@ Store::Store(Engine const& engine, IMemoryAllocator& allocator, StoreOptions con
                                         // The engine's guard, never sized from an override (P8: a guard
                                         // derived from maxMemoryBytes must check the effective limits).
                                         .requiredGuardBytes = engine.requiredGuardBytes(),
-                                        .pollObserver = options.observer } },
-    _executor { makeExecutor(engine.config()) },
+                                        .pollObserver = options.observer,
+                                        .dispatchRows =
+                                            engines::rowOf(engine.config().engine)->dispatchRows } },
+    _stackBounds { std::move(stackBounds) },
+    _executor { std::move(executor) },
     _alive { std::make_shared<std::monostate>() }
 {
 }
@@ -416,18 +479,39 @@ std::expected<MemoryType, MemoryAccessError> Store::memoryType(Memory const& mem
     return type;
 }
 
+namespace
+{
+    /// The @p length bytes of @p bytes from @p offset; OutOfBounds when one lies outside.
+    template <typename Byte>
+    [[nodiscard]] std::expected<std::span<Byte>, MemoryAccessError> rangeOf(std::span<Byte> bytes,
+                                                                            uint64_t offset,
+                                                                            uint64_t length) noexcept
+    {
+        if (length == 0)
+            return std::span<Byte> {};
+        if (offset > bytes.size() || length > bytes.size() - offset)
+            return std::unexpected { MemoryAccessError::OutOfBounds };
+        return bytes.subspan(static_cast<std::size_t>(offset), static_cast<std::size_t>(length));
+    }
+} // namespace
+
 std::expected<std::span<std::byte>, MemoryAccessError> Store::memoryRange(Memory const& memory,
                                                                           uint64_t offset,
                                                                           uint64_t length) noexcept
 {
+    // A view to write through: never from a poll observer (IPollObserver), which may take the const one.
+    _runtime.requireUnobserved();
     if (!memory.isOf(*_id))
         return std::unexpected { MemoryAccessError::ForeignHandle };
-    auto const bytes = _runtime.memory(memory.address()).bytes();
-    if (length == 0)
-        return std::span<std::byte> {};
-    if (offset > bytes.size() || length > bytes.size() - offset)
-        return std::unexpected { MemoryAccessError::OutOfBounds };
-    return bytes.subspan(static_cast<std::size_t>(offset), static_cast<std::size_t>(length));
+    return rangeOf(_runtime.memory(memory.address()).bytes(), offset, length);
+}
+
+std::expected<std::span<std::byte const>, MemoryAccessError> Store::memoryRange(
+    Memory const& memory, uint64_t offset, uint64_t length) const noexcept
+{
+    if (!memory.isOf(*_id))
+        return std::unexpected { MemoryAccessError::ForeignHandle };
+    return rangeOf(_runtime.memory(memory.address()).bytes(), offset, length);
 }
 
 std::expected<MemoryBytes, MemoryAccessError> Store::memoryBytes(Memory const& memory) noexcept
@@ -467,6 +551,7 @@ std::expected<Value, GlobalAccessError> Store::globalValue(Global const& global)
 
 std::expected<void, GlobalAccessError> Store::setGlobal(Global const& global, Value value) noexcept
 {
+    _runtime.requireUnobserved(); // compiled code may hold the global across a poll
     if (!global.isOf(*_id))
         return std::unexpected { GlobalAccessError::ForeignHandle };
     auto& instance = _runtime.global(global.address());
@@ -489,14 +574,14 @@ std::expected<uint64_t, TableAccessError> Store::tableSize(Table const& table) c
 {
     if (!table.isOf(*_id))
         return std::unexpected { TableAccessError::ForeignHandle };
-    return uint64_t { _runtime.table(table.address()).elements.size() };
+    return uint64_t { _runtime.table(table.address()).elements().size() };
 }
 
 std::expected<Ref, TableAccessError> Store::tableGet(Table const& table, uint64_t index) noexcept
 {
     if (!table.isOf(*_id))
         return std::unexpected { TableAccessError::ForeignHandle };
-    auto const& elements = _runtime.table(table.address()).elements;
+    auto const elements = _runtime.table(table.address()).elements();
     if (index >= elements.size())
         return std::unexpected { TableAccessError::OutOfBounds };
     auto const& element = elements[static_cast<std::size_t>(index)];
@@ -507,15 +592,16 @@ std::expected<Ref, TableAccessError> Store::tableGet(Table const& table, uint64_
 
 std::expected<void, TableAccessError> Store::tableSet(Table const& table, uint64_t index, Ref value) noexcept
 {
+    _runtime.requireUnobserved(); // an executor may hold the element across a poll
     if (!table.isOf(*_id))
         return std::unexpected { TableAccessError::ForeignHandle };
     auto& instance = _runtime.table(table.address());
-    if (index >= instance.elements.size())
+    if (index >= instance.elements().size())
         return std::unexpected { TableAccessError::OutOfBounds };
     if (!checkValue(value, instance.type.element))
         return std::unexpected { TableAccessError::ValueMismatch };
     // A null as its hierarchy's bottom, as every engine stores it.
-    instance.elements[static_cast<std::size_t>(index)] = runtime::normalizedNull(value);
+    instance.elements()[static_cast<std::size_t>(index)] = runtime::normalizedNull(value);
     return {};
 }
 
@@ -540,7 +626,7 @@ std::expected<TableType, TableAccessError> Store::tableType(Table const& table) 
         return std::unexpected { TableAccessError::ForeignHandle };
     auto const& instance = _runtime.table(table.address());
     auto type = instance.type;
-    type.limits.min = instance.elements.size();
+    type.limits.min = instance.elements().size();
     return type;
 }
 

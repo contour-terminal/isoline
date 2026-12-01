@@ -273,16 +273,18 @@ are inlined into the call):
 
 | Flavour | Builds measured | Reference | Interpreter | Published (reference, interpreter) | Small thread |
 |---|---|---|---|---|---|
-| release | clang-release; gcc-release (GCC 14, CI) | 1'472; 2'192 | 2'464, 2'464, 2'384; 3'104, 3'088 | 3'328, 4'864 | 512 KiB |
+| release | clang-release; gcc-release (GCC 14, CI); gcc-release (GCC 16); GCC 14 arm64 (scripts/arm64-podman.sh, qemu); clang-aarch64-cross-release (qemu) | 1'472; 2'192; 2'896; 2'768; 1'504 | 2'464, 2'464, 2'384; 3'104, 3'088; 2'832, 2'640; 3'024 (Switch only); 2'288, 2'320 | 4'352, 4'864 | 512 KiB |
 | release-s390x | gcc-s390x (qemu) | 3'232 | 4'056 | 4'864, 6'144 | 2 MiB |
-| debug | gcc-debug; clangcl-cross-debug (wine); clang-aarch64-cross (qemu); msvc-debug, real cl.exe (wine) | 3'712; 5'344; 4'784; 8'592 | 3'344, 3'440; 4'992, 5'168; 4'656, 4'752; 8'352 (Switch only) | 13'056, 12'544 | 3 MiB |
-| address | clang-asan | 8'096 | 7'104, 7'424 | 12'288, 11'264 | 3 MiB |
-| thread | clang-tsan | 7'040 | 6'400, 6'320 | 10'752, 9'728 | 3 MiB |
-| coverage | clang-coverage | 4'816 | 4'624, 4'704 | 7'424, 7'168 | 2 MiB |
+| debug | gcc-debug; clangcl-cross-debug (wine); clang-aarch64-cross (qemu); msvc-debug, real cl.exe (wine) | 3'712; 5'344; 4'784; 8'592 | 3'440, 3'536; 4'992, 5'168; 4'656, 4'752; 8'544 (Switch only) | 13'056, 13'056 | 3 MiB |
+| address | clang-asan | 8'096 | 7'264, 7'584 | 12'288, 11'520 | 3 MiB |
+| address-arm64 | clang-asan on ubuntu-24.04-arm | 10'240 | 8'544, 15'840 | 15'360, 23'808 | 5 MiB |
+| thread | clang-tsan | 7'040 | 6'832, 6'608 | 10'752, 10'496 | 3 MiB |
+| coverage | clang-coverage | 4'816 | 4'848, 4'928 | 7'424, 7'424 | 2 MiB |
 
 A multi-config generator's build and MSVC's take the debug row: their frames no option bounds. A target may
 have a row of its own, `<flavour>-<target>`: s390x's ABI gives every frame a 160-byte register save area, so its
-release build takes `release-s390x`. The rows are this
+release build takes `release-s390x`; ASan grows arm64's frames past x86-64's, so its address build takes
+`address-arm64`. The rows are this
 machine's toolchains' (Fedora's Clang 22 and GCC 16, clang-cl over the MSVC 2022 headers); before the
 interpreter merges, each row is raised to the most CI's GCC 14, Apple Clang and MSVC jobs measure, which
 `Calls.nestingStackCostIsPublished` prints with the published figure on every run.

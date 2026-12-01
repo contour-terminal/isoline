@@ -1,0 +1,1846 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <isoline/compiler/translation/Translator.hpp>
+
+#include <core/Assert.hpp>
+#include <core/Utils.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <map>
+#include <memory_resource>
+#include <optional>
+#include <ranges>
+#include <span>
+#include <utility>
+#include <vector>
+
+#include <isoline/binary/BodyUnits.hpp>
+#include <isoline/binary/BranchHints.hpp>
+#include <isoline/binary/Opcode.hpp>
+#include <isoline/compiler/CancellationPoll.hpp>
+#include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/FeatureSupport.hpp>
+#include <isoline/compiler/intermediate/Guards.hpp>
+#include <isoline/compiler/intermediate/Operation.hpp>
+#include <isoline/compiler/translation/LoopAssignments.hpp>
+#include <isoline/compiler/translation/MemoryTranslation.hpp>
+#include <isoline/compiler/translation/NumericRules.hpp>
+#include <isoline/meta/Check.hpp>
+#include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/RawValue.hpp>
+#include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/Value.hpp>
+#include <isoline/validate/ValidatedModule.hpp>
+
+namespace isoline::compiler::translation
+{
+
+ModuleIndex::ModuleIndex(binary::Module const& module, std::pmr::memory_resource& memory):
+    _module { &module },
+    _importedFunctionTypes(&memory),
+    _importedGlobals(&memory),
+    _importedMemories(&memory),
+    _importedTables(&memory)
+{
+    for (auto const& entry: module.imports)
+        switch (entry.kind)
+        {
+            case binary::ExternKind::Func: _importedFunctionTypes.push_back(entry.typeIndex); break;
+            case binary::ExternKind::Global: _importedGlobals.push_back(&entry.global); break;
+            case binary::ExternKind::Memory: _importedMemories.push_back(&entry.memory); break;
+            case binary::ExternKind::Table: _importedTables.push_back(&entry.table); break;
+            case binary::ExternKind::Tag: break;
+        }
+}
+
+uint32_t ModuleIndex::functionType(uint32_t function) const noexcept
+{
+    if (function < _importedFunctionTypes.size())
+        return _importedFunctionTypes[function];
+    auto const defined = std::size_t { function } - _importedFunctionTypes.size();
+    ISOLINE_INVARIANT(defined < _module->functions.size());
+    return _module->functions[defined];
+}
+
+binary::GlobalType const& ModuleIndex::globalType(uint32_t global) const noexcept
+{
+    if (global < _importedGlobals.size())
+        return *_importedGlobals[global];
+    auto const defined = std::size_t { global } - _importedGlobals.size();
+    ISOLINE_INVARIANT(defined < _module->globals.size());
+    return _module->globals[defined].type;
+}
+
+binary::MemoryType const& ModuleIndex::memoryType(uint32_t memory) const noexcept
+{
+    if (memory < _importedMemories.size())
+        return *_importedMemories[memory];
+    auto const defined = std::size_t { memory } - _importedMemories.size();
+    ISOLINE_INVARIANT(defined < _module->memories.size());
+    return _module->memories[defined];
+}
+
+binary::TableType const& ModuleIndex::tableType(uint32_t table) const noexcept
+{
+    if (table < _importedTables.size())
+        return *_importedTables[table];
+    auto const defined = std::size_t { table } - _importedTables.size();
+    ISOLINE_INVARIANT(defined < _module->tables.size());
+    return _module->tables[defined].type;
+}
+
+namespace
+{
+    using intermediate::BlockId;
+    using intermediate::BranchTo;
+    using intermediate::Builder;
+    using intermediate::ContextValue;
+    using intermediate::Function;
+    using intermediate::Hotness;
+    using intermediate::Operation;
+    using intermediate::Type;
+    using intermediate::Unnumbered;
+    using intermediate::ValueId;
+
+    /// How many units of work translation does between two polls of its cancellation: each IR instruction it
+    /// emits, and each WebAssembly instruction it reads, its br_table labels each one more. It polls at the
+    /// first WebAssembly instruction boundary at or past each multiple, the first before any.
+    constexpr auto CancellationInterval = uint64_t { 65'536 };
+
+    /// The pool entries one WebAssembly instruction may append beyond the demand it reserves: its fixed
+    /// part, of which the longest (a trapping truncation's checks) takes some 40.
+    constexpr auto FixedEmission = uint64_t { 1'024 };
+
+    /// The immediate that holds the argument count of a forward edge's target: a jump's only target, a
+    /// branch's taken one. Its arguments are the instruction's last operands.
+    constexpr auto EdgeArgumentCount = std::size_t { 1 };
+
+    /// How many context values a function threads: the step countdown, and memory 0's base and bound
+    /// when the module has a memory (they are the first rows of ContextValueTable).
+    constexpr auto MemoryContextValues = intermediate::ContextValueTable.size();
+    static_assert(intermediate::ContextValueTable[0].value == ContextValue::StepCountdown,
+                  "the step countdown is the first context value, threaded by every function");
+
+    /// The kind of an open construct.
+    enum class ConstructKind : uint8_t
+    {
+        Function, ///< The function body: a branch to it returns.
+        Block,    ///< A block: a branch goes to its end.
+        Loop,     ///< A loop: a branch goes to its header, polling.
+        If,       ///< An if: a branch goes to its end.
+    };
+
+    /// Whether an if's else arm has begun.
+    enum class ElseArm : uint8_t
+    {
+        Pending, ///< Not yet: the then arm is being translated.
+        Begun,   ///< The else instruction was reached.
+    };
+
+    /// Whether the code being translated is reachable.
+    enum class Reach : uint8_t
+    {
+        Unreachable, ///< Not: what follows until the construct's else or end emits nothing.
+        Reachable,   ///< It is.
+    };
+
+    /// How a forward edge leaves its block.
+    enum class BranchKind : uint8_t
+    {
+        Jump,   ///< Unconditionally.
+        Branch, ///< When a condition holds; else to a continuation that takes no arguments.
+    };
+
+    /// Whether the path that reaches a construct's end falls through to it.
+    enum class Fallthrough : uint8_t
+    {
+        Absent,  ///< The code before the end is unreachable.
+        Present, ///< It falls through: the last edge.
+    };
+
+    /// Whether a merge position's incoming values differ.
+    enum class Merge : uint8_t
+    {
+        Same,    ///< Every edge passes the same value: no parameter.
+        Differs, ///< Some differ: a parameter.
+    };
+
+    /// One open construct of the body.
+    struct Frame
+    {
+        ConstructKind kind = ConstructKind::Function; ///< What it is.
+        uint32_t bodyIndex = 0;                       ///< Its opening instruction; 0 for the function.
+        uint32_t ordinal = Unnumbered;                ///< A loop's LoopAssignments ordinal; none otherwise.
+        uint32_t height = 0;         ///< The operand stack's height at entry, params excluded.
+        uint32_t typesBegin = 0;     ///< Its params, then its results, in _frameTypes.
+        uint32_t paramCount = 0;     ///< How many params it takes.
+        uint32_t resultCount = 0;    ///< How many results it leaves.
+        uint32_t label = Unnumbered; ///< The block a branch to it goes to: a loop's header, a block's end.
+        uint32_t elseBlock = Unnumbered;         ///< An if's else arm.
+        uint32_t edges = Unnumbered;             ///< The first forward edge to its label; none yet.
+        uint32_t snapshotBegin = 0;              ///< An if's entry state in _snapshots: params, context.
+        uint32_t modifiedBegin = 0;              ///< Its list of modifications: _modified from here on.
+        std::optional<ValueId> storedAtEntry {}; ///< An if's _storedCountdown at entry.
+        ElseArm elseArm = ElseArm::Pending;      ///< An if's arm.
+    };
+
+    /// A forward branch to a block's or an if's end, whose arguments the end's seal settles.
+    struct Edge
+    {
+        uint32_t instruction = 0;   ///< The jump or branch.
+        uint32_t passedBegin = 0;   ///< The locals it passed, in _passed.
+        uint32_t passedCount = 0;   ///< How many.
+        uint32_t next = Unnumbered; ///< The next edge to the same end.
+    };
+
+    /// A local modified on the current path since a construct's entry, in the construct's list.
+    struct Modification
+    {
+        uint32_t local = 0;             ///< The local.
+        ValueId entry {};               ///< Its value at the construct's entry.
+        uint32_t previous = Unnumbered; ///< The local's modification in an outer list, or none.
+    };
+
+    /// A local a forward edge passed: its value on the edge and at the target construct's entry.
+    struct PassedLocal
+    {
+        uint32_t local = 0; ///< The local.
+        ValueId value {};   ///< Its value on the edge.
+        ValueId entry {};   ///< Its value at the construct's entry.
+    };
+
+    /// A local of a sealed end's union: how its edges pass it, and what it becomes.
+    struct UnionMember
+    {
+        uint32_t local = 0; ///< The local.
+        ValueId entry {};   ///< Its value at the construct's entry: what an edge that did not pass it passes.
+        ValueId first {};   ///< The first value an edge passed.
+        uint64_t passedBy = 0;     ///< How many edges passed it.
+        Merge merge = Merge::Same; ///< Whether its values differ.
+        uint32_t slot = 0;         ///< Its index among the differing locals.
+        ValueId merged {};         ///< Its value after the end.
+    };
+
+    /// A memory's base and bound, as SSA values of the current block.
+    struct MemoryValues
+    {
+        ValueId base {};  ///< memoryBase, or the Memory0Base context value.
+        ValueId bound {}; ///< memoryBound, or the Memory0Bound context value.
+    };
+
+    /// The immediates of loadTableElement and storeTableElement of @p table: the table, then where a Ref's
+    /// fields lie, which they read and write one by one.
+    [[nodiscard]] std::array<uint64_t, 5> tableElementImmediates(uint32_t table) noexcept
+    {
+        auto const& layout = runtime::RefLayoutOfRef;
+        return { uint64_t { table },
+                 uint64_t { layout.kindOffset },
+                 uint64_t { layout.heapKindOffset },
+                 uint64_t { layout.heapTypeIndexOffset },
+                 uint64_t { layout.addressOffset } };
+    }
+
+    /// The refusal @p code of @p function, with what was requested of which @p limit.
+    [[nodiscard]] std::unexpected<CompileError> refusal(CompileErrorCode code,
+                                                        uint32_t function,
+                                                        uint64_t requested = 0,
+                                                        uint64_t limit = 0) noexcept
+    {
+        return std::unexpected { CompileError {
+            .code = code, .function = function, .requested = requested, .limit = limit } };
+    }
+
+    /// The IR type of a WebAssembly value type, which the compiler must compile (checkValueType()).
+    [[nodiscard]] std::expected<Type, CompileError> irTypeOf(binary::ValueType const& type, uint32_t function)
+    {
+        if (auto checked = checkValueType(type, function); !checked)
+            return std::unexpected { checked.error() };
+        switch (type.kind)
+        {
+            case binary::ValueKind::I32: return Type::I32;
+            case binary::ValueKind::I64: return Type::I64;
+            case binary::ValueKind::F32: return Type::F32;
+            case binary::ValueKind::F64: return Type::F64;
+            case binary::ValueKind::Ref: return Type::Ref;
+            case binary::ValueKind::V128: break; // uncovered(v128-refused-before)
+        }
+        core::unreachable(); // uncovered(v128-refused-before)
+    } // uncovered(v128-refused-before)
+
+    /// @p value as an immediate.
+    template <typename Enum>
+    [[nodiscard]] constexpr uint64_t immediateOf(Enum value) noexcept
+    {
+        return uint64_t { std::to_underlying(value) };
+    }
+
+    /// The translation of one function.
+    class Translation
+    {
+      public:
+        Translation(TranslationInput const& input,
+                    LoopAssignments const& assignments,
+                    std::pmr::memory_resource& memory);
+
+        /// Translates the body.
+        [[nodiscard]] std::expected<Function, CompileError> run();
+
+      private:
+        using Outcome = std::expected<void, CompileError>;
+
+        // --- the entry and the instructions
+        [[nodiscard]] Outcome enter();
+        [[nodiscard]] Outcome translateInstruction(uint32_t index);
+        [[nodiscard]] Outcome numeric(binary::Instruction const& instruction, Operation operation);
+        void checkDivision(NumericCheck check, ValueId lhs, ValueId rhs);
+        void checkTruncation(Operation operation, ValueId operand);
+        [[nodiscard]] Outcome call(binary::Instruction const& instruction);
+        [[nodiscard]] Outcome calleeTypes(binary::FuncType const& type);
+        void select();
+
+        // --- memories, tables, indirect calls
+        [[nodiscard]] Outcome memoryInstruction(binary::Instruction const& instruction);
+        void access(binary::Instruction const& instruction, MemoryAccessRow const& row);
+        void memorySize(uint32_t memory);
+        void tableGet(uint32_t table);
+        void tableSet(uint32_t table);
+        void tableSize(uint32_t table);
+        void stubCall(binary::Instruction const& instruction, StubCallRow const& row);
+        [[nodiscard]] Outcome callIndirect(binary::Instruction const& instruction);
+        [[nodiscard]] MemoryValues memoryValues(uint32_t memory);
+        [[nodiscard]] Outcome checkTables(binary::Instruction const& instruction) const;
+        [[nodiscard]] ValueId checkTable(uint32_t table, ValueId index, runtime::TrapCode code);
+        [[nodiscard]] ValueId narrowed(ValueId value, binary::AddressType type);
+
+        // --- control
+        [[nodiscard]] Outcome open(ConstructKind kind, uint32_t index);
+        [[nodiscard]] Outcome openLoop(Frame& frame);
+        void openIf(Frame& frame, uint32_t index, ValueId condition);
+        void beginElse();
+        [[nodiscard]] Outcome end();
+        [[nodiscard]] Outcome seal();
+        [[nodiscard]] Outcome branch(uint32_t depth);
+        [[nodiscard]] Outcome branchIf(uint32_t index, uint32_t depth);
+        [[nodiscard]] Outcome branchTable(binary::Instruction const& instruction);
+        void emitReturn();
+        [[nodiscard]] Outcome fillEdge(BlockId edge, uint32_t depth);
+        /// fillEdge()'s edge itself, without keeping what the path after it knows of the stored countdown.
+        [[nodiscard]] Outcome fillEdgeBlock(BlockId edge, uint32_t depth);
+        [[nodiscard]] Outcome forwardEdge(Frame& frame,
+                                          BranchKind kind,
+                                          std::optional<ValueId> condition,
+                                          std::optional<BlockId> continuation);
+        [[nodiscard]] std::span<ValueId const> edgeArguments(Edge const& edge) const;
+        void collectUnion();
+        [[nodiscard]] ValueId endValue(Frame const& frame,
+                                       std::span<ValueId const> arguments,
+                                       std::size_t position) const;
+        [[nodiscard]] uint64_t compareEnds(Frame const& frame);
+        void addMergeParameters(Frame const& frame, BlockId label, std::span<Type const> resultTypes);
+        void settleEdges(Frame const& frame, uint64_t parameters);
+        void noteModification(uint32_t local, ValueId entry);
+        void dropModifications(uint32_t begin);
+        [[nodiscard]] uint32_t nextStamp() noexcept;
+        [[nodiscard]] Outcome charge(uint64_t arguments);
+        [[nodiscard]] uint32_t skipDeadCode(uint32_t index) noexcept;
+
+        // --- helpers
+        [[nodiscard]] Frame& frameAt(uint32_t depth) noexcept { return _frames[_frames.size() - 1 - depth]; }
+        [[nodiscard]] std::span<Type const> paramTypes(Frame const& frame) const noexcept;
+        [[nodiscard]] std::span<uint32_t const> setOf(Frame const& frame) const noexcept;
+        [[nodiscard]] uint64_t widthOf(Frame const& frame, uint32_t values) const noexcept;
+        [[nodiscard]] std::span<ValueId const> loopArguments(Frame const& frame);
+        [[nodiscard]] BlockId labelOf(Frame& frame);
+        [[nodiscard]] Outcome reserve(uint64_t operands, uint64_t immediates) const;
+        [[nodiscard]] Outcome checkBlockParameters(uint64_t count) const;
+        [[nodiscard]] std::expected<void, CompileError> pushTypes(std::span<binary::ValueType const> types);
+        [[nodiscard]] std::optional<binary::BranchLikelihood> hintAt(uint32_t index) noexcept;
+        [[nodiscard]] ValueId emitValue(Operation operation,
+                                        Type type,
+                                        std::span<ValueId const> operands,
+                                        std::span<uint64_t const> immediates = {});
+        void emitEffect(Operation operation,
+                        std::span<ValueId const> operands,
+                        std::span<uint64_t const> immediates = {});
+        [[nodiscard]] ValueId constant(Type type, uint64_t bits);
+        [[nodiscard]] ValueId zeroOf(Type type, binary::HeapType const& heap);
+        void loadContext();
+        /// The step countdown loaded again, alone: after a stub that only takes steps
+        /// (StubContext::Countdown).
+        void loadCountdown();
+        void storeCountdown();
+        void storeCountdownForTrap();
+        void trapIf(ValueId condition, runtime::TrapCode code);
+        [[nodiscard]] ValueId pop() noexcept;
+        [[nodiscard]] std::span<ValueId const> top(uint32_t count) const noexcept;
+        void switchTo(BlockId block) noexcept
+        {
+            _builder.switchTo(block);
+            _memoryValues.clear(); // reused within a block only
+        }
+        [[nodiscard]] BlockId createBlock(Hotness hotness = Hotness::Normal);
+        /// Ends the current block with a jump to a new block, which it returns.
+        [[nodiscard]] BlockId jumpToNewBlock();
+
+        TranslationInput const& _input;
+        binary::Module const& _module;
+        binary::Function const& _code;
+        binary::FuncType const& _type;
+        std::span<binary::Instruction const> _body;
+        LoopAssignments const& _assignments;
+        uint32_t _functionIndex;
+        uint64_t _frameCost;
+        std::pmr::memory_resource& _memory;
+        Function _function;
+        /// The cancellation, as the function's growth polls it (Function::growAhead()).
+        CancellationInterruption _interruption;
+        intermediate::InterruptionPoll _growth; ///< The function's growth, polled every instruction read.
+        Builder _builder;
+        std::pmr::vector<ValueId> _stack;
+        std::pmr::vector<ValueId> _locals;
+        std::pmr::vector<Type> _localTypes;
+        std::pmr::vector<Frame> _frames;
+        std::pmr::vector<Type> _frameTypes;
+        std::pmr::vector<ValueId> _snapshots;
+        std::pmr::vector<Edge> _edges;
+        std::pmr::vector<ValueId> _arguments;
+        std::pmr::vector<Merge> _merges;
+        std::pmr::vector<uint32_t> _edgeList;     ///< The sealed end's edges.
+        std::pmr::vector<Modification> _modified; ///< Every open construct's list, outermost first.
+        std::pmr::vector<uint32_t> _modifiedAt;   ///< Per local, its innermost modification, or none.
+        std::pmr::vector<PassedLocal> _passed;    ///< Every forward edge's locals.
+        std::pmr::vector<UnionMember> _union;     ///< The sealed end's locals, each once.
+        std::pmr::vector<uint32_t> _unionIndex;   ///< Per local of the union, its index in _union.
+        std::pmr::vector<uint32_t> _differing;    ///< The union's differing locals, by index in _union.
+        std::pmr::vector<uint32_t> _localStamps;  ///< Per local, the stamp of the scan that last saw it.
+        std::pmr::vector<ValueId> _edgeScratch;   ///< One edge's values of the differing locals.
+        std::pmr::vector<ValueId> _merged;        ///< The results and context values after the end.
+        std::pmr::vector<Type> _resultScratch;
+        std::pmr::vector<uint32_t> _edgeStamps; ///< Per depth, the br_table that last made its edge.
+        std::pmr::vector<uint32_t> _edgeBlocks; ///< Per depth, that edge's block.
+        std::pmr::vector<uint32_t> _edgeDepths; ///< The current br_table's distinct depths.
+        /// The memories but memory 0 whose base and bound the current block has, by memory index: cleared at
+        /// every block's start and after every call or stub, so that each value dominates its uses.
+        std::pmr::map<uint32_t, MemoryValues> _memoryValues;
+        std::array<ValueId, MemoryContextValues> _context {};
+        uint32_t _contextCount;
+        std::optional<ValueId> _storedCountdown; ///< The countdown the execution state holds, if known.
+        std::array<std::optional<ValueId>, intermediate::TypeTable.size()> _zeros {};
+        std::array<std::optional<ValueId>, std::to_underlying(binary::AbstractHeapType::NoExn) + 1> _nulls {};
+        std::span<binary::BranchHint const> _hints;
+        std::size_t _hintCursor = 0;
+        Reach _reach = Reach::Reachable;
+        uint32_t _nextOrdinal = 0;
+        uint32_t _tableStamp = 0;
+        uint32_t _stamp = 0;
+        uint64_t _branchArguments = 0; ///< Charged against CompileLimits::maxBranchArguments.
+        uint64_t _unitsRead = 0;       ///< The WebAssembly instructions and br_table labels read so far.
+        uint64_t _nextCancellationPoll =
+            0; ///< The units of work (IR instructions and units read) of the next poll.
+    };
+
+    Translation::Translation(TranslationInput const& input,
+                             LoopAssignments const& assignments,
+                             std::pmr::memory_resource& memory):
+        _input { input },
+        _module { input.module.module() },
+        _code { _module.code[input.codeIndex] },
+        _type { _module.types[_module.functions[input.codeIndex]] },
+        _body { _code.body },
+        _assignments { assignments },
+        _functionIndex { input.index.importedFunctionCount() + input.codeIndex },
+        _frameCost { input.module.frameCost(input.codeIndex) },
+        _memory { memory },
+        _function { memory },
+        _interruption { input.cancellation },
+        _growth { &_interruption },
+        _builder { _function },
+        _stack(&memory),
+        _locals(&memory),
+        _localTypes(&memory),
+        _frames(&memory),
+        _frameTypes(&memory),
+        _snapshots(&memory),
+        _edges(&memory),
+        _arguments(&memory),
+        _merges(&memory),
+        _edgeList(&memory),
+        _modified(&memory),
+        _modifiedAt(&memory),
+        _passed(&memory),
+        _union(&memory),
+        _unionIndex(&memory),
+        _differing(&memory),
+        _localStamps(&memory),
+        _edgeScratch(&memory),
+        _merged(&memory),
+        _resultScratch(&memory),
+        _edgeStamps(&memory),
+        _edgeBlocks(&memory),
+        _edgeDepths(&memory),
+        _memoryValues(&memory),
+        _contextCount { input.index.memoryCount() > 0 ? static_cast<uint32_t>(MemoryContextValues) : 1U },
+        _storedCountdown {}
+    {
+        // The hints of this function: a run of the module's, which are ordered by function.
+        auto const& hints = _module.branchHints;
+        auto const first = std::ranges::lower_bound(
+            hints, _functionIndex, {}, [](binary::BranchHint const& hint) { return hint.function; });
+        auto const last = std::ranges::upper_bound(
+            first, hints.end(), _functionIndex, {}, [](binary::BranchHint const& hint) {
+                return hint.function;
+            });
+        _hints = std::span { first, last };
+    }
+
+    std::expected<Function, CompileError> Translation::run()
+    {
+        if (auto entered = enter(); !entered)
+            return std::unexpected { entered.error() };
+        auto const& limits = _input.limits;
+        auto index = uint32_t { 0 };
+        while (index < _body.size())
+        {
+            if (auto const work = _function.instructionCount() + _unitsRead; work >= _nextCancellationPoll)
+            {
+                if (_input.cancellation.poll() == CancellationState::Cancelled)
+                    return refusal(CompileErrorCode::Cancelled, _input.codeIndex);
+                _nextCancellationPoll = work + CancellationInterval;
+            }
+            if (_function.growAhead(_growth) == intermediate::WalkControl::Stop)
+                return refusal(CompileErrorCode::Cancelled, _input.codeIndex);
+            if (_reach == Reach::Unreachable)
+                index = skipDeadCode(index);
+            auto const& instruction = _body[index];
+            _unitsRead +=
+                1 + (instruction.opcode == binary::Opcode::BrTable ? uint64_t { instruction.b } : 0);
+            if (auto translated = translateInstruction(index); !translated)
+                return std::unexpected { translated.error() };
+            if (_function.instructionCount() > limits.maxFunctionInstructions)
+                return refusal(CompileErrorCode::TooManyInstructions,
+                               _input.codeIndex,
+                               _function.instructionCount(),
+                               limits.maxFunctionInstructions);
+            ++index;
+        }
+        Require(_frames.empty());
+        return std::move(_function);
+    }
+
+    uint32_t Translation::skipDeadCode(uint32_t index) noexcept
+    {
+        // Dead code runs to the innermost construct's else, while its then arm is translated, or to its end.
+        auto const& frame = _frames.back();
+        auto target = static_cast<uint32_t>(_body.size() - 1);
+        if (frame.kind != ConstructKind::Function)
+        {
+            auto const& opening = _body[frame.bodyIndex];
+            auto const hasElse = frame.kind == ConstructKind::If && opening.elseIndex != opening.endIndex;
+            target = hasElse && frame.elseArm == ElseArm::Pending ? opening.elseIndex : opening.endIndex;
+        }
+        ISOLINE_INVARIANT(target >= index);
+        _nextOrdinal = _assignments.firstAtOrAfter(target);
+        return target;
+    }
+
+    Translation::Outcome Translation::enter()
+    {
+        auto const entry = createBlock();
+        switchTo(entry);
+        for (auto const& parameter: _type.params)
+        {
+            auto const type = irTypeOf(parameter, _input.codeIndex);
+            if (!type)
+                return std::unexpected { type.error() };
+            _locals.push_back(_builder.addParameter(entry, *type));
+            _localTypes.push_back(*type);
+        }
+        if (auto reserved =
+                reserve(_type.params.size() + _code.localCount, uint64_t { 2 } * _code.localCount);
+            !reserved)
+            return reserved;
+
+        // The callee's entry, in the reference's order: the poll, then the frame (depth, stack, native).
+        emitEffect(Operation::PollStored, {}, std::array { immediateOf(runtime::PollSite::FunctionEntry) });
+        emitEffect(Operation::EnterFrame, {}, std::array { _frameCost });
+        loadContext();
+        for (auto const& run: _code.locals)
+        {
+            auto const type = irTypeOf(run.type, _input.codeIndex);
+            if (!type)
+                return std::unexpected { type.error() };
+            auto const zero = zeroOf(*type, run.type.heap);
+            _locals.insert(_locals.end(), run.count, zero);
+            _localTypes.insert(_localTypes.end(), run.count, *type);
+        }
+
+        _modifiedAt.assign(_locals.size(), Unnumbered);
+        _localStamps.assign(_locals.size(), 0);
+        _unionIndex.assign(_locals.size(), 0);
+        auto frame = Frame { .kind = ConstructKind::Function,
+                             .bodyIndex = 0,
+                             .typesBegin = 0,
+                             .resultCount = static_cast<uint32_t>(_type.results.size()) };
+        if (auto pushed = pushTypes(_type.results); !pushed)
+            return pushed;
+        _frames.push_back(frame);
+        return {};
+    }
+
+    Translation::Outcome Translation::translateInstruction(uint32_t index)
+    {
+        using binary::Opcode;
+        auto const& instruction = _body[index];
+        if (auto checked = checkOpcode(instruction.opcode, _input.codeIndex); !checked)
+            return checked;
+        switch (instruction.opcode)
+        {
+            case Opcode::Unreachable:
+                storeCountdownForTrap();
+                _builder.trap(runtime::TrapCode::Unreachable);
+                _reach = Reach::Unreachable;
+                return {};
+            case Opcode::Nop: return {};
+            case Opcode::Block: return open(ConstructKind::Block, index);
+            case Opcode::Loop: return open(ConstructKind::Loop, index);
+            case Opcode::If: return open(ConstructKind::If, index);
+            case Opcode::Else:
+                if (_reach == Reach::Reachable)
+                {
+                    if (auto reserved = reserve(widthOf(_frames.back(), _frames.back().resultCount), 2);
+                        !reserved)
+                        return reserved;
+                    if (auto passed = forwardEdge(_frames.back(), BranchKind::Jump, {}, {}); !passed)
+                        return passed;
+                }
+                beginElse();
+                return {};
+            case Opcode::End: return end();
+            case Opcode::Br: return branch(instruction.a);
+            case Opcode::BrIf: return branchIf(index, instruction.a);
+            case Opcode::BrTable: return branchTable(instruction);
+            case Opcode::Return: return branch(static_cast<uint32_t>(_frames.size() - 1));
+            case Opcode::Call: return call(instruction);
+            case Opcode::Drop: std::ignore = pop(); return {};
+            case Opcode::Select:
+            case Opcode::SelectTyped: select(); return {};
+            case Opcode::LocalGet: _stack.push_back(_locals[instruction.a]); return {};
+            case Opcode::LocalSet:
+                noteModification(instruction.a, _locals[instruction.a]);
+                _locals[instruction.a] = pop();
+                return {};
+            case Opcode::LocalTee:
+                noteModification(instruction.a, _locals[instruction.a]);
+                _locals[instruction.a] = _stack.back();
+                return {};
+            case Opcode::GlobalGet: {
+                auto const type = irTypeOf(_input.index.globalType(instruction.a).type, _input.codeIndex);
+                if (!type)
+                    return std::unexpected { type.error() };
+                _stack.push_back(emitValue(Operation::LoadGlobal,
+                                           *type,
+                                           {},
+                                           std::array { uint64_t { instruction.a }, immediateOf(*type) }));
+                return {};
+            }
+            case Opcode::GlobalSet: {
+                // The cell's type, as global.get checks it: a Ref the compiler cannot represent never
+                // reaches a cell either way.
+                if (auto type = irTypeOf(_input.index.globalType(instruction.a).type, _input.codeIndex);
+                    !type)
+                    return std::unexpected { type.error() };
+                auto const value = pop();
+                emitEffect(
+                    Operation::StoreGlobal, std::array { value }, std::array { uint64_t { instruction.a } });
+                return {};
+            }
+            case Opcode::RefNull: {
+                if (auto type = irTypeOf(instruction.type, _input.codeIndex); !type)
+                    return std::unexpected { type.error() };
+                // Every engine holds a null as its hierarchy's bottom (runtime::nullReference()).
+                _stack.push_back(
+                    emitValue(Operation::RefNull,
+                              Type::Ref,
+                              {},
+                              std::array { immediateOf(runtime::bottomOf(instruction.type.heap).kind) }));
+                return {};
+            }
+            case Opcode::RefIsNull: {
+                auto const reference = pop();
+                _stack.push_back(emitValue(Operation::RefIsNull, Type::I32, std::array { reference }));
+                return {};
+            }
+            case Opcode::RefFunc:
+                _stack.push_back(
+                    emitValue(Operation::RefFunc, Type::Ref, {}, std::array { uint64_t { instruction.a } }));
+                return {};
+            case Opcode::CallIndirect: return callIndirect(instruction);
+            case Opcode::MemorySize: memorySize(instruction.a); return {};
+            default: break;
+        }
+        if (auto checked = checkTables(instruction); !checked)
+            return checked;
+        if (instruction.opcode == Opcode::TableSize)
+        {
+            tableSize(instruction.a);
+            return {};
+        }
+        if (auto const operation = numericOperationOf(instruction.opcode))
+            return numeric(instruction, *operation);
+        return memoryInstruction(instruction);
+    }
+
+    Translation::Outcome Translation::numeric(binary::Instruction const& instruction, Operation operation)
+    {
+        auto const& row = intermediate::operationRow(operation);
+        auto const resultType = intermediate::fixedTypeOf(row.result);
+        Require(resultType.has_value());
+        if (row.immediates == intermediate::ImmediateSchema::Value)
+        {
+            _stack.push_back(emitValue(operation, *resultType, {}, std::array { instruction.c }));
+            return {};
+        }
+        auto const count = intermediate::operandSignatureRow(row.operands).count;
+        auto operands = std::array<ValueId, 2> {};
+        std::ranges::copy(top(count), operands.begin());
+        auto const used = std::span { operands }.first(count);
+        auto const rule = numericRuleOf(operation);
+        switch (rule.check)
+        {
+            case NumericCheck::None: break;
+            case NumericCheck::ZeroDivisor:
+            case NumericCheck::ZeroDivisorOrOverflow: checkDivision(rule.check, used[0], used[1]); break;
+            case NumericCheck::Truncation: checkTruncation(operation, used[0]); break;
+        }
+        auto result = emitValue(operation, *resultType, used);
+        if (rule.nan == NanResult::Canonicalized && _input.mode == runtime::ExecutionMode::Deterministic)
+            result = emitValue(Operation::CanonicalizeNan, *resultType, std::array { result });
+        _stack.resize(_stack.size() - count);
+        _stack.push_back(result);
+        return {};
+    }
+
+    void Translation::checkDivision(NumericCheck check, ValueId lhs, ValueId rhs)
+    {
+        auto const& integer = checkOperationsOf(_function.typeOf(rhs));
+        trapIf(emitValue(integer.isZero, Type::I32, std::array { rhs }),
+               runtime::TrapCode::IntegerDivideByZero);
+        if (check != NumericCheck::ZeroDivisorOrOverflow)
+            return;
+        auto const minimum = constant(integer.type, integer.minimum);
+        auto const minusOne = constant(integer.type, integer.minusOne);
+        auto const isMinimum = emitValue(integer.equal, Type::I32, std::array { lhs, minimum });
+        auto const isMinusOne = emitValue(integer.equal, Type::I32, std::array { rhs, minusOne });
+        trapIf(emitValue(Operation::I32And, Type::I32, std::array { isMinimum, isMinusOne }),
+               runtime::TrapCode::IntegerOverflow);
+    }
+
+    void Translation::checkTruncation(Operation operation, ValueId operand)
+    {
+        auto const bounds = truncationBoundsOf(operation);
+        Require(bounds.has_value());
+        auto const& floating = checkOperationsOf(_function.typeOf(operand));
+        trapIf(emitValue(floating.equal, Type::I32, std::array { operand, operand }),
+               runtime::TrapCode::InvalidConversionToInteger);
+        auto const lower = constant(floating.type, bounds->lower);
+        auto const upper = constant(floating.type, bounds->upper);
+        auto const aboveLower = emitValue(floating.greater, Type::I32, std::array { operand, lower });
+        auto const belowUpper = emitValue(floating.less, Type::I32, std::array { operand, upper });
+        auto const inRange = emitValue(Operation::I32And, Type::I32, std::array { aboveLower, belowUpper });
+        trapIf(emitValue(Operation::I32Eqz, Type::I32, std::array { inRange }),
+               runtime::TrapCode::IntegerOverflow);
+    }
+
+    Translation::Outcome Translation::call(binary::Instruction const& instruction)
+    {
+        auto const callee = instruction.a;
+        auto const& type = _module.types[_input.index.functionType(callee)];
+        if (auto typed = calleeTypes(type); !typed)
+            return typed;
+        if (auto reserved = reserve(type.params.size() + type.results.size(), 0); !reserved)
+            return reserved;
+        auto const arguments = static_cast<uint32_t>(type.params.size());
+        storeCountdown();
+        auto const operation =
+            callee < _input.index.importedFunctionCount() ? Operation::CallImport : Operation::Call;
+        auto const results =
+            _builder.emit(operation, _resultScratch, top(arguments), std::array { uint64_t { callee } });
+        _stack.resize(_stack.size() - arguments);
+        _stack.insert(_stack.end(), results.begin(), results.end());
+        loadContext();
+        return {};
+    }
+
+    Translation::Outcome Translation::calleeTypes(binary::FuncType const& type)
+    {
+        // A callee's results into _resultScratch, its parameters checked: each a type the compiler compiles.
+        _resultScratch.clear();
+        for (auto const& result: type.results)
+        {
+            auto const resultType = irTypeOf(result, _input.codeIndex);
+            if (!resultType)
+                return std::unexpected { resultType.error() };
+            _resultScratch.push_back(*resultType);
+        }
+        for (auto const& parameter: type.params)
+            if (auto checked = irTypeOf(parameter, _input.codeIndex); !checked)
+                return std::unexpected { checked.error() };
+        return {};
+    }
+
+    void Translation::select()
+    {
+        auto const condition = pop();
+        auto const second = pop();
+        auto const first = pop();
+        _stack.push_back(
+            emitValue(Operation::Select, _function.typeOf(first), std::array { first, second, condition }));
+    }
+
+    Translation::Outcome Translation::memoryInstruction(binary::Instruction const& instruction)
+    {
+        if (auto const row = scalarAccessOf(instruction.opcode))
+        {
+            access(instruction, *row);
+            return {};
+        }
+        // Every other instruction a compiled feature has is a stub's (MemoryTranslation's coverage test);
+        // checkOpcode() refused those of a deferred one.
+        auto const stub = stubCallOf(instruction.opcode);
+        Require(stub.has_value());
+        if (stub->tables == StubTables::Imported && instruction.a >= _input.index.importedTableCount())
+        {
+            // A defined table's element, inline.
+            if (instruction.opcode == binary::Opcode::TableGet)
+                tableGet(instruction.a);
+            else
+                tableSet(instruction.a);
+            return {};
+        }
+        stubCall(instruction, *stub);
+        return {};
+    }
+
+    void Translation::access(binary::Instruction const& instruction, MemoryAccessRow const& row)
+    {
+        // checkMemory(index, base, bound) [memory, offset, size], then a load or store of its address. The
+        // index keeps the memory's address type: an I32's high half never reaches the address (GuardTable).
+        auto const memory = instruction.b;
+        auto const offset = instruction.c;
+        // A store's value (only a store reads it); a plain id rather than an optional, which GCC 14's
+        // -Wmaybe-uninitialized misreads across the switch below.
+        auto const value = row.kind == AccessKind::Store ? pop() : ValueId {};
+        auto const index = pop();
+        storeCountdownForTrap();
+        if (intermediate::staticEndOverflows(offset, row.size))
+        {
+            // No index fits: a memory64 access past 2^64 - 1 traps, its operands evaluated.
+            _builder.trap(runtime::TrapCode::OutOfBoundsMemoryAccess);
+            _reach = Reach::Unreachable;
+            return;
+        }
+        auto const [base, bound] = memoryValues(memory);
+        auto const address = emitValue(Operation::CheckMemory,
+                                       Type::Pointer,
+                                       std::array { index, base, bound },
+                                       std::array { uint64_t { memory }, offset, uint64_t { row.size } });
+        switch (row.kind)
+        {
+            case AccessKind::Load:
+                _stack.push_back(emitValue(Operation::Load,
+                                           row.type,
+                                           std::array { address },
+                                           std::array { uint64_t { memory },
+                                                        uint64_t { row.size },
+                                                        immediateOf(row.extension),
+                                                        immediateOf(row.type) }));
+                break;
+            case AccessKind::Store:
+                emitEffect(Operation::Store,
+                           std::array { address, value },
+                           std::array { uint64_t { memory }, uint64_t { row.size } });
+                break;
+        }
+    }
+
+    void Translation::memorySize(uint32_t memory)
+    {
+        // The bound in pages: shifted by the page size's log2, none for a page of one byte.
+        auto const& type = _input.index.memoryType(memory);
+        auto size = memoryValues(memory).bound;
+        if (type.pageSizeLog2 != 0)
+            size = emitValue(Operation::I64ShrU,
+                             Type::I64,
+                             std::array { size, constant(Type::I64, uint64_t { type.pageSizeLog2 }) });
+        _stack.push_back(narrowed(size, type.limits.addressType));
+    }
+
+    void Translation::tableGet(uint32_t table)
+    {
+        auto const index = pop();
+        auto const element = checkTable(table, index, runtime::TrapCode::OutOfBoundsTableAccess);
+        _stack.push_back(emitValue(
+            Operation::LoadTableElement, Type::Ref, std::array { element }, tableElementImmediates(table)));
+    }
+
+    void Translation::tableSet(uint32_t table)
+    {
+        auto const value = pop();
+        auto const index = pop();
+        auto const element = checkTable(table, index, runtime::TrapCode::OutOfBoundsTableAccess);
+        emitEffect(
+            Operation::StoreTableElement, std::array { element, value }, tableElementImmediates(table));
+    }
+
+    void Translation::tableSize(uint32_t table)
+    {
+        auto const size = emitValue(Operation::TableSize, Type::I64, {}, std::array { uint64_t { table } });
+        _stack.push_back(narrowed(size, _input.index.tableType(table).limits.addressType));
+    }
+
+    void Translation::stubCall(binary::Instruction const& instruction, StubCallRow const& row)
+    {
+        // The indices as I32 constants, then the operands, an I32 zero-extended (RuntimeStub). The countdown
+        // is stored before and reloaded after, every other context value too for a stub that may grow a
+        // memory (StubContext).
+        auto arguments = std::array<ValueId, MaxStubIndices + MaxStubOperands> {};
+        auto count = std::size_t { 0 };
+        auto const indices = std::to_array({ instruction.a, instruction.b });
+
+        for (auto const index: std::span { indices }.first(indexCountOf(row.indices)))
+            arguments[count++] = constant(Type::I32, uint64_t { index });
+        for (auto const operand: top(row.operands))
+            arguments[count++] = _function.typeOf(operand) == Type::I32
+                                     ? emitValue(Operation::I64ExtendI32U, Type::I64, std::array { operand })
+                                     : operand;
+        _stack.resize(_stack.size() - row.operands);
+        auto result = std::optional<Type> {};
+        switch (row.result)
+        {
+            case StubResult::None: break;
+            case StubResult::MemoryAddress:
+            case StubResult::TableAddress: result = Type::I64; break;
+            case StubResult::Reference: result = Type::Ref; break;
+        }
+        storeCountdown();
+        auto const results =
+            _builder.emit(Operation::CallStub,
+                          result ? std::span<Type const> { &*result, 1 } : std::span<Type const> {},
+                          std::span { arguments }.first(count),
+                          std::array { immediateOf(row.stub) });
+        // Read before loadContext() emits more; a plain id (a result row's stub has its one result), not an
+        // optional, which GCC 14 at -O2 reads as maybe uninitialized (-Wmaybe-uninitialized).
+        auto const value = results.empty() ? ValueId {} : results.front();
+        // Countdown is the one narrowing of Reloaded; any other context, a new one too, reloads every value,
+        // which is right after any stub. An if, not a switch: a switch's implicit default is a branch no
+        // StubContext takes.
+        if (row.context == StubContext::Countdown)
+            loadCountdown();
+        else
+            loadContext();
+        switch (row.result)
+        {
+            case StubResult::None: break;
+            case StubResult::MemoryAddress:
+                _stack.push_back(narrowed(value, _input.index.memoryType(instruction.a).limits.addressType));
+                break;
+            case StubResult::TableAddress:
+                _stack.push_back(narrowed(value, _input.index.tableType(instruction.a).limits.addressType));
+                break;
+            case StubResult::Reference: _stack.push_back(value); break;
+        }
+    }
+
+    Translation::Outcome Translation::callIndirect(binary::Instruction const& instruction)
+    {
+        // The reference's order, all before the callee's FunctionEntry poll: the element (UndefinedElement
+        // past the table's end), a null one (UninitializedElement), its dispatch row (UndefinedElement past
+        // the store's rows), its type (IndirectCallTypeMismatch). Both element traps name the index.
+        auto const typeIndex = instruction.a;
+        auto const table = instruction.b;
+        auto const& type = _module.types[typeIndex];
+        if (auto typed = calleeTypes(type); !typed)
+            return typed;
+        if (auto checked = checkTables(instruction); !checked)
+            return checked;
+        if (auto reserved = reserve(type.params.size() + type.results.size() + 1, 0); !reserved)
+            return reserved;
+        auto const index = pop();
+        // Stored once for the call, before its trap sites, which then store nothing.
+        if (_storedCountdown != _context[0])
+            storeCountdown();
+        auto const element = checkTable(table, index, runtime::TrapCode::UndefinedElement);
+        auto const reference = emitValue(
+            Operation::LoadTableElement, Type::Ref, std::array { element }, tableElementImmediates(table));
+        auto const isNull = emitValue(Operation::RefIsNull, Type::I32, std::array { reference });
+        emitEffect(Operation::TrapIfSubject,
+                   std::array { isNull, index },
+                   std::array { immediateOf(runtime::TrapCode::UninitializedElement) });
+        auto const row = emitValue(Operation::CheckDispatch,
+                                   Type::Pointer,
+                                   std::array { reference, index },
+                                   std::array { immediateOf(runtime::TrapCode::UndefinedElement) });
+        auto const actual = emitValue(Operation::LoadDispatchType, Type::I32, std::array { row });
+        auto const expected =
+            emitValue(Operation::TypeId, Type::I32, {}, std::array { uint64_t { typeIndex } });
+        trapIf(emitValue(Operation::I32Ne, Type::I32, std::array { actual, expected }),
+               runtime::TrapCode::IndirectCallTypeMismatch);
+        auto const arguments = static_cast<uint32_t>(type.params.size());
+        _arguments.clear();
+        _arguments.push_back(row);
+        auto const passed = top(arguments);
+        _arguments.insert(_arguments.end(), passed.begin(), passed.end());
+        // The countdown was stored before checkTable, the first trap site, and has not changed since.
+        auto const results = _builder.emit(Operation::CallIndirect,
+                                           _resultScratch,
+                                           _arguments,
+                                           std::array { uint64_t { typeIndex }, uint64_t { table } });
+        _stack.resize(_stack.size() - arguments);
+        _stack.insert(_stack.end(), results.begin(), results.end());
+        loadContext();
+        return {};
+    }
+
+    MemoryValues Translation::memoryValues(uint32_t memory)
+    {
+        // Memory 0's are context values; another memory's are loaded once per block.
+        if (memory == 0)
+            return MemoryValues { .base = _context[std::to_underlying(ContextValue::Memory0Base)],
+                                  .bound = _context[std::to_underlying(ContextValue::Memory0Bound)] };
+        if (auto const found = _memoryValues.find(memory); found != _memoryValues.end())
+            return found->second;
+        auto const immediates = std::array { uint64_t { memory } };
+        auto const values =
+            MemoryValues { .base = emitValue(Operation::MemoryBase, Type::Pointer, {}, immediates),
+                           .bound = emitValue(Operation::MemoryBound, Type::I64, {}, immediates) };
+        _memoryValues.emplace(memory, values);
+        return values;
+    }
+
+    ValueId Translation::checkTable(uint32_t table, ValueId index, runtime::TrapCode code)
+    {
+        // A trap site: the countdown stored first.
+        storeCountdownForTrap();
+        return emitValue(Operation::CheckTable,
+                         Type::Pointer,
+                         std::array { index },
+                         std::array { uint64_t { table }, immediateOf(code) });
+    }
+
+    Translation::Outcome Translation::checkTables(binary::Instruction const& instruction) const
+    {
+        // A table's elements travel as one-word Refs: its element type must be one the compiler compiles
+        // (checkValueType()), as a global's is where global.get meets it.
+        auto const check = [this](uint32_t table) {
+            return checkValueType(_input.index.tableType(table).element, _input.codeIndex);
+        };
+        switch (instruction.opcode)
+        {
+            case binary::Opcode::TableGet:
+            case binary::Opcode::TableSet:
+            case binary::Opcode::TableSize:
+            case binary::Opcode::TableGrow:
+            case binary::Opcode::TableFill: return check(instruction.a);
+            case binary::Opcode::TableInit:
+            case binary::Opcode::CallIndirect: return check(instruction.b);
+            case binary::Opcode::TableCopy:
+                return check(instruction.a).and_then([&] { return check(instruction.b); });
+            default: return {};
+        }
+    }
+
+    ValueId Translation::narrowed(ValueId value, binary::AddressType type)
+    {
+        // A 32-bit memory's or table's size is an I32, its I64's low half.
+        if (type == binary::AddressType::I32)
+            return emitValue(Operation::I32WrapI64, Type::I32, std::array { value });
+        return value;
+    }
+
+    Translation::Outcome Translation::open(ConstructKind kind, uint32_t index)
+    {
+        auto const& instruction = _body[index];
+        auto const blockType = instruction.blockType();
+        auto params = std::span<binary::ValueType const> {};
+        auto results = std::span<binary::ValueType const> {};
+        switch (blockType.kind)
+        {
+            case binary::BlockType::Kind::Empty: break;
+            case binary::BlockType::Kind::Value: results = std::span { &instruction.type, 1 }; break;
+            case binary::BlockType::Kind::TypeIndex:
+                params = _module.types[blockType.typeIndex].params;
+                results = _module.types[blockType.typeIndex].results;
+                break;
+        }
+        auto condition = std::optional<ValueId> {};
+        if (kind == ConstructKind::If)
+            condition = pop();
+        auto frame = Frame { .kind = kind,
+                             .bodyIndex = index,
+                             .ordinal = kind == ConstructKind::Loop ? _nextOrdinal++ : Unnumbered,
+                             .height = static_cast<uint32_t>(_stack.size() - params.size()),
+                             .typesBegin = static_cast<uint32_t>(_frameTypes.size()),
+                             .paramCount = static_cast<uint32_t>(params.size()),
+                             .resultCount = static_cast<uint32_t>(results.size()),
+                             .modifiedBegin = static_cast<uint32_t>(_modified.size()) };
+        if (auto pushed = pushTypes(params); !pushed)
+            return pushed;
+        if (auto pushed = pushTypes(results); !pushed)
+            return pushed;
+        _frames.push_back(frame);
+        switch (kind)
+        {
+            case ConstructKind::Loop: return openLoop(_frames.back());
+            case ConstructKind::If:
+                if (auto reserved = reserve(uint64_t { frame.paramCount } + _contextCount, 8); !reserved)
+                    return reserved;
+                openIf(_frames.back(), index, *condition);
+                return {};
+            case ConstructKind::Block:
+            case ConstructKind::Function: return {};
+        }
+        return {}; // uncovered(construct-kind-without-case)
+    }
+
+    Translation::Outcome Translation::openLoop(Frame& frame)
+    {
+        auto const width = widthOf(frame, frame.paramCount);
+        if (auto checked = checkBlockParameters(width); !checked)
+            return checked;
+        if (auto reserved = reserve(4 * width, 2); !reserved)
+            return reserved;
+        auto const header = createBlock();
+        _builder.jump(header, loopArguments(frame));
+        switchTo(header);
+        // Its parameters, in the merge order: the loop's params, its set, the context values. Each local
+        // of the set differs from its value before the loop: a modification a branch out of it passes.
+        auto const params = paramTypes(frame);
+        for (auto const [position, type]: core::views::enumerate(params))
+            _stack[frame.height + position] = _builder.addParameter(header, type);
+        for (auto const local: setOf(frame))
+        {
+            noteModification(local, _locals[local]);
+            _locals[local] = _builder.addParameter(header, _localTypes[local]);
+        }
+        for (auto const position: std::views::iota(uint32_t { 0 }, _contextCount))
+            _context[position] =
+                _builder.addParameter(header, intermediate::ContextValueTable[position].type);
+        _storedCountdown.reset();
+        frame.label = std::to_underlying(header);
+        return {};
+    }
+
+    void Translation::openIf(Frame& frame, uint32_t index, ValueId condition)
+    {
+        auto const hint = hintAt(index);
+        auto const thenArm =
+            createBlock(hint == binary::BranchLikelihood::Unlikely ? Hotness::Cold : Hotness::Normal);
+        auto const elseArm =
+            createBlock(hint == binary::BranchLikelihood::Likely ? Hotness::Cold : Hotness::Normal);
+        // The state the else arm starts from: the params and the context values. Its locals are the if's
+        // entry values, which its list of modifications records.
+        frame.snapshotBegin = static_cast<uint32_t>(_snapshots.size());
+        auto const params = top(frame.paramCount);
+        _snapshots.insert(_snapshots.end(), params.begin(), params.end());
+        _snapshots.insert(_snapshots.end(), _context.begin(), _context.begin() + _contextCount);
+        frame.storedAtEntry = _storedCountdown;
+        frame.elseBlock = std::to_underlying(elseArm);
+        _builder.branch(condition, thenArm, {}, elseArm, {});
+        switchTo(thenArm);
+    }
+
+    void Translation::beginElse()
+    {
+        auto& frame = _frames.back();
+        Require(frame.kind == ConstructKind::If);
+        dropModifications(frame.modifiedBegin);
+        auto const snapshot = std::span { _snapshots }.subspan(frame.snapshotBegin);
+        _stack.resize(frame.height);
+        _stack.insert(_stack.end(), snapshot.begin(), snapshot.begin() + frame.paramCount);
+        for (auto const value: std::views::iota(uint32_t { 0 }, _contextCount))
+            _context[value] = snapshot[frame.paramCount + value];
+        _storedCountdown = frame.storedAtEntry;
+        frame.elseArm = ElseArm::Begun;
+        switchTo(BlockId { frame.elseBlock });
+        _reach = Reach::Reachable;
+    }
+
+    Translation::Outcome Translation::end()
+    {
+        auto& frame = _frames.back();
+        switch (frame.kind)
+        {
+            case ConstructKind::Function:
+                if (_reach == Reach::Reachable)
+                {
+                    if (auto reserved = reserve(frame.resultCount, 0); !reserved)
+                        return reserved;
+                    emitReturn();
+                }
+                _frames.pop_back();
+                _reach = Reach::Unreachable;
+                return {};
+            case ConstructKind::Loop: {
+                // A loop's end is no label: its path goes on, its modifications become its parent's.
+                auto const done = frame;
+                if (_reach == Reach::Unreachable)
+                {
+                    dropModifications(done.modifiedBegin);
+                    _stack.resize(done.height);
+                }
+                _frames.pop_back();
+                _frameTypes.resize(done.typesBegin);
+                return {};
+            }
+            case ConstructKind::If:
+                if (frame.elseArm == ElseArm::Pending)
+                {
+                    // No else: the else arm passes the if's entry state to its end.
+                    if (_reach == Reach::Reachable)
+                    {
+                        if (auto reserved = reserve(widthOf(frame, frame.resultCount), 2); !reserved)
+                            return reserved;
+                        if (auto passed = forwardEdge(frame, BranchKind::Jump, {}, {}); !passed)
+                            return passed;
+                    }
+                    beginElse();
+                }
+                break;
+            case ConstructKind::Block: break;
+        }
+        return seal();
+    }
+
+    std::span<ValueId const> Translation::edgeArguments(Edge const& edge) const
+    {
+        // An edge's operands end with its arguments: its results, the locals it passed, the context values.
+        auto const& instruction = _function.instruction(edge.instruction);
+        auto const count = _function.immediates(instruction.immediates)[EdgeArgumentCount];
+        return _function.operands(instruction.operands).last(static_cast<std::size_t>(count));
+    }
+
+    void Translation::collectUnion()
+    {
+        // Each local of the union, from the edges' own lists only, so that this costs what they passed,
+        // which forwardEdge() charged: how many edges passed it, the first value and whether every one
+        // passed that. An edge that did not pass a local passes its entry value, implicitly.
+        auto const unionStamp = nextStamp();
+        _union.clear();
+        for (auto const index: _edgeList)
+            for (auto const& passed:
+                 std::span { _passed }.subspan(_edges[index].passedBegin, _edges[index].passedCount))
+            {
+                if (_localStamps[passed.local] != unionStamp)
+                {
+                    _localStamps[passed.local] = unionStamp;
+                    _unionIndex[passed.local] = static_cast<uint32_t>(_union.size());
+                    _union.push_back(
+                        UnionMember { .local = passed.local, .entry = passed.entry, .first = passed.value });
+                }
+                auto& member = _union[_unionIndex[passed.local]];
+                ++member.passedBy;
+                if (passed.value != member.first)
+                    member.merge = Merge::Differs;
+            }
+        for (auto& member: _union)
+        {
+            auto const isEverywhere = member.passedBy == _edgeList.size();
+            if (!isEverywhere && member.first != member.entry)
+                member.merge = Merge::Differs;
+            member.merged = isEverywhere ? member.first : member.entry;
+        }
+    }
+
+    ValueId Translation::endValue(Frame const& frame,
+                                  std::span<ValueId const> arguments,
+                                  std::size_t position) const
+    {
+        // A merge's ends are its results, then its context values: the first and last of an edge's arguments.
+        auto const ends = std::size_t { frame.resultCount } + _contextCount;
+        return position < frame.resultCount ? arguments[position]
+                                            : arguments[arguments.size() - ends + position];
+    }
+
+    uint64_t Translation::compareEnds(Frame const& frame)
+    {
+        // The results and context values, a constant few per edge: compared with the first edge's.
+        auto const ends = std::size_t { frame.resultCount } + _contextCount;
+        auto const first = edgeArguments(_edges[_edgeList.front()]);
+        _merges.assign(ends, Merge::Same);
+        for (auto const index: std::span { _edgeList }.subspan(1))
+        {
+            auto const arguments = edgeArguments(_edges[index]);
+            for (auto const position: std::views::iota(std::size_t { 0 }, ends))
+                if (endValue(frame, arguments, position) != endValue(frame, first, position))
+                    _merges[position] = Merge::Differs;
+        }
+        _merged.clear();
+        for (auto const position: std::views::iota(std::size_t { 0 }, ends))
+            _merged.push_back(endValue(frame, first, position));
+        auto parameters = static_cast<uint64_t>(std::ranges::count(_merges, Merge::Differs));
+        _differing.clear();
+        for (auto const [index, member]: core::views::enumerate(_union))
+            if (member.merge == Merge::Differs)
+            {
+                member.slot = static_cast<uint32_t>(_differing.size());
+                _differing.push_back(static_cast<uint32_t>(index));
+            }
+        return parameters + _differing.size();
+    }
+
+    void Translation::addMergeParameters(Frame const& frame, BlockId label, std::span<Type const> resultTypes)
+    {
+        // In merge order: the results, the union's locals, the context values.
+        auto const ends = std::size_t { frame.resultCount } + _contextCount;
+        for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { frame.resultCount }))
+            if (_merges[position] == Merge::Differs)
+                _merged[position] = _builder.addParameter(label, resultTypes[position]);
+        for (auto& member: _union)
+            if (member.merge == Merge::Differs)
+                member.merged = _builder.addParameter(label, _localTypes[member.local]);
+        for (auto const position: std::views::iota(std::size_t { frame.resultCount }, ends))
+            if (_merges[position] == Merge::Differs)
+                _merged[position] = _builder.addParameter(
+                    label, intermediate::ContextValueTable[position - frame.resultCount].type);
+    }
+
+    void Translation::settleEdges(Frame const& frame, uint64_t parameters)
+    {
+        // Each edge passes the parameters' arguments only, in a run of its own: its differing results,
+        // the entry value of each differing local unless its own list passed another, its differing
+        // context values. This costs the parameters per edge, charged by seal(), and its own list.
+        auto const ends = std::size_t { frame.resultCount } + _contextCount;
+        for (auto const index: _edgeList)
+        {
+            auto const& current = _edges[index];
+            auto const arguments = edgeArguments(current);
+            _edgeScratch.clear();
+            for (auto const member: _differing)
+                _edgeScratch.push_back(_union[member].entry);
+            for (auto const& passed: std::span { _passed }.subspan(current.passedBegin, current.passedCount))
+                if (auto const& member = _union[_unionIndex[passed.local]]; member.merge == Merge::Differs)
+                    _edgeScratch[member.slot] = passed.value;
+            auto const& terminator = _function.instruction(current.instruction);
+            _arguments.clear();
+            if (terminator.operation == Operation::Branch)
+                _arguments.push_back(_function.operands(terminator.operands)[0]);
+            for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { frame.resultCount }))
+                if (_merges[position] == Merge::Differs)
+                    _arguments.push_back(arguments[position]);
+            _arguments.insert(_arguments.end(), _edgeScratch.begin(), _edgeScratch.end());
+            for (auto const position: std::views::iota(std::size_t { frame.resultCount }, ends))
+                if (_merges[position] == Merge::Differs)
+                    _arguments.push_back(endValue(frame, arguments, position));
+            _builder.replaceOperands(current.instruction, _arguments);
+            _function.immediates(_function.instruction(current.instruction).immediates)[EdgeArgumentCount] =
+                parameters;
+        }
+    }
+
+    Translation::Outcome Translation::seal()
+    {
+        auto fallthrough = Fallthrough::Absent;
+        if (_reach == Reach::Reachable)
+        {
+            if (auto reserved = reserve(widthOf(_frames.back(), _frames.back().resultCount), 2); !reserved)
+                return reserved;
+            if (auto passed = forwardEdge(_frames.back(), BranchKind::Jump, {}, {}); !passed)
+                return passed;
+            fallthrough = Fallthrough::Present;
+        }
+        auto const frame = _frames.back();
+        auto const resultTypes = std::pmr::vector<Type>(
+            _frameTypes.begin() + frame.typesBegin + frame.paramCount,
+            _frameTypes.begin() + frame.typesBegin + frame.paramCount + frame.resultCount,
+            &_memory);
+        _frameTypes.resize(frame.typesBegin);
+        _snapshots.resize(frame.kind == ConstructKind::If ? frame.snapshotBegin : _snapshots.size());
+        _stack.resize(frame.height);
+        if (frame.edges == Unnumbered)
+        {
+            dropModifications(frame.modifiedBegin);
+            _frames.pop_back();
+            _reach = Reach::Unreachable; // no path reaches the end
+            return {};
+        }
+
+        _edgeList.clear();
+        auto edge = frame.edges;
+        while (edge != Unnumbered)
+        {
+            _edgeList.push_back(edge);
+            edge = _edges[edge].next;
+        }
+        collectUnion();
+        auto const parameters = compareEnds(frame);
+        if (auto checked = checkBlockParameters(parameters); !checked)
+            return checked;
+        if (auto charged = charge(parameters * _edgeList.size()); !charged)
+            return charged;
+        if (auto reserved = reserve(((parameters + 1) * _edgeList.size()) + (2 * parameters) + 4, 2);
+            !reserved)
+            return reserved;
+        auto const label = BlockId { frame.label };
+        addMergeParameters(frame, label, resultTypes);
+        settleEdges(frame, parameters);
+
+        // The path after the end. A single edge that is the fallthrough leaves the path as it was: its
+        // modifications become the parent's as they are. Otherwise the construct's are undone and the
+        // merged locals that differ from their entry values are the parent's modifications.
+        _frames.pop_back();
+        switchTo(label);
+        _stack.insert(_stack.end(), _merged.begin(), _merged.begin() + frame.resultCount);
+        if (fallthrough == Fallthrough::Absent || _edgeList.size() != 1)
+        {
+            dropModifications(frame.modifiedBegin);
+            for (auto const& member: _union)
+            {
+                if (member.merged == member.entry)
+                    continue;
+                noteModification(member.local, member.entry);
+                _locals[member.local] = member.merged;
+            }
+        }
+        for (auto const value: std::views::iota(uint32_t { 0 }, _contextCount))
+            _context[value] = _merged[frame.resultCount + value];
+        _storedCountdown.reset();
+        _reach = Reach::Reachable;
+        return {};
+    }
+
+    Translation::Outcome Translation::branch(uint32_t depth)
+    {
+        auto& frame = frameAt(depth);
+        auto const values = frame.kind == ConstructKind::Loop ? frame.paramCount : frame.resultCount;
+        if (auto reserved = reserve(widthOf(frame, values), 8); !reserved)
+            return reserved;
+        auto outcome = Outcome {};
+        switch (frame.kind)
+        {
+            case ConstructKind::Function: emitReturn(); break;
+            case ConstructKind::Loop: outcome = fillEdge(jumpToNewBlock(), depth); break;
+            case ConstructKind::Block:
+            case ConstructKind::If: outcome = forwardEdge(frame, BranchKind::Jump, {}, {}); break;
+        }
+        _reach = Reach::Unreachable;
+        return outcome;
+    }
+
+    Translation::Outcome Translation::branchIf(uint32_t index, uint32_t depth)
+    {
+        auto const condition = pop();
+        auto& frame = frameAt(depth);
+        auto const values = frame.kind == ConstructKind::Loop ? frame.paramCount : frame.resultCount;
+        if (auto reserved = reserve(widthOf(frame, values), 12); !reserved)
+            return reserved;
+        auto const hint = hintAt(index);
+        auto const continuation =
+            createBlock(hint == binary::BranchLikelihood::Likely ? Hotness::Cold : Hotness::Normal);
+        auto const takenHotness =
+            hint == binary::BranchLikelihood::Unlikely ? Hotness::Cold : Hotness::Normal;
+        auto outcome = Outcome {};
+        if ((frame.kind == ConstructKind::Block || frame.kind == ConstructKind::If)
+            && takenHotness == Hotness::Normal)
+            outcome = forwardEdge(frame, BranchKind::Branch, condition, continuation);
+        else
+        {
+            // A loop's back edge polls, a return leaves the frame, and a cold forward edge is a block of
+            // its own: each in a block only the taken branch enters.
+            auto const edge = createBlock(takenHotness);
+            _builder.branch(condition, edge, {}, continuation, {});
+            outcome = fillEdge(edge, depth);
+        }
+        switchTo(continuation);
+        return outcome;
+    }
+
+    Translation::Outcome Translation::branchTable(binary::Instruction const& instruction)
+    {
+        auto const index = pop();
+        auto const labels = binary::labelsOf(_code, instruction);
+        // No target but the default: whatever the index, a branch to it. A switch of no cases would leave the
+        // allocator an edge out of a block whose terminator reads a register.
+        if (labels.size() == 1)
+        {
+            static_cast<void>(index);
+            return branch(labels.front());
+        }
+        // One edge block per distinct target, made once however often the table names it.
+        if (_edgeStamps.size() < _frames.size())
+        {
+            _edgeStamps.resize(_frames.size(), Unnumbered);
+            _edgeBlocks.resize(_frames.size(), Unnumbered);
+        }
+        ++_tableStamp;
+        _edgeDepths.clear();
+        auto demand = uint64_t { labels.size() };
+        for (auto const depth: labels)
+            if (_edgeStamps[depth] != _tableStamp)
+            {
+                _edgeStamps[depth] = _tableStamp;
+                _edgeDepths.push_back(depth);
+                auto const& frame = frameAt(depth);
+                demand +=
+                    widthOf(frame, frame.kind == ConstructKind::Loop ? frame.paramCount : frame.resultCount);
+            }
+        if (auto reserved = reserve(demand, (2 * labels.size()) + (8 * _edgeDepths.size())); !reserved)
+            return reserved;
+        for (auto const depth: _edgeDepths)
+            _edgeBlocks[depth] = std::to_underlying(createBlock());
+        auto targets = std::pmr::vector<BranchTo>(&_memory);
+        targets.reserve(labels.size() - 1);
+        for (auto const depth: labels.first(labels.size() - 1))
+            targets.push_back(BranchTo { .block = BlockId { _edgeBlocks[depth] } });
+        _builder.switchOn(index, targets, BranchTo { .block = BlockId { _edgeBlocks[labels.back()] } });
+        _reach = Reach::Unreachable;
+        for (auto const depth: _edgeDepths)
+            if (auto filled = fillEdge(BlockId { _edgeBlocks[depth] }, depth); !filled)
+                return filled;
+        return {};
+    }
+
+    Translation::Outcome Translation::fillEdge(BlockId edge, uint32_t depth)
+    {
+        // The edge is a path of its own: a countdown it stores (a return's) is not stored on the path that
+        // goes on after it, whichever branch made the edge (br_if, br_table, br to a loop).
+        auto const stored = _storedCountdown;
+        auto const filled = fillEdgeBlock(edge, depth);
+        _storedCountdown = stored;
+        return filled;
+    }
+
+    Translation::Outcome Translation::fillEdgeBlock(BlockId edge, uint32_t depth)
+    {
+        switchTo(edge);
+        auto& frame = frameAt(depth);
+        switch (frame.kind)
+        {
+            case ConstructKind::Function: emitReturn(); return {};
+            case ConstructKind::Loop: {
+                if (auto charged = charge(uint64_t { frame.paramCount } + setOf(frame).size()); !charged)
+                    return charged;
+                auto const countdown = _context[0];
+                auto const polled = emitValue(Operation::Poll,
+                                              Type::I64,
+                                              std::array { countdown },
+                                              std::array { immediateOf(runtime::PollSite::LoopBackEdge) });
+                _context[0] = polled;
+                _builder.jump(BlockId { frame.label }, loopArguments(frame));
+                _context[0] = countdown;
+                return {};
+            }
+            case ConstructKind::Block:
+            case ConstructKind::If: return forwardEdge(frame, BranchKind::Jump, {}, {});
+        }
+        return {}; // uncovered(construct-kind-without-case)
+    }
+
+    Translation::Outcome Translation::forwardEdge(Frame& frame,
+                                                  BranchKind kind,
+                                                  std::optional<ValueId> condition,
+                                                  std::optional<BlockId> continuation)
+    {
+        // The arguments: the results, the locals modified on this path since the construct's entry (the
+        // lists of the construct and of every construct inside it, each local once, its entry value the
+        // outermost list's), and the context values.
+        auto const scanned = _modified.size() - frame.modifiedBegin;
+        if (auto charged = charge(frame.resultCount + scanned); !charged)
+            return charged;
+        _arguments.clear();
+        auto const results = top(frame.resultCount);
+        _arguments.insert(_arguments.end(), results.begin(), results.end());
+        auto const passedBegin = static_cast<uint32_t>(_passed.size());
+        auto const stamp = nextStamp();
+        for (auto const& modification: std::span { _modified }.subspan(frame.modifiedBegin))
+        {
+            if (_localStamps[modification.local] == stamp)
+                continue;
+            _localStamps[modification.local] = stamp;
+            auto const value = _locals[modification.local];
+            _passed.push_back(
+                PassedLocal { .local = modification.local, .value = value, .entry = modification.entry });
+            _arguments.push_back(value);
+        }
+        _arguments.insert(_arguments.end(), _context.begin(), _context.begin() + _contextCount);
+        auto const label = labelOf(frame);
+        switch (kind)
+        {
+            case BranchKind::Jump: _builder.jump(label, _arguments); break;
+            case BranchKind::Branch:
+                // The taken target's arguments are the branch's last operands: the continuation takes none.
+                _builder.branch(*condition, label, _arguments, *continuation, {});
+                break;
+        }
+        _edges.push_back(Edge { .instruction = _function.instructionCount() - 1,
+                                .passedBegin = passedBegin,
+                                .passedCount = static_cast<uint32_t>(_passed.size() - passedBegin),
+                                .next = frame.edges });
+        frame.edges = static_cast<uint32_t>(_edges.size() - 1);
+        return {};
+    }
+
+    void Translation::noteModification(uint32_t local, ValueId entry)
+    {
+        auto const& innermost = _frames.back();
+        auto const previous = _modifiedAt[local];
+        if (previous != Unnumbered && previous >= innermost.modifiedBegin)
+            return; // already in the innermost list
+        _modifiedAt[local] = static_cast<uint32_t>(_modified.size());
+        _modified.push_back(Modification { .local = local, .entry = entry, .previous = previous });
+    }
+
+    void Translation::dropModifications(uint32_t begin)
+    {
+        // Latest first, so that a local listed twice ends at its outermost entry value.
+        while (_modified.size() > begin)
+        {
+            auto const& modification = _modified.back();
+            _locals[modification.local] = modification.entry;
+            _modifiedAt[modification.local] = modification.previous;
+            _modified.pop_back();
+        }
+    }
+
+    uint32_t Translation::nextStamp() noexcept
+    {
+        return ++_stamp;
+    }
+
+    Translation::Outcome Translation::charge(uint64_t arguments)
+    {
+        _branchArguments += arguments;
+        if (_branchArguments > _input.limits.maxBranchArguments)
+            return refusal(CompileErrorCode::TooManyBranchArguments,
+                           _input.codeIndex,
+                           _branchArguments,
+                           _input.limits.maxBranchArguments);
+        return {};
+    }
+
+    void Translation::emitReturn()
+    {
+        auto const results = _frames.front().resultCount;
+        // The caller reads the countdown from the execution state: stored unless it holds this one already.
+        if (_storedCountdown != _context[0])
+            storeCountdown();
+        emitEffect(Operation::LeaveFrame, {}, std::array { _frameCost });
+        _builder.ret(top(results));
+    }
+
+    std::span<Type const> Translation::paramTypes(Frame const& frame) const noexcept
+    {
+        return std::span { _frameTypes }.subspan(frame.typesBegin, frame.paramCount);
+    }
+
+    std::span<uint32_t const> Translation::setOf(Frame const& frame) const noexcept
+    {
+        // Only a loop has a set: its edges pass it.
+        ISOLINE_PRECONDITION(frame.ordinal != Unnumbered);
+        return _assignments.locals(frame.ordinal);
+    }
+
+    uint64_t Translation::widthOf(Frame const& frame, uint32_t values) const noexcept
+    {
+        // A loop's edges pass its set; a forward edge at most the modifications listed since its entry.
+        auto const locals =
+            frame.kind == ConstructKind::Loop ? setOf(frame).size() : _modified.size() - frame.modifiedBegin;
+        return uint64_t { values } + locals + _contextCount;
+    }
+
+    std::span<ValueId const> Translation::loopArguments(Frame const& frame)
+    {
+        _arguments.clear();
+        auto const stacked = top(frame.paramCount);
+        _arguments.insert(_arguments.end(), stacked.begin(), stacked.end());
+        for (auto const local: setOf(frame))
+            _arguments.push_back(_locals[local]);
+        _arguments.insert(_arguments.end(), _context.begin(), _context.begin() + _contextCount);
+        return _arguments;
+    }
+
+    BlockId Translation::labelOf(Frame& frame)
+    {
+        if (frame.label == Unnumbered)
+            frame.label = std::to_underlying(createBlock());
+        return BlockId { frame.label };
+    }
+
+    Translation::Outcome Translation::reserve(uint64_t operands, uint64_t immediates) const
+    {
+        auto const limit = std::min(_input.limits.maxPoolEntries, intermediate::MaxPoolEntries);
+        auto const operandDemand = _function.operandPoolSize() + operands + FixedEmission;
+        auto const immediateDemand = _function.immediatePoolSize() + immediates + FixedEmission;
+        auto const demand = std::max(operandDemand, immediateDemand);
+        if (demand > limit)
+            return refusal(CompileErrorCode::PoolTooLarge, _input.codeIndex, demand, limit);
+        return {};
+    }
+
+    Translation::Outcome Translation::checkBlockParameters(uint64_t count) const
+    {
+        if (count > _input.limits.maxBlockParameters)
+            return refusal(CompileErrorCode::TooManyBlockParameters,
+                           _input.codeIndex,
+                           count,
+                           _input.limits.maxBlockParameters);
+        return {};
+    }
+
+    std::expected<void, CompileError> Translation::pushTypes(std::span<binary::ValueType const> types)
+    {
+        for (auto const& type: types)
+        {
+            auto const irType = irTypeOf(type, _input.codeIndex);
+            if (!irType)
+                return std::unexpected { irType.error() };
+            _frameTypes.push_back(*irType);
+        }
+        return {};
+    }
+
+    std::optional<binary::BranchLikelihood> Translation::hintAt(uint32_t index) noexcept
+    {
+        while (_hintCursor < _hints.size() && _hints[_hintCursor].instruction < index)
+            ++_hintCursor;
+        if (_hintCursor < _hints.size() && _hints[_hintCursor].instruction == index)
+            return _hints[_hintCursor].likelihood;
+        return std::nullopt;
+    }
+
+    ValueId Translation::emitValue(Operation operation,
+                                   Type type,
+                                   std::span<ValueId const> operands,
+                                   std::span<uint64_t const> immediates)
+    {
+        return _builder.emit(operation, std::array { type }, operands, immediates)[0];
+    }
+
+    void Translation::emitEffect(Operation operation,
+                                 std::span<ValueId const> operands,
+                                 std::span<uint64_t const> immediates)
+    {
+        std::ignore = _builder.emit(operation, {}, operands, immediates);
+    }
+
+    ValueId Translation::constant(Type type, uint64_t bits)
+    {
+        return emitValue(checkOperationsOf(type).constant, type, {}, std::array { bits });
+    }
+
+    ValueId Translation::zeroOf(Type type, binary::HeapType const& heap)
+    {
+        // One zero per type, one null per heap, defined in the entry block, which dominates every use.
+        if (type == Type::Ref)
+        {
+            // A null as every engine holds it: its hierarchy's bottom (runtime::nullReference()).
+            auto const bottom = runtime::bottomOf(heap).kind;
+            auto& null = _nulls[std::to_underlying(bottom)];
+            if (!null)
+                null = emitValue(Operation::RefNull, Type::Ref, {}, std::array { immediateOf(bottom) });
+            return *null;
+        }
+        auto& zero = _zeros[std::to_underlying(type)];
+        if (!zero)
+            zero = constant(type, 0);
+        return *zero;
+    }
+
+    void Translation::loadContext()
+    {
+        _memoryValues.clear(); // a call or stub may have grown any memory
+        for (auto const position: std::views::iota(uint32_t { 0 }, _contextCount))
+        {
+            auto const& row = intermediate::ContextValueTable[position];
+            _context[position] = emitValue(Operation::LoadContext,
+                                           row.type,
+                                           {},
+                                           std::array { immediateOf(row.value), immediateOf(row.type) });
+        }
+        _storedCountdown = _context[0];
+    }
+
+    void Translation::loadCountdown()
+    {
+        auto const& row = intermediate::ContextValueTable[std::to_underlying(ContextValue::StepCountdown)];
+        _context[0] = emitValue(Operation::LoadContext,
+                                row.type,
+                                {},
+                                std::array { immediateOf(row.value), immediateOf(row.type) });
+        _storedCountdown = _context[0];
+    }
+
+    void Translation::storeCountdown()
+    {
+        emitEffect(Operation::StoreContext,
+                   std::array { _context[0] },
+                   std::array { immediateOf(ContextValue::StepCountdown) });
+        _storedCountdown = _context[0];
+    }
+
+    void Translation::storeCountdownForTrap()
+    {
+        // Stored only on the trap path: the trap sites after it in the block store the countdown it names as
+        // they trap, and the state stays unstored for the calls, stubs and exits, which store it themselves.
+        if (_storedCountdown != _context[0])
+            emitEffect(Operation::TrapCountdown, std::array { _context[0] }, {});
+    }
+
+    void Translation::trapIf(ValueId condition, runtime::TrapCode code)
+    {
+        // A trap site: the countdown stored right before it, after its condition (intermediate::verify()).
+        storeCountdownForTrap();
+        emitEffect(Operation::TrapIf, std::array { condition }, std::array { immediateOf(code) });
+    }
+
+    ValueId Translation::pop() noexcept
+    {
+        ISOLINE_PRECONDITION(!_stack.empty());
+        auto const value = _stack.back();
+        _stack.pop_back();
+        return value;
+    }
+
+    std::span<ValueId const> Translation::top(uint32_t count) const noexcept
+    {
+        ISOLINE_PRECONDITION(count <= _stack.size());
+        return std::span { _stack }.last(count);
+    }
+
+    BlockId Translation::jumpToNewBlock()
+    {
+        auto const block = createBlock();
+        _builder.jump(block, {});
+        return block;
+    }
+
+    BlockId Translation::createBlock(Hotness hotness)
+    {
+        auto const block = _builder.createBlock();
+        _function.block(block).hotness = hotness;
+        return block;
+    }
+} // namespace
+
+std::expected<intermediate::Function, CompileError> translate(TranslationInput const& input,
+                                                              std::pmr::memory_resource& memory)
+{
+    auto const& module = input.module.module();
+    Require(input.codeIndex < module.code.size());
+    auto const& code = module.code[input.codeIndex];
+    if (auto const units = binary::bodyUnits(code); units > input.limits.maxFunctionBodyUnits)
+        return refusal(
+            CompileErrorCode::FunctionTooLarge, input.codeIndex, units, input.limits.maxFunctionBodyUnits);
+    auto assignments = assignedLocalsPerLoop(code.body, input.limits.maxTotalBlockParameters, memory);
+    if (!assignments)
+    {
+        auto error = assignments.error();
+        error.function = input.codeIndex;
+        return std::unexpected { error };
+    }
+    return Translation { input, *assignments, memory }.run();
+}
+
+} // namespace isoline::compiler::translation

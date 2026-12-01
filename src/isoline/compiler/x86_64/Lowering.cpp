@@ -1,0 +1,2658 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <isoline/compiler/x86_64/Lowering.hpp>
+
+#include <core/Assert.hpp>
+#include <core/Utils.hpp>
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <iterator>
+#include <limits>
+#include <ranges>
+#include <utility>
+
+#include <isoline/compiler/intermediate/Dominators.hpp>
+#include <isoline/compiler/intermediate/Guards.hpp>
+#include <isoline/compiler/machine/Linearize.hpp>
+#include <isoline/meta/Check.hpp>
+#include <isoline/runtime/Store.hpp>
+
+namespace isoline::compiler::x86_64
+{
+
+using intermediate::Type;
+using machine::CodeLabel;
+using machine::ConventionRow;
+using machine::MachineOperand;
+using machine::OperandRole;
+using machine::PhysicalRegister;
+using machine::RegisterClass;
+using machine::RegisterName;
+using machine::RegisterOperand;
+using machine::VirtualRegister;
+using runtime::TrapCode;
+
+namespace
+{
+    /// Which register files a call's argument positions cover.
+    enum class ArgumentFiles : uint8_t
+    {
+        General,         ///< General only: a stub, whose operands and results are all words.
+        GeneralAndFloat, ///< General, then Float: a Wasm call, its arguments and its results.
+    };
+
+    constexpr auto Int32Maximum = uint64_t { std::numeric_limits<int32_t>::max() };
+
+    /// The 32- or 64-bit form, by @p width.
+    [[nodiscard]] constexpr Mnemonic pick(IntegerWidth width, Mnemonic bits32, Mnemonic bits64) noexcept
+    {
+        return width == IntegerWidth::Bits32 ? bits32 : bits64;
+    }
+
+    /// The ss or sd form, by @p width.
+    [[nodiscard]] constexpr Mnemonic pick(FloatWidth width, Mnemonic single, Mnemonic doubled) noexcept
+    {
+        return width == FloatWidth::Single ? single : doubled;
+    }
+
+    /// The integer width of a float's bits.
+    [[nodiscard]] constexpr IntegerWidth bitsOf(FloatWidth width) noexcept
+    {
+        return width == FloatWidth::Single ? IntegerWidth::Bits32 : IntegerWidth::Bits64;
+    }
+
+    /// The bits of @p value as a float of @p width (every value used is exact in both).
+    [[nodiscard]] uint64_t floatBits(FloatWidth width, double value) noexcept
+    {
+        if (width == FloatWidth::Single)
+            return std::bit_cast<uint32_t>(static_cast<float>(value));
+        return std::bit_cast<uint64_t>(value);
+    }
+
+    /// The byte offset of @p field, as a displacement.
+    template <typename Field>
+    [[nodiscard]] constexpr int64_t offsetOf(Field field) noexcept
+    {
+        return static_cast<int64_t>(layoutOf(field).offset);
+    }
+
+    /// A physical register operand of @p role.
+    [[nodiscard]] constexpr MachineOperand physicalAs(PhysicalRegister reg, OperandRole role) noexcept
+    {
+        return RegisterOperand { .name = RegisterName::of(reg), .role = role };
+    }
+
+    /// The physical register of @p operand (Require: a register operand).
+    [[nodiscard]] PhysicalRegister registerOf(MachineOperand const& operand) noexcept
+    {
+        auto const* reg = std::get_if<RegisterOperand>(&operand);
+        ISOLINE_INVARIANT(reg != nullptr && reg->name.kind == machine::RegisterKind::Physical);
+        return reg->name.physicalRegister();
+    }
+
+    /// @p operand's Immediate (Require: one).
+    [[nodiscard]] int64_t immediateOf(MachineOperand const& operand) noexcept
+    {
+        auto const* value = std::get_if<machine::Immediate>(&operand);
+        ISOLINE_INVARIANT(value != nullptr);
+        return value->value;
+    }
+
+    /// The register operand of physical @p reg.
+    [[nodiscard]] constexpr MachineOperand operandOf(PhysicalRegister reg) noexcept
+    {
+        return physicalAs(reg, OperandRole::Use);
+    }
+
+    /// A copy of @p a in a new General register: mov r32 (zero-extending) or mov r64.
+    VirtualRegister copyInteger(Writer const& writer, IntegerWidth width, VirtualRegister a)
+    {
+        auto const copy = writer.general();
+        writer.emit(pick(width, Mnemonic::Mov32RR, Mnemonic::Mov64RR), { writer.def(copy), writer.use(a) });
+        return copy;
+    }
+
+    /// @p a with its high half zero, to be read only: @p a itself when the block last wrote it with a 32-bit
+    /// form (Writer::highHalfOf()), else the block's zero-extending copy of it (Writer::zeroExtensionOf()),
+    /// made here the first time.
+    VirtualRegister zeroExtended(Writer const& writer, VirtualRegister a)
+    {
+        if (writer.highHalfOf(a) == HighHalf::Zero)
+            return a;
+        if (auto const copy = writer.zeroExtensionOf(a))
+            return *copy;
+        auto const copy = copyInteger(writer, IntegerWidth::Bits32, a);
+        writer.zeroExtendedInto(a, copy);
+        return copy;
+    }
+
+    /// A copy of @p a in a new Float register.
+    VirtualRegister copyFloat(Writer const& writer, VirtualRegister a)
+    {
+        auto const copy = writer.vector();
+        writer.emit(Mnemonic::MovapsRR, { writer.def(copy), writer.use(a) });
+        return copy;
+    }
+
+    /// The bits of float @p a in a new General register.
+    VirtualRegister bitsInGeneral(Writer const& writer, FloatWidth width, VirtualRegister a)
+    {
+        auto const bits = writer.general();
+        writer.emit(pick(width, Mnemonic::MovdRX, Mnemonic::MovqRX), { writer.def(bits), writer.use(a) });
+        return bits;
+    }
+
+    /// A float of the bits in General @p bits, in a new Float register.
+    VirtualRegister bitsInFloat(Writer const& writer, FloatWidth width, VirtualRegister bits)
+    {
+        auto const value = writer.vector();
+        writer.emit(pick(width, Mnemonic::MovdXR, Mnemonic::MovqXR), { writer.def(value), writer.use(bits) });
+        return value;
+    }
+
+    /// ucomiss/ucomisd @p a, @p b.
+    void compareFloats(Writer const& writer, FloatWidth width, VirtualRegister a, VirtualRegister b)
+    {
+        writer.emit(pick(width, Mnemonic::UcomissRR, Mnemonic::UcomisdRR), { writer.use(a), writer.use(b) });
+    }
+
+    /// cmovcc @p into, @p from at @p width: @p into becomes @p from where @p condition holds.
+    void conditionalMove(Writer const& writer,
+                         IntegerWidth width,
+                         ConditionCode condition,
+                         VirtualRegister into,
+                         VirtualRegister from)
+    {
+        writer.emit(pick(width, Mnemonic::Cmovcc32RR, Mnemonic::Cmovcc64RR),
+                    { conditionOperand(condition), writer.useDef(into), writer.use(from) });
+    }
+
+    /// cmovcc @p into, 0 at 64 bits: @p into becomes 0 where @p condition holds, the 0 read from the
+    /// function's constant (Writer::clampZero()). A Spectre clamp's select.
+    void clampToZero(Writer const& writer, ConditionCode condition, VirtualRegister into)
+    {
+        writer.emit(
+            Mnemonic::Cmovcc64RM,
+            { conditionOperand(condition), writer.useDef(into), MachineOperand { writer.clampZero() } });
+    }
+
+    /// A branch to a trap site of @p code on @p condition.
+    void trapIf(Writer const& writer, ConditionCode condition, TrapCode code)
+    {
+        writer.emitTrap(
+            Pseudo::TrapIf,
+            { conditionOperand(condition), immediate(static_cast<int64_t>(std::to_underlying(code))) });
+    }
+
+    /// @p target += @p value at 64 bits: an imm32 add, or mov imm64 and add.
+    void addConstant(Writer const& writer, VirtualRegister target, uint64_t value)
+    {
+        if (value <= Int32Maximum)
+        {
+            writer.emit(Mnemonic::Add64RI, { writer.useDef(target), immediate(static_cast<int64_t>(value)) });
+            return;
+        }
+        auto const constant = materializeInteger(writer, IntegerWidth::Bits64, value);
+        writer.emit(Mnemonic::Add64RR, { writer.useDef(target), writer.use(constant) });
+    }
+
+    /// @p base + @p index + @p offset in a new register: one lea when the offset fits a displacement, else
+    /// mov, add and an imm64 add.
+    VirtualRegister effectiveAddress(Writer const& writer,
+                                     VirtualRegister base,
+                                     std::optional<VirtualRegister> index,
+                                     uint64_t offset)
+    {
+        auto const address = writer.general();
+        if (offset <= Int32Maximum)
+        {
+            auto const operand = index ? writer.indexed(base, *index, 1, static_cast<int64_t>(offset))
+                                       : writer.at(base, static_cast<int64_t>(offset));
+            writer.emit(Mnemonic::Lea64RM, { writer.def(address), operand });
+            return address;
+        }
+        writer.emit(Mnemonic::Mov64RR, { writer.def(address), writer.use(base) });
+        if (index)
+            writer.emit(Mnemonic::Add64RR, { writer.useDef(address), writer.use(*index) });
+        addConstant(writer, address, offset);
+        return address;
+    }
+} // namespace
+
+// --- Writer -----------------------------------------------------------------------------------------------
+
+Type typeOf(binary::ValueType const& type) noexcept
+{
+    switch (type.kind)
+    {
+        case binary::ValueKind::I32: return Type::I32;
+        case binary::ValueKind::I64: return Type::I64;
+        case binary::ValueKind::F32: return Type::F32;
+        case binary::ValueKind::F64: return Type::F64;
+        case binary::ValueKind::Ref: return Type::Ref;
+        case binary::ValueKind::V128: break; // uncovered(simd-value-type)
+    }
+    ISOLINE_INVARIANT(false); // uncovered(simd-value-type)
+    return Type::I64;         // uncovered(simd-value-type)
+}
+
+VirtualRegister Writer::general() const
+{
+    return _function->createVirtualRegister(RegisterClass::General);
+}
+
+VirtualRegister Writer::vector() const
+{
+    return _function->createVirtualRegister(RegisterClass::Float);
+}
+
+VirtualRegister Writer::create(RegisterClass registerClass) const
+{
+    return _function->createVirtualRegister(registerClass);
+}
+
+MachineOperand Writer::use(VirtualRegister reg) const
+{
+    return RegisterOperand { .name = _function->name(reg), .role = OperandRole::Use };
+}
+
+MachineOperand Writer::def(VirtualRegister reg) const
+{
+    return RegisterOperand { .name = _function->name(reg), .role = OperandRole::Def };
+}
+
+MachineOperand Writer::useDef(VirtualRegister reg) const
+{
+    return RegisterOperand { .name = _function->name(reg), .role = OperandRole::UseDef };
+}
+
+MachineOperand Writer::early(VirtualRegister reg) const
+{
+    return RegisterOperand { .name = _function->name(reg), .role = OperandRole::Early };
+}
+
+MachineOperand Writer::at(VirtualRegister base, int64_t displacement) const
+{
+    return machine::MemoryOperand { .base = _function->name(base), .displacement = displacement };
+}
+
+MachineOperand Writer::indexed(VirtualRegister base,
+                               VirtualRegister index,
+                               uint8_t scale,
+                               int64_t displacement) const
+{
+    return machine::MemoryOperand { .base = _function->name(base),
+                                    .index = _function->name(index),
+                                    .scale = scale,
+                                    .displacement = displacement };
+}
+
+void RecentZeroExtensions::wrote(VirtualRegister reg, HighHalf high) noexcept
+{
+    for (auto& entry: _copies)
+        if (entry && (entry->source == reg || entry->copy == reg))
+            entry.reset();
+    auto const known = std::ranges::find(_zero, std::optional { reg });
+    if (high == HighHalf::Zero)
+    {
+        if (known != _zero.end())
+            return;
+        _zero[_next] = reg;
+        _next = (_next + 1) % Capacity;
+    }
+    else if (known != _zero.end())
+        known->reset();
+}
+
+void RecentZeroExtensions::copied(VirtualRegister source, VirtualRegister copy) noexcept
+{
+    _copies[_nextCopy] = Copy { .source = source, .copy = copy };
+    _nextCopy = (_nextCopy + 1) % Capacity;
+}
+
+std::optional<VirtualRegister> RecentZeroExtensions::copyOf(VirtualRegister source) const noexcept
+{
+    for (auto const& entry: _copies)
+        if (entry && entry->source == source)
+            return entry->copy;
+    return std::nullopt;
+}
+
+HighHalf RecentZeroExtensions::highHalfOf(VirtualRegister reg) const noexcept
+{
+    return std::ranges::contains(_zero, std::optional { reg }) ? HighHalf::Zero : HighHalf::Unknown;
+}
+
+void RecentZeroExtensions::clear() noexcept
+{
+    _zero.fill(std::nullopt);
+    _next = 0;
+    _copies.fill(std::nullopt);
+    _nextCopy = 0;
+}
+
+void Writer::noteWrites(std::span<MachineOperand const> operands, std::span<OperandSlot const> slots) const
+{
+    for (auto const [position, operand]: core::views::enumerate(operands))
+    {
+        auto const* reg = std::get_if<machine::RegisterOperand>(&operand);
+        if (reg == nullptr || reg->role == machine::OperandRole::Use
+            || reg->name.kind != machine::RegisterKind::Virtual)
+            continue;
+        auto const index = static_cast<std::size_t>(position);
+        auto const zeroExtends = index < slots.size() && slots[index].kind == OperandKind::General32;
+        _highHalves.wrote(reg->name.virtualRegister(), zeroExtends ? HighHalf::Zero : HighHalf::Unknown);
+    }
+}
+
+std::optional<Mnemonic> wholeCopyOf(Mnemonic mnemonic) noexcept
+{
+    auto const widening = std::ranges::find(WideningCopies, mnemonic, &WideningCopy::narrow);
+    return widening != WideningCopies.end() ? std::optional { widening->whole } : std::nullopt;
+}
+
+namespace
+{
+    /// The virtual register @p operand reads, if it is one.
+    [[nodiscard]] std::optional<VirtualRegister> virtualUseOf(MachineOperand const& operand) noexcept
+    {
+        if (!std::holds_alternative<machine::RegisterOperand>(operand))
+            return std::nullopt; // uncovered(widened-copy-of-a-non-register)
+        auto const& reg = std::get<machine::RegisterOperand>(operand);
+        if (reg.role != machine::OperandRole::Use || reg.name.kind != machine::RegisterKind::Virtual)
+            return std::nullopt;
+        return reg.name.virtualRegister();
+    }
+} // namespace
+
+void Writer::emit(Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) const
+{
+    Require(operands.size() == constraintsOf(mnemonic).size());
+    auto const written = std::span { operands.begin(), operands.size() };
+    // A zero-extending copy of a register whose high half is Zero copies it whole, and keeps it Zero.
+    auto const whole = wholeCopyOf(mnemonic);
+    auto const source = whole ? virtualUseOf(written[1]) : std::nullopt;
+    if (source && highHalfOf(*source) == HighHalf::Zero)
+    {
+        std::ignore = _function->append(_block, opcodeOf(*whole), written);
+        noteWrites(written, encodingRow(mnemonic).slots);
+        return;
+    }
+    std::ignore = _function->append(_block, opcodeOf(mnemonic), written);
+    noteWrites(written, encodingRow(mnemonic).slots);
+}
+
+uint32_t Writer::append(Pseudo pseudo, std::span<MachineOperand const> operands) const
+{
+    auto const index = _function->append(_block, opcodeOf(pseudo), operands);
+    noteWrites(operands, {});
+    return index;
+}
+
+void Writer::emit(Pseudo pseudo, std::span<MachineOperand const> operands) const
+{
+    std::ignore = append(pseudo, operands);
+}
+
+void Writer::emit(Pseudo pseudo, std::initializer_list<MachineOperand> operands) const
+{
+    emit(pseudo, std::span { operands.begin(), operands.size() });
+}
+
+VirtualRegister Writer::boundLess(VirtualRegister bound, uint64_t size) const
+{
+    auto const found = std::ranges::find_if(_boundsLess, [&](std::optional<BoundLess> const& entry) {
+        return entry && entry->bound == bound && entry->size == size;
+    });
+    if (found != _boundsLess.end())
+        return (*found)->reg;
+    // An access is at most 8 bytes wide (16 with SIMD): its size is a displacement.
+    Require(size <= Int32Maximum);
+    auto const reg = general();
+    emit(Mnemonic::Lea64RM, { def(reg), at(bound, -static_cast<int64_t>(size)) });
+    _boundsLess[_nextBoundLess] = BoundLess { .bound = bound, .size = size, .reg = reg };
+    _nextBoundLess = (_nextBoundLess + 1) % BoundsLessCapacity;
+    return reg;
+}
+
+machine::ConstantOperand Writer::clampZero() const
+{
+    if (!_clampZero)
+        _clampZero = _function->addConstant(0);
+    return *_clampZero;
+}
+
+void Writer::emitTrap(Pseudo pseudo, std::initializer_list<MachineOperand> operands) const
+{
+    Require(pseudo == Pseudo::Trap || pseudo == Pseudo::TrapIf || pseudo == Pseudo::TrapIfSubject);
+    if (!_trapCountdown)
+    {
+        emit(pseudo, operands);
+        return;
+    }
+    auto withCountdown = std::array<MachineOperand, 4> {};
+    Require(operands.size() < withCountdown.size());
+    std::ranges::copy(operands, withCountdown.begin());
+    withCountdown[operands.size()] = use(*_trapCountdown);
+    emit(pseudo, std::span { withCountdown }.first(operands.size() + 1));
+}
+
+// --- Selection-time sequences -----------------------------------------------------------------------------
+
+VirtualRegister materializeInteger(Writer const& writer, IntegerWidth width, uint64_t value)
+{
+    auto const reg = writer.general();
+    if (width == IntegerWidth::Bits32 || value <= std::numeric_limits<uint32_t>::max())
+        writer.emit(Mnemonic::Mov32RI,
+                    { writer.def(reg),
+                      immediate(static_cast<int64_t>(value & std::numeric_limits<uint32_t>::max())) });
+    else if (auto const signedValue = static_cast<int64_t>(value);
+             signedValue >= std::numeric_limits<int32_t>::min() && signedValue < 0)
+        writer.emit(Mnemonic::Mov64RI32, { writer.def(reg), immediate(signedValue) });
+    else
+        writer.emit(Mnemonic::Mov64RI, { writer.def(reg), immediate(static_cast<int64_t>(value)) });
+    return reg;
+}
+
+VirtualRegister materializeFloat(Writer const& writer, FloatWidth width, uint64_t bits)
+{
+    return bitsInFloat(writer, width, materializeInteger(writer, bitsOf(width), bits));
+}
+
+namespace
+{
+    /// floatMin() and floatMax(): @p minMax both ways, combined by @p combine, a + b on unordered.
+    VirtualRegister minOrMax(Writer const& writer,
+                             FloatWidth width,
+                             Mnemonic minMax,
+                             Mnemonic combine,
+                             VirtualRegister a,
+                             VirtualRegister b)
+    {
+        auto const first = copyFloat(writer, a);
+        writer.emit(minMax, { writer.useDef(first), writer.use(b) });
+        auto const second = copyFloat(writer, b);
+        writer.emit(minMax, { writer.useDef(second), writer.use(a) });
+        writer.emit(combine, { writer.useDef(first), writer.use(second) });
+        auto const sum = copyFloat(writer, a);
+        writer.emit(pick(width, Mnemonic::AddssRR, Mnemonic::AddsdRR), { writer.useDef(sum), writer.use(b) });
+        auto const result = bitsInGeneral(writer, width, first);
+        auto const nan = bitsInGeneral(writer, width, sum);
+        compareFloats(writer, width, a, b);
+        conditionalMove(writer, bitsOf(width), ConditionCode::Parity, result, nan);
+        return bitsInFloat(writer, width, result);
+    }
+} // namespace
+
+VirtualRegister floatMin(Writer const& writer, FloatWidth width, VirtualRegister a, VirtualRegister b)
+{
+    return minOrMax(writer, width, pick(width, Mnemonic::MinssRR, Mnemonic::MinsdRR), Mnemonic::OrpsRR, a, b);
+}
+
+VirtualRegister floatMax(Writer const& writer, FloatWidth width, VirtualRegister a, VirtualRegister b)
+{
+    return minOrMax(
+        writer, width, pick(width, Mnemonic::MaxssRR, Mnemonic::MaxsdRR), Mnemonic::AndpsRR, a, b);
+}
+
+VirtualRegister floatSign(Writer const& writer,
+                          FloatWidth width,
+                          SignOperation operation,
+                          VirtualRegister a,
+                          std::optional<VirtualRegister> b)
+{
+    auto const bits = bitsInGeneral(writer, width, a);
+    // The magnitude: and 0x7fffffff, or for 64 bits a shift out and back of the sign.
+    auto const clearSign = [&](VirtualRegister reg) {
+        if (width == FloatWidth::Single)
+            writer.emit(Mnemonic::And32RI, { writer.useDef(reg), immediate(0x7fff'ffff) });
+        else
+        {
+            writer.emit(Mnemonic::Shl64RI8, { writer.useDef(reg), immediate(1) });
+            writer.emit(Mnemonic::Shr64RI8, { writer.useDef(reg), immediate(1) });
+        }
+    };
+    switch (operation)
+    {
+        case SignOperation::Abs: clearSign(bits); break;
+        case SignOperation::Neg:
+            if (width == FloatWidth::Single)
+                writer.emit(Mnemonic::Xor32RI, { writer.useDef(bits), immediate(0x8000'0000) });
+            else
+            {
+                auto const sign = materializeInteger(writer, IntegerWidth::Bits64, uint64_t { 1 } << 63U);
+                writer.emit(Mnemonic::Xor64RR, { writer.useDef(bits), writer.use(sign) });
+            }
+            break;
+        case SignOperation::Copysign: {
+            Require(b.has_value());
+            auto const sign = bitsInGeneral(writer, width, *b);
+            clearSign(bits);
+            if (width == FloatWidth::Single)
+            {
+                writer.emit(Mnemonic::And32RI, { writer.useDef(sign), immediate(0x8000'0000) });
+                writer.emit(Mnemonic::Or32RR, { writer.useDef(bits), writer.use(sign) });
+            }
+            else
+            {
+                writer.emit(Mnemonic::Shr64RI8, { writer.useDef(sign), immediate(63) });
+                writer.emit(Mnemonic::Shl64RI8, { writer.useDef(sign), immediate(63) });
+                writer.emit(Mnemonic::Or64RR, { writer.useDef(bits), writer.use(sign) });
+            }
+        }
+        break;
+    }
+    return bitsInFloat(writer, width, bits);
+}
+
+VirtualRegister nearestSse41(Writer const& writer, FloatWidth width, RoundingMode mode, VirtualRegister a)
+{
+    auto const result = writer.vector();
+    writer.emit(pick(width, Mnemonic::RoundssRRI, Mnemonic::RoundsdRRI),
+                { writer.def(result), writer.use(a), immediate(std::to_underlying(mode)) });
+    return result;
+}
+
+VirtualRegister nearestBaseline(Writer const& writer,
+                                CallConventions const& conventions,
+                                FloatWidth width,
+                                FloatRoundOperation operation,
+                                VirtualRegister a)
+{
+    auto const bits = bitsInGeneral(writer, width, a);
+    auto const selected = materializeInteger(writer, IntegerWidth::Bits32, std::to_underlying(operation));
+    auto const operands = std::to_array({ selected, bits });
+    auto const rounded = callStub(writer, conventions, RuntimeStub::FloatRound, operands);
+    return bitsInFloat(writer, width, rounded);
+}
+
+namespace
+{
+    /// The bound a truncation's value must stay below: 2^31, 2^63, 2^32 or 2^64.
+    [[nodiscard]] double upperBoundOf(TruncationRow const& row) noexcept
+    {
+        auto const bits = row.result == IntegerWidth::Bits32 ? 32 : 64;
+        auto const exponent = row.signedness == Signedness::Signed ? bits - 1 : bits;
+        return std::ldexp(1.0, exponent);
+    }
+
+    /// The bound a trapping truncation's value must stay above, and the condition of the trap at it: below
+    /// −2^31 (single) or at or below −2^31 − 1 (double) for a signed 32-bit result, below −2^63 for a signed
+    /// 64-bit one, at or below −1 for an unsigned one.
+    [[nodiscard]] std::pair<double, ConditionCode> lowerBoundOf(TruncationRow const& row) noexcept
+    {
+        if (row.signedness == Signedness::Unsigned)
+            return { -1.0, ConditionCode::BelowOrEqual };
+        if (row.result == IntegerWidth::Bits64)
+            return { -std::ldexp(1.0, 63), ConditionCode::Below };
+        if (row.source == FloatWidth::Double)
+            return { -std::ldexp(1.0, 31) - 1.0, ConditionCode::BelowOrEqual };
+        return { -std::ldexp(1.0, 31), ConditionCode::Below };
+    }
+
+    /// cvttss2si/cvttsd2si of @p a at @p width.
+    VirtualRegister convertTruncating(Writer const& writer,
+                                      FloatWidth source,
+                                      IntegerWidth width,
+                                      VirtualRegister a)
+    {
+        auto const result = writer.general();
+        auto const mnemonic = source == FloatWidth::Single
+                                  ? pick(width, Mnemonic::Cvttss2si32, Mnemonic::Cvttss2si64)
+                                  : pick(width, Mnemonic::Cvttsd2si32, Mnemonic::Cvttsd2si64);
+        writer.emit(mnemonic, { writer.def(result), writer.use(a) });
+        return result;
+    }
+
+    /// The conversion of a value in range: signed directly; an unsigned 32-bit one as a signed 64-bit one;
+    /// an unsigned 64-bit one directly below 2^63, else of a − 2^63 with the sign bit flipped back.
+    VirtualRegister convertInRange(Writer const& writer, TruncationRow const& row, VirtualRegister a)
+    {
+        if (row.signedness == Signedness::Signed)
+            return convertTruncating(writer, row.source, row.result, a);
+        if (row.result == IntegerWidth::Bits32)
+            return convertTruncating(writer, row.source, IntegerWidth::Bits64, a);
+        auto const half = materializeFloat(writer, row.source, floatBits(row.source, std::ldexp(1.0, 63)));
+        auto const low = convertTruncating(writer, row.source, IntegerWidth::Bits64, a);
+        auto const reduced = copyFloat(writer, a);
+        writer.emit(pick(row.source, Mnemonic::SubssRR, Mnemonic::SubsdRR),
+                    { writer.useDef(reduced), writer.use(half) });
+        auto const high = convertTruncating(writer, row.source, IntegerWidth::Bits64, reduced);
+        auto const sign = materializeInteger(writer, IntegerWidth::Bits64, uint64_t { 1 } << 63U);
+        writer.emit(Mnemonic::Xor64RR, { writer.useDef(high), writer.use(sign) });
+        compareFloats(writer, row.source, a, half);
+        conditionalMove(writer, IntegerWidth::Bits64, ConditionCode::AboveOrEqual, low, high);
+        return low;
+    }
+} // namespace
+
+VirtualRegister truncateChecked(Writer const& writer, TruncationRow const& row, VirtualRegister a)
+{
+    Require(row.saturation == Saturation::Traps);
+    compareFloats(writer, row.source, a, a);
+    trapIf(writer, ConditionCode::Parity, TrapCode::InvalidConversionToInteger);
+    auto const upper = materializeFloat(writer, row.source, floatBits(row.source, upperBoundOf(row)));
+    compareFloats(writer, row.source, a, upper);
+    trapIf(writer, ConditionCode::AboveOrEqual, TrapCode::IntegerOverflow);
+    auto const [lowerBound, below] = lowerBoundOf(row);
+    auto const lower = materializeFloat(writer, row.source, floatBits(row.source, lowerBound));
+    compareFloats(writer, row.source, a, lower);
+    trapIf(writer, below, TrapCode::IntegerOverflow);
+    return convertInRange(writer, row, a);
+}
+
+VirtualRegister truncateSaturating(Writer const& writer, TruncationRow const& row, VirtualRegister a)
+{
+    Require(row.saturation == Saturation::Saturates);
+    auto const result = convertInRange(writer, row, a);
+    auto const upper = materializeFloat(writer, row.source, floatBits(row.source, upperBoundOf(row)));
+    if (row.signedness == Signedness::Signed)
+    {
+        // Past the top: the largest value; NaN: 0 (cvtt gave the smallest, right for the bottom).
+        auto const largest = materializeInteger(
+            writer, row.result, row.result == IntegerWidth::Bits32 ? 0x7fff'ffffU : 0x7fff'ffff'ffff'ffffU);
+        auto const zero = materializeInteger(writer, row.result, 0);
+        compareFloats(writer, row.source, a, upper);
+        conditionalMove(writer, row.result, ConditionCode::AboveOrEqual, result, largest);
+        compareFloats(writer, row.source, a, a);
+        conditionalMove(writer, row.result, ConditionCode::Parity, result, zero);
+        return result;
+    }
+    // Past the top: all ones of the width; below 0 or NaN (CF set by both): 0.
+    auto const largest = row.result == IntegerWidth::Bits32
+                             ? materializeInteger(writer, IntegerWidth::Bits32, 0xffff'ffffU)
+                             : materializeInteger(writer, IntegerWidth::Bits64, ~uint64_t { 0 });
+    auto const zero = materializeInteger(writer, IntegerWidth::Bits64, 0);
+    auto const floatZero = materializeFloat(writer, row.source, 0);
+    compareFloats(writer, row.source, a, upper);
+    conditionalMove(writer, IntegerWidth::Bits64, ConditionCode::AboveOrEqual, result, largest);
+    compareFloats(writer, row.source, a, floatZero);
+    conditionalMove(writer, IntegerWidth::Bits64, ConditionCode::Below, result, zero);
+    return result;
+}
+
+VirtualRegister truncToI32Checked(Writer const& writer,
+                                  FloatWidth source,
+                                  Signedness signedness,
+                                  VirtualRegister a)
+{
+    return truncateChecked(writer,
+                           TruncationRow { .operation = intermediate::Operation::Removed,
+                                           .source = source,
+                                           .result = IntegerWidth::Bits32,
+                                           .signedness = signedness,
+                                           .saturation = Saturation::Traps },
+                           a);
+}
+
+VirtualRegister truncSatF64ToU64(Writer const& writer, VirtualRegister a)
+{
+    auto const row = truncationOf(intermediate::Operation::I64TruncSatF64U);
+    Require(row.has_value());
+    return truncateSaturating(writer, *row, a);
+}
+
+VirtualRegister convertU32(Writer const& writer, FloatWidth width, VirtualRegister a)
+{
+    auto const extended = zeroExtended(writer, a);
+    auto const result = writer.vector();
+    writer.emit(pick(width, Mnemonic::Cvtsi2ss64, Mnemonic::Cvtsi2sd64),
+                { writer.def(result), writer.use(extended) });
+    return result;
+}
+
+namespace
+{
+    /// convertU64ToF32() and convertU64ToF64().
+    VirtualRegister convertU64(Writer const& writer, FloatWidth width, VirtualRegister a)
+    {
+        auto const convert = pick(width, Mnemonic::Cvtsi2ss64, Mnemonic::Cvtsi2sd64);
+        auto const half = copyInteger(writer, IntegerWidth::Bits64, a);
+        writer.emit(Mnemonic::Shr64RI8, { writer.useDef(half), immediate(1) });
+        auto const lowest = copyInteger(writer, IntegerWidth::Bits64, a);
+        writer.emit(Mnemonic::And64RI8, { writer.useDef(lowest), immediate(1) });
+        writer.emit(Mnemonic::Or64RR, { writer.useDef(half), writer.use(lowest) });
+        auto const doubled = writer.vector();
+        writer.emit(convert, { writer.def(doubled), writer.use(half) });
+        writer.emit(pick(width, Mnemonic::AddssRR, Mnemonic::AddsdRR),
+                    { writer.useDef(doubled), writer.use(doubled) });
+        auto const direct = writer.vector();
+        writer.emit(convert, { writer.def(direct), writer.use(a) });
+        auto const large = bitsInGeneral(writer, width, doubled);
+        auto const result = bitsInGeneral(writer, width, direct);
+        writer.emit(Mnemonic::Test64RR, { writer.use(a), writer.use(a) });
+        conditionalMove(writer, bitsOf(width), ConditionCode::Sign, result, large);
+        return bitsInFloat(writer, width, result);
+    }
+} // namespace
+
+VirtualRegister convertU64ToF32(Writer const& writer, VirtualRegister a)
+{
+    return convertU64(writer, FloatWidth::Single, a);
+}
+
+VirtualRegister convertU64ToF64(Writer const& writer, VirtualRegister a)
+{
+    return convertU64(writer, FloatWidth::Double, a);
+}
+
+VirtualRegister popcntBaseline(Writer const& writer, IntegerWidth width, VirtualRegister a)
+{
+    // x - ((x >> 1) & 0x55..), then pairs into nibbles, nibbles into bytes, and the bytes summed by a
+    // multiply.
+    auto const masked = [&](VirtualRegister reg, uint64_t mask) {
+        if (width == IntegerWidth::Bits32)
+            writer.emit(Mnemonic::And32RI,
+                        { writer.useDef(reg), immediate(static_cast<int64_t>(mask & 0xffff'ffffU)) });
+        else
+        {
+            auto const constant = materializeInteger(writer, width, mask);
+            writer.emit(Mnemonic::And64RR, { writer.useDef(reg), writer.use(constant) });
+        }
+    };
+    auto const shiftRight = pick(width, Mnemonic::Shr32RI8, Mnemonic::Shr64RI8);
+    auto const pairs = copyInteger(writer, width, a);
+    writer.emit(shiftRight, { writer.useDef(pairs), immediate(1) });
+    masked(pairs, 0x5555'5555'5555'5555U);
+    auto const value = copyInteger(writer, width, a);
+    writer.emit(pick(width, Mnemonic::Sub32RR, Mnemonic::Sub64RR),
+                { writer.useDef(value), writer.use(pairs) });
+    auto const nibbles = copyInteger(writer, width, value);
+    writer.emit(shiftRight, { writer.useDef(nibbles), immediate(2) });
+    masked(nibbles, 0x3333'3333'3333'3333U);
+    masked(value, 0x3333'3333'3333'3333U);
+    auto const add = pick(width, Mnemonic::Add32RR, Mnemonic::Add64RR);
+    writer.emit(add, { writer.useDef(value), writer.use(nibbles) });
+    auto const bytes = copyInteger(writer, width, value);
+    writer.emit(shiftRight, { writer.useDef(bytes), immediate(4) });
+    writer.emit(add, { writer.useDef(value), writer.use(bytes) });
+    masked(value, 0x0f0f'0f0f'0f0f'0f0fU);
+    auto const result = writer.general();
+    if (width == IntegerWidth::Bits32)
+        writer.emit(Mnemonic::Imul32RRI, { writer.def(result), writer.use(value), immediate(0x0101'0101) });
+    else
+    {
+        auto const ones = materializeInteger(writer, width, 0x0101'0101'0101'0101U);
+        writer.emit(Mnemonic::Mov64RR, { writer.def(result), writer.use(value) });
+        writer.emit(Mnemonic::Imul64RR, { writer.useDef(result), writer.use(ones) });
+    }
+    writer.emit(shiftRight, { writer.useDef(result), immediate(width == IntegerWidth::Bits32 ? 24 : 56) });
+    return result;
+}
+
+VirtualRegister clzBaseline(Writer const& writer, IntegerWidth width, VirtualRegister a)
+{
+    auto const bits = width == IntegerWidth::Bits32 ? 32U : 64U;
+    auto const zeroCase = materializeInteger(writer, width, (2 * bits) - 1);
+    auto const result = writer.general();
+    writer.emit(pick(width, Mnemonic::Bsr32RR, Mnemonic::Bsr64RR), { writer.def(result), writer.use(a) });
+    conditionalMove(writer, width, ConditionCode::Equal, result, zeroCase);
+    writer.emit(pick(width, Mnemonic::Xor32RI8, Mnemonic::Xor64RI8),
+                { writer.useDef(result), immediate(static_cast<int64_t>(bits - 1)) });
+    return result;
+}
+
+VirtualRegister ctzBaseline(Writer const& writer, IntegerWidth width, VirtualRegister a)
+{
+    auto const zeroCase = materializeInteger(writer, width, width == IntegerWidth::Bits32 ? 32U : 64U);
+    auto const result = writer.general();
+    writer.emit(pick(width, Mnemonic::Bsf32RR, Mnemonic::Bsf64RR), { writer.def(result), writer.use(a) });
+    conditionalMove(writer, width, ConditionCode::Equal, result, zeroCase);
+    return result;
+}
+
+namespace
+{
+    /// test divisor, divisor; trap IntegerDivideByZero on zero.
+    void trapOnZeroDivisor(Writer const& writer, IntegerWidth width, VirtualRegister divisor)
+    {
+        writer.emit(pick(width, Mnemonic::Test32RR, Mnemonic::Test64RR),
+                    { writer.use(divisor), writer.use(divisor) });
+        trapIf(writer, ConditionCode::Equal, TrapCode::IntegerDivideByZero);
+    }
+
+    /// The signed division of @p a by @p divisor: rax ← a, rdx ← its sign (cdq, cqo), idiv.
+    /// @return {quotient, remainder}.
+    std::pair<VirtualRegister, VirtualRegister> divide(Writer const& writer,
+                                                       IntegerWidth width,
+                                                       VirtualRegister a,
+                                                       VirtualRegister divisor)
+    {
+        auto const quotient = copyInteger(writer, width, a);
+        auto const remainder = writer.general();
+        writer.emit(pick(width, Mnemonic::Cdq, Mnemonic::Cqo),
+                    { writer.use(quotient), writer.def(remainder) });
+        writer.emit(pick(width, Mnemonic::Idiv32R, Mnemonic::Idiv64R),
+                    { writer.use(divisor), writer.useDef(quotient), writer.useDef(remainder) });
+        return { quotient, remainder };
+    }
+} // namespace
+
+VirtualRegister divSigned(Writer const& writer, IntegerWidth width, VirtualRegister a, VirtualRegister b)
+{
+    trapOnZeroDivisor(writer, width, b);
+    // (a ^ MIN) | (b + 1) is zero exactly for MIN / −1, whose quotient overflows.
+    auto const isMinimum = copyInteger(writer, width, a);
+    if (width == IntegerWidth::Bits32)
+        writer.emit(Mnemonic::Xor32RI, { writer.useDef(isMinimum), immediate(0x8000'0000) });
+    else
+    {
+        auto const minimum = materializeInteger(writer, width, uint64_t { 1 } << 63U);
+        writer.emit(Mnemonic::Xor64RR, { writer.useDef(isMinimum), writer.use(minimum) });
+    }
+    auto const isMinusOne = copyInteger(writer, width, b);
+    writer.emit(pick(width, Mnemonic::Add32RI8, Mnemonic::Add64RI8),
+                { writer.useDef(isMinusOne), immediate(1) });
+    writer.emit(pick(width, Mnemonic::Or32RR, Mnemonic::Or64RR),
+                { writer.useDef(isMinimum), writer.use(isMinusOne) });
+    trapIf(writer, ConditionCode::Equal, TrapCode::IntegerOverflow);
+    return divide(writer, width, a, b).first;
+}
+
+VirtualRegister remSigned(Writer const& writer, IntegerWidth width, VirtualRegister a, VirtualRegister b)
+{
+    trapOnZeroDivisor(writer, width, b);
+    auto const divisor = copyInteger(writer, width, b);
+    auto const one = materializeInteger(writer, width, 1);
+    writer.emit(pick(width, Mnemonic::Cmp32RI8, Mnemonic::Cmp64RI8), { writer.use(b), immediate(-1) });
+    conditionalMove(writer, width, ConditionCode::Equal, divisor, one);
+    return divide(writer, width, a, divisor).second;
+}
+
+VirtualRegister divideUnsigned(
+    Writer const& writer, IntegerWidth width, DivisionResult result, VirtualRegister a, VirtualRegister b)
+{
+    trapOnZeroDivisor(writer, width, b);
+    auto const quotient = copyInteger(writer, width, a);
+    auto const remainder = materializeInteger(writer, IntegerWidth::Bits32, 0);
+    writer.emit(pick(width, Mnemonic::Div32R, Mnemonic::Div64R),
+                { writer.use(b), writer.useDef(quotient), writer.useDef(remainder) });
+    return result == DivisionResult::Quotient ? quotient : remainder;
+}
+
+namespace
+{
+    /// The 32-bit immediate field holding the 32-bit @p value, sign-extended as the encoder reads it.
+    [[nodiscard]] constexpr int64_t immediate32(uint32_t value) noexcept
+    {
+        return static_cast<int64_t>(static_cast<int32_t>(value));
+    }
+
+    /// @p dividend (zero-extended) times @p multiplier in a new 64-bit register: imul by an immediate when it
+    /// fits a sign-extended one, by the multiplier in a register otherwise.
+    VirtualRegister multiplyWide(Writer const& writer, VirtualRegister dividend, uint32_t multiplier)
+    {
+        if (multiplier <= static_cast<uint32_t>(std::numeric_limits<int32_t>::max()))
+        {
+            auto const product = writer.general();
+            writer.emit(Mnemonic::Imul64RRI,
+                        { writer.def(product), writer.use(dividend), immediate(immediate32(multiplier)) });
+            return product;
+        }
+        auto const factor = materializeInteger(writer, IntegerWidth::Bits32, multiplier);
+        auto const product = copyInteger(writer, IntegerWidth::Bits64, dividend);
+        writer.emit(Mnemonic::Imul64RR, { writer.useDef(product), writer.use(factor) });
+        return product;
+    }
+} // namespace
+
+VirtualRegister divideUnsignedByConstant(Writer const& writer,
+                                         machine::UnsignedDivision32 const& plan,
+                                         DivisionResult result,
+                                         VirtualRegister a)
+{
+    using machine::UnsignedDivisionKind;
+    if (plan.kind == UnsignedDivisionKind::Shift)
+    {
+        // A 32-bit and or shr zero-extends its result, whatever the high half it reads.
+        auto const dividend = copyInteger(writer, IntegerWidth::Bits64, a);
+        if (result == DivisionResult::Remainder)
+            writer.emit(Mnemonic::And32RI,
+                        { writer.useDef(dividend), immediate(immediate32(plan.divisor - 1)) });
+        else if (plan.shift != 0)
+            writer.emit(Mnemonic::Shr32RI8, { writer.useDef(dividend), immediate(plan.shift) });
+        return dividend;
+    }
+    // The 64-bit multiply and add read the dividend whole: a itself when the block last wrote it with a
+    // 32-bit form, a zero-extending copy otherwise.
+    auto const dividend = zeroExtended(writer, a);
+    auto const quotient = multiplyWide(writer, dividend, plan.multiplier);
+    if (plan.kind == UnsignedDivisionKind::MultiplyAdd)
+    {
+        writer.emit(Mnemonic::Shr64RI8, { writer.useDef(quotient), immediate(32) });
+        writer.emit(Mnemonic::Add64RR, { writer.useDef(quotient), writer.use(dividend) });
+    }
+    writer.emit(Mnemonic::Shr64RI8, { writer.useDef(quotient), immediate(plan.shift) });
+    if (result == DivisionResult::Quotient)
+        return quotient;
+    auto const multiple = writer.general();
+    writer.emit(Mnemonic::Imul32RRI,
+                { writer.def(multiple), writer.use(quotient), immediate(immediate32(plan.divisor)) });
+    // The remainder is written over the zero-extending copy, which the write makes the block forget
+    // (RecentZeroExtensions), or over a whole-register copy of a, never a itself: that copy costs nothing
+    // where a ends there and the two share a register.
+    auto const remainder = dividend == a ? copyInteger(writer, IntegerWidth::Bits64, a) : dividend;
+    writer.emit(Mnemonic::Sub32RR, { writer.useDef(remainder), writer.use(multiple) });
+    return remainder;
+}
+
+VirtualRegister canonicalizeNan(Writer const& writer, FloatWidth width, VirtualRegister a)
+{
+    auto const bits = bitsInGeneral(writer, width, a);
+    auto const canonical = materializeInteger(
+        writer, bitsOf(width), width == FloatWidth::Single ? 0x7fc0'0000U : 0x7ff8'0000'0000'0000U);
+    compareFloats(writer, width, a, a);
+    conditionalMove(writer, bitsOf(width), ConditionCode::Parity, bits, canonical);
+    return bitsInFloat(writer, width, bits);
+}
+
+MachineOperand addressOperand(Writer const& writer, GuardedAddress const& address)
+{
+    return address.index ? writer.indexed(address.base, *address.index, 1, address.displacement)
+                         : writer.at(address.base, address.displacement);
+}
+
+VirtualRegister pointerOf(Writer const& writer, GuardedAddress const& address)
+{
+    if (!address.index && address.displacement == 0)
+        return address.base;
+    // uncovered-begin(indexed-address-read-otherwise)
+    auto const pointer = writer.general();
+    writer.emit(Mnemonic::Lea64RM, { writer.def(pointer), addressOperand(writer, address) });
+    return pointer;
+    // uncovered-end(indexed-address-read-otherwise)
+}
+
+GuardedAddress movedOn(GuardedAddress address, uint64_t delta) noexcept
+{
+    ISOLINE_INVARIANT(address.index.has_value());
+    ISOLINE_INVARIANT(delta <= Int32Maximum);
+    address.displacement += static_cast<int64_t>(delta);
+    return address;
+}
+
+namespace
+{
+    /// An index-clamped checkMemory's tail (intermediate::MemoryClamp::Index): `cmp reach, bound - size; ja
+    /// trap`, then under SpectreGuard::Enabled `cmova reach, 0`. The minimum the caller vouched for keeps
+    /// bound - size from wrapping, and a clamped reach leaves the access at the memory's base, size bytes
+    /// the minimum holds.
+    GuardedAddress clampReach(Writer const& writer, MemoryCheck const& check, VirtualRegister reach)
+    {
+        auto const limit = check.limit ? *check.limit : writer.boundLess(check.bound, check.size);
+        writer.emit(Mnemonic::Cmp64RR, { writer.use(reach), writer.use(limit) });
+        trapIf(writer, ConditionCode::Above, TrapCode::OutOfBoundsMemoryAccess);
+        if (check.spectre == SpectreGuard::Enabled)
+            clampToZero(writer, ConditionCode::Above, reach);
+        return GuardedAddress { .base = check.base, .index = reach };
+    }
+} // namespace
+
+GuardedAddress checkMemory32(Writer const& writer, MemoryCheck const& check)
+{
+    // An I32 index is its low 32 bits, zero-extended (Guards.hpp); index + offset + size < 2^34 never wraps.
+    auto const index = zeroExtended(writer, check.index);
+    if (check.clamp == intermediate::MemoryClamp::Index)
+    {
+        // Without an offset, reach is a copy of the index (clampReach's cmova writes it): a whole copy, which
+        // the allocator may coalesce and the encoder then leaves out, not a lea of the register alone.
+        auto const reach = check.offset == 0 ? copyInteger(writer, IntegerWidth::Bits64, index)
+                                             : effectiveAddress(writer, index, std::nullopt, check.offset);
+        return clampReach(writer, check, reach);
+    }
+    auto const end = effectiveAddress(writer, index, std::nullopt, check.offset + check.size);
+    auto const pointer = effectiveAddress(writer, check.base, index, check.offset);
+    writer.emit(Mnemonic::Cmp64RR, { writer.use(end), writer.use(check.bound) });
+    trapIf(writer, ConditionCode::Above, TrapCode::OutOfBoundsMemoryAccess);
+    if (check.spectre == SpectreGuard::Enabled)
+        clampToZero(writer, ConditionCode::Above, pointer);
+    return GuardedAddress { .base = pointer };
+}
+
+GuardedAddress checkMemory64(Writer const& writer, MemoryCheck const& check)
+{
+    if (check.clamp == intermediate::MemoryClamp::Index)
+    {
+        // reach = index + offset, the carry folded in as below: a wrapped reach is all ones, past every
+        // bound - size. An offset within the minimum is below 2^64, so it is never the saturated one.
+        auto const reach = copyInteger(writer, IntegerWidth::Bits64, check.index);
+        if (check.offset != 0)
+        {
+            addConstant(writer, reach, check.offset);
+            auto const allOnes = materializeInteger(writer, IntegerWidth::Bits64, ~uint64_t { 0 });
+            conditionalMove(writer, IntegerWidth::Bits64, ConditionCode::Below, reach, allOnes);
+        }
+        return clampReach(writer, check, reach);
+    }
+    auto const pointer = effectiveAddress(writer, check.base, check.index, check.offset);
+    // end = index + (offset + size), the carry folded in: a wrapped end becomes all ones, past every bound,
+    // so the one compare is the trap's condition and the select's alike (ledger carry to T13 from T6).
+    auto const end = copyInteger(writer, IntegerWidth::Bits64, check.index);
+    // An offset + size past 2^64 − 1 (which translation makes an unconditional trap) saturates: every index
+    // then carries or ends at all ones, past every bound.
+    auto const reach = intermediate::staticEndOverflows(check.offset, check.size) ? ~uint64_t { 0 }
+                                                                                  : check.offset + check.size;
+    addConstant(writer, end, reach);
+    auto const allOnes = materializeInteger(writer, IntegerWidth::Bits64, ~uint64_t { 0 });
+    conditionalMove(writer, IntegerWidth::Bits64, ConditionCode::Below, end, allOnes);
+    writer.emit(Mnemonic::Cmp64RR, { writer.use(end), writer.use(check.bound) });
+    trapIf(writer, ConditionCode::Above, TrapCode::OutOfBoundsMemoryAccess);
+    if (check.spectre == SpectreGuard::Enabled)
+        clampToZero(writer, ConditionCode::Above, pointer);
+    return GuardedAddress { .base = pointer };
+}
+
+VirtualRegister guardAddress(Writer const& writer,
+                             VirtualRegister address,
+                             uint64_t offset,
+                             SpectreGuard spectre)
+{
+    auto const moved = effectiveAddress(writer, address, std::nullopt, offset);
+    if (spectre == SpectreGuard::Enabled)
+    {
+        writer.emit(Mnemonic::Test64RR, { writer.use(address), writer.use(address) });
+        conditionalMove(writer, IntegerWidth::Bits64, ConditionCode::Equal, moved, address);
+    }
+    return moved;
+}
+
+VirtualRegister inBoundsAddress(Writer const& writer, VirtualRegister base, uint64_t offset)
+{
+    return effectiveAddress(writer, base, std::nullopt, offset);
+}
+
+namespace
+{
+    /// The guarded index of an index of @p type: an I32's low 32 bits zero-extended, an I64 as it is.
+    VirtualRegister guardedIndex(Writer const& writer, Type type, VirtualRegister index)
+    {
+        return type == Type::I32 ? zeroExtended(writer, index) : index;
+    }
+
+    /// A branch to a trap site of @p code on @p condition, naming @p subject when the code has one.
+    void trapNaming(Writer const& writer, ConditionCode condition, TrapCode code, VirtualRegister subject)
+    {
+        if (code != TrapCode::UndefinedElement && code != TrapCode::UninitializedElement)
+        {
+            trapIf(writer, condition, code);
+            return;
+        }
+        writer.emit(Pseudo::TrapIfSubject,
+                    { conditionOperand(condition),
+                      immediate(static_cast<int64_t>(std::to_underlying(code))),
+                      writer.use(subject) });
+    }
+} // namespace
+
+VirtualRegister checkTable(Writer const& writer, TableCheck const& check)
+{
+    static_assert(std::has_single_bit(RefBytes), "a table element is addressed by a shift");
+    auto const index = guardedIndex(writer, check.indexType, check.index);
+    auto const scaled = copyInteger(writer, IntegerWidth::Bits64, index);
+    writer.emit(Mnemonic::Shl64RI8, { writer.useDef(scaled), immediate(std::countr_zero(RefBytes)) });
+    auto const pointer = writer.general();
+    writer.emit(Mnemonic::Lea64RM, { writer.def(pointer), writer.indexed(check.data, scaled, 1) });
+    writer.emit(Mnemonic::Cmp64RR, { writer.use(index), writer.use(check.size) });
+    trapNaming(writer, ConditionCode::AboveOrEqual, check.code, index);
+    if (check.spectre == SpectreGuard::Enabled)
+        clampToZero(writer, ConditionCode::AboveOrEqual, pointer);
+    return pointer;
+}
+
+VirtualRegister dispatchRowOf(Writer const& writer, VirtualRegister view, VirtualRegister address)
+{
+    static_assert(std::has_single_bit(runtime::DispatchChunkRows));
+    auto const chunk = copyInteger(writer, IntegerWidth::Bits64, address);
+    writer.emit(Mnemonic::Shr64RI8,
+                { writer.useDef(chunk), immediate(std::countr_zero(runtime::DispatchChunkRows)) });
+    auto const chunks = writer.general();
+    writer.emit(Mnemonic::Mov64RM,
+                { writer.def(chunks), writer.at(view, offsetOf(DispatchViewField::Chunks)) });
+    auto const rows = writer.general();
+    writer.emit(Mnemonic::Mov64RM, { writer.def(rows), writer.indexed(chunks, chunk, 8) });
+    auto const row = copyInteger(writer, IntegerWidth::Bits64, address);
+    writer.emit(Mnemonic::And64RI, { writer.useDef(row), immediate(runtime::DispatchChunkRows - 1) });
+    auto const offset = writer.general();
+    writer.emit(Mnemonic::Imul64RRI,
+                { writer.def(offset), writer.use(row), immediate(sizeof(runtime::FunctionDispatch)) });
+    auto const pointer = writer.general();
+    writer.emit(Mnemonic::Lea64RM, { writer.def(pointer), writer.indexed(rows, offset, 1) });
+    return pointer;
+}
+
+VirtualRegister checkDispatch(Writer const& writer, DispatchCheck const& check)
+{
+    auto const rows = writer.general();
+    writer.emit(Mnemonic::Mov32RM,
+                { writer.def(rows), writer.at(check.view, offsetOf(DispatchViewField::Rows)) });
+    auto const address = copyInteger(writer, IntegerWidth::Bits64, check.reference);
+    writer.emit(Mnemonic::Shr64RI8, { writer.useDef(address), immediate(intermediate::RefWordAddressShift) });
+    auto const subject = guardedIndex(writer, check.indexType, check.index);
+    writer.emit(Mnemonic::Cmp64RR, { writer.use(address), writer.use(rows) });
+    trapNaming(writer, ConditionCode::AboveOrEqual, check.code, subject);
+    if (check.spectre != SpectreGuard::Enabled)
+        return dispatchRowOf(writer, check.view, address);
+    // Misspeculated past the trap, the chunk is loaded for address 0, and the row's address is 0.
+    auto const clamped = copyInteger(writer, IntegerWidth::Bits64, address);
+    clampToZero(writer, ConditionCode::AboveOrEqual, clamped);
+    auto const pointer = dispatchRowOf(writer, check.view, clamped);
+    writer.emit(Mnemonic::Cmp64RR, { writer.use(address), writer.use(rows) });
+    clampToZero(writer, ConditionCode::AboveOrEqual, pointer);
+    return pointer;
+}
+
+VirtualRegister loadRef(Writer const& writer, VirtualRegister pointer, RefOffsets const& offsets)
+{
+    auto const word = writer.general();
+    writer.emit(Mnemonic::Movzx32M8, { writer.def(word), writer.at(pointer, offsets.kind) });
+    auto const heap = writer.general();
+    writer.emit(Mnemonic::Movzx32M8, { writer.def(heap), writer.at(pointer, offsets.heapKind) });
+    writer.emit(Mnemonic::Shl32RI8, { writer.useDef(heap), immediate(intermediate::RefWordHeapKindShift) });
+    writer.emit(Mnemonic::Or32RR, { writer.useDef(word), writer.use(heap) });
+    auto const address = writer.general();
+    writer.emit(Mnemonic::Mov32RM, { writer.def(address), writer.at(pointer, offsets.address) });
+    writer.emit(Mnemonic::Shl64RI8, { writer.useDef(address), immediate(intermediate::RefWordAddressShift) });
+    writer.emit(Mnemonic::Or64RR, { writer.useDef(word), writer.use(address) });
+    return word;
+}
+
+void storeRef(Writer const& writer, VirtualRegister pointer, VirtualRegister word, RefOffsets const& offsets)
+{
+    writer.emit(Mnemonic::Mov8MR, { writer.at(pointer, offsets.kind), writer.use(word) });
+    auto const heap = copyInteger(writer, IntegerWidth::Bits64, word);
+    writer.emit(Mnemonic::Shr64RI8, { writer.useDef(heap), immediate(intermediate::RefWordHeapKindShift) });
+    writer.emit(Mnemonic::Mov8MR, { writer.at(pointer, offsets.heapKind), writer.use(heap) });
+    writer.emit(Mnemonic::Mov32MI, { writer.at(pointer, offsets.heapTypeIndex), immediate(0) });
+    auto const address = copyInteger(writer, IntegerWidth::Bits64, word);
+    writer.emit(Mnemonic::Shr64RI8, { writer.useDef(address), immediate(intermediate::RefWordAddressShift) });
+    writer.emit(Mnemonic::Mov32MR, { writer.at(pointer, offsets.address), writer.use(address) });
+}
+
+namespace
+{
+    /// What a borrow out of an execution-state count means.
+    enum class Borrow : uint8_t
+    {
+        Impossible, ///< Nothing: the count only grows.
+        Traps,      ///< The count ran out: CallStackExhausted.
+    };
+
+    /// A counter adjustment's read-modify-write forms in memory, by the amount's encoding.
+    struct CounterForms
+    {
+        IntegerWidth width {};           ///< The counter's width.
+        CounterAdjustment adjustment {}; ///< Which way it moves.
+        Mnemonic immediate8 {};          ///< By a sign-extended 8-bit immediate.
+        Mnemonic immediate32 {};         ///< By a 32-bit immediate, up to INT32_MAX.
+        Mnemonic reg {};                 ///< By a register, past INT32_MAX.
+    };
+
+    /// Every counter adjustment counterStepOf() encodes.
+    constexpr auto CounterFormTable = std::to_array<CounterForms>({
+        { IntegerWidth::Bits32,
+          CounterAdjustment::Add,
+          Mnemonic::Add32MI8,
+          Mnemonic::Add32MI,
+          Mnemonic::Add32MR },
+        { IntegerWidth::Bits64,
+          CounterAdjustment::Add,
+          Mnemonic::Add64MI8,
+          Mnemonic::Add64MI,
+          Mnemonic::Add64MR },
+        { IntegerWidth::Bits32,
+          CounterAdjustment::Subtract,
+          Mnemonic::Sub32MI8,
+          Mnemonic::Sub32MI,
+          Mnemonic::Sub32MR },
+        { IntegerWidth::Bits64,
+          CounterAdjustment::Subtract,
+          Mnemonic::Sub64MI8,
+          Mnemonic::Sub64MI,
+          Mnemonic::Sub64MR },
+    });
+
+    constexpr auto Int8Maximum = uint64_t { std::numeric_limits<int8_t>::max() };
+
+    /// The execution state's @p field at @p width adjusted in place by @p amount, trapped on a borrow when
+    /// @p borrow traps. A trap's exit restores the counts it charges (CompiledExecutor), so the wrapped count
+    /// is never read.
+    void adjustState(Writer const& writer,
+                     ExecutionStateField field,
+                     IntegerWidth width,
+                     CounterAdjustment adjustment,
+                     uint64_t amount,
+                     Borrow borrow)
+    {
+        auto const step = counterStepOf(width, adjustment, amount);
+        auto const counter = at(Gpr::R15, offsetOf(field));
+        if (step.immediate)
+            writer.emit(step.mnemonic, { counter, immediate(*step.immediate) });
+        else
+            writer.emit(step.mnemonic, { counter, writer.use(materializeInteger(writer, width, amount)) });
+        if (borrow == Borrow::Traps)
+            trapIf(writer, ConditionCode::Below, TrapCode::CallStackExhausted);
+    }
+} // namespace
+
+CounterStep counterStepOf(IntegerWidth width, CounterAdjustment adjustment, uint64_t amount) noexcept
+{
+    auto const forms = std::ranges::find_if(CounterFormTable, [&](CounterForms const& row) {
+        return row.width == width && row.adjustment == adjustment;
+    });
+    ISOLINE_INVARIANT(forms != CounterFormTable.end()); // every width and direction has its row
+    if (amount <= Int8Maximum)
+        return { .mnemonic = forms->immediate8, .immediate = static_cast<int64_t>(amount) };
+    if (amount <= Int32Maximum)
+        return { .mnemonic = forms->immediate32, .immediate = static_cast<int64_t>(amount) };
+    return { .mnemonic = forms->reg, .immediate = std::nullopt };
+}
+
+void chargeFrame(Writer const& writer, uint64_t frameCost)
+{
+    adjustState(writer,
+                ExecutionStateField::CallDepthLeft,
+                IntegerWidth::Bits32,
+                CounterAdjustment::Subtract,
+                1,
+                Borrow::Traps);
+    adjustState(writer,
+                ExecutionStateField::StackValuesLeft,
+                IntegerWidth::Bits64,
+                CounterAdjustment::Subtract,
+                frameCost,
+                Borrow::Traps);
+}
+
+void releaseFrame(Writer const& writer, uint64_t frameCost)
+{
+    adjustState(writer,
+                ExecutionStateField::CallDepthLeft,
+                IntegerWidth::Bits32,
+                CounterAdjustment::Add,
+                1,
+                Borrow::Impossible);
+    adjustState(writer,
+                ExecutionStateField::StackValuesLeft,
+                IntegerWidth::Bits64,
+                CounterAdjustment::Add,
+                frameCost,
+                Borrow::Impossible);
+}
+
+// --- Calls ------------------------------------------------------------------------------------------------
+
+namespace
+{
+    /// The position among @p row's argument registers (General, then Float when @p floats) of @p reg.
+    [[nodiscard]] std::size_t argumentIndexOf(ConventionRow const& row, PhysicalRegister reg) noexcept
+    {
+        for (auto const [index, candidate]: core::views::enumerate(row.integerArguments))
+            if (candidate == reg)
+                return static_cast<std::size_t>(index);
+        for (auto const [index, candidate]: core::views::enumerate(row.floatArguments))
+            if (candidate == reg)
+                return row.integerArguments.size() + static_cast<std::size_t>(index);
+        ISOLINE_INVARIANT(false); // uncovered(argument-register-of-another-row)
+        return 0;                 // uncovered(argument-register-of-another-row)
+    }
+
+    /// The store of @p reg to the outgoing area at @p offset: its 8-byte slot.
+    void storeOutgoing(Writer const& writer, VirtualRegister reg, uint32_t offset)
+    {
+        auto const isFloat = writer.function().registerClass(reg) == RegisterClass::Float;
+        writer.emit(isFloat ? Mnemonic::MovsdMR : Mnemonic::Mov64MR,
+                    { at(Gpr::Rsp, offset), writer.use(reg) });
+    }
+
+    /// The load of a @p type value from [rsp + @p offset].
+    VirtualRegister loadFromStack(Writer const& writer, Type type, uint32_t offset)
+    {
+        auto const reg = writer.create(machine::registerClassOf(type));
+        auto const mnemonic = valueFormOf(type).load;
+        writer.emit(mnemonic, { writer.def(reg), at(Gpr::Rsp, offset) });
+        return reg;
+    }
+
+    /// The layout of a call of @p lead leading operands under @p row: its argument and result registers of
+    /// @p files, and its clobber set.
+    [[nodiscard]] CallLayout callLayoutOf(std::size_t lead,
+                                          ConventionRow const& row,
+                                          ArgumentFiles files) noexcept
+    {
+        auto const floats = files == ArgumentFiles::GeneralAndFloat;
+        return CallLayout { .lead = lead,
+                            .arguments =
+                                row.integerArguments.size() + (floats ? row.floatArguments.size() : 0),
+                            .results = row.integerResults.size() + (floats ? row.floatResults.size() : 0) };
+    }
+} // namespace
+
+std::pmr::vector<VirtualRegister> emitCall(Writer const& writer, CallShape const& shape)
+{
+    auto& function = writer.function();
+    auto& memory = function.memory();
+    auto parameterTypes = std::pmr::vector<Type> { &memory };
+    for (auto const& argument: shape.arguments)
+        parameterTypes.push_back(argument.type);
+    auto const assignment = machine::assignCall(shape.convention, parameterTypes, shape.results, memory);
+    auto operands = std::pmr::vector<MachineOperand>(shape.layout.size(), immediate(0), &memory);
+    std::ranges::copy(shape.lead, operands.begin());
+    auto const place = [&](machine::ValueLocation const& location, VirtualRegister reg) {
+        if (auto const* physicalRegister = std::get_if<PhysicalRegister>(&location))
+            operands[shape.layout.argument(argumentIndexOf(shape.convention, *physicalRegister))] =
+                writer.use(reg);
+        else
+            storeOutgoing(writer, reg, std::get<machine::StackOffset>(location).bytes);
+    };
+    // The hidden pointer to the result area, which lies above the stack arguments, comes first.
+    auto const hidden = assignment.resultPointer.has_value() ? std::size_t { 1 } : 0;
+    auto const resultArea = assignment.arguments.memoryBytes;
+    for (auto const [index, argument]: core::views::enumerate(shape.arguments))
+        place(assignment.arguments.locations[hidden + static_cast<std::size_t>(index)], argument.reg);
+    if (hidden != 0)
+    {
+        auto const pointer = writer.general();
+        writer.emit(Mnemonic::Lea64RM, { writer.def(pointer), at(Gpr::Rsp, resultArea) });
+        place(*assignment.resultPointer, pointer);
+    }
+    // Every register the convention does not preserve is clobbered, and a result is a definition fixed to its
+    // register, written after the clobber.
+    auto results = std::pmr::vector<VirtualRegister> { &memory };
+    auto inMemory = std::pmr::vector<std::pair<std::size_t, uint32_t>> { &memory };
+    operands[shape.layout.clobber()] = machine::ClobberOperand { .convention = shape.convention.convention };
+    for (auto const [index, location]: core::views::enumerate(assignment.results.locations))
+    {
+        if (auto const* physicalRegister = std::get_if<PhysicalRegister>(&location))
+        {
+            auto const reg = writer.create(physicalRegister->registerClass);
+            auto const position = resultIndexOf(shape.convention, *physicalRegister);
+            Require(position.value_or(shape.layout.results)
+                    < shape.layout.results); // one of the row's positions
+            operands[shape.layout.result(*position)] = writer.def(reg);
+            results.push_back(reg);
+        }
+        else
+        {
+            results.push_back(VirtualRegister {});
+            inMemory.emplace_back(static_cast<std::size_t>(index),
+                                  resultArea + std::get<machine::StackOffset>(location).bytes);
+        }
+    }
+    if (shape.types == TrailingTypes::Yes)
+    {
+        operands.push_back(immediate(static_cast<int64_t>(shape.arguments.size())));
+        for (auto const& argument: shape.arguments)
+            operands.push_back(immediate(std::to_underlying(argument.type)));
+        for (auto const type: shape.results)
+            operands.push_back(immediate(std::to_underlying(type)));
+    }
+    auto const call = writer.append(shape.pseudo, operands);
+    function.addCallSite(
+        call,
+        std::max(shape.minimumOutgoing, assignment.arguments.memoryBytes + assignment.results.memoryBytes));
+    for (auto const& [index, offset]: inMemory)
+        results[index] = loadFromStack(writer, shape.results[index], offset);
+    return results;
+}
+
+std::pmr::vector<VirtualRegister> callDirect(Writer const& writer,
+                                             CallConventions const& conventions,
+                                             uint32_t codeIndex,
+                                             std::span<CallValue const> arguments,
+                                             std::span<Type const> results)
+{
+    auto const lead = std::array { immediate(codeIndex) };
+    return emitCall(
+        writer,
+        CallShape { .pseudo = Pseudo::CallDirect,
+                    .layout = callLayoutOf(1, conventions.internal, ArgumentFiles::GeneralAndFloat),
+                    .convention = conventions.internal,
+                    .lead = lead,
+                    .arguments = arguments,
+                    .results = results });
+}
+
+namespace
+{
+    /// A dispatched call of the row @p row, of function address @p address, then r14 restored.
+    std::pmr::vector<VirtualRegister> callThroughRow(Writer const& writer,
+                                                     CallConventions const& conventions,
+                                                     VirtualRegister row,
+                                                     VirtualRegister address,
+                                                     std::span<CallValue const> arguments,
+                                                     std::span<Type const> results)
+    {
+        auto const saved = writer.general();
+        writer.emit(Mnemonic::Mov64RR, { writer.def(saved), physicalOperand(Gpr::R14) });
+        auto const lead = std::array { writer.use(row), writer.use(address) };
+        auto values = emitCall(
+            writer,
+            CallShape { .pseudo = Pseudo::CallDispatched,
+                        .layout = callLayoutOf(2, conventions.internal, ArgumentFiles::GeneralAndFloat),
+                        .convention = conventions.internal,
+                        .lead = lead,
+                        .arguments = arguments,
+                        .results = results,
+                        .types = TrailingTypes::Yes,
+                        .minimumOutgoing =
+                            stubOutgoingBytes(conventions.host, 1, writer.function().memory()) });
+        writer.emit(Pseudo::RestoreInstanceContext, { writer.use(saved) });
+        return values;
+    }
+} // namespace
+
+std::pmr::vector<VirtualRegister> callIndirect(Writer const& writer,
+                                               CallConventions const& conventions,
+                                               VirtualRegister row,
+                                               VirtualRegister reference,
+                                               std::span<CallValue const> arguments,
+                                               std::span<Type const> results)
+{
+    auto const address = copyInteger(writer, IntegerWidth::Bits64, reference);
+    writer.emit(Mnemonic::Shr64RI8, { writer.useDef(address), immediate(intermediate::RefWordAddressShift) });
+    return callThroughRow(writer, conventions, row, address, arguments, results);
+}
+
+std::pmr::vector<VirtualRegister> callImport(Writer const& writer,
+                                             CallConventions const& conventions,
+                                             uint32_t function,
+                                             std::span<CallValue const> arguments,
+                                             std::span<Type const> results)
+{
+    auto const functions = writer.general();
+    writer.emit(Mnemonic::Mov64RM,
+                { writer.def(functions), at(Gpr::R14, offsetOf(InstanceContextField::Functions)) });
+    auto const address = writer.general();
+    writer.emit(
+        Mnemonic::Mov32RM,
+        { writer.def(address),
+          writer.at(functions, static_cast<int64_t>(uint64_t { function } * sizeof(runtime::FuncAddr))) });
+    auto const view = writer.general();
+    writer.emit(Mnemonic::Mov64RM,
+                { writer.def(view), at(Gpr::R15, offsetOf(ExecutionStateField::Dispatch)) });
+    auto const row = dispatchRowOf(writer, view, address);
+    return callThroughRow(writer, conventions, row, address, arguments, results);
+}
+
+VirtualRegister callStub(Writer const& writer,
+                         CallConventions const& conventions,
+                         RuntimeStub stub,
+                         std::span<VirtualRegister const> operands)
+{
+    auto& memory = writer.function().memory();
+    auto arguments = std::pmr::vector<CallValue> { &memory };
+    auto const state = writer.general();
+    writer.emit(Mnemonic::Mov64RR, { writer.def(state), physicalOperand(Gpr::R15) });
+    auto const context = writer.general();
+    writer.emit(Mnemonic::Mov64RR, { writer.def(context), physicalOperand(Gpr::R14) });
+    arguments.push_back(CallValue { .reg = state, .type = Type::Pointer });
+    arguments.push_back(CallValue { .reg = context, .type = Type::Pointer });
+    for (auto const operand: operands)
+        arguments.push_back(CallValue { .reg = operand, .type = Type::I64 });
+    auto const lead = std::array { immediate(std::to_underlying(stub)) };
+    auto const resultTypes = std::array { Type::I64, Type::I64 };
+    auto const results =
+        emitCall(writer,
+                 CallShape { .pseudo = Pseudo::CallStub,
+                             .layout = callLayoutOf(1, conventions.host, ArgumentFiles::General),
+                             .convention = conventions.host,
+                             .lead = lead,
+                             .arguments = arguments,
+                             .results = resultTypes });
+    writer.emit(Mnemonic::Test64RR, { writer.use(results[0]), writer.use(results[0]) });
+    writer.emit(Pseudo::TrapIfPending, { conditionOperand(ConditionCode::NotEqual) });
+    return results[1];
+}
+
+uint32_t stubOutgoingBytes(ConventionRow const& host, std::size_t operands, std::pmr::memory_resource& memory)
+{
+    auto const parameters = std::pmr::vector<Type>(2 + operands, Type::I64, &memory);
+    auto const results = std::array { Type::I64, Type::I64 };
+    auto const assignment = machine::assignCall(host, parameters, results, memory);
+    return assignment.arguments.memoryBytes + assignment.results.memoryBytes;
+}
+
+// --- Assembler --------------------------------------------------------------------------------------------
+
+void Assembler::record(Mnemonic mnemonic,
+                       std::expected<void, EncodeError> const& encoded,
+                       std::optional<ConditionCode> condition)
+{
+    if (!encoded && !_failure)
+        _failure = encoded.error();
+    if (_trace != nullptr)
+        _trace->push_back(TraceEntry { .mnemonic = mnemonic, .condition = condition });
+}
+
+CodeLabel Assembler::blockLabel(machine::BlockId block) const noexcept
+{
+    auto const index = std::to_underlying(block);
+    ISOLINE_INVARIANT(index < _blockLabels.size());
+    return _blockLabels[index];
+}
+
+void Assembler::emit(Mnemonic mnemonic, std::span<MachineOperand const> operands)
+{
+    emit(mnemonic, operands, _constants);
+}
+
+void Assembler::emit(Mnemonic mnemonic,
+                     std::span<MachineOperand const> operands,
+                     std::span<CodeLabel const> constants)
+{
+    auto const labels = EncodeLabels { .blocks = _blockLabels, .constants = constants };
+    // A form whose first field is a condition names it in its first operand.
+    auto condition = std::optional<ConditionCode> {};
+    if (auto const& form = formRow(encodingRow(mnemonic).form);
+        form.count != 0 && form.fields[0] == Field::Condition && !operands.empty())
+        if (auto const* value = std::get_if<machine::Immediate>(operands.data()))
+            condition = static_cast<ConditionCode>(value->value);
+    record(mnemonic, encode(mnemonic, operands, labels, *_buffer), condition);
+}
+
+void Assembler::emit(Mnemonic mnemonic, std::initializer_list<MachineOperand> operands)
+{
+    emit(mnemonic, std::span { operands.begin(), operands.size() });
+}
+
+void Assembler::jumpTo(CodeLabel label, std::optional<ConditionCode> condition)
+{
+    // The label as the one block of a span of its own.
+    auto const labels = EncodeLabels { .blocks = std::span { &label, 1 } };
+    auto const target = MachineOperand { machine::LabelOperand { .block = machine::BlockId { 0 } } };
+    if (condition)
+    {
+        auto const operands = std::array { conditionOperand(*condition), target };
+        record(Mnemonic::Jcc, encode(Mnemonic::Jcc, operands, labels, *_buffer), condition);
+        return;
+    }
+    auto const operands = std::array { target };
+    record(Mnemonic::Jmp, encode(Mnemonic::Jmp, operands, labels, *_buffer));
+}
+
+void Assembler::callTo(CodeLabel label)
+{
+    auto const labels = EncodeLabels { .blocks = std::span { &label, 1 } };
+    auto const operands =
+        std::array { MachineOperand { machine::LabelOperand { .block = machine::BlockId { 0 } } } };
+    record(Mnemonic::Call, encode(Mnemonic::Call, operands, labels, *_buffer));
+}
+
+// --- Encode-time sequences --------------------------------------------------------------------------------
+
+FunctionEmitter::FunctionEmitter(Assembler& assembler,
+                                 machine::MachineFunction const& function,
+                                 machine::FrameLayout const& frame,
+                                 CallConventions const& conventions,
+                                 machine::ModuleLabels const& labels,
+                                 std::pmr::memory_resource& memory):
+    _assembler { &assembler },
+    _function { &function },
+    _frame { &frame },
+    _conventions { conventions },
+    _labels { &labels },
+    _memory { &memory },
+    _trapSites { &memory },
+    _deferred { &memory },
+    _pendingExit { assembler.label() }
+{
+}
+
+CodeLabel FunctionEmitter::trapSiteOf(TrapCode code, std::optional<PhysicalRegister> countdown)
+{
+    for (auto const& site: _trapSites)
+        if (site.code == code && site.countdown == countdown)
+            return site.label;
+    _trapSites.push_back(
+        SharedTrapSite { .code = code, .countdown = countdown, .label = _assembler->label() });
+    return _trapSites.back().label;
+}
+
+void FunctionEmitter::prologue()
+{
+    enterFrame(*this);
+}
+
+namespace
+{
+    /// The bytes of the frame below the saved frame pointer: what the prologue allocates.
+    [[nodiscard]] uint64_t bodyBytesOf(machine::FrameLayout const& frame) noexcept
+    {
+        auto const above = uint64_t { X64StackRule.returnAddressBytes } + X64StackRule.framePointerBytes;
+        ISOLINE_INVARIANT(frame.totalBytes >= above);
+        return frame.totalBytes - above;
+    }
+
+    /// Visits each callee-saved General register @p frame saves with its slot's offset from the frame's
+    /// bottom: the top of the frame body, just below the saved frame pointer, in register order.
+    template <typename Visit>
+    void forEachSavedRegister(machine::FrameLayout const& frame, Visit const& visit)
+    {
+        Require(frame.calleeSaved.countIn(RegisterClass::Float) == 0); // the internal convention saves no XMM
+        auto slot = bodyBytesOf(frame);
+        for (auto const& row: RegisterTable)
+            if (row.reg.registerClass == RegisterClass::General && frame.calleeSaved.contains(row.reg))
+            {
+                slot -= X64StackRule.savedRegisterBytes[0];
+                visit(row.reg, static_cast<int64_t>(slot));
+            }
+    }
+
+    /// The operand of physical General @p reg.
+    [[nodiscard]] constexpr MachineOperand gpr(Gpr reg) noexcept
+    {
+        return physicalOperand(reg);
+    }
+
+} // namespace
+
+namespace
+{
+    /// A value a stub call made at encode time passes: a register's, or an immediate.
+    struct StubArgument
+    {
+        std::optional<Gpr> reg {}; ///< The register holding it; none for an immediate.
+        int64_t value = 0;         ///< The immediate.
+    };
+
+    /// A call of @p stub under the host convention with @p arguments (the state, the context, then the
+    /// stub's operands), its status in rax, a failed one to the trap exit. Every register the host convention
+    /// clobbers is free: the instruction this belongs to declared them.
+    void callStubNow(FunctionEmitter& emitter, RuntimeStub stub, std::span<StubArgument const> arguments)
+    {
+        auto& assembler = emitter.assembler();
+        auto const& host = emitter.conventions().host;
+        auto const parameters = std::pmr::vector<Type>(arguments.size(), Type::I64, &emitter.memory());
+        auto const results = std::array { Type::I64, Type::I64 };
+        auto const assignment = machine::assignCall(host, parameters, results, emitter.memory());
+        auto const hidden = assignment.resultPointer.has_value() ? std::size_t { 1 } : 0;
+        auto const resultArea = assignment.arguments.memoryBytes;
+        for (auto const [index, argument]: core::views::enumerate(arguments))
+        {
+            auto const& location = assignment.arguments.locations[hidden + static_cast<std::size_t>(index)];
+            // Every encode-time stub takes at most three arguments, which every host convention passes in
+            // registers, a hidden result pointer included.
+            auto const* reg = std::get_if<PhysicalRegister>(&location);
+            Require(reg != nullptr);
+            if (argument.reg)
+                assembler.emit(Mnemonic::Mov64RR, { operandOf(*reg), gpr(*argument.reg) });
+            else
+                assembler.emit(Mnemonic::Mov64RI, { operandOf(*reg), immediate(argument.value) });
+        }
+        if (hidden != 0)
+        {
+            auto const* pointer = std::get_if<PhysicalRegister>(&*assignment.resultPointer);
+            Require(pointer != nullptr); // both host conventions pass it in a register
+            assembler.emit(Mnemonic::Lea64RM, { operandOf(*pointer), at(Gpr::Rsp, resultArea) });
+        }
+        assembler.emit(Mnemonic::Mov64RM,
+                       { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::Stubs)) });
+        assembler.emit(
+            Mnemonic::Call64M,
+            { at(Gpr::Rax, static_cast<int64_t>(std::to_underlying(stub) * sizeof(void const*))) });
+        if (hidden != 0)
+            assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), at(Gpr::Rsp, resultArea) });
+        assembler.emit(Mnemonic::Test64RR, { gpr(Gpr::Rax), gpr(Gpr::Rax) });
+        assembler.jumpTo(emitter.pendingExit(), ConditionCode::NotEqual);
+    }
+} // namespace
+
+namespace
+{
+    /// Whether the prologue runs one of the entry's steps.
+    enum class EntryStep : uint8_t
+    {
+        Skipped, ///< It does not: the function's IR has none where the prologue runs it.
+        Runs,    ///< It does.
+    };
+
+    /// What the Entry pseudo-instruction asks of the prologue.
+    struct EntrySteps
+    {
+        EntryStep poll = EntryStep::Skipped;   ///< The FunctionEntry poll.
+        EntryStep charge = EntryStep::Skipped; ///< The depth and the stack values.
+        uint64_t frameCost = 0;                ///< The stack values charged.
+    };
+
+    /// The Entry pseudo-instruction of @p function, first in its entry block; none without one.
+    [[nodiscard]] std::optional<EntrySteps> entryOf(machine::MachineFunction const& function) noexcept
+    {
+        auto const instructions = function.instructions(machine::BlockId { 0 });
+        if (instructions.empty() || function.instruction(instructions[0]).opcode != opcodeOf(Pseudo::Entry))
+            return std::nullopt;
+        auto const operands = function.operands(instructions[0]);
+        auto const stepOf = [&](std::size_t position) {
+            return immediateOf(operands[position]) != 0 ? EntryStep::Runs : EntryStep::Skipped;
+        };
+        return EntrySteps { .poll = stepOf(0),
+                            .charge = stepOf(1),
+                            .frameCost = static_cast<uint64_t>(immediateOf(operands[2])) };
+    }
+
+    /// The width of the execution state's counter @p field, from its row of the context layout: what an
+    /// adjustment of it reads and writes, so that no width is written down twice.
+    [[nodiscard]] constexpr IntegerWidth counterWidthOf(ExecutionStateField field) noexcept
+    {
+        auto const bytes = layoutOf(field).size;
+        ISOLINE_INVARIANT(bytes == 4 || bytes == 8);
+        return bytes == 4 ? IntegerWidth::Bits32 : IntegerWidth::Bits64;
+    }
+
+    static_assert(counterWidthOf(ExecutionStateField::StepsLeft) == IntegerWidth::Bits64
+                      && counterWidthOf(ExecutionStateField::CallDepthLeft) == IntegerWidth::Bits32
+                      && counterWidthOf(ExecutionStateField::StackValuesLeft) == IntegerWidth::Bits64,
+                  "the counters the prologue adjusts, at their layout rows' widths");
+
+    /// The execution state's @p field, at its layout row's width (counterWidthOf()), adjusted in place by
+    /// @p amount at encode time, the amount in @p scratch past INT32_MAX.
+    void adjustStateNow(Assembler& assembler,
+                        ExecutionStateField field,
+                        CounterAdjustment adjustment,
+                        uint64_t amount,
+                        Gpr scratch)
+    {
+        auto const step = counterStepOf(counterWidthOf(field), adjustment, amount);
+        auto const counter = at(Gpr::R15, offsetOf(field));
+        if (step.immediate)
+        {
+            assembler.emit(step.mnemonic, { counter, immediate(*step.immediate) });
+            return;
+        }
+        assembler.emit(Mnemonic::Mov64RI, { gpr(scratch), immediate(static_cast<int64_t>(amount)) });
+        assembler.emit(step.mnemonic, { counter, gpr(scratch) });
+    }
+
+    /// The stored countdown decremented and tested at once: a countdown of 0 borrows to @p exhausted, whose
+    /// path undoes the borrow (undoStoredCountdown()) before the slow path reads it.
+    void chargeStoredCountdown(Assembler& assembler, CodeLabel exhausted)
+    {
+        adjustStateNow(assembler, ExecutionStateField::StepsLeft, CounterAdjustment::Subtract, 1, Gpr::Rax);
+        assembler.jumpTo(exhausted, ConditionCode::Below);
+    }
+
+    /// The borrow chargeStoredCountdown() took at @p exhausted undone, so that no reader sees it wrap.
+    void undoStoredCountdown(Assembler& assembler, CodeLabel exhausted)
+    {
+        assembler.bind(exhausted);
+        adjustStateNow(assembler, ExecutionStateField::StepsLeft, CounterAdjustment::Add, 1, Gpr::Rax);
+    }
+
+    /// The FunctionEntry poll's fast path on the stored countdown, through rax (no argument register of the
+    /// internal convention), its slow path (entrySlowPath()) out of line.
+    void entryPoll(FunctionEmitter& emitter)
+    {
+        auto& assembler = emitter.assembler();
+        auto const slow = assembler.label();
+        auto const resume = assembler.label();
+        auto const exhausted = assembler.label();
+        assembler.emit(Mnemonic::Mov64RM,
+                       { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
+        assembler.emit(Mnemonic::Cmp8MI, { at(Gpr::Rax), immediate(0) });
+        assembler.jumpTo(slow, ConditionCode::NotEqual);
+        chargeStoredCountdown(assembler, exhausted);
+        assembler.bind(resume);
+        emitter.defer(OutOfLinePath { .kind = OutOfLinePath::Kind::EntryPoll,
+                                      .label = slow,
+                                      .resume = resume,
+                                      .exhausted = exhausted });
+    }
+
+    /// The call depth, then the stack values, each charged in place and trapping CallStackExhausted at
+    /// @p exhausted on a borrow (whose exit restores both), the cost in rax past INT32_MAX.
+    void entryCharge(FunctionEmitter& emitter, uint64_t frameCost, CodeLabel exhausted)
+    {
+        auto& assembler = emitter.assembler();
+        adjustStateNow(
+            assembler, ExecutionStateField::CallDepthLeft, CounterAdjustment::Subtract, 1, Gpr::Rax);
+        assembler.jumpTo(exhausted, ConditionCode::Below);
+        adjustStateNow(assembler,
+                       ExecutionStateField::StackValuesLeft,
+                       CounterAdjustment::Subtract,
+                       frameCost,
+                       Gpr::Rax);
+        assembler.jumpTo(exhausted, ConditionCode::Below);
+    }
+
+    /// The bytes a slot keeping @p reg around a stub call takes: a Float register whole, 16 bytes (movaps, so
+    /// that no lane is lost), a General one 8.
+    [[nodiscard]] constexpr uint64_t keptSlotBytes(PhysicalRegister reg) noexcept
+    {
+        return reg.registerClass == RegisterClass::Float ? 16 : 8;
+    }
+
+    /// @p bytes rounded up to the stack's alignment.
+    [[nodiscard]] constexpr uint64_t alignedToStack(uint64_t bytes) noexcept
+    {
+        auto const alignment = uint64_t { X64StackRule.alignment };
+        return (bytes + alignment - 1) / alignment * alignment;
+    }
+
+    /// The bytes a PollSlow call keeping @p kept takes below the stack pointer: the host's outgoing area for
+    /// it, aligned, then a slot per register (the Float ones first, each at an aligned offset), aligned.
+    [[nodiscard]] uint64_t keptAroundStubBytes(CallConventions const& conventions,
+                                               std::span<PhysicalRegister const> kept,
+                                               std::pmr::memory_resource& memory)
+    {
+        auto bytes = alignedToStack(stubOutgoingBytes(conventions.host, 1, memory));
+        for (auto const reg: kept)
+            bytes += keptSlotBytes(reg);
+        return alignedToStack(bytes);
+    }
+
+    /// Calls PollSlow for @p site with every register of @p kept kept on the stack around it: what a slow
+    /// path out of line runs, whose caller expects those registers unchanged. Float registers go first, so
+    /// that each of their 16-byte slots is aligned; a failed status leaves for the pending exit, which
+    /// restores the stack from the frame.
+    void callPollSlowKeeping(FunctionEmitter& emitter, std::span<PhysicalRegister const> kept, int64_t site)
+    {
+        auto& assembler = emitter.assembler();
+        auto const bytes = keptAroundStubBytes(emitter.conventions(), kept, emitter.memory());
+        auto const outgoing =
+            alignedToStack(stubOutgoingBytes(emitter.conventions().host, 1, emitter.memory()));
+        auto const forEachSlot = [&](auto const& visit) {
+            auto offset = static_cast<int64_t>(outgoing);
+            for (auto const registerClass: { RegisterClass::Float, RegisterClass::General })
+                for (auto const reg: kept)
+                    if (reg.registerClass == registerClass)
+                    {
+                        visit(reg, at(Gpr::Rsp, offset));
+                        offset += static_cast<int64_t>(keptSlotBytes(reg));
+                    }
+        };
+        assembler.emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(static_cast<int64_t>(bytes)) });
+        forEachSlot([&](PhysicalRegister reg, MachineOperand const& slot) {
+            assembler.emit(reg.registerClass == RegisterClass::Float ? Mnemonic::MovapsMR : Mnemonic::Mov64MR,
+                           { slot, operandOf(reg) });
+        });
+        auto const arguments =
+            std::to_array<StubArgument>({ { .reg = Gpr::R15 }, { .reg = Gpr::R14 }, { .value = site } });
+        callStubNow(emitter, RuntimeStub::PollSlow, arguments);
+        forEachSlot([&](PhysicalRegister reg, MachineOperand const& slot) {
+            assembler.emit(reg.registerClass == RegisterClass::Float ? Mnemonic::MovapsRM : Mnemonic::Mov64RM,
+                           { operandOf(reg), slot });
+        });
+        assembler.emit(Mnemonic::Add64RI, { gpr(Gpr::Rsp), immediate(static_cast<int64_t>(bytes)) });
+    }
+
+    /// The registers the FunctionEntry poll's slow path keeps: every argument register of the internal
+    /// convention, which still hold the arguments before the frame.
+    [[nodiscard]] std::pmr::vector<PhysicalRegister> entryKeptRegisters(CallConventions const& conventions,
+                                                                        std::pmr::memory_resource& memory)
+    {
+        auto kept = std::pmr::vector<PhysicalRegister> { &memory };
+        std::ranges::copy(conventions.internal.integerArguments, std::back_inserter(kept));
+        std::ranges::copy(conventions.internal.floatArguments, std::back_inserter(kept));
+        return kept;
+    }
+
+    /// The bytes the entry poll's slow path takes below the saved frame pointer (callPollSlowKeeping()).
+    [[nodiscard]] uint64_t entrySaveBytes(CallConventions const& conventions,
+                                          std::pmr::memory_resource& memory)
+    {
+        return keptAroundStubBytes(conventions, entryKeptRegisters(conventions, memory), memory);
+    }
+} // namespace
+
+std::pmr::vector<PhysicalRegister> pollKeptRegisters(CallConventions const& conventions,
+                                                     std::pmr::memory_resource& memory)
+{
+    auto kept = std::pmr::vector<PhysicalRegister> { &memory };
+    machine::forEachCallerSaved(
+        conventions.host, AllocatableGeneral, AllocatableFloat, [&](PhysicalRegister reg) {
+            if (SafepointConvention.calleeSaved.contains(reg))
+                kept.push_back(reg);
+        });
+    return kept;
+}
+
+uint64_t pollPathBytes(CallConventions const& conventions, std::pmr::memory_resource& memory)
+{
+    return keptAroundStubBytes(conventions, pollKeptRegisters(conventions, memory), memory);
+}
+
+uint64_t entryPathBytes(CallConventions const& conventions, std::pmr::memory_resource& memory)
+{
+    return uint64_t { X64StackRule.returnAddressBytes } + X64StackRule.framePointerBytes
+           + entrySaveBytes(conventions, memory);
+}
+
+void entrySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
+{
+    // Before the frame: the arguments are still in their registers, which the host call would clobber, so
+    // they are kept on the reserve around it (16-aligned: the prologue pushed rbp onto a call's 8 bytes).
+    auto& assembler = emitter.assembler();
+    undoStoredCountdown(assembler, path.exhausted);
+    assembler.bind(path.label);
+    callPollSlowKeeping(emitter,
+                        entryKeptRegisters(emitter.conventions(), emitter.memory()),
+                        static_cast<int64_t>(std::to_underlying(runtime::PollSite::FunctionEntry)));
+    assembler.jumpTo(path.resume);
+}
+
+void allocateStack(Assembler& assembler, StackAllocation allocation, Gpr counter)
+{
+    // A page at a time past one page, touching each, so no guard page is skipped. The last touch is then the
+    // frame's top (push rbp) or the loop's last page, and the rest plus what lies below it must stay within a
+    // page of it, else the new rsp is touched as well.
+    auto const pages = allocation.bytes > ProbePageBytes ? allocation.bytes / ProbePageBytes : 0;
+    auto const rest = allocation.bytes - (pages * ProbePageBytes);
+    if (pages != 0)
+    {
+        assembler.emit(Mnemonic::Mov64RI, { gpr(counter), immediate(static_cast<int64_t>(pages)) });
+        auto const probe = assembler.label();
+        assembler.bind(probe);
+        assembler.emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(static_cast<int64_t>(ProbePageBytes)) });
+        assembler.emit(Mnemonic::Test64MR, { at(Gpr::Rsp), gpr(Gpr::Rsp) });
+        assembler.emit(Mnemonic::Dec64R, { gpr(counter) });
+        assembler.jumpTo(probe, ConditionCode::NotEqual);
+    }
+    if (rest == 0)
+        return;
+    assembler.emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(static_cast<int64_t>(rest)) });
+    if (rest + allocation.below > ProbePageBytes)
+        assembler.emit(Mnemonic::Test64MR, { at(Gpr::Rsp), gpr(Gpr::Rsp) });
+}
+
+void enterFrame(FunctionEmitter& emitter)
+{
+    auto& assembler = emitter.assembler();
+    auto const body = bodyBytesOf(emitter.frame());
+    assembler.emit(Mnemonic::Push64R, { gpr(Gpr::Rbp) });
+    assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::Rbp), gpr(Gpr::Rsp) });
+    auto const exhausted = emitter.trapSiteOf(TrapCode::CallStackExhausted, std::nullopt);
+    // The callee's entry in the reference's order: the FunctionEntry poll, the call depth, the stack values,
+    // and only then the native stack (P5 Decision "Native stack limit"). Until the frame is allocated they
+    // run on the StubReserveBytes every caller's native check kept free below its own frame
+    // (entryPathBytes()).
+    if (auto const entry = entryOf(emitter.function()))
+    {
+        if (entry->poll == EntryStep::Runs)
+            entryPoll(emitter);
+        if (entry->charge == EntryStep::Runs)
+            entryCharge(emitter, entry->frameCost, exhausted);
+    }
+    // The native stack check, before anything is allocated: rsp must stay at or above the limit plus (body +
+    // reserve). The limit is an address of the thread's stack (nativeStackLimitOf()), so adding a reserve
+    // that fits an imm32 never wraps, and an rsp below the reserve is below the sum too: limit + reserve,
+    // then one compare. A larger reserve takes rsp − reserve, a borrow included, against the limit. rax and
+    // r11 carry no argument of the internal convention.
+    auto const reserve = body + StubReserveBytes;
+    auto const limit = at(Gpr::R15, offsetOf(ExecutionStateField::NativeStackLimit));
+    if (reserve <= Int32Maximum)
+    {
+        assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), limit });
+        assembler.emit(Mnemonic::Add64RI, { gpr(Gpr::Rax), immediate(static_cast<int64_t>(reserve)) });
+        assembler.emit(Mnemonic::Cmp64RR, { gpr(Gpr::Rsp), gpr(Gpr::Rax) });
+    }
+    else
+    {
+        assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::Rax), gpr(Gpr::Rsp) });
+        assembler.emit(Mnemonic::Mov64RI, { gpr(Gpr::R11), immediate(static_cast<int64_t>(reserve)) });
+        assembler.emit(Mnemonic::Sub64RR, { gpr(Gpr::Rax), gpr(Gpr::R11) });
+        assembler.jumpTo(exhausted, ConditionCode::Below);
+        assembler.emit(Mnemonic::Cmp64RM, { gpr(Gpr::Rax), limit });
+    }
+    assembler.jumpTo(exhausted, ConditionCode::Below);
+    // Below the frame: a poll's slow path (pollPathBytes()), and a call's return address under it.
+    auto const below =
+        pollPathBytes(emitter.conventions(), emitter.memory()) + X64StackRule.returnAddressBytes;
+    allocateStack(assembler, StackAllocation { .bytes = body, .below = below }, Gpr::R11);
+    forEachSavedRegister(emitter.frame(), [&](PhysicalRegister reg, int64_t offset) {
+        assembler.emit(Mnemonic::Mov64MR, { at(Gpr::Rsp, offset), operandOf(reg) });
+    });
+}
+
+void leaveFrame(FunctionEmitter& emitter)
+{
+    auto& assembler = emitter.assembler();
+    forEachSavedRegister(emitter.frame(), [&](PhysicalRegister reg, int64_t offset) {
+        assembler.emit(Mnemonic::Mov64RM, { operandOf(reg), at(Gpr::Rsp, offset) });
+    });
+    assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::Rsp), gpr(Gpr::Rbp) });
+    assembler.emit(Mnemonic::Pop64R, { gpr(Gpr::Rbp) });
+    assembler.emit(Mnemonic::Ret, {});
+}
+
+void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<PhysicalRegister> steps)
+{
+    // rax is what a poll clobbers (PollScratch, the Safepoint convention), so the fast path may use it; its
+    // slow path keeps every other register the host call clobbers.
+    auto& assembler = emitter.assembler();
+    auto const slow = assembler.label();
+    auto const resume = assembler.label();
+    auto const exhausted = assembler.label();
+    assembler.emit(Mnemonic::Mov64RM,
+                   { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
+    assembler.emit(Mnemonic::Cmp8MI, { at(Gpr::Rax), immediate(0) });
+    assembler.jumpTo(slow, ConditionCode::NotEqual);
+    if (steps)
+    {
+        // Decremented and tested at once: a countdown of 0 borrows, and its slow path undoes the borrow
+        // before it stores the countdown, so no reader sees it wrap.
+        assembler.emit(Mnemonic::Sub64RI8, { operandOf(*steps), immediate(1) });
+        assembler.jumpTo(exhausted, ConditionCode::Below);
+    }
+    else
+        chargeStoredCountdown(assembler, exhausted);
+    assembler.bind(resume);
+    emitter.defer(OutOfLinePath { .kind = OutOfLinePath::Kind::PollSlow,
+                                  .label = slow,
+                                  .resume = resume,
+                                  .exhausted = exhausted,
+                                  .instruction = instruction,
+                                  .reg = steps });
+}
+
+void pollSlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
+{
+    auto& assembler = emitter.assembler();
+    auto const operands = emitter.function().operands(path.instruction);
+    auto const site = immediateOf(operands[path.reg ? 1 : 0]);
+    if (path.reg)
+    {
+        assembler.bind(path.exhausted);
+        assembler.emit(Mnemonic::Add64RI8, { operandOf(*path.reg), immediate(1) });
+    }
+    else
+        undoStoredCountdown(assembler, path.exhausted);
+    assembler.bind(path.label);
+    auto const stepsLeft = at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft));
+    if (path.reg)
+        assembler.emit(Mnemonic::Mov64MR, { stepsLeft, operandOf(*path.reg) });
+    // The countdown is reloaded after the kept registers are restored, since it may be one of them.
+    callPollSlowKeeping(emitter, pollKeptRegisters(emitter.conventions(), emitter.memory()), site);
+    if (path.reg)
+        assembler.emit(Mnemonic::Mov64RM, { operandOf(*path.reg), stepsLeft });
+    assembler.jumpTo(path.resume);
+}
+
+namespace
+{
+    /// The registers Pseudo::CopyMemory's constraints fix its operands to.
+    constexpr auto CopyDestination = Gpr::R10;
+    constexpr auto CopySource = Gpr::R11;
+    constexpr auto CopyCount = Gpr::Rax;
+
+    /// [@p base + @p index], on physical registers.
+    [[nodiscard]] constexpr MachineOperand sumOf(Gpr base, Gpr index) noexcept
+    {
+        return machine::MemoryOperand { .base = machine::RegisterName::of(physical(base)),
+                                        .index = machine::RegisterName::of(physical(index)) };
+    }
+
+    /// The host convention's @p position-th integer argument register.
+    [[nodiscard]] Gpr hostArgument(FunctionEmitter& emitter, std::size_t position)
+    {
+        return static_cast<Gpr>(emitter.conventions().host.integerArguments[position].number);
+    }
+
+    /// Loads the MemoryView of memory @p memory into @p view: memory 0's straight from the instance, any
+    /// other's through its views.
+    void loadMemoryView(Assembler& assembler, uint64_t memory, Gpr view)
+    {
+        if (memory == 0)
+        {
+            assembler.emit(Mnemonic::Mov64RM,
+                           { gpr(view), at(Gpr::R14, offsetOf(InstanceContextField::Memory0)) });
+            return;
+        }
+        assembler.emit(Mnemonic::Mov64RM,
+                       { gpr(view), at(Gpr::R14, offsetOf(InstanceContextField::Memories)) });
+        assembler.emit(Mnemonic::Mov64RM,
+                       { gpr(view), at(view, static_cast<int64_t>(memory * sizeof(void const*))) });
+    }
+    /// Under the Spectre guard, where the copy's clamp operand @p zero is the function's constant 0 (an
+    /// Immediate without the guard), the count to 0 where the flags say Above: a range check's, whose branch
+    /// a mispredicted copy ran past.
+    void clampCopyCount(Assembler& assembler, MachineOperand const& zero)
+    {
+        if (std::holds_alternative<machine::ConstantOperand>(zero))
+            assembler.emit(Mnemonic::Cmovcc64RM,
+                           { conditionOperand(ConditionCode::Above), gpr(CopyCount), zero });
+    }
+
+    /// The registers a Pseudo::CopyMemory's checks use: the host convention's integer argument registers,
+    /// which its call then takes.
+    struct CopyRegisters
+    {
+        Gpr scratch;         ///< An end: the destination's, the further of the two, or the range's checked.
+        Gpr sourceEnd;       ///< The source's end, beside the destination's.
+        Gpr sourceView;      ///< The source memory's MemoryView, where it is not the destination's.
+        Gpr destinationView; ///< The destination memory's MemoryView.
+    };
+
+    /// The registers @p emitter's copies check in.
+    [[nodiscard]] CopyRegisters copyRegistersOf(FunctionEmitter& emitter)
+    {
+        return CopyRegisters { .scratch = hostArgument(emitter, 0),
+                               .sourceEnd = hostArgument(emitter, 1),
+                               .sourceView = hostArgument(emitter, 2),
+                               .destinationView = hostArgument(emitter, 3) };
+    }
+
+    /// The ends of a copy's two ranges: the destination's into scratch, the source's into sourceEnd.
+    void copyEnds(Assembler& assembler, CopyRegisters const& registers)
+    {
+        assembler.emit(Mnemonic::Lea64RM, { gpr(registers.scratch), sumOf(CopyDestination, CopyCount) });
+        assembler.emit(Mnemonic::Lea64RM, { gpr(registers.sourceEnd), sumOf(CopySource, CopyCount) });
+    }
+
+    /// Pseudo::CopyMemory's ranges of @p operands against their memories' bytes, the views loaded, each past
+    /// them to @p slow and clamped (clampCopyCount()): within one memory, the further of the two ends, picked
+    /// from registers, so that one cmova stands between the bound's load and the count; otherwise each
+    /// range's end.
+    void checkCopyRanges(FunctionEmitter& emitter, std::span<MachineOperand const> operands, CodeLabel slow)
+    {
+        auto& assembler = emitter.assembler();
+        auto const registers = copyRegistersOf(emitter);
+        auto const checkEnd = [&](Gpr view) {
+            assembler.emit(Mnemonic::Cmp64RM,
+                           { gpr(registers.scratch), at(view, offsetOf(MemoryViewField::Bytes)) });
+            assembler.jumpTo(slow, ConditionCode::Above);
+            clampCopyCount(assembler, operands[2]);
+        };
+        if (immediateOf(operands[0]) == immediateOf(operands[1]))
+        {
+            copyEnds(assembler, registers);
+            assembler.emit(Mnemonic::Cmp64RR, { gpr(registers.scratch), gpr(registers.sourceEnd) });
+            assembler.emit(
+                Mnemonic::Cmovcc64RR,
+                { conditionOperand(ConditionCode::Below), gpr(registers.scratch), gpr(registers.sourceEnd) });
+            checkEnd(registers.destinationView);
+            return;
+        }
+        for (auto const& [offset, view]: { std::pair { CopyDestination, registers.destinationView },
+                                           std::pair { CopySource, registers.sourceView } })
+        {
+            assembler.emit(Mnemonic::Lea64RM, { gpr(registers.scratch), sumOf(offset, CopyCount) });
+            checkEnd(view);
+        }
+    }
+} // namespace
+
+void copyMemory(FunctionEmitter& emitter, uint32_t instruction)
+{
+    // Every register the host convention clobbers but the operands' is free here: the instruction is a call.
+    // The checks use its integer argument registers, which the call then takes.
+    auto& assembler = emitter.assembler();
+    auto const operands = emitter.function().operands(instruction);
+    auto const destinationMemory = static_cast<uint64_t>(immediateOf(operands[0]));
+    auto const sourceMemory = static_cast<uint64_t>(immediateOf(operands[1]));
+    auto const slow = assembler.label();
+    auto const resume = assembler.label();
+    auto const exhausted = assembler.label();
+    auto const registers = copyRegistersOf(emitter);
+    auto const scratch = registers.scratch;
+    auto const sourceView = registers.sourceView;
+    auto const destinationView = registers.destinationView;
+    // One granule: count - 1 below BulkPollBytes (a count of 0 wraps past it).
+    assembler.emit(Mnemonic::Lea64RM, { gpr(scratch), at(CopyCount, -1) });
+    assembler.emit(Mnemonic::Cmp64RI,
+                   { gpr(scratch), immediate(static_cast<int64_t>(runtime::BulkPollBytes - 1)) });
+    assembler.jumpTo(slow, ConditionCode::Above);
+    assembler.emit(Mnemonic::Mov64RM,
+                   { gpr(scratch), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
+    assembler.emit(Mnemonic::Cmp8MI, { at(scratch), immediate(0) });
+    assembler.jumpTo(slow, ConditionCode::NotEqual);
+    // Both ranges, each end below 2^33: offsets and count are zero-extended I32s.
+    auto const isWithinOne = sourceMemory == destinationMemory;
+    loadMemoryView(assembler, destinationMemory, destinationView);
+    if (!isWithinOne)
+        loadMemoryView(assembler, sourceMemory, sourceView);
+    auto const fromView = isWithinOne ? destinationView : sourceView;
+    // Ends below the offset span (a power of two within the memories' declared minimum) reach no bound: both
+    // are when their bitwise or is, which registers alone decide. Under the guard the offsets and the count
+    // are then masked, not clamped: no mask changes them here, and a mispredicted test copies within the
+    // minimum (copyOffsetSpanOf()), while the count the copy reads waits on neither end. Any other copy is
+    // checked against the memories' bytes, out of line.
+    auto const span = immediateOf(operands[3]);
+    auto const pastSpan =
+        span > 0 ? std::optional { std::pair { assembler.label(), assembler.label() } } : std::nullopt;
+    if (pastSpan)
+    {
+        copyEnds(assembler, registers);
+        assembler.emit(Mnemonic::Or64RR, { gpr(scratch), gpr(registers.sourceEnd) });
+        assembler.emit(Mnemonic::Test64RI, { gpr(scratch), immediate(-span) });
+        assembler.jumpTo(pastSpan->first, ConditionCode::NotEqual);
+        if (std::holds_alternative<machine::ConstantOperand>(operands[2]))
+        {
+            for (auto const offset: { CopyDestination, CopySource })
+                assembler.emit(Mnemonic::And32RI, { gpr(offset), immediate(span - 1) });
+            assembler.emit(Mnemonic::And32RI,
+                           { gpr(CopyCount), immediate(static_cast<int64_t>(CopyCountSpan - 1)) });
+        }
+        assembler.bind(pastSpan->second);
+    }
+    else
+        checkCopyRanges(emitter, operands, slow);
+    // The granule's step, last: a countdown of 0 borrows, and the out-of-line path undoes the borrow.
+    chargeStoredCountdown(assembler, exhausted);
+    // copyBytes(destination base + destination, source base + source, count), in the host's argument order.
+    auto const to = hostArgument(emitter, 0);
+    auto const from = hostArgument(emitter, 1);
+    auto const count = hostArgument(emitter, 2);
+    assembler.emit(Mnemonic::Mov64RM, { gpr(from), at(fromView, offsetOf(MemoryViewField::Base)) });
+    if (isWithinOne)
+        assembler.emit(Mnemonic::Lea64RM, { gpr(to), sumOf(from, CopyDestination) });
+    else
+    {
+        assembler.emit(Mnemonic::Mov64RM, { gpr(to), at(destinationView, offsetOf(MemoryViewField::Base)) });
+        assembler.emit(Mnemonic::Add64RR, { gpr(to), gpr(CopyDestination) });
+    }
+    assembler.emit(Mnemonic::Add64RR, { gpr(from), gpr(CopySource) });
+    assembler.emit(Mnemonic::Mov64RR, { gpr(count), gpr(CopyCount) });
+    assembler.emit(Mnemonic::Call64M, { at(Gpr::R15, offsetOf(ExecutionStateField::CopyBytes)) });
+    assembler.bind(resume);
+    emitter.defer(OutOfLinePath { .kind = OutOfLinePath::Kind::CopyMemory,
+                                  .label = slow,
+                                  .resume = resume,
+                                  .exhausted = exhausted,
+                                  .pastSpan = pastSpan,
+                                  .instruction = instruction });
+}
+
+void copyMemorySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
+{
+    auto& assembler = emitter.assembler();
+    auto const operands = emitter.function().operands(path.instruction);
+    if (path.pastSpan)
+    {
+        assembler.bind(path.pastSpan->first);
+        checkCopyRanges(emitter, operands, path.label);
+        assembler.jumpTo(path.pastSpan->second);
+    }
+    undoStoredCountdown(assembler, path.exhausted);
+    assembler.bind(path.label);
+    // The stub's operands, in RuntimeStub::MemoryCopy's order: the memories, then the destination, the
+    // source and the count, which the out-of-line call reads from the execution state.
+    auto const operand = [](std::size_t index) {
+        return at(Gpr::R15,
+                  offsetOf(ExecutionStateField::StubOperands)
+                      + static_cast<int64_t>(index * sizeof(uint64_t)));
+    };
+    assembler.emit(Mnemonic::Mov64MI32, { operand(0), operands[0] });
+    assembler.emit(Mnemonic::Mov64MI32, { operand(1), operands[1] });
+    assembler.emit(Mnemonic::Mov64MR, { operand(2), gpr(CopyDestination) });
+    assembler.emit(Mnemonic::Mov64MR, { operand(3), gpr(CopySource) });
+    assembler.emit(Mnemonic::Mov64MR, { operand(4), gpr(CopyCount) });
+    assembler.emit(Mnemonic::Mov64RR, { gpr(hostArgument(emitter, 0)), gpr(Gpr::R15) });
+    assembler.emit(Mnemonic::Mov64RR, { gpr(hostArgument(emitter, 1)), gpr(Gpr::R14) });
+    assembler.emit(Mnemonic::Call64M, { at(Gpr::R15, offsetOf(ExecutionStateField::CopyStored)) });
+    assembler.emit(Mnemonic::Test64RR, { gpr(Gpr::Rax), gpr(Gpr::Rax) });
+    assembler.jumpTo(emitter.pendingExit(), ConditionCode::NotEqual);
+    assembler.jumpTo(path.resume);
+}
+
+void trapSite(FunctionEmitter& emitter,
+              TrapCode code,
+              std::optional<PhysicalRegister> subject,
+              std::optional<PhysicalRegister> countdown)
+{
+    auto& assembler = emitter.assembler();
+    if (countdown)
+        assembler.emit(Mnemonic::Mov64MR,
+                       { at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)), operandOf(*countdown) });
+    // kind, code and subject presence are one byte each within PendingAbrupt's first word: one store.
+    constexpr auto Pending = offsetOf(ExecutionStateField::Pending);
+    constexpr auto KindAt = layoutOf(PendingAbruptField::Kind).offset;
+    constexpr auto CodeAt = layoutOf(PendingAbruptField::Code).offset;
+    constexpr auto SubjectAt = layoutOf(PendingAbruptField::Subject).offset;
+    static_assert(KindAt < 4 && CodeAt < 4 && SubjectAt < 4 && layoutOf(PendingAbruptField::Kind).size == 1
+                      && layoutOf(PendingAbruptField::Code).size == 1
+                      && layoutOf(PendingAbruptField::Subject).size == 1,
+                  "a trap site writes kind, code and subject in one 32-bit store");
+    auto const presence = subject ? SubjectPresence::Present : SubjectPresence::Absent;
+    auto const word = (uint64_t { std::to_underlying(PendingKind::Trap) } << (8 * KindAt))
+                      | (uint64_t { std::to_underlying(code) } << (8 * CodeAt))
+                      | (uint64_t { std::to_underlying(presence) } << (8 * SubjectAt));
+    assembler.emit(Mnemonic::Mov32MI, { at(Gpr::R15, Pending), immediate(static_cast<int64_t>(word)) });
+    if (subject)
+        assembler.emit(
+            Mnemonic::Mov64MR,
+            { at(Gpr::R15, Pending + offsetOf(PendingAbruptField::SubjectBits)), operandOf(*subject) });
+    assembler.jumpTo(emitter.labels().trapExit);
+}
+
+void switchTable(FunctionEmitter& emitter, uint32_t instruction)
+{
+    auto& assembler = emitter.assembler();
+    auto const operands = emitter.function().operands(instruction);
+    auto const index = operands[0];
+    auto const clamped = operands[1];
+    auto const table = operands[2];
+    auto const count = immediateOf(operands[3]);
+    auto const guard = static_cast<SwitchGuard>(immediateOf(operands[4]));
+    auto const fallback = std::get<machine::LabelOperand>(operands[5]);
+    // The index, zero-extended (an I32's high half is not its own).
+    assembler.emit(Mnemonic::Mov32RR, { clamped, index });
+    switch (guard)
+    {
+        case SwitchGuard::Branch:
+            assembler.emit(Mnemonic::Cmp32RI, { clamped, immediate(count) });
+            assembler.emit(Mnemonic::Jcc, { conditionOperand(ConditionCode::AboveOrEqual), fallback });
+            break;
+        case SwitchGuard::Clamp:
+            // Past the targets the index becomes the fallback's entry, the last of count + 1, before the
+            // load: a mispredicted bound never loads past the table.
+            assembler.emit(Mnemonic::Mov32RI, { table, immediate(count) });
+            assembler.emit(Mnemonic::Cmp64RR, { clamped, table });
+            assembler.emit(Mnemonic::Cmovcc64RR,
+                           { conditionOperand(ConditionCode::AboveOrEqual), clamped, table });
+            break;
+        case SwitchGuard::Bounded: break;
+    }
+    auto const label = assembler.label();
+    auto const constants = std::array { label };
+    auto const tableAddress = std::array { table, MachineOperand { machine::ConstantOperand { .slot = 0 } } };
+    assembler.emit(Mnemonic::Lea64RM, tableAddress, constants);
+    auto const entry =
+        MachineOperand { machine::MemoryOperand { .base = std::get<RegisterOperand>(table).name,
+                                                  .index = std::get<RegisterOperand>(clamped).name,
+                                                  .scale = 4 } };
+    assembler.emit(Mnemonic::Movsxd64M32, { clamped, entry });
+    assembler.emit(Mnemonic::Add64RR, { table, clamped });
+    assembler.emit(Mnemonic::Jmp64R, { table });
+    emitter.defer(
+        OutOfLinePath { .kind = OutOfLinePath::Kind::JumpTable, .label = label, .instruction = instruction });
+}
+
+void callDispatched(FunctionEmitter& emitter, uint32_t instruction)
+{
+    // r10 holds the row and rax the function address (the instruction's fixed operands); r11 carries no
+    // argument of the internal convention.
+    auto& assembler = emitter.assembler();
+    auto const host = assembler.label();
+    auto const resume = assembler.label();
+    assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::R11), at(Gpr::R10, offsetOf(FunctionDispatchField::Code)) });
+    assembler.emit(Mnemonic::Test64RR, { gpr(Gpr::R11), gpr(Gpr::R11) });
+    assembler.jumpTo(host, ConditionCode::Equal);
+    assembler.emit(Mnemonic::Mov64RM,
+                   { gpr(Gpr::R14), at(Gpr::R10, offsetOf(FunctionDispatchField::Context)) });
+    assembler.emit(Mnemonic::Call64R, { gpr(Gpr::R11) });
+    assembler.bind(resume);
+    emitter.defer(OutOfLinePath {
+        .kind = OutOfLinePath::Kind::HostCall, .label = host, .resume = resume, .instruction = instruction });
+}
+
+namespace
+{
+    /// A dispatched call's signature, from its trailing Immediates.
+    struct Signature
+    {
+        std::pmr::vector<Type> parameters;
+        std::pmr::vector<Type> results;
+    };
+
+    [[nodiscard]] Signature signatureOf(FunctionEmitter const& emitter, uint32_t instruction)
+    {
+        auto const operands = emitter.function().operands(instruction);
+        auto const layout = callLayoutOf(2, emitter.conventions().internal, ArgumentFiles::GeneralAndFloat);
+        auto const trailing = operands.subspan(layout.size());
+        Require(!trailing.empty());
+        auto const parameterCount = static_cast<std::size_t>(immediateOf(trailing[0]));
+        auto signature = Signature { .parameters = std::pmr::vector<Type> { &emitter.memory() },
+                                     .results = std::pmr::vector<Type> { &emitter.memory() } };
+        for (auto const [index, operand]: core::views::enumerate(trailing.subspan(1)))
+            (static_cast<std::size_t>(index) < parameterCount ? signature.parameters : signature.results)
+                .push_back(static_cast<Type>(immediateOf(operand)));
+        return signature;
+    }
+} // namespace
+
+void hostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path)
+{
+    // Every register but r14, r15 and those the internal convention preserves is free here: the call
+    // declared them clobbered. r11 holds the scratch; r10 and xmm15 carry a value read from the stack, rax a
+    // stack Ref's word (the function address waits in xmm14 meanwhile), r9 a temporary once the call
+    // returned.
+    auto& assembler = emitter.assembler();
+    auto const emit = [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) {
+        assembler.emit(mnemonic, operands);
+    };
+    auto const signature = signatureOf(emitter, path.instruction);
+    auto const assignment = machine::assignCall(
+        emitter.conventions().internal, signature.parameters, signature.results, emitter.memory());
+    auto const hidden = assignment.resultPointer.has_value() ? std::size_t { 1 } : 0;
+    auto const resultArea = static_cast<int64_t>(assignment.arguments.memoryBytes);
+    constexpr auto Cell = static_cast<int64_t>(sizeof(runtime::RawValue));
+    constexpr auto Word = int64_t { 8 };
+    auto const scratchOf = [](Type type) {
+        if (type == Type::Ref)
+            return physical(Gpr::Rax);
+        return machine::registerClassOf(type) == RegisterClass::Float ? physical(Xmm::Xmm15)
+                                                                      : physical(Gpr::R10);
+    };
+    assembler.bind(path.label);
+    assembler.emit(Mnemonic::Mov64RM,
+                   { gpr(Gpr::R11), at(Gpr::R15, offsetOf(ExecutionStateField::HostScratch)) });
+    assembler.emit(Mnemonic::MovqXR, { physicalOperand(Xmm::Xmm14), gpr(Gpr::Rax) });
+    for (auto const [index, type]: core::views::enumerate(signature.parameters))
+    {
+        auto const cell = static_cast<int64_t>(index) * Cell;
+        auto const& location = assignment.arguments.locations[hidden + static_cast<std::size_t>(index)];
+        auto const* reg = std::get_if<PhysicalRegister>(&location);
+        auto const source = reg != nullptr ? *reg : scratchOf(type);
+        if (reg == nullptr)
+            assembler.emit(
+                valueFormOf(type).load,
+                { operandOf(source),
+                  at(Gpr::Rsp, static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes)) });
+        if (type == Type::Ref)
+        {
+            refWordToCell(
+                emit,
+                [&](RefRegister which, OperandRole /*role*/) {
+                    return which == RefRegister::Word ? operandOf(source) : gpr(Gpr::R10);
+                },
+                at(Gpr::R11, cell),
+                at(Gpr::R11, cell + Word));
+            continue;
+        }
+        // Every other value is its bits in word 0, zero-extended, and 0 in word 1.
+        assembler.emit(Mnemonic::Mov64MI32, { at(Gpr::R11, cell), immediate(0) });
+        assembler.emit(Mnemonic::Mov64MI32, { at(Gpr::R11, cell + Word), immediate(0) });
+        assembler.emit(valueFormOf(type).store, { at(Gpr::R11, cell), operandOf(source) });
+    }
+    assembler.emit(Mnemonic::MovqRX, { gpr(Gpr::Rax), physicalOperand(Xmm::Xmm14) });
+    auto const arguments =
+        std::to_array<StubArgument>({ { .reg = Gpr::R15 }, { .reg = Gpr::R14 }, { .reg = Gpr::Rax } });
+    callStubNow(emitter, RuntimeStub::CallHost, arguments);
+    assembler.emit(Mnemonic::Mov64RM,
+                   { gpr(Gpr::R11), at(Gpr::R15, offsetOf(ExecutionStateField::HostScratch)) });
+    for (auto const [index, location]: core::views::enumerate(assignment.results.locations))
+    {
+        auto const type = signature.results[static_cast<std::size_t>(index)];
+        auto const cell = static_cast<int64_t>(index) * Cell;
+        auto const* reg = std::get_if<PhysicalRegister>(&location);
+        auto target = type == Type::Ref ? physical(Gpr::R10) : scratchOf(type);
+        if (reg != nullptr)
+            target = *reg;
+        if (type == Type::Ref)
+            refWordFromCell(
+                emit,
+                [&](RefRegister which, OperandRole /*role*/) {
+                    return which == RefRegister::Word ? operandOf(target) : gpr(Gpr::R9);
+                },
+                at(Gpr::R11, cell),
+                at(Gpr::R11, cell + Word));
+        else
+            assembler.emit(valueFormOf(type).load, { operandOf(target), at(Gpr::R11, cell) });
+        if (reg == nullptr)
+            assembler.emit(target.registerClass == RegisterClass::Float ? Mnemonic::MovsdMR
+                                                                        : Mnemonic::Mov64MR,
+                           { at(Gpr::Rsp, resultArea + std::get<machine::StackOffset>(location).bytes),
+                             operandOf(target) });
+    }
+    assembler.jumpTo(path.resume);
+}
+
+namespace
+{
+    /// Branches to @p ifTrue on @p condition, else to @p ifFalse, falling through to the next block.
+    void branchTo(Assembler& assembler,
+                  ConditionCode condition,
+                  MachineOperand const& ifTrue,
+                  MachineOperand const& ifFalse,
+                  std::optional<machine::BlockId> next)
+    {
+        auto const isNext = [&](MachineOperand const& label) {
+            return next && std::get<machine::LabelOperand>(label).block == *next;
+        };
+        if (isNext(ifTrue))
+        {
+            assembler.emit(Mnemonic::Jcc, { conditionOperand(inverse(condition)), ifFalse });
+            return;
+        }
+        assembler.emit(Mnemonic::Jcc, { conditionOperand(condition), ifTrue });
+        if (!isNext(ifFalse))
+            assembler.emit(Mnemonic::Jmp, { ifFalse });
+    }
+
+    /// The trap code of @p operand, an Immediate.
+    [[nodiscard]] TrapCode trapCodeOf(MachineOperand const& operand) noexcept
+    {
+        return static_cast<TrapCode>(immediateOf(operand));
+    }
+
+    /// The step countdown a trap site's trap path stores: its operand at @p position when it has one
+    /// (Writer::trapsStore()); none, the execution state holding it, when not.
+    [[nodiscard]] std::optional<PhysicalRegister> trapCountdownOf(std::span<MachineOperand const> operands,
+                                                                  std::size_t position)
+    {
+        if (operands.size() <= position)
+            return std::nullopt;
+        return registerOf(operands[position]);
+    }
+} // namespace
+
+void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockId> next)
+{
+    auto const operands = _function->operands(instruction);
+    auto const pseudo = pseudoOf(_function->instruction(instruction).opcode);
+    Require(pseudo.has_value());
+    auto& assembler = *_assembler;
+    switch (*pseudo)
+    {
+        case Pseudo::Branch:
+            assembler.emit(Mnemonic::Test32RR, { operands[0], operands[0] });
+            branchTo(assembler, ConditionCode::NotEqual, operands[1], operands[2], next);
+            return;
+        case Pseudo::CompareBranch:
+        case Pseudo::FloatCompareBranch:
+            assembler.emit(static_cast<Mnemonic>(immediateOf(operands[0])), { operands[2], operands[3] });
+            branchTo(assembler,
+                     static_cast<ConditionCode>(immediateOf(operands[1])),
+                     operands[4],
+                     operands[5],
+                     next);
+            return;
+        case Pseudo::Switch: switchTable(*this, instruction); return;
+        case Pseudo::Return: leaveFrame(*this); return;
+        case Pseudo::Trap:
+            assembler.jumpTo(trapSiteOf(trapCodeOf(operands[0]), trapCountdownOf(operands, 1)));
+            return;
+        case Pseudo::TrapIf:
+            assembler.jumpTo(trapSiteOf(trapCodeOf(operands[1]), trapCountdownOf(operands, 2)),
+                             static_cast<ConditionCode>(immediateOf(operands[0])));
+            return;
+        case Pseudo::TrapIfSubject: {
+            auto const site = assembler.label();
+            defer(OutOfLinePath { .kind = OutOfLinePath::Kind::TrapSubject,
+                                  .label = site,
+                                  .instruction = instruction,
+                                  .code = trapCodeOf(operands[1]),
+                                  .reg = registerOf(operands[2]),
+                                  .countdown = trapCountdownOf(operands, 3) });
+            assembler.jumpTo(site, static_cast<ConditionCode>(immediateOf(operands[0])));
+        }
+            return;
+        case Pseudo::TrapIfPending:
+            assembler.jumpTo(_pendingExit, static_cast<ConditionCode>(immediateOf(operands[0])));
+            return;
+        case Pseudo::LoadIncomingGeneral:
+        case Pseudo::LoadIncomingFloat: {
+            auto const offset = static_cast<int64_t>(_frame->totalBytes) + immediateOf(operands[1]);
+            assembler.emit(*pseudo == Pseudo::LoadIncomingGeneral ? Mnemonic::Mov64RM : Mnemonic::MovsdRM,
+                           { operands[0], at(Gpr::Rsp, offset) });
+        }
+            return;
+        case Pseudo::Poll: poll(*this, instruction, registerOf(operands[0])); return;
+        case Pseudo::PollStored: poll(*this, instruction, std::nullopt); return;
+        case Pseudo::CallDirect: {
+            auto const codeIndex = static_cast<std::size_t>(immediateOf(operands[0]));
+            Require(codeIndex < _labels->functions.size());
+            assembler.callTo(_labels->functions[codeIndex]);
+        }
+            return;
+        case Pseudo::CallDispatched: callDispatched(*this, instruction); return;
+        case Pseudo::CallStub: {
+            auto const stub = immediateOf(operands[0]);
+            assembler.emit(Mnemonic::Mov64RM,
+                           { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::Stubs)) });
+            assembler.emit(Mnemonic::Call64M,
+                           { at(Gpr::Rax, stub * static_cast<int64_t>(sizeof(void const*))) });
+        }
+            return;
+        case Pseudo::Entry: return; // enterFrame() ran it before the frame
+        case Pseudo::RestoreInstanceContext:
+            assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::R14), operands[0] });
+            return;
+        case Pseudo::CopyMemory: copyMemory(*this, instruction); return;
+    }
+}
+
+std::expected<void, CompileError> FunctionEmitter::finish(CancellationPoll& poll)
+{
+    auto& assembler = *_assembler;
+    for (auto const& path: _deferred)
+    {
+        if (auto polled = poll.step(1); !polled)
+            return polled;
+        switch (path.kind)
+        {
+            case OutOfLinePath::Kind::TrapSubject:
+                assembler.bind(path.label);
+                trapSite(*this, path.code, path.reg, path.countdown);
+                break;
+            case OutOfLinePath::Kind::PollSlow: pollSlowPath(*this, path); break;
+            case OutOfLinePath::Kind::CopyMemory: copyMemorySlowPath(*this, path); break;
+            case OutOfLinePath::Kind::EntryPoll: entrySlowPath(*this, path); break;
+            case OutOfLinePath::Kind::HostCall: hostCallPath(*this, path); break;
+            case OutOfLinePath::Kind::JumpTable: {
+                // count + 1 entries: the targets, then the fallback (the clamp's entry); each the target's
+                // displacement from the table.
+                auto const operands = _function->operands(path.instruction);
+                auto const targets = operands.subspan(6);
+                if (auto polled = poll.step(targets.size()); !polled)
+                    return polled;
+                assembler.bind(path.label);
+                auto const entry = [&](MachineOperand const& target) {
+                    auto const block = std::get<machine::LabelOperand>(target).block;
+                    assembler.buffer().emitFixup(
+                        machine::FixupRequest { .kind = machine::FixupKind::TableEntry32,
+                                                .target = assembler.blockLabel(block),
+                                                .anchor = path.label });
+                    assembler.buffer().emitLittleEndian(0, 4);
+                };
+                for (auto const& target: targets)
+                    entry(target);
+                entry(operands[5]);
+                break;
+            }
+        }
+    }
+    for (auto const& site: _trapSites)
+    {
+        assembler.bind(site.label);
+        trapSite(*this, site.code, std::nullopt, site.countdown);
+    }
+    assembler.bind(_pendingExit);
+    assembler.jumpTo(_labels->trapExit);
+    return {};
+}
+
+} // namespace isoline::compiler::x86_64

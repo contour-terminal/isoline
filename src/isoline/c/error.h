@@ -42,7 +42,8 @@ enum isoline_error_code_enum
     ISOLINE_ERROR_UNKNOWN_OPTION = 3,
     /** A feature enabled without one it needs. */
     ISOLINE_ERROR_UNMET_FEATURE_PREREQUISITE = 4,
-    /** No engine of the kind asked for is available. */
+    /** No engine of the kind asked for is available; detail: the reason's number in docs/c-api.md (Errors).
+     */
     ISOLINE_ERROR_ENGINE_UNAVAILABLE = 5,
     /** A module past the engine's size limit. */
     ISOLINE_ERROR_MODULE_TOO_LARGE = 6,
@@ -72,7 +73,7 @@ enum isoline_error_code_enum
     ISOLINE_ERROR_CALL = 18,
     /** The thread could not be prepared; detail: the reason's number in docs/c-api.md (Errors). */
     ISOLINE_ERROR_THREAD_PREPARATION_UNAVAILABLE = 19,
-    /** The host CPU lacks what the engine needs. */
+    /** The host CPU lacks what the engine needs; detail: the reason's number in docs/c-api.md (Errors). */
     ISOLINE_ERROR_CPU_FEATURES_MISSING = 20,
     /** A value not of the type it must have; detail: the mismatch's number in docs/c-api.md (Errors). */
     ISOLINE_ERROR_VALUE_MISMATCH = 21,
@@ -94,8 +95,10 @@ enum isoline_error_code_enum
     ISOLINE_ERROR_EMBEDDER = 29,
     /** A call not allowed from inside a callback. */
     ISOLINE_ERROR_REENTRANT_CALL = 30,
+    /** A module the compiled engine's compiler refused: a feature it defers, or past one of its caps. */
+    ISOLINE_ERROR_COMPILE_REFUSED = 31,
     /** The highest code. */
-    ISOLINE_ERROR_LAST = ISOLINE_ERROR_REENTRANT_CALL
+    ISOLINE_ERROR_LAST = ISOLINE_ERROR_COMPILE_REFUSED
 };
 
 /**

@@ -1,0 +1,454 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <limits>
+#include <memory_resource>
+#include <span>
+#include <string_view>
+
+#include <isoline/binary/Module.hpp>
+#include <isoline/binary/Opcode.hpp>
+#include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/CompiledCode.hpp>
+#include <isoline/compiler/machine/MachineFunction.hpp>
+#include <isoline/compiler/machine/Target.hpp>
+#include <isoline/compiler/optimization/PassTable.hpp>
+#include <isoline/compiler/translation/Translator.hpp>
+#include <isoline/runtime/CountingArena.hpp>
+#include <isoline/validate/ValidatedModule.hpp>
+
+namespace isoline::compiler
+{
+
+/// What a body unit is to the compile memory it costs: the classes of the weight column a function's
+/// reservation is summed from (CompileWeights). An instruction's class is its opcode's (classOf()); the units
+/// of a body that are no instruction are classes of their own.
+enum class CompileWeightClass : uint8_t
+{
+    Plain,        ///< An instruction no other row names: numerics, locals, globals, branches, loops (their
+                  ///< polls included), selects.
+    SwitchLabel,  ///< A br_table label (Function::brTableLabels), the default included.
+    Local,        ///< A declared local, counted one by one (Function::localCount), not by run.
+    MemoryAccess, ///< A load or a store: its bounds check, its Spectre clamp and its trap site.
+    CheckedArithmetic, ///< An integer division or remainder, or a float-to-integer conversion: its checks and
+                       ///< trap sites, or its saturation.
+    StubCall,       ///< An instruction a runtime stub carries out: memory.grow/fill/copy/init, data.drop and
+                    ///< the table instructions.
+    Call,           ///< call: the internal convention's argument and result positions, a call site.
+    CallIndirect,   ///< call_indirect: the bounds and signature checks, the dispatch row, the host-call path.
+    BitCount,       ///< popcnt, clz or ctz: its baseline lowering, a sequence of its own on a CPU without
+                    ///< POPCNT, LZCNT or BMI1.
+    FloatOperation, ///< A float operation that may produce a NaN, or a sign operation: min and max, abs, neg
+                    ///< and copysign are sequences of their own, and Deterministic mode follows each that may
+                    ///< produce a NaN with its canonicalization.
+    FloatRounding,  ///< ceil, floor, trunc or nearest: a sequence of its own on a CPU without SSE4.1, and
+                    ///< canonicalized in Deterministic mode.
+};
+
+/// The last CompileWeightClass enumerator.
+inline constexpr auto LastCompileWeightClass = CompileWeightClass::FloatRounding;
+
+/// One row of the weight column: the compile memory one unit of its class reserves (published).
+struct CompileWeightRow
+{
+    CompileWeightClass weightClass; ///< The class; equal to the row's index.
+    std::string_view name;          ///< Its name, as docs/compiler.md publishes it.
+    uint64_t bytesPerUnit;          ///< The bytes a unit of it reserves.
+    std::string_view measuredBy; ///< What it was measured on (Hostile.eachWeightClassStaysWithinItsWeight).
+};
+
+/// The weight column, in CompileWeightClass order: each the most bytes per unit of its class any of its
+/// probes was measured to allocate on its function's arena (FunctionArena), its share of the code buffer
+/// included and its other units' weights taken off, with half again of headroom (docs/compiler.md, "How the
+/// weights were measured"). Measuring a new opcode class is adding a row here, its opcodes to
+/// CompileWeightOpcodes, and a probe to Hostile_test.cpp's weightProbes().
+inline constexpr auto CompileWeights = std::to_array<CompileWeightRow>({
+    { .weightClass = CompileWeightClass::Plain,
+      .name = "plain",
+      .bytesPerUnit = 992,
+      .measuredBy =
+          "chains of arithmetic, branches, ifs, loops, selects, global accesses, memory.size, table.size and "
+          "ref.func" },
+    { .weightClass = CompileWeightClass::SwitchLabel,
+      .name = "br_table label",
+      .bytesPerUnit = 192,
+      .measuredBy = "br_tables of 1'000 labels" },
+    { .weightClass = CompileWeightClass::Local,
+      .name = "declared local",
+      .bytesPerUnit = 24,
+      .measuredBy = "49'000 declared locals" },
+    { .weightClass = CompileWeightClass::MemoryAccess,
+      .name = "memory access",
+      .bytesPerUnit = 3'585,
+      .measuredBy = "loads and stores of a 32-bit, a 64-bit and another memory, and chained loads" },
+    { .weightClass = CompileWeightClass::CheckedArithmetic,
+      .name = "checked arithmetic",
+      .bytesPerUnit = 11'274,
+      .measuredBy = "trapping and saturating conversions, divisions and remainders" },
+    { .weightClass = CompileWeightClass::StubCall,
+      .name = "runtime stub call",
+      .bytesPerUnit = 7'037,
+      .measuredBy =
+          "data.drop, elem.drop, memory.fill, memory.copy, memory.init, memory.grow, table.get of an import, "
+          "table.set, table.fill, table.copy, table.init and table.grow" },
+    { .weightClass = CompileWeightClass::Call,
+      .name = "call",
+      .bytesPerUnit = 4'707,
+      .measuredBy = "calls of none, two and twenty arguments" },
+    { .weightClass = CompileWeightClass::CallIndirect,
+      .name = "call_indirect",
+      .bytesPerUnit = 32'391,
+      .measuredBy = "call_indirects of none and two arguments" },
+    { .weightClass = CompileWeightClass::BitCount,
+      .name = "bit count",
+      .bytesPerUnit = 1'640,
+      .measuredBy = "popcnt, clz and ctz without POPCNT, LZCNT and BMI1" },
+    { .weightClass = CompileWeightClass::FloatOperation,
+      .name = "float operation",
+      .bytesPerUnit = 3'774,
+      .measuredBy = "f32 and f64 arithmetic, minima, maxima and signs, and unsigned conversions to floats" },
+    { .weightClass = CompileWeightClass::FloatRounding,
+      .name = "float rounding",
+      .bytesPerUnit = 8'712,
+      .measuredBy = "f32 and f64 ceil, floor, trunc and nearest without SSE4.1" },
+});
+
+namespace detail
+{
+    /// Whether CompileWeights holds one row per CompileWeightClass, at its enumerator's index.
+    [[nodiscard]] consteval bool compileWeightsAreComplete() noexcept
+    {
+        auto index = std::size_t { 0 };
+        for (auto const& row: CompileWeights)
+            if (static_cast<std::size_t>(row.weightClass) != index++)
+                return false;
+        return index == static_cast<std::size_t>(LastCompileWeightClass) + 1;
+    }
+} // namespace detail
+
+static_assert(detail::compileWeightsAreComplete(),
+              "CompileWeights must hold one row per CompileWeightClass, at the index of its enumerator");
+
+/// An opcode whose instructions are neither Plain nor memory accesses, and their class.
+struct CompileWeightOpcode
+{
+    binary::Opcode opcode;          ///< The opcode.
+    CompileWeightClass weightClass; ///< Its class.
+};
+
+/// The opcodes whose class their immediate does not decide (CompileWeightImmediates): every one the compiler
+/// compiles has a row, checked at build time, a Plain one included, so that no instruction of a runtime stub,
+/// a call or a table reserves as Plain by omission. The other opcodes take their immediate's class: Plain, or
+/// MemoryAccess for a load or a store. An opcode the compiler does not compile yet (FeatureSupport.hpp's
+/// deferred rows) is refused before its function's reservation, so it needs no row until it is compiled.
+inline constexpr auto CompileWeightOpcodes = std::to_array<CompileWeightOpcode>({
+    { .opcode = binary::Opcode::I32DivS, .weightClass = CompileWeightClass::CheckedArithmetic },
+    { .opcode = binary::Opcode::I32DivU, .weightClass = CompileWeightClass::CheckedArithmetic },
+    { .opcode = binary::Opcode::I32RemS, .weightClass = CompileWeightClass::CheckedArithmetic },
+    { .opcode = binary::Opcode::I32RemU, .weightClass = CompileWeightClass::CheckedArithmetic },
+    { .opcode = binary::Opcode::I64DivS, .weightClass = CompileWeightClass::CheckedArithmetic },
+    { .opcode = binary::Opcode::I64DivU, .weightClass = CompileWeightClass::CheckedArithmetic },
+    { .opcode = binary::Opcode::I64RemS, .weightClass = CompileWeightClass::CheckedArithmetic },
+    { .opcode = binary::Opcode::I64RemU, .weightClass = CompileWeightClass::CheckedArithmetic },
+    { .opcode = binary::Opcode::I32TruncF32S, .weightClass = CompileWeightClass::CheckedArithmetic },
+    { .opcode = binary::Opcode::I32TruncF32U, .weightClass = CompileWeightClass::CheckedArithmetic },
+    { .opcode = binary::Opcode::I32TruncF64S, .weightClass = CompileWeightClass::CheckedArithmetic },
+    { .opcode = binary::Opcode::I32TruncF64U, .weightClass = CompileWeightClass::CheckedArithmetic },
+    { .opcode = binary::Opcode::I64TruncF32S, .weightClass = CompileWeightClass::CheckedArithmetic },
+    { .opcode = binary::Opcode::I64TruncF32U, .weightClass = CompileWeightClass::CheckedArithmetic },
+    { .opcode = binary::Opcode::I64TruncF64S, .weightClass = CompileWeightClass::CheckedArithmetic },
+    { .opcode = binary::Opcode::I64TruncF64U, .weightClass = CompileWeightClass::CheckedArithmetic },
+    { .opcode = binary::Opcode::I32TruncSatF32S, .weightClass = CompileWeightClass::CheckedArithmetic },
+    { .opcode = binary::Opcode::I32TruncSatF32U, .weightClass = CompileWeightClass::CheckedArithmetic },
+    { .opcode = binary::Opcode::I32TruncSatF64S, .weightClass = CompileWeightClass::CheckedArithmetic },
+    { .opcode = binary::Opcode::I32TruncSatF64U, .weightClass = CompileWeightClass::CheckedArithmetic },
+    { .opcode = binary::Opcode::I64TruncSatF32S, .weightClass = CompileWeightClass::CheckedArithmetic },
+    { .opcode = binary::Opcode::I64TruncSatF32U, .weightClass = CompileWeightClass::CheckedArithmetic },
+    { .opcode = binary::Opcode::I64TruncSatF64S, .weightClass = CompileWeightClass::CheckedArithmetic },
+    { .opcode = binary::Opcode::I64TruncSatF64U, .weightClass = CompileWeightClass::CheckedArithmetic },
+    { .opcode = binary::Opcode::MemoryGrow, .weightClass = CompileWeightClass::StubCall },
+    { .opcode = binary::Opcode::MemoryFill, .weightClass = CompileWeightClass::StubCall },
+    { .opcode = binary::Opcode::MemoryCopy, .weightClass = CompileWeightClass::StubCall },
+    { .opcode = binary::Opcode::MemoryInit, .weightClass = CompileWeightClass::StubCall },
+    { .opcode = binary::Opcode::DataDrop, .weightClass = CompileWeightClass::StubCall },
+    { .opcode = binary::Opcode::TableGet, .weightClass = CompileWeightClass::StubCall },
+    { .opcode = binary::Opcode::TableSet, .weightClass = CompileWeightClass::StubCall },
+    { .opcode = binary::Opcode::TableGrow, .weightClass = CompileWeightClass::StubCall },
+    { .opcode = binary::Opcode::TableFill, .weightClass = CompileWeightClass::StubCall },
+    { .opcode = binary::Opcode::TableCopy, .weightClass = CompileWeightClass::StubCall },
+    { .opcode = binary::Opcode::TableInit, .weightClass = CompileWeightClass::StubCall },
+    { .opcode = binary::Opcode::ElemDrop, .weightClass = CompileWeightClass::StubCall },
+    { .opcode = binary::Opcode::TableSize, .weightClass = CompileWeightClass::Plain },
+    { .opcode = binary::Opcode::MemorySize, .weightClass = CompileWeightClass::Plain },
+    { .opcode = binary::Opcode::RefFunc, .weightClass = CompileWeightClass::Plain },
+    { .opcode = binary::Opcode::Call, .weightClass = CompileWeightClass::Call },
+    { .opcode = binary::Opcode::CallIndirect, .weightClass = CompileWeightClass::CallIndirect },
+    { .opcode = binary::Opcode::I32Popcnt, .weightClass = CompileWeightClass::BitCount },
+    { .opcode = binary::Opcode::I64Popcnt, .weightClass = CompileWeightClass::BitCount },
+    { .opcode = binary::Opcode::I32Clz, .weightClass = CompileWeightClass::BitCount },
+    { .opcode = binary::Opcode::I64Clz, .weightClass = CompileWeightClass::BitCount },
+    { .opcode = binary::Opcode::I32Ctz, .weightClass = CompileWeightClass::BitCount },
+    { .opcode = binary::Opcode::I64Ctz, .weightClass = CompileWeightClass::BitCount },
+    { .opcode = binary::Opcode::F32Add, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F32Sub, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F32Mul, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F32Div, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F32Sqrt, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F32Min, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F32Max, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F32Abs, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F32Neg, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F32Copysign, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F64Add, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F64Sub, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F64Mul, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F64Div, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F64Sqrt, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F64Min, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F64Max, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F64Abs, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F64Neg, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F64Copysign, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F32DemoteF64, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F64PromoteF32, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F32ConvertI32U, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F32ConvertI64U, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F64ConvertI32U, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F64ConvertI64U, .weightClass = CompileWeightClass::FloatOperation },
+    { .opcode = binary::Opcode::F32Ceil, .weightClass = CompileWeightClass::FloatRounding },
+    { .opcode = binary::Opcode::F32Floor, .weightClass = CompileWeightClass::FloatRounding },
+    { .opcode = binary::Opcode::F32Trunc, .weightClass = CompileWeightClass::FloatRounding },
+    { .opcode = binary::Opcode::F32Nearest, .weightClass = CompileWeightClass::FloatRounding },
+    { .opcode = binary::Opcode::F64Ceil, .weightClass = CompileWeightClass::FloatRounding },
+    { .opcode = binary::Opcode::F64Floor, .weightClass = CompileWeightClass::FloatRounding },
+    { .opcode = binary::Opcode::F64Trunc, .weightClass = CompileWeightClass::FloatRounding },
+    { .opcode = binary::Opcode::F64Nearest, .weightClass = CompileWeightClass::FloatRounding },
+});
+
+/// How an opcode's immediate decides its weight class, when CompileWeightOpcodes has no row for it.
+enum class ImmediateWeight : uint8_t
+{
+    NeedsRow,     ///< It does not: the immediate names a function, a table, a segment, a memory, a type or a
+                  ///< tag, whose instructions call, call a stub or read the context, each its own cost.
+    Plain,        ///< Plain: numerics, locals, globals, branches, constants.
+    MemoryAccess, ///< MemoryAccess: a memory argument, a load or a store.
+};
+
+/// One row of CompileWeightImmediates.
+struct CompileWeightImmediate
+{
+    binary::ImmediateKind immediate; ///< The immediate; equal to the row's index.
+    ImmediateWeight weight;          ///< How it decides its opcodes' class.
+};
+
+/// Every binary::ImmediateKind and how it decides its opcodes' weight class, in enumerator order.
+inline constexpr auto CompileWeightImmediates = std::to_array<CompileWeightImmediate>({
+    { .immediate = binary::ImmediateKind::None, .weight = ImmediateWeight::Plain },
+    { .immediate = binary::ImmediateKind::BlockType, .weight = ImmediateWeight::Plain },
+    { .immediate = binary::ImmediateKind::LabelIndex, .weight = ImmediateWeight::Plain },
+    { .immediate = binary::ImmediateKind::LabelTable, .weight = ImmediateWeight::Plain },
+    { .immediate = binary::ImmediateKind::FunctionIndex, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::CallIndirect, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::TypeIndex, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::TagIndex, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::TryTable, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::LocalIndex, .weight = ImmediateWeight::Plain },
+    { .immediate = binary::ImmediateKind::GlobalIndex, .weight = ImmediateWeight::Plain },
+    { .immediate = binary::ImmediateKind::TableIndex, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::TableCopy, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::TableInit, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::ElemIndex, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::MemArg, .weight = ImmediateWeight::MemoryAccess },
+    { .immediate = binary::ImmediateKind::MemoryIndex, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::MemoryCopy, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::MemoryInit, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::DataIndex, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::I32Const, .weight = ImmediateWeight::Plain },
+    { .immediate = binary::ImmediateKind::I64Const, .weight = ImmediateWeight::Plain },
+    { .immediate = binary::ImmediateKind::F32Const, .weight = ImmediateWeight::Plain },
+    { .immediate = binary::ImmediateKind::F64Const, .weight = ImmediateWeight::Plain },
+    { .immediate = binary::ImmediateKind::HeapType, .weight = ImmediateWeight::Plain },
+    { .immediate = binary::ImmediateKind::SelectTypes, .weight = ImmediateWeight::Plain },
+    { .immediate = binary::ImmediateKind::V128Const, .weight = ImmediateWeight::Plain },
+    { .immediate = binary::ImmediateKind::Shuffle, .weight = ImmediateWeight::Plain },
+    { .immediate = binary::ImmediateKind::LaneIndex, .weight = ImmediateWeight::Plain },
+    { .immediate = binary::ImmediateKind::MemArgLane, .weight = ImmediateWeight::MemoryAccess },
+});
+
+/// The weight class of @p opcode's instructions: its CompileWeightOpcodes row's; else its immediate's
+/// (CompileWeightImmediates): MemoryAccess for a load or a store, Plain otherwise.
+/// @param opcode The opcode.
+/// @return Its class.
+[[nodiscard]] CompileWeightClass classOf(binary::Opcode opcode) noexcept;
+
+/// The compile memory a function reserves beyond its units' weights: what any function takes, however small
+/// its body, and what its arena's last chunk may hold unused (published). The most any function of the spec
+/// selftests allocated past its units' weights (125'236 bytes, call.0.wasm's function 76), with half
+/// again of headroom (docs/compiler.md).
+inline constexpr uint64_t CompileFunctionOverheadBytes = 187'854;
+
+/// The compile memory each live-in entry liveness finds reserves past its function's reservation (published):
+/// the entry, as found and as stored by block, the ranges and the edge moves it becomes, which a reservation
+/// linear in the body cannot bound (ILiveInCharge). The most measured per entry past its function's bound
+/// (14 bytes, Hostile.liveInEntriesStayWithinTheReservation.*), with half again of headroom
+/// (docs/compiler.md).
+inline constexpr uint64_t CompileLiveInEntryBytes = 21;
+
+/// The bound @p function reserves before any of its work: the sum of its units' weights (CompileWeights) and
+/// CompileFunctionOverheadBytes. Its liveness reserves more as it finds its live-in entries
+/// (CompileLiveInEntryBytes each).
+/// @param function The function, as decoded.
+/// @return The bytes.
+[[nodiscard]] uint64_t compileReservationOf(binary::Function const& function) noexcept;
+
+/// One architecture's code expansion: what derives a function's code cap from its shape (artifactCapOf()).
+struct ArtifactExpansionRow
+{
+    machine::Architecture architecture; ///< The architecture; equal to the row's index.
+    std::string_view name;              ///< Its name, as docs/compiler.md publishes it.
+    uint32_t bytesPerUnit;              ///< The code each body unit (binary::bodyUnits()) is allowed.
+    /// The code each parameter, result and declared local is allowed: what an entry adapter moves, the
+    /// prologue zeroes and a frame spills per value, which no body unit pays for.
+    uint32_t bytesPerLocal;
+};
+
+/// Every architecture's expansion. x86-64's is what was measured, by half again: 275 bytes per unit at most
+/// over the compile fuzzer's generated functions (P6 Task 14's inputs, tests/fuzz/regressions/compile) and
+/// the spec suite, and 23 bytes per value on a function of 1'000 parameters re-entering through a host
+/// import, its entry adapter included (docs/compiler.md). arm64's is P6's to measure; until then it is
+/// x86-64's, doubled for its fixed four-byte instructions.
+inline constexpr auto ArtifactExpansionTable = std::to_array<ArtifactExpansionRow>({
+    { .architecture = machine::Architecture::X64,
+      .name = "x86-64",
+      .bytesPerUnit = 416,
+      .bytesPerLocal = 36 },
+    { .architecture = machine::Architecture::Arm64,
+      .name = "arm64",
+      .bytesPerUnit = 832,
+      .bytesPerLocal = 72 },
+});
+
+static_assert(
+    [] {
+        auto index = std::size_t { 0 };
+        for (auto const& row: ArtifactExpansionTable)
+            if (static_cast<std::size_t>(row.architecture) != index++)
+                return false;
+        return index == static_cast<std::size_t>(machine::Architecture::Arm64) + 1;
+    }(),
+    "ArtifactExpansionTable must hold one row per Architecture, at the index of its enumerator");
+
+/// What a function's code cap is derived from.
+struct ArtifactShape
+{
+    uint64_t bodyUnits = 0; ///< Its body's units (binary::bodyUnits()).
+    uint64_t locals = 0;    ///< Its parameters, its results and its declared locals.
+};
+
+/// The shape of the function of @p codeIndex in @p module.
+/// @param module The module.
+/// @param codeIndex The function's index in its code section.
+/// @return Its shape.
+[[nodiscard]] ArtifactShape artifactShapeOf(binary::Module const& module, uint32_t codeIndex) noexcept;
+
+/// The cap on the code of a function of @p shape and its entry adapter on @p architecture:
+/// min(artifactBytesCeiling, max(artifactBytesFloor, bytesPerUnit × body units + bytesPerLocal × locals))
+/// (ArtifactExpansionTable). The empty shape's is the entry trampoline's.
+/// @param limits The caps.
+/// @param architecture The target's architecture.
+/// @param shape The function's shape (artifactShapeOf()).
+/// @return The bytes.
+[[nodiscard]] uint64_t artifactCapOf(CompileLimits const& limits,
+                                     machine::Architecture architecture,
+                                     ArtifactShape shape) noexcept;
+
+/// The most code a module may take: what CompiledCode's 32-bit offsets address, refused ArtifactTooLarge
+/// with no function named past it.
+inline constexpr auto MaxModuleCodeBytes = uint64_t { std::numeric_limits<uint32_t>::max() };
+
+/// What one function of a module is selected with: everything a compile shares across its functions.
+struct FunctionInput
+{
+    validate::ValidatedModule const& module;      ///< The module.
+    translation::ModuleIndex const& index;        ///< Its index, built once per module.
+    CompileConfig const& config;                  ///< How it is compiled.
+    machine::ITarget const& target;               ///< What for.
+    CompileCancellation const& cancellation;      ///< Polled throughout.
+    std::span<uint64_t const> memoryMinimumBytes; ///< optimization::memoryMinimumBytesOf()'s.
+    optimization::Verification verification;      ///< When the passes verify.
+    uint32_t importedFunctions = 0;               ///< The functions the module imports.
+    uint32_t codeIndex = 0;                       ///< The function, by its code-section index.
+};
+
+/// Takes one function through translation, the passes and instruction selection: what Compiler::compile()
+/// runs for it before register allocation, and what a test runs to check an allocation against the function
+/// as selected (registerallocation::testing::checkAssignment()).
+/// @param input The function and its module's shared state.
+/// @param memory What every temporary allocates from.
+/// @return The selected machine function; or the first compile error.
+[[nodiscard]] std::expected<machine::MachineFunction, CompileError> selectFunction(
+    FunctionInput const& input, std::pmr::memory_resource& memory);
+
+/// Compiles validated modules into CompiledCode for one target and configuration.
+///
+/// A compile runs on the calling thread, inside a runtime::FloatEnvironmentScope (constant folding uses host
+/// float arithmetic, so the host's rounding mode or flush-to-zero never reaches the code, I9). It refuses a
+/// module that uses a deferred feature before any function (checkModule()), then takes each function in code
+/// order: cancellation polled, its body size checked (FunctionTooLarge), its bound reserved on the arena
+/// (compileReservationOf()), translated, optimized (verified after each pass in a debug build, once at the
+/// end in a release one), selected, allocated and encoded; the artifact's cap is checked after each function,
+/// so a module whose code is too large is refused at the first function past it, not after the last.
+///
+/// Every allocation of a compile goes through the injected arena, so its budget bounds the whole compile's
+/// peak: one function's temporaries plus the code built so far. A refusal of the arena is a CompileError
+/// (BudgetExceeded or HostMemoryExhausted) naming the function it happened in; nothing of the compile stays
+/// charged on the arena afterwards, however it ended.
+class Compiler
+{
+  public:
+    /// A compiler for @p config's target, which @p target generates code for.
+    /// Precondition (checked): @p target's description is @p config's.
+    /// @param config How every module is compiled.
+    /// @param target The code generator; must outlive the compiler.
+    /// @param arena What every allocation of a compile draws on; must outlive the compiler.
+    /// @param cancellation Polled throughout a compile; must outlive the compiler.
+    Compiler(CompileConfig config,
+             machine::ITarget const& target,
+             runtime::ICountingArena& arena,
+             CompileCancellation const& cancellation);
+
+    /// Compiles @p module, its code held in the result (a copy of the code buffer, outside the budget).
+    /// @param module The module.
+    /// @return Its code; or the first compile error.
+    [[nodiscard]] std::expected<CompiledCode, CompileError> compile(
+        validate::ValidatedModule const& module) const;
+
+    /// Compiles @p module and seals its code through @p sealer straight from the code buffer, before the
+    /// buffer is freed: the compile's peak stays within the budget, and the result holds no code (its
+    /// CompiledCode::code is empty, codeBytes its size). @p sealer is told nothing when the compile fails.
+    /// @param module The module.
+    /// @param sealer Where the code is sealed.
+    /// @return Its metadata; or the first compile error.
+    [[nodiscard]] std::expected<CompiledCode, CompileError> compile(validate::ValidatedModule const& module,
+                                                                    ICodeSealer& sealer) const;
+
+    /// How it compiles.
+    [[nodiscard]] CompileConfig const& config() const noexcept { return _config; }
+
+  private:
+    /// Compiles @p module, sealed through @p sealer when given, else held.
+    [[nodiscard]] std::expected<CompiledCode, CompileError> compileWith(
+        validate::ValidatedModule const& module, ICodeSealer* sealer) const;
+
+    CompileConfig _config;
+    machine::ITarget const* _target;
+    runtime::ICountingArena* _arena;
+    CompileCancellation const* _cancellation;
+};
+
+} // namespace isoline::compiler

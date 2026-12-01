@@ -40,6 +40,7 @@
 #include <isoline/validate/ValidatedModule.hpp>
 
 using isoline::FeatureSet;
+using isoline::binary::bodyUnits;
 using isoline::binary::DecodeLimits;
 using isoline::binary::FuncType;
 using isoline::binary::GlobalType;
@@ -58,7 +59,6 @@ using isoline::binary::testing::localGet;
 using isoline::binary::testing::localSet;
 using isoline::binary::testing::ModuleBuilder;
 using isoline::binary::testing::unreachable;
-using isoline::interpreter::bodyUnits;
 using isoline::interpreter::Continuation;
 using isoline::interpreter::continuationAfter;
 using isoline::interpreter::describe;
@@ -1337,12 +1337,11 @@ namespace
     return functionOf({}, {}, std::vector<ValueType>(locals, binary::I32), body);
 }
 
-/// How long lowering @p builder's module takes, its validation not counted.
-[[nodiscard]] std::chrono::steady_clock::duration loweringTime(ModuleBuilder const& builder)
+/// How long lowering @p module takes.
+[[nodiscard]] std::chrono::steady_clock::duration loweringTime(ValidatedModule const& module)
 {
-    auto const module = validated(builder);
     auto const started = std::chrono::steady_clock::now();
-    auto const result = lower(*module, LoweringConfig {}, arenaOf());
+    auto const result = lower(module, LoweringConfig {}, arenaOf());
     auto const took = std::chrono::steady_clock::now() - started;
     REQUIRE(result.has_value());
     CHECK((*result)->stats().work <= isoline::interpreter::WorkPerBodyUnit * (*result)->stats().bodyUnits);
@@ -1360,7 +1359,8 @@ TEST_CASE("Lowering.forwardedLocalsCostTheSameHoweverChosen")
     // chain walked the run: 10^9 probes. Spread, the same counts are every third local. Lowering's work does
     // not depend on which locals a body forwards, so both take about as long, measured on the same machine
     // (0.27 s each under ASan); the clustered hash map took 27 times as long (7.8 s against 0.29 s), and more
-    // the larger the body.
+    // the larger the body. The two are lowered in turn, and each takes its best of Runs lowerings, so that a
+    // change of the machine's load falls on both alike and a single slow lowering decides nothing.
     constexpr auto Locals = uint32_t { 50'000 };
     constexpr auto Forwarded = uint32_t { 16'383 };
     constexpr auto Sets = uint32_t { 150'000 };
@@ -1384,8 +1384,16 @@ TEST_CASE("Lowering.forwardedLocalsCostTheSameHoweverChosen")
     REQUIRE(spread.size() == Forwarded);
     REQUIRE(clusteredAbsent.size() < spreadAbsent.size());
     spreadAbsent.resize(clusteredAbsent.size());
-    auto const hostile = loweringTime(forwardingThenSetting(Locals, clustered, clusteredAbsent, Sets));
-    auto const control = loweringTime(forwardingThenSetting(Locals, spread, spreadAbsent, Sets));
+    constexpr auto Runs = 5;
+    auto const hostileModule = validated(forwardingThenSetting(Locals, clustered, clusteredAbsent, Sets));
+    auto const controlModule = validated(forwardingThenSetting(Locals, spread, spreadAbsent, Sets));
+    auto hostile = std::chrono::steady_clock::duration::max();
+    auto control = std::chrono::steady_clock::duration::max();
+    for ([[maybe_unused]] auto const run: std::views::iota(0, Runs))
+    {
+        hostile = std::min(hostile, loweringTime(*hostileModule));
+        control = std::min(control, loweringTime(*controlModule));
+    }
     INFO("hostile " << std::chrono::duration<double>(hostile).count() << " s, control "
                     << std::chrono::duration<double>(control).count() << " s");
     CHECK(hostile < 3 * control);

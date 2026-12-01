@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # The fuzz targets (docs/fuzzing.md): the module generator, the seeds, what each target does with one input, and
-# the five tools' command lines (FuzzTools.hpp), as a library the unit tests, the tools and the entry points share.
+# the seven tools' command lines (FuzzTools.hpp), as a library the unit tests, the tools and the entry points share.
 
 add_library(isoline_fuzz STATIC FuzzTargets.cpp FuzzTools.cpp ModuleGenerator.cpp Seeds.cpp)
 target_include_directories(isoline_fuzz PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -28,7 +28,24 @@ target_link_libraries(isoline_fuzz_test PRIVATE isoline_fuzz Catch2::Catch2WithM
 target_compile_definitions(isoline_fuzz_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 isoline_apply_target_policy(isoline_fuzz_test TEST)
 math(EXPR isolineFuzzTestTimeout "900 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
-add_test(NAME isoline_fuzz_test COMMAND isoline_fuzz_test "~[.] ~[memory] ~[differential]")
+# The cases that each take minutes under ASan, run apart so that no test nears its timeout (one row each:
+# the case and its timeout in seconds); isoline_fuzz_test runs the rest.
+set(isolineFuzzTestApartCases
+    "ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows|900"
+    "ModuleGenerator.canonicalizeLeavesNoNaNPayloads|900"
+    "ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2|900"
+    "ModuleGenerator.canonicalizesBeforeEverySink|600")
+set(isolineFuzzTestApart)
+foreach(row IN LISTS isolineFuzzTestApartCases)
+    string(REPLACE "|" ";" fields "${row}")
+    list(GET fields 0 case)
+    list(GET fields 1 seconds)
+    math(EXPR timeout "${seconds} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
+    string(APPEND isolineFuzzTestApart " ~\"${case}\"")
+    add_test(NAME isoline_fuzz_test.${case} COMMAND isoline_fuzz_test "~[.] ~[memory] ~[differential] ${case}")
+    set_tests_properties(isoline_fuzz_test.${case} PROPERTIES LABELS unit TIMEOUT ${timeout})
+endforeach()
+add_test(NAME isoline_fuzz_test COMMAND isoline_fuzz_test "~[.] ~[memory] ~[differential]${isolineFuzzTestApart}")
 set_tests_properties(isoline_fuzz_test PROPERTIES LABELS unit TIMEOUT ${isolineFuzzTestTimeout})
 # The hostile seeds lower within the compile budget, under the build's memory cap.
 isoline_add_capped_test(NAME isoline_fuzz_test_memory TARGET isoline_fuzz_test LABELS unit ARGS "[memory]"
@@ -47,7 +64,9 @@ set_tests_properties(isoline_fuzz_oracle PROPERTIES LABELS oracle-nightly SKIP_R
 set(isolineFuzzTargets
     "isoline_differential_fuzzer|DifferentialFuzzer.cpp|differential"
     "isoline_load_fuzzer|LoadFuzzer.cpp|load"
-    "isoline_text_fuzzer|TextFuzzer.cpp|text")
+    "isoline_compile_fuzzer|CompileFuzzer.cpp|compile"
+    "isoline_text_fuzzer|TextFuzzer.cpp|text"
+    "isoline_disassembler_fuzzer|DisassemblerFuzzer.cpp|disassembler")
 set(isolineFuzzToolTargets isoline-fuzz-module isoline-fuzz-seeds)
 foreach(row IN LISTS isolineFuzzTargets)
     string(REPLACE "|" ";" fields "${row}")
@@ -68,7 +87,7 @@ foreach(row IN LISTS isolineFuzzTargets)
     list(APPEND isolineFuzzToolTargets ${target})
 endforeach()
 
-# The five tools as a person runs them (FuzzToolProcess_test.cpp): -h, an unknown option, and SIGINT and SIGTERM,
+# The seven tools as a person runs them (FuzzToolProcess_test.cpp): -h, an unknown option, and SIGINT and SIGTERM,
 # which testing/StopProbe<platform>.cpp sends. One row per platform.
 if(WIN32)
     set(isolineStopProbeSource testing/StopProbeWindows.cpp)

@@ -34,6 +34,7 @@
 #include <isoline/c/detail/Boundary.hpp>
 #include <isoline/c/detail/Error.hpp>
 #include <isoline/c/error.h>
+#include <isoline/compiler/CompileError.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Limits.hpp>
@@ -58,6 +59,8 @@ enum class DetailFamily : uint8_t
     InvalidTypeReason,   ///< api::InvalidTypeReason: what is wrong with a type the host gave.
     CallFailure,         ///< api::CallFailure: how a call into the guest ended.
     PrepareError,        ///< api::PrepareError: why a thread could not be prepared.
+    /// api::EngineUnavailableReason: why the engine cannot run code on this host.
+    EngineUnavailableReason,
 };
 
 /// The family @p Enum is, or DetailFamily::None for an enumeration no code's details number.
@@ -80,6 +83,8 @@ template <>
 inline constexpr auto FamilyOf<api::CallFailure> = DetailFamily::CallFailure;
 template <>
 inline constexpr auto FamilyOf<api::PrepareError> = DetailFamily::PrepareError;
+template <>
+inline constexpr auto FamilyOf<api::EngineUnavailableReason> = DetailFamily::EngineUnavailableReason;
 
 /// One code of error.h: its name, and the family its details number.
 struct ErrorCodeRow
@@ -101,7 +106,9 @@ inline constexpr auto ErrorCodeRows = std::to_array<ErrorCodeRow>({
     { .code = ISOLINE_ERROR_UNMET_FEATURE_PREREQUISITE,
       .name = "unmet_feature_prerequisite",
       .family = DetailFamily::None },
-    { .code = ISOLINE_ERROR_ENGINE_UNAVAILABLE, .name = "engine_unavailable", .family = DetailFamily::None },
+    { .code = ISOLINE_ERROR_ENGINE_UNAVAILABLE,
+      .name = "engine_unavailable",
+      .family = DetailFamily::EngineUnavailableReason },
     { .code = ISOLINE_ERROR_MODULE_TOO_LARGE, .name = "module_too_large", .family = DetailFamily::None },
     { .code = ISOLINE_ERROR_DECODE, .name = "decode", .family = DetailFamily::DecodeErrorCode },
     { .code = ISOLINE_ERROR_VALIDATION, .name = "validation", .family = DetailFamily::ValidationErrorCode },
@@ -128,7 +135,7 @@ inline constexpr auto ErrorCodeRows = std::to_array<ErrorCodeRow>({
       .family = DetailFamily::PrepareError },
     { .code = ISOLINE_ERROR_CPU_FEATURES_MISSING,
       .name = "cpu_features_missing",
-      .family = DetailFamily::None },
+      .family = DetailFamily::EngineUnavailableReason },
     { .code = ISOLINE_ERROR_VALUE_MISMATCH, .name = "value_mismatch", .family = DetailFamily::MismatchKind },
     { .code = ISOLINE_ERROR_OUT_OF_BOUNDS, .name = "out_of_bounds", .family = DetailFamily::None },
     { .code = ISOLINE_ERROR_GROWTH_REFUSED, .name = "growth_refused", .family = DetailFamily::Refusal },
@@ -141,6 +148,7 @@ inline constexpr auto ErrorCodeRows = std::to_array<ErrorCodeRow>({
     { .code = ISOLINE_ERROR_UNSUPPORTED_VALUE, .name = "unsupported_value", .family = DetailFamily::None },
     { .code = ISOLINE_ERROR_EMBEDDER, .name = "embedder", .family = DetailFamily::None },
     { .code = ISOLINE_ERROR_REENTRANT_CALL, .name = "reentrant_call", .family = DetailFamily::None },
+    { .code = ISOLINE_ERROR_COMPILE_REFUSED, .name = "compile_refused", .family = DetailFamily::None },
 });
 
 static_assert(
@@ -322,6 +330,34 @@ struct EnumErrorRows<runtime::LinkErrorCode>
     });
 };
 
+/// The CPU's two reasons are reported as ISOLINE_ERROR_CPU_FEATURES_MISSING, every other as
+/// ISOLINE_ERROR_ENGINE_UNAVAILABLE; both codes number their details by this family.
+template <>
+struct EnumErrorRows<api::EngineUnavailableReason>
+{
+    static constexpr auto Last = api::LastEngineUnavailableReason;
+    static constexpr auto Rows = std::to_array<EnumErrorRow<api::EngineUnavailableReason>>({
+        { api::EngineUnavailableReason::NoBackendForHost,
+          ISOLINE_ERROR_ENGINE_UNAVAILABLE,
+          api::engineUnavailableRow(api::EngineUnavailableReason::NoBackendForHost).text },
+        { api::EngineUnavailableReason::CpuFeaturesNotGiven,
+          ISOLINE_ERROR_CPU_FEATURES_MISSING,
+          api::engineUnavailableRow(api::EngineUnavailableReason::CpuFeaturesNotGiven).text },
+        { api::EngineUnavailableReason::MissingCpuFeatures,
+          ISOLINE_ERROR_CPU_FEATURES_MISSING,
+          api::engineUnavailableRow(api::EngineUnavailableReason::MissingCpuFeatures).text },
+        { api::EngineUnavailableReason::CodeMemoryRefused,
+          ISOLINE_ERROR_ENGINE_UNAVAILABLE,
+          api::engineUnavailableRow(api::EngineUnavailableReason::CodeMemoryRefused).text },
+        { api::EngineUnavailableReason::TargetRefused,
+          ISOLINE_ERROR_ENGINE_UNAVAILABLE,
+          api::engineUnavailableRow(api::EngineUnavailableReason::TargetRefused).text },
+        { api::EngineUnavailableReason::ProfilerUnavailable,
+          ISOLINE_ERROR_ENGINE_UNAVAILABLE,
+          api::engineUnavailableRow(api::EngineUnavailableReason::ProfilerUnavailable).text },
+    });
+};
+
 /// An error enumeration the C API reports: one with rows.
 template <typename Enum>
 concept TabledEnum = std::is_enum_v<Enum> && requires {
@@ -352,6 +388,7 @@ static_assert(rowsAreComplete<api::TableAccessError>());
 static_assert(rowsAreComplete<api::ExportAccessError>());
 static_assert(rowsAreComplete<api::PrepareError>());
 static_assert(rowsAreComplete<runtime::LinkErrorCode>());
+static_assert(rowsAreComplete<api::EngineUnavailableReason>());
 
 /// The row of @p value.
 template <TabledEnum Enum>
@@ -434,6 +471,26 @@ struct ErrorRow<api::CompileLimitExceeded>
                                         limit.unit,
                                         limit.name,
                                         error.limit) };
+    }
+};
+
+template <>
+struct ErrorRow<api::CompileRefused>
+{
+    static auto report(api::CompileRefused const& error) -> ErrorReport
+    {
+        return { .code = ISOLINE_ERROR_COMPILE_REFUSED,
+                 .message =
+                     std::format("the compiler refused the module: {}", compiler::describe(error.error)) };
+    }
+};
+
+template <>
+struct ErrorRow<api::EngineUnavailable>
+{
+    static auto report(api::EngineUnavailable const& error) -> ErrorReport
+    {
+        return ErrorRow<api::EngineUnavailableReason>::report(error.reason);
     }
 };
 

@@ -44,12 +44,23 @@ auto const called = instance->call(*instance->function("run"), args, results);
    `ExecutionEngine::Reference` runs the reference interpreter instead. The interpreter's code is
    allocated from `EngineConfig::loweringMemory`, a `std::shared_ptr<std::pmr::memory_resource>` (the
    global heap when null), which the code keeps alive for as long as any module or instance holds it.
+   `ExecutionEngine::Compiled` compiles modules to native code on hosts with a backend (x86-64; elsewhere
+   every load is refused `EngineUnavailable{NoBackendForHost}`). Its features must lie within
+   `compiledFeatures()` (checked), and it needs `EngineConfig::cpuFeatures`, the CPU features its code may
+   use, which the embedder names and a load checks against the running CPU (`cpuProbe`, CPUID by default):
+   none given is `EngineUnavailable{CpuFeaturesNotGiven}`, one the CPU lacks `MissingCpuFeatures`. A load
+   compiles within `LoadLimits::maxCompileBytes` and the caps of `EngineConfig::compile`
+   (`CompileRefused` past one), and seals the code once through `EngineConfig::codeMemory` (mapped pages
+   by default; `CodeMemoryRefused` when the system refuses them). `spectre` clamps checked addresses
+   (on by default), and `nativeStackBytes` is the native stack an outermost invocation may take (under
+   *Deterministic mode*).
 2. **`Module`** is what `Engine::load()` makes of a module's bytes: decoded, validated, described
-   (`imports()`, `exports()`) and, by the interpreter, lowered once (`code()`), never linked. Every store
-   that instantiates it runs that one lowered code. A module loads whatever it imports. It carries the
-   engine's `EngineIdentity` (engine, mode, features, and the dispatch of an interpreter's code), and only a
-   store of an engine of the same identity instantiates it (`EngineMismatch` otherwise): two reference
-   engines that differ only in `EngineConfig::dispatch` share their modules.
+   (`imports()`, `exports()`) and, by the interpreter, lowered once, or by the compiled engine compiled and
+   sealed once (`code()`), never linked. Every store that instantiates it runs that one code. A module
+   loads whatever it imports. It carries the engine's `EngineIdentity` (engine, mode, features, the
+   dispatch of an interpreter's code, and a compiled engine's CPU features, Spectre guard and compile
+   limits), and only a store of an engine of the same identity instantiates it (`EngineMismatch`
+   otherwise): two reference engines that differ only in `EngineConfig::dispatch` share their modules.
 3. **`Store`** is where instances live, with their memories, tables, globals, tags and host functions,
    under one `StoreLimits`: its engine's, or its own (`StoreOptions`, under *Limits*). Every limit caps
    the whole store, all its instances together.
@@ -194,8 +205,12 @@ embedder places guest memory in storage of its own.
 - Growth is the embedder's decision. The store calls `ILinearMemory::grow()` only within the request's
   maximum and the store's budget, and charges the budget only when it succeeds. A memory that declines
   returns `Refusal::Embedder` (`HostMemory` when the host has none, `Guard` when it cannot keep the tail), and
-  `memory.grow` returns -1. Any other refusal an allocator invents is reported as `Embedder`.
-- `bytes()` may move on every grow; whoever holds a span re-fetches it after every grow and every host
+  `memory.grow` returns -1. Any other refusal an allocator invents is reported as `Embedder`. A grow that
+  succeeds leaves exactly the bytes asked for, and one that is refused leaves `bytes()` where and as large as
+  they were: the store keeps a view of every memory for compiled code, which trusts it while
+  `Store::memoryGeneration()` is unchanged, so a memory that breaks either rule is a contract violation, not a
+  refusal.
+- `bytes()` may move on every granted grow; whoever holds a span re-fetches it after every grow and every host
   call. A view of size 0 is valid at any address, even past the end, and views nothing.
 - `HeapMemoryAllocator`, the default, keeps each memory in a `std::vector` without a guard, and
   `MaxAccessWidth` zeroed bytes past its end; a store that requires a guard refuses it.
@@ -496,14 +511,22 @@ An override binds that store alone, and may raise a limit above the engine's as 
 Limits are no part of `EngineIdentity`, so every store of an engine, whatever its overrides,
 instantiates the engine's modules.
 
-No limit is checked against the host's capacity yet, and the constructor refuses none. A limit set past
-what the host can hold turns the guest's trap at the limit into the process's termination
-(`std::bad_alloc` midway through a call, or a stack overflow). Above all, `maxNestedInvocations` bounds
-recursion on the calling thread's stack in every engine, the interpreters included: each
-Wasm → host → Wasm nesting takes host stack, so its value must fit that thread's stack. A fallible
-factory (`Store::create`) is to check it for every engine, against the store's effective limits rather
-than only its engine's, and to report a refusal as a value; so must any engine code that relies on a
-limit (a guard region sized for `maxMemoryBytes`).
+A limit set past what the host can hold turns the guest's trap at the limit into the process's
+termination (`std::bad_alloc` midway through a call, or a stack overflow). Above all,
+`maxNestedInvocations` bounds recursion on the calling thread's stack in every engine, the interpreters
+included: each Wasm → host → Wasm nesting takes host stack, so its value must fit that thread's stack.
+`Store::create(engine, allocator, options)` checks the store's effective limits (its own, else its
+engine's) against the creating thread and reports a refusal as a `StoreError` value: `NativeStackTooSmall`
+when the thread's stack cannot hold `maxNestedInvocations` nestings of an interpreter (the measured bytes
+per nesting, `runtime::nestedInvocationBytes()`), or when a Deterministic compiled store's grant does not
+cover `requiredNativeStack()` of its limits or exceeds what the thread has left; `StackBoundsUnavailable`
+when the compiled engine cannot learn where the thread's stack ends (an interpreter's store is then not
+checked); `NoBackendForHost` for the compiled engine on a host without a backend. An embedder whose limits
+come from its input calls it. Mind a small main thread: Windows gives its main thread 1 MiB, which the default
+`maxNestedInvocations` of 100 does not fit on a debug build's interpreters (13 KB a nesting), so
+`Store::create` refuses default limits there with `NativeStackTooSmall`; lower the limit, or create and run
+the store on a thread of a larger stack. The constructor checks only what its executor cannot be made without, and
+treats a refusal as a contract violation.
 
 Each count or size caps the whole store; each refusal names its `Limit`. `Store::used(limit)` reads
 what the store holds of one: the counts and sizes of its entities; the frames' stack values and the
@@ -1054,6 +1077,13 @@ The block is generated from `runtime::PollSiteTable`, as the limits are. An `IPo
 store (`StoreOptions::observer`) sees every poll, on the executing thread, before the interrupt is
 checked; poll-counting tests and profilers use it.
 
+**Callbacks under compiled code run on the stub reserve.** Under the compiled engine an observer's
+`onPoll` runs inside the `PollSlow` runtime stub, and an `IMemoryAllocator`'s grow inside `MemoryGrow`:
+both on the stack the generated code left, within the 16 KiB stub reserve every compiled prologue keeps
+free (`execution::StubReserve`), of which the stubs' own frames take at most 8 KiB
+(`StubStackBudgetBytes`). Keep such callbacks shallow: no deep recursion and no large locals. A host
+function is different: it gets whatever stack is left beyond its caller's frames.
+
 **Unpolled host operations.** A few operations are the host's work, bounded by a limit or by the
 module's size but not interruptible midway:
 
@@ -1146,3 +1176,35 @@ subnormals there changes subnormal results.
 `ExecutionMode::Deterministic` makes every engine compute the same results on every host: canonical NaNs
 where the specification allows any NaN, the deterministic profile of relaxed SIMD, and the step limit
 counted alike everywhere. `maxSteps` and the static stack cost apply in both modes, by every engine.
+
+**The compiled engine's native stack.** Compiled code runs on the calling thread's stack, so the
+compiled executor bounds it: an outermost invocation may take `EngineConfig::nativeStackBytes`
+(1 MiB by default) below its entry, and never runs into the thread's end. In Deterministic mode the
+store's static limits must always fire before that native one, so the grant must cover
+`requiredNativeStack()` of the limits: `bytesPerStackValue × maxStackValues + frameOverhead × maxCallDepth +
+NestedInvocationBytes × maxNestedInvocations + StubReserve + EntryOverheadBytes` bytes, the frame rule's two
+being the target's, with these constants (generated, checked by `PublishedLimits.docsMatchTables`):
+
+<!-- native-stack:begin -->
+- `bytesPerStackValue` (x86-64): 32 bytes per Wasm stack value
+- `frameOverhead` (x86-64): 256 bytes per call
+- `StubReserve`: 16384 bytes
+- `NestedInvocationBytes`: 65536 bytes per nested invocation
+- `EntryOverheadBytes`: 512 bytes
+- `requiredNativeStack()` of the default limits (x86-64): 143348224 bytes
+<!-- native-stack:end -->
+
+`bytesPerStackValue` bounds the frame bytes a function spends per Wasm stack value it charges, and
+`frameOverhead` what every frame may take beyond them (docs/compiler.md, "The native stack"). `StubReserve` is the stack every
+prologue keeps free below its frame, for a callee's entry and the deepest runtime stub that is not a host call
+(`StackBounds.stubReserveCoversEveryStub` measures each). `NestedInvocationBytes` is what a host function that
+invokes the guest again adds below its caller (`Store.compiledNestingStackCostIsPublished` measures it, for a
+function of no parameters and of a thousand), and `EntryOverheadBytes` the entry trampoline's saves and the
+entry adapter's fixed frame. An `Engine` of
+the compiled engine in Deterministic mode checks it for `EngineConfig::store` at construction (a contract
+violation), and `Store::create` for a store's own limits (`StoreError::NativeStackTooSmall`). An outermost
+Deterministic invocation on a thread with less than the grant left traps `CallStackExhausted` before its
+first poll; so does any entry, in either mode, whose trampoline and argument area would not fit above the
+native limit. An entry on a thread whose stack bounds the system does not report traps
+`StackBoundsUnavailable` instead, before anything runs: no limit could be set, and the thread may well have
+stack enough. In Production the native limit may fire first; it traps, never crashes.

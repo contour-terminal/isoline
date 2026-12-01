@@ -20,7 +20,6 @@
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 
-using isoline::interpreter::bodyUnits;
 using isoline::interpreter::Dispatch;
 using isoline::interpreter::LoweredFunction;
 using isoline::interpreter::LoweredModule;
@@ -35,8 +34,6 @@ using isoline::interpreter::operationWords;
 using isoline::interpreter::Word;
 using isoline::runtime::ExecutionEngine;
 using isoline::runtime::ExecutionMode;
-
-namespace binary = isoline::binary;
 
 namespace
 {
@@ -95,20 +92,6 @@ TEST_CASE("OperationTable.oneRowPerIdInOrder")
         CHECK(OperationTable[index].form == form);
         CHECK(OperationTable[index].words == words);
     }
-}
-
-TEST_CASE("Code.bodyUnitsCountEveryDecodedPart")
-{
-    // A decoded body unit is an instruction, a br_table label, a catch clause, a typed select's type
-    // or a local run: each took at least one byte of the body, so a bound per unit is one per byte.
-    auto function = binary::Function {};
-    CHECK(bodyUnits(function) == 0);
-    function.body.resize(5);
-    function.brTableLabels.resize(7);
-    function.catchClauses.resize(2);
-    function.selectTypes.resize(3);
-    function.locals.resize(11);
-    CHECK(bodyUnits(function) == 5 + 7 + 2 + 3 + 11);
 }
 
 TEST_CASE("Code.loweredModuleKeepsItsArena")

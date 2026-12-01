@@ -12,6 +12,7 @@
 #include <vector>
 
 #include <isoline/api/Engine.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 
 /// The benchmarks' half that is not a composition root: one guest run on an Isoline engine, timed by an
 /// injected clock, and the guest lock that pins what is run. BenchmarkRunner's main reads the real clock and
@@ -57,6 +58,16 @@ struct GuestRunFailure
 /// @param error The error.
 /// @return Its name: load, instantiate, export or call.
 [[nodiscard]] std::string_view nameOf(GuestRunError error) noexcept;
+
+/// @p config readied for its engine as an embedder readies it: an engine that compiles (its row's
+/// api::engines::CompileUse) is given the language subset it compiles (compiler::compiledFeatures()) and the
+/// CPU features its code may use, which the embedder names; the interpreters take @p config as it is.
+/// @param config The engine, its dispatch and the rest of its configuration.
+/// @param cpu The CPU features compiled code may use: the running CPU's, where the code runs where it
+/// compiles.
+/// @return The configuration.
+[[nodiscard]] api::EngineConfig configuredForEngine(api::EngineConfig config,
+                                                    compiler::machine::CpuFeatures cpu);
 
 /// Loads, instantiates and runs a guest on an engine of @p config.
 /// @param config The engine: its execution engine, dispatch and features.

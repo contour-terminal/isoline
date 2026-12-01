@@ -118,6 +118,7 @@ TEST_CASE("ErrorRows.everyAlternativeHasARow", "[c-api]")
     STATIC_CHECK(rowsAreComplete<api::ExportAccessError>());
     STATIC_CHECK(rowsAreComplete<api::PrepareError>());
     STATIC_CHECK(rowsAreComplete<runtime::LinkErrorCode>());
+    STATIC_CHECK(rowsAreComplete<api::EngineUnavailableReason>());
 }
 
 TEST_CASE("ErrorRows.eachErrorHasItsCode", "[c-api]")
@@ -150,6 +151,22 @@ TEST_CASE("ErrorRows.eachErrorHasItsCode", "[c-api]")
                                 validate::ValidationErrorCode::TypeMismatch },
                ISOLINE_ERROR_VALIDATION,
                inFamily(validate::ValidationErrorCode::TypeMismatch)),
+        expect("CompileRefused",
+               api::LoadError {
+                   std::in_place_type<api::CompileRefused>,
+                   api::CompileRefused { isoline::compiler::CompileError {
+                       .code = isoline::compiler::CompileErrorCode::FunctionTooLarge, .function = 2 } } },
+               ISOLINE_ERROR_COMPILE_REFUSED),
+        expect("EngineUnavailable",
+               api::LoadError { std::in_place_type<api::EngineUnavailable>,
+                                api::EngineUnavailable { api::EngineUnavailableReason::CodeMemoryRefused } },
+               ISOLINE_ERROR_ENGINE_UNAVAILABLE,
+               inFamily(api::EngineUnavailableReason::CodeMemoryRefused)),
+        expect("EngineUnavailable of the CPU",
+               api::LoadError { std::in_place_type<api::EngineUnavailable>,
+                                api::EngineUnavailable { api::EngineUnavailableReason::MissingCpuFeatures } },
+               ISOLINE_ERROR_CPU_FEATURES_MISSING,
+               inFamily(api::EngineUnavailableReason::MissingCpuFeatures)),
         expect("EngineMismatch",
                api::InstantiateError { api::EngineMismatch {} },
                ISOLINE_ERROR_ENGINE_MISMATCH),
@@ -297,10 +314,12 @@ TEST_CASE("ErrorRows.codesAreUniqueAndStable", "[c-api]")
         { 28, "unsupported_value" },
         { 29, "embedder" },
         { 30, "reentrant_call" },
+        { 31, "compile_refused" },
     });
     STATIC_CHECK(Published.size() == ISOLINE_ERROR_LAST);
     STATIC_CHECK(ISOLINE_ERROR_DECODE == 7);
     STATIC_CHECK(ISOLINE_ERROR_REENTRANT_CALL == 30);
+    STATIC_CHECK(ISOLINE_ERROR_COMPILE_REFUSED == 31);
     for (auto const& row: Published)
     {
         INFO(row.name);

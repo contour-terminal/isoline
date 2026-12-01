@@ -33,6 +33,7 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/api/testing/EngineRows.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
 
 using isoline::api::testing::EngineRow;
 using isoline::api::testing::engineRows;
@@ -239,13 +240,14 @@ class GuestInstance
         return text;
     }
 
-    /// An engine configuration of @p row.
+    /// An engine configuration of @p row, with the host CPU's features, which the compiled engine needs.
     static isoline::api::EngineConfig configOf(EngineRow const& row)
     {
         auto config = isoline::api::EngineConfig {};
         config.engine = row.engine;
         config.dispatch = row.dispatch;
         config.features = row.features;
+        config.cpuFeatures = isoline::execution::HostCpuFeatureProbe {}.features();
         return config;
     }
 

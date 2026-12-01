@@ -1,0 +1,430 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <functional>
+#include <limits>
+#include <optional>
+#include <ranges>
+#include <string_view>
+#include <tuple>
+#include <vector>
+
+#include <isoline/HostTarget.hpp>
+#include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/machine/FrameRule.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
+#include <isoline/execution/RuntimeStubs.hpp>
+#include <isoline/execution/StackBounds.hpp>
+#include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/testing/SmallStackThread.hpp>
+#include <isoline/runtime/testing/StackAddress.hpp>
+
+using isoline::compiler::FloatRoundOperation;
+using isoline::compiler::RuntimeStub;
+using isoline::compiler::machine::FrameRule;
+using isoline::execution::nativeStackLimitOf;
+using isoline::execution::requiredNativeStack;
+using isoline::execution::rowOf;
+using isoline::execution::StubReserve;
+using isoline::execution::ThreadStackBounds;
+using isoline::execution::testing::callStub;
+using isoline::execution::testing::CompiledInstance;
+using isoline::execution::testing::hostConfig;
+using isoline::execution::testing::hostRunsCompiledCode;
+using isoline::execution::testing::moduleOf;
+using isoline::runtime::StoreLimits;
+using isoline::runtime::testing::stackAddress;
+
+namespace
+{
+
+/// The bytes a stack painting covers below where it starts.
+constexpr auto PaintBytes = std::size_t { 64 } * 1024;
+
+/// The bytes left unpainted below the measuring frame: what the painting's own calls may take there.
+constexpr auto PaintMargin = std::uintptr_t { 1024 };
+
+/// How deep the work that calibrates the painting recurses: 8 KiB at CalibrationBytesPerLevel, far past
+/// PaintMargin wherever its first frame starts.
+constexpr auto CalibrationLevels = std::uint32_t { 512 };
+
+/// The bytes a calibration level takes at the least: a return address and the level it keeps across the call
+/// (on arm64 the frame record). Measured for the 512 levels: gcc-release 8'200 bytes (the floor itself),
+/// clang-asan 33'076, cl.exe (msvc-wine, debug) 33'000.
+constexpr auto CalibrationBytesPerLevel = std::size_t { 16 };
+
+/// The pattern a painting fills the stack with.
+constexpr auto Paint = std::byte { 0xa5 };
+
+/// The calibration's recursion. Each level calls the next through a volatile pointer, which no compiler can
+/// turn into a loop, and keeps its level across the call; calibrationLevel() is never inlined
+/// (ISOLINE_TEST_NOINLINE), which GCC otherwise does into itself after devirtualizing the call speculatively,
+/// two levels a frame. So every level is a frame on the real stack (it holds no addressable local, which ASan
+/// would move to its fake stack).
+struct Calibration
+{
+    std::uint32_t (*volatile level)(Calibration const&, std::uint32_t); ///< The next level.
+};
+
+/// One level of @p calibration, with @p levels more below it.
+ISOLINE_TEST_NOINLINE std::uint32_t calibrationLevel(Calibration const& calibration, std::uint32_t levels)
+{
+    if (levels == 0)
+        return 0;
+    return calibration.level(calibration, levels - 1) ^ levels;
+}
+
+/// The stack @p work takes below the caller of this function, measured by painting: PaintBytes below this
+/// frame are filled with Paint, top down (so that every guard page is met in order), @p work runs, and the
+/// lowest byte it changed tells how deep it went. Frames of std::function and of this function's calls count
+/// as the work's, and so does the unpainted margin, so the measure errs high, never low.
+/// @return The bytes.
+std::size_t stackDepthOf(std::function<void()> const& work)
+{
+    auto const top = stackAddress() - PaintMargin;
+    auto const bottom = top - PaintBytes;
+    // Below the stack pointer, written through an address no object of the program's has: the painting
+    // touches nothing a frame holds, and no instrumentation tracks it.
+    auto* const stack = reinterpret_cast<std::byte volatile*>(bottom);
+    for (auto const offset: std::views::iota(std::size_t { 0 }, PaintBytes) | std::views::reverse)
+        stack[offset] = Paint;
+    work();
+    auto lowest = PaintBytes;
+    for (auto const offset: std::views::iota(std::size_t { 0 }, PaintBytes))
+        if (stack[offset] != Paint)
+        {
+            lowest = offset;
+            break;
+        }
+    // The margin is not painted, so the work may have used all of it: counted in, the measure is a bound.
+    return PaintBytes - lowest + PaintMargin;
+}
+
+/// One stub call measured: the stub and its operand words.
+struct PaintedStub
+{
+    RuntimeStub stub;
+    std::vector<uint64_t> operands;
+};
+
+/// A store with a memory of 2 pages, a table of 4 slots, a passive data and a passive element segment: what
+/// every stub but CallHost works on.
+constexpr auto StubModule = std::string_view { R"((module
+  (memory 2)
+  (table 4 funcref)
+  (data "abcdefgh")
+  (elem func $f)
+  (func $f))
+)" };
+
+} // namespace
+
+TEST_CASE("StackBounds.reportsTheThreadsStack")
+{
+    constexpr auto SmallStack = std::size_t { 512 } * 1024;
+    auto const bounds = ThreadStackBounds {};
+    SECTION("a small thread: lowest below the stack in use and within the thread's stack")
+    {
+        auto reported = std::expected<std::uintptr_t, isoline::execution::StackBoundsError> {};
+        auto here = std::uintptr_t { 0 };
+        auto const ran = isoline::runtime::testing::runOnSmallStack(SmallStack, [&] {
+            reported = bounds.lowestUsableAddress();
+            here = stackAddress();
+        });
+        REQUIRE(ran.has_value());
+        REQUIRE(reported.has_value());
+        auto const lowest = *reported;
+        CHECK(lowest < here);
+        // A system may reserve more than asked: Windows (under Wine, at least) reserves a thread's stack in
+        // whole MiB, its smallest reservation.
+        CHECK(here - lowest < std::max(SmallStack, std::size_t { 1 } << 20U));
+    }
+    SECTION("the test's own thread: lowest below the stack in use")
+    {
+        auto const lowest = bounds.lowestUsableAddress();
+        REQUIRE(lowest.has_value());
+        CHECK(*lowest < stackAddress());
+    }
+}
+
+TEST_CASE("StackBounds.nativeStackFollowsTheLimits")
+{
+    constexpr auto Rule = FrameRule { .bytesPerStackValue = 32, .frameOverhead = 256 };
+    SECTION("what an invocation needs: every term of the published sum")
+    {
+        auto const limits =
+            StoreLimits { .maxCallDepth = 100, .maxStackValues = 1'000, .maxNestedInvocations = 2 };
+        CHECK(requiredNativeStack(Rule, limits)
+              == (32 * 1'000) + (256 * 100) + (2 * isoline::execution::NestedInvocationBytes) + StubReserve
+                     + isoline::execution::EntryOverheadBytes);
+        CHECK(
+            requiredNativeStack(Rule, StoreLimits { .maxStackValues = std::numeric_limits<uint64_t>::max() })
+            == std::numeric_limits<uint64_t>::max());
+    }
+    SECTION("the limit: the grant below the entry, but never past the thread's end")
+    {
+        constexpr auto Entry = std::uintptr_t { 0x10'0000 };
+        CHECK(nativeStackLimitOf(Entry, 0x1000, 0) == Entry - 0x1000);
+        CHECK(nativeStackLimitOf(Entry, 0x8'0000, 0x9'0000) == 0x9'0000 + StubReserve);
+        CHECK(nativeStackLimitOf(Entry, std::numeric_limits<uint64_t>::max(), 0) == StubReserve);
+    }
+    SECTION("the reserve holds every stub's budget")
+    {
+        for (auto const& row: isoline::compiler::machine::StubStackBudgetTable)
+        {
+            CHECK(row.bytes <= StubReserve);
+            CHECK(isoline::compiler::machine::stubStackBudgetBytes(row.architecture) == row.bytes);
+            CHECK(row.bytes <= isoline::compiler::machine::LargestStubStackBudgetBytes);
+        }
+    }
+}
+
+TEST_CASE("StackBounds.stubReserveCoversEveryStub")
+{
+    // Every stub but CallHost (a host function gets whatever stack is left) runs on the reserve the
+    // prologue's native check keeps free, and so must stay within the host architecture's stub budget on
+    // every build flavour (the largest, where the build serves several).
+    constexpr auto Budget = isoline::HostArchitecture
+                                ? isoline::compiler::machine::stubStackBudgetBytes(*isoline::HostArchitecture)
+                                : isoline::compiler::machine::LargestStubStackBudgetBytes;
+    auto created = CompiledInstance::create(moduleOf(StubModule),
+                                            hostConfig(isoline::runtime::ExecutionMode::Deterministic, {}));
+    REQUIRE(created.has_value());
+    auto& instance = **created;
+    auto const two = std::bit_cast<uint64_t>(2.5);
+    auto const painted = std::to_array<PaintedStub>({
+        { RuntimeStub::PollSlow, { std::to_underlying(isoline::runtime::PollSite::FunctionEntry) } },
+        { RuntimeStub::MemoryGrow, { 0, 1 } },
+        { RuntimeStub::MemoryFill, { 0, 0, 7, uint64_t { 3 } * 65'536 } },
+        { RuntimeStub::MemoryCopy, { 0, 0, 100, 0, 65'536 } },
+        { RuntimeStub::MemoryInit, { 0, 0, 16, 0, 8 } },
+        { RuntimeStub::DataDrop, { 0 } },
+        { RuntimeStub::TableGrow, { 0, 0, 4 } },
+        { RuntimeStub::TableFill, { 0, 0, 0, 8 } },
+        { RuntimeStub::TableCopy, { 0, 0, 1, 0, 4 } },
+        { RuntimeStub::TableInit, { 0, 0, 2, 0, 1 } },
+        { RuntimeStub::ElementDrop, { 0 } },
+        { RuntimeStub::TableGet, { 0, 1 } },
+        { RuntimeStub::TableSet, { 0, 1, 0 } },
+        { RuntimeStub::FloatRound, { std::to_underlying(FloatRoundOperation::F64Nearest), two } },
+    });
+    auto measured = std::vector<RuntimeStub> {};
+    auto deepest = std::size_t { 0 };
+    for (auto const& [stub, operands]: painted)
+    {
+        auto status = uint64_t { 0 };
+        auto depth = std::size_t { 0 };
+        instance.lent([&](isoline::compiler::ExecutionState& state,
+                          isoline::compiler::InstanceContext const& context) {
+            depth =
+                stackDepthOf([&] { status = callStub(rowOf(stub).entry, state, context, operands).status; });
+        });
+        INFO(rowOf(stub).name << " took " << depth << " bytes");
+        CHECK(status == isoline::compiler::StubSucceeded);
+        deepest = std::max(deepest, depth);
+        CHECK(depth <= Budget);
+        measured.push_back(stub);
+    }
+    // The helpers generated code calls through fields of their own run on the same reserve, every row of
+    // theirs: copyBytes copies a page, copyStored a page of the instance's memory through the operands it
+    // reads from the state.
+    for (auto const& row: isoline::execution::RuntimeHelperTable)
+    {
+        auto status = uint64_t { 0 };
+        auto depth = std::size_t { 0 };
+        auto from = std::vector<uint8_t>(65'536, 7);
+        auto to = std::vector<uint8_t>(65'536);
+        instance.lent(
+            [&](isoline::compiler::ExecutionState& state, isoline::compiler::InstanceContext const& context) {
+                state.stubOperands = { 0, 0, 100, 0, 65'536 };
+                depth = stackDepthOf([&] {
+                    switch (row.helper)
+                    {
+                        case isoline::execution::RuntimeHelper::CopyBytes:
+                            std::ignore = std::get<0>(row.entry)(to.data(), from.data(), from.size());
+                            break;
+                        case isoline::execution::RuntimeHelper::CopyStored:
+                            status = std::get<1>(row.entry)(&state, &context);
+                            break;
+                    }
+                });
+            });
+        INFO(row.name << " took " << depth << " bytes");
+        CHECK(status == isoline::compiler::StubSucceeded);
+        deepest = std::max(deepest, depth);
+        CHECK(depth <= Budget);
+    }
+    // The painting sees frames below its margin: a recursion known to take CalibrationBytesPerLevel a level
+    // at the least measures at least that, far past the margin. (A stub need not: an optimized arm64 build
+    // runs every one within the margin.)
+    auto const calibration = Calibration { .level = &calibrationLevel };
+    auto result = std::uint32_t { 0 };
+    auto const calibrated = stackDepthOf([&] { result = calibration.level(calibration, CalibrationLevels); });
+    INFO("the deepest stub took " << deepest << " bytes, " << CalibrationLevels << " levels " << calibrated
+                                  << " (" << result << ")");
+    CHECK(calibrated >= std::size_t { CalibrationLevels } * CalibrationBytesPerLevel);
+    // Every stub but CallHost, the one a host function's own stack follows.
+    for (auto const& row: isoline::execution::RuntimeStubTable)
+        CHECK((row.stub == RuntimeStub::CallHost || std::ranges::contains(measured, row.stub)));
+}
+
+TEST_CASE("StackBounds.unknownBoundsRefuseTheEntry")
+{
+    // A thread whose stack the system does not report (a sandbox without /proc) gets no native limit: the
+    // executor is refused on such a thread with an error of its own, and an entry on one (a thread other than
+    // the one that created it) is refused before any poll, never an abort, with a trap that tells it from an
+    // exhausted stack (the thread may have stack enough: the system did not say).
+    class UnknownStack final: public isoline::execution::IStackBounds
+    {
+      public:
+        /// Known for the first @p known queries, unknown after.
+        explicit UnknownStack(int known) noexcept: _known { known } {}
+
+        [[nodiscard]] std::expected<std::uintptr_t, isoline::execution::StackBoundsError>
+        lowestUsableAddress() const noexcept override
+        {
+            if (_queries++ < _known)
+                return isoline::execution::ThreadStackBounds {}.lowestUsableAddress();
+            return std::unexpected { isoline::execution::StackBoundsError::Unavailable };
+        }
+
+      private:
+        int _known;
+        mutable int _queries = 0;
+    };
+    SECTION("on the creating thread: the executor's own error")
+    {
+        if (!isoline::execution::hostFrameRule())
+            SKIP("no compiled backend runs on this host: create() refuses it first");
+        auto const unknown = UnknownStack { 0 };
+        auto const created = isoline::execution::CompiledExecutor::create(
+            isoline::execution::CompiledExecutorConfig { isoline::runtime::ExecutionMode::Production },
+            isoline::execution::testing::HarnessLimits,
+            unknown);
+        REQUIRE_FALSE(created.has_value());
+        CHECK(created.error() == isoline::execution::ExecutorError::StackBoundsUnavailable);
+    }
+    SECTION("at an entry: refused before any poll, with a reason of its own")
+    {
+        if (!hostRunsCompiledCode())
+            SKIP("the code is x86-64's");
+        auto const unknown = UnknownStack { 1 };
+        auto created =
+            CompiledInstance::create(moduleOf("(module (func))"),
+                                     hostConfig(isoline::runtime::ExecutionMode::Deterministic, {}),
+                                     isoline::execution::testing::InstanceOptions { .bounds = &unknown });
+        REQUIRE(created.has_value());
+        auto& instance = **created;
+        auto const called = instance.call(0, {});
+        REQUIRE_FALSE(called.has_value());
+        CHECK(called.error()
+              == isoline::runtime::Abrupt {
+                  isoline::runtime::Trap { isoline::runtime::TrapCode::StackBoundsUnavailable } });
+        CHECK(instance.store().used(isoline::runtime::Limit::Steps) == 0);
+        CHECK(instance.store().budgetState() == isoline::runtime::BudgetState::Settled);
+    }
+}
+
+namespace
+{
+
+/// Stack bounds a test sets: the answer, the key it is given under, and how often it was asked.
+class CountingStackBounds final: public isoline::execution::IStackBounds
+{
+  public:
+    std::expected<std::uintptr_t, isoline::execution::StackBoundsError> answer = std::uintptr_t { 0x1000 };
+    std::optional<uint64_t> key = uint64_t { 1 };
+    mutable uint32_t asked = 0;
+
+    [[nodiscard]] std::expected<std::uintptr_t, isoline::execution::StackBoundsError> lowestUsableAddress()
+        const noexcept override
+    {
+        ++asked;
+        return answer;
+    }
+
+    [[nodiscard]] std::optional<uint64_t> answerKey() const noexcept override { return key; }
+};
+
+} // namespace
+
+TEST_CASE("KnownStackBounds.keepsAnAnswerWithinItsRangeAndKey")
+{
+    // An answer is kept for the stack range it was asked from, up to the highest address asked from, while
+    // its key holds: a deeper entry takes it as it is; a shallower one, another stack's, or another key asks
+    // again.
+    struct Row
+    {
+        std::string_view name;
+        std::uintptr_t second; ///< Where the second entry asks from; the first asks from 0x8000.
+        uint64_t secondKey;    ///< The key at the second entry; the first's is 1.
+        uint32_t asked;        ///< How often the bounds were asked for the two.
+    };
+    for (auto const& row: std::to_array<Row>({
+             { "deeper on the same stack", 0x4000, 1, 1 },
+             { "at the same frame", 0x8000, 1, 1 },
+             { "shallower: past the range", 0x9000, 1, 2 },
+             { "another stack below the answer", 0x0800, 1, 2 },
+             { "at the answer itself", 0x1000, 1, 2 },
+             { "another key", 0x4000, 2, 2 },
+         }))
+    {
+        INFO(row.name);
+        auto bounds = CountingStackBounds {};
+        auto known = isoline::execution::KnownStackBounds { bounds };
+        CHECK(known.lowestUsableAddress(0x8000) == std::uintptr_t { 0x1000 });
+        bounds.key = row.secondKey;
+        CHECK(known.lowestUsableAddress(row.second) == std::uintptr_t { 0x1000 });
+        CHECK(bounds.asked == row.asked);
+    }
+    SECTION("an answer asked again from a shallower frame widens the range")
+    {
+        auto bounds = CountingStackBounds {};
+        auto known = isoline::execution::KnownStackBounds { bounds };
+        std::ignore = known.lowestUsableAddress(0x4000);
+        std::ignore = known.lowestUsableAddress(0x8000);
+        std::ignore = known.lowestUsableAddress(0x4000);
+        std::ignore = known.lowestUsableAddress(0x8000);
+        CHECK(bounds.asked == 2);
+    }
+    SECTION("a changed answer starts its range anew")
+    {
+        auto bounds = CountingStackBounds {};
+        auto known = isoline::execution::KnownStackBounds { bounds };
+        std::ignore = known.lowestUsableAddress(0x8000);
+        bounds.answer = std::uintptr_t { 0x2000 };
+        bounds.key = 2;
+        CHECK(known.lowestUsableAddress(0x4000) == std::uintptr_t { 0x2000 });
+        bounds.key = 2;
+        CHECK(known.lowestUsableAddress(0x6000) == std::uintptr_t { 0x2000 });
+        CHECK(bounds.asked == 3);
+    }
+}
+
+TEST_CASE("KnownStackBounds.answersWithoutAKeyAreNotKept")
+{
+    // A refusal is never kept, so that a sandbox that refuses is asked again; nor is an answer without a key
+    // (IStackBounds' default), nor does one keep what was kept before it.
+    auto bounds = CountingStackBounds {};
+    auto known = isoline::execution::KnownStackBounds { bounds };
+    bounds.answer = std::unexpected { isoline::execution::StackBoundsError::Unavailable };
+    CHECK_FALSE(known.lowestUsableAddress(0x8000).has_value());
+    CHECK_FALSE(known.lowestUsableAddress(0x8000).has_value());
+    CHECK(bounds.asked == 2);
+    bounds.answer = std::uintptr_t { 0x1000 };
+    std::ignore = known.lowestUsableAddress(0x8000);
+    bounds.key = std::nullopt;
+    std::ignore = known.lowestUsableAddress(0x8000);
+    bounds.key = 1;
+    std::ignore = known.lowestUsableAddress(0x8000);
+    CHECK(bounds.asked == 5);
+}
