@@ -75,11 +75,20 @@ struct UnwindProbeCode
     uint32_t stripOffset = 0;                       ///< Where strip starts (a call target).
     uint32_t outerReturnOffset = 0;                 ///< The return address of outer's call of probe.
     uint32_t probeReturnOffset = 0;                 ///< The return address of probe's call of capture.
+    uint32_t stackProbeCallReturnOffset = 0;        ///< The return address of probe's bl stackProbe; 0: none.
+    uint32_t stackProbeReturnOffset = 0;            ///< Where stackProbe's ret is.
     uint32_t unwindTableOffset = 0;                 ///< Where the unwind table starts.
 };
 
 /// The code of @p row.
 [[nodiscard]] UnwindProbeCode unwindProbeCodeOf(UnwindProbeRow const& row);
+
+/// Windows' arm64 breakpoint, `brk #0xf000` (what __debugbreak emits): EXCEPTION_BREAKPOINT at its address.
+inline constexpr auto Arm64Breakpoint = uint32_t { 0xd43e'0000 };
+
+/// @p code with stackProbe's ret replaced by Arm64Breakpoint: a test's stop inside stackProbe, after every
+/// page is touched, whose handler resumes at lr as the ret would have.
+[[nodiscard]] UnwindProbeCode breakingInStackProbe(UnwindProbeCode code);
 
 /// The register files the sentinels name: x19–x28 and d8–d15, the ones AAPCS64 preserves.
 enum class ProbeRegisterFile : uint8_t

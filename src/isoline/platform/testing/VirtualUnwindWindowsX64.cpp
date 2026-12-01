@@ -142,4 +142,12 @@ std::vector<SteppedBoundary> recordSteps(
     return std::move(stepping.recorded);
 }
 
+std::vector<UnwoundFrame> unwindFromBreakpoint(void (* /*body*/)(void*),
+                                               void* /*context*/,
+                                               uint64_t /*stopAt*/,
+                                               std::size_t /*maximumFrames*/)
+{
+    return {};
+}
+
 } // namespace isoline::platform::testing
