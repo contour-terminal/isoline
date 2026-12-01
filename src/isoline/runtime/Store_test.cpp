@@ -2284,10 +2284,12 @@ TEST_CASE("Store.groupLookupsStayLinearithmic")
 {
     // A chain of 4 096 groups, each a struct naming the type before it, so every one is new and every
     // lookup compares against groups that differ from it. Instantiation looks each group up four times
-    // (the store's and its own map while resolving, then the store's find and insert while interning),
-    // each lookup descends a red-black tree at most 2 log2 n deep, and each step compares two types both
-    // ways: at most c = 4 * 2 * 2 = 16 comparisons per group and level, where a linear scan of the groups
-    // seen would make n^2 / 2 (8.4 million here, 10 times the bound).
+    // (the store's and its own map while resolving, then the store's find and insert while interning), and
+    // each lookup descends a red-black tree whose balanced inserts keep it near log2 n deep. At each node it
+    // compares up to four types: libc++ orders the two groups both ways (key < node, then node < key;
+    // libstdc++ asks one of them), and each order of two groups of one asks a < b and b < a. That makes
+    // c = 4 * 4 = 16 comparisons per group and level, where a linear scan of the groups seen would make
+    // n^2 / 2 (8.4 million here, 10 times the bound).
     constexpr auto Count = uint32_t { 4'096 };
     constexpr auto Log2Count = uint64_t { 12 };
     constexpr auto Bound = uint64_t { 16 } * Count * Log2Count;

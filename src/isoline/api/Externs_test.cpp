@@ -350,6 +350,42 @@ TEST_CASE("Externs.structNullGlobalWritesBackIntoAnyRef", "[api]")
     CHECK(errorOf(fixture.store->setGlobal(any, Value { nullFunc() })) == GlobalAccessError::ValueMismatch);
 }
 
+TEST_CASE("Externs.typeIdNullIsStoredAsBottom", "[api]")
+{
+    // A null the embedder writes may name a struct type by its TypeId, as the store's own global types do.
+    // setGlobal and tableSet store it as any's bottom (none), the one form every engine reads back.
+    auto const row = GENERATE(from_range(engineRows()));
+    isoline::api::testing::skipUnlessWithin(
+        row, isoline::FeatureSet::none().with(isoline::Feature::GarbageCollection));
+    auto const anyRef = isoline::binary::ValueType { .kind = isoline::binary::ValueKind::Ref,
+                                                     .nullable = isoline::binary::Nullable::Yes,
+                                                     .heap = { .kind = AbstractHeapType::Any } };
+    auto module = ModuleBuilder {};
+    module.typeEntry({ 0x5F, 0x00 });
+    module.global(GlobalType { .type = isoline::binary::concreteRef(0, isoline::binary::Nullable::Yes),
+                               .mutability = Mutability::Const },
+                  { 0xD0, 0x00 });
+    module.global(GlobalType { .type = anyRef, .mutability = Mutability::Var }, { 0xD0, 0x6E });
+    module.table(TableType { .element = anyRef, .limits = atLeast(1) });
+    module.exportEntity("structNull", isoline::binary::ExternKind::Global, 0);
+    module.exportEntity("any", isoline::binary::ExternKind::Global, 1);
+    module.exportEntity("table", isoline::binary::ExternKind::Table, 0);
+    auto fixture = Fixture { row };
+    auto const instance = fixture.instantiate(module);
+    auto& store = *fixture.store;
+    // The struct type's TypeId, as the store names it in the exported global's type.
+    auto const structType = valueOf(store.globalType(exported(instance.global("structNull")))).type;
+    REQUIRE(structType.heap.kind == AbstractHeapType::Concrete);
+    auto const typeIdNull = Ref { .kind = RefKind::Null, .heap = structType.heap };
+    auto const none = Ref { .kind = RefKind::Null, .heap = { .kind = AbstractHeapType::None } };
+    auto const any = exported(instance.global("any"));
+    REQUIRE(store.setGlobal(any, Value { typeIdNull }).has_value());
+    CHECK(valueOf(store.globalValue(any)) == Value { none });
+    auto const table = exported(instance.table("table"));
+    REQUIRE(store.tableSet(table, 0, typeIdNull).has_value());
+    CHECK(valueOf(store.tableGet(table, 0)) == none);
+}
+
 TEST_CASE("Externs.setGlobalWrongKindRefused", "[api]")
 {
     auto const row = GENERATE(from_range(engineRows()));

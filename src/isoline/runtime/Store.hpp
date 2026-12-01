@@ -317,8 +317,9 @@ struct GlobalInstance
     /// @return The value.
     [[nodiscard]] Value value() const noexcept { return decodeValue(cell, type.type); }
 
-    /// Makes @p value its current value. Precondition (checked): @p value is of its type's kind, as
-    /// validation guarantees global.set's operand and the embedder's checked writes are.
+    /// Makes @p value its current value. Preconditions (checked): @p value is of its type's kind, as
+    /// validation guarantees global.set's operand and the embedder's checked writes are, and a null names
+    /// no concrete type (encodeWords()): every entry point stores it normalized (normalizedNull()).
     /// @param value The value.
     void assign(Value const& value) noexcept
     {
