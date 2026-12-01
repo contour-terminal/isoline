@@ -245,7 +245,11 @@ void X64Target::emitEntryAdapter(binary::FuncType const& type, machine::CodeBuff
     emit(Mnemonic::Push64R, { gpr(Gpr::Rbp) });
     emit(Mnemonic::Mov64RR, { gpr(Gpr::Rbp), gpr(Gpr::Rsp) });
     // rax is no input of the adapter's, so it may count the probe loop of a frame past a page.
-    allocateStack(assembler, static_cast<uint64_t>(frameBytes), Gpr::Rax);
+    // Below the frame: the return address of the call into the function.
+    allocateStack(assembler,
+                  StackAllocation { .bytes = static_cast<uint64_t>(frameBytes),
+                                    .below = X64StackRule.returnAddressBytes },
+                  Gpr::Rax);
     emit(Mnemonic::Mov64MR, { at(Gpr::Rsp, valuesSlot), gpr(AdapterValues) });
     emit(Mnemonic::Mov64MR, { at(Gpr::Rsp, functionSlot), gpr(AdapterFunction) });
     // The arguments, each from its cell. rax and r11 are no argument register of the internal convention,

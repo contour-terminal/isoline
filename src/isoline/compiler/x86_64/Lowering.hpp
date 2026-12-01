@@ -1089,10 +1089,20 @@ class FunctionEmitter
     machine::CodeLabel _pendingExit;
 };
 
-/// Allocates @p bytes of stack below rsp: one sub, or past ProbePageBytes a loop that moves rsp a page at a
-/// time and touches each page, top down, as Windows' guard pages require of every OS row; then the rest.
+/// A stack allocation: the bytes taken, and the bytes the code under it touches below the new rsp before it
+/// touches anything in between (a slow path's area, a call's return address).
+struct StackAllocation
+{
+    uint64_t bytes = 0; ///< The bytes allocated below rsp.
+    uint64_t below = 0; ///< The bytes touched below the allocation first, at most.
+};
+
+/// Allocates @p allocation's bytes of stack below rsp: one sub, or past ProbePageBytes a loop that moves rsp
+/// a page at a time and touches each page, top down, as Windows' guard pages require of every OS row; then
+/// the rest. When the rest and the area below it together pass a page, it touches the new rsp too, so that
+/// what is touched below the allocation first never lies past the guard page.
 /// @param counter The loop's count: a register free here, which it clobbers.
-void allocateStack(Assembler& assembler, uint64_t bytes, Gpr counter);
+void allocateStack(Assembler& assembler, StackAllocation allocation, Gpr counter);
 
 /// The prologue: push rbp and mov rbp, rsp; the entry's steps the Entry pseudo-instruction asks for, in the
 /// reference's order (the FunctionEntry poll, the call depth, the stack values); the native stack check

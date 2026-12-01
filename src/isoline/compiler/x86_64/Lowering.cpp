@@ -1936,13 +1936,15 @@ void entrySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
     assembler.jumpTo(path.resume);
 }
 
-void allocateStack(Assembler& assembler, uint64_t bytes, Gpr counter)
+void allocateStack(Assembler& assembler, StackAllocation allocation, Gpr counter)
 {
-    // A page at a time past one page, touching each, so no guard page is skipped.
-    if (bytes > ProbePageBytes)
+    // A page at a time past one page, touching each, so no guard page is skipped. The last touch is then the
+    // frame's top (push rbp) or the loop's last page, and the rest plus what lies below it must stay within a
+    // page of it, else the new rsp is touched as well.
+    auto const pages = allocation.bytes > ProbePageBytes ? allocation.bytes / ProbePageBytes : 0;
+    auto const rest = allocation.bytes - (pages * ProbePageBytes);
+    if (pages != 0)
     {
-        auto const pages = bytes / ProbePageBytes;
-        auto const rest = bytes % ProbePageBytes;
         assembler.emit(Mnemonic::Mov64RI, { gpr(counter), immediate(static_cast<int64_t>(pages)) });
         auto const probe = assembler.label();
         assembler.bind(probe);
@@ -1950,11 +1952,12 @@ void allocateStack(Assembler& assembler, uint64_t bytes, Gpr counter)
         assembler.emit(Mnemonic::Test64MR, { at(Gpr::Rsp), gpr(Gpr::Rsp) });
         assembler.emit(Mnemonic::Dec64R, { gpr(counter) });
         assembler.jumpTo(probe, ConditionCode::NotEqual);
-        if (rest != 0)
-            assembler.emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(static_cast<int64_t>(rest)) });
     }
-    else if (bytes != 0)
-        assembler.emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(static_cast<int64_t>(bytes)) });
+    if (rest == 0)
+        return;
+    assembler.emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(static_cast<int64_t>(rest)) });
+    if (rest + allocation.below > ProbePageBytes)
+        assembler.emit(Mnemonic::Test64MR, { at(Gpr::Rsp), gpr(Gpr::Rsp) });
 }
 
 void enterFrame(FunctionEmitter& emitter)
@@ -1997,7 +2000,10 @@ void enterFrame(FunctionEmitter& emitter)
         assembler.emit(Mnemonic::Cmp64RM, { gpr(Gpr::Rax), limit });
     }
     assembler.jumpTo(exhausted, ConditionCode::Below);
-    allocateStack(assembler, body, Gpr::R11);
+    // Below the frame: a poll's slow path (pollPathBytes()), and a call's return address under it.
+    auto const below =
+        pollPathBytes(emitter.conventions(), emitter.memory()) + X64StackRule.returnAddressBytes;
+    allocateStack(assembler, StackAllocation { .bytes = body, .below = below }, Gpr::R11);
     forEachSavedRegister(emitter.frame(), [&](PhysicalRegister reg, int64_t offset) {
         assembler.emit(Mnemonic::Mov64MR, { at(Gpr::Rsp, offset), operandOf(reg) });
     });

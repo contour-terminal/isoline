@@ -578,6 +578,44 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
                          "Jcc.ne",
                          "Sub64RI" });
     }
+    SECTION("a frame at a page's edge: the new rsp is touched when what lies below it passes the page")
+    {
+        // Below the frame a poll's slow path takes its area and a call pushes its return address, before any
+        // of the frame is touched: with the frame's rest, more than a page below the last touch would skip
+        // Windows' guard page. Then the new rsp is touched too, after one sub or after the loop's rest.
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const conventions = systemV();
+        auto const below = x64::pollPathBytes(conventions, memory) + 8;
+        auto const check = std::to_array<std::string_view>(
+            { "Push64R", "Mov64RR", "Mov64RM", "Add64RI", "Cmp64RR", "Jcc.b" });
+        auto const loop =
+            std::to_array<std::string_view>({ "Mov64RI", "Sub64RI", "Test64MR", "Dec64R", "Jcc.ne" });
+        struct Row
+        {
+            std::string_view name;
+            uint64_t body;
+            std::vector<std::string_view> allocation;
+        };
+        for (auto const& row: std::vector<Row>({
+                 { "within a page with what lies below", x64::ProbePageBytes - below - 8, { "Sub64RI" } },
+                 { "past it by 8", x64::ProbePageBytes - below + 8, { "Sub64RI", "Test64MR" } },
+                 { "a whole page", x64::ProbePageBytes, { "Sub64RI", "Test64MR" } },
+                 { "a page and a small rest", x64::ProbePageBytes + 16, { "Sub64RI" } },
+                 { "a page and a rest at the edge",
+                   (2 * x64::ProbePageBytes) - 16,
+                   { "Sub64RI", "Test64MR" } },
+             }))
+        {
+            INFO(row.name);
+            auto harness = EncodeHarness { FrameLayout { .totalBytes = 16 + row.body } };
+            x64::enterFrame(harness.emitter);
+            auto expected = Names { check.begin(), check.end() };
+            if (row.body > x64::ProbePageBytes)
+                expected.insert(expected.end(), loop.begin(), loop.end());
+            expected.insert(expected.end(), row.allocation.begin(), row.allocation.end());
+            CHECK(harness.names() == expected);
+        }
+    }
     SECTION("saved registers after the frame is allocated")
     {
         auto const rbx = x64::physical(x64::Gpr::Rbx);
