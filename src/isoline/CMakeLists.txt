@@ -520,6 +520,7 @@ if(ISOLINE_TESTING)
         "Interpreter|interpreter"
         "Interrupt"
         "Interrupter"
+        "KnownStackBounds"
         "Limits"
         "LinearMemory"
         "LinearScan|300"
