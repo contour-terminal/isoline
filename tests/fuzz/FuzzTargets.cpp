@@ -18,6 +18,7 @@
 #include <Corpus.hpp>
 #include <DifferentialRunner.hpp>
 #include <Observation.hpp>
+#include <WorkBudget.hpp>
 #include <isoline/Features.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/interpreter/Code.hpp>
@@ -52,10 +53,12 @@ namespace
                   std::span<std::byte const> seed,
                   std::span<differential::ParticipantObservation const> first)
     {
-        auto const runner = differential::DifferentialRunner { differential::everyEngine(),
-                                                               lane,
-                                                               differential::fuzzLimitsFor(module),
-                                                               differential::interruptionFor(seed) };
+        auto participants = differential::everyEngine();
+        auto const limits =
+            differential::laneLimitsFor(module, participants.size(), differential::thisBuild().slowdown);
+        auto const runner = differential::DifferentialRunner {
+            std::move(participants), lane, limits, differential::interruptionFor(seed)
+        };
         auto observations = runner.observe(module, seed, first);
         if (!observations)
             return std::unexpected { generatorDivergence(observations.error()) };

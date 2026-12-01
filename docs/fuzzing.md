@@ -361,13 +361,18 @@ A file name instead of a directory runs that input once and exits. Then decide w
 - **A generator bug.** A divergence of participant `generator` in `validation` means the generator built a
   module that does not validate. A crash in `tests/fuzz/ModuleGenerator.cpp` is the generator's too. Fix it in
   `ModuleGenerator.cpp`, and add the input to `tests/fuzz/regressions/differential/`.
-- **A harness limit.** A timeout or out-of-memory in a module that only does a lot of work within the limits
-  (`FuzzLimits` in `tests/differential/Observation.hpp`: a million stack values, 64 MiB per memory, eight
-  nested invocations, and the steps: 100'000, or `ThrowingModuleSteps`, 10'000, for a module that throws, as
-  every throw on a full exception arena sweeps it; `fuzzLimitsFor()`), or one that only ASan's quarantine
-  pushes past the RSS limit. Rerun it in `clang-fuzz`, or with a higher `-timeout` or `-rss_limit_mb`. If it
-  ends there, it is no engine bug. Commit it as a regression anyway when it is a shape worth keeping fast (as
-  `timeout-reentry-fanout.bin` and `timeout-sweep-per-throw-*.bin` are), or bound the harness.
+- **A harness limit.** The differential target sizes each input's steps from the timeout and the build
+  (`laneLimitsFor()` in `tests/differential/WorkBudget.hpp`): every call of every participant, in both
+  observation modes, shares a quarter of `FuzzTimeoutSeconds` (10) at the plain build's measured speed, over
+  the build's `BuildCosts` factor (ASan's is 8). So a differential timeout is work that no step charges, a
+  hang or a cost a poll does not account for, and a finding: fix the engine or the charge, not the budget.
+  When the input's work is legal and a factor is just wrong for a new runner or build, measure it and correct
+  that row. An out-of-memory within the other limits (`FuzzLimits` in `tests/differential/Observation.hpp`: a
+  million stack values, 64 MiB per memory, eight nested invocations), or one that only ASan's quarantine
+  pushes past the RSS limit, reruns in `clang-fuzz` or with a higher `-rss_limit_mb`; if it ends there, it is
+  no engine bug. Commit such an input as a regression anyway when it is a shape worth keeping fast (as
+  `timeout-reentry-fanout.bin`, `timeout-sweep-per-throw-*.bin` and `timeout-global-get-tail-call-loop.bin`
+  are).
 
 To make a finding smaller before committing it:
 

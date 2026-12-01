@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string_view>
+
+#include "Corpus.hpp"
+#include <isoline/runtime/Limits.hpp>
+
+// How much work one fuzz input may make the differential harness do: sized from libFuzzer's timeout and the
+// build, so that a slow but legal input ends in StepLimitExceeded, which every engine must agree on, well
+// inside the timeout. A timeout then means work no step charges (a hang), never a slow input.
+
+namespace isoline::differential
+{
+
+/// The -timeout, in seconds, every libFuzzer run of the differential target gives (CI's fuzz smoke,
+/// docs/fuzzing.md): what an input's work is sized from.
+inline constexpr auto FuzzTimeoutSeconds = uint64_t { 10 };
+
+/// An input's work is sized to take 1/TimeoutShare of FuzzTimeoutSeconds on the machine
+/// PlainInstructionsPerSecond was measured on; the rest is headroom for a loaded runner (CI's took 1.6 times
+/// as long as a loaded workstation on the same input).
+inline constexpr auto TimeoutShare = uint64_t { 4 };
+
+/// The body instructions per second the slowest participant (the reference interpreter) runs in the plain
+/// build, rounded down: 18 million measured on a tail-call loop of 19 instructions
+/// (tests/fuzz/regressions/differential/timeout-global-get-tail-call-loop.bin), on a loaded workstation.
+inline constexpr auto PlainInstructionsPerSecond = uint64_t { 16'000'000 };
+
+/// How much slower a build runs an input than the plain one, and why.
+struct BuildCostRow
+{
+    std::string_view sanitizer; ///< The build's ISOLINE_SANITIZE: empty for the plain build.
+    uint64_t slowdown = 1;      ///< Its time for an input over the plain build's; at least 1.
+    std::string_view reason;    ///< Where the factor comes from.
+};
+
+/// Every build, one row per ISOLINE_SANITIZE value (cmake/IsolineOptions.cmake).
+inline constexpr auto BuildCosts = std::to_array<BuildCostRow>({
+    { .sanitizer = "", .slowdown = 1, .reason = "the plain build: PlainInstructionsPerSecond's" },
+    { .sanitizer = "address",
+      .slowdown = 8,
+      .reason = "ASan and UBSan: 3.6 times the plain build's time for one pass over every participant "
+                "(measured, the same input), and libFuzzer's leak check runs an input that allocates more "
+                "than it frees a second time" },
+    { .sanitizer = "thread",
+      .slowdown = 16,
+      .reason = "TSan: no fuzz target builds under it; twice ASan's, as the unit run samples the spec "
+                "binaries one in eight under it (tests/differential/CMakeLists.txt)" },
+});
+
+/// The row of the build this was compiled in.
+/// @return BuildCosts' row of its ISOLINE_SANITIZE.
+[[nodiscard]] BuildCostRow const& thisBuild() noexcept;
+
+/// The observation modes every participant runs a module in (ObservationMode): Unobserved, then Observed.
+inline constexpr auto ObservationModeCount = uint64_t { 2 };
+
+/// The instructions one input may run in one lane, across every participant, observation mode and call:
+/// FuzzTimeoutSeconds / TimeoutShare at PlainInstructionsPerSecond, over @p slowdown, shared by every lane
+/// (EveryLane), so that a lane's limits do not depend on which lanes a run selects.
+/// @param slowdown The build's BuildCostRow::slowdown.
+/// @return The budget.
+[[nodiscard]] constexpr uint64_t laneInstructionBudget(uint64_t slowdown) noexcept
+{
+    return FuzzTimeoutSeconds * PlainInstructionsPerSecond / (TimeoutShare * slowdown * EveryLane.size());
+}
+
+/// The limits one lane's stores get for a generated module: fuzzLimitsFor()'s, with maxSteps cut so that
+/// every participant's every call of the module, in every observation mode, together run at most
+/// laneInstructionBudget() instructions. A step is a poll, between two of which a body runs straight through
+/// at most once, so a call runs at most its steps times the longest body's instructions; the calls are each
+/// function export DifferentialRunner::CallRounds times, the instantiation, and the planned interruption.
+/// A call keeps at least one step. A call nests to FuzzLimits.maxCallDepth at the most, and each frame's
+/// entry is a step, so the steps bound the frames too.
+/// @param module The module's bytes; one the harness does not compare gets FuzzLimits.
+/// @param participants The participants of the lane's runner.
+/// @param slowdown The build's BuildCostRow::slowdown (thisBuild()).
+/// @return The limits.
+[[nodiscard]] runtime::StoreLimits laneLimitsFor(std::span<std::byte const> module,
+                                                 std::size_t participants,
+                                                 uint64_t slowdown);
+
+} // namespace isoline::differential
