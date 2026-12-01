@@ -478,6 +478,8 @@ TEST_CASE("Subtyping.depth63AcceptedDepth64Refused")
     auto const lowered = TypeSection { chain, 2 };
     CHECK(lowered.declarationError(2) == std::nullopt);
     CHECK(lowered.declarationError(3) == ValidationErrorCode::SubtypeHierarchyTooDeep);
+    // A chain far past the limit is refused by a walk that stops one step past it, not at the root.
+    CHECK(lowered.declarationError(64) == ValidationErrorCode::SubtypeHierarchyTooDeep);
 }
 
 TEST_CASE("Subtyping.everyHeapRowExercised")

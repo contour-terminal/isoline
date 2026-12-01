@@ -1868,6 +1868,9 @@ constexpr auto TwoEmptyFunctions = std::to_array<uint8_t>({ 0x4E, 0x02, 0x60, 0x
 /// (type (func)), without a rec: a recursion group of one.
 constexpr auto EmptyFunction = std::to_array<uint8_t>({ 0x60, 0x00, 0x00 });
 
+/// (rec): a recursion group of no types.
+constexpr auto EmptyGroup = std::to_array<uint8_t>({ 0x4E, 0x00 });
+
 /// A module of the type section entries @p entries, in order.
 ModuleBuilder moduleOfTypes(std::initializer_list<std::span<uint8_t const>> entries)
 {
@@ -1910,6 +1913,18 @@ TEST_CASE("Store.twoModulesShareGroupTypeIds")
     CHECK(typesOf(moduleOfTypes({ TwoEmptyFunctions, TwoEmptyFunctions }))
           == std::vector<isoline::runtime::TypeId> { 5, 6, 5, 6 });
     CHECK(store.typeCount() == 7);
+}
+
+TEST_CASE("Store.emptyRecursionGroupDefinesNoType")
+{
+    // (rec) is a valid group of no types: it takes no type index, and the types around it keep theirs.
+    auto limited = LimitedStore { StoreLimits {} };
+    auto& store = limited.store();
+    auto const instance = limited.instantiate(moduleOfTypes({ EmptyGroup, EmptyFunction, EmptyGroup }));
+    REQUIRE(instance.has_value());
+    auto const& types = store.moduleInstance(*instance).types;
+    REQUIRE(types.size() == 1);
+    CHECK(store.type(types.front()) == FuncType {});
 }
 
 TEST_CASE("Store.functionTypesWithoutGarbageCollectionKeepTheirIdentity")
