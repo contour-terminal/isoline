@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <ranges>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include <isoline/platform/testing/VirtualUnwind.hpp>
@@ -59,6 +60,51 @@ namespace
                                        nullptr);
         return FunctionEntry::Found;
     }
+
+    /// Unwinds @p context a frame at a time, until a frame's pc is @p stopAt (or 0) or @p maximumFrames
+    /// frames were unwound, appending each frame unwound into to @p frames.
+    void unwindInto(CONTEXT context,
+                    uint64_t stopAt,
+                    std::size_t maximumFrames,
+                    std::vector<UnwoundFrame>& frames)
+    {
+        for ([[maybe_unused]] auto const step: std::views::iota(std::size_t { 0 }, maximumFrames))
+        {
+            auto const entry = unwindOnce(context);
+            frames.push_back(frameOf(context, entry));
+            if (context.Pc == stopAt || context.Pc == 0)
+                break;
+        }
+    }
+
+    /// What the breakpoint handler of a thread unwinds to and into.
+    struct BreakpointUnwind
+    {
+        uint64_t stopAt = 0;           ///< Where the walk ends.
+        std::size_t maximumFrames = 0; ///< How many frames it unwinds at most.
+        std::vector<UnwoundFrame>
+            frames;         ///< The frames unwound from the first breakpoint, reserved up front.
+        uint32_t taken = 0; ///< How many breakpoints the handler took.
+    };
+
+    /// The unwind the calling thread's breakpoint handler fills. A vectored handler takes no context of its
+    /// own, so this thread-local is the only way to reach it; unwindFromBreakpoint() sets and clears it
+    /// around its body, and only the thread that set it handles breakpoints.
+    thread_local BreakpointUnwind* breakpointUnwindOfThisThread = nullptr;
+
+    /// The vectored handler: the first breakpoint of the unwinding thread is unwound from; each resumes at
+    /// lr, as the leaf's ret the breakpoint replaced. Every other exception passes.
+    LONG CALLBACK unwindAtBreakpoint(EXCEPTION_POINTERS* exception) noexcept
+    {
+        auto* const unwind = breakpointUnwindOfThisThread;
+        if (unwind == nullptr || exception->ExceptionRecord->ExceptionCode != EXCEPTION_BREAKPOINT)
+            return EXCEPTION_CONTINUE_SEARCH;
+        auto& context = *exception->ContextRecord;
+        if (unwind->taken++ == 0)
+            unwindInto(context, unwind->stopAt, unwind->maximumFrames, unwind->frames);
+        context.Pc = context.Lr;
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
 } // namespace
 
 VirtualUnwinding virtualUnwinding() noexcept
@@ -70,17 +116,30 @@ __declspec(noinline) std::vector<UnwoundFrame> unwindFromHere(uint64_t stopAt, s
 {
     auto context = CONTEXT {};
     RtlCaptureContext(&context);
-    auto frames = std::vector<UnwoundFrame> {};
     // The first unwind leaves this function: its caller's frame is the first one kept.
-    for (auto const step: std::views::iota(std::size_t { 0 }, maximumFrames + 1))
-    {
-        auto const entry = unwindOnce(context);
-        if (step != 0)
-            frames.push_back(frameOf(context, entry));
-        if (context.Pc == stopAt || context.Pc == 0)
-            break;
-    }
+    std::ignore = unwindOnce(context);
+    auto frames = std::vector<UnwoundFrame> {};
+    if (context.Pc != stopAt && context.Pc != 0)
+        unwindInto(context, stopAt, maximumFrames, frames);
     return frames;
+}
+
+std::vector<UnwoundFrame> unwindFromBreakpoint(void (*body)(void*),
+                                               void* context,
+                                               uint64_t stopAt,
+                                               std::size_t maximumFrames)
+{
+    auto unwind =
+        BreakpointUnwind { .stopAt = stopAt, .maximumFrames = maximumFrames, .frames = {}, .taken = 0 };
+    // Reserved, so that the handler never allocates.
+    unwind.frames.reserve(maximumFrames);
+    breakpointUnwindOfThisThread = &unwind;
+    auto* const handler = AddVectoredExceptionHandler(1, &unwindAtBreakpoint);
+    body(context);
+    if (handler != nullptr)
+        RemoveVectoredExceptionHandler(handler);
+    breakpointUnwindOfThisThread = nullptr;
+    return std::move(unwind.frames);
 }
 
 std::vector<SteppedBoundary> recordSteps(

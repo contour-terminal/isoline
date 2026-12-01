@@ -82,6 +82,18 @@ inline constexpr auto TrapFlag = uint64_t { 0x100 };
 /// @return Each frame unwound into, in order: the caller's caller first. Empty where Unsupported.
 [[nodiscard]] std::vector<UnwoundFrame> unwindFromHere(uint64_t stopAt, std::size_t maximumFrames);
 
+/// Runs @p body with @p context under a vectored handler that takes each arm64 breakpoint (`brk #0xf000`)
+/// @p body reaches. At the first, it unwinds from the breakpoint's registers a frame at a time, until a
+/// frame's instruction pointer is @p stopAt or @p maximumFrames frames were unwound; at each, it resumes at
+/// lr, as the leaf's `ret` the breakpoint stands for would.
+/// @return Each frame unwound into, the breakpoint's caller first. Empty where Unsupported or not arm64,
+/// where
+/// @p body does not run (no handler would take its breakpoint).
+[[nodiscard]] std::vector<UnwoundFrame> unwindFromBreakpoint(void (*body)(void*),
+                                                             void* context,
+                                                             uint64_t stopAt,
+                                                             std::size_t maximumFrames);
+
 /// Runs @p body with @p context under a frame-based handler whose filter continues an exception of @p code
 /// (EXCEPTION_CONTINUE_EXECUTION) and lets every other pass.
 /// @return How often the filter took an exception of @p code; 0 where Unsupported (@p body still runs).

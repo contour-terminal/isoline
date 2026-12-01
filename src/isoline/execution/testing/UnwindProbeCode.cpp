@@ -263,7 +263,8 @@ namespace
                                             .signing = signing };
     }
 
-    /// The frame of a leaf: no prologue, no records, the return address in lr throughout.
+    /// The frame of a leaf: no prologue and no records. The return address is in lr, except in strip, where
+    /// lr holds x0 while xpaclri strips it and x16 holds the return address.
     [[nodiscard]] compiler::FrameDescription leafFrameOf(Function const& function, uint32_t firstRecord)
     {
         return compiler::FrameDescription { .functionOffset = function.start(),
@@ -276,6 +277,13 @@ namespace
 
     /// The register a stack probe takes its allocation in, in 16-byte units (Windows' __chkstk convention).
     constexpr auto ProbeSizeRegister = uint32_t { 15 };
+
+    /// Overwrites the instruction at @p offset of @p code with @p word, little-endian.
+    void patch(std::vector<std::byte>& code, uint32_t offset, uint32_t word)
+    {
+        for (auto const [index, shift]: core::views::enumerate(std::array { 0U, 8U, 16U, 24U }))
+            code[offset + static_cast<std::size_t>(index)] = static_cast<std::byte>((word >> shift) & 0xffU);
+    }
 
     /// Pads @p code with zeros to a multiple of @p alignment.
     void align(std::vector<std::byte>& code, std::size_t alignment)
@@ -320,6 +328,7 @@ UnwindProbeCode unwindProbeCodeOf(UnwindProbeRow const& row)
         callee.emit(a64::movz(ProbeSizeRegister, row.allocation / 16, 0));
         stackProbeCall = callee.start() + callee.offset();
         callee.emit(0); // bl stackProbe, patched once it is placed.
+        probe.stackProbeCallReturnOffset = callee.start() + callee.offset();
     }
     callee.prologue(
         a64::adjustSp(a64::SubSp, row.allocation), UnwindOperation::AllocateStack, Sp, row.allocation);
@@ -345,17 +354,17 @@ UnwindProbeCode unwindProbeCodeOf(UnwindProbeRow const& row)
                             a64::SubX17Page,
                             a64::SubsX16Page,
                             a64::LdrXzrX17,
-                            a64::BgtBack3,
-                            a64::Ret })
+                            a64::BgtBack3 })
         stackProbe.emit(word);
+    probe.stackProbeReturnOffset = stackProbe.start() + stackProbe.offset();
+    stackProbe.emit(a64::Ret);
     probe.frames.push_back(leafFrameOf(stackProbe, leafRecords));
     probe.stackProbeOffset = stackProbe.start();
     if (stackProbeCall)
     {
-        auto const call = a64::bl(int64_t { probe.stackProbeOffset } - int64_t { *stackProbeCall });
-        for (auto const [index, shift]: core::views::enumerate(std::array { 0U, 8U, 16U, 24U }))
-            probe.code[*stackProbeCall + static_cast<std::size_t>(index)] =
-                static_cast<std::byte>((call >> shift) & 0xffU);
+        patch(probe.code,
+              *stackProbeCall,
+              a64::bl(int64_t { probe.stackProbeOffset } - int64_t { *stackProbeCall }));
     }
     align(probe.code, 16);
     // strip(x0 address): x0 with its pointer authentication code removed, by xpaclri on lr; a leaf.
@@ -372,6 +381,12 @@ UnwindProbeCode unwindProbeCodeOf(UnwindProbeRow const& row)
         platform::Architecture::Arm64, probe.frames, probe.records, probe.unwindTableOffset);
     probe.code.insert(probe.code.end(), table.begin(), table.end());
     return probe;
+}
+
+UnwindProbeCode breakingInStackProbe(UnwindProbeCode code)
+{
+    patch(code.code, code.stackProbeReturnOffset, Arm64Breakpoint);
+    return code;
 }
 
 SealedUnwindProbe::SealedUnwindProbe(UnwindProbeCode code): _code { std::move(code) }

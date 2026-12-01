@@ -120,9 +120,13 @@ TEST_CASE("FrameDescription.arm64PrologueMatchesRecords")
         // The bl lies right before the allocation, the probe's last prologue instruction.
         auto const callAt = probe.probeOffset + probe.frames[1].prologueBytes - 8;
         CHECK(callAt + ((unnamed[1] & 0x03ff'ffffU) * 4) == probe.stackProbeOffset);
+        CHECK(probe.stackProbeCallReturnOffset == callAt + 4);
     }
     else
+    {
         CHECK(unnamed.empty());
+        CHECK(probe.stackProbeCallReturnOffset == 0);
+    }
     CHECK(probe.frames[0].functionOffset == probe.outerOffset);
     CHECK(probe.frames[1].functionOffset == probe.probeOffset);
     CHECK(probe.frames[2].functionOffset == probe.stackProbeOffset);
@@ -135,6 +139,26 @@ TEST_CASE("FrameDescription.arm64PrologueMatchesRecords")
     CHECK(wordAt(code, probe.outerOffset) == 0xa9b6'7bfd);     // stp x29, x30, [sp, #-160]!
     CHECK(wordAt(code, probe.outerOffset + 4) == 0x9100'03fd); // mov x29, sp
     CHECK(wordAt(code, probe.stripOffset + 8) == 0xd503'20ff); // xpaclri
+}
+
+TEST_CASE("UnwindProbe.breakpointReplacesOnlyTheStackProbesReturn")
+{
+    // A test stops inside stackProbe at a breakpoint where its ret was (UnwindExecuted's arm64 case): the
+    // last instruction of stackProbe's frame, and the only word that changes.
+    auto const& row = UnwindProbeRows[GENERATE(range(std::size_t { 0 }, UnwindProbeRows.size()))];
+    CAPTURE(row.name);
+    auto const probe = unwindProbeCodeOf(row);
+    auto const breaking = isoline::execution::testing::breakingInStackProbe(probe);
+    auto const& stackProbe = probe.frames[2];
+    CHECK(probe.stackProbeReturnOffset + 4 == stackProbe.functionOffset + stackProbe.functionBytes);
+    CHECK(wordAt(probe.code, probe.stackProbeReturnOffset) == 0xd65f'03c0);    // ret
+    CHECK(wordAt(breaking.code, probe.stackProbeReturnOffset) == 0xd43e'0000); // brk #0xf000
+    auto differing = std::vector<std::size_t> {};
+    for (auto const offset: std::views::iota(std::size_t { 0 }, probe.code.size()))
+        if (probe.code[offset] != breaking.code[offset])
+            differing.push_back(offset / 4);
+    differing.erase(std::ranges::unique(differing).begin(), differing.end());
+    CHECK(differing == std::vector<std::size_t> { probe.stackProbeReturnOffset / 4 });
 }
 
 TEST_CASE("UnwindProbe.tableDescribesEveryFrame")

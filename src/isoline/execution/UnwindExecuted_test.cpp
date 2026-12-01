@@ -605,3 +605,55 @@ TEST_CASE("UnwindExecuted.arm64VirtualUnwindRecoversTheCaller", "[windows]")
     CHECK(inProbe.general[19] == probeSentinelOf(ProbeRegisterFile::General, 19));
     CHECK(inProbe.floats[9][0] == probeSentinelOf(ProbeRegisterFile::Float, 9));
 }
+
+TEST_CASE("UnwindExecuted.arm64UnwindsFromInsideTheStackProbe", "[windows]")
+{
+    // A frame of a page or more calls stackProbe between its saves and its allocation, and its unwind codes
+    // describe the movz and the bl as nops. From inside stackProbe (a breakpoint where its ret was, every
+    // page touched), the system's unwinder steps out of the leaf into probe right after its bl, part-way
+    // through its prologue, and from there into outer: outer's pc, sp and fp, and every callee-saved register
+    // as outer set them. Nothing of the allocation is undone: none is made yet.
+    using isoline::execution::testing::outerSentinelOf;
+    using isoline::execution::testing::ProbeRegisterFile;
+    if (isoline::platform::testing::virtualUnwinding() == VirtualUnwinding::Unsupported)
+        SKIP("this platform registers no unwind tables a test can drive");
+    if (isoline::platform::ThisPlatform.architecture != isoline::platform::Architecture::Arm64)
+        SKIP("the probe is arm64 code");
+    auto const row =
+        std::ranges::find_if(isoline::execution::testing::UnwindProbeRows, [](auto const& candidate) {
+            return isoline::execution::testing::probesTheStack(candidate.allocation);
+        });
+    REQUIRE(row != isoline::execution::testing::UnwindProbeRows.end());
+    auto probe =
+        isoline::execution::testing::SealedUnwindProbe { isoline::execution::testing::breakingInStackProbe(
+            isoline::execution::testing::unwindProbeCodeOf(*row)) };
+    auto const stopAt = probe.addressOf(probe.code().outerReturnOffset);
+    auto const frames = isoline::platform::testing::unwindFromBreakpoint(
+        [](void* context) {
+            static_cast<isoline::execution::testing::SealedUnwindProbe const*>(context)->run(
+                [](void* /*framePointer*/) {});
+        },
+        &probe,
+        stopAt,
+        16);
+    REQUIRE(frames.size() == 2);
+    auto const& inProbe = frames[0];
+    auto const& inOuter = frames[1];
+    CHECK(inProbe.instructionPointer == probe.addressOf(probe.code().stackProbeCallReturnOffset));
+    CHECK(inProbe.entry == FunctionEntry::Found);
+    CHECK(inOuter.instructionPointer == stopAt);
+    CHECK(inOuter.entry == FunctionEntry::Found);
+    CHECK(inOuter.stackPointer - inProbe.stackPointer == isoline::execution::testing::ProbeSaveBytes);
+    CHECK(inOuter.general[29] == inOuter.stackPointer);
+    CHECK(inProbe.general[29] == inProbe.stackPointer);
+    for (auto const number: std::views::iota(uint32_t { 19 }, uint32_t { 29 }))
+    {
+        CAPTURE(number);
+        CHECK(inOuter.general[number] == outerSentinelOf(ProbeRegisterFile::General, number));
+    }
+    for (auto const number: std::views::iota(uint32_t { 8 }, uint32_t { 16 }))
+    {
+        CAPTURE(number);
+        CHECK(inOuter.floats[number][0] == outerSentinelOf(ProbeRegisterFile::Float, number));
+    }
+}
