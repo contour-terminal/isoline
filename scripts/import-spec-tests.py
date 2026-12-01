@@ -32,9 +32,11 @@ A row is imported into tests/spec/<source>/<path>/:
     the current module, the unnamed actions) clean again.
   A skipped root's reason is `<reason> (wast line M)`, a poisoned command's names its root,
   `<root's reason> (root wast line N; wast line M)`. Nothing else is skipped.
-  - every module the suite expects valid that needs a proposal the cut admits but Isoline's engines do not
-    run yet (UNRUNNABLE): the cut without the proposal's feature rejects it. Its reason is
-    `<feature>: runs from <task>: <message>`, and it poisons its uses as a cut module does.
+  - every command that uses a module the suite expects valid that needs a proposal the cut admits but
+    Isoline's engines do not run yet (UNRUNNABLE): the cut without the proposal's feature rejects it. The
+    module itself is no skip but an `unrunnable` entry, `<feature>: runs from <task>: <message>`: it is loaded
+    only (its parity checked, decoded, typed, and refused as an unsupported proposal), never instantiated, and
+    it poisons its uses as a cut module does.
   A thread (the threads proposal's `thread`) is read with its own commands after it, in pre-order
   (flattenCommands), and they see only the modules it shares, as the spec interpreter runs them; a skipped
   thread skips its own commands and its `wait`.
@@ -253,11 +255,14 @@ def encodedModuleOf(command):
 
 
 class Poison:
-    """Why a module is skipped: the reason of the command it was rooted at, and that command's line."""
+    """Why a module is skipped: the reason of the command it was rooted at, that command's line, and the kind
+    of the root's own entry: `skip` for a module the cut removes, `unrunnable` for one that is loaded only
+    because no engine runs its proposal yet. The commands it poisons are skips either way."""
 
-    def __init__(self, reason, line):
+    def __init__(self, reason, line, rootKind="skip"):
         self.reason = reason
         self.line = line
+        self.rootKind = rootKind
 
     def rootReason(self):
         return f"{self.reason} (wast line {self.line})"
@@ -303,24 +308,25 @@ class Poisoning:
     def context(self):
         return self.contexts[-1]
 
-    def skipOf(self, command):
-        """The reason the next command is skipped, or None when it is kept; records what it defines. Fails
-        the import on what the importer cannot read, and on a module the cut and the suite disagree on."""
+    def entryOf(self, command):
+        """The (kind, reason) of the next command's entry, `skip` or `unrunnable` (a module loaded only), or
+        None when it runs; records what it defines. Fails the import on what the importer cannot read, and on
+        a module the cut and the suite disagree on."""
         while self.closing and self.closing[-1] == self.ordinal:
             self.closing.pop()
             self.contexts.pop()
         where = command["line"]
         try:
             poison = self.context.poison or self.poisonOf(command)
-            reason = poison.dependentReason(where) if poison else None
+            entry = ("skip", poison.dependentReason(where)) if poison else None
             if poison is None:
                 poison = self.cutOf(command)
-                reason = poison.rootReason() if poison else None
+                entry = (poison.rootKind, poison.rootReason()) if poison else None
         except Unsupported as unsupported:
             raise SystemExit(f"{self.source}:{where}: {unsupported}") from None
         self.update(command, poison)
         self.ordinal += 1
-        return reason
+        return entry
 
     def poisonOf(self, command):
         """The poison of the module command uses, or None when it uses none that is poisoned."""
@@ -382,7 +388,7 @@ class Poisoning:
         if CUT_EXPECTATIONS[kind] == VALID and self.unrunnable is not None:
             reason = self.unrunnable(filename)
             if reason is not None:
-                return Poison(reason, where)
+                return Poison(reason, where, "unrunnable")
         return None
 
 
@@ -825,7 +831,7 @@ def readDivergences(path):
 
 
 # The order of a command's entries in the manifest.
-ENTRY_ORDER = ("wasm", "skip", "message", "parity")
+ENTRY_ORDER = ("wasm", "skip", "unrunnable", "message", "parity")
 
 
 def applyDivergences(source, commands, forms, entries, divergences):
@@ -870,9 +876,9 @@ def oracleManifest(name, source, commands, forms, readImports, validate, diverge
         if kind in MODULE_BEARING and encoded is None and CUT_EXPECTATIONS.get(kind) == VALID:
             raise SystemExit(f"{source}:{where}: {kind}: wasm-tools gives no binary of a module the suite "
                              "expects valid, so the cut cannot check it")
-        reason = poisoning.skipOf(command)
-        if reason is not None:
-            entries[ordinal]["skip"] = hexOf(reason)
+        entry = poisoning.entryOf(command)
+        if entry is not None:
+            entries[ordinal][entry[0]] = hexOf(entry[1])
     applyDivergences(source, commands, forms, entries, divergences)
     lines = [f"commands {len(commands)}"]
     for ordinal, (command, entry) in enumerate(zip(commands, entries)):
