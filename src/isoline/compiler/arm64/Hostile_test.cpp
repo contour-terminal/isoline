@@ -3,6 +3,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -127,23 +128,24 @@ TEST_CASE("Arm64Hostile.threeMebibyteFunctionRuns", "[.hostile]")
 
 TEST_CASE("Arm64Hostile.largestBrTable", "[.hostile]")
 {
-    // The largest br_table a body takes, 65'520 targets with a block argument: its adr reaches the table four
-    // words on and each entry its block from there, whatever the table's size; under SystemV every target is
-    // a BTI landing pad, which the production verifier checks on every compile (a target without one is
-    // refused InternalVerificationFailed). Run at the last label (65'519), its neighbour, the first, and
-    // 2^32 − 1 (the default), against the reference interpreter.
+    // The largest br_table a body takes, 65'520 labels, each a block of its own (nested flat, so at any
+    // depth) whose end branches its own label out of $exit: its adr reaches the table four words on and each
+    // entry its own block from there, every target emitted (a table entry and at least a word each); under
+    // SystemV each of the 65'520 targets is a BTI landing pad, which the production verifier checks on every
+    // compile (a target without one is refused InternalVerificationFailed). Run at the last label (65'519,
+    // the default's), its neighbour, the first, and 2^32 − 1 (the default), against the reference
+    // interpreter.
     constexpr auto Labels = uint32_t { 65'520 };
-    auto labels = std::string {};
-    labels.reserve(std::size_t { Labels } * 2);
+    auto wat = std::string { "(module (func (param i32) (result i32) block $exit (result i32)" };
+    wat.reserve(std::size_t { Labels } * 32);
+    for ([[maybe_unused]] auto const label: std::views::iota(uint32_t { 0 }, Labels))
+        wat += " block";
+    wat += " local.get 0 br_table";
     for (auto const label: std::views::iota(uint32_t { 0 }, Labels))
-        labels += label % 2 == 0 ? " 0" : " 1";
-    auto const wat = std::format("(module (func (param i32) (result i32)"
-                                 " (i32.add (block $outer (result i32)"
-                                 "   (i32.add (block $inner (result i32)"
-                                 "     (br_table{} 0 (i32.const 7) (local.get 0)))"
-                                 "    (i32.const 100)))"
-                                 "  (i32.const 1000))))",
-                                 labels);
+        wat += std::format(" {}", label);
+    for (auto const label: std::views::iota(uint32_t { 0 }, Labels))
+        wat += std::format(" end i32.const {} br $exit", label);
+    wat += " end))";
     auto const module = moduleOf(wat);
     for (auto const abi: Arm64Abis)
     {
@@ -151,6 +153,7 @@ TEST_CASE("Arm64Hostile.largestBrTable", "[.hostile]")
         auto const compiled = isoline::execution::testing::compileModule(*module, arm64Config(abi));
         if (!compiled)
             FAIL(isoline::compiler::describe(compiled.error()));
+        CHECK((*compiled)->compiled().code.size() > uint64_t { Labels } * 8);
     }
     if (!hostRuns(Architecture::Arm64))
         return;
@@ -162,7 +165,7 @@ TEST_CASE("Arm64Hostile.largestBrTable", "[.hostile]")
         auto const arguments = std::vector<Value> { I32 { index } };
         auto const outcome = (*instance)->call(0, arguments);
         CHECK(outcome == runReference(module, 0, arguments).outcome);
-        CHECK(outcome == std::vector<Value> { I32 { index % 2 == 1 && index < Labels ? 1'007U : 1'107U } });
+        CHECK(outcome == std::vector<Value> { I32 { std::min(index, Labels - 1) } });
     }
 }
 
