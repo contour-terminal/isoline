@@ -215,7 +215,7 @@ TEST_CASE("Lowering.switchTableClampsTheIndex")
         auto const names = encodedNamesOf(moduleOf(body));
         INFO(joined(names));
         auto const clamped = Names { "Mov32RR", "Mov32RI",     "Cmp64RR", "Cmovcc64RR.ae",
-                                     "Lea64RM", "Movsxd64M32", "Add64RR", "Jmp64R" };
+                                     "Lea64RM", "Movsxd64M32", "Add64RR", "NotrackJmp" };
         CHECK(findRun(names, clamped).has_value());
     }
     SECTION("SpectreGuard::Disabled: a bound check branches to the fallback")
@@ -224,7 +224,7 @@ TEST_CASE("Lowering.switchTableClampsTheIndex")
             encodedNamesOf(moduleOf(body), SelectionOptions { .spectre = SpectreGuard::Disabled });
         INFO(joined(names));
         auto const checked =
-            Names { "Mov32RR", "Cmp32RI", "Jcc.ae", "Lea64RM", "Movsxd64M32", "Add64RR", "Jmp64R" };
+            Names { "Mov32RR", "Cmp32RI", "Jcc.ae", "Lea64RM", "Movsxd64M32", "Add64RR", "NotrackJmp" };
         CHECK(findRun(names, checked).has_value());
         CHECK_FALSE(std::ranges::contains(names, std::string_view { "Cmovcc64RR.ae" }));
     }
@@ -695,7 +695,8 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
         auto harness = EncodeHarness { FrameLayout { .totalBytes = 64 } };
         x64::enterFrame(harness.emitter);
         CHECK(harness.names()
-              == Names { "Push64R", "Mov64RR", "Mov64RM", "Add64RI", "Cmp64RR", "Jcc.b", "Sub64RI" });
+              == Names {
+                  "Endbr64", "Push64R", "Mov64RR", "Mov64RM", "Add64RI", "Cmp64RR", "Jcc.b", "Sub64RI" });
         // The limit plus the frame's body (the sub rsp, imm32 that allocates it) and the stubs' reserve: add
         // rax, imm32, the whole of both, which rsp must stay at or above.
         auto const bytes = harness.buffer.bytes();
@@ -721,7 +722,8 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
         auto harness = EncodeHarness { FrameLayout { .totalBytes = 16 + (3 * x64::ProbePageBytes) + 32 } };
         x64::enterFrame(harness.emitter);
         CHECK(harness.names()
-              == Names { "Push64R",
+              == Names { "Endbr64",
+                         "Push64R",
                          "Mov64RR",
                          "Mov64RM",
                          "Add64RI",
@@ -744,7 +746,7 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
         auto const conventions = systemV();
         auto const below = x64::pollPathBytes(conventions, memory) + 8;
         auto const check = std::to_array<std::string_view>(
-            { "Push64R", "Mov64RR", "Mov64RM", "Add64RI", "Cmp64RR", "Jcc.b" });
+            { "Endbr64", "Push64R", "Mov64RR", "Mov64RM", "Add64RI", "Cmp64RR", "Jcc.b" });
         auto const loop = std::to_array<std::string_view>(
             { "Mov64RI", "Mov64RR", "Sub64RI", "Test64MR", "Dec64R", "Jcc.ne" });
         struct Row
@@ -782,8 +784,15 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
             .totalBytes = 32, .calleeSaved = isoline::compiler::machine::RegisterSet::of({ rbx }) } };
         x64::enterFrame(harness.emitter);
         CHECK(harness.names()
-              == Names {
-                  "Push64R", "Mov64RR", "Mov64RM", "Add64RI", "Cmp64RR", "Jcc.b", "Push64R", "Sub64RI" });
+              == Names { "Endbr64",
+                         "Push64R",
+                         "Mov64RR",
+                         "Mov64RM",
+                         "Add64RI",
+                         "Cmp64RR",
+                         "Jcc.b",
+                         "Push64R",
+                         "Sub64RI" });
         // The canonical epilogue: rsp back to the pushes from rbp, the pops, ret.
         auto epilogue = EncodeHarness { harness.frame };
         x64::leaveFrame(epilogue.emitter);
@@ -802,8 +811,8 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
         INFO(joined(names));
         // Each count is adjusted in place, its borrow tested by the jb that follows.
         auto const prologue =
-            Names { "Push64R", "Mov64RR", "Mov64RM", "Cmp8MI",  "Jcc.ne",  "Sub64MI8", "Jcc.b", "Sub32MI8",
-                    "Jcc.b",   "Sub64MI", "Jcc.b",   "Mov64RM", "Add64RI", "Cmp64RR",  "Jcc.b" };
+            Names { "Endbr64",  "Push64R", "Mov64RR", "Mov64RM", "Cmp8MI",  "Jcc.ne",  "Sub64MI8", "Jcc.b",
+                    "Sub32MI8", "Jcc.b",   "Sub64MI", "Jcc.b",   "Mov64RM", "Add64RI", "Cmp64RR",  "Jcc.b" };
         REQUIRE(names.size() > prologue.size());
         CHECK(std::ranges::equal(std::span { names }.first(prologue.size()), prologue));
         // Nothing of the entry is left in the body: one depth charge, one interrupt test.

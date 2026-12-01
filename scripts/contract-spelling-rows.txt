@@ -244,7 +244,7 @@ compiler/x86_64/Target.cpp | X64Target::conventionRow | 1 | a throwing interface
 compiler/x86_64/Target.cpp | X64Target::constraints | 1 | a throwing interface
 compiler/x86_64/Target.cpp | X64Target::select | 1 | a throwing interface
 compiler/x86_64/Target.cpp | emitMove | 1 | a throwing interface
-compiler/x86_64/Trampoline.cpp | X64Target::emitEntryTrampoline | 4 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Trampoline.cpp | X64Target::emitEntryTrampoline | 5 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Trampoline.cpp | X64Target::emitEntryAdapter | 2 | calls a function that may throw
 execution/AlternateSignalStack.cpp | AlternateSignalStack::create | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/CodeRegistry.cpp | CodeRegistry::CodeRegistry | 1 | allocates (std::bad_alloc reaches the P17 boundary)

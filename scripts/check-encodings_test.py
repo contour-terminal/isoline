@@ -37,6 +37,13 @@ READINGS = {
     "0x90 0x90": ["nop", "nop"],
     "0x0f 0xff 0xff": None,
     "0xcc": ["int3"],
+    "0x3e 0xff 0xe0": ["jmp\trax"],
+    "0xff 0xe0": ["jmp\trax"],
+}
+
+# The fake llvm-mc's encodings of the Intel text it assembles (--show-encoding).
+ENCODINGS = {
+    "notrack jmp rax": "[0x3e,0xff,0xe0]",
 }
 
 
@@ -50,7 +57,12 @@ class FakeLlvmMc:
 
     def __call__(self, command, input, **_):
         self.calls += 1
-        assert "--disassemble" in command and "-triple=x86_64" in command, command
+        assert "-triple=x86_64" in command, command
+        if "--show-encoding" in command:
+            lines = [line for line in input.splitlines() if not line.startswith(".")]
+            stdout = [f"\t{line}  # encoding: {ENCODINGS[line]}" for line in lines]
+            return subprocess.CompletedProcess(command, 0, "\n".join(stdout) + "\n", "")
+        assert "--disassemble" in command, command
         stdout = []
         stderr = []
         for number, line in enumerate(input.splitlines(), 1):
@@ -106,6 +118,18 @@ class CheckEncodingsTest(unittest.TestCase):
                               "['mov rax, rcx']", printed)
                 self.assertIn("1 of 4 samples disagree, in 1 of 4 rows: MovRR64Extended", printed)
                 self.assertFalse(self.golden.exists(), "a disagreement never reaches the golden")
+
+    def test_anUnprintedPrefixIsCheckedByAssembling(self):
+        # llvm-mc reads 3e ff e0 as `jmp rax`, dropping notrack: the reading is compared without the prefix, and
+        # the prefix by assembling the intent, which must give the sample's bytes.
+        status, printed = self.check(self.AGREEING + [("3e ff e0", "notrack jmp rax", "NotrackJmp")])
+        self.assertEqual(status, 0, printed)
+        self.assertEqual(self.fake.calls, 2, "the notrack sample is assembled too")
+        # Its bytes without the prefix read alike, but do not assemble from the intent.
+        status, printed = self.check(self.AGREEING + [("ff e0", "notrack jmp rax", "NotrackJmp")])
+        self.assertEqual(status, 1, printed)
+        self.assertIn("NotrackJmp: sample 4: ff e0: intended `notrack jmp rax`, llvm-mc read "
+                      "['assembled to 3e ff e0']", printed)
 
     def test_anInvalidEncodingFails(self):
         status, printed = self.check(self.AGREEING + [("0f ff ff", "ud0 eax, edi", "Ud0")])

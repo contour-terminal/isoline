@@ -94,6 +94,22 @@
             ]
         },
         {
+            "name": "clang-cet",
+            "displayName": "Clang Release with assertions, shadow stacks (CET)",
+            "description": "Every target marked for Intel CET (ISOLINE_SHADOW_STACK: -fcf-protection=full, an unmarked input refused at link), optimized with assertions kept, no sanitizer (their runtimes are unmarked); its test preset asks glibc for the shadow stack",
+            "inherits": [
+                "clang-common",
+                "linux-host"
+            ],
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_C_FLAGS_RELEASE": "-O2",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O2",
+                "ISOLINE_CLANG_TIDY": "OFF",
+                "ISOLINE_SHADOW_STACK": "ON"
+            }
+        },
+        {
             "name": "clang-coverage",
             "displayName": "Clang Debug + source-based coverage",
             "inherits": [
@@ -402,6 +418,7 @@
         { "name": "clang-tsan", "configurePreset": "clang-tsan" },
         { "name": "clang-release", "configurePreset": "clang-release" },
         { "name": "clang-coverage", "configurePreset": "clang-coverage" },
+        { "name": "clang-cet", "configurePreset": "clang-cet" },
         {
             "name": "clang-libcxx-hardened",
             "configurePreset": "clang-libcxx-hardened",
@@ -465,6 +482,15 @@
             }
         },
         { "name": "clang-release", "inherits": "isoline-test-common", "configurePreset": "clang-release" },
+        {
+            "name": "clang-cet",
+            "inherits": "isoline-test-common",
+            "configurePreset": "clang-cet",
+            "description": "Every test, each process asking glibc for its shadow stack (glibc 2.39 or later enables it for a binary marked throughout); platform.shadowStackEnforced proves it took",
+            "environment": {
+                "GLIBC_TUNABLES": "glibc.cpu.hwcaps=SHSTK"
+            }
+        },
         {
             "name": "clang-release-perf",
             "inherits": "isoline-test-base",

@@ -489,7 +489,8 @@ if(ISOLINE_TESTING)
     target_link_libraries(isoline_test PRIVATE isoline::core isoline::text Catch2::Catch2WithMain)
     # The stack of the tests' small threads (SmallStackBytes): the host-stack row's, above.
     target_compile_definitions(isoline_test PRIVATE ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes}
-                                                   ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
+                                                   ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES}
+                                                   ISOLINE_TEST_REQUESTS_SHADOW_STACKS=${isolineTestRequestsShadowStacks})
     # A function the tests need called, never inlined (the stack painting's calibration): the attribute each
     # compiler frontend spells it with, MSVC's (and clang-cl's) or GCC's and Clang's.
     if(MSVC)
@@ -658,6 +659,8 @@ if(ISOLINE_TESTING)
         "RuntimeStubs"
         "Segment"
         "Selector|600"
+        "ShadowStack"
+        "ShadowStackStatus"
         "Simd|300|interpreter"
         "SimdKernels"
         "SlotCodec|interpreter"
@@ -734,7 +737,7 @@ if(ISOLINE_TESTING)
         list(APPEND isolineTestAreaNames "${area}")
         # The tags and the cases run apart first: Catch2 reads a name pattern to the end of the argument. A name
         # pattern selects hidden cases too, which ~[.] leaves to their own tests.
-        add_test(NAME isoline_test.${area} COMMAND isoline_test "~[.] ~[memory] ~[guardpages]${isolineTestAreaApart_${area}} ${area}.*")
+        add_test(NAME isoline_test.${area} COMMAND isoline_test "~[.] ~[memory] ~[guardpages] ~[shadow-stack]${isolineTestAreaApart_${area}} ${area}.*")
         # An area whose every case skips on this host (no backend to seal code for) exits 4: skipped.
         set_tests_properties(isoline_test.${area} PROPERTIES LABELS "${labels}" TIMEOUT ${timeout}
                                                              SKIP_RETURN_CODE 4)
@@ -749,7 +752,7 @@ if(ISOLINE_TESTING)
     string(REPLACE ";" "," isolineTestAreaList "${isolineTestAreaNames}")
     add_test(NAME isoline_test.areas
              COMMAND ${CMAKE_COMMAND} -DTEST_BINARY=$<TARGET_FILE:isoline_test>
-                     "-DTEST_EMULATOR=${isolineAreaEmulator}" "-DSELECTION=~[memory]~[guardpages]"
+                     "-DTEST_EMULATOR=${isolineAreaEmulator}" "-DSELECTION=~[memory]~[guardpages]~[shadow-stack]"
                      "-DAREAS=${isolineTestAreaList}" -P "${PROJECT_SOURCE_DIR}/tests/CheckTestAreas.cmake")
     set_tests_properties(isoline_test.areas PROPERTIES LABELS unit)
     isoline_add_capped_test(NAME isoline_test_memory TARGET isoline_test LABELS unit ARGS "[memory]")
@@ -758,6 +761,13 @@ if(ISOLINE_TESTING)
     # excludes (CMakePresets.json): sanitizer jobs do not run guard mode.
     isoline_add_capped_test(NAME isoline_test_guardpages TARGET isoline_test LABELS unit guardpages
                             ARGS "[guardpages]")
+    # The [shadow-stack] cases run apart, with the shadow-stack label the clang-cet job selects. Each runs where
+    # the process runs on a shadow stack, fails where the build asks for one and the runner could give it but
+    # the process has none, and skips with its reason elsewhere (execution/testing/ShadowStacks.hpp): a run
+    # whose every case skipped exits 4, a visible skip, as on every build without ISOLINE_SHADOW_STACK.
+    add_test(NAME isoline_test_shadow_stack COMMAND isoline_test "[shadow-stack]")
+    set_tests_properties(isoline_test_shadow_stack PROPERTIES LABELS "unit;shadow-stack" SKIP_RETURN_CODE 4
+                                                              TIMEOUT ${isolineTestDefaultTimeout})
     # The interrupt latency the specification publishes (p99 interrupt-to-return within 10 ms) is a
     # property of optimized code: measured in release builds only, by the hidden [perf] cases, which
     # the unit run above skips. It asserts wall-clock time, so every test preset but clang-release-perf

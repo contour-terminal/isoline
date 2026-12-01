@@ -15,7 +15,7 @@ SPEC.loader.exec_module(measure)
 
 
 def baselineOf(cells, tolerance=0.002, compiler="Clang 22"):
-    return {"compiler": compiler, "tolerance": tolerance,
+    return {"compiler": compiler, "releaseFlags": "-O3 -DNDEBUG", "tolerance": tolerance,
             "bar": {"path": "typed", "over": "hand-written", "limit": 0.99}, "instructions": cells}
 
 
@@ -48,12 +48,15 @@ SKIPS = [
     ("Release", None, False, True),
 ]
 
-# (compiler, pins skipped): the pinned counts are Clang 22's; any other compiler still checks the bar.
+# (compiler, Release flags, pins skipped): the pinned counts are Clang 22's at -O3 -DNDEBUG; any other compiler
+# or flags still check the bar.
 PINS = [
-    ("Clang 22", False),
-    ("Clang 21", True),
-    ("GNU 22", True),
-    ("MSVC 19", True),
+    ("Clang 22", "-O3 -DNDEBUG", False),
+    ("Clang 21", "-O3 -DNDEBUG", True),
+    ("GNU 22", "-O3 -DNDEBUG", True),
+    ("MSVC 19", "-O3 -DNDEBUG", True),
+    ("Clang 22", "-O2", True),
+    ("Clang 22", "", True),
 ]
 
 
@@ -117,10 +120,10 @@ class SkipTest(unittest.TestCase):
                 reason = measure.skipReason(buildType, valgrind, cross)
                 self.assertEqual(reason is not None, skipped, reason)
 
-    def testOnlyThePinsAreTheBaselinesCompilers(self):
-        for compiler, skipped in PINS:
-            with self.subTest(compiler=compiler):
-                reason = measure.pinsSkipReason(baselineOf({}), compiler)
+    def testOnlyThePinsAreTheBaselinesCompilerAndFlags(self):
+        for compiler, releaseFlags, skipped in PINS:
+            with self.subTest(compiler=compiler, releaseFlags=releaseFlags):
+                reason = measure.pinsSkipReason(baselineOf({}), compiler, releaseFlags)
                 self.assertEqual(reason is not None, skipped, reason)
 
 

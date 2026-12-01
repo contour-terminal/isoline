@@ -125,6 +125,47 @@ jobs:
         run: test "$SHARDS" = success && test "$TIDY" = success
 
   # Sharded as the ASan job is: the unit label under TSan takes over an hour and a half serially.
+  # Intel CET shadow stacks (P7 Task 6), probe first, then require: every target marked (clang-cet,
+  # ISOLINE_SHADOW_STACK), every test run with glibc asked for the shadow stack. platform.shadowStackEnforceable
+  # says whether this runner can enforce one (processor, kernel, glibc); where it can, platform.shadowStackEnforced
+  # fails unless the tests ran on one and every [shadow-stack] case runs; where it cannot, the probe's reason is
+  # the visible skip, in the log and the job summary, never a silent pass.
+  linux-shadow-stack:
+    name: Linux Clang (CET shadow stacks)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
+        uses: ./.github/actions/install-llvm
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          packages: ninja-build
+      - name: Configure
+        run: >
+          cmake --preset clang-cet
+          -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
+          -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
+          -DISOLINE_FETCH_DEPS=ON
+      - name: Build
+        run: cmake --build --preset clang-cet
+      - name: Can this runner enforce shadow stacks?
+        run: |
+          set +e
+          GLIBC_TUNABLES=glibc.cpu.hwcaps=SHSTK out/clang-cet/tests/isoline_shadow_stack_enforcement enforceable | tee probe.txt
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" = 77 ]; then
+            echo "::notice::$(cat probe.txt)"
+            { echo "### CET shadow stacks: skipped"; echo; cat probe.txt; } >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$status" = 0 ]; then
+            { echo "### CET shadow stacks: enforced and required"; echo; cat probe.txt; } >> "$GITHUB_STEP_SUMMARY"
+          else
+            exit "$status"
+          fi
+      - name: Test, every process on a shadow stack where the runner enforces one
+        run: ctest --preset clang-cet --output-on-failure
+
   linux-clang-tsan:
     name: Linux Clang (TSan, shard ${{ matrix.shard }}/2)
     runs-on: ubuntu-24.04
@@ -1201,14 +1242,16 @@ jobs:
         run: ctest --preset "${{ matrix.visualStudioPreset }}" --tests-regex "^isoline_module_test$" --output-on-failure
 
   # Windows x64 hardened: every target compiled and linked /guard:cf (ISOLINE_CONTROL_FLOW_GUARD), so the process
-  # enforces Control Flow Guard (P7 Task 4); /CETCOMPAT follows with Task 6's shadow-stack unwind. Probe first,
-  # then require: the enforcement probe exits ControlFlowGuardNotEnforced (8), a failure, where the build does
-  # not enforce it; where it does, an indirect call into the middle of compiled code must fail fast. The probe
+  # enforces Control Flow Guard (P7 Task 4), and linked /CETCOMPAT (ISOLINE_SHADOW_STACK, P7 Task 6), so that the
+  # system runs it on a shadow stack where the runner can. Probe first, then require: the enforcement probe exits
+  # ControlFlowGuardNotEnforced (8), a failure, where the build does not enforce it; where it does, an indirect
+  # call into the middle of compiled code must fail fast; and shadow stacks, where the runner can enforce them,
+  # must be on (platform.shadowStackEnforced), else the probe's reason is a visible skip. The probe
   # runs from a release build too, where the optimizer could otherwise fold the one unchecked call
   # (SetProcessValidCallTargets) into a checked caller. UnwindExecuted.* runs here natively: wine's
   # RtlVirtualUnwind is a reimplementation, this is the system's own.
   windows-cfg-cet:
-    name: Windows MSVC /guard:cf
+    name: Windows MSVC /guard:cf /CETCOMPAT
     runs-on: windows-latest
     timeout-minutes: 120
     steps:
@@ -1218,9 +1261,9 @@ jobs:
         with:
           arch: x64
       - name: Configure
-        run: cmake --preset msvc-debug -DISOLINE_CONTROL_FLOW_GUARD=ON
+        run: cmake --preset msvc-debug -DISOLINE_CONTROL_FLOW_GUARD=ON -DISOLINE_SHADOW_STACK=ON
       - name: Build
-        run: cmake --build --preset msvc-debug --target isoline_test isoline_fault_probe
+        run: cmake --build --preset msvc-debug --target isoline_test isoline_fault_probe isoline_shadow_stack_enforcement
       - name: The binaries carry Control Flow Guard
         shell: bash
         # Git Bash would turn dumpbin's /options into paths.
@@ -1246,6 +1289,21 @@ jobs:
         run: >
           out/msvc-debug/src/isoline/isoline_test
           "UnwindExecuted.*,ControlFlowGuard.*,WindowsUnwind.*,FrameDescription.*,PlatformCodeMemory.*,CompiledModuleCode.*,Trampoline.*"
+      - name: Shadow stacks, probe first, then require (/CETCOMPAT)
+        shell: bash
+        run: |
+          set +e
+          out/msvc-debug/tests/isoline_shadow_stack_enforcement.exe enforceable | tee probe.txt
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" = 77 ]; then
+            echo "::notice::$(cat probe.txt)"
+            { echo "### Windows CET shadow stacks: skipped"; echo; cat probe.txt; } >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$status" != 0 ]; then
+            exit "$status"
+          fi
+          ctest --preset msvc-debug --output-on-failure --no-tests=error -L shadow-stack
+          out/msvc-debug/src/isoline/isoline_test "ShadowStack.*,Trampoline.*,Lowering.landingPadsAtEveryIndirectTarget"
 
   # Windows arm64, natively: the native fault context and the vectored handler of the architecture the x64
   # job does not build (P7 Task 13), compiled; and the system's unwinder through the hand-encoded arm64
