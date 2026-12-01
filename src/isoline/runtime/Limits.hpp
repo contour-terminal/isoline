@@ -144,6 +144,69 @@ struct StoreLimits
     return uint64_t { type.params.size() } + type.results.size() + 1;
 }
 
+/// What one shared memory is made with (runtime::SharedLinearMemory), fixed at its creation: the limits that
+/// belong to the memory rather than to any one store, since several stores on several threads use it. Each
+/// field is a row of SharedMemoryLimitTable.
+struct SharedMemoryOptions
+{
+    /// The most bytes a shared memory the embedder creates may reach (D4's clamp of its maximum). It does not
+    /// cap a store's own, which only what is left of the store's StoreLimits::maxMemoryBytes caps, so that a
+    /// memory64 maximum past 4 GiB stands under a budget that holds it. 4 GiB by default.
+    uint64_t maxBytes = uint64_t { 1 } << 32;
+    /// The most agents that may wait on one shared memory at once; past it, a wait traps with
+    /// WaiterLimitExceeded. It bounds notify's critical section.
+    uint32_t maxWaiters = 65'536;
+};
+
+/// The limits of a shared memory (SharedMemoryOptions), each refused by name.
+///
+/// The enumerators are the rows of SharedMemoryLimitTable, in the same order; adding one is adding an
+/// enumerator here, a field to SharedMemoryOptions and a row there.
+enum class SharedMemoryLimit : uint8_t
+{
+    Waiters, ///< The agents waiting on the memory at once; past it, WaiterLimitExceeded.
+    Bytes,   ///< The most bytes the memory may reach, which clamps its maximum.
+};
+
+/// The last SharedMemoryLimit enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastSharedMemoryLimit = SharedMemoryLimit::Bytes;
+
+/// One row of SharedMemoryLimitTable: a limit, its name and the option that sets it.
+struct SharedMemoryLimitRow
+{
+    SharedMemoryLimit limit; ///< The limit; equal to the row's index.
+    std::string_view name;   ///< Its name in a refusal's message: "waiters".
+    std::string_view field; ///< The SharedMemoryOptions member that sets it, which value reads: "maxWaiters".
+    uint64_t (*value)(SharedMemoryOptions const& options) noexcept; ///< Reads its value from the options.
+};
+
+/// Every shared memory limit, one row each, in SharedMemoryLimit order.
+inline constexpr auto SharedMemoryLimitTable = std::to_array<SharedMemoryLimitRow>({
+    { .limit = SharedMemoryLimit::Waiters,
+      .name = "waiters",
+      .field = "maxWaiters",
+      .value = [](SharedMemoryOptions const& options) noexcept -> uint64_t { return options.maxWaiters; } },
+    { .limit = SharedMemoryLimit::Bytes,
+      .name = "shared memory bytes",
+      .field = "maxBytes",
+      .value = [](SharedMemoryOptions const& options) noexcept -> uint64_t { return options.maxBytes; } },
+});
+
+static_assert(
+    meta::firstMisplacedRow<LastSharedMemoryLimit>(SharedMemoryLimitTable, &SharedMemoryLimitRow::limit)
+        == meta::NoMisplacedRow,
+    "SharedMemoryLimitTable must hold one row per SharedMemoryLimit, at the index of its enumerator");
+
+/// The value @p options gives @p limit.
+/// @param options The options.
+/// @param limit The limit to read.
+/// @return Its value, widened to 64 bits.
+[[nodiscard]] constexpr uint64_t limitValue(SharedMemoryOptions const& options,
+                                            SharedMemoryLimit limit) noexcept
+{
+    return SharedMemoryLimitTable[static_cast<std::size_t>(limit)].value(options);
+}
+
 /// One row of LimitTable: a limit, its name and what it counts.
 struct LimitRow
 {
@@ -305,12 +368,52 @@ struct AllocationFailure
     bool operator==(AllocationFailure const&) const = default;
 };
 
+/// What lowered a shared memory's maximum below the one its type declares (D4): a shared memory reserves
+/// its maximum once, so a maximum the host cannot hold is clamped at creation rather than refused, and a
+/// grow past the clamp fails as memory.grow may.
+///
+/// The enumerators are the rows of MaximumClampTable, in the same order.
+enum class MaximumClamp : uint8_t
+{
+    None,       ///< The declared maximum, or what its address type reaches, stands.
+    Budget,     ///< The bytes left to its creator: the store's StoreLimits::maxMemoryBytes, or
+                ///< SharedMemoryOptions::maxBytes.
+    Reservable, ///< The address space the host can reserve (ISharedMemoryAllocator::reservableBytes()).
+};
+
+/// The last MaximumClamp enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastMaximumClamp = MaximumClamp::Reservable;
+
+/// One row of MaximumClampTable: a clamp, the refusal of a grow past it, and how it reads.
+struct MaximumClampRow
+{
+    MaximumClamp clamp;    ///< The clamp; equal to the row's index.
+    Refusal growRefusal;   ///< Why a grow past the clamped maximum is refused.
+    std::string_view text; ///< How it reads: "clamped to the bytes left".
+};
+
+/// Every clamp, one row each, in MaximumClamp order.
+inline constexpr auto MaximumClampTable = std::to_array<MaximumClampRow>({
+    { .clamp = MaximumClamp::None, .growRefusal = Refusal::TypeMaximum, .text = "not clamped" },
+    { .clamp = MaximumClamp::Budget, .growRefusal = Refusal::Limit, .text = "clamped to the bytes left" },
+    { .clamp = MaximumClamp::Reservable,
+      .growRefusal = Refusal::HostMemory,
+      .text = "clamped to the reservable address space" },
+});
+
+static_assert(meta::firstMisplacedRow<LastMaximumClamp>(MaximumClampTable, &MaximumClampRow::clamp)
+                  == meta::NoMisplacedRow,
+              "MaximumClampTable must hold one row per MaximumClamp, at the index of its enumerator");
+
 /// The first refused grow of a scope, per kind, for the embedder: a refused table.grow never masks a
 /// later memory refusal.
 struct GrowthRecord
 {
     std::optional<Refusal> memory; ///< The first refused memory.grow's reason, if any.
     std::optional<Refusal> table;  ///< The first refused table.grow's reason, if any.
+    /// The first shared memory of the scope created with a maximum below its declared one: the clamp note
+    /// (D4), Budget or Reservable, if any.
+    std::optional<MaximumClamp> sharedMaximum;
 
     /// Equal when both name the same refusals.
     bool operator==(GrowthRecord const&) const = default;

@@ -25,6 +25,7 @@
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/ValueCheck.hpp>
@@ -204,10 +205,12 @@ namespace
 MemoryInstance::MemoryInstance(binary::MemoryType type, std::unique_ptr<ILinearMemory> memory):
     type { type }, _memory { std::move(memory) }, _view { viewOf(_memory.get()) }
 {
+    Require(type.sharing == binary::Sharing::Unshared);
 }
 
 std::expected<void, Refusal> MemoryInstance::grow(uint64_t newBytes) noexcept
 {
+    ISOLINE_PRECONDITION(_memory != nullptr);
     auto const before = _view;
     auto grown = _memory->grow(GrowRequest { .newBytes = newBytes });
     _view = viewOf(_memory.get());
@@ -247,9 +250,19 @@ void TableInstance::refreshView() noexcept
     _view = viewOf(_elements);
 }
 
+MemoryInstance::MemoryInstance(std::shared_ptr<SharedLinearMemory> memory, uint64_t chargedBytes):
+    type { memory != nullptr ? memory->type() : binary::MemoryType {} },
+    _shared { std::move(memory) },
+    _sharedCharge { chargedBytes }
+{
+    Require(_shared != nullptr);
+}
+
 Store::Store(StoreLimits limits, StoreServices services):
     _allocator { &services.allocator },
     _guardPageLayout { services.guardPageLayout },
+    _sharedAllocator { services.sharedAllocator },
+    _sharedMemoryOptions { services.sharedMemoryOptions },
     _pollObserver { services.pollObserver },
     _roundingMode { services.roundingMode },
     _interrupter { std::make_shared<Interrupter>() },
@@ -258,7 +271,7 @@ Store::Store(StoreLimits limits, StoreServices services):
     _growthRecord {},
     _dispatchRows { services.dispatchRows }
 {
-    Require(_roundingMode != nullptr);
+    Require(_roundingMode != nullptr && _sharedAllocator != nullptr);
     Require(!services.guardPageLayout.has_value() || isWellFormed(*services.guardPageLayout));
 }
 
@@ -383,12 +396,10 @@ std::expected<MemAddr, AllocationError> Store::addMemory(binary::MemoryType type
 {
     requireUnobserved();
     Require(type.pageSizeLog2 < binary::PageSizeLog2Limit);
-    // A shared memory needs SharedLinearMemory (P21 Task 7); until then no caller may ask for one: validation
-    // refuses a module with one (validate::UnrunnableProposals), and api::Store::defineMemory() states it as
-    // its host's precondition.
-    Require(type.sharing == binary::Sharing::Unshared);
     if (_memories.size() >= _limits.maxMemories)
         return std::unexpected { LimitExceeded { .limit = Limit::Memories } };
+    if (type.sharing == binary::Sharing::Shared)
+        return addSharedMemory(type);
     auto const pageBytes = binary::pageSize(type);
     auto const pages = pageLimit(type);
     auto const initialBytes =
@@ -431,6 +442,42 @@ std::expected<MemAddr, AllocationError> Store::addMemory(binary::MemoryType type
             _memoryBytes += request.initialBytes;
             return address;
         });
+}
+
+std::expected<MemAddr, AllocationError> Store::addSharedMemory(binary::MemoryType const& type)
+{
+    return SharedLinearMemory::create(type,
+                                      _limits.maxMemoryBytes - _memoryBytes,
+                                      sharedBoundsStrategyFor(memoryRequirementsFor(_guardPageLayout, type)),
+                                      _sharedMemoryOptions,
+                                      *_sharedAllocator)
+        .transform_error(
+            [](Refusal refusal) { return allocationError(refusal, ExternKind::Memory, Limit::MemoryBytes); })
+        .transform([&](std::shared_ptr<SharedLinearMemory> memory) {
+            // Charged once, at its effective maximum (D4): its grows, from any store, charge nothing.
+            auto const charged = memory->effectiveMaximumPages() * binary::pageSize(type);
+            auto const clamp = memory->maximumClamp();
+            // Recorded first and charged after, so that an append that throws leaves no charge behind.
+            auto const address = append(_memories, MemoryInstance { std::move(memory), charged });
+            _memoryBytes += charged;
+            if (clamp != MaximumClamp::None && !_growthRecord.sharedMaximum)
+                _growthRecord.sharedMaximum = clamp;
+            return address;
+        });
+}
+
+std::expected<MemAddr, AllocationError> Store::importSharedMemory(std::shared_ptr<SharedLinearMemory> memory)
+{
+    Require(memory != nullptr);
+    if (_memories.size() >= _limits.maxMemories)
+        return std::unexpected { LimitExceeded { .limit = Limit::Memories } };
+    // This store's executors keep to their own strategy, so the memory's reservation must cover what that
+    // strategy would have reserved: a guard-page store cannot elide its index check on a shorter reservation.
+    auto const needed = reservationBytes(sharedBoundsStrategyFor(memoryRequirementsFor(_guardPageLayout, memory->type())),
+                                         memory->effectiveMaximumPages() * binary::pageSize(memory->type()));
+    if (memory->reservedBytes() < needed)
+        return std::unexpected { AllocationFailure { .kind = ExternKind::Memory, .reason = Refusal::Guard } };
+    return append(_memories, MemoryInstance { std::move(memory), 0 });
 }
 
 GlobalAddr Store::addGlobal(binary::GlobalType type, Value value)
@@ -796,7 +843,7 @@ void Store::releaseTrailing(TableAddr firstTable, MemAddr firstMemory) noexcept
         _tableElements -= _tables[address].elements().size();
     _tables.truncate(firstTable);
     for (auto const address: std::views::iota(firstMemory, static_cast<MemAddr>(_memories.size())))
-        _memoryBytes -= _memories[address].bytes().size();
+        _memoryBytes -= _memories[address].chargedBytes();
     _memories.truncate(firstMemory);
 }
 
@@ -854,6 +901,13 @@ std::expected<uint64_t, Refusal> Store::growMemory(MemAddr address, uint64_t del
 {
     requireUnobserved();
     auto& instance = memory(address);
+    if (auto const& shared = instance.shared(); shared != nullptr)
+    {
+        auto const grown = shared->grow(deltaPages);
+        if (!grown)
+            recordFirst(_growthRecord.memory, grown.error());
+        return grown;
+    }
     auto const pageBytes = binary::pageSize(instance.type);
     auto const oldPages = uint64_t { instance.bytes().size() / pageBytes };
     // Growing by nothing always succeeds and changes nothing, so neither the storage nor the embedder

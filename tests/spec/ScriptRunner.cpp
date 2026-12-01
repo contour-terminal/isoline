@@ -942,12 +942,12 @@ namespace
                     deferred != _deferredRegistered.end())
                     return std::unexpected { defer(deferred->second) };
                 auto const exporter = _registered.find(binary::importModuleOf(module, import));
-                // A shared module's exports are shared memories of another agent's store, which the runtime
+                // A shared module's exports are shared memories of another agent's store, which the API
                 // cannot import into this one yet; nor can it tell which of them the store would admit.
                 if (exporter != _registered.end() && !std::holds_alternative<uint32_t>(exporter->second))
                     return std::unexpected { harnessFailure(
-                        std::format("importing '{}' from another agent's store needs the shared-memory "
-                                    "runtime (P21 Task 7)",
+                        std::format("importing '{}' from another agent's store needs the API's shared "
+                                    "memories (P21 Task 10)",
                                     import.name)) };
                 auto const value =
                     exporter == _registered.end() ? std::nullopt : exportOf(exporter->second, import.name);
