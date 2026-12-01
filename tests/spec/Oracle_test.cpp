@@ -239,11 +239,13 @@ TEST_CASE("Oracle.entriesFitTheirCommands")
 {
     auto const commands = commandsOf(Script);
     REQUIRE(commands.size() == 6);
-    // What an importer writes: binaries of the text modules, a divergence of the malformed text, and
-    // skips anywhere.
+    // What an importer writes: binaries of the text modules, a divergence of the malformed text and of a
+    // malformed binary module, and skips anywhere.
     CHECK(checkEntries(oracleOf(std::format("commands 6\n0 1 wasm a.0.wasm\n2 3 skip 61\n3 4 message "
                                             "756e6b6e6f776e206f70657261746f722078\n"
-                                            "4 5 wasm a.1.wasm\n1 2 skip 61\n4 5 parity {}",
+                                            "4 5 wasm a.1.wasm\n1 2 skip 61\n4 5 parity {}\n"
+                                            // A malformed binary module whose decode message diverges.
+                                            "5 6 message 78",
                                             hexOf(divergenceAt("0x1")))),
                        commands)
               .has_value());
@@ -271,14 +273,10 @@ TEST_CASE("Oracle.entriesThatDoNotFitAreRefused")
              // A divergence anywhere but on malformed text, or one that is the script's own message.
              { .manifest = "commands 6\n4 5 message 78",
                .message =
-                   "the oracle's entry for command 4 (line 5) names a message of malformed text, but the "
+                   "the oracle's entry for command 4 (line 5) names a message of a malformed module, but the "
                    "command on line 5 is an assert_invalid (text form)" },
-             { .manifest = "commands 6\n0 1 message 78", .message = "names a message of malformed text" },
-             { .manifest = "commands 6\n2 3 message 78", .message = "names a message of malformed text" },
-             { .manifest = "commands 6\n5 6 message 78",
-               .message =
-                   "names a message of malformed text, but the command on line 6 is an assert_malformed "
-                   "(binary form)" },
+             { .manifest = "commands 6\n0 1 message 78", .message = "names a message of a malformed module" },
+             { .manifest = "commands 6\n2 3 message 78", .message = "names a message of a malformed module" },
              // A parity divergence of a command the oracle gives no binary of.
              { .manifest = std::format("commands 6\n0 1 parity {}", parity),
                .message = "the oracle's entry for command 0 (line 1) records a parity divergence without "

@@ -1,0 +1,1629 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "ScriptRunner.hpp"
+
+#include <core/Assert.hpp>
+#include <core/Overloaded.hpp>
+#include <core/Utils.hpp>
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <expected>
+#include <format>
+#include <functional>
+#include <future>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <ostream>
+#include <ranges>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "ComponentSpectest.hpp"
+#include "ComponentValues.hpp"
+#include "CoreTrapWording.hpp"
+#include "SpecCheck.hpp"
+#include <isoline/api/Engine.hpp>
+#include <isoline/api/EngineIdentity.hpp>
+#include <isoline/api/ExecutionEngines.hpp>
+#include <isoline/api/Types.hpp>
+#include <isoline/binary/BranchHints.hpp>
+#include <isoline/binary/DecodeError.hpp>
+#include <isoline/binary/Module.hpp>
+#include <isoline/binary/Types.hpp>
+#include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/FeatureSupport.hpp>
+#include <isoline/component/Limits.hpp>
+#include <isoline/component/api/CallError.hpp>
+#include <isoline/component/api/Component.hpp>
+#include <isoline/component/api/ComponentStore.hpp>
+#include <isoline/component/api/Linker.hpp>
+#include <isoline/component/binary/Decoder.hpp>
+#include <isoline/component/canonical/Trap.hpp>
+#include <isoline/component/canonical/Values.hpp>
+#include <isoline/component/runtime/ComponentStore.hpp>
+#include <isoline/component/text/Forms.hpp>
+#include <isoline/component/types/TypeArena.hpp>
+#include <isoline/component/validate/Names.hpp>
+#include <isoline/component/validate/Validator.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/execution/StackBounds.hpp>
+#include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/HostFunction.hpp>
+#include <isoline/runtime/Instantiate.hpp>
+#include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/Value.hpp>
+#include <isoline/text/TextError.hpp>
+#include <isoline/text/TextLimits.hpp>
+#include <isoline/text/TopLevel.hpp>
+#include <isoline/validate/ValidatedModule.hpp>
+#include <isoline/validate/ValidationError.hpp>
+
+namespace isoline::spectest
+{
+
+namespace
+{
+    using binary::ExternKind;
+    using runtime::ExternValue;
+    using runtime::Value;
+
+    [[nodiscard]] Failure harnessFailure(std::string message)
+    {
+        return Failure { .stage = Stage::Harness, .message = std::move(message) };
+    }
+
+    [[nodiscard]] Failure trapFailure(Stage stage, runtime::Trap const& trap)
+    {
+        return Failure { .stage = stage, .message = runtime::specMessage(trap) };
+    }
+
+    /// The failure of an exception no handler caught: always Stage::Exception, which only
+    /// assert_exception expects, with the reference interpreter's message.
+    [[nodiscard]] Failure thrownFailure(runtime::Thrown const& /*thrown*/)
+    {
+        return Failure { .stage = Stage::Exception, .message = "uncaught exception" };
+    }
+
+    /// The failure of a host function: the spectest module's never fail, so it is the harness's.
+    [[nodiscard]] Failure hostFailure(runtime::HostFailure const& failure)
+    {
+        return harnessFailure(
+            std::format("host failure {} (code {})", static_cast<int>(failure.kind), failure.code));
+    }
+
+    /// The failure of an invocation that ended abruptly: a trap at @p stage, an uncaught exception, or
+    /// a host failure.
+    [[nodiscard]] Failure abruptFailure(Stage stage, runtime::Abrupt const& abrupt)
+    {
+        if (auto const* thrown = std::get_if<runtime::Thrown>(&abrupt))
+            return thrownFailure(*thrown);
+        if (auto const* failure = std::get_if<runtime::HostFailure>(&abrupt))
+            return hostFailure(*failure);
+        return trapFailure(stage, std::get<runtime::Trap>(abrupt));
+    }
+
+    /// The stage a text error is reported at, by text::TextErrorStage: a malformed custom annotation is
+    /// what assert_malformed_custom expects, every other malformed text what assert_malformed does.
+    constexpr auto TextErrorStages = std::to_array<Stage>({
+        Stage::Decode,          // text::TextErrorStage::Syntax
+        Stage::MalformedCustom, // text::TextErrorStage::Custom
+    });
+    static_assert(TextErrorStages.size() == std::to_underlying(text::TextErrorStage::Custom) + 1U
+                      && TextErrorStages[std::to_underlying(text::TextErrorStage::Syntax)] == Stage::Decode
+                      && TextErrorStages[std::to_underlying(text::TextErrorStage::Custom)]
+                             == Stage::MalformedCustom,
+                  "TextErrorStages holds one row per TextErrorStage, at the index of its enumerator");
+
+    /// The failure of a module's text: its spec message, then where it is. A Text module's text is the
+    /// script's own, so the position is shifted to the script's; a Quote module's is that of its
+    /// concatenated strings, which have no place in the script.
+    [[nodiscard]] Failure textFailure(ModuleSource const& source, text::TextError const& error)
+    {
+        auto const stage = TextErrorStages.at(static_cast<std::size_t>(text::stageOf(error.code)));
+        auto const& at = error.position;
+        auto const where =
+            source.form == ModuleForm::Text || source.form == ModuleForm::ComponentText
+                ? std::format("{}:{}",
+                              source.position.line + at.line - 1,
+                              at.line == 1 ? source.position.column + at.column - 1 : at.column)
+                : std::format("{}:{} of its quoted text", at.line, at.column);
+        return Failure { .stage = stage,
+                         .message = std::format("{} at {}", text::specMessage(error), where) };
+    }
+
+    /// Compiles a command's module or component given as text: a `(component quote …)`'s strings as a
+    /// component's fields, as wasm-tools reads them.
+    /// @param source The module or component, of a text form (isTextForm()).
+    /// @return Its bytes, or the text's first error.
+    [[nodiscard]] std::expected<std::vector<std::byte>, text::TextError> compileSource(
+        ModuleSource const& source)
+    {
+        if (source.form == ModuleForm::ComponentQuote)
+            return text::compileText(
+                std::format("(component {})", source.text), text::TextLimits {}, component::text::Forms);
+        if (source.form == ModuleForm::ComponentText)
+            return text::compileText(source.text, text::TextLimits {}, component::text::Forms);
+        return text::compileText(source.text, text::TextLimits {}, text::CoreForms);
+    }
+
+    /// The text stage an assertion on malformed text expects: a custom annotation's for
+    /// assert_malformed_custom, any other for assert_malformed.
+    [[nodiscard]] constexpr text::TextErrorStage textStageOf(CommandKind kind) noexcept
+    {
+        return kind == CommandKind::AssertMalformedCustom ? text::TextErrorStage::Custom
+                                                          : text::TextErrorStage::Syntax;
+    }
+
+    /// The `spectest` module every script may import from, as the spec interpreter defines it.
+    [[nodiscard]] runtime::ModuleInstance makeSpectest(runtime::Store& store)
+    {
+        using namespace binary;
+        struct HostFunction
+        {
+            std::string_view name;
+            std::vector<ValueType> params;
+        };
+        auto instance = runtime::ModuleInstance {};
+        instance.module = std::make_shared<Module const>();
+        auto const ignore = runtime::makeHostFunction(
+            [](runtime::HostContext&,
+               std::span<Value const>,
+               std::span<Value>) noexcept -> std::expected<void, runtime::Abrupt> { return {}; });
+        for (auto const& function: std::to_array<HostFunction>({
+                 { .name = "print", .params = {} },
+                 { .name = "print_i32", .params = { I32 } },
+                 { .name = "print_i64", .params = { I64 } },
+                 { .name = "print_f32", .params = { F32 } },
+                 { .name = "print_f64", .params = { F64 } },
+                 { .name = "print_i32_f32", .params = { I32, F32 } },
+                 { .name = "print_f64_f64", .params = { F64, F64 } },
+             }))
+        {
+            auto const address =
+                store.addHostFunction(FuncType { .params = function.params, .results = {} }, ignore).value();
+            instance.exports.emplace_back(std::string { function.name },
+                                          ExternValue { .kind = ExternKind::Func, .address = address });
+        }
+
+        struct HostGlobal
+        {
+            std::string_view name;
+            ValueType type;
+            Value value;
+        };
+        for (auto const& global: std::to_array<HostGlobal>({
+                 { .name = "global_i32", .type = I32, .value = runtime::I32 { 666 } },
+                 { .name = "global_i64", .type = I64, .value = runtime::I64 { 666 } },
+                 { .name = "global_f32",
+                   .type = F32,
+                   .value = runtime::F32 { std::bit_cast<uint32_t>(666.6F) } },
+                 { .name = "global_f64",
+                   .type = F64,
+                   .value = runtime::F64 { std::bit_cast<uint64_t>(666.6) } },
+             }))
+        {
+            auto const address = store.addGlobal(
+                GlobalType { .type = global.type, .mutability = Mutability::Const }, global.value);
+            instance.exports.emplace_back(std::string { global.name },
+                                          ExternValue { .kind = ExternKind::Global, .address = address });
+        }
+
+        struct HostTable
+        {
+            std::string_view name;
+            AddressType addressType;
+        };
+        for (auto const& table: std::to_array<HostTable>({
+                 { .name = "table", .addressType = AddressType::I32 },
+                 { .name = "table64", .addressType = AddressType::I64 },
+             }))
+        {
+            auto const address = store.addTable(
+                TableType { .element = FuncRef,
+                            .limits = { .min = 10, .max = 20, .addressType = table.addressType } },
+                runtime::Ref { .kind = runtime::RefKind::Null, .heap = FuncRef.heap, .address = 0 });
+            if (!address)
+                throw std::runtime_error { "cannot allocate a spectest table" };
+            instance.exports.emplace_back(std::string { table.name },
+                                          ExternValue { .kind = ExternKind::Table, .address = *address });
+        }
+        auto const memory =
+            store.addMemory(MemoryType { .limits = { .min = 1, .max = 2, .addressType = AddressType::I32 } });
+        if (!memory)
+            throw std::runtime_error { "cannot allocate the spectest memory" };
+        instance.exports.emplace_back("memory",
+                                      ExternValue { .kind = ExternKind::Memory, .address = *memory });
+        return instance;
+    }
+
+    /// One row of CallFailureStages: the stage a component call's failure is reported at, and the
+    /// message it is reported with, empty for the failure's own.
+    struct CallFailureRow
+    {
+        component::api::ComponentCallFailure failure; ///< The failure; equal to the row's index.
+        Stage stage;                                  ///< Where it is reported.
+        std::string_view text;                        ///< Its message; empty for the failure's own.
+    };
+
+    /// How each failure of a component call is reported, in ComponentCallFailure's order. A store a trap
+    /// locked down refuses every later call, which Wasmtime reports as the trap of entering it.
+    constexpr auto CallFailureStages = std::to_array<CallFailureRow>({
+        { .failure = component::api::ComponentCallFailure::Trap, .stage = Stage::Execute, .text = "" },
+        { .failure = component::api::ComponentCallFailure::Interrupted, .stage = Stage::Execute, .text = "" },
+        { .failure = component::api::ComponentCallFailure::HostFailure, .stage = Stage::Execute, .text = "" },
+        { .failure = component::api::ComponentCallFailure::LockedDown,
+          .stage = Stage::Execute,
+          .text = component::canonical::trapCodeRow(component::canonical::TrapCode::CannotEnter).format },
+        { .failure = component::api::ComponentCallFailure::ArgumentMismatch,
+          .stage = Stage::Harness,
+          .text = "" },
+        { .failure = component::api::ComponentCallFailure::ForeignFunction,
+          .stage = Stage::Harness,
+          .text = "" },
+        { .failure = component::api::ComponentCallFailure::StoreDeleted,
+          .stage = Stage::Harness,
+          .text = "" },
+        { .failure = component::api::ComponentCallFailure::Instantiating,
+          .stage = Stage::Harness,
+          .text = "" },
+        { .failure = component::api::ComponentCallFailure::ResourceExhausted,
+          .stage = Stage::Execute,
+          .text = "" },
+    });
+
+    static_assert(
+        [] {
+            auto index = std::size_t { 0 };
+            for (auto const& row: CallFailureStages)
+                if (static_cast<std::size_t>(row.failure) != index++)
+                    return false;
+            return index == static_cast<std::size_t>(component::api::LastComponentCallFailure) + 1;
+        }(),
+        "CallFailureStages holds one row per ComponentCallFailure, at the index of its enumerator");
+
+    /// One row of InstantiationStages: the stage a failed component instantiation is reported at.
+    struct InstantiationFailureRow
+    {
+        component::runtime::InstantiationFailureKind kind; ///< The failure; equal to the row's index.
+        Stage stage;                                       ///< Where it is reported.
+        std::string_view text;                             ///< Its message, before its detail.
+    };
+
+    /// How each failure of a component instantiation is reported, in InstantiationFailureKind's order.
+    constexpr auto InstantiationStages = std::to_array<InstantiationFailureRow>({
+        { .kind = component::runtime::InstantiationFailureKind::Reentrant,
+          .stage = Stage::Harness,
+          .text = "instantiation re-entered its store" },
+        { .kind = component::runtime::InstantiationFailureKind::LockedDown,
+          .stage = Stage::Harness,
+          .text = "instantiation in a locked-down store" },
+        { .kind = component::runtime::InstantiationFailureKind::EngineMismatch,
+          .stage = Stage::Harness,
+          .text = "component of another engine" },
+        { .kind = component::runtime::InstantiationFailureKind::ImportMismatch,
+          .stage = Stage::Link,
+          .text = "import has the wrong type" },
+        { .kind = component::runtime::InstantiationFailureKind::LimitExceeded,
+          .stage = Stage::Instantiate,
+          .text = "component limit exceeded" },
+        { .kind = component::runtime::InstantiationFailureKind::CoreInstantiation,
+          .stage = Stage::Instantiate,
+          .text = "core instantiation failed" },
+        { .kind = component::runtime::InstantiationFailureKind::CoreDefinition,
+          .stage = Stage::Instantiate,
+          .text = "core definition failed" },
+        { .kind = component::runtime::InstantiationFailureKind::Trap,
+          .stage = Stage::Instantiate,
+          .text = "" },
+        { .kind = component::runtime::InstantiationFailureKind::HostFailure,
+          .stage = Stage::Instantiate,
+          .text = "host function failed" },
+        { .kind = component::runtime::InstantiationFailureKind::HostMemoryExhausted,
+          .stage = Stage::Harness,
+          .text = "host out of memory" },
+    });
+
+    static_assert(
+        [] {
+            auto index = std::size_t { 0 };
+            for (auto const& row: InstantiationStages)
+                if (static_cast<std::size_t>(row.kind) != index++)
+                    return false;
+            return index
+                   == static_cast<std::size_t>(
+                          component::runtime::InstantiationFailureKind::HostMemoryExhausted)
+                          + 1;
+        }(),
+        "InstantiationStages holds one row per InstantiationFailureKind, at the index of its enumerator");
+
+    /// A component instance and the store it alone lives in: each component command gets a fresh store,
+    /// as Wasmtime's runner gives it (D12).
+    struct ComponentRun
+    {
+        std::unique_ptr<component::api::ComponentStore> store; ///< Its store.
+        component::api::ComponentInstance instance;            ///< The instance.
+    };
+
+    /// A module another agent shares with a thread: what the thread may see of it, copied when the thread
+    /// starts, so that the thread never reads the other agent's store while that agent runs.
+    struct SharedInstance
+    {
+        runtime::Store const* owner = nullptr;                    ///< The store it lives in.
+        std::vector<std::pair<std::string, ExternValue>> exports; ///< Its exports, addresses in owner.
+    };
+
+    /// A core module instance a script names: one of the agent's store, or one another agent shares.
+    using CoreInstance = std::variant<uint32_t, std::shared_ptr<SharedInstance const>>;
+
+    /// What a command acts on: a core module instance of the agent's store, one another agent shares, or a
+    /// component instance.
+    using Target =
+        std::variant<uint32_t, std::shared_ptr<SharedInstance const>, std::shared_ptr<ComponentRun>>;
+
+    /// What a definition names: a validated core module, or a loaded component.
+    using Definition =
+        std::variant<std::shared_ptr<validate::ValidatedModule const>, component::api::Component>;
+
+    /// A component function's results, with the function that returned them.
+    struct ComponentResults
+    {
+        component::api::ComponentFunction function; ///< The function called.
+        component::canonical::Values values;        ///< Its results, in its arena.
+    };
+    /// What every agent of one run shares: the script, its oracle and its options, where failures go, and
+    /// each command's verdict.
+    struct RunContext
+    {
+        std::span<Command const> commands; ///< The script's commands.
+        Oracle const& oracle;              ///< Its oracle.
+        ScriptOptions const& options;      ///< How it runs.
+        std::string_view location;         ///< What each failure is prefixed with.
+        std::ostream& output;              ///< Where failures are printed.
+        std::mutex& outputMutex;           ///< Serializes the agents' lines on output.
+        IAgentObserver& observer;          ///< What is told of each agent.
+        /// Each command's verdict, by ordinal. Each is written by the one agent that runs the command, and
+        /// read only after every agent was joined.
+        std::vector<Verdict>& verdicts;
+
+        /// Prints why a command failed.
+        void report(Command const& command, std::string_view why) const
+        {
+            auto const lock = std::scoped_lock { outputMutex };
+            output << std::format("{}:{}: {}\n", location, command.line, why);
+        }
+    };
+
+    /// The configuration of a run's components' engine: the run's own where its engine admits it. The
+    /// compiled engine admits only the features it compiles (compiler::compiledFeatures()), and its scripts
+    /// run under the suite's wider set, deferring per module what it does not compile; their components, of
+    /// which no compiled spec test has any, are loaded by the reference engine under the same features.
+    /// @param config The run's engine configuration.
+    /// @return A configuration its engine admits.
+    [[nodiscard]] isoline::api::EngineConfig componentEngineConfig(isoline::api::EngineConfig const& config)
+    {
+        if (isoline::api::engines::rowOf(config.engine)->admits(config))
+            return config;
+        return isoline::api::EngineConfig { .features = config.features,
+                                            .engine = runtime::ExecutionEngine::Reference };
+    }
+
+    class Agent;
+
+    /// A thread an agent started: the agent that runs its commands, its interrupter, and how it ends.
+    struct ThreadRun
+    {
+        std::size_t ordinal = 0;                           ///< Its Thread command's.
+        std::unique_ptr<Agent> agent;                      ///< The agent running its commands.
+        std::shared_ptr<runtime::Interrupter> interrupter; ///< Its store's.
+        std::future<void> finished;                        ///< Ready once the agent finished.
+        std::thread thread;                                ///< The thread it runs on.
+    };
+
+    /// How finely an agent that waits for a thread looks at its own interrupter: an agent interrupted while
+    /// it waits interrupts the thread too, rather than waiting out its deadline, so an interrupt reaches
+    /// every nested thread at once.
+    constexpr auto WaitSlice = std::chrono::milliseconds { 10 };
+
+    /// One agent of a script: a store of its own, and the names its commands see. The script's commands
+    /// run as one; each Thread command's as another, on a thread of its own. A component runs, as Wasmtime's
+    /// runner runs it, in a store of its own against the component spectest.
+    class Agent
+    {
+      public:
+        /// @param context What every agent of the run shares.
+        /// @param thread The ordinal of the Thread command it runs; nullopt for the script's own agent.
+        Agent(RunContext const& context, std::optional<std::size_t> thread):
+            _context { context },
+            _thread { thread },
+            _config { engineConfigOf(context.options.features, context.options.engine) },
+            _executor { makeExecutor(context.options.engine, _config, _limits, _stackBounds) },
+            _store { _limits,
+                     runtime::StoreServices { .allocator = _allocator,
+                                              .dispatchRows = context.options.engine.row->dispatchRows } },
+            _engine { componentEngineConfig(_config) },
+            _loader { _engine },
+            _validator { _engine },
+            _componentConfig { .features = context.options.componentFeatures, .limits = {} },
+            _linker { linkSpectest(_engine, _componentConfig) }
+        {
+            _registered.emplace("spectest", _store.addModuleInstance(makeSpectest(_store)));
+        }
+
+        Agent(Agent const&) = delete;
+        Agent& operator=(Agent const&) = delete;
+        Agent(Agent&&) = delete;
+        Agent& operator=(Agent&&) = delete;
+
+        ~Agent()
+        {
+            // Never leave a thread running: an agent that ended early still joins what it started.
+            joinAll();
+        }
+
+        /// The interrupter of its store, which another agent may use to stop it.
+        [[nodiscard]] std::shared_ptr<runtime::Interrupter> const& interrupter() const noexcept
+        {
+            return _store.interrupter();
+        }
+
+        /// Makes a module of another agent visible by name, as a Thread command shares it.
+        void share(std::string const& name,
+                   std::shared_ptr<SharedInstance const> instance,
+                   std::shared_ptr<validate::ValidatedModule const> definition)
+        {
+            _named.insert_or_assign(name, Target { std::move(instance) });
+            if (definition)
+                _definitions.insert_or_assign(name, Definition { std::move(definition) });
+        }
+
+        /// Runs the commands [first, end) of the script: each Thread command's own as another agent, the
+        /// others here. Then joins every thread it started and reports itself finished.
+        void run(std::size_t first, std::size_t end)
+        {
+            auto ordinal = first;
+            while (ordinal < end)
+                ordinal = runCommand(ordinal);
+            joinAll();
+            _context.observer.agentFinished(_thread, _store);
+        }
+
+      private:
+        using Outcome = std::expected<void, std::string>;
+
+        /// The component spectest, or an exception: an agent that cannot define it runs nothing.
+        [[nodiscard]] static component::api::Linker linkSpectest(
+            isoline::api::Engine const& engine, component::api::ComponentConfig const& config)
+        {
+            auto linker = makeComponentSpectest(engine, config);
+            if (!linker)
+                throw std::runtime_error { linker.error() };
+            return std::move(*linker);
+        }
+
+        /// The executor of an agent's store, or an exception: an agent whose engine makes none runs nothing.
+        [[nodiscard]] static std::unique_ptr<runtime::ICodeExecutor> makeExecutor(
+            SpecEngine const& engine,
+            isoline::api::EngineConfig const& config,
+            runtime::StoreLimits const& limits,
+            execution::IStackBounds const& stackBounds)
+        {
+            auto executor = engine.row->executor(api::engines::ExecutorRequest {
+                .config = config, .limits = limits, .stackBounds = stackBounds });
+            if (!executor)
+                throw std::runtime_error { std::format("the engine made no executor (error {})",
+                                                       std::to_underlying(executor.error())) };
+            return std::move(*executor);
+        }
+
+        [[nodiscard]] Verdict& verdictOf(std::size_t ordinal) { return _context.verdicts.at(ordinal); }
+
+        /// Runs the command at @p ordinal, records its verdict, and returns the ordinal of the next command:
+        /// after a Thread command, the first after its own.
+        std::size_t runCommand(std::size_t ordinal)
+        {
+            auto const& command = _context.commands[ordinal];
+            auto const body = std::views::iota(ordinal + 1, ordinal + 1 + command.thread.commands);
+            auto const next = ordinal + 1 + command.thread.commands;
+            if (command.kind == CommandKind::Skip)
+            {
+                // A skipped thread's commands are skipped with it: none of them can run.
+                for (auto const own: body)
+                    verdictOf(own) = Verdict::Skipped;
+                verdictOf(ordinal) = Verdict::Skipped;
+                return next;
+            }
+            if (command.kind != CommandKind::Thread)
+            {
+                verdictOf(ordinal) = execute(ordinal);
+                return next;
+            }
+            auto const outcome = startThread(ordinal);
+            verdictOf(ordinal) = outcome ? Verdict::Passed : Verdict::Failed;
+            if (!outcome)
+            {
+                _context.report(command, outcome.error());
+                // A thread that could not start runs none of its commands.
+                for (auto const own: body)
+                    verdictOf(own) = Verdict::Failed;
+            }
+            return next;
+        }
+
+        /// Runs the command at @p ordinal; a command on a module the compiler defers, or on one importing
+        /// from it, is skipped with the reason, whatever its outcome.
+        [[nodiscard]] Verdict execute(std::size_t ordinal)
+        {
+            auto const& command = _context.commands[ordinal];
+            _deferred = std::nullopt;
+            auto const outcome = executeCommand(ordinal);
+            if (_deferred)
+            {
+                _context.report(command, std::format("skipped: {}", *_deferred));
+                return Verdict::Skipped;
+            }
+            if (outcome)
+                return Verdict::Passed;
+            _context.report(command, outcome.error());
+            return Verdict::Failed;
+        }
+
+        [[nodiscard]] Outcome executeCommand(std::size_t ordinal)
+        {
+            auto const& command = _context.commands[ordinal];
+            // A command the oracle records a divergence for is checked against it instead of run.
+            if (auto const entry = _context.oracle.entries.find(ordinal);
+                entry != _context.oracle.entries.end() && entry->second.message)
+                return checkDivergence(command, *entry->second.message);
+            return _context.options.suite.execution == Execution::ValidateOnly ? validateOnly(command)
+                                                                               : performCommand(command);
+        }
+
+        /// Runs a command in full.
+        [[nodiscard]] Outcome performCommand(Command const& command)
+        {
+            switch (command.kind)
+            {
+                case CommandKind::Module: return defineModule(command);
+                case CommandKind::ModuleDefinition: return defineDefinition(command);
+                case CommandKind::ModuleInstance: return instantiateDefinition(command);
+                case CommandKind::Register: return registerModule(command);
+                case CommandKind::Invoke: return performAny(command).transform_error(&describeFailure);
+                case CommandKind::AssertReturn: return assertReturn(command);
+                case CommandKind::AssertTrap:
+                case CommandKind::AssertExhaustion:
+                    return expectFailure(command, performAny(command), Stage::Execute);
+                case CommandKind::AssertTrapModule:
+                case CommandKind::AssertUninstantiable:
+                    return expectFailure(command, instantiateCommandModule(command), Stage::Instantiate);
+                case CommandKind::AssertInvalid:
+                    return expectFailure(command, loadDefinition(command), Stage::Validate);
+                case CommandKind::AssertMalformed:
+                    return expectFailure(command, loadDefinition(command), Stage::Decode);
+                case CommandKind::AssertMalformedCustom:
+                    return expectFailure(command, loadModule(command), Stage::MalformedCustom);
+                case CommandKind::AssertUnlinkable:
+                    return expectFailure(command, instantiateCommandModule(command), Stage::Link);
+                case CommandKind::AssertException: return assertException(command);
+                case CommandKind::AssertInvalidCustom: return assertInvalidCustom(command);
+                case CommandKind::Wait: return wait(command);
+                case CommandKind::Thread:
+                case CommandKind::Skip: break;
+            }
+            return std::unexpected { std::string { "unknown command" } };
+        }
+
+        [[nodiscard]] static std::string describeFailure(Failure const& failure)
+        {
+            return failure.stage == Stage::Harness ? failure.message
+                                                   : std::format("unexpected failure: {}", failure.message);
+        }
+
+        /// Checks that @p result failed at @p stage with a message holding the expected one, as the
+        /// suite's rule finds it.
+        template <typename T>
+        [[nodiscard]] Outcome expectFailure(Command const& command,
+                                            std::expected<T, Failure> const& result,
+                                            Stage stage) const
+        {
+            return checkFailure(stage,
+                                command.text,
+                                result ? std::nullopt : std::optional { result.error() },
+                                _context.options.suite.rule,
+                                _context.options.suite.wordings);
+        }
+
+        /// assert_exception: a core invocation must throw; a component call must trap with the uncaught
+        /// exception's trap, as no exception crosses the component boundary.
+        [[nodiscard]] Outcome assertException(Command const& command)
+        {
+            auto const target = instanceNamed(command.action.module);
+            if (!target)
+                return std::unexpected { target.error().message };
+            auto const* run = std::get_if<std::shared_ptr<ComponentRun>>(&*target);
+            if (run == nullptr)
+                return expectFailure(command, perform(command.action), Stage::Exception);
+            auto const uncaught =
+                component::canonical::trapCodeRow(component::canonical::TrapCode::UncaughtException).format;
+            auto const result = performComponent(command, **run);
+            return checkFailure(Stage::Execute,
+                                uncaught,
+                                result ? std::nullopt : std::optional { result.error() },
+                                MessageRule::Substring,
+                                _context.options.suite.wordings);
+        }
+
+        /// Checks an expected divergence: an assert_malformed's or assert_malformed_custom's module text must
+        /// fail to compile, at the stage the assertion expects, with exactly the message the oracle records
+        /// for Isoline, its position aside; an assert_malformed's binary module must fail to decode with
+        /// exactly that message. It stands in for the assertion, whose message the reference's is.
+        /// @param command The assertion, which checkEntries() found to carry a module.
+        /// @param message Isoline's message, as the oracle records it.
+        /// @return Nothing, or why Isoline's error is not the one recorded.
+        [[nodiscard]] Outcome checkDivergence(Command const& command, std::string_view message)
+        {
+            if (!isTextForm(command.source.form))
+            {
+                auto const loaded = loadDefinition(command);
+                if (loaded)
+                    return std::unexpected { std::format(
+                        "expected the recorded divergence '{}', but the module loads", message) };
+                if (loaded.error().stage != Stage::Decode || loaded.error().message != message)
+                    return std::unexpected { std::format(
+                        "expected the recorded divergence '{}' (decode stage), got {} failure '{}'",
+                        message,
+                        stageName(loaded.error().stage),
+                        loaded.error().message) };
+                return {};
+            }
+            auto const compiled = compileSource(command.source);
+            if (compiled)
+                return std::unexpected { std::format(
+                    "expected the recorded divergence '{}', but the text compiles", message) };
+            auto const actual = text::specMessage(compiled.error());
+            if (text::stageOf(compiled.error().code) != textStageOf(command.kind) || actual != message)
+                return std::unexpected { std::format(
+                    "expected the recorded divergence '{}' ({} stage), got '{}'",
+                    message,
+                    stageName(TextErrorStages.at(static_cast<std::size_t>(textStageOf(command.kind)))),
+                    actual) };
+            return {};
+        }
+
+        /// Checks that a module loads, and that one of the custom sections the decoder interpreted was
+        /// refused with a message starting with the expected one.
+        [[nodiscard]] Outcome assertInvalidCustom(Command const& command) const
+        {
+            auto const module = loadModule(command);
+            if (!module)
+                return checkFailure(Stage::Custom, command.text, module.error());
+            auto const& errors = (*module)->module().customErrors;
+            auto const matches = [&](binary::CustomSectionError const& error) {
+                return binary::specMessage(error.code).starts_with(command.text);
+            };
+            if (std::ranges::any_of(errors, matches))
+                return {};
+            // None matches: the first refusal, if any, is the one reported.
+            if (errors.empty())
+                return checkFailure(Stage::Custom, command.text, std::nullopt);
+            auto const message = std::string { binary::specMessage(errors.front().code) };
+            return checkFailure(
+                Stage::Custom, command.text, Failure { .stage = Stage::Custom, .message = message });
+        }
+
+        /// Decodes and validates a module.
+        [[nodiscard]] std::expected<std::shared_ptr<validate::ValidatedModule const>, Failure> loadModule(
+            std::span<std::byte const> bytes) const
+        {
+            struct Describe
+            {
+                Failure operator()(binary::DecodeError const& error) const
+                {
+                    return Failure { .stage = Stage::Decode, .message = binary::specMessage(error) };
+                }
+                Failure operator()(validate::ValidationError const& error) const
+                {
+                    return Failure { .stage = Stage::Validate, .message = validate::specMessage(error) };
+                }
+            };
+            return validate::ValidatedModule::load(bytes, _context.options.features, binary::DecodeLimits {})
+                .transform_error(
+                    [](validate::ModuleError const& error) { return std::visit(Describe {}, error); });
+        }
+
+        /// Decodes and validates a command's module.
+        [[nodiscard]] std::expected<std::shared_ptr<validate::ValidatedModule const>, Failure> loadModule(
+            Command const& command) const
+        {
+            return moduleBytesOf(command.source).and_then([this](std::vector<std::byte> const& bytes) {
+                return loadModule(bytes);
+            });
+        }
+        /// Loads a component on the agent's engine.
+        [[nodiscard]] std::expected<component::api::Component, Failure> loadComponent(
+            std::span<std::byte const> bytes)
+        {
+            struct Describe
+            {
+                Failure operator()(component::binary::DecodeError const& error) const
+                {
+                    return Failure { .stage = Stage::Decode,
+                                     .message = component::binary::specMessage(error) };
+                }
+                Failure operator()(component::validate::ValidationError const& error) const
+                {
+                    // An embedded module that does not decode makes the component malformed, as wasmparser,
+                    // which reads the module as part of the component, reports it.
+                    auto const malformed =
+                        error.coreModule
+                        && std::holds_alternative<binary::DecodeError>(error.coreModule->error);
+                    return Failure { .stage = malformed ? Stage::Decode : Stage::Validate,
+                                     .message = component::validate::specMessage(error) };
+                }
+                Failure operator()(component::api::CoreModuleLoadError const& error) const
+                {
+                    return Failure { .stage = Stage::Validate,
+                                     .message =
+                                         std::format("core module {} refused at load", error.ordinal) };
+                }
+                Failure operator()(component::api::CoreModuleEngineMismatch const& error) const
+                {
+                    return harnessFailure(std::format("core module {} is of another engine", error.ordinal));
+                }
+                Failure operator()(component::api::CoreModuleShapeMismatch const& error) const
+                {
+                    return harnessFailure(std::format("core module {} is of another shape", error.ordinal));
+                }
+                Failure operator()(component::api::CoreFeaturesMismatch const&) const
+                {
+                    return harnessFailure("the core module validator's features are not the engine's");
+                }
+                Failure operator()(isoline::api::HostMemoryExhausted const&) const
+                {
+                    return harnessFailure("the host ran out of memory loading a component");
+                }
+            };
+            return component::api::Component::load(_engine, bytes, _componentConfig, _loader, _validator)
+                .transform_error([](component::api::ComponentLoadError const& error) {
+                    return std::visit(Describe {}, error);
+                });
+        }
+
+        /// Whether a command's bytes are a component: by their preamble (layerOf()), or, for bytes of no
+        /// layer, by the form the script gives them in, which decides whose decoder reports them.
+        [[nodiscard]] static bool isComponent(ModuleSource const& source,
+                                              std::span<std::byte const> bytes) noexcept
+        {
+            switch (component::binary::layerOf(bytes))
+            {
+                case component::binary::LayerKind::Component: return true;
+                case component::binary::LayerKind::CoreModule: return false;
+                case component::binary::LayerKind::Unknown: break;
+            }
+            return isComponentForm(source.form);
+        }
+
+        /// Loads a command's module or component, by the layer of its bytes.
+        [[nodiscard]] std::expected<Definition, Failure> loadDefinition(Command const& command)
+        {
+            auto const bytes = moduleBytesOf(command.source);
+            if (!bytes)
+                return std::unexpected { bytes.error() };
+            if (isComponent(command.source, *bytes))
+                return loadComponent(*bytes).transform(
+                    [](component::api::Component component) { return Definition { std::move(component) }; });
+            return loadModule(*bytes).transform([](std::shared_ptr<validate::ValidatedModule const> module) {
+                return Definition { std::move(module) };
+            });
+        }
+
+        /// The export @p name of a core instance, its address in the store the instance lives in.
+        [[nodiscard]] std::optional<ExternValue> exportOf(CoreInstance const& instance,
+                                                          std::string_view name) const
+        {
+            auto const& exports = std::holds_alternative<uint32_t>(instance)
+                                      ? _store.moduleInstance(std::get<uint32_t>(instance)).exports
+                                      : std::get<std::shared_ptr<SharedInstance const>>(instance)->exports;
+            auto const found = std::ranges::find(
+                exports, name, [](auto const& entry) -> std::string_view { return entry.first; });
+            return found == exports.end() ? std::nullopt : std::optional { found->second };
+        }
+
+        /// Resolves a module's imports against the registered modules, in import order.
+        [[nodiscard]] std::expected<std::vector<ExternValue>, Failure> resolveImports(
+            binary::Module const& module)
+        {
+            auto resolved = std::vector<ExternValue> {};
+            for (auto const& import: module.imports)
+            {
+                if (auto const deferred = _deferredRegistered.find(binary::importModuleOf(module, import));
+                    deferred != _deferredRegistered.end())
+                    return std::unexpected { defer(deferred->second) };
+                auto const exporter = _registered.find(binary::importModuleOf(module, import));
+                auto const value =
+                    exporter == _registered.end() ? std::nullopt : exportOf(exporter->second, import.name);
+                if (!value)
+                    return std::unexpected { Failure { .stage = Stage::Link, .message = "unknown import" } };
+                // A shared module's exports are shared memories of another agent's store, which the runtime
+                // cannot import into this one yet.
+                if (!std::holds_alternative<uint32_t>(exporter->second))
+                    return std::unexpected { harnessFailure(std::format(
+                        "importing the shared memory '{}' from another agent's store needs the shared-memory "
+                        "runtime (P21 Task 7)",
+                        import.name)) };
+                resolved.push_back(*value);
+            }
+            return resolved;
+        }
+
+        [[nodiscard]] std::expected<uint32_t, Failure> instantiateModule(
+            std::shared_ptr<validate::ValidatedModule const> module)
+        {
+            auto const imports = resolveImports(module->module());
+            if (!imports)
+                return std::unexpected { imports.error() };
+            auto const cancellation = compiler::CompileCancellation {};
+            auto code = _context.options.engine.row->code(*module, _config, cancellation);
+            if (!code)
+            {
+                // The compiler refuses a feature it defers by use (P5 Decision "Scope of the compiled
+                // language"): the module, and every command on it, skips.
+                if (auto const* const refused = std::get_if<api::CompileRefused>(&code.error());
+                    refused != nullptr
+                    && refused->error.code == compiler::CompileErrorCode::UnsupportedFeature
+                    && refused->error.feature)
+                {
+                    // A deferral is of a feature the compiler does not compile: one it compiles refused so is
+                    // a compiler bug, never a skip.
+                    Require(!compiler::compiledFeatures().has(*refused->error.feature));
+                    return std::unexpected { defer(std::format("compiler: {} deferred to P5b",
+                                                               featureRow(*refused->error.feature).name)) };
+                }
+                return std::unexpected { harnessFailure(
+                    std::format("the engine refused the module: {}", describeRefusal(code.error()))) };
+            }
+            auto const instance =
+                runtime::instantiate(_store, *_executor, std::move(module), std::move(*code), *imports);
+            if (instance)
+                return *instance;
+            struct Describe
+            {
+                Failure operator()(runtime::LinkError const& error) const
+                {
+                    return Failure { .stage = Stage::Link,
+                                     .message = std::string { runtime::specMessage(error.code) } };
+                }
+                Failure operator()(runtime::LimitExceeded const& exceeded) const
+                {
+                    return Failure { .stage = Stage::Instantiate, .message = runtime::describe(exceeded) };
+                }
+                Failure operator()(runtime::AllocationFailure const& failure) const
+                {
+                    return Failure { .stage = Stage::Instantiate,
+                                     .message = std::string { runtime::specMessage(failure) } };
+                }
+                Failure operator()(runtime::Trap const& trap) const
+                {
+                    return trapFailure(Stage::Instantiate, trap);
+                }
+                Failure operator()(runtime::Thrown const& thrown) const { return thrownFailure(thrown); }
+                Failure operator()(runtime::HostFailure const& failure) const { return hostFailure(failure); }
+            };
+            return std::unexpected { std::visit(Describe {}, instance.error()) };
+        }
+
+        /// The text of a component trap: a core trap as the suite words it, else the trap's own.
+        [[nodiscard]] std::string trapText(component::canonical::Trap const& trap) const
+        {
+            if (trap.code == component::canonical::TrapCode::Core && trap.core
+                && _context.options.suite.coreTraps == CoreTrapText::Wasmtime)
+                return std::string { coreTrapWording(*trap.core) };
+            return trap.message();
+        }
+
+        /// Instantiates a component in a store of its own, against the component spectest.
+        [[nodiscard]] std::expected<std::shared_ptr<ComponentRun>, Failure> instantiateComponent(
+            component::api::Component const& component)
+        {
+            auto store = std::make_unique<component::api::ComponentStore>(
+                _engine, _componentAllocator, _componentConfig);
+            auto instance = store->instantiate(component, _linker);
+            if (instance)
+                return std::make_shared<ComponentRun>(
+                    ComponentRun { .store = std::move(store), .instance = std::move(*instance) });
+            auto const describe = [this](component::api::InstantiateComponentError const& error) -> Failure {
+                if (auto const* missing = std::get_if<component::api::UnsatisfiedImport>(&error))
+                    return Failure { .stage = Stage::Link,
+                                     .message = std::format("import `{}` was not found", missing->name) };
+                if (auto const* mismatch = std::get_if<component::api::ImportTypeMismatch>(&error))
+                    return Failure { .stage = Stage::Link,
+                                     .message = std::format("import `{}` has the wrong type: {}",
+                                                            mismatch->name,
+                                                            mismatch->detail) };
+                if (std::holds_alternative<isoline::api::EngineMismatch>(error))
+                    return harnessFailure("a component of another engine");
+                if (auto const* foreign = std::get_if<component::api::ForeignInstance>(&error))
+                    return harnessFailure(std::format("import `{}` of another store", foreign->name));
+                auto const& failure = std::get<component::runtime::InstantiationFailure>(error);
+                auto const& row = InstantiationStages.at(static_cast<std::size_t>(failure.kind));
+                if (auto const* trap = std::get_if<component::canonical::Trap>(&failure.detail))
+                    return Failure { .stage = row.stage, .message = trapText(*trap) };
+                return Failure { .stage = row.stage, .message = std::string { row.text } };
+            };
+            return std::unexpected { describe(instance.error()) };
+        }
+
+        /// Instantiates a definition: a core module in the agent's store, a component in one of its own.
+        [[nodiscard]] std::expected<Target, Failure> instantiateDefinition(Definition const& definition)
+        {
+            if (auto const* component = std::get_if<component::api::Component>(&definition))
+                return instantiateComponent(*component).transform([](std::shared_ptr<ComponentRun> run) {
+                    return Target { std::move(run) };
+                });
+            return instantiateModule(std::get<std::shared_ptr<validate::ValidatedModule const>>(definition))
+                .transform([](uint32_t instance) { return Target { instance }; });
+        }
+
+        [[nodiscard]] std::expected<Target, Failure> instantiateCommandModule(Command const& command)
+        {
+            return loadDefinition(command).and_then(
+                [&](Definition const& definition) { return instantiateDefinition(definition); });
+        }
+
+        /// Instantiates a module or a component and makes it current. A name names both the instance and,
+        /// as in the reference interpreter's scripts, a definition for ModuleInstance.
+        [[nodiscard]] Outcome defineModule(Command const& command)
+        {
+            _current = std::nullopt; // the commands after a module that failed fail too
+            _currentDeferred = std::nullopt;
+            auto const definition = loadDefinition(command);
+            if (!definition)
+                return std::unexpected { describeFailure(definition.error()) };
+            if (command.name)
+                _definitions.insert_or_assign(*command.name, *definition);
+            return makeCurrent(command, instantiateDefinition(*definition));
+        }
+
+        /// Runs a command short of executing anything (Execution::ValidateOnly): a module, and a module that
+        /// must link or instantiate, must load; an instance must name a definition; an assertion about a
+        /// module that must fail to load is checked as ever; an action is read only.
+        [[nodiscard]] Outcome validateOnly(Command const& command)
+        {
+            switch (command.kind)
+            {
+                case CommandKind::Module:
+                case CommandKind::ModuleDefinition: return defineDefinition(command);
+                case CommandKind::AssertTrapModule:
+                case CommandKind::AssertUnlinkable:
+                case CommandKind::AssertUninstantiable:
+                    return loadDefinition(command)
+                        .transform([](Definition const&) {})
+                        .transform_error(&describeFailure);
+                case CommandKind::ModuleInstance:
+                    if (!_definitions.contains(command.definition))
+                        return std::unexpected { std::format("no module definition named {}",
+                                                             command.definition) };
+                    return {};
+                case CommandKind::Register:
+                case CommandKind::Invoke:
+                case CommandKind::AssertReturn:
+                case CommandKind::AssertTrap:
+                case CommandKind::AssertExhaustion:
+                case CommandKind::AssertException: return {};
+                case CommandKind::AssertInvalid:
+                case CommandKind::AssertMalformed:
+                case CommandKind::AssertMalformedCustom:
+                case CommandKind::AssertInvalidCustom:
+                case CommandKind::Thread:
+                case CommandKind::Wait:
+                case CommandKind::Skip: break;
+            }
+            return performCommand(command);
+        }
+
+        /// Decodes and validates a module or a component without instantiating it; a name keeps it for
+        /// ModuleInstance.
+        [[nodiscard]] Outcome defineDefinition(Command const& command)
+        {
+            auto const definition = loadDefinition(command);
+            if (!definition)
+                return std::unexpected { describeFailure(definition.error()) };
+            if (command.name)
+                _definitions.insert_or_assign(*command.name, *definition);
+            return {};
+        }
+
+        /// Instantiates a named definition, as a module command instantiates its file.
+        [[nodiscard]] Outcome instantiateDefinition(Command const& command)
+        {
+            _current = std::nullopt; // the commands after an instance that failed fail too
+            _currentDeferred = std::nullopt;
+            auto const definition = _definitions.find(command.definition);
+            if (definition == _definitions.end())
+                return std::unexpected { std::format("no module definition named {}", command.definition) };
+            return makeCurrent(command, instantiateDefinition(definition->second));
+        }
+
+        /// Makes an instantiated target current, under the command's name if it gives one. A named
+        /// component's modules and resources become the linker's, under its name (nameComponent()). A
+        /// deferred one is current, and named, as deferred, so that the commands on it skip too.
+        [[nodiscard]] Outcome makeCurrent(Command const& command,
+                                          std::expected<Target, Failure> const& instance)
+        {
+            if (command.name)
+                _deferredNamed.erase(*command.name);
+            if (!instance)
+            {
+                if (_deferred)
+                {
+                    _currentDeferred = _deferred;
+                    if (command.name)
+                        _deferredNamed[*command.name] = *_deferred;
+                }
+                return std::unexpected { describeFailure(instance.error()) };
+            }
+            _current = *instance;
+            if (command.name)
+            {
+                _named.insert_or_assign(*command.name, *instance);
+                if (auto const* run = std::get_if<std::shared_ptr<ComponentRun>>(&*instance))
+                    return nameComponent(*command.name, (*run)->instance);
+            }
+            return {};
+        }
+
+        /// Defines a named component instance's exported core modules and resource types in the linker as
+        /// an instance of its name (without its `$`), replacing one of that name, as Wasmtime's script runner
+        /// does (crates/wast/src/wast.rs:400-427): its other exports are not reflected, as there. The linker
+        /// never replaces a definition, so it is built again, the spectest's and every named instance's.
+        [[nodiscard]] Outcome nameComponent(std::string const& name,
+                                            component::api::ComponentInstance const& instance)
+        {
+            auto definitions = std::vector<NamedDefinition> {};
+            for (auto const& entry: instance.component().exports())
+            {
+                auto const& exportName = entry.name.str();
+                if (std::holds_alternative<component::types::CoreModuleTypeId>(entry.type))
+                {
+                    auto const module = instance.module(exportName);
+                    if (!module || !*module)
+                        return std::unexpected { std::format("register: no module export '{}'", exportName) };
+                    definitions.push_back({ .name = exportName, .definition = **module });
+                }
+                else if (auto const* type = std::get_if<component::types::TypeExtern>(&entry.type);
+                         type != nullptr
+                         && std::holds_alternative<component::types::ResourceTypeId>(type->type))
+                {
+                    auto const resource = instance.resource(exportName);
+                    if (!resource || !*resource)
+                        return std::unexpected { std::format("register: no resource export '{}'",
+                                                             exportName) };
+                    definitions.push_back({ .name = exportName, .definition = **resource });
+                }
+            }
+            _namedComponents.insert_or_assign(
+                std::string { std::string_view { name }.substr(name.starts_with('$') ? 1 : 0) },
+                std::move(definitions));
+            auto linker = linkSpectest(_engine, _componentConfig);
+            for (auto const& [instanceName, exports]: _namedComponents)
+            {
+                // No import can name an instance whose name is no extern name (`$Strings`), so it is not
+                // defined: Wasmtime's linker takes any string, Isoline's only the names imports have.
+                if (!component::validate::parseExternName(instanceName, _componentConfig.features))
+                    continue;
+                auto defined = linker.defineEmptyInstance(instanceName);
+                for (auto const& [exportName, definition]: exports)
+                {
+                    if (!defined)
+                        break;
+                    auto const path =
+                        std::format("{}{}{}", instanceName, component::api::PathSeparator, exportName);
+                    defined = std::visit(core::Overloaded {
+                                             [&](isoline::api::Module const& module) {
+                                                 return linker.defineModule(path, module);
+                                             },
+                                             [&](component::api::HostResourceType const& resource) {
+                                                 return linker.defineResource(path, resource);
+                                             },
+                                         },
+                                         definition);
+                }
+                if (!defined)
+                    return std::unexpected { std::format("register: {}", defined.error().message()) };
+            }
+            _linker = std::move(linker);
+            return {};
+        }
+
+        [[nodiscard]] std::expected<Target, Failure> instanceNamed(std::optional<std::string> const& name)
+        {
+            if (auto const deferred = name ? _deferredNamed.find(*name) : _deferredNamed.end();
+                deferred != _deferredNamed.end())
+                return std::unexpected { defer(deferred->second) };
+            if (!name && _currentDeferred)
+                return std::unexpected { defer(*_currentDeferred) };
+            if (!name)
+            {
+                if (!_current)
+                    return std::unexpected { harnessFailure("no current module") };
+                return *_current;
+            }
+            auto const found = _named.find(*name);
+            if (found == _named.end())
+                return std::unexpected { harnessFailure(std::format("no module named {}", *name)) };
+            return found->second;
+        }
+
+        /// The core module instance @p name names: one of the agent's store, or one another agent shares.
+        [[nodiscard]] std::expected<CoreInstance, Failure> coreInstanceNamed(
+            std::optional<std::string> const& name)
+        {
+            return instanceNamed(name).and_then(
+                [](Target const& target) -> std::expected<CoreInstance, Failure> {
+                    if (auto const* instance = std::get_if<uint32_t>(&target))
+                        return CoreInstance { *instance };
+                    if (auto const* shared = std::get_if<std::shared_ptr<SharedInstance const>>(&target))
+                        return CoreInstance { *shared };
+                    return std::unexpected { harnessFailure(
+                        "a component instance where a core module is expected") };
+                });
+        }
+
+        /// Registers a core module instance for later imports. A component instance lives in a store of its
+        /// own, which no other store's instantiation reaches, so it is no exporter (as in Wasmtime's runner).
+        [[nodiscard]] Outcome registerModule(Command const& command)
+        {
+            auto const instance = coreInstanceNamed(command.name);
+            if (!instance && _deferred)
+            {
+                // What imports from a deferred module is deferred too.
+                _deferredRegistered[command.text] = *_deferred;
+                return std::unexpected { std::format("register: {}", instance.error().message) };
+            }
+            if (!instance)
+                return std::unexpected { std::format("register: {}", instance.error().message) };
+            _deferredRegistered.erase(command.text);
+            _registered[command.text] = *instance;
+            return {};
+        }
+
+        /// Performs an action on its target, whichever layer it is of, its results unchecked.
+        [[nodiscard]] std::expected<void, Failure> performAny(Command const& command)
+        {
+            auto const target = instanceNamed(command.action.module);
+            if (!target)
+                return std::unexpected { target.error() };
+            if (auto const* run = std::get_if<std::shared_ptr<ComponentRun>>(&*target))
+                return performComponent(command, **run).transform([](auto const&) {});
+            return perform(command.action).transform([](auto const&) {});
+        }
+
+        /// Invokes an exported function or reads an exported global of a core module instance.
+        [[nodiscard]] std::expected<std::vector<Value>, Failure> perform(Action const& action)
+        {
+            auto const instance = coreInstanceNamed(action.module);
+            if (!instance)
+                return std::unexpected { instance.error() };
+            if (action.args.size() != action.arity)
+                return std::unexpected { harnessFailure(
+                    std::format("a component value passed to the core function '{}'", action.field)) };
+            auto const target = exportOf(*instance, action.field);
+            if (!target)
+                return std::unexpected { harnessFailure(std::format("no export '{}'", action.field)) };
+
+            // A shared module exports shared memories only, so it has nothing to invoke nor to read.
+            auto const local = std::holds_alternative<uint32_t>(*instance);
+            if (action.kind == ActionKind::Get)
+            {
+                if (target->kind != ExternKind::Global || !local)
+                    return std::unexpected { harnessFailure(std::format("'{}' is no global", action.field)) };
+                return std::vector { _store.global(target->address).value() };
+            }
+
+            if (target->kind != ExternKind::Func || !local)
+                return std::unexpected { harnessFailure(std::format("'{}' is no function", action.field)) };
+            auto const& type = _store.functionType(target->address);
+            auto results = std::vector<Value> {};
+            for (auto const& resultType: type.results)
+                results.push_back(runtime::defaultValue(resultType));
+            auto const invoked =
+                runtime::invokeChecked(_store, *_executor, target->address, action.args, results);
+            if (invoked.entry == runtime::Entry::Refused)
+                return std::unexpected { harnessFailure(
+                    std::format("arguments {} do not match '{}'", describeAll(action.args), action.field)) };
+            if (!invoked.outcome)
+                return std::unexpected { abruptFailure(Stage::Execute, invoked.outcome.error()) };
+            return results;
+        }
+
+        /// The failure of a component call, as CallFailureStages reports it.
+        [[nodiscard]] Failure callFailure(component::api::ComponentCallError const& error) const
+        {
+            auto const& row = CallFailureStages.at(static_cast<std::size_t>(error.failure));
+            if (!row.text.empty())
+                return Failure { .stage = row.stage, .message = std::string { row.text } };
+            if (auto const* trap = std::get_if<component::canonical::Trap>(&error.detail))
+                return Failure { .stage = row.stage, .message = trapText(*trap) };
+            return Failure { .stage = row.stage, .message = error.message() };
+        }
+
+        /// Calls an exported function of a component instance with the command's component arguments.
+        [[nodiscard]] std::expected<ComponentResults, Failure> performComponent(Command const& command,
+                                                                                ComponentRun& run) const
+        {
+            auto const& action = command.action;
+            if (action.kind == ActionKind::Get)
+                return std::unexpected { harnessFailure(
+                    std::format("a component exports no global '{}'", action.field)) };
+            if (command.componentArgs.size() != action.arity)
+                return std::unexpected { harnessFailure(
+                    std::format("a core value passed to the component function '{}'", action.field)) };
+            auto const found = run.instance.function(action.field);
+            if (!found)
+                return std::unexpected { callFailure(found.error()) };
+            if (!*found)
+                return std::unexpected { harnessFailure(std::format("no export '{}'", action.field)) };
+            auto const& function = **found;
+            auto builder = run.instance.argumentsFor(function);
+            if (!builder)
+                return std::unexpected { callFailure(builder.error()) };
+            auto const* type = function.type();
+            auto const* arena = function.types();
+            if (type == nullptr || arena == nullptr)
+                return std::unexpected { harnessFailure("the component store is gone") };
+            auto parameters = std::vector<component::types::TypeId> {};
+            for (auto const& [label, parameter]: type->params)
+                parameters.push_back(parameter);
+            if (auto const built = buildComponentValues(command.componentArgs, *arena, parameters, *builder);
+                !built)
+                return std::unexpected { built.error() };
+            auto const arguments = builder->finish();
+            if (!arguments)
+                return std::unexpected { harnessFailure(arguments.error().message()) };
+            auto results = run.instance.call(function, *arguments);
+            if (!results)
+                return std::unexpected { callFailure(results.error()) };
+            return ComponentResults { .function = function, .values = std::move(*results) };
+        }
+
+        [[nodiscard]] Outcome assertReturn(Command const& command)
+        {
+            auto const target = instanceNamed(command.action.module);
+            if (!target)
+                return std::unexpected { target.error().message };
+            if (auto const* run = std::get_if<std::shared_ptr<ComponentRun>>(&*target))
+                return assertComponentReturn(command, **run);
+            if (command.expected.size() != command.expectedCount)
+                return std::unexpected { std::format("'{}': a component value expected of a core function",
+                                                     command.action.field) };
+            auto const results = perform(command.action);
+            if (!results)
+                return std::unexpected { describeFailure(results.error()) };
+            return checkResults(command.expected, *results).transform_error([&](std::string const& mismatch) {
+                return std::format("'{}': {}", command.action.field, mismatch);
+            });
+        }
+
+        /// assert_return of a component function: each result equal to its expected value
+        /// (canonical::equal(), every NaN equal to every NaN), built against the result's type.
+        [[nodiscard]] Outcome assertComponentReturn(Command const& command, ComponentRun& run) const
+        {
+            auto const& field = command.action.field;
+            if (command.componentExpected.size() != command.expectedCount)
+                return std::unexpected { std::format("'{}': a core pattern expected of a component function",
+                                                     field) };
+            auto const results = performComponent(command, run);
+            if (!results)
+                return std::unexpected { describeFailure(results.error()) };
+            auto const* type = results->function.type();
+            auto const* arena = results->function.types();
+            if (type == nullptr || arena == nullptr)
+                return std::unexpected { std::string { "the component store is gone" } };
+            auto resultTypes = std::vector<component::types::TypeId> {};
+            if (type->result)
+                resultTypes.push_back(*type->result);
+            auto const expected = componentValuesOf(command.componentExpected,
+                                                    *arena,
+                                                    resultTypes,
+                                                    std::make_shared<component::canonical::LiveBytesBudget>(
+                                                        _componentConfig.limits.maxLiveValueBytes));
+            if (!expected)
+                return std::unexpected { std::format("'{}': {}", field, expected.error().message) };
+            auto const& actual = results->values;
+            for (auto const index: std::views::iota(std::size_t { 0 }, actual.rootCount()))
+                if (!component::canonical::equal(expected->root(index), actual.root(index)))
+                    return std::unexpected { std::format(
+                        "'{}': expected {}, got {}",
+                        field,
+                        component::canonical::toText(*arena, expected->root(index)),
+                        component::canonical::toText(*arena, actual.root(index))) };
+            return {};
+        }
+
+        /// What a thread may see of a module of this agent's: its exports, which must all be shared
+        /// memories (the threads proposal's interpreter refuses to share any other).
+        [[nodiscard]] std::expected<std::shared_ptr<SharedInstance const>, std::string> sharedInstanceOf(
+            std::string const& name) const
+        {
+            auto const found = _named.find(name);
+            if (found == _named.end())
+                return std::unexpected { std::format("no module named {} to share", name) };
+            // A module shared with this agent is shared on as it is.
+            if (auto const* shared = std::get_if<std::shared_ptr<SharedInstance const>>(&found->second))
+                return *shared;
+            // A component lives in a store of its own, which no thread reaches.
+            if (!std::holds_alternative<uint32_t>(found->second))
+                return std::unexpected { std::format("module {} is not sharable", name) };
+            auto const& exports = _store.moduleInstance(std::get<uint32_t>(found->second)).exports;
+            auto const sharable = [&](auto const& entry) {
+                auto const& [exportName, value] = entry;
+                return value.kind == ExternKind::Memory
+                       && _store.memory(value.address).type.sharing == binary::Sharing::Shared;
+            };
+            if (!std::ranges::all_of(exports, sharable))
+                return std::unexpected { std::format("module {} is not sharable", name) };
+            return std::make_shared<SharedInstance const>(
+                SharedInstance { .owner = &_store, .exports = exports });
+        }
+
+        /// Starts the thread of the Thread command at @p ordinal: an agent of its own, sharing the modules it
+        /// names, running its commands on a std::thread.
+        [[nodiscard]] Outcome startThread(std::size_t ordinal)
+        {
+            auto const& command = _context.commands[ordinal];
+            auto agent = std::make_unique<Agent>(_context, ordinal);
+            for (auto const& name: command.thread.sharedModules)
+            {
+                auto const shared = sharedInstanceOf(name);
+                if (!shared)
+                    return std::unexpected { shared.error() };
+                // Only a core module's definition is shared: a component's is of this agent's engine.
+                auto const definition = _definitions.find(name);
+                auto const* const module =
+                    definition == _definitions.end()
+                        ? nullptr
+                        : std::get_if<std::shared_ptr<validate::ValidatedModule const>>(&definition->second);
+                agent->share(name, *shared, module == nullptr ? nullptr : *module);
+            }
+            auto finished = std::promise<void> {};
+            auto const interrupter = agent->interrupter();
+            auto run = ThreadRun { .ordinal = ordinal,
+                                   .agent = std::move(agent),
+                                   .interrupter = interrupter,
+                                   .finished = finished.get_future(),
+                                   .thread = {} };
+            auto const first = ordinal + 1;
+            auto const end = first + command.thread.commands;
+            run.thread = std::thread {
+                [agent = run.agent.get(), first, end, finished = std::move(finished)]() mutable {
+                    // The harness's exceptions (never the guest's: an abrupt end is a failure) reach the
+                    // agent that joins the thread, through the promise.
+                    try
+                    {
+                        agent->run(first, end);
+                        finished.set_value();
+                    }
+                    catch (...)
+                    {
+                        finished.set_exception(std::current_exception());
+                    }
+                }
+            };
+            _threads.push_back(std::move(run));
+            _latestThread = _threads.size() - 1;
+            return {};
+        }
+
+        /// Joins @p run within the deadline. One that is still running then, or that this agent is
+        /// interrupted while waiting for, is interrupted, and joined once its guest code trapped.
+        /// @return Nothing when it ended within the deadline, else why not: the deadline passed, or the
+        /// harness
+        ///         threw on the thread (an exception that ended it). A thread joined already passes.
+        [[nodiscard]] Outcome join(ThreadRun& run)
+        {
+            if (!run.thread.joinable())
+                return {};
+            auto const deadline = std::chrono::steady_clock::now() + _context.options.waitDeadline;
+            auto outcome = Outcome {};
+            while (run.finished.wait_for(WaitSlice) != std::future_status::ready)
+            {
+                auto const interrupted = interrupter()->state() == runtime::InterruptState::Interrupted;
+                if (std::chrono::steady_clock::now() < deadline && !interrupted)
+                    continue;
+                // Interrupting its store makes its guest code trap at the next poll, and its own waits
+                // interrupt their threads in turn (WaitSlice), so it ends promptly.
+                run.interrupter->interrupt();
+                run.finished.wait();
+                outcome = std::unexpected {
+                    interrupted ? std::string { "the thread was interrupted with the agent waiting for it" }
+                                : std::format("the thread did not end within {} ms, and was interrupted",
+                                              _context.options.waitDeadline.count())
+                };
+                break;
+            }
+            run.thread.join();
+            run.agent.reset();
+            try
+            {
+                run.finished.get();
+            }
+            catch (std::exception const& error)
+            {
+                outcome = std::unexpected { std::format("the thread ended: {}", error.what()) };
+            }
+            return outcome;
+        }
+
+        /// Joins every thread this agent started and did not wait for. One that fails to join fails its
+        /// Thread command, which this agent ran and no other agent writes the verdict of.
+        void joinAll()
+        {
+            for (auto& run: _threads)
+            {
+                auto const joined = join(run);
+                if (joined)
+                    continue;
+                verdictOf(run.ordinal) = Verdict::Failed;
+                _context.report(
+                    _context.commands[run.ordinal],
+                    std::format("{} (never waited for, joined at the end of its parent's commands)",
+                                joined.error()));
+            }
+        }
+
+        /// The index in _threads of the latest thread named @p name: a thread named again shadows the
+        /// earlier one, as a rebinding does in the reference.
+        [[nodiscard]] std::optional<std::size_t> threadNamed(std::string_view name) const
+        {
+            for (auto const index: std::views::iota(std::size_t { 0 }, _threads.size()) | std::views::reverse)
+                if (_context.commands[_threads[index].ordinal].thread.name == name)
+                    return index;
+            return std::nullopt;
+        }
+
+        /// `(wait $T)`: joins the thread named, or the latest one started, within the deadline. A thread
+        /// joined already passes at once, as the reference's wait on a finished thread does.
+        [[nodiscard]] Outcome wait(Command const& command)
+        {
+            auto const found = command.name ? threadNamed(*command.name) : _latestThread;
+            if (!found)
+                return std::unexpected { command.name ? std::format("no thread named {}", *command.name)
+                                                      : std::string { "no thread to wait for" } };
+            return join(_threads[*found]);
+        }
+
+        /// Records that the command in progress is on a module the compiler defers, for @p reason.
+        /// @return The failure the command's step reports.
+        [[nodiscard]] Failure defer(std::string reason)
+        {
+            _deferred = reason;
+            return harnessFailure(std::move(reason));
+        }
+
+        /// A refusal of an engine's code, as a failure report says it.
+        [[nodiscard]] static std::string describeRefusal(api::LoadError const& error)
+        {
+            return std::visit(
+                core::Overloaded {
+                    [](api::CompileLimitExceeded const& exceeded) {
+                        return std::format("{} at function {}",
+                                           api::compileLimitRow(exceeded.kind).name,
+                                           exceeded.codeIndex);
+                    },
+                    [](api::CompileRefused const& refused) { return compiler::describe(refused.error); },
+                    [](api::EngineUnavailable const& unavailable) {
+                        return std::string { api::engineUnavailableRow(unavailable.reason).text };
+                    },
+                    [](api::HostMemoryExhausted const&) { return std::string { "host memory exhausted" }; },
+                    [](auto const&) { return std::string { "an error only loading reports" }; },
+                },
+                error);
+        }
+
+        RunContext const& _context;
+        std::optional<std::size_t> _thread;
+        isoline::api::EngineConfig _config;        ///< What the engine's code is made under.
+        runtime::StoreLimits _limits;              ///< The store's, which its executor is made for.
+        execution::ThreadStackBounds _stackBounds; ///< The running thread's stack, as its executor reads it.
+        std::unique_ptr<runtime::ICodeExecutor> _executor;
+        runtime::HeapMemoryAllocator _allocator;
+        runtime::Store _store;
+        isoline::api::Engine _engine;
+        component::api::EngineCoreModuleLoader _loader;
+        component::api::EngineCoreModuleValidator _validator;
+        isoline::api::HeapMemoryAllocator _componentAllocator;
+        component::api::ComponentConfig _componentConfig;
+        component::api::Linker _linker;
+        /// What a named component instance defines in the linker: an export's name and its module or
+        /// resource type.
+        struct NamedDefinition
+        {
+            std::string name;                                                                ///< The export.
+            std::variant<isoline::api::Module, component::api::HostResourceType> definition; ///< Its value.
+        };
+        /// The named component instances' definitions, by name without its `$`: what the linker holds
+        /// beside the spectest's (nameComponent()).
+        std::map<std::string, std::vector<NamedDefinition>> _namedComponents;
+        std::optional<Target> _current;
+        std::map<std::string, Target, std::less<>> _named;
+        std::map<std::string, CoreInstance, std::less<>> _registered;
+        std::map<std::string, Definition, std::less<>> _definitions;
+        /// The threads it started, in order; a thread named again shadows the earlier one for a Wait.
+        std::vector<ThreadRun> _threads;
+        std::optional<std::size_t> _latestThread; ///< The index in _threads of the latest one.
+        /// Why the command in progress skips: it is on a module the compiler defers; none when it runs.
+        std::optional<std::string> _deferred;
+        std::optional<std::string> _currentDeferred; ///< Why the current module is deferred, if it is.
+        /// The names of deferred instances, and of deferred registered modules, with why each is.
+        std::map<std::string, std::string, std::less<>> _deferredNamed;
+        std::map<std::string, std::string, std::less<>> _deferredRegistered;
+    };
+} // namespace
+
+std::expected<std::vector<std::byte>, Failure> moduleBytesOf(ModuleSource const& source)
+{
+    if (!isTextForm(source.form))
+    {
+        auto const bytes = std::as_bytes(std::span { source.text });
+        return std::vector<std::byte> { bytes.begin(), bytes.end() };
+    }
+    return compileSource(source).transform_error(
+        [&](text::TextError const& error) { return textFailure(source, error); });
+}
+
+isoline::api::EngineConfig engineConfigOf(FeatureSet const& features, SpecEngine const& engine)
+{
+    auto config = isoline::api::EngineConfig {};
+    config.features = features;
+    config.engine = engine.row->engine;
+    config.dispatch = engine.dispatch;
+    config.mode = engine.mode;
+    config.cpuFeatures = execution::HostCpuFeatureProbe {}.features();
+    if (auto const rule = execution::hostFrameRule();
+        rule && engine.mode == runtime::ExecutionMode::Deterministic)
+        config.nativeStackBytes = execution::requiredNativeStack(*rule, runtime::StoreLimits {});
+    return config;
+}
+
+ScriptRunner::ScriptRunner(ScriptOptions options, std::ostream& output, IAgentObserver& observer):
+    _options { options }, _output { &output }, _observer { &observer }
+{
+}
+
+std::vector<Verdict> ScriptRunner::run(std::span<Command const> commands,
+                                       Oracle const& oracle,
+                                       std::string_view location) const
+{
+    auto verdicts = std::vector<Verdict>(commands.size(), Verdict::Failed);
+    auto outputMutex = std::mutex {};
+    auto const context = RunContext { .commands = commands,
+                                      .oracle = oracle,
+                                      .options = _options,
+                                      .location = location,
+                                      .output = *_output,
+                                      .outputMutex = outputMutex,
+                                      .observer = *_observer,
+                                      .verdicts = verdicts };
+    {
+        auto agent = Agent { context, std::nullopt };
+        agent.run(0, commands.size());
+    }
+    return verdicts;
+}
+
+} // namespace isoline::spectest

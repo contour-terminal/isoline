@@ -51,8 +51,9 @@ FEATURE_FLAGS = [
         "--max-memories", "4",
     ]),
     ("-gc", ["--gc-enabled", "false"]),
-    # COMMON_FLAGS keep threads off whatever the cut, until the generator learns them (P21 Task 13).
-    ("-threads", []),
+    # The cut admits threads (the spec suite's threads files), but COMMON_FLAGS keep them off whatever the
+    # cut, until the generator learns them (P21 Task 13).
+    ("threads", []),
     ("wide-arithmetic", ["--wide-arithmetic-enabled", "true"]),
     ("compact-imports", ["--compact-imports-enabled", "true"]),
     ("custom-page-sizes", ["--custom-page-sizes-enabled", "true"]),
@@ -65,7 +66,7 @@ MIN_FUNCS = 8
 # few instructions to the loops, calls, accesses and throws further in.
 MAX_INSTRUCTIONS = 400
 
-# The flags every module is generated with, whatever the cut: no threads (not in the cut), memories within
+# The flags every module is generated with, whatever the cut: no threads (P21 Task 13), memories within
 # the harness's limit, every function exported so that the harness calls it, NaNs left as they are (the
 # harness compares their bits), and enough functions and instructions to reach the edges.
 COMMON_FLAGS = [

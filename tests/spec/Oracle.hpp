@@ -30,10 +30,11 @@ struct OracleEntry
     std::optional<std::string> wasm; ///< The oracle's binary of the command's module, beside the manifest.
     std::optional<std::string> skip; ///< Why the command is skipped: it is never compiled nor run.
     /// An expected divergence: the message Isoline reports for an assert_malformed's or an
-    /// assert_malformed_custom's module text where it reports another of the text's errors first than
-    /// the reference interpreter does. Isoline's message must then equal it exactly, at the stage the
-    /// assertion expects, so the command still runs and the divergence stays on record (docs/conformance.md
-    /// lists every one) rather than becoming a skip.
+    /// assert_malformed_custom's module text where it reports another of the text's errors first than the
+    /// reference interpreter does, or for an assert_malformed's binary module where Isoline's decoder names
+    /// the error otherwise than the suite's interpreter does. Isoline's message must then equal it exactly,
+    /// at the stage the assertion expects, so the command still runs and the divergence stays on record
+    /// (docs/conformance.md lists every one) rather than becoming a skip.
     std::optional<std::string> message;
     /// A parity divergence: where the oracle's binary of the command's module is known to be wrong, so
     /// that Isoline's canonical encoding differs from it. It is `0x<offset> sha256:<digest> <reason>`: the
@@ -77,8 +78,9 @@ struct Oracle
 [[nodiscard]] std::expected<void, std::string> checkAlignment(Oracle const& oracle, std::size_t commands);
 
 /// Checks that every entry of an oracle fits the command it lands on: a `wasm` entry a command whose
-/// module is given as text (`quote` included), a `message` entry an assert_malformed or
-/// assert_malformed_custom of such a module, with a message other than the script's own, and a `parity`
+/// module is given as text (`quote` included), a `message` entry an assert_malformed of a module of any
+/// form or an assert_malformed_custom of such a module, with a message other than the script's own, and a
+/// `parity`
 /// entry a command the oracle gives a binary of. A `skip` fits any command. Entries shifted onto the wrong
 /// commands fail here rather than being ignored.
 /// @param oracle The oracle, which checkAlignment() found to describe @p commands.
