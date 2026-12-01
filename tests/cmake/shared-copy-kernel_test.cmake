@@ -20,6 +20,7 @@ set(shippedCases
     "arm64|Windows|GNU||none"
     "arm64|other|GNU|runtime/SharedCopyArm64.S|aapcs64"
     "arm64ec|Windows|MSVC||none"
+    "several|other|GNU||none"
     "s390x|other|GNU||none"
     "riscv64|other|GNU||none")
 
@@ -33,7 +34,15 @@ set(tableCases
     "arm64=*=GNU=runtime/SharedCopyArm64.S=aapcs64|arm64|Windows|GNU|aapcs64 convention, but a arm64 Windows target calls with none$"
     "x86_64=*=GNU=runtime/SharedCopyX86_64.S=none|x86_64|other|GNU|names no calling convention$"
     "x86_64=Windows=GNU=-=none|x86_64|other|GNU|^no shared copy kernel row matches x86_64/other/GNU$"
-    "x86_64=*=GNU=runtime/SharedCopyX86_64.S=sysv|x86_64|other|GNU|")
+    "x86_64=*=GNU=runtime/SharedCopyX86_64.S=sysv|x86_64|other|GNU|"
+    # A kernel on a pair without a convention row: a multi-architecture build, ARM64EC, s390x.
+    "*=*=GNU=runtime/SharedCopyX86_64.S=sysv|several|other|GNU|SharedCopyX86_64.S is selected for several/other, whose calling convention"
+    "*=*=*=runtime/SharedCopyArm64.S=aapcs64|several|other|GNU|SharedCopyArm64.S is selected for several/other"
+    "*=Windows=MSVC=runtime/SharedCopyX86_64.asm=win64|arm64ec|Windows|MSVC|SharedCopyX86_64.asm is selected for arm64ec/Windows"
+    "*=*=*=runtime/SharedCopyArm64.S=aapcs64|arm64ec|Windows|GNU|SharedCopyArm64.S is selected for arm64ec/Windows"
+    "*=other=*=runtime/SharedCopyX86_64.S=sysv|s390x|other|GNU|is selected for s390x/other, whose calling"
+    # Without a kernel such a pair needs no convention row.
+    "*=*=*=-=none|several|other|GNU|")
 
 set(failures "")
 set(caseCount 0)

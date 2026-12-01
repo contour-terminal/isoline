@@ -27,7 +27,7 @@ set(ISOLINE_SHARED_COPY_KERNEL_ROWS
 # The conventions a system's targets call with, per architecture: `system|architecture|abi,…`. A row that
 # selects a kernel of another convention for such a target is refused, as it would corrupt its caller's
 # registers (a System V kernel called with the Win64 convention reads its arguments from the wrong registers
-# and clobbers the caller's rdi and rsi).
+# and clobbers the caller's rdi and rsi). A kernel selected for a pair this table does not list is refused too.
 set(ISOLINE_SHARED_COPY_KERNEL_ABIS
     "Windows|x86_64|win64,none"
     "Windows|arm64|none"
@@ -77,7 +77,12 @@ function(isoline_shared_copy_kernel_decision sourceVariable abiVariable refusalV
                 string(REPLACE "," ";" allowed "${allowed}")
             endif()
         endforeach()
-        if(allowed AND NOT abi IN_LIST allowed)
+        if(source AND NOT allowed)
+            # A pair without a row has no known convention (an ARM64EC or multi-architecture build, s390x), so no
+            # kernel can be shown to match it: such a target copies in C++ steps.
+            string(CONCAT refusal "the shared copy kernel ${source} is selected for ${architecture}/${system}, "
+                                  "whose calling convention ISOLINE_SHARED_COPY_KERNEL_ABIS does not list")
+        elseif(source AND NOT abi IN_LIST allowed)
             list(JOIN allowed " or " allowedText)
             string(CONCAT refusal "the shared copy kernel ${source} implements the ${abi} convention, but a "
                                   "${architecture} ${system} target calls with ${allowedText}")
