@@ -348,6 +348,8 @@ namespace
             partners { &memory },
             loopPartners { &memory },
             loopPartnerDepths { &memory },
+            edgePartners { &memory },
+            edgePartnerDepths { &memory },
             fixedWhileLive { &memory }
         {
         }
@@ -369,6 +371,12 @@ namespace
         std::pmr::vector<uint32_t> loopPartners;
         std::pmr::vector<uint32_t>
             loopPartnerDepths; ///< Per virtual register, its loop partner's copy's depth.
+        /// Per virtual register, of the ones an edge copies it to or from (an argument and its parameter),
+        /// the one on the most deeply nested edge (the first among equals), or None: the one whose spill slot
+        /// it shares where their lifetimes allow, so that the edge moves nothing between slots. A register
+        /// copy is left out: its two halves are usually live at once.
+        std::pmr::vector<uint32_t> edgePartners;
+        std::pmr::vector<uint32_t> edgePartnerDepths; ///< Per virtual register, its edge partner's depth.
         /// Per virtual register that is a loop partner, the registers of its class a fixed range takes
         /// somewhere it is live; empty for the others. The scan ranks a register by it once per candidate of
         /// every placement, so it is read off once here, not walked over the partner's ranges each time.
@@ -383,6 +391,13 @@ namespace
         Require(!rows.empty());
         return rows[std::min(position, rows.size() - 1)];
     }
+
+    /// How two virtual registers come to be copied.
+    enum class Pairing : uint8_t
+    {
+        Copy, ///< By a register copy within a block.
+        Edge, ///< By an edge: an argument and its parameter.
+    };
 
     /// Reads a function's facts under its liveness and layout: one pass over the laid-out instructions.
     class FactsReader
@@ -419,6 +434,8 @@ namespace
             _facts.partners.assign(registers, None);
             _facts.loopPartners.assign(registers, None);
             _facts.loopPartnerDepths.assign(registers, 0);
+            _facts.edgePartners.assign(registers, None);
+            _facts.edgePartnerDepths.assign(registers, 0);
             for (auto const slot: std::views::iota(uint32_t { 0 }, _layout.blockCount()))
             {
                 _depth = _layout.loopDepth(slot);
@@ -443,7 +460,9 @@ namespace
                         return std::unexpected { polled.error() };
                     for (auto const index:
                          std::views::iota(std::size_t { 0 }, std::min(arguments.size(), parameters.size())))
-                        pair(std::to_underlying(arguments[index]), std::to_underlying(parameters[index]));
+                        pair(std::to_underlying(arguments[index]),
+                             std::to_underlying(parameters[index]),
+                             Pairing::Edge);
                 }
                 for (auto const index: std::views::iota(uint32_t { 0 }, RegisterIndexCount))
                     if (_openSince[index] != None)
@@ -503,20 +522,29 @@ namespace
 
         /// Makes @p a and @p b, copied in the current block, each other's partner where neither has one yet
         /// (the first pairing stays), and each other's loop partner where the copy is deeper in loops than
-        /// their loop partner's (the first among equals).
-        void pair(uint32_t a, uint32_t b) noexcept
+        /// their loop partner's (the first among equals); and, copied by an edge (@p pairing), each other's
+        /// edge partner by the same rule.
+        void pair(uint32_t a, uint32_t b, Pairing pairing) noexcept
         {
             if (a == b)
                 return;
+            auto const deepen = [&](std::pmr::vector<uint32_t>& partners,
+                                    std::pmr::vector<uint32_t>& depths,
+                                    uint32_t reg,
+                                    uint32_t other) {
+                if (partners[reg] == None || depths[reg] < _depth)
+                {
+                    partners[reg] = other;
+                    depths[reg] = _depth;
+                }
+            };
             for (auto const& [reg, other]: { std::pair { a, b }, std::pair { b, a } })
             {
                 if (_facts.partners[reg] == None)
                     _facts.partners[reg] = other;
-                if (_facts.loopPartners[reg] == None || _facts.loopPartnerDepths[reg] < _depth)
-                {
-                    _facts.loopPartners[reg] = other;
-                    _facts.loopPartnerDepths[reg] = _depth;
-                }
+                deepen(_facts.loopPartners, _facts.loopPartnerDepths, reg, other);
+                if (pairing == Pairing::Edge)
+                    deepen(_facts.edgePartners, _facts.edgePartnerDepths, reg, other);
             }
         }
 
@@ -534,7 +562,7 @@ namespace
             auto const& to = std::get<RegisterOperand>(operands[0]).name;
             auto const& from = std::get<RegisterOperand>(operands[1]).name;
             if (to.kind == RegisterKind::Virtual && from.kind == RegisterKind::Virtual)
-                pair(to.number, from.number);
+                pair(to.number, from.number, Pairing::Copy);
         }
 
         /// Reads one instruction: its reads first, then its writes, as it does them.
@@ -1495,9 +1523,12 @@ namespace
             if (auto built = placements._children.build(keyed, registers, poll); !built)
                 return std::unexpected { built.error() };
 
-            // One slot per spilled register, reused once the register's lifetime is over (packSpillSlots()).
+            // One slot per spilled register, reused once the register's lifetime is over (packSpillSlots()),
+            // and shared with its edge partner's where their lifetimes do not meet: the move between the two
+            // on the edge vanishes.
             auto spilled = std::pmr::vector<uint32_t> { &memory };
             auto lifetimes = std::pmr::vector<SlotLifetime> { &memory };
+            auto lifetimeOf = std::pmr::vector<uint32_t>(registers, NoSlotPartner, &memory);
             for (auto const reg: std::views::iota(uint32_t { 0 }, registers))
             {
                 auto const parts = placements._children.of(reg);
@@ -1508,9 +1539,15 @@ namespace
                         return part.placement == Placement::Slot;
                     }))
                     continue;
+                lifetimeOf[reg] = static_cast<uint32_t>(lifetimes.size());
                 spilled.push_back(reg);
                 lifetimes.push_back(SlotLifetime { .start = ranges.front().start, .end = ranges.back().end });
             }
+            if (auto polled = poll.step(spilled.size()); !polled)
+                return std::unexpected { polled.error() };
+            for (auto const index: std::views::iota(std::size_t { 0 }, spilled.size()))
+                if (auto const partner = facts.edgePartners[spilled[index]]; partner != None)
+                    lifetimes[index].partner = lifetimeOf[partner];
             auto const packing = packSpillSlots(lifetimes, poll, memory);
             if (!packing)
                 return std::unexpected { packing.error() };

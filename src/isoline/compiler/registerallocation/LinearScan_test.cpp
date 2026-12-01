@@ -2101,6 +2101,70 @@ TEST_CASE("LinearScan.storesAValueAFixedDefinitionRewrote")
         FakeTarget {});
 }
 
+TEST_CASE("LinearScan.loopCarriedValuesShareTheirParametersSlots")
+{
+    // Six values a loop carries across a call, which clobbers every register: each waits in its slot, and
+    // each argument takes its parameter's (its edge partner's), whose lifetime ends before the argument's
+    // begins. The back edge
+    // then moves nothing from one slot to another (a load and a store on every pass, on the chain the next
+    // pass reads), and the checker sees every slot hold its value.
+    onEachRegisterFile([&](isoline::compiler::machine::ITarget const& target) {
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const allocation = allocateAndCheck(
+            [&](Builder& b) {
+                auto& f = b.function();
+                auto const entry = f.createBlock(Hotness::Normal);
+                auto const header = f.createBlock(Hotness::Normal);
+                auto const latch = f.createBlock(Hotness::Normal);
+                auto const exit = f.createBlock(Hotness::Normal);
+                auto initial = std::vector<VirtualRegister> {};
+                auto parameters = std::vector<VirtualRegister> {};
+                auto arguments = std::vector<VirtualRegister> {};
+                for (auto const index: std::views::iota(0, 6))
+                {
+                    initial.push_back(b.general());
+                    b.constant(entry, initial.back(), index);
+                    parameters.push_back(b.general());
+                    arguments.push_back(b.general());
+                }
+                b.jumpWith(entry, header, initial);
+                f.setParameters(header, parameters);
+                b.call(header);
+                // Each parameter is copied before it is read, and each argument is a copy rewritten in place,
+                // as two-address code has them: their copies' partners come first among the loop's, so only
+                // the edge pairs a parameter with its argument. The arguments are made in the reverse order
+                // of the parameters' last reads, so that no slot freed first lands on its partner by chance.
+                auto sums = std::vector<VirtualRegister> {};
+                for (auto const parameter: parameters)
+                {
+                    auto const copied = b.general();
+                    b.append(header, FakeOpcode::Copy, { def(f, copied), use(f, parameter) });
+                    sums.push_back(b.general());
+                    b.add(header, sums.back(), copied, copied);
+                }
+                for (auto const index:
+                     std::views::iota(std::size_t { 0 }, parameters.size()) | std::views::reverse)
+                {
+                    b.append(header, FakeOpcode::Copy, { def(f, arguments[index]), use(f, sums[index]) });
+                    b.append(
+                        header, FakeOpcode::AddTied, { useDef(f, arguments[index]), use(f, sums[index]) });
+                }
+                auto const condition = b.general();
+                b.constant(header, condition, 1);
+                b.branch(header, condition, latch, exit);
+                b.jumpWith(latch, header, arguments);
+                b.ret(exit, b.sum(exit, arguments));
+            },
+            memory,
+            target);
+        auto const moves = allMoves(allocation.after);
+        auto const slotToSlot = std::ranges::count_if(moves, [](Move const& move) {
+            return move.from.kind == LocationKind::Slot && move.to.kind == LocationKind::Slot;
+        });
+        CHECK(slotToSlot == 0);
+    });
+}
+
 TEST_CASE("LinearScan.readsAnIndirectCallsTargetFromARegister")
 {
     auto memory = std::pmr::monotonic_buffer_resource {};

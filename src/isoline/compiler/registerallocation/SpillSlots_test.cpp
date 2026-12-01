@@ -72,6 +72,56 @@ TEST_CASE("SpillSlots.packIntoTheFewestSlots")
     CHECK(packSpillSlots({}, memory).slotCount == 0);
 }
 
+TEST_CASE("SpillSlots.partnersShareASlotWhereItIsFree")
+{
+    // A lifetime takes its partner's slot where the partner's is free by its start, though another freed
+    // first, whichever of the two is taken first; and never where the two meet. A slot so taken leaves a
+    // stale entry in the heap, skipped.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    using isoline::compiler::registerallocation::NoSlotPartner;
+    auto const lifetimes = std::to_array<SlotLifetime>({
+        { .start = 0, .end = 4, .partner = NoSlotPartner },   // 0: X
+        { .start = 1, .end = 10, .partner = 3 },              // 1: A, the argument
+        { .start = 5, .end = 9, .partner = NoSlotPartner },   // 2: Y, in X's slot
+        { .start = 10, .end = 20, .partner = 1 },             // 3: B, A's parameter: A's slot, not Y's
+        { .start = 12, .end = 18, .partner = NoSlotPartner }, // 4: Z, Y's slot (A's entry is stale)
+        { .start = 15, .end = 25, .partner = 3 },             // 5: B's partner, but B lives on: another slot
+        { .start = 30, .end = 35, .partner = 8 },             // 6: Z's slot, offered to 8
+        { .start = 36, .end = 39, .partner = NoSlotPartner }, // 7: B's slot, the heap's top
+        { .start = 40, .end = 50, .partner = NoSlotPartner }, // 8: names none, but 6 names it: 6's slot
+    });
+    auto const packing = packSpillSlots(lifetimes, memory);
+    CHECK(packing.slots[2] == packing.slots[0]);
+    CHECK(packing.slots[3] == packing.slots[1]);
+    CHECK(packing.slots[4] == packing.slots[2]);
+    CHECK(packing.slots[5] != packing.slots[3]);
+    CHECK(packing.slots[6] == packing.slots[4]);
+    CHECK(packing.slots[7] == packing.slots[3]);
+    CHECK(packing.slots[8] == packing.slots[6]); // not 5's, which the heap would have given
+    CHECK(packing.slotCount == 3);
+    for (auto const left: std::views::iota(std::size_t { 0 }, lifetimes.size()))
+        for (auto const right: std::views::iota(left + 1, lifetimes.size()))
+            if (lifetimes[left].start < lifetimes[right].end && lifetimes[right].start < lifetimes[left].end)
+                CHECK(packing.slots[left] != packing.slots[right]);
+}
+
+TEST_CASE("SpillSlots.aSlotIsKeptForALaterPartner")
+{
+    // A partner that starts after its lifetime ends has the slot kept for it: a lifetime in between, which
+    // would take it from the heap, takes another, and the partner the kept one.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    using isoline::compiler::registerallocation::NoSlotPartner;
+    auto const lifetimes = std::to_array<SlotLifetime>({
+        { .start = 0, .end = 4, .partner = 2 },
+        { .start = 5, .end = 9, .partner = NoSlotPartner },
+        { .start = 8, .end = 12, .partner = NoSlotPartner },
+    });
+    auto const packing = packSpillSlots(lifetimes, memory);
+    CHECK(packing.slots[2] == packing.slots[0]);
+    CHECK(packing.slots[1] != packing.slots[0]);
+    CHECK(packing.slotCount == 2);
+}
+
 TEST_CASE("SpillSlots.workIsNLogN")
 {
     // The crafted worst cases, counted rather than timed: n lifetimes live at once (a new slot each, a push
