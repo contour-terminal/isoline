@@ -6,6 +6,7 @@ the import."""
 import importlib.util
 import json
 import pathlib
+import re
 import sys
 import tempfile
 import unittest
@@ -144,10 +145,10 @@ class PoisoningTest(unittest.TestCase):
             return importer.importModuleNames(wasmModule((2, b"\x01\x01a")))  # truncated in the field name
 
         poisoning = importer.Poisoning("x.wast", readImports, lambda filename: self.CUT.get(filename))
-        poisoning.skipOf(module(1, filename="g.wasm"))
-        poisoning.skipOf(register(2, "t"))
+        poisoning.entryOf(module(1, filename="g.wasm"))
+        poisoning.entryOf(register(2, "t"))
         with self.assertRaises(SystemExit) as failure:
-            poisoning.skipOf(module(3))
+            poisoning.entryOf(module(3))
         self.assertIn("x.wast:3: a truncated LEB128 number in an import section", str(failure.exception.code))
 
 
@@ -258,7 +259,7 @@ class CutTest(unittest.TestCase):
 
     def test_aSourceWithoutTheCutKeepsEveryModule(self):
         poisoning = importer.Poisoning("x.wast", lambda filename: [], None)
-        self.assertIsNone(poisoning.skipOf(assertion("assert_invalid", 9, "i.wasm")))
+        self.assertIsNone(poisoning.entryOf(assertion("assert_invalid", 9, "i.wasm")))
 
     def test_aPoisonedModuleIsNotValidated(self):
         # A module importing from a cut registration is skipped as its dependent, whatever the oracle says.
@@ -556,7 +557,8 @@ class UnrunnableTest(unittest.TestCase):
                                        lambda filename: cut.get(filename), (),
                                        lambda filename: unrunnable.get(filename))
 
-    def test_unrunnableModulesAndTheirUsesAreSkipped(self):
+    def test_unrunnableModulesAreLoadedOnlyAndTheirUsesSkipped(self):
+        # The module is loaded only (an `unrunnable` entry, no skip); what uses it is skipped.
         reason = "threads: runs from P21 Task 9: threads must be enabled for shared memories"
         invalid = {"type": "assert_invalid", "line": 3, "module_type": "binary", "filename": "i.wasm",
                    "text": "shared memory must have maximum"}
@@ -564,9 +566,16 @@ class UnrunnableTest(unittest.TestCase):
                                          {"s.wasm": reason, "i.wasm": reason},
                                          {"i.wasm": "shared memory must have maximum size"})
         self.assertEqual(text, "commands 3\n"
-                               f"0 1 skip {hexOf(f'{reason} (wast line 1)')}\n"
+                               f"0 1 unrunnable {hexOf(f'{reason} (wast line 1)')}\n"
                                f"1 2 skip {hexOf(f'{reason} (root wast line 1; wast line 2)')}\n")
-        self.assertEqual(skipped, 2)
+        self.assertEqual(skipped, 1)
+
+    def test_aGcCutModuleStaysASkip(self):
+        # The cut's root is a skip, whatever UNRUNNABLE would say of it.
+        text, _, skipped = self.manifest([module(1, filename="g.wasm")], {"g.wasm": "threads: runs from x: y"},
+                                         {"g.wasm": GC_MESSAGE})
+        self.assertEqual(text, f"commands 1\n0 1 skip {hexOf(f'gc: {GC_MESSAGE} (wast line 1)')}\n")
+        self.assertEqual(skipped, 1)
 
     def test_everyRowNamesItsTask(self):
         for row in importer.UNRUNNABLE:
@@ -768,6 +777,19 @@ class ReadFilesTest(unittest.TestCase):
                 stem = row.directory(SPEC) / pathlib.PurePosixPath(row.path).name
                 present = {suffix for suffix in (".isotest", ".wast", ".oracle") if stem.with_suffix(suffix).is_file()}
                 self.assertEqual(present, set() if row.exclude else {".wast", ".oracle"})
+
+    def test_everySupersededRowNamesAnImportedWasm3Row(self):
+        # A proposal's forked core file is excluded for the wasm3 file that supersedes it, which must be
+        # imported: an exclusion naming a file that is not would drop its cases from every suite.
+        rows = importer.readFiles(SPEC / "files.txt")
+        imported = {row.path for row in rows if row.source == "wasm3" and row.exclude is None}
+        superseded = [row for row in rows if row.exclude is not None and row.exclude.startswith("superseded by ")]
+        self.assertEqual(len(superseded), 143)
+        for row in superseded:
+            with self.subTest(source=row.source, path=row.path):
+                match = re.fullmatch(r"superseded by wasm3 (\S+)", row.exclude)
+                self.assertIsNotNone(match, row.exclude)
+                self.assertIn(match[1], imported)
 
 
 TESTS = SCRIPT.parent.parent / "tests"
