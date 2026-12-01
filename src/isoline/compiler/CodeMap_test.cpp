@@ -169,6 +169,29 @@ TEST_CASE("CodeMap.findsAFunctionByNameOrIndex")
     CHECK(findFunction(map, "trampoline") == std::nullopt); // a region, but no function
 }
 
+TEST_CASE("CodeMap.constantPoolsAreAligned")
+{
+    // A function's constant pool, at its end, starts at an 8-byte boundary, whatever its code before ends at:
+    // its run of data (its constants, 8 bytes each) starts and ends on one.
+    for (auto const adds: std::views::iota(0, 8))
+    {
+        INFO(adds << " additions");
+        // The Spectre guard's clamp reads the pool's 0.
+        auto wat = std::string { "(module (memory 1) (func (param i32) (result i32) (i32.load " };
+        for ([[maybe_unused]] auto const add: std::views::iota(0, adds))
+            wat.append("(i32.add ");
+        wat.append("(local.get 0)");
+        for ([[maybe_unused]] auto const add: std::views::iota(0, adds))
+            wat.append(" (local.get 0))");
+        wat.append(")))");
+        auto const [code, names] = compiledOf(wat);
+        REQUIRE_FALSE(code.dataRanges.empty());
+        auto const& pool = code.dataRanges.back();
+        CHECK(pool.offset % 8 == 0);
+        CHECK(pool.size % 8 == 0);
+    }
+}
+
 TEST_CASE("CodeMap.jumpTablesAreData")
 {
     auto const [code, names] = compiledOf(Named);

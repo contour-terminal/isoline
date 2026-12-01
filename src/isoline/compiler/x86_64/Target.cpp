@@ -215,13 +215,19 @@ namespace
                == std::get<machine::RegisterOperand>(operands[1]).name;
     }
 
-    /// Emits @p constants as data, 8 bytes each, at an 8-byte boundary (the padding data too), binding each
-    /// to its label of @p labels.
+    /// Emits @p constants as data, 8 bytes each, at an 8-byte boundary, binding each to its label of @p
+    /// labels. The padding before them is ret instructions, which no path reaches (the function's code ends
+    /// in a jump or a return) and the disassembler reads, so a dump shows no stray bytes.
     void emitConstants(machine::CodeBuffer& buffer,
                        std::span<uint64_t const> constants,
                        std::span<machine::CodeLabel const> labels)
     {
         constexpr auto ConstantBytes = uint32_t { 8 };
+        if (constants.empty())
+            return;
+        constexpr auto Ret = uint64_t { 0xC3 };
+        while (buffer.offset() % ConstantBytes != 0)
+            buffer.emitLittleEndian(Ret, 1);
         for (auto const [index, constant]: core::views::enumerate(constants))
         {
             buffer.bind(labels[static_cast<std::size_t>(index)]);
