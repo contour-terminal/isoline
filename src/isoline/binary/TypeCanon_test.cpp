@@ -252,13 +252,16 @@ TEST_CASE("TypeCanon.hostileGroupsStayLinearithmic")
 {
     // 100 000 types the lookup has to compare at length: comparisons of two types stay within
     // c * n * log2 n for each shape, never the n^2 a linear scan of the groups seen would make.
-    // c = 4: each of the m groups is looked up once (try_emplace), descending a red-black tree at most
-    // 2 log2 m + 1 nodes deep; each node compares two groups lexicographically, which asks a < b and
-    // b < a of each position, so at most 2 * size type comparisons. The total, 2 n (2 log2 m + 1), is
-    // within 4 n log2 n once log2 m + 1/2 <= log2 n, as m <= n / 2 groups of two types or more make it.
+    // c = 8: each of the m groups is looked up once (try_emplace), descending a red-black tree at most
+    // 2 log2 m + 1 nodes deep; each node orders the two groups both ways (libc++ asks key < node and
+    // node < key at every node, libstdc++ one of them), and each order compares lexicographically, which
+    // asks a < b and b < a of each position, so at most 4 * size type comparisons. The total,
+    // 4 n (2 log2 m + 1), is within 8 n log2 n once log2 m + 1/2 <= log2 n, as m <= n / 2 groups of two
+    // types or more make it. For groups of one (m = n) the descents stay near log2 n deep, not 2 log2 n + 1:
+    // the chain measures 8.3 million comparisons under libc++, of 13.6 million.
     constexpr auto Count = uint32_t { 100'000 };
     constexpr auto Log2Count = uint64_t { 17 };
-    constexpr auto Bound = uint64_t { 4 } * Count * Log2Count;
+    constexpr auto Bound = uint64_t { 8 } * Count * Log2Count;
     auto const measure = [](std::vector<SubType> const& types, std::vector<RecursionGroup> const& groups) {
         auto comparisons = uint64_t { 0 };
         auto const ids = canonicalTypeIds(types, groups, comparisons);
