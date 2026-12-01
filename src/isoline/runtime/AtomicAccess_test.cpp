@@ -52,15 +52,17 @@ using Cells = decltype(std::tuple_cat(
 template <typename Cell>
 constexpr std::string_view cellName() noexcept
 {
+    // One return: MSVC reports the code after a discarded `if constexpr` return as unreachable (C4702).
+    auto name = std::string_view { "_Interlocked intrinsics" };
 #if ISOLINE_HAS_STD_ATOMIC_REF
     if constexpr (std::is_same_v<Cell, isoline::runtime::StandardAtomicCell>)
-        return "std::atomic_ref";
+        name = "std::atomic_ref";
 #endif
 #if ISOLINE_HAS_GNU_ATOMIC_BUILTINS
     if constexpr (std::is_same_v<Cell, isoline::runtime::BuiltinAtomicCell>)
-        return "__atomic builtins";
+        name = "__atomic builtins";
 #endif
-    return "_Interlocked intrinsics";
+    return name;
 }
 
 /// Calls @p body with each cell as a type tag.
