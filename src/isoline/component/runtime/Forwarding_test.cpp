@@ -208,6 +208,14 @@ constexpr auto SealingRows = std::to_array<SealingCase>({
                                   (func i32.const 0 ref.null func table.set 0))
                                 (core instance (instantiate $writer (with "o" (instance $otherInstance)))))wat" },
       .forwarded = false },
+    { .name = "two modules that write a table an imported module's instance exports",
+      .parts = { .after = R"wat((import "n" (core module $other (export "t" (table 1 funcref))))
+                                (core instance $otherInstance (instantiate $other))
+                                (core module $writer (import "o" "t" (table 1 funcref))
+                                  (func i32.const 0 ref.null func table.set 0))
+                                (core instance (instantiate $writer (with "o" (instance $otherInstance))))
+                                (core instance (instantiate $writer (with "o" (instance $otherInstance)))))wat" },
+      .forwarded = false },
     { .name = "an imported core module handed no table",
       .parts = { .after = R"wat((import "m" (core module $imported (import "actual" "0" (func (param i32)))))
                                 (core instance (instantiate $imported (with "actual" (instance $actual)))))wat" },
@@ -502,6 +510,12 @@ TEST_CASE("Forwarding.aProofPastItsBudgetForwardsNothing")
     auto const starved = forwardingOf(component, unbounded.steps - 1);
     CHECK(starved.steps > unbounded.steps - 1);
     CHECK(starved.imports == std::vector<std::vector<ForwardedImport>>(1));
+    // Running out anywhere, in the plan's steps or in the final proof, forwards nothing.
+    for (auto const budget: std::views::iota(uint64_t { 0 }, unbounded.steps))
+    {
+        CAPTURE(budget);
+        CHECK(forwardingOf(component, budget).imports == std::vector<std::vector<ForwardedImport>>(1));
+    }
 }
 
 TEST_CASE("Forwarding.aLoadWhoseProofRunsOutForwardsNothing")

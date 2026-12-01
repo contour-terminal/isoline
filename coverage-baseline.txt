@@ -478,6 +478,9 @@
 # 95.45 and src/isoline/runtime/Store.cpp's from 84.25 to 82.97: the failing sides of their Requires (a dead or foreign
 # instance, an import index past the module's imports), which are death tests the profile does not record. The binding
 # rows (Forwarders.bindAnImportToTheElementItsForwarderCalls) take every outcome, a host import's among them.
+# component/runtime/Forwarding.cpp/.hpp and runtime/Forwarders.cpp/.hpp entered the baseline with it: the sealing rows take
+# the all-but-one taint from a second instance, Forwarding.aProofPastItsBudgetForwardsNothing every budget short of the
+# proof (running out in the steps and in the final pass), and the two exclusions below are what validation rules out.
 exclude src/isoline/c/Error.cpp immortal-error-lifetime the immortal error's holder: constinit, so its constructor runs at compile time, and its destructor, which destroys nothing, runs at exit after the profile is written
 exclude src/isoline/cli/FileAccess.cpp non-utf8-path a path that core::pathFromUtf8 refuses: only Windows refuses one (text that is not UTF-8), and the coverage run is Linux's; SystemFileAccess.files covers it under wine
 exclude src/isoline/cli/Verbs.cpp component-load-after-validation componentLoadFailure()'s one branch for what is neither a validation nor a decode error: the component's core modules validated in the engine that loads them, so only the host's memory or another engine's modules, which the tool never makes, could refuse it
@@ -513,6 +516,7 @@ exclude src/isoline/component/runtime/ComponentStore.cpp host-memory std::bad_al
 exclude src/isoline/component/runtime/ComponentStore.cpp prechecked a host resource type past maxResourceTypes while the imports are converted: checkImports() counted the identities the imports mint against the cap before any step
 exclude src/isoline/component/runtime/ComponentStore.cpp validated-slot a slot holding another kind of value than its validated sort says (a function slot without a function, an instance alias of a non-instance, a missing export), an import of a sort validation refuses, or a host instance converted outside run(): checkImports() and validation rule each out before any step
 exclude src/isoline/component/runtime/Forwarding.cpp validated an import whose module name no argument of its instantiation supplies: validation of the core instantiations rules it out before a plan is made
+exclude src/isoline/component/runtime/Forwarding.cpp validated-export a module instance that lacks the export an alias or an import of the plan names, or has it of another kind: validation of the core aliases and instantiations rules it out before a plan is made
 exclude src/isoline/component/runtime/HandleTable.cpp chunk-allocation std::bad_alloc growing a handle table's chunk: the host out of memory, which no test injects; the charge is released and the exception propagates
 exclude src/isoline/component/text/ComponentReader.cpp exhaustive-switch canonIndex()'s fall-through after a switch over every IndexSyntax: None and LiftType are never read from the text (canonBody() handles LiftType)
 exclude src/isoline/component/text/ComponentReader.cpp lexed-number natural32() of a Keyword that starts with a digit yet is no number: the lexer reads such a word as a number or a Reserved token
@@ -646,6 +650,8 @@ src/isoline/component/runtime/ComponentPlan.cpp  98.75 84.28
 src/isoline/component/runtime/ComponentPlan.hpp  100.00 -
 src/isoline/component/runtime/ComponentStore.cpp 96.47 83.28
 src/isoline/component/runtime/ComponentStore.hpp 100.00 -
+src/isoline/component/runtime/Forwarding.cpp     99.35 90.37
+src/isoline/component/runtime/Forwarding.hpp     100.00 -
 src/isoline/component/runtime/HandleTable.cpp    95.83 86.66
 src/isoline/component/runtime/HandleTable.hpp    100.00 100.00
 src/isoline/component/runtime/Resources.cpp      100.00 80.32
@@ -711,6 +717,8 @@ src/isoline/runtime/CountingArena.hpp            100.00 -
 src/isoline/runtime/FloatControlX86_64.cpp       100.00 -
 src/isoline/runtime/FloatEnvironment.cpp         100.00 100.00
 src/isoline/runtime/FloatEnvironment.hpp         100.00 -
+src/isoline/runtime/Forwarders.cpp               100.00 84.84
+src/isoline/runtime/Forwarders.hpp               100.00 -
 src/isoline/runtime/HostCall.cpp                 100.00 80.00
 src/isoline/runtime/HostFunction.cpp             100.00 100.00
 src/isoline/runtime/HostFunction.hpp             100.00 -

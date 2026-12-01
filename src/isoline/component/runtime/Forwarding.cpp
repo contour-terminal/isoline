@@ -320,7 +320,7 @@ namespace
                         return entry->name;
                     });
                 if (found == exports.end() || (*found)->name != name || (*found)->kind != kind)
-                    return std::nullopt;
+                    return std::nullopt; // uncovered(validated-export)
                 return originOf(instance, (*found)->kind, (*found)->index);
             }
             auto const& exports = source.exports;
