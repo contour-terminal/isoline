@@ -47,8 +47,9 @@ namespace
     class PassObserver final: public IBodyObserver
     {
       public:
-        /// An observer for @p blockCount blocks, room made for @p branchCount relaxable branches: the most a
-        /// pass observes, so that the first pass grows nothing.
+        /// An observer for @p blockCount blocks, room made for @p branchCount relaxable branches and as many
+        /// labels (a relaxed branch binds one label of its own): the most a pass observes of the first, so
+        /// that no pass grows them by a growth policy of its standard library.
         PassObserver(uint32_t blockCount, uint32_t branchCount, std::pmr::memory_resource& memory):
             blockOffsets(blockCount, uint64_t { 0 }, &memory),
             branches(&memory),
@@ -56,6 +57,7 @@ namespace
             labelOffsets(&memory)
         {
             branches.reserve(branchCount);
+            labelOffsets.reserve(branchCount);
         }
 
         void blockAt(machine::BlockId block, uint64_t offset) override
