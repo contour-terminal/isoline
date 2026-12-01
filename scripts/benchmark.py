@@ -1527,6 +1527,17 @@ def instructionMatrix(counts, runners):
     return rows, sorted(misses, key=lambda miss: -miss[2])
 
 
+def missingBars(counts, runners):
+    """The blocking rows of @p runners and the blocking engine bars that @p counts (a baseline-instructions.json)
+    cannot hold to the target, for a row or a bar it lacks a count of: instructionMatrix() skips them, so --matrix
+    fails on them rather than passing a bar it never read."""
+    rows = [runner.name for runner in runners
+            if "blocking" in runner.roles and (runner.name not in counts or runner.against not in counts)]
+    bars = [bar.name for bar in ENGINE_BARS
+            if bar.role == "blocking" and (bar.runner not in counts or bar.against not in counts)]
+    return rows + bars
+
+
 def mergedInstructions(baseline, measured):
     """@p baseline with the runners of @p measured replaced by their new counts."""
     return {**baseline, **measured}
@@ -1536,15 +1547,19 @@ def commandInstructions(arguments):
     """callgrind on every runner of INSTRUCTION_KINDS and guest at INSTRUCTION_ITERATIONS less at 0, --jobs
     processes at once: --update writes the measured runners into the baseline, --compare fails on a kernel that
     moved by more than the tolerance; --matrix measures nothing and prints the blocking rows' ratios
-    (instructionMatrix())."""
+    (instructionMatrix()), failing on a miss and on a blocking row or bar the baseline cannot hold (missingBars())."""
     if arguments.matrix:
-        rows, misses = instructionMatrix(json.loads(INSTRUCTIONS_BASELINE.read_text()), RUNNERS)
+        counts = json.loads(INSTRUCTIONS_BASELINE.read_text())
+        rows, misses = instructionMatrix(counts, RUNNERS)
+        missing = missingBars(counts, RUNNERS)
         for runner, cells in rows.items():
             print(f"{runner}: " + ", ".join(f"{guest.removeprefix('shootout-')} {ratio:.3f}"
                                             for guest, ratio in cells.items()))
         for runner, guest, ratio in misses:
             print(f"at or above {INSTRUCTION_TARGET:.2f}: {runner} {guest} {ratio:.3f}")
-        return 1 if misses else 0
+        for name in missing:
+            print(f"missing: {name} has no count in {INSTRUCTIONS_BASELINE.name}")
+        return 1 if misses or missing else 0
     guests = checkGuests()
     guestsByFile = {guest.file: guest for guest in guests}
     runners, guests = selected(arguments, guests)

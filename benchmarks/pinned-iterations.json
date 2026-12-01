@@ -64,7 +64,8 @@
     "wamr-contour": 91,
     "wamr-classic": 70,
     "wamr-default": 226,
-    "wasmtime": 1888
+    "wasmtime": 1035,
+    "isoline-compiled": 1141
   },
   "shootout-base64": {
     "isoline-interpreter-tailcall": 12669,
@@ -74,7 +75,8 @@
     "wamr-contour": 7731,
     "wamr-classic": 3859,
     "wamr-default": 10626,
-    "wasmtime": 169808
+    "wasmtime": 137498,
+    "isoline-compiled": 138778
   },
   "shootout-ctype": {
     "isoline-interpreter-tailcall": 1160,
@@ -84,7 +86,8 @@
     "wamr-contour": 583,
     "wamr-classic": 290,
     "wamr-default": 900,
-    "wasmtime": 10927
+    "wasmtime": 6184,
+    "isoline-compiled": 6460
   },
   "shootout-ed25519": {
     "isoline-interpreter-tailcall": 226,
@@ -94,7 +97,8 @@
     "wamr-contour": 350,
     "wamr-classic": 205,
     "wamr-default": 442,
-    "wasmtime": 6898
+    "wasmtime": 3937,
+    "isoline-compiled": 5315
   },
   "shootout-fib2": {
     "isoline-interpreter-tailcall": 164,
@@ -104,7 +108,8 @@
     "wamr-contour": 275,
     "wamr-classic": 206,
     "wamr-default": 591,
-    "wasmtime": 7592
+    "wasmtime": 5475,
+    "isoline-compiled": 5562
   },
   "shootout-gimli": {
     "isoline-interpreter-tailcall": 1168098,
@@ -114,7 +119,8 @@
     "wamr-contour": 743622,
     "wamr-classic": 291435,
     "wamr-default": 905468,
-    "wasmtime": 11550151
+    "wasmtime": 9946116,
+    "isoline-compiled": 12185094
   },
   "shootout-heapsort": {
     "isoline-interpreter-tailcall": 356,
@@ -124,7 +130,8 @@
     "wamr-contour": 140,
     "wamr-classic": 85,
     "wamr-default": 223,
-    "wasmtime": 1794
+    "wasmtime": 1462,
+    "isoline-compiled": 1559
   },
   "shootout-keccak": {
     "isoline-interpreter-tailcall": 403164,
@@ -134,7 +141,8 @@
     "wamr-contour": 314597,
     "wamr-classic": 61014,
     "wamr-default": 310938,
-    "wasmtime": 1723668
+    "wasmtime": 1679557,
+    "isoline-compiled": 2540802
   },
   "shootout-matrix": {
     "isoline-interpreter-tailcall": 237349,
@@ -144,7 +152,8 @@
     "wamr-contour": 285266,
     "wamr-classic": 140440,
     "wamr-default": 349681,
-    "wasmtime": 2998017
+    "wasmtime": 1469987,
+    "isoline-compiled": 1936652
   },
   "shootout-memmove": {
     "isoline-interpreter-tailcall": 1314,
@@ -154,7 +163,8 @@
     "wamr-contour": 1620,
     "wamr-classic": 1478,
     "wamr-default": 1740,
-    "wasmtime": 2187
+    "wasmtime": 2252,
+    "isoline-compiled": 2292
   },
   "shootout-minicsv": {
     "isoline-interpreter-tailcall": 250600,
@@ -164,7 +174,8 @@
     "wamr-contour": 161177,
     "wamr-classic": 100507,
     "wamr-default": 295827,
-    "wasmtime": 6051728
+    "wasmtime": 3540882,
+    "isoline-compiled": 4210809
   },
   "shootout-nestedloop": {
     "isoline-interpreter-tailcall": 263,
@@ -174,7 +185,8 @@
     "wamr-contour": 179,
     "wamr-classic": 119,
     "wamr-default": 340,
-    "wasmtime": 6659
+    "wasmtime": 3181,
+    "isoline-compiled": 4319
   },
   "shootout-random": {
     "isoline-interpreter-tailcall": 3323,
@@ -184,7 +196,8 @@
     "wamr-contour": 2718,
     "wamr-classic": 1476,
     "wamr-default": 3591,
-    "wasmtime": 4243
+    "wasmtime": 4241,
+    "isoline-compiled": 4592
   },
   "shootout-ratelimit": {
     "isoline-interpreter-tailcall": 7995,
@@ -194,7 +207,8 @@
     "wamr-contour": 6555,
     "wamr-classic": 3799,
     "wamr-default": 6850,
-    "wasmtime": 173825
+    "wasmtime": 99866,
+    "isoline-compiled": 112385
   },
   "shootout-seqhash": {
     "isoline-interpreter-tailcall": 146,
@@ -204,7 +218,8 @@
     "wamr-contour": 80,
     "wamr-classic": 49,
     "wamr-default": 87,
-    "wasmtime": 1429
+    "wasmtime": 1127,
+    "isoline-compiled": 1211
   },
   "shootout-sieve": {
     "isoline-interpreter-tailcall": 9685,
@@ -214,7 +229,8 @@
     "wamr-contour": 4218,
     "wamr-classic": 2440,
     "wamr-default": 10215,
-    "wasmtime": 128315
+    "wasmtime": 74901,
+    "isoline-compiled": 95155
   },
   "shootout-switch": {
     "isoline-interpreter-tailcall": 24650,
@@ -224,7 +240,8 @@
     "wamr-contour": 6879,
     "wamr-classic": 21,
     "wamr-default": 23942,
-    "wasmtime": 35492
+    "wasmtime": 27693,
+    "isoline-compiled": 31495
   },
   "shootout-xblabla20": {
     "isoline-interpreter-tailcall": 223694,
@@ -234,7 +251,8 @@
     "wamr-contour": 152283,
     "wamr-classic": 72360,
     "wamr-default": 162058,
-    "wasmtime": 2784795
+    "wasmtime": 2033308,
+    "isoline-compiled": 2120448
   },
   "shootout-xchacha20": {
     "isoline-interpreter-tailcall": 109710,
@@ -244,6 +262,7 @@
     "wamr-contour": 62990,
     "wamr-classic": 38357,
     "wamr-default": 72969,
-    "wasmtime": 1425718
+    "wasmtime": 1070160,
+    "isoline-compiled": 1118378
   }
 }

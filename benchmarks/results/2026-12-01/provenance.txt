@@ -1,0 +1,4 @@
+head afa6ffe367ac4eb4cf6cbfb756851676fbd05e6c
+start 2026-12-01T06:47:17+01:00 core 6 (sibling 22 idle) target 1.0 runs 12 rounds 15, every other build of the machine stopped
+end 2026-12-01T07:10:40+01:00 load average 1.3 during the run
+run exit 0, calls exit 0, report exit 0

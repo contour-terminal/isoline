@@ -3,8 +3,10 @@
 """Self-test of benchmark.py: its statistics, the bar, the A/A gate, the pins and the report, with fake
 runners on a fake clock, so that nothing is timed and nothing is built."""
 
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import pathlib
 import sys
@@ -879,6 +881,32 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(rows["floor"], {"shootout-a": 0.1, "shootout-b": 0.2})
         self.assertEqual(rows["wasmtime"], {"shootout-a": 1.5, "shootout-b": 1.0})
         self.assertEqual(misses, [("wasmtime", "shootout-a", 1.5), ("wasmtime", "shootout-b", 1.0)])
+
+    def test_instruction_matrix_fails_on_a_missing_blocking_bar(self):
+        # A blocking row or engine bar the baseline lacks a count of is no pass: --matrix names it and fails.
+        names = {benchmark.runnerNamed(name).against for name in ("isoline-interpreter-tailcall",
+                                                                   "isoline-interpreter-switch-msvc")}
+        names |= {runner.name for runner in benchmark.RUNNERS if "blocking" in runner.roles}
+        names |= {name for bar in benchmark.ENGINE_BARS for name in (bar.runner, bar.against)}
+        counts = {name: {"shootout-a": 100} for name in names}
+        self.assertEqual(benchmark.missingBars(counts, list(benchmark.RUNNERS)), [])
+        del counts["wasmtime"]
+        self.assertEqual(benchmark.missingBars(counts, list(benchmark.RUNNERS)), ["wasmtime"])
+        del counts["wamr-contour-msvc"]
+        self.assertEqual(benchmark.missingBars(counts, list(benchmark.RUNNERS)),
+                         ["isoline-interpreter-switch-msvc", "wasmtime"])
+        with tempfile.TemporaryDirectory() as directory:
+            baseline = pathlib.Path(directory) / "baseline-instructions.json"
+            baseline.write_text(json.dumps(counts))
+            saved = benchmark.INSTRUCTIONS_BASELINE
+            benchmark.INSTRUCTIONS_BASELINE = baseline
+            try:
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    status = benchmark.main(["instructions", "--matrix"])
+            finally:
+                benchmark.INSTRUCTIONS_BASELINE = saved
+        self.assertEqual(status, 1)
+        self.assertIn("missing: wasmtime has no count in baseline-instructions.json", output.getvalue())
 
     def test_wasmtime_is_counted_serially_and_sized(self):
         # callgrind counts Wasmtime's process with its compiler on the calling thread (a pool's idle spinning is
