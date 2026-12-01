@@ -24,8 +24,11 @@ set -eu
 # The image is pinned by its multi-arch manifest digest (ubuntu:24.04 as of 2026-08-17), so the base
 # system is reproducible; apt-get still installs the packages current in the noble archive.
 base="docker.io/library/ubuntu:24.04@sha256:33ceb71981b602c1a7443a53469e4dba065f7503eab3078a2d7a57a2ab987517"
-packages="g++-14-s390x-linux-gnu qemu-user cmake ninja-build python3 git ca-certificates"
-tag="noble-gcc14-1"
+# binutils and pkgconf: tests/c reads the C library's exports with the host's nm and checks its pkg-config file,
+# tools a GitHub runner has preinstalled.
+# CMake is not among them: noble's (3.28) knows no C++26 dialect, so the run fetches the CMake tools.lock pins.
+packages="g++-14-s390x-linux-gnu qemu-user ninja-build python3 git ca-certificates binutils pkgconf"
+tag="noble-gcc14-3"
 image="localhost/isoline-s390x:$tag"
 
 jobs="${ISOLINE_S390X_JOBS:-$(nproc)}"
@@ -52,9 +55,11 @@ if ! podman image exists "$image"; then
         "$base" "$packages" | podman build --tag "$image" --file - >&2
 fi
 
-script='cmake --preset gcc-s390x && cmake --build --preset gcc-s390x -j "$0"'
+# The pinned CMake, checksummed, cached in the build tree (the container's only writable directory).
+script='cmake="$(python3 -I scripts/fetch-tools.py --tool cmake --cache "'"$build"'/tools")" && bin="${cmake%/*}"'
+script="$script"' && "$cmake" --preset gcc-s390x && "$cmake" --build --preset gcc-s390x -j "$0"'
 if [ "$buildOnly" = no ]; then
-    script="$script"' && ctest --preset gcc-s390x -j "$0" "$@"'
+    script="$script"' && "$bin/ctest" --preset gcc-s390x -j "$0" "$@"'
 fi
 
 # keep-id: the build tree belongs to the caller, not to a subordinate uid. No SELinux label separation: a
