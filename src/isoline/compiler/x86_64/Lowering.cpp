@@ -1733,17 +1733,29 @@ namespace
                             .frameCost = static_cast<uint64_t>(immediateOf(operands[2])) };
     }
 
-    /// The execution state's @p field at @p width adjusted in place by @p amount at encode time, the amount
-    /// in
-    /// @p scratch past INT32_MAX.
+    /// The width of the execution state's counter @p field, from its row of the context layout: what an
+    /// adjustment of it reads and writes, so that no width is written down twice.
+    [[nodiscard]] constexpr IntegerWidth counterWidthOf(ExecutionStateField field) noexcept
+    {
+        auto const bytes = layoutOf(field).size;
+        ISOLINE_INVARIANT(bytes == 4 || bytes == 8);
+        return bytes == 4 ? IntegerWidth::Bits32 : IntegerWidth::Bits64;
+    }
+
+    static_assert(counterWidthOf(ExecutionStateField::StepsLeft) == IntegerWidth::Bits64
+                      && counterWidthOf(ExecutionStateField::CallDepthLeft) == IntegerWidth::Bits32
+                      && counterWidthOf(ExecutionStateField::StackValuesLeft) == IntegerWidth::Bits64,
+                  "the counters the prologue adjusts, at their layout rows' widths");
+
+    /// The execution state's @p field, at its layout row's width (counterWidthOf()), adjusted in place by
+    /// @p amount at encode time, the amount in @p scratch past INT32_MAX.
     void adjustStateNow(Assembler& assembler,
                         ExecutionStateField field,
-                        IntegerWidth width,
                         CounterAdjustment adjustment,
                         uint64_t amount,
                         Gpr scratch)
     {
-        auto const step = counterStepOf(width, adjustment, amount);
+        auto const step = counterStepOf(counterWidthOf(field), adjustment, amount);
         auto const counter = at(Gpr::R15, offsetOf(field));
         if (step.immediate)
         {
@@ -1758,12 +1770,7 @@ namespace
     /// path undoes the borrow (undoStoredCountdown()) before the slow path reads it.
     void chargeStoredCountdown(Assembler& assembler, CodeLabel exhausted)
     {
-        adjustStateNow(assembler,
-                       ExecutionStateField::StepsLeft,
-                       IntegerWidth::Bits64,
-                       CounterAdjustment::Subtract,
-                       1,
-                       Gpr::Rax);
+        adjustStateNow(assembler, ExecutionStateField::StepsLeft, CounterAdjustment::Subtract, 1, Gpr::Rax);
         assembler.jumpTo(exhausted, ConditionCode::Below);
     }
 
@@ -1771,12 +1778,7 @@ namespace
     void undoStoredCountdown(Assembler& assembler, CodeLabel exhausted)
     {
         assembler.bind(exhausted);
-        adjustStateNow(assembler,
-                       ExecutionStateField::StepsLeft,
-                       IntegerWidth::Bits64,
-                       CounterAdjustment::Add,
-                       1,
-                       Gpr::Rax);
+        adjustStateNow(assembler, ExecutionStateField::StepsLeft, CounterAdjustment::Add, 1, Gpr::Rax);
     }
 
     /// The FunctionEntry poll's fast path on the stored countdown, through rax (no argument register of the
@@ -1804,16 +1806,11 @@ namespace
     void entryCharge(FunctionEmitter& emitter, uint64_t frameCost, CodeLabel exhausted)
     {
         auto& assembler = emitter.assembler();
-        adjustStateNow(assembler,
-                       ExecutionStateField::CallDepthLeft,
-                       IntegerWidth::Bits32,
-                       CounterAdjustment::Subtract,
-                       1,
-                       Gpr::Rax);
+        adjustStateNow(
+            assembler, ExecutionStateField::CallDepthLeft, CounterAdjustment::Subtract, 1, Gpr::Rax);
         assembler.jumpTo(exhausted, ConditionCode::Below);
         adjustStateNow(assembler,
                        ExecutionStateField::StackValuesLeft,
-                       IntegerWidth::Bits64,
                        CounterAdjustment::Subtract,
                        frameCost,
                        Gpr::Rax);
