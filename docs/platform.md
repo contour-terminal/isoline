@@ -157,12 +157,20 @@ An interface that answers is not enough, so each requirement is decided from eve
 
 A process that runs on a shadow stack meets every requirement, whatever an observation missed.
 
-**The installed package is CET-marked.** On Linux x86-64, wherever the compiler takes `-fcf-protection=full`,
-every object Isoline builds carries IBT and SHSTK in its `.note.gnu.property` (`ISOLINE_CET_MARKING`, on by
-default). The loader runs a process on a shadow stack only where every object is marked, so an unmarked
-library would silently strip a consumer's shadow stack. A consumer that links unmarked objects loses
-nothing it had. The `install-cet-marked` test installs the package and reads every installed object's note
-with `readelf -n`.
+**The installed package is CET-marked.** On Linux x86-64, wherever the toolchain delivers it, every object
+Isoline builds carries IBT and SHSTK in its `.note.gnu.property` (`ISOLINE_CET_MARKING`, on by default). The
+loader runs a process on a shadow stack only where every object is marked, so an unmarked library would
+silently strip a consumer's shadow stack. A consumer that links unmarked objects loses nothing it had. The
+`install-cet-marked` test installs the package and reads every installed object's note with `readelf -n`.
+
+A shared library's note is the AND of all its inputs, the toolchain's own among them (`crti.o`, `crtn.o`,
+`crtbeginS.o`, libgcc). Taking `-fcf-protection=full` is therefore not enough: configure links a one-function
+shared library and reads its note. Where it comes out unmarked, marking is off, and configure says so
+(`CET marking off, unmarked by toolchain: …`, naming the inputs `-z cet-report` reports). `install-cet-marked`
+is then a skip with the same reason, and `ISOLINE_SHADOW_STACK` refuses to configure. Debian's glibc ships
+`crti.o` and `crtn.o` without the note, so the `gcc:15.2.0` image behind the GCC modules lane is such a
+toolchain. The `cet-note-reader` test holds the note reader to a library compiled `-fcf-protection=none`,
+which it must name unmarked.
 
 A build with `ISOLINE_SHADOW_STACK` (the `clang-cet` preset: `-fcf-protection=full`, an unmarked
 input refused at link; `/CETCOMPAT` on Windows) registers two ctests:
