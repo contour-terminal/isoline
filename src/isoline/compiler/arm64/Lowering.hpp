@@ -321,9 +321,10 @@ void callStubWith(IAssembler& assembler, RuntimeStub stub, GeneralRegister opera
     return LocalLabel { std::to_underlying(label) };
 }
 
-/// The blocks @p function's jump tables enter: each Switch's fallback and targets, Switch by Switch, a block
-/// as often as a table names it. The one reading of a Switch's operands both the lowering (which pads them)
-/// and Arm64Target::encode() (which verifies the pads) share.
+/// The blocks @p function's jump tables enter: each Switch's fallback and targets, each block once, in
+/// BlockId order however often the tables name it, so that the list is bounded by the blocks, not the labels.
+/// The one reading of a Switch's operands both the lowering (which pads them) and Arm64Target::encode()
+/// (which verifies the pads) share.
 /// @param function The function.
 /// @param memory What the list is kept in.
 /// @return The blocks.
@@ -333,18 +334,17 @@ void callStubWith(IAssembler& assembler, RuntimeStub stub, GeneralRegister opera
 /// Emits what @p row places at @p site (placementOf()): nothing where it places nothing.
 void placeHardening(IAssembler& assembler, OsHardeningRow const& row, HardeningSite site);
 
-/// Emits @p function, allocated, with @p frame, hardened as @p hardening asks: the prologue, the body in
-/// @p order, the out-of-line paths, every branch in its form of @p layout (emitFunctionWith()). What both
-/// the encoder and Arm64Target's code-limit check run.
+/// Emits @p function, allocated, through @p lowering: the prologue, the body in @p order, the out-of-line
+/// paths, every branch in its form of @p layout (emitFunctionWith()). What both the encoder and
+/// Arm64Target's code-limit check run, with the lowering the layout's passes ran: its prologue starts it
+/// afresh, so no emission copies its per-block state.
 /// @return Where the body lies: its bytes are what layoutBranches() sized as codeBytes.
 BodyExtent emitFunction(machine::MachineFunction const& function,
-                        machine::FrameLayout const& frame,
-                        machine::ModuleLabels const& labels,
-                        OsHardeningRow const& hardening,
                         machine::BlockOrder const& order,
                         BranchLayout const& layout,
                         IAssembler& assembler,
-                        std::pmr::memory_resource& memory);
+                        std::pmr::memory_resource& memory,
+                        FunctionLowering& lowering);
 
 // --- Selection-time sequences (P6 Task 10)
 // ---------------------------------------------------------------------------------------------------

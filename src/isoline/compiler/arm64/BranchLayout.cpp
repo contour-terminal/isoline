@@ -47,12 +47,15 @@ namespace
     class PassObserver final: public IBodyObserver
     {
       public:
-        PassObserver(uint32_t blockCount, std::pmr::memory_resource& memory):
+        /// An observer for @p blockCount blocks, room made for @p branchCount relaxable branches: the most a
+        /// pass observes, so that the first pass grows nothing.
+        PassObserver(uint32_t blockCount, uint32_t branchCount, std::pmr::memory_resource& memory):
             blockOffsets(blockCount, uint64_t { 0 }, &memory),
             branches(&memory),
             farBranches(&memory),
             labelOffsets(&memory)
         {
+            branches.reserve(branchCount);
         }
 
         void blockAt(machine::BlockId block, uint64_t offset) override
@@ -123,6 +126,21 @@ namespace
             return false;
         form = BranchForm::Relaxed;
         return true;
+    }
+
+    /// Whether instruction @p index of @p function is a relaxable branch.
+    bool isRelaxable(machine::MachineFunction const& function, uint32_t index)
+    {
+        auto const mnemonic = mnemonicOf(function.instruction(index).opcode);
+        return mnemonic && relaxationOf(*mnemonic).has_value();
+    }
+
+    /// How many of @p function's instructions are relaxable branches.
+    uint32_t relaxableBranchCountOf(machine::MachineFunction const& function)
+    {
+        return static_cast<uint32_t>(
+            std::ranges::count_if(std::views::iota(uint32_t { 0 }, function.instructionCount()),
+                                  [&](uint32_t index) { return isRelaxable(function, index); }));
     }
 
     /// Whether @p function has a relaxable b.al or b.nv. Requires that every b.cond's condition is an
@@ -198,7 +216,7 @@ std::expected<BranchLayout, CompileError> layoutBranches(machine::MachineFunctio
     auto forms = std::pmr::vector<BranchForm>(function.instructionCount(), BranchForm::Short, &memory);
     auto farForms = std::pmr::vector<BranchForm> { &memory };
     // One observer for every pass: each clears it, so the passes share one set of scratch.
-    auto observer = PassObserver { function.blockCount(), memory };
+    auto observer = PassObserver { function.blockCount(), relaxableBranchCountOf(function), memory };
     for (auto const pass: std::views::iota(uint8_t { 1 }, uint8_t { MaximumRelaxationPasses + 1 }))
     {
         auto const extent = sizeFunction(function, order, forms, farForms, observer, memory, poll, lowering);
@@ -227,8 +245,7 @@ std::expected<BranchLayout, CompileError> layoutBranches(machine::MachineFunctio
     // No fixed point within the cap: every relaxable branch relaxed reaches (b's ±128 MiB covers the
     // module, ITarget::codeLimit()). Sizing that is one pass more.
     for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
-        if (auto const mnemonic = mnemonicOf(function.instruction(index).opcode);
-            mnemonic && relaxationOf(*mnemonic).has_value())
+        if (isRelaxable(function, index))
             forms[index] = BranchForm::Relaxed;
     std::ranges::fill(farForms, BranchForm::Relaxed);
     return sizeFunction(function, order, forms, farForms, observer, memory, poll, lowering)

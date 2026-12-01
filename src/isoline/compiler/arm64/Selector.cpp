@@ -2148,6 +2148,7 @@ namespace
             case EmitterKind::Switch: {
                 auto const labels = edgesOf(index);
                 auto switchOperands = std::pmr::vector<MachineOperand> { &_memory };
+                switchOperands.reserve(labels.size() + 3);
                 switchOperands.push_back(use(operands[0]));
                 switchOperands.push_back(immediate(static_cast<int64_t>(labels.size() - 1)));
                 switchOperands.push_back(immediate(std::to_underlying(_context.config.spectre)));

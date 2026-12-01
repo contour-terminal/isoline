@@ -1356,6 +1356,46 @@ bool registerWeightClassCases(std::index_sequence<Index...> /*rows*/) noexcept
         std::make_index_sequence<isoline::compiler::CompileWeights.size()> {});
 } // namespace
 
+TEST_CASE("Arm64Hostile.brTableLabelsStayWithinTheirWeight")
+{
+    // wasm3's br_table.0.wasm function 15, sized: one br_table naming two blocks over and over. Its arm64
+    // compile allocates from the function's arena alone, which is sized alike with every standard library, so
+    // its labels cost what the weight column says on each: the labels the larger table adds take no more than
+    // the label's weight each, and each function stays within its reservation. Over a std::pmr pool, libc++
+    // took 2.9 times the reservation (16 blocks a chunk: 8 MiB for a 512 KiB list of the table's targets).
+    using isoline::compiler::CompileWeightClass;
+    constexpr auto Column = static_cast<std::size_t>(Architecture::Arm64);
+    constexpr auto Counts = std::to_array({ 1'000, 16'384 });
+    auto allocations = std::array<uint64_t, Counts.size()> {};
+    for (auto const [index, count]: core::views::enumerate(Counts))
+    {
+        auto const piece = wideSwitch(count);
+        auto const module = moduleOf(WeightProbe { .weightClass = CompileWeightClass::SwitchLabel,
+                                                   .name = "one wide br_table",
+                                                   .piece = piece,
+                                                   .repetitions = 1 });
+        auto arena = MeasuringArena { LargeBudget };
+        auto const compiled =
+            compileOn(*module,
+                      uncapped(hostileConfigFor(Architecture::Arm64, ExecutionMode::Production, {})),
+                      arena,
+                      CompileCancellation {});
+        REQUIRE(compiled.has_value());
+        auto const& window = arena.windows().front();
+        allocations[static_cast<std::size_t>(index)] = window.peak - window.baseline;
+        auto const reservation = compileReservationOf(module->module().code.front(), Architecture::Arm64);
+        INFO(count << " labels: " << allocations[static_cast<std::size_t>(index)] << " bytes allocated, "
+                   << reservation << " reserved");
+        CHECK(allocations[static_cast<std::size_t>(index)] <= reservation);
+    }
+    auto const added = static_cast<uint64_t>(Counts[1] - Counts[0]);
+    auto const perLabel = (allocations[1] > allocations[0] ? allocations[1] - allocations[0] : 0) / added;
+    auto const weight =
+        isoline::compiler::CompileWeights[static_cast<std::size_t>(CompileWeightClass::SwitchLabel)];
+    INFO(perLabel << " bytes per added label, weight " << weight.bytesPerUnit[Column]);
+    CHECK(perLabel <= weight.bytesPerUnit[Column]);
+}
+
 TEST_CASE("Hostile.compilesLargeOrdinaryFunctionsUnderTheDefaultBudget", "[.hostile]")
 {
     // Task 18's acceptance under the default LoadLimits::maxCompileBytes and CompileLimits: a function of
