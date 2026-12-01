@@ -250,6 +250,7 @@ ISOLINE_ENUM_TABLE(compiler::machine::ArchitectureTable, compiler::machine::Last
 ISOLINE_ENUM_TABLE(compiler::machine::ShadowStackTable, compiler::machine::LastArchitecture, compiler::machine::ShadowStackRow::architecture)
 ISOLINE_LAST_ENUMERATOR(compiler::machine::LastShadowStackKind, "a column of ShadowStackTable; no table is indexed by it")
 ISOLINE_ENUM_TABLE(platform::ShadowStackRequirementTable, platform::LastShadowStackRequirement, platform::ShadowStackRequirementRow::requirement)
+ISOLINE_ENUM_TABLE(platform::ShadowStackEvidenceTable, platform::LastShadowStackEvidence, platform::ShadowStackEvidenceRow::evidence)
 ISOLINE_LAST_ENUMERATOR(platform::LastShadowStackEnforcement, "no table is indexed by it: the two answers IShadowStackStatus::enforcement() gives")
 ISOLINE_ENUM_TABLE(compiler::machine::FoldRuleTable, compiler::LastFaultMode, compiler::machine::FoldRuleRow::faultMode)
 ISOLINE_ENUM_TABLE(compiler::intermediate::StrategyGuardTable, runtime::LastBoundsStrategy, compiler::intermediate::StrategyGuardRow::strategy)

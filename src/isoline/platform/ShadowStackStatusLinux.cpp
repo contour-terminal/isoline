@@ -1,24 +1,37 @@
 // SPDX-License-Identifier: Apache-2.0
-// Linux x86-64's row of the shadow-stack status: the processor's CET_SS bit (CPUID), the kernel's
-// arch_prctl(ARCH_SHSTK_STATUS) (Linux 6.6 and later, Documentation/arch/x86/shstk.rst), and the C library's
-// version, since glibc enables the shadow stack at startup, from 2.39 on, when the binary and every object it
-// loads are marked for it and the tunable glibc.cpu.hwcaps=SHSTK asks it to (glibc leaves CET inactive by
-// default since 2.39; glibc.cpu.x86_shstk=on alone does not enable it). Each is probed once.
+// Linux x86-64's row of the shadow-stack status, each observation probed once: the processor's CET_SS bit
+// (CPUID); the kernel's arch_prctl(ARCH_SHSTK_STATUS) (Linux 6.6 and later,
+// Documentation/arch/x86/shstk.rst), which answers on every kernel built for shadow stacks, and
+// /proc/cpuinfo's user_shstk, which says it turned them on for this processor (absent where XSAVES lacks
+// CET_U, as in some VMs, or under nousershstk); and the C library: glibc enables the shadow stack at startup,
+// from 2.39 on, when the binary and every object it loads are marked for it and the tunable
+// glibc.cpu.hwcaps=SHSTK asks it to (glibc leaves CET inactive by default since 2.39; glibc.cpu.x86_shstk=on
+// alone does not enable it), and only a glibc built with
+// --enable-cet, whose libc and dynamic loader are themselves marked, does so.
+#include <sys/auxv.h>
 #include <sys/syscall.h>
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <optional>
+#include <span>
+#include <string>
 #include <string_view>
 #include <system_error>
 #include <utility>
 
 #include <cpuid.h>
+#include <elf.h>
+#include <link.h>
 #include <unistd.h>
 
+#include <gnu/libc-version.h>
 #include <isoline/platform/HardwareCapabilities.hpp>
 #include <isoline/platform/Platform.hpp>
 #include <isoline/platform/ShadowStackStatus.hpp>
@@ -96,39 +109,92 @@ namespace
                                                                           : CapabilityState::Unsupported;
     }
 
-    /// Linux x86-64's answers, probed at construction.
-    class LinuxShadowStackStatus final: public IShadowStackStatus
+    /// The program header type of a GNU property note's segment (PT_GNU_PROPERTY), spelled here because older
+    /// headers lack it.
+    constexpr auto ProgramHeaderGnuProperty = uint32_t { 0x6474'e553 };
+
+    /// Whether the kernel turned shadow stacks on for user space: /proc/cpuinfo's user_shstk.
+    [[nodiscard]] CapabilityState kernelFeature()
     {
-      public:
-        LinuxShadowStackStatus() noexcept:
-            _features { kernelFeatures() },
-            _supported { processorSupport(),
-                         _features.has_value() ? CapabilityState::Supported : CapabilityState::Unsupported,
-                         librarySupport() }
-        {
-        }
+        auto stream = std::ifstream { "/proc/cpuinfo" };
+        auto const text =
+            std::string { std::istreambuf_iterator<char> { stream }, std::istreambuf_iterator<char> {} };
+        return cpuInfoListsFlag(text, "user_shstk") ? CapabilityState::Supported
+                                                    : CapabilityState::Unsupported;
+    }
 
-        [[nodiscard]] CapabilityState supports(ShadowStackRequirement requirement) const noexcept override
-        {
-            return _supported[std::to_underlying(requirement)];
-        }
-
-        [[nodiscard]] ShadowStackEnforcement enforcement() const noexcept override
-        {
-            return (_features.value_or(0) & ArchShadowStackEnabled) != 0 ? ShadowStackEnforcement::Enforced
-                                                                         : ShadowStackEnforcement::Off;
-        }
-
-      private:
-        std::optional<uint64_t> _features; ///< ARCH_SHSTK_STATUS's features; none without the query.
-        /// Each requirement's state, by ShadowStackRequirement: the processor's, the kernel's, the library's.
-        std::array<CapabilityState, ShadowStackRequirementTable.size()> _supported;
+    /// A loaded object to check, by an address inside it, and what it was found marked for.
+    struct MarkedObject
+    {
+        std::uintptr_t address = 0;          ///< An address inside it.
+        std::optional<uint32_t> features {}; ///< Its x86 features; none until it is found.
     };
+
+    /// dl_iterate_phdr's callback: records the x86 features of each object (a std::array<MarkedObject, 2>)
+    /// that holds its address.
+    int recordFeatures(dl_phdr_info* info, std::size_t /*size*/, void* data) noexcept
+    {
+        auto const headers = std::span { info->dlpi_phdr, info->dlpi_phnum };
+        for (auto& object: *static_cast<std::array<MarkedObject, 2>*>(data))
+        {
+            auto const holds = std::ranges::any_of(headers, [&](ElfW(Phdr) const& header) {
+                auto const begin = info->dlpi_addr + header.p_vaddr;
+                return header.p_type == PT_LOAD && object.address >= begin
+                       && object.address - begin < header.p_memsz;
+            });
+            if (!holds)
+                continue;
+            auto marked = uint32_t { 0 };
+            for (auto const& header: headers)
+                if (header.p_type == ProgramHeaderGnuProperty || header.p_type == PT_NOTE)
+                    marked |= x86FeaturesOfNotes(
+                        std::span { reinterpret_cast<std::byte const*>(info->dlpi_addr + header.p_vaddr),
+                                    header.p_memsz },
+                        header.p_align);
+            object.features = marked;
+        }
+        return 0;
+    }
+
+    /// Whether the C library and the dynamic loader are marked for shadow stacks: a glibc built with
+    /// --enable-cet. A static program has no loader (AT_BASE 0): its own marking stands for libc's.
+    [[nodiscard]] CapabilityState libraryMarked() noexcept
+    {
+        auto const loader = static_cast<std::uintptr_t>(getauxval(AT_BASE));
+        auto const library = reinterpret_cast<std::uintptr_t>(&gnu_get_libc_version);
+        auto objects = std::array { MarkedObject { .address = library },
+                                    MarkedObject { .address = loader != 0 ? loader : library } };
+        dl_iterate_phdr(recordFeatures, &objects);
+        return std::ranges::all_of(objects,
+                                   [](MarkedObject const& object) {
+                                       return (object.features.value_or(0) & GnuPropertyX86FeatureShadowStack)
+                                              != 0;
+                                   })
+                   ? CapabilityState::Supported
+                   : CapabilityState::Unsupported;
+    }
+
+    /// Linux x86-64's observations, and this process's enforcement.
+    [[nodiscard]] std::unique_ptr<IShadowStackStatus> probe()
+    {
+        auto const features = kernelFeatures();
+        auto observations = ShadowStackObservations {};
+        observations[std::to_underlying(ShadowStackEvidence::ProcessorFeature)] = processorSupport();
+        observations[std::to_underlying(ShadowStackEvidence::KernelInterface)] =
+            features.has_value() ? CapabilityState::Supported : CapabilityState::Unsupported;
+        observations[std::to_underlying(ShadowStackEvidence::KernelFeature)] = kernelFeature();
+        observations[std::to_underlying(ShadowStackEvidence::LibraryVersion)] = librarySupport();
+        observations[std::to_underlying(ShadowStackEvidence::LibraryMarked)] = libraryMarked();
+        return std::make_unique<ObservedShadowStackStatus>(
+            observations,
+            (features.value_or(0) & ArchShadowStackEnabled) != 0 ? ShadowStackEnforcement::Enforced
+                                                                 : ShadowStackEnforcement::Off);
+    }
 } // namespace
 
 std::unique_ptr<IShadowStackStatus> makeSystemShadowStackStatus()
 {
-    return std::make_unique<LinuxShadowStackStatus>();
+    return probe();
 }
 
 } // namespace isoline::platform

@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: Apache-2.0
+// The shadow-stack probe's readers, on every platform so that their tests run everywhere: an ELF object's
+// GNU property note (the System V gABI's note layout, and the x86-64 psABI's property section), and
+// /proc/cpuinfo's flags line.
+#include <isoline/platform/ShadowStackStatus.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <optional>
+#include <ranges>
+#include <span>
+#include <string_view>
+
+namespace isoline::platform
+{
+
+namespace
+{
+    /// The note type of a GNU property note (NT_GNU_PROPERTY_TYPE_0).
+    constexpr auto NoteGnuPropertyType = uint32_t { 5 };
+
+    /// The owner name of a GNU note, its terminating NUL included.
+    constexpr auto GnuOwner = std::string_view { "GNU\0", 4 };
+
+    /// The property of the x86 features every object of a link has (GNU_PROPERTY_X86_FEATURE_1_AND).
+    constexpr auto X86Feature1And = uint32_t { 0xc000'0002 };
+
+    /// A property's alignment in a 64-bit object's property note.
+    constexpr auto PropertyAlignment = std::size_t { 8 };
+
+    /// The 32-bit word at @p offset of @p bytes, in the host's byte order (a loaded object's own); none past
+    /// the end.
+    [[nodiscard]] std::optional<uint32_t> wordAt(std::span<std::byte const> bytes,
+                                                 std::size_t offset) noexcept
+    {
+        if (offset > bytes.size() || bytes.size() - offset < sizeof(uint32_t))
+            return std::nullopt;
+        auto word = uint32_t { 0 };
+        std::memcpy(&word, bytes.data() + offset, sizeof(word));
+        return word;
+    }
+
+    /// @p bytes rounded up to a multiple of @p alignment (a power of two).
+    [[nodiscard]] constexpr std::size_t alignedUp(std::size_t bytes, std::size_t alignment) noexcept
+    {
+        return (bytes + alignment - 1) & ~(alignment - 1);
+    }
+
+    /// GNU_PROPERTY_X86_FEATURE_1_AND's bits among the properties @p descriptor holds; none if it lacks it.
+    [[nodiscard]] std::optional<uint32_t> x86FeaturesOfProperties(
+        std::span<std::byte const> descriptor) noexcept
+    {
+        auto offset = std::size_t { 0 };
+        while (offset < descriptor.size())
+        {
+            auto const type = wordAt(descriptor, offset);
+            auto const size = wordAt(descriptor, offset + 4);
+            if (!type || !size || descriptor.size() - offset - 8 < *size)
+                return std::nullopt;
+            if (*type == X86Feature1And)
+                return *size == sizeof(uint32_t) ? wordAt(descriptor, offset + 8) : std::nullopt;
+            offset += 8 + alignedUp(*size, PropertyAlignment);
+        }
+        return std::nullopt;
+    }
+} // namespace
+
+uint32_t x86FeaturesOfNotes(std::span<std::byte const> notes, std::size_t alignment) noexcept
+{
+    if (alignment != 4 && alignment != 8)
+        return 0;
+    auto offset = std::size_t { 0 };
+    while (offset < notes.size())
+    {
+        auto const nameSize = wordAt(notes, offset);
+        auto const descriptorSize = wordAt(notes, offset + 4);
+        auto const type = wordAt(notes, offset + 8);
+        if (!nameSize || !descriptorSize || !type)
+            return 0;
+        auto const name = offset + 12;
+        auto const descriptor = alignedUp(name + *nameSize, alignment);
+        if (descriptor > notes.size() || notes.size() - descriptor < *descriptorSize)
+            return 0;
+        auto const owner = notes.subspan(name, *nameSize);
+        if (*type == NoteGnuPropertyType && owner.size() == GnuOwner.size()
+            && std::memcmp(owner.data(), GnuOwner.data(), GnuOwner.size()) == 0)
+            return x86FeaturesOfProperties(notes.subspan(descriptor, *descriptorSize)).value_or(0);
+        offset = alignedUp(descriptor + *descriptorSize, alignment);
+    }
+    return 0;
+}
+
+bool cpuInfoListsFlag(std::string_view cpuInfo, std::string_view flag) noexcept
+{
+    for (auto const lineRange: std::views::split(cpuInfo, '\n'))
+    {
+        auto const line = std::string_view { lineRange.begin(), lineRange.end() };
+        auto const colon = line.find(':');
+        if (colon == std::string_view::npos)
+            continue;
+        auto key = line.substr(0, colon);
+        while (!key.empty() && (key.back() == ' ' || key.back() == '\t'))
+            key.remove_suffix(1);
+        if (key != "flags")
+            continue;
+        for (auto const wordRange: std::views::split(line.substr(colon + 1), ' '))
+            if (std::string_view { wordRange.begin(), wordRange.end() } == flag)
+                return true;
+        return false;
+    }
+    return false;
+}
+
+} // namespace isoline::platform

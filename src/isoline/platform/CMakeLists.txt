@@ -14,6 +14,7 @@ target_sources(isoline_core
         HardwareCapabilities.cpp
         InstructionCache.cpp
         JitMemory.cpp
+        ShadowStackStatus.cpp
         VirtualMemory.cpp
         ${isolinePlatformSources}
     PUBLIC FILE_SET HEADERS

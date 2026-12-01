@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-// Windows x64's row of the shadow-stack status: the processor's CET_SS bit (CPUID), and the process's user
-// shadow-stack mitigation policy (GetProcessMitigationPolicy(ProcessUserShadowStackPolicy), Windows 10 2004
-// and later), whose query answering is the kernel's support and whose EnableUserShadowStack is this process's
-// enforcement. Windows turns it on for an image linked /CETCOMPAT, in compatibility mode, where the hardware
-// and the system's policy allow it; there is no library step. Each is probed once.
+// Windows x64's row of the shadow-stack status, each observation probed once: the processor's CET_SS bit
+// (CPUID); the process's user shadow-stack mitigation policy (GetProcessMitigationPolicy(
+// ProcessUserShadowStackPolicy), Windows 10 2004 and later), whose query answering is the kernel's interface
+// and whose EnableUserShadowStack is this process's enforcement; and IsUserCetAvailableInEnvironment(
+// USER_CET_ENVIRONMENT_WIN32_PROCESS), whether the system turned user-mode CET on at all, since the policy
+// query answers on a system that never did (a processor or a VM without it, or the feature off). Windows
+// turns it on for an image linked /CETCOMPAT, in compatibility mode, where the hardware and the system's
+// policy allow it; there is no library step.
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -54,41 +57,49 @@ namespace
         return policy;
     }
 
-    /// Windows x64's answers, probed at construction.
-    class WindowsShadowStackStatus final: public IShadowStackStatus
+    /// IsUserCetAvailableInEnvironment's environment of a Win32 process (USER_CET_ENVIRONMENT_WIN32_PROCESS),
+    /// spelled here because older SDKs lack it.
+    constexpr auto UserCetEnvironmentWin32Process = DWORD { 0 };
+
+    /// IsUserCetAvailableInEnvironment's signature (sysinfoapi.h; Windows 10 2004 and later).
+    using IsUserCetAvailableFunction = BOOL(WINAPI*)(DWORD);
+
+    /// Whether the system turned user-mode CET on for Win32 processes: IsUserCetAvailableInEnvironment,
+    /// resolved at run time, since an older system or wine lacks it (an import would keep the binary from
+    /// loading there), which counts as off.
+    [[nodiscard]] CapabilityState kernelFeature() noexcept
     {
-      public:
-        WindowsShadowStackStatus() noexcept:
-            _policy { userShadowStackPolicy() },
-            _supported { processorSupport(),
-                         _policy.has_value() ? CapabilityState::Supported : CapabilityState::Unsupported,
-                         CapabilityState::Supported }
-        {
-        }
+        auto* const module = GetModuleHandleW(L"kernel32.dll");
+        auto const procedure =
+            module != nullptr ? GetProcAddress(module, "IsUserCetAvailableInEnvironment") : nullptr;
+        if (procedure == nullptr)
+            return CapabilityState::Unsupported;
+        auto const isAvailable =
+            reinterpret_cast<IsUserCetAvailableFunction>(reinterpret_cast<void (*)()>(procedure));
+        return isAvailable(UserCetEnvironmentWin32Process) != FALSE ? CapabilityState::Supported
+                                                                    : CapabilityState::Unsupported;
+    }
 
-        [[nodiscard]] CapabilityState supports(ShadowStackRequirement requirement) const noexcept override
-        {
-            return _supported[std::to_underlying(requirement)];
-        }
-
-        [[nodiscard]] ShadowStackEnforcement enforcement() const noexcept override
-        {
-            return _policy.has_value() && _policy->EnableUserShadowStack != 0
-                       ? ShadowStackEnforcement::Enforced
-                       : ShadowStackEnforcement::Off;
-        }
-
-      private:
-        std::optional<PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY> _policy; ///< The policy; none unanswered.
-        /// Each requirement's state, by ShadowStackRequirement: the processor's, the kernel's, the library's
-        /// (Windows has no library step: met).
-        std::array<CapabilityState, ShadowStackRequirementTable.size()> _supported;
-    };
+    /// Windows x64's observations, and this process's enforcement.
+    [[nodiscard]] std::unique_ptr<IShadowStackStatus> probe()
+    {
+        auto const policy = userShadowStackPolicy();
+        auto observations = ShadowStackObservations {};
+        observations.fill(CapabilityState::Supported); // no library step
+        observations[std::to_underlying(ShadowStackEvidence::ProcessorFeature)] = processorSupport();
+        observations[std::to_underlying(ShadowStackEvidence::KernelInterface)] =
+            policy.has_value() ? CapabilityState::Supported : CapabilityState::Unsupported;
+        observations[std::to_underlying(ShadowStackEvidence::KernelFeature)] = kernelFeature();
+        return std::make_unique<ObservedShadowStackStatus>(
+            observations,
+            policy.has_value() && policy->EnableUserShadowStack != 0 ? ShadowStackEnforcement::Enforced
+                                                                     : ShadowStackEnforcement::Off);
+    }
 } // namespace
 
 std::unique_ptr<IShadowStackStatus> makeSystemShadowStackStatus()
 {
-    return std::make_unique<WindowsShadowStackStatus>();
+    return probe();
 }
 
 } // namespace isoline::platform

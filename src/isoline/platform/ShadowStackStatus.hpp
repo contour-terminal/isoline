@@ -6,11 +6,13 @@
 // cases). Generated code is correct either way: the trampoline saves the shadow-stack pointer, which reads 0
 // where there is none, and the trap exit unwinds only a non-zero one (compiler/machine/ShadowStack.hpp).
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <span>
 #include <string_view>
 #include <utility>
 
@@ -23,10 +25,9 @@ namespace isoline::platform
 enum class ShadowStackRequirement : uint8_t
 {
     Processor, ///< The processor implements shadow stacks (x86-64: CET_SS, CPUID.(EAX=7,ECX=0):ECX[7]).
-    Kernel,    ///< The kernel gives user space one: Linux answers arch_prctl(ARCH_SHSTK_STATUS); Windows
-               ///< answers GetProcessMitigationPolicy(ProcessUserShadowStackPolicy).
-    Library,   ///< The C library enables it at startup when asked (glibc 2.39 or later, the tunable
-               ///< glibc.cpu.hwcaps=SHSTK); Windows has no such step.
+    Kernel,    ///< The kernel gives user space one: built for it, and turned on for this processor.
+    Library,   ///< The C library enables it at startup when asked (glibc 2.39 or later, built with
+               ///< --enable-cet; the tunable glibc.cpu.hwcaps=SHSTK); Windows has no such step.
 };
 
 /// The last ShadowStackRequirement enumerator; it must name whichever enumerator is listed last above.
@@ -44,10 +45,11 @@ inline constexpr auto ShadowStackRequirementTable = std::to_array<ShadowStackReq
     { .requirement = ShadowStackRequirement::Processor,
       .missing = "the processor implements no shadow stack" },
     { .requirement = ShadowStackRequirement::Kernel,
-      .missing =
-          "the kernel gives user space no shadow stack (no ARCH_SHSTK_STATUS, no user shadow-stack policy)" },
+      .missing = "the kernel gives user space no shadow stack (Linux: no ARCH_SHSTK_STATUS, or no user_shstk "
+                 "in /proc/cpuinfo; Windows: no user shadow-stack policy, or user CET unavailable)" },
     { .requirement = ShadowStackRequirement::Library,
-      .missing = "the C library cannot enable a shadow stack at startup (glibc 2.39 or later is needed)" },
+      .missing = "the C library cannot enable a shadow stack at startup (glibc 2.39 or later, with libc and "
+                 "the dynamic loader marked for shadow stacks: built with --enable-cet)" },
 });
 
 static_assert(
@@ -67,6 +69,63 @@ static_assert(
 {
     return ShadowStackRequirementTable[std::to_underlying(requirement)].missing;
 }
+
+/// One thing a probe observes of the runner. Each decides part of one requirement: the interface's answer
+/// alone is not enough, since a kernel built for shadow stacks answers its query on a processor or a VM it
+/// never turns them on for, and a glibc new enough but built without CET support never enables one.
+enum class ShadowStackEvidence : uint8_t
+{
+    ProcessorFeature, ///< CPUID reports CET_SS.
+    KernelInterface,  ///< The kernel's query answers. Linux: arch_prctl(ARCH_SHSTK_STATUS), a kernel built
+                      ///< with CONFIG_X86_USER_SHADOW_STACK; Windows: GetProcessMitigationPolicy(
+                      ///< ProcessUserShadowStackPolicy).
+    KernelFeature,    ///< The kernel turned shadow stacks on for user space. Linux: /proc/cpuinfo lists
+                      ///< user_shstk, which the kernel clears where XSAVES lacks CET_U (some VMs) or under
+                      ///< nousershstk, though ARCH_SHSTK_STATUS still answers; Windows:
+                      ///< IsUserCetAvailableInEnvironment(USER_CET_ENVIRONMENT_WIN32_PROCESS).
+    LibraryVersion,   ///< The C library is glibc 2.39 or later. Windows has no library step: met.
+    LibraryMarked,    ///< The C library and the dynamic loader are marked for shadow stacks
+                      ///< (GNU_PROPERTY_X86_FEATURE_1_SHSTK in their property notes: a glibc built with
+                      ///< --enable-cet), without which glibc never enables one. Windows: met.
+};
+
+/// The last ShadowStackEvidence enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastShadowStackEvidence = ShadowStackEvidence::LibraryMarked;
+
+/// One observation, and the requirement it is part of.
+struct ShadowStackEvidenceRow
+{
+    ShadowStackEvidence evidence;       ///< The observation; equal to the row's index.
+    ShadowStackRequirement requirement; ///< The requirement it decides with the others of its rows.
+};
+
+/// The observations, at their enumerators' indexes, in their requirements' order.
+inline constexpr auto ShadowStackEvidenceTable = std::to_array<ShadowStackEvidenceRow>({
+    { .evidence = ShadowStackEvidence::ProcessorFeature, .requirement = ShadowStackRequirement::Processor },
+    { .evidence = ShadowStackEvidence::KernelInterface, .requirement = ShadowStackRequirement::Kernel },
+    { .evidence = ShadowStackEvidence::KernelFeature, .requirement = ShadowStackRequirement::Kernel },
+    { .evidence = ShadowStackEvidence::LibraryVersion, .requirement = ShadowStackRequirement::Library },
+    { .evidence = ShadowStackEvidence::LibraryMarked, .requirement = ShadowStackRequirement::Library },
+});
+
+static_assert(
+    [] {
+        auto index = std::size_t { 0 };
+        auto covered = std::array<bool, ShadowStackRequirementTable.size()> {};
+        for (auto const& row: ShadowStackEvidenceTable)
+        {
+            if (std::to_underlying(row.evidence) != index++)
+                return false;
+            covered.at(std::to_underlying(row.requirement)) = true;
+        }
+        return index == std::size_t { std::to_underlying(LastShadowStackEvidence) } + 1
+               && std::ranges::all_of(covered, [](bool isCovered) { return isCovered; });
+    }(),
+    "ShadowStackEvidenceTable holds one row per ShadowStackEvidence, at its enumerator's index, and every "
+    "ShadowStackRequirement has one");
+
+/// What a probe observed, by ShadowStackEvidence.
+using ShadowStackObservations = std::array<CapabilityState, ShadowStackEvidenceTable.size()>;
 
 /// Whether this process runs on a shadow stack.
 enum class ShadowStackEnforcement : uint8_t
@@ -124,6 +183,60 @@ class NoShadowStackStatus final: public IShadowStackStatus
         return ShadowStackEnforcement::Off;
     }
 };
+
+/// The status a probe's observations give: a requirement is met where every observation of it is, or where
+/// this process runs on a shadow stack, which proves each one whatever an observation missed (a container's
+/// masked /proc/cpuinfo).
+class ObservedShadowStackStatus final: public IShadowStackStatus
+{
+  public:
+    /// @param observations What the probe observed.
+    /// @param enforcement Whether this process runs on a shadow stack.
+    ObservedShadowStackStatus(ShadowStackObservations observations,
+                              ShadowStackEnforcement enforcement) noexcept:
+        _observations { observations }, _enforcement { enforcement }
+    {
+    }
+
+    /// @copydoc IShadowStackStatus::supports
+    [[nodiscard]] CapabilityState supports(ShadowStackRequirement requirement) const noexcept override
+    {
+        if (_enforcement == ShadowStackEnforcement::Enforced)
+            return CapabilityState::Supported;
+        for (auto const& row: ShadowStackEvidenceTable)
+            if (row.requirement == requirement
+                && _observations[std::to_underlying(row.evidence)] != CapabilityState::Supported)
+                return CapabilityState::Unsupported;
+        return CapabilityState::Supported;
+    }
+
+    /// @copydoc IShadowStackStatus::enforcement
+    [[nodiscard]] ShadowStackEnforcement enforcement() const noexcept override { return _enforcement; }
+
+  private:
+    ShadowStackObservations _observations; ///< What the probe observed.
+    ShadowStackEnforcement _enforcement;   ///< Whether this process runs on a shadow stack.
+};
+
+/// GNU_PROPERTY_X86_FEATURE_1_AND's bit of IBT (an object whose indirect branches land on endbr64).
+inline constexpr auto GnuPropertyX86FeatureIbt = uint32_t { 1 } << 0;
+
+/// GNU_PROPERTY_X86_FEATURE_1_AND's bit of SHSTK (an object that runs correctly on a shadow stack).
+inline constexpr auto GnuPropertyX86FeatureShadowStack = uint32_t { 1 } << 1;
+
+/// The x86 features an ELF object's notes mark it for: GNU_PROPERTY_X86_FEATURE_1_AND of its
+/// NT_GNU_PROPERTY_TYPE_0 note, as a PT_GNU_PROPERTY or PT_NOTE segment holds it.
+/// @param notes The segment's bytes.
+/// @param alignment The segment's alignment (its p_align: 8 for a 64-bit property note, 4 for older notes).
+/// @return The feature bits (GnuPropertyX86Feature*); 0 where no note carries the property, or a note is
+/// malformed.
+[[nodiscard]] uint32_t x86FeaturesOfNotes(std::span<std::byte const> notes, std::size_t alignment) noexcept;
+
+/// Whether the /proc/cpuinfo text @p cpuInfo lists @p flag on its first processor's flags line.
+/// @param cpuInfo The text.
+/// @param flag The flag, a whole word (user_shstk).
+/// @return Whether it is listed.
+[[nodiscard]] bool cpuInfoListsFlag(std::string_view cpuInfo, std::string_view flag) noexcept;
 
 /// The runner's and this process's shadow-stack status, by this build's platform row (the CMake-selected
 /// ShadowStackStatus{Linux,Windows,None}.cpp).
