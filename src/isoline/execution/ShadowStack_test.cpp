@@ -526,7 +526,7 @@ TEST_CASE("Lowering.landingPadsAtEveryIndirectTarget")
     }
     CHECK(std::ranges::count(mnemonics, x64::Mnemonic::NotrackJmp) == 1);
     CHECK(std::ranges::count(mnemonics, x64::Mnemonic::Jmp64R) == 0);
-    for (auto const [selector, expected]:
+    for (auto const& [selector, expected]:
          { std::pair { 0U, 10U }, std::pair { 1U, 11U }, std::pair { 3U, 13U }, std::pair { 9U, 13U } })
     {
         CAPTURE(selector);
