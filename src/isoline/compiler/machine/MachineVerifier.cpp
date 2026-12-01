@@ -20,6 +20,13 @@ namespace isoline::compiler::machine
 
 namespace
 {
+    /// Whether every virtual register is defined in one block, as the allocator's SSA form needs.
+    enum class Definitions : uint8_t
+    {
+        InOneBlock,  ///< Every one is.
+        InTwoBlocks, ///< One is defined in two blocks: the function is ill-formed.
+    };
+
     /// The refusal of a function that breaks a rule: a compiler bug.
     [[nodiscard]] std::unexpected<CompileError> broken() noexcept
     {
@@ -46,14 +53,6 @@ namespace
 
     /// What a check of the verifier comes to: kept, broken, or stopped by the poll.
     using Checked = std::expected<void, CompileError>;
-
-    /// The check's outcome when the rule is @p kept, else broken.
-    [[nodiscard]] Checked keptOr(bool kept) noexcept
-    {
-        if (kept)
-            return {};
-        return broken();
-    }
 
     /// Whether every instruction's operands keep their constraint rows.
     [[nodiscard]] Checked operandsKeepTheirRows(MachineFunction const& function,
@@ -99,10 +98,10 @@ namespace
     {
         auto definingBlock = std::pmr::vector<uint32_t>(
             function.virtualRegisterCount(), intermediate::Unnumbered, &function.memory());
-        auto isUnique = true;
+        auto definitions = Definitions::InOneBlock;
         auto const define = [&](uint32_t reg, uint32_t block) {
             if (definingBlock[reg] != intermediate::Unnumbered && definingBlock[reg] != block)
-                isUnique = false;
+                definitions = Definitions::InTwoBlocks;
             definingBlock[reg] = block;
         };
         for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
@@ -122,7 +121,9 @@ namespace
                 }
             }
         }
-        return keptOr(isUnique);
+        if (definitions == Definitions::InTwoBlocks)
+            return broken();
+        return {};
     }
     /// Whether @p target's allocator may assign @p reg.
     [[nodiscard]] bool isAllocatable(ITarget const& target, PhysicalRegister reg) noexcept

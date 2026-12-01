@@ -24,6 +24,13 @@ using intermediate::Unnumbered;
 
 namespace
 {
+    /// Whether every virtual register is defined in one block, as the allocator's SSA form needs.
+    enum class Definitions : uint8_t
+    {
+        InOneBlock,  ///< Every one is.
+        InTwoBlocks, ///< One is defined in two blocks: the function is ill-formed.
+    };
+
     /// The registers live at a point of the backward walk: a dense slot per register, and the list of the
     /// live ones, so that adding, removing and walking them are O(1) per register.
     class LiveSet
@@ -223,7 +230,7 @@ namespace
         }
 
         /// Whether a value is defined in two blocks.
-        [[nodiscard]] bool isIllFormed() const noexcept { return _isIllFormed; }
+        [[nodiscard]] bool isIllFormed() const noexcept { return _definitions == Definitions::InTwoBlocks; }
 
         /// How many values live across block boundaries.
         [[nodiscard]] uint32_t globalCount() const noexcept { return static_cast<uint32_t>(_globals.size()); }
@@ -280,7 +287,7 @@ namespace
                 };
                 auto const write = [&](uint32_t reg) {
                     if (definingBlock[reg] != Unnumbered && definingBlock[reg] != slot)
-                        _isIllFormed = true;
+                        _definitions = Definitions::InTwoBlocks;
                     definingBlock[reg] = slot;
                     if (definedHere[reg] != slot)
                     {
@@ -332,7 +339,7 @@ namespace
         std::pmr::vector<PoolRange> _kill;
         std::pmr::vector<uint32_t> _genPool;
         std::pmr::vector<uint32_t> _killPool;
-        bool _isIllFormed = false; ///< Whether a value is defined in two blocks.
+        Definitions _definitions = Definitions::InOneBlock; ///< Whether a value is defined in two blocks.
     };
 
     /// The live-in set of every laid-out block, sparse: per block the global values live into it, ascending.

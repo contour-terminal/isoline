@@ -1887,12 +1887,19 @@ namespace
         std::pmr::vector<GapMove> _moves;
     };
 
+    /// Whether the moves need the scratch slot, which the frame then reserves.
+    enum class ScratchSlot : uint8_t
+    {
+        Unused, ///< No cycle was broken through it.
+        Used,   ///< A cycle was broken through it.
+    };
+
     /// Per instruction, the moves before it: each gap's phases in order, each phase's parallel moves
     /// sequentialized through @p scratch.
     struct SequentialMoves
     {
         std::pmr::vector<std::pair<uint32_t, std::pmr::vector<Move>>> runs; ///< (instruction, its moves)
-        bool usesScratch = false; ///< Whether a cycle was broken through the scratch slot.
+        ScratchSlot scratch = ScratchSlot::Unused; ///< Whether a cycle was broken through the scratch slot.
     };
 
     /// @return The moves; or Cancelled, each move counted on @p poll.
@@ -1920,8 +1927,8 @@ namespace
                 result.runs.emplace_back(instruction, std::pmr::vector<Move> { &memory });
             for (auto const& sequential: sequentializeParallelMoves(parallel, scratch, memory))
             {
-                result.usesScratch = result.usesScratch || sequential.from.samePlace(scratch)
-                                     || sequential.to.samePlace(scratch);
+                if (sequential.from.samePlace(scratch) || sequential.to.samePlace(scratch))
+                    result.scratch = ScratchSlot::Used;
                 result.runs.back().second.push_back(sequential);
             }
             parallel.clear();
@@ -2107,7 +2114,8 @@ namespace
                 written = written.with(child.physical);
         }
         auto const spillBytes =
-            (uint64_t { placements.slotCount() } + (sequential.usesScratch ? 1 : 0)) * SlotBytes;
+            (uint64_t { placements.slotCount() } + (sequential.scratch == ScratchSlot::Used ? 1 : 0))
+            * SlotBytes;
         auto const frame = frameOf(target, written, outgoing, spillBytes);
         auto const& host = target.conventionRow(machine::hostConvention(target.description()));
         if (auto checked = machine::checkFrame(target.frameRule(), target.stackRule(), host, frameCost, frame)
