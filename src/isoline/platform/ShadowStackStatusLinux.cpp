@@ -6,18 +6,17 @@
 // CET_U, as in some VMs, or under nousershstk); and the C library: glibc enables the shadow stack at startup,
 // from 2.39 on, when the binary and every object it loads are marked for it and the tunable
 // glibc.cpu.hwcaps=SHSTK asks it to (glibc leaves CET inactive by default since 2.39; glibc.cpu.x86_shstk=on
-// alone does not enable it), and only a glibc built with
-// --enable-cet, whose libc and dynamic loader are themselves marked, does so.
+// alone does not enable it), and only a glibc built with --enable-cet, whose libc and dynamic loader are
+// themselves marked, does so.
 #include <sys/auxv.h>
 #include <sys/syscall.h>
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
-#include <fstream>
-#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
@@ -28,6 +27,7 @@
 
 #include <cpuid.h>
 #include <elf.h>
+#include <fcntl.h>
 #include <link.h>
 #include <unistd.h>
 
@@ -113,14 +113,33 @@ namespace
     /// headers lack it.
     constexpr auto ProgramHeaderGnuProperty = uint32_t { 0x6474'e553 };
 
+    /// The text of the file at @p path, read with read(2); empty where it cannot be opened. (A /proc file
+    /// reports no size, so it is read in chunks until the end.)
+    [[nodiscard]] std::string fileText(char const* path)
+    {
+        auto text = std::string {};
+        auto const descriptor = open(path, O_RDONLY | O_CLOEXEC);
+        if (descriptor < 0)
+            return text;
+        auto chunk = std::array<char, 4096> {};
+        while (true)
+        {
+            auto const count = read(descriptor, chunk.data(), chunk.size());
+            if (count < 0 && errno == EINTR)
+                continue;
+            if (count <= 0)
+                break;
+            text.append(chunk.data(), static_cast<std::size_t>(count));
+        }
+        close(descriptor);
+        return text;
+    }
+
     /// Whether the kernel turned shadow stacks on for user space: /proc/cpuinfo's user_shstk.
     [[nodiscard]] CapabilityState kernelFeature()
     {
-        auto stream = std::ifstream { "/proc/cpuinfo" };
-        auto const text =
-            std::string { std::istreambuf_iterator<char> { stream }, std::istreambuf_iterator<char> {} };
-        return cpuInfoListsFlag(text, "user_shstk") ? CapabilityState::Supported
-                                                    : CapabilityState::Unsupported;
+        return cpuInfoListsFlag(fileText("/proc/cpuinfo"), "user_shstk") ? CapabilityState::Supported
+                                                                         : CapabilityState::Unsupported;
     }
 
     /// A loaded object to check, by an address inside it, and what it was found marked for.
