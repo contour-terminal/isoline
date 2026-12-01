@@ -36,6 +36,13 @@ namespace
     using machine::RegisterOperand;
     using runtime::TrapCode;
 
+    /// Whether a jump table names a block.
+    enum class TableNaming : uint8_t
+    {
+        Unnamed, ///< No table names it.
+        Named,   ///< A table names it, once or many times.
+    };
+
     constexpr auto Scratch = FirstScratch;      ///< x16.
     constexpr auto SecondValue = SecondScratch; ///< x17.
     constexpr auto WordBytes = int64_t { 8 };   ///< A slot's bytes.
@@ -401,12 +408,19 @@ FunctionLowering::FunctionLowering(machine::MachineFunction const& function,
 std::pmr::vector<machine::BlockId> jumpTableTargetsOf(machine::MachineFunction const& function,
                                                       std::pmr::memory_resource& memory)
 {
-    auto targets = std::pmr::vector<machine::BlockId> { &memory };
-    // A switch's operands: the index, the count, the guard, then the fallback's and each target's label.
+    // Marked per block first, so that a table naming a block thousands of times lists it once: the list is
+    // bounded by the blocks, never by the labels. A switch's operands: the index, the count, the guard, then
+    // the fallback's and each target's label.
+    auto named = std::pmr::vector<TableNaming>(function.blockCount(), TableNaming::Unnamed, &memory);
     for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
         if (function.instruction(index).opcode == opcodeOf(Pseudo::Switch))
             for (auto const& target: function.operands(index).subspan(3))
-                targets.push_back(std::get<machine::LabelOperand>(target).block);
+                named[std::to_underlying(std::get<machine::LabelOperand>(target).block)] = TableNaming::Named;
+    auto targets = std::pmr::vector<machine::BlockId> { &memory };
+    targets.reserve(static_cast<std::size_t>(std::ranges::count(named, TableNaming::Named)));
+    for (auto const [block, naming]: core::views::enumerate(named))
+        if (naming == TableNaming::Named)
+            targets.push_back(machine::BlockId { static_cast<uint32_t>(block) });
     return targets;
 }
 
@@ -946,15 +960,12 @@ void FunctionLowering::finish(IAssembler& assembler)
 }
 
 BodyExtent emitFunction(machine::MachineFunction const& function,
-                        machine::FrameLayout const& frame,
-                        machine::ModuleLabels const& labels,
-                        OsHardeningRow const& hardening,
                         machine::BlockOrder const& order,
                         BranchLayout const& layout,
                         IAssembler& assembler,
-                        std::pmr::memory_resource& memory)
+                        std::pmr::memory_resource& memory,
+                        FunctionLowering& lowering)
 {
-    auto lowering = FunctionLowering { function, frame, labels, hardening, memory };
     return emitFunctionWith(
         function, order, layout.forms, layout.farForms, assembler, nullptr, memory, &lowering);
 }

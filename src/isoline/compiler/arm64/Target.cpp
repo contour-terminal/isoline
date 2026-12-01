@@ -105,9 +105,11 @@ namespace
         OsHardeningRow const& row,
         std::pmr::memory_resource& memory)
     {
+        auto const tableTargets = jumpTableTargetsOf(function, memory);
         auto targets = std::pmr::vector<std::pair<uint64_t, IndirectTarget>> { &memory };
+        targets.reserve(tableTargets.size() + 1);
         targets.emplace_back(start, IndirectTarget::FunctionEntry);
-        for (auto const block: jumpTableTargetsOf(function, memory))
+        for (auto const block: tableTargets)
         {
             auto const offset = buffer.labelOffset(blockLabels[std::to_underlying(block)]);
             Require(offset.has_value());
@@ -130,7 +132,11 @@ std::expected<void, CompileError> Arm64Target::encode(machine::MachineFunction c
 {
     auto poll = CancellationPoll { interruption };
     auto const cancelled = std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
-    auto memory = std::pmr::unsynchronized_pool_resource { &function.memory() };
+    // The function's own arena, as selection and register allocation use it: it sizes its chunks and blocks
+    // the same with every standard library (FunctionArenaSizes), which its compile weights are measured
+    // against. A std::pmr pool over it would not: libc++'s takes at least 16 blocks a chunk, 8 MiB for one
+    // 512 KiB vector.
+    auto& memory = function.memory();
     auto const graph = machine::controlFlowGraphOf(function, memory);
     auto const dominators = intermediate::DominatorTree::of(graph, memory, poll.interruption());
     if (!dominators)
@@ -150,7 +156,7 @@ std::expected<void, CompileError> Arm64Target::encode(machine::MachineFunction c
     // The whole function sized before a byte is written: past the code limit from the buffer's start, a b or
     // bl of it could not reach the trampoline or another function.
     auto sizing = SizingAssembler {};
-    std::ignore = emitFunction(function, frame, labels, hardening, *order, *layout, sizing, memory);
+    std::ignore = emitFunction(function, *order, *layout, sizing, memory, bodyLowering);
     auto const end = buffer.offset() + sizing.offset();
     if (end > codeLimit())
         return std::unexpected { CompileError {
@@ -163,7 +169,7 @@ std::expected<void, CompileError> Arm64Target::encode(machine::MachineFunction c
         blockLabels.push_back(buffer.createLabel());
     auto assembler = BufferAssembler { buffer, blockLabels, memory };
     auto const start = buffer.offset();
-    auto const body = emitFunction(function, frame, labels, hardening, *order, *layout, assembler, memory);
+    auto const body = emitFunction(function, *order, *layout, assembler, memory, bodyLowering);
     // The layout sized the function by the encoder's own expansion: the bytes must agree.
     Require(body.bytes == layout->codeBytes && buffer.offset() - start == sizing.offset());
     return verifyFunctionHardening(
