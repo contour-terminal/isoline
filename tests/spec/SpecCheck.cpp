@@ -136,10 +136,11 @@ namespace
 
     /// Which pattern heaps (ReferencePatterns) a non-null reference of one kind matches: `(ref)` any non-null
     /// reference but a function's, `(ref.extern)` an externref only. This is stricter than the reference
-    /// interpreter, whose run.ml takes `(ref)` as a wildcard (a null matches it too) and lets `(ref.extern)`
-    /// match any reference: a null, or a reference of the wrong kind, where a script asserts a non-null
-    /// reference of a kind is a defect here rather than a pass, and no script in tests/spec relies on the
-    /// looser match. P20 Task 11 settles both gaps with the GC reference kinds (D2).
+    /// interpreter, whose run.ml (assert_ref_pat) takes `(ref)` as a wildcard that excludes only function
+    /// references (a null matches it too) and lets `(ref.extern)` match any reference: a null, or a reference
+    /// of the wrong kind, where a script asserts a non-null reference of a kind is a defect here rather than
+    /// a pass, and no script in tests/spec relies on the looser match. P20 Task 11 settles both gaps with the
+    /// GC reference kinds (D2).
     struct ReferencePatternKind
     {
         runtime::RefKind kind;                           ///< The reference kind; equal to the row's index.
