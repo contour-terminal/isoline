@@ -93,6 +93,13 @@ ISOLINE_LAST_ENUMERATOR(platform::LastJitMappingUse, "a column of CodeMemoryTabl
 ISOLINE_LAST_ENUMERATOR(platform::LastJitWriteProtection, "a column of CodeMemoryTable; no table is indexed by it")
 ISOLINE_LAST_ENUMERATOR(platform::LastJitAccess, "no table is indexed by it: the two views setThreadAccess() switches between")
 ISOLINE_LAST_ENUMERATOR(platform::LastVirtualMemoryError, "no table is indexed by it: each enumerator is a refusal VirtualMemoryFailure reports")
+ISOLINE_LAST_ENUMERATOR(platform::LastLandingPadEnforcement, "a column of ProtectionTable; no table is indexed by it")
+ISOLINE_LAST_ENUMERATOR(platform::LastIndirectCallTargets, "a column of ProtectionTable; no table is indexed by it")
+ISOLINE_KEYED_TABLE(platform::ChainActionTable, "one row per (PreviousDisposition, FaultOrigin) pair, at previous × FaultOriginCount + origin")
+ISOLINE_LAST_ENUMERATOR(platform::LastPreviousDisposition, "with FaultOriginCount, sizes ChainActionTable's (disposition, origin) pairs")
+ISOLINE_ENUM_TABLE(platform::FaultSignalTable, platform::LastOperatingSystem, platform::FaultSignalRow::system)
+ISOLINE_KEYED_TABLE(platform::FaultCodeTable, "one row per (system, signal, code) a fault is classified by; a system repeats")
+ISOLINE_KEYED_TABLE(platform::SentCodeTable, "one row per system whose sent codes are a range of its own numbers; a system repeats")
 
 // isoline::runtime
 ISOLINE_ENUM_TABLE(runtime::BoundsStrategyTable, runtime::LastBoundsStrategy, runtime::BoundsStrategyRow::strategy)
@@ -235,6 +242,21 @@ ISOLINE_KEYED_TABLE(execution::CpuidFeatureTable, "one row per CpuFeature that C
 ISOLINE_ENUM_TABLE(execution::ProfilerOutputs, execution::LastProfilerOutput, execution::ProfilerOutputRow::output)
 ISOLINE_ENUM_TABLE(execution::JitDumpMachines, compiler::machine::LastArchitecture, execution::JitDumpMachine::architecture)
 ISOLINE_ENUM_TABLE(execution::ProfilerFiles, execution::LastProfilerFile, execution::ProfilerFileRow::file)
+
+// isoline::compiler and isoline::execution: the code memory's and the unwind tables' (P7).
+ISOLINE_ENUM_TABLE(compiler::UnwindOperationTable, compiler::LastUnwindOperation, compiler::UnwindOperationRow::operation)
+ISOLINE_KEYED_TABLE(compiler::UnwindTableFormatTable, "one row per (OperatingSystemAbi, Architecture) pair, at unwindTableFormatIndex()")
+ISOLINE_ENUM_TABLE(compiler::machine::ArchitectureTable, compiler::machine::LastArchitecture, compiler::machine::ArchitectureRow::architecture)
+ISOLINE_ENUM_TABLE(compiler::machine::FoldRuleTable, compiler::LastFaultMode, compiler::machine::FoldRuleRow::faultMode)
+ISOLINE_ENUM_TABLE(compiler::intermediate::StrategyGuardTable, runtime::LastBoundsStrategy, compiler::intermediate::StrategyGuardRow::strategy)
+ISOLINE_SIZED_TABLE(compiler::intermediate::StrategyFaultModeTable, runtime::LastBoundsStrategy)
+ISOLINE_ENUM_TABLE(execution::SealStepTable, platform::LastCodeMemoryKind, execution::SealStepRow::kind)
+ISOLINE_KEYED_TABLE(execution::FinalProtectionTable, "one row per (BranchTargetProtectionKind, BranchTargetEnforcement, CapabilityState), at finalProtectionIndex()")
+ISOLINE_ENUM_TABLE(execution::ControlFlowGuardSealTable, platform::LastControlFlowGuardEnforcement, execution::ControlFlowGuardSealRow::enforcement)
+ISOLINE_LAST_ENUMERATOR(execution::LastSealStep, "SealStepTable's rows list steps; no table is indexed by it")
+ISOLINE_LAST_ENUMERATOR(execution::LastBranchTargetFallback, "a column of FinalProtectionTable; no table is indexed by it")
+ISOLINE_LAST_ENUMERATOR(execution::LastBranchTargetState, "a column of FinalProtectionTable; no table is indexed by it")
+ISOLINE_LAST_ENUMERATOR(execution::LastCodeMemoryError, "sizes api/ExecutionEngines.cpp's UnavailableOfCodeMemoryError, a source-local table reflection does not reach")
 
 // Source files: tables reflection cannot reach (scripts/check-enum-tables.py checks them).
 ISOLINE_SOURCE_LOCAL_TABLE("c/detail/ErrorRows.hpp", Rows, "EnumErrorRows<Enum>'s member, one per error enumeration the C API reports; rowsAreComplete() checks each")
