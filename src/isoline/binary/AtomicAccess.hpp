@@ -287,12 +287,6 @@ inline constexpr auto AtomicSynchronizationTable = std::to_array<AtomicSynchroni
 
 namespace detail
 {
-    /// The size in bytes of an atomic access's value type, i32 or i64.
-    [[nodiscard]] constexpr uint8_t atomicValueBytes(ValueType const& value) noexcept
-    {
-        return value.kind == ValueKind::I64 ? 8 : 4;
-    }
-
     /// Whether every threads instruction has exactly one AtomicAccessTable row or is one of
     /// AtomicSynchronizationTable, which have none, and every row names a threads instruction.
     [[nodiscard]] consteval bool everyAtomicOpcodeHasOneRow() noexcept
@@ -314,12 +308,13 @@ namespace detail
     }
 
     /// Whether every row accesses 1, 2, 4 or 8 bytes of an i32 or i64, no more than its value type
-    /// holds.
+    /// holds. The value's size is spelled in the lambda, not called: MSVC (19.51) refuses an immediate call
+    /// from the lambda of a consteval function (C7595), and a constexpr helper would be emitted unexecuted.
     [[nodiscard]] consteval bool everyAtomicWidthFits() noexcept
     {
         return std::ranges::all_of(AtomicAccessTable, [](AtomicAccessRow const& row) {
             return (row.value == I32 || row.value == I64) && std::has_single_bit(row.widthBytes)
-                   && row.widthBytes <= atomicValueBytes(row.value);
+                   && row.widthBytes <= (row.value == I64 ? 8U : 4U);
         });
     }
 } // namespace detail
