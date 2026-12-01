@@ -66,6 +66,31 @@ namespace
       private:
         std::pmr::vector<uint64_t> _keys;
     };
+
+    /// The move to break a cycle at, in the cycle of pending move @p first (only cycles are left): one whose
+    /// destination and whose reader's destination are both registers, so that the save is a store and the
+    /// restore a load, not a move from one slot to another; else @p first.
+    /// @param readerOf The pending move that reads a move's destination; None if none does.
+    template <typename ReaderOf>
+    [[nodiscard]] uint32_t moveToBreak(uint32_t first,
+                                       std::span<Move const> pending,
+                                       ReaderOf const& readerOf)
+    {
+        auto const isRegister = [&](uint32_t index) {
+            return pending[index].to.kind == LocationKind::Register;
+        };
+        auto current = first;
+        for ([[maybe_unused]] auto const step: std::views::iota(std::size_t { 0 }, pending.size()))
+        {
+            auto const next = readerOf(current); // one in a cycle: every place left is read once
+            if (next != None && isRegister(current) && isRegister(next))
+                return current;
+            if (next == None || next == first)
+                break;
+            current = next;
+        }
+        return first;
+    }
 } // namespace
 
 std::pmr::vector<Move> sequentializeParallelMoves(std::span<Move const> moves,
@@ -126,12 +151,23 @@ std::pmr::vector<Move> sequentializeParallelMoves(std::span<Move const> moves,
     {
         if (ready.empty())
         {
-            // Only cycles are left (and what hangs off them is drained): save the lowest pending move's
-            // destination, and let its readers read the copy.
+            // Only cycles are left (and what hangs off them is drained): in the cycle of the lowest pending
+            // move, save one move's destination, and let its reader read the copy. Where one can, the move
+            // whose destination and whose reader's destination are both registers: the save is then a store
+            // and the restore a load, not a move from one slot to another (a push and a pop of memory
+            // operands on x86-64, an rsp change between the frame's slots and a store-to-load hop more).
             Require(scratchReaders == 0);
             while (done[cursor] != 0)
                 ++cursor;
-            auto const& broken = pending[cursor];
+            auto const chosen = moveToBreak(cursor, pending, [&](uint32_t index) {
+                auto const place = places.of(pending[index].to);
+                auto const readers = std::span { readerList }.subspan(
+                    readerBegin[place], readerBegin[place + 1] - readerBegin[place]);
+                auto const found = std::ranges::find_if(
+                    readers, [&](uint32_t reader) { return done[reader] == 0 && source[reader] == place; });
+                return found == readers.end() ? None : *found;
+            });
+            auto const& broken = pending[chosen];
             auto const saved = places.of(broken.to);
             result.push_back(Move { .from = broken.to, .to = as(scratch, broken.to.registerClass) });
             for (auto const reader: std::span { readerList }.subspan(
@@ -142,7 +178,7 @@ std::pmr::vector<Move> sequentializeParallelMoves(std::span<Move const> moves,
                     ++scratchReaders;
                 }
             readers[saved] = 0;
-            ready.push_back(cursor);
+            ready.push_back(chosen);
         }
         auto const index = ready.back();
         ready.pop_back();

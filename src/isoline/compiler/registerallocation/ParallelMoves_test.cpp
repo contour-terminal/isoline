@@ -140,6 +140,8 @@ TEST_CASE("ParallelMoves.breaksCycles")
 
     SECTION("a rotation of three registers and a slot")
     {
+        // Broken where the save is a store and the restore a load: at g2, whose reader writes g0. Broken at
+        // the lowest move instead, g1's reader would restore the scratch into slot 8, slot to slot.
         auto const moves = std::to_array({ Move { .from = general(0), .to = general(1) },
                                            Move { .from = general(1), .to = slot(8) },
                                            Move { .from = slot(8), .to = general(2) },
@@ -147,6 +149,10 @@ TEST_CASE("ParallelMoves.breaksCycles")
         auto const sequential = sequentializeParallelMoves(moves, Scratch, memory);
         CHECK(sequential.size() == 5);
         CHECK(hasTheParallelEffect(moves, sequential));
+        CHECK(std::ranges::none_of(sequential, [](Move const& move) {
+            return move.from.kind == LocationKind::Slot && move.to.kind == LocationKind::Slot;
+        }));
+        CHECK(sequential.front() == Move { .from = general(2), .to = Scratch });
     }
 
     SECTION("a chain needs no scratch, and runs from its end")
