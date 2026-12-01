@@ -2135,22 +2135,42 @@ void copyMemory(FunctionEmitter& emitter, uint32_t instruction)
     assembler.emit(Mnemonic::Cmp8MI, { at(scratch), immediate(0) });
     assembler.jumpTo(slow, ConditionCode::NotEqual);
     // Both ranges, each end below 2^33: offsets and count are zero-extended I32s.
-    // A copy within one memory reads its one view for both ranges and both bases.
+    // A copy within one memory reads its one view for both ranges and both bases, and checks the further
+    // end only: the larger of the two, taken from registers alone, so that under the Spectre guard one cmova
+    // (not two in a row) stands between the bound's load and the count the copy reads.
     auto const isWithinOne = sourceMemory == destinationMemory;
     loadMemoryView(assembler, destinationMemory, destinationView);
     if (!isWithinOne)
         loadMemoryView(assembler, sourceMemory, sourceView);
     auto const fromView = isWithinOne ? destinationView : sourceView;
-    for (auto const& [offset, view]:
-         { std::pair { CopyDestination, destinationView }, std::pair { CopySource, fromView } })
-    {
-        assembler.emit(Mnemonic::Lea64RM, { gpr(scratch), sumOf(offset, CopyCount) });
+    auto const endOf = [&](Gpr end, Gpr offset) {
+        assembler.emit(Mnemonic::Lea64RM, { gpr(end), sumOf(offset, CopyCount) });
+    };
+    // The end in scratch against view's bytes: past them, the slow path; under the guard, the count 0.
+    auto const checkEnd = [&](Gpr view) {
         assembler.emit(Mnemonic::Cmp64RM, { gpr(scratch), at(view, offsetOf(MemoryViewField::Bytes)) });
         assembler.jumpTo(slow, ConditionCode::Above);
         if (spectre == SpectreGuard::Enabled)
             assembler.emit(Mnemonic::Cmovcc64RM,
                            { conditionOperand(ConditionCode::Above), gpr(CopyCount), operands[2] });
+    };
+    if (isWithinOne)
+    {
+        // The source's view register is free: the one view is the destination's.
+        endOf(scratch, CopyDestination);
+        endOf(sourceView, CopySource);
+        assembler.emit(Mnemonic::Cmp64RR, { gpr(scratch), gpr(sourceView) });
+        assembler.emit(Mnemonic::Cmovcc64RR,
+                       { conditionOperand(ConditionCode::Below), gpr(scratch), gpr(sourceView) });
+        checkEnd(destinationView);
     }
+    else
+        for (auto const& [offset, view]:
+             { std::pair { CopyDestination, destinationView }, std::pair { CopySource, sourceView } })
+        {
+            endOf(scratch, offset);
+            checkEnd(view);
+        }
     // The granule's step, last: a countdown of 0 borrows, and the out-of-line path undoes the borrow.
     chargeStoredCountdown(assembler, exhausted);
     // copyBytes(destination base + destination, source base + source, count), in the host's argument order.

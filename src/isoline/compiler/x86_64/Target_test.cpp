@@ -363,8 +363,9 @@ TEST_CASE("Target.constraintTablesRebuildAtRuntime")
 
 TEST_CASE("Target.copiesClampFromTheFunctionsZero")
 {
-    // memory.copy's inline range checks clamp the count under the Spectre guard from the function's constant
-    // 0, rip-relative, as every other clamp does: two cmova, one per range, that read past the code.
+    // memory.copy's inline range check clamps the count under the Spectre guard from the function's constant
+    // 0, rip-relative, as every other clamp does: within one memory, one cmova, on the further end of the
+    // two ranges, that reads past the code.
     auto const decoded = decodedOf(oneFunctionOf({ 0x20,
                                                    0x00, // p
                                                    0x41,
@@ -392,5 +393,5 @@ TEST_CASE("Target.copiesClampFromTheFunctionsZero")
         CHECK(entry.target() >= codeEnd);
         ++clamps;
     }
-    CHECK(clamps == 2);
+    CHECK(clamps == 1);
 }
