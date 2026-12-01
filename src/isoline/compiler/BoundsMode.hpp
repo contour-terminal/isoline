@@ -22,4 +22,7 @@ enum class FaultMode : uint8_t
     MayFault,    ///< An address past the end lands in the guard and faults there.
 };
 
+/// The last FaultMode enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastFaultMode = FaultMode::MayFault;
+
 } // namespace isoline::compiler
