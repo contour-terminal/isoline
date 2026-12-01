@@ -240,12 +240,10 @@ void X64Target::emitEntryTrampoline(machine::CodeBuffer& buffer, machine::CodeLa
         assembler.emit(Mnemonic::Push64R, { gpr(reg) });
         buffer.recordUnwind(UnwindOperation::PushNonvolatile, std::to_underlying(reg), 0);
     }
-    if (floatArea != 0)
-    {
-        assembler.emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(floatArea) });
-        buffer.recordUnwind(
-            x86AllocationOf(static_cast<uint64_t>(floatArea)), 0, static_cast<uint32_t>(floatArea));
-    }
+    // Never empty: it holds the shadow-stack slot at least.
+    assembler.emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(floatArea) });
+    buffer.recordUnwind(
+        x86AllocationOf(static_cast<uint64_t>(floatArea)), 0, static_cast<uint32_t>(floatArea));
     assembler.emit(Mnemonic::Lea64RM, { gpr(Gpr::Rbp), at(Gpr::Rsp, pushed + floatArea) });
     buffer.recordUnwind(UnwindOperation::SetFramePointer,
                         std::to_underlying(Gpr::Rbp),
