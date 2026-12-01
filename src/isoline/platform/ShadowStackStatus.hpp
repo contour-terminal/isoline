@@ -252,6 +252,13 @@ inline constexpr auto GnuPropertyX86FeatureShadowStack = uint32_t { 1 } << 1;
 /// @return The version; none for another C library's text, or a malformed one.
 [[nodiscard]] std::optional<std::pair<int, int>> glibcVersionOf(std::string_view version) noexcept;
 
+/// Whether @p path, a loaded object's name as dl_iterate_phdr reports it, is the C library's: its file name
+/// is glibc's soname, libc.so.<version>. What finds libc's object by name, since the address of one of its
+/// functions is, in a non-PIE executable, the executable's own PLT entry.
+/// @param path The object's path (dl_phdr_info::dlpi_name); empty for the main program.
+/// @return Whether it is.
+[[nodiscard]] bool isCLibraryObject(std::string_view path) noexcept;
+
 /// Whether the /proc/cpuinfo text @p cpuInfo lists @p flag on its first processor's flags line.
 /// @param cpuInfo The text.
 /// @param flag The flag, a whole word (user_shstk).

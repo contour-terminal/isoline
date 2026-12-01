@@ -29,7 +29,6 @@
 #include <link.h>
 #include <unistd.h>
 
-#include <gnu/libc-version.h>
 #include <isoline/platform/HardwareCapabilities.hpp>
 #include <isoline/platform/Platform.hpp>
 #include <isoline/platform/ShadowStackStatus.hpp>
@@ -128,26 +127,46 @@ namespace
                                                                          : CapabilityState::Unsupported;
     }
 
-    /// A loaded object to check, by an address inside it, and what it was found marked for.
-    struct MarkedObject
+    /// How a loaded object to check is found.
+    enum class ObjectMatch : uint8_t
     {
-        std::uintptr_t address = 0;          ///< An address inside it.
-        std::optional<uint32_t> features {}; ///< Its x86 features; none until it is found.
+        Address,  ///< The object holding an address.
+        CLibrary, ///< The C library, by its soname (isCLibraryObject()).
     };
 
-    /// dl_iterate_phdr's callback: records the x86 features of each object (a std::array<MarkedObject, 2>)
-    /// that holds its address.
+    /// A loaded object to check, and what it was found marked for.
+    struct MarkedObject
+    {
+        ObjectMatch match = ObjectMatch::Address; ///< How it is found.
+        std::uintptr_t address = 0;               ///< An address inside it, for ObjectMatch::Address.
+        std::optional<uint32_t> features {};      ///< Its x86 features; none until it is found.
+    };
+
+    /// Whether @p info is @p object's loaded object.
+    [[nodiscard]] bool isObjectOf(dl_phdr_info const& info, MarkedObject const& object) noexcept
+    {
+        switch (object.match)
+        {
+            case ObjectMatch::CLibrary:
+                return isCLibraryObject(info.dlpi_name != nullptr ? info.dlpi_name : "");
+            case ObjectMatch::Address: break;
+        }
+        return std::ranges::any_of(std::span { info.dlpi_phdr, info.dlpi_phnum },
+                                   [&](ElfW(Phdr) const& header) {
+                                       auto const begin = info.dlpi_addr + header.p_vaddr;
+                                       return header.p_type == PT_LOAD && object.address >= begin
+                                              && object.address - begin < header.p_memsz;
+                                   });
+    }
+
+    /// dl_iterate_phdr's callback: records the x86 features of each object (a std::array<MarkedObject, 2>) it
+    /// visits.
     int recordFeatures(dl_phdr_info* info, std::size_t /*size*/, void* data) noexcept
     {
         auto const headers = std::span { info->dlpi_phdr, info->dlpi_phnum };
         for (auto& object: *static_cast<std::array<MarkedObject, 2>*>(data))
         {
-            auto const holds = std::ranges::any_of(headers, [&](ElfW(Phdr) const& header) {
-                auto const begin = info->dlpi_addr + header.p_vaddr;
-                return header.p_type == PT_LOAD && object.address >= begin
-                       && object.address - begin < header.p_memsz;
-            });
-            if (!holds)
+            if (!isObjectOf(*info, object))
                 continue;
             auto marked = uint32_t { 0 };
             for (auto const& header: headers)
@@ -162,13 +181,17 @@ namespace
     }
 
     /// Whether the C library and the dynamic loader are marked for shadow stacks: a glibc built with
-    /// --enable-cet. A static program has no loader (AT_BASE 0): its own marking stands for libc's.
+    /// --enable-cet. The C library is found by its soname, not by the address of one of its functions, which
+    /// in a non-PIE executable is the executable's PLT entry. A static program has no loader (AT_BASE 0) and
+    /// no libc.so: its own marking, the object holding this function, stands for both.
     [[nodiscard]] CapabilityState libraryMarked() noexcept
     {
         auto const loader = static_cast<std::uintptr_t>(getauxval(AT_BASE));
-        auto const library = reinterpret_cast<std::uintptr_t>(&gnu_get_libc_version);
-        auto objects = std::array { MarkedObject { .address = library },
-                                    MarkedObject { .address = loader != 0 ? loader : library } };
+        auto const self = reinterpret_cast<std::uintptr_t>(&libraryMarked);
+        auto objects =
+            loader != 0 ? std::array { MarkedObject { .match = ObjectMatch::CLibrary },
+                                       MarkedObject { .address = loader } }
+                        : std::array { MarkedObject { .address = self }, MarkedObject { .address = self } };
         dl_iterate_phdr(recordFeatures, &objects);
         return std::ranges::all_of(objects,
                                    [](MarkedObject const& object) {

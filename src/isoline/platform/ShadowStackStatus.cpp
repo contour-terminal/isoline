@@ -110,6 +110,14 @@ std::optional<std::pair<int, int>> glibcVersionOf(std::string_view version) noex
     return std::pair { major, minor };
 }
 
+bool isCLibraryObject(std::string_view path) noexcept
+{
+    constexpr auto Soname = std::string_view { "libc.so." };
+    auto const slash = path.rfind('/');
+    auto const name = slash == std::string_view::npos ? path : path.substr(slash + 1);
+    return name.starts_with(Soname) && name.size() > Soname.size();
+}
+
 bool cpuInfoListsFlag(std::string_view cpuInfo, std::string_view flag) noexcept
 {
     for (auto const lineRange: std::views::split(cpuInfo, '\n'))

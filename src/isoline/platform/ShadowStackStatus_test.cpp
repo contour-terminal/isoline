@@ -324,6 +324,32 @@ TEST_CASE("ShadowStackStatus.readsTheGlibcVersion")
     }
 }
 
+TEST_CASE("ShadowStackStatus.findsTheCLibraryByItsSoname")
+{
+    // The C library's object as dl_iterate_phdr names it, by its soname, wherever it was loaded from; the
+    // main program (an empty name), another library and a name merely starting with libc are not it.
+    using isoline::platform::isCLibraryObject;
+    for (auto const path: { std::string_view { "/lib64/libc.so.6" },
+                            std::string_view { "/usr/lib/x86_64-linux-gnu/libc.so.6" },
+                            std::string_view { "libc.so.6" },
+                            std::string_view { "/opt/glibc-2.43/lib/libc.so.7" } })
+    {
+        CAPTURE(path);
+        CHECK(isCLibraryObject(path));
+    }
+    for (auto const path: { std::string_view {},
+                            std::string_view { "/lib64/libcrypt.so.2" },
+                            std::string_view { "/lib64/libc.so" },
+                            std::string_view { "/lib64/libc.so." },
+                            std::string_view { "/lib64/ld-linux-x86-64.so.2" },
+                            std::string_view { "/usr/lib/libc.so.6/libm.so.6" },
+                            std::string_view { "/lib64/mylibc.so.6" } })
+    {
+        CAPTURE(path);
+        CHECK_FALSE(isCLibraryObject(path));
+    }
+}
+
 TEST_CASE("ShadowStackStatus.readsCpuInfoFlags")
 {
     using isoline::platform::cpuInfoListsFlag;
