@@ -1,9 +1,10 @@
 #!/usr/bin/env -S python3 -I
 # SPDX-License-Identifier: Apache-2.0
-"""Times Isoline's interpreter against Contour's WAMR, and reports it (docs/performance.md).
+"""Times Isoline's engines against Contour's WAMR and Wasmtime, and reports it (docs/performance.md).
 
-The runners are a table (RUNNERS): every Isoline engine and dispatch through isoline-benchmark, Contour's
-WAMR, its classic interpreter and WAMR's defaults through isoline-benchmark-wamr, and the pinned Wasmtime.
+The runners are a table (RUNNERS): every Isoline engine and dispatch through isoline-benchmark (the compiled
+engine given the host CPU's features), Contour's WAMR, its classic interpreter and WAMR's defaults through
+isoline-benchmark-wamr, and the pinned Wasmtime.
 Each runs a guest of benchmarks/guests (pinned in benchmarks/guests.lock) as a whole process, timed by this script's own monotonic
 clock around it: at n = N and at n = 0 iterations, in alternating pairs on a pinned core, the runners
 interleaved within each round, and the median of the paired differences t(N) - t(0) over N is the kernel's
@@ -26,6 +27,9 @@ the 19 shootout guests, a cell counting only where its ratio plus its A/A spread
 round trip. The other dispatch rows are published only. The micro-kernels are reported apart, and the SIMD
 guest has no WAMR column. The JavaScript guests (QuickJS running Splay, Richards and a JSON round trip)
 are information only, run where --guests names them (`--guests javascript`), and counted by cachegrind (GUEST_GROUPS).
+The engine bars are a table too (ENGINE_BARS, decided by BAR_RULES): the compiled engine's floor, its shootout
+geomean over the fast interpreter's at or below 1.00, and the Wasmtime bar, P4's rule over Wasmtime (the owner's
+ruling, Task 19); both block.
 
 Every C and C++ build of the runners takes the one flag table (FLAG_TABLE), recorded in benchmark.json with
 the compilers' versions; `build` configures the trees with it.
@@ -247,7 +251,8 @@ class Runner:
     binary comes from (empty for the pinned Wasmtime); arguments follow the guest and the iterations. Its
     roles are baseline (a denominator), blocking (a dispatch row a build ships, held to the bar: every
     shootout guest's ratio plus its A/A spread below 1.00, the owner's ruling), published (a dispatch row no
-    build makes its best, published only) or information. simd says whether it runs the SIMD guest; against
+    build makes its best, published only), engine (an engine held to its bars over other rows, ENGINE_BARS) or
+    information. simd says whether it runs the SIMD guest; against
     is the baseline a dispatch row's ratios are over (a build's own WAMR, where it has one)."""
     name: str
     kind: str
@@ -282,11 +287,46 @@ RUNNERS = (
     Runner("isoline-interpreter-switch-msvc", "isoline", "msvc", ("--engine", "interpreter", "--dispatch", "switch"),
            ("blocking",), True, against="wamr-contour-msvc"),
     Runner("isoline-reference", "isoline", "clang", ("--engine", "reference"), ("information",), True),
+    # The compiled engine, given the host CPU's features as an embedder would (isoline-benchmark probes them). It
+    # compiles no SIMD before P5b, so it has no SIMD cell.
+    Runner("isoline-compiled", "isoline", "clang", ("--engine", "compiled"), ("engine",), False),
     Runner("wamr-contour", "wamr", "clang", ("contour",), ("baseline",), False),
     Runner("wamr-contour-msvc", "wamr", "msvc", ("contour",), ("baseline",), False),
     Runner("wamr-classic", "wamr", "clang", ("classic",), ("information",), False),
     Runner("wamr-default", "wamr", "clang", ("default",), ("information",), False),
-    Runner("wasmtime", "wasmtime", "", (), ("information",), True),
+    # Like for like with the compiled engine's Production mode, whose loops and calls poll for an interrupt:
+    # epoch interruption, armed by a timeout no guest reaches (Wasmtime's fuel would be Deterministic mode's).
+    # And like for like with its explicit bounds checks and their Spectre mitigation (P5 has no guard mode): no
+    # virtual reservation and no guard pages, so that Cranelift checks every access too and masks the checked
+    # address to null under misspeculation, as the compiled engine clamps it. Signals-based traps stay on: Wasmtime
+    # refuses its heap Spectre masking without them, and its masked out-of-bounds access traps through the null
+    # page. Guard mode is P7's comparison.
+    Runner("wasmtime", "wasmtime", "", ("-W", "timeout=86400s", "-O", "memory-reservation=0", "-O",
+                                        "memory-guard-size=0"), ("baseline",), True),
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class EngineBar:
+    """One bar an engine row is held to over another row, on the shootout guests: its name in reports, the row
+    held and the row it is over, its rule (a key of BAR_RULES: how the guests' ratios decide it), its limit, and
+    its role (blocking: the merge gate reads it, as it reads every blocking row; published: reported only)."""
+    name: str
+    runner: str
+    against: str
+    rule: str
+    limit: float
+    role: str
+    title: str
+
+
+# The engine bars. Adding a bar is adding a row. The floor (P5's plan): the compiled engine is at least as fast as
+# the fast interpreter of its build over the shootout geomean. The Wasmtime bar: the owner's ruling (Task 19) holds
+# it to P4's rule over WAMR, every shootout cell's ratio plus its A/A spread below 1.00, and blocking, overriding
+# the plan's published bar.
+ENGINE_BARS = (
+    EngineBar("floor", "isoline-compiled", "isoline-interpreter-tailcall", "geomean", 1.00, "blocking", "Floor"),
+    EngineBar("wasmtime", "isoline-compiled", "wasmtime", "cells", 1.00, "blocking", "Wasmtime bar"),
 )
 
 # The runner every table's ratios are over: Contour's WAMR, which ships.
@@ -319,9 +359,11 @@ CALLS_GUEST = "micro-loop.wasm"
 # The iterations every guest runs under callgrind, and the spread of its instruction count allowed.
 INSTRUCTION_ITERATIONS = 1
 INSTRUCTION_TOLERANCE = 0.01
-# The runner kinds callgrind counts: Isoline's and WAMR's interpreters. Wasmtime's compiler runs on threads of
-# its own and its count is mostly compilation, so it has no row.
-INSTRUCTION_KINDS = ("isoline", "wamr")
+# The runner kinds callgrind counts: Isoline's engines, WAMR's interpreters and Wasmtime (its compiler on the
+# calling thread, at a sized N: counterOf()).
+INSTRUCTION_KINDS = ("isoline", "wamr", "wasmtime")
+# The runner kinds whose command line calls run() once: no host→guest call round trip, no call row.
+SINGLE_CALL_KINDS = ("wasmtime",)
 # The host→guest call row of the instruction counts: run(0) of CALLS_GUEST called CALL_INSTRUCTION_INVOCATIONS
 # more times in one process, per call. The call's whole work, not a kernel less its start: an instruction
 # count of the round trip itself, so that a cost every call pays (a 64 KiB memset once did) fails --compare.
@@ -620,44 +662,111 @@ def cellSpread(entry, runner, baseline):
     return max(times[runner].get("aa_spread", 0.0), times[baseline].get("aa_spread", 0.0))
 
 
+def cellsOver(kernels, ratios, runner, baseline, limit):
+    """{guest: cell} of @p ratios (ratiosOver()), P4's cell: its ratio, its A/A spread (cellSpread()) and whether
+    the two together are below @p limit. A time per iteration of zero or less is a measurement error, not a
+    speed: its cell is invalid, to be measured again, counts as missed, and stays out of the geomean and the worst
+    cell."""
+    cells = {}
+    for guest, ratio in sorted(ratios.items()):
+        spread = cellSpread(kernels[guest], runner, baseline)
+        if ratio is None:
+            cells[guest] = {"ratio": None, "spread": spread, "met": False, "invalid": True}
+        else:
+            cells[guest] = {"ratio": ratio, "spread": spread, "met": ratio + spread < limit}
+    return cells
+
+
+def summaryOf(cells):
+    """What a row of @p cells reports beside them: how many, the geomean and the worst cell (by its ratio plus its
+    spread) over the valid ones, and the invalid ones."""
+    valid = {guest: cell for guest, cell in cells.items() if not cell.get("invalid")}
+    worst = max(valid, key=lambda guest: valid[guest]["ratio"] + valid[guest]["spread"], default=None)
+    return {"guests": len(cells), "geomean": geomean(cell["ratio"] for cell in valid.values()) if valid else None,
+            "worst": worst, "cells": cells,
+            "invalid": sorted(guest for guest, cell in cells.items() if cell.get("invalid"))}
+
+
+@dataclasses.dataclass(frozen=True)
+class BarRule:
+    """How an engine bar's cells decide it (decide(row, limit), row as summaryOf() makes it), how the report
+    states the rule and its numbers (describe(row, limit)), and which of a bar's instruction ratios ({guest:
+    ratio}) are misses at a target (misses(ratios, target): [(guest or "geomean", ratio)])."""
+    decide: object
+    describe: object
+    misses: object
+
+
+def describeWorst(row):
+    """A row's geomean and worst cell, as the report states them."""
+    worst = row["cells"][row["worst"]]
+    return (f"geomean {row['geomean']:.4f}, worst {row['worst']} at {worst['ratio']:.4f} "
+            f"(+{worst['spread'] * 100:.1f} % A/A)")
+
+
+# The rules an engine bar is decided by. Adding a rule is adding a row.
+BAR_RULES = {
+    # Every cell: P4's bar, each shootout guest's ratio plus its A/A spread below the limit.
+    "cells": BarRule(
+        decide=lambda row, limit: all(cell["met"] for cell in row["cells"].values()),
+        describe=lambda row, limit: f"every shootout guest below {limit:.2f}, its ratio plus its A/A spread: "
+                                    f"{describeWorst(row)}",
+        misses=lambda ratios, target: [(guest, ratio) for guest, ratio in ratios.items() if ratio >= target]),
+    # The geomean over the shootout guests at or below the limit, every cell valid.
+    "geomean": BarRule(
+        decide=lambda row, limit: not row["invalid"] and row["geomean"] is not None and row["geomean"] <= limit,
+        describe=lambda row, limit: f"geomean {row['geomean']:.4f} at or below {limit:.2f} over "
+                                    f"{row['guests'] - len(row['invalid'])} shootout guests",
+        misses=lambda ratios, target: [("geomean", value) for value in [geomean(ratios.values())] if value >= target]
+        if ratios else []),
+}
+
+
 def barVerdict(kernels, runners, minimum=BAR_MINIMUM_SHOOTOUT_GUESTS):
     """The bar over the shootout guests (the owner's ruling): every blocking row below 1.00 on each guest, a cell
     counting only where its ratio over the row's baseline plus its A/A spread is below BAR. Each dispatch row
     (blocking or published) gets its cells, its geomean and its worst cell; a blocking row is met where every
-    cell is, and the bar where every blocking row run is. Micro-kernels do not enter; a guest the baseline did
-    not run (the SIMD one) has no cell. A row with cells in fewer than minimum shootout guests gets no verdict,
-    and the verdict says why ("refused")."""
+    cell is. Each engine bar (ENGINE_BARS) whose engine ran gets the same, decided by its rule (BAR_RULES). The
+    bar is met where every blocking row and every blocking engine bar run is. Micro-kernels do not enter; a guest
+    the baseline did not run (the SIMD one) has no cell. A row with cells in fewer than minimum shootout guests
+    gets no verdict, and the verdict says why ("refused"); so does a row whose baseline did not run, but a
+    dispatch row that ran as an engine bar's baseline alone."""
     names = {r.name for r in runners}
-    result = {"bar": BAR, "minimum": minimum, "rows": {}, "met": None, "refused": []}
+    result = {"bar": BAR, "minimum": minimum, "rows": {}, "engines": {}, "met": None, "refused": []}
+    baselinesOnly = {bar.against for bar in ENGINE_BARS if bar.runner in names}
     for runner in runners:
         role = next((role for role in ("blocking", "published") if role in runner.roles), None)
         if role is None:
             continue
         if runner.against not in names:
-            result["refused"].append(f"{runner.name}: its baseline {runner.against} did not run")
+            if runner.name not in baselinesOnly:
+                result["refused"].append(f"{runner.name}: its baseline {runner.against} did not run")
             continue
         ratios = ratiosOver(kernels, runner.name, runner.against)
         if len(ratios) < minimum:
             result["refused"].append(f"{runner.name} has ratios over {len(ratios)} shootout guests, fewer than "
                                      f"the {minimum} the bar is computed over")
             continue
-        cells = {}
-        for guest, ratio in sorted(ratios.items()):
-            spread = cellSpread(kernels[guest], runner.name, runner.against)
-            if ratio is None:
-                # A time per iteration of zero or less is a measurement error, not a speed: the cell is to be
-                # measured again, counts as missed, and stays out of the geomean and the worst cell.
-                cells[guest] = {"ratio": None, "spread": spread, "met": False, "invalid": True}
-            else:
-                cells[guest] = {"ratio": ratio, "spread": spread, "met": ratio + spread < BAR}
-        valid = {guest: cell for guest, cell in cells.items() if not cell.get("invalid")}
-        worst = max(valid, key=lambda guest: valid[guest]["ratio"] + valid[guest]["spread"], default=None)
-        result["rows"][runner.name] = {"role": role, "against": runner.against, "guests": len(cells),
-                                       "geomean": geomean(cell["ratio"] for cell in valid.values()) if valid else None,
-                                       "worst": worst, "cells": cells,
-                                       "invalid": sorted(guest for guest, cell in cells.items() if cell.get("invalid")),
-                                       "met": all(cell["met"] for cell in cells.values())}
-    blocking = [row["met"] for row in result["rows"].values() if row["role"] == "blocking"]
+        row = summaryOf(cellsOver(kernels, ratios, runner.name, runner.against, BAR))
+        result["rows"][runner.name] = {"role": role, "against": runner.against, **row,
+                                       "met": all(cell["met"] for cell in row["cells"].values())}
+    for bar in ENGINE_BARS:
+        if bar.runner not in names:
+            continue
+        if bar.against not in names:
+            result["refused"].append(f"{bar.name}: its baseline {bar.against} did not run")
+            continue
+        ratios = ratiosOver(kernels, bar.runner, bar.against)
+        if len(ratios) < minimum:
+            result["refused"].append(f"{bar.name}: {bar.runner} has ratios over {len(ratios)} shootout guests, "
+                                     f"fewer than the {minimum} the bar is computed over")
+            continue
+        row = summaryOf(cellsOver(kernels, ratios, bar.runner, bar.against, bar.limit))
+        result["engines"][bar.name] = {"runner": bar.runner, "against": bar.against, "rule": bar.rule,
+                                       "limit": bar.limit, "role": bar.role, "title": bar.title, **row,
+                                       "met": BAR_RULES[bar.rule].decide(row, bar.limit)}
+    blocking = [row["met"] for rows in (result["rows"], result["engines"]) for row in rows.values()
+                if row["role"] == "blocking"]
     if blocking and not result["refused"]:
         result["met"] = all(blocking)
     elif blocking:
@@ -799,19 +908,22 @@ def pinnedIterations(kernels):
 def commandFactory(trees, wasmtime):
     """How each runner's command is formed, from the build trees ({build: directory}) and Wasmtime's path."""
 
-    def commandOf(runner, guest, iterations, invocations):
+    def commandOf(runner, guest, iterations, invocations, extra=()):
+        """The command of @p runner on @p guest; @p extra, a counter's runner arguments, follows its own."""
         path = str(GUESTS / guest.file)
         if runner.kind == "wasmtime":
             if invocations != 1:
                 raise Refused("Wasmtime's command line calls run() once")
-            return [str(wasmtime), "run", "-C", "cache=n", "--invoke", "run", path, str(iterations)]
+            return [str(wasmtime), "run", *runner.arguments, *extra, "-C", "cache=n", "--invoke", "run", path,
+                    str(iterations)]
         tree = pathlib.Path(trees[runner.build])
         build = buildNamed(runner.build)
         if runner.kind == "isoline":
-            command = [str(tree / (ISOLINE_BINARY + build.suffix)), path, str(iterations), *runner.arguments]
+            command = [str(tree / (ISOLINE_BINARY + build.suffix)), path, str(iterations), *runner.arguments,
+                       *extra]
         else:
             command = [str(tree / (WAMR_BINARY.format(variant=runner.arguments[0]) + build.suffix)), path,
-                       str(iterations)]
+                       str(iterations), *extra]
         if invocations != 1:
             command += ["--invocations", str(invocations)]
         if build.launcher:
@@ -902,6 +1014,19 @@ def instructionsMarkdown(instructions, baseline):
     return lines + [""]
 
 
+def engineBarMarkdown(row):
+    """The report's line of an engine bar (barVerdict()'s `engines`): its rule and numbers, and its verdict."""
+    head = f"**{row['title']}** ({row['role']}) {row['runner']} over {row['against']}"
+    if row["worst"] is None:
+        return f"{head}: no valid cell, missed."
+    missed = sum(1 for cell in row["cells"].values() if not cell["met"])
+    state = ("met" if row["met"] else
+             f"missed, {missed} of {row['guests']} guests at or above {row['limit']:.2f} with their A/A spread")
+    if row["invalid"]:
+        state += f"; invalid, to be measured again: {', '.join(row['invalid'])}"
+    return f"{head}: {BAR_RULES[row['rule']].describe(row, row['limit'])}, {state}."
+
+
 def reportMarkdown(result, instructions=None):
     """The report of a benchmark.json: the bar, the shootout and micro tables (ratios over wamr-contour), the
     cold-start row, the A/A verdicts, the call round trip, the instruction counts (@p instructions, a
@@ -915,7 +1040,7 @@ def reportMarkdown(result, instructions=None):
     if "rows" in gate:
         verdict = {True: "met", False: "missed", None: "no verdict"}[barWithRoundTrip(gate)]
         lines.append(f"**Bar** (every blocking row below {gate['bar']:.2f} on each shootout guest and in the round "
-                     f"trip, its ratio plus its A/A spread): {verdict}.")
+                     f"trip, its ratio plus its A/A spread; every blocking engine bar): {verdict}.")
         roundTrip = gate.get("round_trip")
         if roundTrip is None:
             lines.append("**Round trip**: not measured (`scripts/benchmark.py calls`); without it the bar is met nowhere.")
@@ -938,6 +1063,8 @@ def reportMarkdown(result, instructions=None):
                          f"{row['geomean']:.4f} over {row['guests'] - len(invalid)} shootout guests, worst "
                          f"{row['worst']} at "
                          f"{worst['ratio']:.4f} (+{worst['spread'] * 100:.1f} % A/A), {state}.")
+    for row in gate.get("engines", {}).values():
+        lines.append(engineBarMarkdown(row))
     for refusal in gate.get("refused", []):
         lines.append(f"**No bar verdict**: {refusal}.")
     lines += ["", "Each cell is the median time per iteration (the median of t(N) - t(0), over the runner's own N, "
@@ -962,8 +1089,8 @@ def reportMarkdown(result, instructions=None):
                 cells.append(cell)
             lines.append(f"| {guest} | " + " | ".join(cells) + " |")
         lines.append("")
-    lines += ["### Cold start", "", "t(0): process start, load, lowering and instantiation, the median over every "
-              "guest's pairs.", "", "| runner | t(0) |", "|---|---:|"]
+    lines += ["### Cold start", "", "t(0): process start, load, lowering or compilation, and instantiation, the "
+              "median over every guest's pairs.", "", "| runner | t(0) |", "|---|---:|"]
     for runner in runners:
         colds = [entry["runners"][runner]["cold_start"] for entry in kernels.values() if runner in entry["runners"]]
         if colds:
@@ -1028,10 +1155,15 @@ def kernelInstructions(atN, at0, iterations=INSTRUCTION_ITERATIONS):
 class Counter:
     """How a build's processes are counted: the command put in front of a runner's ({out}: the file it writes),
     how that file is read, and the iterations of a kernel row's counted run (a counter whose process start
-    varies by a few hundred instructions runs more, so that the kernel's count is exact to well below 1 %)."""
+    varies by a few hundred instructions runs more, so that the kernel's count is exact to well below 1 %).
+    runnerArguments follow the runner's own; a counter sized to a kernel of sizedTo instructions runs each guest
+    at as many iterations as reach it (iterationsOf()), at most maximum."""
     command: tuple
     read: object
     iterations: int
+    runnerArguments: tuple = ()
+    sizedTo: int = 0
+    maximum: int = 0
 
 
 # The instruction counters, by Build.counter: callgrind, exact, where valgrind runs the binary; the CPU's
@@ -1047,7 +1179,31 @@ INSTRUCTION_COUNTERS = {
                           callgrindInstructions, INSTRUCTION_ITERATIONS),
     "perf": Counter(("perf", "stat", "--no-inherit", "-x,", "-e", "instructions:u", "-o", "{out}"), perfInstructions,
                     10),
+    # Wasmtime under callgrind: its JIT code checked as it is written, its compiler on the calling thread (a pool's
+    # idle threads spin, which no kernel does), and N sized so that its start, which varies by some thousands of
+    # instructions from one process to the next, is lost in the kernel's count.
+    "callgrind-jit": Counter(("valgrind", "--tool=callgrind", "--smc-check=all-non-file",
+                              "--callgrind-out-file={out}"), callgrindInstructions, 1,
+                             runnerArguments=("-C", "parallel-compilation=n"), sizedTo=20_000_000, maximum=5_000),
 }
+# The counter of each runner kind that is not its build's (a runner without a build has none).
+KIND_COUNTERS = {"wasmtime": "callgrind-jit"}
+
+
+def counterOf(runner, guest):
+    """The counter of @p guest's processes on @p runner: its kind's (KIND_COUNTERS), else its build's (counterFor())."""
+    kind = KIND_COUNTERS.get(runner.kind)
+    return INSTRUCTION_COUNTERS[kind] if kind else counterFor(buildNamed(runner.build), guest)
+
+
+def iterationsOf(counter, guest, baseline):
+    """The iterations @p counter counts @p guest's kernel at: its own, or for a sized counter as many as reach
+    its kernel size by the smallest count of the guest in @p baseline (a baseline-instructions.json), at most its
+    maximum; its own where the baseline has no count of the guest."""
+    counts = [row[guest] for row in baseline.values() if row.get(guest, 0) > 0]
+    if not counter.sizedTo or not counts:
+        return counter.iterations
+    return min(counter.maximum, max(1, math.ceil(counter.sizedTo / min(counts))))
 
 
 def counterFor(build, guest):
@@ -1315,7 +1471,7 @@ def commandCalls(arguments):
     calls once, so it has no row."""
     guests = {guest.file: guest for guest in checkGuests()}
     runners, _ = selected(arguments, [])
-    runners = [runner for runner in runners if runner.kind != "wasmtime"]
+    runners = [runner for runner in runners if runner.kind not in SINGLE_CALL_KINDS]
     startSessions(treesOf(arguments), runners)
     pin = [part.format(core=arguments.core) for part in PIN_COMMAND] if arguments.core is not None else []
     timer = Timer(commandFactory(treesOf(arguments), None), ProcessExecutor(), time.monotonic, pin)
@@ -1358,12 +1514,22 @@ def combineLanes(lanes):
             rows[runner] = {**row, "lane": name, "round_trip": roundTrip.get(runner)}
             if roundTrip.get(runner) is None:
                 problems.append(f"{name}: {runner} has no round trip")
+    engines = {}
+    for name, lane in lanes.items():
+        for bar, row in ((lane.get("bar") or {}).get("engines") or {}).items():
+            if bar in engines:
+                problems.append(f"{bar} ran in lanes {engines[bar]['lane']} and {name}")
+                continue
+            engines[bar] = {**row, "lane": name}
     problems += [f"{runner.name}: no lane ran this blocking row" for runner in RUNNERS
                  if "blocking" in runner.roles and runner.name not in rows]
+    problems += [f"{bar.name}: no lane ran this blocking bar" for bar in ENGINE_BARS
+                 if bar.role == "blocking" and bar.name not in engines]
     blocking = [row for row in rows.values() if row["role"] == "blocking"]
     met = bool(blocking) and not problems and all(
-        row["met"] and row["round_trip"] is not None and row["round_trip"]["met"] for row in blocking)
-    return {"bar": BAR, "rows": rows, "met": met, "problems": problems}
+        row["met"] and row["round_trip"] is not None and row["round_trip"]["met"] for row in blocking) and all(
+        row["met"] for row in engines.values() if row["role"] == "blocking")
+    return {"bar": BAR, "rows": rows, "engines": engines, "met": met, "problems": problems}
 
 
 def formatCell(cell):
@@ -1389,6 +1555,12 @@ def combinedMarkdown(combined):
     lines.append("| geomean | " + " | ".join(
         f"{combined['rows'][name]['geomean']:.3f}" if combined["rows"][name]["geomean"] is not None else "–"
         for name in names) + " |")
+    engines = combined.get("engines") or {}
+    if engines:
+        lines += ["", "| engine bar | cells | verdict |", "|---|---|---|"]
+        for row in engines.values():
+            cells = ", ".join(f"{guest} {formatCell(cell)}" for guest, cell in row["cells"].items())
+            lines.append(f"| {row['title'].lower()} | {cells} | {'met' if row['met'] else 'missed'} |")
     lines += ["", f"Bar: {'met' if combined['met'] else 'missed'}."]
     lines += [f"- {problem}" for problem in combined["problems"]]
     return "\n".join(lines) + "\n"
@@ -1410,20 +1582,40 @@ INSTRUCTION_TARGET = 0.95
 
 
 def instructionMatrix(counts, runners):
-    """The blocking rows' instruction ratios over each row's baseline, of @p counts (a baseline-instructions.json):
-    ({runner: {guest: ratio}} over the shootout guests and the round trip, [(runner, guest, ratio)] of the cells
-    at or above INSTRUCTION_TARGET, the worst first)."""
+    """The blocking rows' instruction ratios over each row's baseline, and the engine bars' over theirs, of
+    @p counts (a baseline-instructions.json): ({row or bar: {guest: ratio}} over the shootout guests and the round
+    trip, [(row or bar, guest, ratio)] of the misses at INSTRUCTION_TARGET, the worst first: a dispatch row's cells
+    at or above it, an engine bar's by its rule)."""
+    def ratios(own, base):
+        return {guest: own[guest] / base[guest] for guest in sorted(own)
+                if guest in base and (guest.startswith("shootout-") or guest == CALL_INSTRUCTION_ROW)}
     rows = {}
+    misses = []
     for runner in runners:
         if "blocking" not in runner.roles or runner.name not in counts or runner.against not in counts:
             continue
-        own = counts[runner.name]
-        base = counts[runner.against]
-        rows[runner.name] = {guest: own[guest] / base[guest] for guest in sorted(own)
-                             if guest in base and (guest.startswith("shootout-") or guest == CALL_INSTRUCTION_ROW)}
-    misses = sorted(((runner, guest, ratio) for runner, cells in rows.items() for guest, ratio in cells.items()
-                     if ratio >= INSTRUCTION_TARGET), key=lambda miss: -miss[2])
-    return rows, misses
+        rows[runner.name] = ratios(counts[runner.name], counts[runner.against])
+        misses += [(runner.name, guest, ratio) for guest, ratio in rows[runner.name].items()
+                   if ratio >= INSTRUCTION_TARGET]
+    for bar in ENGINE_BARS:
+        if bar.role != "blocking" or bar.runner not in counts or bar.against not in counts:
+            continue
+        rows[bar.name] = ratios(counts[bar.runner], counts[bar.against])
+        shootout = {guest: ratio for guest, ratio in rows[bar.name].items() if guest != CALL_INSTRUCTION_ROW}
+        misses += [(bar.name, guest, ratio)
+                   for guest, ratio in BAR_RULES[bar.rule].misses(shootout, INSTRUCTION_TARGET)]
+    return rows, sorted(misses, key=lambda miss: -miss[2])
+
+
+def missingBars(counts, runners):
+    """The blocking rows of @p runners and the blocking engine bars that @p counts (a baseline-instructions.json)
+    cannot hold to the target, for a row or a bar it lacks a count of: instructionMatrix() skips them, so --matrix
+    fails on them rather than passing a bar it never read."""
+    rows = [runner.name for runner in runners
+            if "blocking" in runner.roles and (runner.name not in counts or runner.against not in counts)]
+    bars = [bar.name for bar in ENGINE_BARS
+            if bar.role == "blocking" and (bar.runner not in counts or bar.against not in counts)]
+    return rows + bars
 
 
 def mergedInstructions(baseline, measured, known):
@@ -1437,25 +1629,28 @@ def mergedInstructions(baseline, measured, known):
     return {runner: {row: count for row, count in counts.items() if row in known} for runner, counts in merged.items()}
 
 
-def instructionRows(runners, guests, commandOf):
+def instructionRows(runners, guests, commandOf, baseline):
     """The counted processes of `instructions`, as a table: the runners of INSTRUCTION_KINDS among @p runners, and
     a row (runner, row, combine, counter, its two points (count, command)) per runner and guest of @p guests, at
-    the counter's iterations and at 0, plus the round trip's row (CALL_INSTRUCTION_ROW, CALL_INSTRUCTION_INVOCATIONS
-    + 1 calls and one) where @p guests include CALLS_GUEST, so that counting another group (--guests javascript)
+    the counter's iterations for the guest (iterationsOf(), by @p baseline) and at 0, plus the round trip's row
+    (CALL_INSTRUCTION_ROW, CALL_INSTRUCTION_INVOCATIONS + 1 calls and one) where @p guests include CALLS_GUEST and
+    the runner calls more than once (SINGLE_CALL_KINDS), so that counting another group (--guests javascript)
     leaves the round trip's count as it was. Each point is its own process, so that --jobs runs them side by side."""
     rows = []
     runners = [runner for runner in runners
                if runner.kind in INSTRUCTION_KINDS and runner.name not in INSTRUCTION_EXCLUDED]
     callsGuest = next((guest for guest in guests if guest.file == CALLS_GUEST), None)
     for runner in runners:
-        build = buildNamed(runner.build)
         for guest in [g for g in guests if runner.simd or not g.simd]:
-            counter = counterFor(build, guest)
-            rows.append((runner, guest.name, functools.partial(kernelInstructions, iterations=counter.iterations),
-                         counter, [(points, commandOf(runner, guest, points, 1)) for points in (counter.iterations, 0)]))
-        if callsGuest is not None:
-            rows.append((runner, CALL_INSTRUCTION_ROW, callInstructions, counterFor(build, callsGuest),
-                         [(invocations, commandOf(runner, callsGuest, 0, invocations))
+            counter = counterOf(runner, guest)
+            iterations = iterationsOf(counter, guest.name, baseline)
+            rows.append((runner, guest.name, functools.partial(kernelInstructions, iterations=iterations),
+                         counter, [(points, commandOf(runner, guest, points, 1, counter.runnerArguments))
+                                   for points in (iterations, 0)]))
+        if callsGuest is not None and runner.kind not in SINGLE_CALL_KINDS:
+            counter = counterOf(runner, callsGuest)
+            rows.append((runner, CALL_INSTRUCTION_ROW, callInstructions, counter,
+                         [(invocations, commandOf(runner, callsGuest, 0, invocations, counter.runnerArguments))
                           for invocations in (CALL_INSTRUCTION_INVOCATIONS + 1, 1)]))
     return runners, rows
 
@@ -1464,20 +1659,26 @@ def commandInstructions(arguments):
     """valgrind (counterFor()) on every runner of INSTRUCTION_KINDS and guest at INSTRUCTION_ITERATIONS less at 0,
     --jobs processes at once: --update writes the measured runners into the baseline, --compare fails on a kernel that
     moved by more than the tolerance; --matrix measures nothing and prints the blocking rows' ratios
-    (instructionMatrix())."""
+    (instructionMatrix()), failing on a miss and on a blocking row or bar the baseline cannot hold (missingBars())."""
     if arguments.matrix:
-        rows, misses = instructionMatrix(json.loads(INSTRUCTIONS_BASELINE.read_text()), RUNNERS)
+        counts = json.loads(INSTRUCTIONS_BASELINE.read_text())
+        rows, misses = instructionMatrix(counts, RUNNERS)
+        missing = missingBars(counts, RUNNERS)
         for runner, cells in rows.items():
             print(f"{runner}: " + ", ".join(f"{guest.removeprefix('shootout-')} {ratio:.3f}"
                                             for guest, ratio in cells.items()))
         for runner, guest, ratio in misses:
             print(f"at or above {INSTRUCTION_TARGET:.2f}: {runner} {guest} {ratio:.3f}")
-        return 1 if misses else 0
+        for name in missing:
+            print(f"missing: {name} has no count in {INSTRUCTIONS_BASELINE.name}")
+        return 1 if misses or missing else 0
     runners, guests = selected(arguments, checkGuests())
-    commandOf = commandFactory(treesOf(arguments), None)
+    wasmtime = wasmtimePath() if any(r.kind == "wasmtime" for r in runners) else None
+    commandOf = commandFactory(treesOf(arguments), wasmtime)
+    baseline = json.loads(INSTRUCTIONS_BASELINE.read_text()) if INSTRUCTIONS_BASELINE.is_file() else {}
     scratch = ROOT / "out" / "benchmark-callgrind"
     scratch.mkdir(parents=True, exist_ok=True)
-    runners, rows = instructionRows(runners, guests, commandOf)
+    runners, rows = instructionRows(runners, guests, commandOf, baseline)
     startSessions(treesOf(arguments), runners)
 
     def count(runner, row, counter, point, command):
@@ -1494,13 +1695,11 @@ def commandInstructions(arguments):
         for runner, row, combine, counts in futures:
             measured.setdefault(runner.name, {})[row] = combine(*(future.result() for future in counts))
     if arguments.update:
-        baseline = json.loads(INSTRUCTIONS_BASELINE.read_text()) if INSTRUCTIONS_BASELINE.is_file() else {}
         known = {guest.name for guest in checkGuests()} | {CALL_INSTRUCTION_ROW}
         INSTRUCTIONS_BASELINE.write_text(json.dumps(mergedInstructions(baseline, measured, known), indent=2,
                                                     sort_keys=True) + "\n")
         print(f"wrote {INSTRUCTIONS_BASELINE}")
         return 0
-    baseline = json.loads(INSTRUCTIONS_BASELINE.read_text()) if INSTRUCTIONS_BASELINE.is_file() else {}
     moved = compareInstructions(baseline, measured)
     for runner, guest, before, count in moved:
         print(f"{runner} {guest}: {before} -> {count} instructions")

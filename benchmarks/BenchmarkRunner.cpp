@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// isoline-benchmark <module.wasm> <iterations> [--engine interpreter|reference] [--dispatch
-// switch|threaded|tailcall]
-//                   [--invocations <count>]
+// isoline-benchmark <module.wasm> <iterations> [--engine interpreter|reference|compiled]
+//                   [--dispatch switch|threaded|tailcall] [--invocations <count>]
 //
-// Loads a benchmark guest (benchmarks/guests) on one Isoline engine, calls its run(iterations) <count> times
-// (once by default) and prints one JSON object to stdout: the engine, the checksum run() returned, and the
-// load and invocation times by the steady clock. scripts/benchmark.py times the whole process with its own
-// clock, which is what the benchmark reports; the inner times are for the cold-start row's breakdown and for
-// the host→guest call round trip (iterations 0, many invocations). The composition root: the only place
-// here that reads the clock and the file system.
+// Loads a benchmark guest (benchmarks/guests) on one Isoline engine (the compiled one given the running CPU's
+// features, as an embedder that runs its code where it compiles it names them), calls its run(iterations)
+// <count> times (once by default) and prints one JSON object to stdout: the engine, the checksum run()
+// returned, and the load and invocation times by the steady clock. scripts/benchmark.py times the whole
+// process with its own clock, which is what the benchmark reports; the inner times are for the cold-start
+// row's breakdown and for the host→guest call round trip (iterations 0, many invocations). The composition
+// root: the only place here that reads the clock, the file system and the CPU's features.
 #include <core/Clock.hpp>
 
 #include <charconv>
@@ -33,6 +33,7 @@
 #include "GuestRun.hpp"
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
+#include <isoline/api/Types.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 
 namespace
@@ -59,8 +60,9 @@ struct Arguments
 
 /// The usage line.
 constexpr auto Usage =
-    std::string_view { "usage: isoline-benchmark <module.wasm> <iterations> [--engine interpreter|reference] "
-                       "[--dispatch switch|threaded|tailcall] [--invocations <count>]\n" };
+    std::string_view { "usage: isoline-benchmark <module.wasm> <iterations> [--engine "
+                       "interpreter|reference|compiled] [--dispatch switch|threaded|tailcall] [--invocations "
+                       "<count>]\n" };
 
 /// @p text as a whole unsigned 32-bit number, or nothing.
 std::optional<uint32_t> numberOf(std::string_view text)
@@ -187,7 +189,9 @@ int main(int argc, char const* argv[])
         return static_cast<int>(ExitStatus::RunFailed);
     }
     auto const clock = core::SteadyClock {};
-    auto const outcome = isoline::benchmarks::runGuest(arguments->config,
+    auto const config = isoline::benchmarks::configuredForEngine(
+        arguments->config, isoline::api::HostCpuFeatureProbe {}.features());
+    auto const outcome = isoline::benchmarks::runGuest(config,
                                                        isoline::benchmarks::GuestRunRequest {
                                                            .module = *bytes,
                                                            .iterations = arguments->iterations,
