@@ -277,24 +277,26 @@ compact-imports core/compact-import-section/binary-compact-imports 0
 compact-imports core/compact-import-section/imports-compact 0
 # The threads proposal's suite: its own files (core/threads), the threads cases of the core files it forks
 # (imported in part, tests/spec/selections.txt), and every other forked core file excluded for the wasm3 file
-# that supersedes it. Every module that needs threads to run is skipped until the engines run atomics (P21
-# Task 9), so the counts below fall to the GC cut's (none) when it lands.
-threads core/threads/LB                     14
-threads core/threads/LB_atomic              14
-threads core/threads/MP                     14
-threads core/threads/MP_atomic              14
-threads core/threads/SB                     14
-threads core/threads/SB_atomic              14
-threads core/threads/atomic                 279
-threads core/threads/deeply_nested          32
-threads core/threads/nested                 17
-threads core/threads/simple                 9
-threads core/threads/thread                 16
-threads core/threads/unlinkable             5
-threads core/threads/wait_notify            12
+# that supersedes it, but core/ref_null, imported whole: its wasm3 successor is excluded for GC. Every module
+# that needs threads to run is loaded only until the engines run atomics (P21 Task 9), and every command that
+# uses one is skipped: the GC cut skips none of these files, so the counts below fall to 0 when Task 9 lands.
+threads core/threads/LB                     13
+threads core/threads/LB_atomic              13
+threads core/threads/MP                     13
+threads core/threads/MP_atomic              13
+threads core/threads/SB                     13
+threads core/threads/SB_atomic              13
+threads core/threads/atomic                 274
+threads core/threads/deeply_nested          31
+threads core/threads/nested                 16
+threads core/threads/simple                 8
+threads core/threads/thread                 13
+threads core/threads/unlinkable             3
+threads core/threads/wait_notify            11
 threads core/binary                         0
-threads core/exports                        6
-threads core/memory                         2
+threads core/exports                        0
+threads core/memory                         0
+threads core/ref_null                       0
 threads core/address                        exclude superseded by wasm3 core/address
 threads core/align                          exclude superseded by wasm3 core/align
 threads core/binary-leb128                  exclude superseded by wasm3 core/binary-leb128
@@ -353,7 +355,6 @@ threads core/names                          exclude superseded by wasm3 core/nam
 threads core/nop                            exclude superseded by wasm3 core/nop
 threads core/ref_func                       exclude superseded by wasm3 core/ref_func
 threads core/ref_is_null                    exclude superseded by wasm3 core/ref_is_null
-threads core/ref_null                       exclude superseded by wasm3 core/ref_null
 threads core/return                         exclude superseded by wasm3 core/return
 threads core/select                         exclude superseded by wasm3 core/select
 threads core/simd/simd_address              exclude superseded by wasm3 core/simd/simd_address

@@ -59,8 +59,9 @@ NO_COMPONENT_BLOCKS = {checker.COMPONENT_EXCLUSIONS: "", checker.COMPONENT_SKIPS
                        checker.COMPONENT_DIVERGENCES: ""}
 
 
-# The skips of the imported files that wait for a proposal Isoline does not run yet, counted per file.
-PENDING_BLOCK = "wasm3 core/native: 2 commands, threads: runs from P21 Task 9\n"
+# The commands of the imported files that wait for a proposal Isoline does not run yet, counted per file: the
+# skips of those that use a module loaded only, and those modules.
+PENDING_BLOCK = "wasm3 core/native: 2 skipped, 1 loaded only, threads: runs from P21 Task 9\n"
 
 # The files imported in part.
 SELECTION_BLOCK = "wasm3 core/native: lines 3 7 12\n"
@@ -94,15 +95,16 @@ class CheckTest(unittest.TestCase):
             encoding="utf-8")
         (spec / "wasm3" / "core" / "native").mkdir(parents=True)
         (spec / "wasm3" / "core" / "native" / "native.oracle").write_text(
-            "commands 9\n"
+            "commands 11\n"
             f"5 12 message {'unknown operator nan:1'.encode().hex()}\n"
             "1 3 wasm native.0.wasm\n"
             f"1 3 parity {'0x1b sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef one type, as the reference'.encode().hex()}\n"
             f"4 7 message {'unknown local $x'.encode().hex()}\n"
             f"6 14 skip {f'gc: {GC_MESSAGE} (wast line 14)'.encode().hex()}\n"
             f"7 15 skip {f'gc: {GC_MESSAGE} (root wast line 14; wast line 15)'.encode().hex()}\n"
-            + skipEntry(8, 16, f"{PENDING_REASON} (wast line 16)")
-            + skipEntry(9, 17, f"{PENDING_REASON} (root wast line 16; wast line 17)"),
+            + f"8 16 unrunnable {f'{PENDING_REASON} (wast line 16)'.encode().hex()}\n"
+            + skipEntry(9, 17, f"{PENDING_REASON} (root wast line 16; wast line 17)")
+            + skipEntry(10, 18, f"{PENDING_REASON} (root wast line 16; wast line 18)"),
             encoding="utf-8")
         (spec / "selections.txt").write_text("wasm3 core/native 12 3 7\n", encoding="utf-8")
         (self.root / "docs").mkdir()
@@ -173,7 +175,7 @@ class CheckTest(unittest.TestCase):
         self.doc.write_text(document(BLOCK, pendingLines=""), encoding="utf-8")
         status, output = self.check()
         self.assertEqual(status, 1)
-        self.assertIn("+wasm3 core/native: 2 commands, threads: runs from P21 Task 9", output)
+        self.assertIn("+wasm3 core/native: 2 skipped, 1 loaded only, threads: runs from P21 Task 9", output)
 
     def test_aDocumentMissingASelectionFails(self):
         self.doc.write_text(document(BLOCK, selectionLines=""), encoding="utf-8")
@@ -205,6 +207,14 @@ class CheckTest(unittest.TestCase):
                 self.doc.write_text(text, encoding="utf-8")
                 with self.assertRaises(SystemExit):
                     self.check()
+
+    def test_aModuleLoadedOnlyForNoPendingProposalFails(self):
+        oracle = self.root / "tests" / "spec" / "wasm3" / "core" / "tag" / "tag.oracle"
+        oracle.write_text(f"commands 1\n0 40 unrunnable {f'gc: {GC_MESSAGE} (wast line 40)'.encode().hex()}\n",
+                          encoding="utf-8")
+        with self.assertRaises(SystemExit) as failure:
+            checker.generated(self.root / "tests" / "spec")
+        self.assertIn("a module loaded only for no pending proposal", str(failure.exception.code))
 
     def test_aSkipThatIsNotTheCutsFails(self):
         # The importer writes no other skip: one that names a module given as text, as the retired .isotest
