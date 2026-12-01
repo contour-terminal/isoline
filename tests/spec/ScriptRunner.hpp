@@ -66,6 +66,10 @@ class NoAgentObserver final: public IAgentObserver
 /// beyond what any thread of the suite needs.
 inline constexpr auto DefaultWaitDeadline = std::chrono::milliseconds { 30'000 };
 
+/// How long an interrupted thread may take to end by default: its guest code traps at its next poll, so it
+/// ends within milliseconds, and DefaultWaitDeadline and this together stay well inside the CTest bound.
+inline constexpr auto DefaultInterruptGrace = std::chrono::milliseconds { 5'000 };
+
 /// How a suite's assertions word a core trap that reached a component call (canonical::Trap of code
 /// Core).
 enum class CoreTrapText : uint8_t
@@ -127,8 +131,8 @@ inline constexpr auto Suites = std::to_array<SuiteRow>({
       .execution = Execution::ValidateOnly },
 });
 
-/// How a script runs: the features and the engine, its suite's rules, the gated component features, and
-/// how long a Wait may wait.
+/// How a script runs: the features and the engine, its suite's rules, the gated component features, how
+/// long a Wait may wait, and how long an interrupted thread may take to end.
 struct ScriptOptions
 {
     FeatureSet features;             ///< The features the decoder and the validator accept.
@@ -139,8 +143,15 @@ struct ScriptOptions
     component::ComponentFeatureSet componentFeatures =
         component::ComponentFeatureSet::defaults().with(component::ComponentFeature::Implements);
     /// How long a Wait waits for its thread to end. A thread still running then is interrupted (its store's
-    /// interrupter, so its guest code traps at its next poll) and fails the Wait: a script never hangs.
+    /// interrupter, so its guest code traps at its next poll) and fails the Wait. An agent's threads never
+    /// waited for share one such deadline, from the end of its commands.
     std::chrono::milliseconds waitDeadline = DefaultWaitDeadline;
+    /// How long an interrupted thread may take to end. One that has not ended by then is stuck where no poll
+    /// reaches it (the harness, a host call): the run reports its Thread command, by line and ordinal, and
+    /// aborts the process, since the thread references the run and is never detached. So a script never
+    /// hangs: a Wait takes at most waitDeadline and interruptGrace together, and so do the joins at the end
+    /// of an agent's commands, all of them.
+    std::chrono::milliseconds interruptGrace = DefaultInterruptGrace;
 };
 
 /// The engine configuration a run's code is made under: @p features, @p engine's engine, dispatch and mode,
@@ -157,7 +168,9 @@ struct ScriptOptions
 /// store of its own. A thread sees no module, definition or registration of the script but the modules it
 /// shares; a shared module's exports must all be shared memories, as the threads proposal's interpreter
 /// requires. A Wait joins its thread within ScriptOptions::waitDeadline, and an agent joins the threads it
-/// never waited for before it finishes, likewise.
+/// never waited for before it finishes, likewise; a thread that does not end once interrupted aborts the
+/// process (ScriptOptions::interruptGrace). Each thread runs on a stack of at least
+/// runtime::testing::SmallStackBytes, the build's host-stack row, as the engine's nesting bound requires.
 class ScriptRunner
 {
   public:
@@ -168,7 +181,9 @@ class ScriptRunner
     ScriptRunner(ScriptOptions options, std::ostream& output, IAgentObserver& observer);
 
     /// Runs @p commands. A command the oracle records a `message` divergence for is checked against it
-    /// instead: its module must fail at the stage its assertion expects with exactly that message.
+    /// instead: its module must fail at the stage its assertion expects with exactly that message. One it
+    /// records as unrunnable loads its module only: decoded and typed, it must be refused as an unsupported
+    /// proposal, and it is never instantiated.
     /// @param commands The script's commands, the oracle's skips applied.
     /// @param oracle Its oracle, which describes @p commands (checkAlignment, checkEntries).
     /// @param location What each failure is prefixed with: the script's path.

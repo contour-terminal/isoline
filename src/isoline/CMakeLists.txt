@@ -568,17 +568,23 @@ if(ISOLINE_TESTING)
     foreach(directory IN LISTS isolineSeparateTestDirectories)
         list(FILTER isolineTestSources EXCLUDE REGEX "/${directory}/(posix|linux)/[^/]*_test\\.cpp$")
     endforeach()
-    # The platform's half of runtime/testing/SmallStackThread.hpp and of runtime/testing/ThreadCpuTime.hpp, one
-    # row per platform.
+    # runtime/testing/SmallStackThread.hpp, a library of its own: the spec harness runs a script's threads on
+    # it too (tests/spec). Its platform's half is one row per platform, and its stack size (SmallStackBytes)
+    # the host-stack row's, above. The platform's half of runtime/testing/ThreadCpuTime.hpp is the unit tests'.
     if(WIN32)
-        list(APPEND isolineTestSources runtime/testing/SmallStackThreadWindows.cpp
-                                       runtime/testing/ThreadCpuTimeWindows.cpp)
+        add_library(isoline_small_stack_thread STATIC runtime/testing/SmallStackThreadWindows.cpp)
+        list(APPEND isolineTestSources runtime/testing/ThreadCpuTimeWindows.cpp)
         set_source_files_properties(runtime/testing/ThreadCpuTimeWindows.cpp
             PROPERTIES COMPILE_DEFINITIONS "NOMINMAX;WIN32_LEAN_AND_MEAN")
     else()
-        list(APPEND isolineTestSources runtime/testing/SmallStackThreadPosix.cpp
-                                       runtime/testing/ThreadCpuTimePosix.cpp)
+        add_library(isoline_small_stack_thread STATIC runtime/testing/SmallStackThreadPosix.cpp)
+        find_package(Threads REQUIRED)
+        target_link_libraries(isoline_small_stack_thread PUBLIC Threads::Threads)
+        list(APPEND isolineTestSources runtime/testing/ThreadCpuTimePosix.cpp)
     endif()
+    target_link_libraries(isoline_small_stack_thread PUBLIC isoline::core)
+    target_compile_definitions(isoline_small_stack_thread PUBLIC ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes})
+    isoline_apply_target_policy(isoline_small_stack_thread)
     # The compiler's half of runtime/testing/StackAddress.hpp: GCC and Clang's frame-address builtin, or MSVC's
     # (and clang-cl's) return-address intrinsic.
     if(MSVC)
@@ -649,10 +655,8 @@ if(ISOLINE_TESTING)
     # isoline::cache as well: ObjectLimits_test ties the cache's module limit to the engine's, which only a binary
     # that links both can.
     target_link_libraries(isoline_test PRIVATE isoline::core isoline::text isoline::cache isoline_cache_testing
-                                           Catch2::Catch2WithMain)
-    # The stack of the tests' small threads (SmallStackBytes): the host-stack row's, above.
-    target_compile_definitions(isoline_test PRIVATE ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes}
-                                                   ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES}
+                                               isoline_small_stack_thread Catch2::Catch2WithMain)
+    target_compile_definitions(isoline_test PRIVATE ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES}
                                                    ISOLINE_TEST_REQUESTS_SHADOW_STACKS=${isolineTestRequestsShadowStacks}
                                                    "ISOLINE_HOST_LAYOUT_ROW_FILE=\"${isolineHostLayoutRow}\"")
     # A function the tests need called, never inlined (the stack painting's calibration): the attribute each
