@@ -4,9 +4,9 @@
   "bar": { "path": "typed", "over": "hand-written", "limit": 0.99 },
   "instructions": {
     "interpreter": {
-      "load": { "typed": 76282, "hand-written": 78792 },
-      "update": { "typed": 4736.3, "hand-written": 5017.3 },
-      "render": { "typed": 3492, "hand-written": 3649 }
+      "load": { "typed": 76778, "hand-written": 79296 },
+      "update": { "typed": 4792.4, "hand-written": 5077.1 },
+      "render": { "typed": 3520, "hand-written": 3681 }
     }
   }
 }
