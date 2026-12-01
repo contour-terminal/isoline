@@ -464,10 +464,23 @@ std::expected<binary::TableType, TextError> FieldReader::readTableType(Cursor& c
 std::expected<MemoryType, TextError> FieldReader::readMemoryType(Cursor& cursor) const
 {
     auto const addressType = readAddressType(cursor);
+    return readMemoryType(cursor, addressType);
+}
+
+std::expected<MemoryType, TextError> FieldReader::readMemoryType(Cursor& cursor,
+                                                                 AddressType addressType) const
+{
     auto const limits = readLimits(cursor, addressType);
     if (!limits)
         return std::unexpected { limits.error() };
     auto type = MemoryType { .limits = *limits };
+    // The threads proposal's `shared` follows the limits, before custom-page-sizes' page size, as
+    // wasm-tools reads it. A shared memory without a maximum reads: the validator refuses it as invalid.
+    if (isKeyword(cursor.peek(), "shared"))
+    {
+        cursor.take();
+        type.sharing = binary::Sharing::Shared;
+    }
     if (isListOf(cursor.peek(), "pagesize"))
     {
         auto const pageSizeLog2 = readPageSize(cursor.take());

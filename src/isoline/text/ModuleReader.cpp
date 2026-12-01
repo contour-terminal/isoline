@@ -789,20 +789,12 @@ Outcome FieldReader::readMemory(NodeId field)
     auto const addressType = readAddressType(cursor);
     if (isNatural(cursor.peek()))
     {
-        auto const limits = readLimits(cursor, addressType);
-        if (!limits)
-            return std::unexpected { limits.error() };
-        auto type = MemoryType { .limits = *limits };
-        if (isListOf(cursor.peek(), "pagesize"))
-        {
-            auto const pageSizeLog2 = readPageSize(cursor.take());
-            if (!pageSizeLog2)
-                return std::unexpected { pageSizeLog2.error() };
-            type.pageSizeLog2 = *pageSizeLog2;
-        }
+        auto const type = readMemoryType(cursor, addressType);
+        if (!type)
+            return std::unexpected { type.error() };
         if (auto const end = expectEnd(cursor); !end)
             return end;
-        _module.memories.push_back(type);
+        _module.memories.push_back(*type);
         return {};
     }
 

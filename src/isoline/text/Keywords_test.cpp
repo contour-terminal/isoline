@@ -47,6 +47,10 @@ TEST_CASE("Keywords.vocabulary")
 {
     CHECK(isKnownKeyword("module"));
     CHECK(isKnownKeyword("pagesize"));
+    CHECK(isKnownKeyword("shared")); // The threads proposal's, and its scripts' thread and wait.
+    CHECK(isKnownKeyword("thread"));
+    CHECK(isKnownKeyword("wait"));
+    CHECK(isKnownKeyword("memory.atomic.wait32"));
     CHECK(isKnownKeyword("i32.add")); // An instruction's name.
     CHECK_FALSE(isKnownKeyword("anyfunc"));
     CHECK_FALSE(isKnownKeyword("struct")); // GC's: Isoline implements no GC.
