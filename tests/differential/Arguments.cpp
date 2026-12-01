@@ -142,9 +142,40 @@ uint64_t ArgumentStream::next() noexcept
     return mix(_state);
 }
 
+namespace
+{
+    /// One float format's bits, for making a NaN finite.
+    struct FloatBits
+    {
+        uint64_t exponent;    ///< The exponent's bits: all set and a mantissa bit set is a NaN.
+        uint64_t mantissa;    ///< The mantissa's bits.
+        uint64_t exponentTop; ///< The exponent's top bit, which a NaN made finite clears.
+    };
+
+    constexpr auto F32Bits =
+        FloatBits { .exponent = 0x7F80'0000, .mantissa = 0x007F'FFFF, .exponentTop = 0x4000'0000 };
+    constexpr auto F64Bits = FloatBits { .exponent = 0x7FF0'0000'0000'0000,
+                                         .mantissa = 0x000F'FFFF'FFFF'FFFF,
+                                         .exponentTop = 0x4000'0000'0000'0000 };
+
+    /// @p bits of @p format, made finite under ArgumentFloats::NanFree when they are a NaN.
+    [[nodiscard]] constexpr uint64_t floatOf(uint64_t bits,
+                                             FloatBits const& format,
+                                             ArgumentFloats floats) noexcept
+    {
+        auto const isNan = (bits & format.exponent) == format.exponent && (bits & format.mantissa) != 0;
+        return floats == ArgumentFloats::NanFree && isNan ? bits & ~format.exponentTop : bits;
+    }
+
+    static_assert(floatOf(0x7FC0'0000, F32Bits, ArgumentFloats::NanFree) == 0x3FC0'0000);
+    static_assert(floatOf(0x7FC0'0000, F32Bits, ArgumentFloats::Any) == 0x7FC0'0000);
+    static_assert(floatOf(0x7F80'0000, F32Bits, ArgumentFloats::NanFree) == 0x7F80'0000); // infinity stays
+} // namespace
+
 std::vector<runtime::Value> argumentsFor(ArgumentStream& stream,
                                          std::span<binary::ValueType const> params,
-                                         ArgumentContext const& context)
+                                         ArgumentContext const& context,
+                                         ArgumentFloats floats)
 {
     auto arguments = std::vector<runtime::Value> {};
     arguments.reserve(params.size());
@@ -160,11 +191,12 @@ std::vector<runtime::Value> argumentsFor(ArgumentStream& stream,
                 arguments.emplace_back(runtime::I64 { numberBits(stream, param.kind, context) });
                 break;
             case binary::ValueKind::F32:
-                arguments.emplace_back(
-                    runtime::F32 { static_cast<uint32_t>(numberBits(stream, param.kind, context)) });
+                arguments.emplace_back(runtime::F32 { static_cast<uint32_t>(
+                    floatOf(numberBits(stream, param.kind, context), F32Bits, floats)) });
                 break;
             case binary::ValueKind::F64:
-                arguments.emplace_back(runtime::F64 { numberBits(stream, param.kind, context) });
+                arguments.emplace_back(
+                    runtime::F64 { floatOf(numberBits(stream, param.kind, context), F64Bits, floats) });
                 break;
             case binary::ValueKind::V128: {
                 auto const low = numberBits(stream, binary::ValueKind::I64, context);

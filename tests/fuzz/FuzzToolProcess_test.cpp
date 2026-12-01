@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// The five fuzz tools as a person runs them: their executables, built beside this test, with -h, with an
+// The seven fuzz tools as a person runs them: their executables, built beside this test, with -h, with an
 // option they do not know, and stopped with SIGINT (a terminal's Ctrl+C) and SIGTERM.
 #include <catch2/catch_test_macros.hpp>
 
@@ -93,7 +93,9 @@ void makeBlocking(std::filesystem::path const& path)
             return { "load", (scratch / "seeds").string(), "262144" };
         case FuzzTool::DifferentialFuzzer:
         case FuzzTool::LoadFuzzer:
-        case FuzzTool::TextFuzzer: break;
+        case FuzzTool::TextFuzzer:
+        case FuzzTool::CompileFuzzer:
+        case FuzzTool::DisassemblerFuzzer: break;
     }
     if constexpr (ThisBuild == FuzzBuild::LibFuzzer)
     {

@@ -124,7 +124,11 @@ TEST_CASE("FuzzTools.operandsAreCounted")
     REQUIRE(writer.has_value());
     CHECK(*writer == std::vector<std::string> { "load", "out/seeds", "262144" });
     CHECK_FALSE(parse(FuzzTool::SeedWriter, { "load", "out/seeds" }).has_value());
-    CHECK_FALSE(parse(FuzzTool::ModuleWriter, { "a", "b", "c" }).has_value());
+    // The module writer's lane may be left out, and nothing more given.
+    CHECK(parse(FuzzTool::ModuleWriter, { "a", "b" }).has_value());
+    CHECK(parse(FuzzTool::ModuleWriter, { "a", "b", "production" }).has_value());
+    CHECK_FALSE(parse(FuzzTool::ModuleWriter, { "a" }).has_value());
+    CHECK_FALSE(parse(FuzzTool::ModuleWriter, { "a", "b", "c", "d" }).has_value());
     CHECK_FALSE(parse(FuzzTool::LoadFuzzer, {}).has_value());
     auto const inputs = parse(FuzzTool::LoadFuzzer, { "one", "two", "three" });
     REQUIRE(inputs.has_value());

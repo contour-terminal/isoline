@@ -6,20 +6,31 @@
 
 # The platform's half of ProcessRunner, and of the child that ends abnormally for its test: one row per
 # platform.
+# The platform's half of runtime/testing/SmallStackThread.hpp too, which runs the compiled participant on the
+# stack its grant needs.
 if(WIN32)
     set(isolineProcessRunnerSource ProcessRunnerWindows.cpp)
     set(isolineChildAbortSource testing/ChildAbortWindows.cpp)
+    set(isolineSmallStackThreadSource "${PROJECT_SOURCE_DIR}/src/isoline/runtime/testing/SmallStackThreadWindows.cpp")
 else()
     set(isolineProcessRunnerSource ProcessRunnerPosix.cpp)
     set(isolineChildAbortSource testing/ChildAbortPosix.cpp)
+    set(isolineSmallStackThreadSource "${PROJECT_SOURCE_DIR}/src/isoline/runtime/testing/SmallStackThreadPosix.cpp")
 endif()
 
 add_library(isoline_differential STATIC
             Arguments.cpp Comparison.cpp Corpus.cpp DifferentialRunner.cpp ProcessRunner.cpp Reach.cpp
-            ${isolineProcessRunnerSource} RecordingHost.cpp WasmtimeOracle.cpp WorkBudget.cpp)
+            ${isolineProcessRunnerSource} RecordingHost.cpp WasmtimeOracle.cpp WorkBudget.cpp ${isolineSmallStackThreadSource})
 target_include_directories(isoline_differential PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 # The build WorkBudget.hpp's BuildCosts row is looked up by: a sanitizer without a row does not compile.
 target_compile_definitions(isoline_differential PRIVATE ISOLINE_DIFFERENTIAL_SANITIZER="${ISOLINE_SANITIZE}")
+# SmallStackThread.hpp's SmallStackBytes: the host-stack row src/isoline/CMakeLists.txt chose.
+get_property(isolineSmallStackBytes GLOBAL PROPERTY ISOLINE_SMALL_STACK_BYTES)
+target_compile_definitions(isoline_differential PUBLIC ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes})
+if(NOT WIN32)
+    find_package(Threads REQUIRED)
+    target_link_libraries(isoline_differential PUBLIC Threads::Threads)
+endif()
 # The text format compiles the .wat modules a replay or a test is given.
 target_link_libraries(isoline_differential PUBLIC isoline::core isoline::text)
 isoline_apply_target_policy(isoline_differential)
@@ -60,10 +71,51 @@ math(EXPR isolineDifferentialTimeout "900 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 set(isolineDifferentialEnvironment "ISOLINE_DIFFERENTIAL_CHILD=$<TARGET_FILE:isoline_differential_child>")
 list(APPEND isolineDifferentialEnvironment "ISOLINE_DIFFERENTIAL_SPEC_SAMPLE=${ISOLINE_DIFFERENTIAL_SPEC_SAMPLE}")
 list(APPEND isolineDifferentialEnvironment ${ISOLINE_EMULATED_CHILD_ENVIRONMENT})
-add_test(NAME isoline_differential_test COMMAND isoline_differential_test "~[.] ~[memory] ~[differential]")
-set_tests_properties(isoline_differential_test PROPERTIES
-                     LABELS unit TIMEOUT ${isolineDifferentialTimeout}
-                     ENVIRONMENT "${isolineDifferentialEnvironment}")
+# The unit run in shards, which ctest runs side by side, each well within its timeout: one row per shard, its
+# name, how many parts it is split into, and its Catch2 test spec (a quoted name holds no space). The spec
+# suite on the interpreters, on the compiled engine, and in lane 2 under shifted seeds are a shard each, split
+# into parts: ctest entries <shard>.<part>, each comparing every parts-th binary. DifferentialRunner_test.cpp's
+# specBinariesOfThisPart() takes its part through partOf(), the one split, which
+# Differential.specPartsTakeEveryBinaryOnce checks takes each binary once for any count of parts. The last row
+# takes every other case, so that a new case lands in a shard, and isoline_differential_test.shards checks that
+# the shards list the unit run's cases, each once.
+set(isolineDifferentialUnit "~[.] ~[memory] ~[differential]")
+set(isolineDifferentialShards
+    "spec-interpreters|4|\"Differential.agreesOnTheSpecSelftests\""
+    "spec-compiled|4|\"Differential.compiledAgreesOnTheSpecSelftests\""
+    "spec-seeds|4|\"Differential.specLane2HoldsWhateverTheSeed\""
+    "rest|1|${isolineDifferentialUnit} ~\"Differential.agreesOnTheSpecSelftests\" ~\"Differential.compiledAgreesOnTheSpecSelftests\" ~\"Differential.specLane2HoldsWhateverTheSeed\"")
+# One ctest entry of the unit run: @name runs the cases of @spec, with @environment.
+function(isolineAddDifferentialUnitEntry name spec environment)
+    add_test(NAME isoline_differential_test.${name} COMMAND isoline_differential_test "${spec}")
+    # An entry whose every case skips (the compiled one on a host without compiled code) exits 4: skipped.
+    set_tests_properties(isoline_differential_test.${name} PROPERTIES
+                         LABELS unit TIMEOUT ${isolineDifferentialTimeout} SKIP_RETURN_CODE 4
+                         ENVIRONMENT "${environment}")
+endfunction()
+set(isolineDifferentialShardSpecs)
+foreach(row IN LISTS isolineDifferentialShards)
+    string(REPLACE "|" ";" fields "${row}")
+    list(POP_FRONT fields shard parts)
+    # The spec is what follows the second bar.
+    string(LENGTH "${shard}|${parts}|" specStart)
+    string(SUBSTRING "${row}" ${specStart} -1 spec)
+    list(APPEND isolineDifferentialShardSpecs "${spec}")
+    if(parts EQUAL 1)
+        isolineAddDifferentialUnitEntry(${shard} "${spec}" "${isolineDifferentialEnvironment}")
+    else()
+        math(EXPR lastPart "${parts} - 1")
+        foreach(part RANGE ${lastPart})
+            isolineAddDifferentialUnitEntry(${shard}.${part} "${spec}"
+                "${isolineDifferentialEnvironment};ISOLINE_DIFFERENTIAL_SPEC_PART=${part};ISOLINE_DIFFERENTIAL_SPEC_PARTS=${parts}")
+        endforeach()
+    endif()
+endforeach()
+add_test(NAME isoline_differential_test.shards
+         COMMAND "${CMAKE_COMMAND}" "-DBINARY=$<TARGET_FILE:isoline_differential_test>"
+                 "-DEMULATOR=${CMAKE_CROSSCOMPILING_EMULATOR}" "-DFULL=${isolineDifferentialUnit}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckShards.cmake" -- ${isolineDifferentialShardSpecs})
+set_tests_properties(isoline_differential_test.shards PROPERTIES LABELS unit)
 # The 64 MiB fill, under the build's memory cap.
 isoline_add_capped_test(NAME isoline_differential_test_memory TARGET isoline_differential_test LABELS unit
                         ARGS "[memory]")

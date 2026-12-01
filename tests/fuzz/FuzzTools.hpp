@@ -12,7 +12,7 @@
 
 #include <isoline/meta/EnumRows.hpp>
 
-// The command lines of the five fuzz tools: what each one does, what it takes, and its usage text, as one
+// The command lines of the seven fuzz tools: what each one does, what it takes, and its usage text, as one
 // table that both the parsers and the help read. docs/fuzzing.md is the guide they point at.
 namespace isoline::fuzz
 {
@@ -23,6 +23,8 @@ enum class FuzzTool : uint8_t
     DifferentialFuzzer, ///< isoline_differential_fuzzer.
     LoadFuzzer,         ///< isoline_load_fuzzer.
     TextFuzzer,         ///< isoline_text_fuzzer.
+    CompileFuzzer,      ///< isoline_compile_fuzzer.
+    DisassemblerFuzzer, ///< isoline_disassembler_fuzzer.
     ModuleWriter,       ///< isoline-fuzz-module.
     SeedWriter,         ///< isoline-fuzz-seeds.
 };
@@ -86,8 +88,9 @@ struct FuzzToolOperand
 /// How many operands a tool takes.
 enum class OperandCount : uint8_t
 {
-    Exactly, ///< One per FuzzToolRow::operands row.
-    AtLeast, ///< One or more of the last row, after one of each before it.
+    Exactly,      ///< One per FuzzToolRow::operands row.
+    AtLeast,      ///< One or more of the last row, after one of each before it.
+    LastOptional, ///< One per row, but the last row's, which may be left out.
 };
 
 /// The replay main's operand: every fuzz target's, outside libFuzzer.
@@ -102,6 +105,8 @@ inline constexpr auto ModuleWriterOperands = std::to_array<FuzzToolOperand>({
       .help = "A differential fuzzer input: a finding (crash-<hash>), or a corpus file." },
     { .placeholder = "DIRECTORY",
       .help = "Where <seed>.wasm is written: tests/differential/regressions for a regression." },
+    { .placeholder = "LANE",
+      .help = "The lane whose module to write, deterministic or production; deterministic when left out." },
 });
 
 /// isoline-fuzz-seeds's operands.
@@ -166,6 +171,33 @@ inline constexpr auto FuzzTools = std::to_array<FuzzToolRow>({
       .maxLength = 262144,
       .seeds = "isoline-fuzz-seeds text out/fuzz/seeds/text 262144",
       .environment = "" },
+    { .tool = FuzzTool::CompileFuzzer,
+      .kind = FuzzToolKind::Fuzzer,
+      .name = "isoline_compile_fuzzer",
+      .summary =
+          "Compiles each input's module for x86-64 through the compiler alone: a module the generator "
+          "builds within the compiled engine's features, or the input's bytes, as its first byte asks. "
+          "A generated module the compiler refuses, or a raw one refused for a compiler bug, is a "
+          "finding. Nothing runs, so it fuzzes on every host.",
+      .operands = ReplayOperands,
+      .operandCount = OperandCount::AtLeast,
+      .inputs = "compile",
+      .maxLength = 262144,
+      .seeds = "",
+      .environment = "" },
+    { .tool = FuzzTool::DisassemblerFuzzer,
+      .kind = FuzzToolKind::Fuzzer,
+      .name = "isoline_disassembler_fuzzer",
+      .summary =
+          "Decodes each input as x86-64 machine code from every offset with the disassembler, and dumps "
+          "it as one function's assembly. An instruction read past the bytes, or one without a text, "
+          "is a finding.",
+      .operands = ReplayOperands,
+      .operandCount = OperandCount::AtLeast,
+      .inputs = "disassembler",
+      .maxLength = 4096,
+      .seeds = "",
+      .environment = "" },
     { .tool = FuzzTool::ModuleWriter,
       .kind = FuzzToolKind::Writer,
       .name = "isoline-fuzz-module",
@@ -173,7 +205,7 @@ inline constexpr auto FuzzTools = std::to_array<FuzzToolRow>({
                  "of a differential regression, which isoline-differential-replay replays with that seed. "
                  "Prints the path written. Never overwrites a file.",
       .operands = ModuleWriterOperands,
-      .operandCount = OperandCount::Exactly,
+      .operandCount = OperandCount::LastOptional,
       .inputs = "",
       .maxLength = 0,
       .seeds = "",

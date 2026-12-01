@@ -9,6 +9,7 @@
 
 #include "Corpus.hpp"
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/validate/ValidatedModule.hpp>
 
 // How much work one fuzz input may make the differential harness do: sized from libFuzzer's timeout and the
 // build, so that a slow but legal input ends in StepLimitExceeded, which every engine must agree on, well
@@ -82,6 +83,15 @@ inline constexpr auto ObservationModeCount = uint64_t { 2 };
 /// @param slowdown The build's BuildCostRow::slowdown (thisBuild()).
 /// @return The limits.
 [[nodiscard]] runtime::StoreLimits laneLimitsFor(std::span<std::byte const> module,
+                                                 std::size_t participants,
+                                                 uint64_t slowdown);
+
+/// laneLimitsFor() of a module loadForComparison() already loaded, so that it is not decoded again.
+/// @param module The loaded module.
+/// @param participants The participants of the lane's runner.
+/// @param slowdown The build's BuildCostRow::slowdown (thisBuild()).
+/// @return The limits.
+[[nodiscard]] runtime::StoreLimits laneLimitsFor(validate::ValidatedModule const& module,
                                                  std::size_t participants,
                                                  uint64_t slowdown);
 

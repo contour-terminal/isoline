@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -12,6 +13,7 @@
 #include <format>
 #include <functional>
 #include <memory>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -26,6 +28,19 @@
 #include "Reach.hpp"
 #include "RecordingHost.hpp"
 #include "testing/EnvironmentNumber.hpp"
+#include <isoline/Features.hpp>
+#include <isoline/HostTarget.hpp>
+#include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/x86_64/Selector.hpp>
+#include <isoline/compiler/x86_64/testing/TableTarget.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/execution/RuntimeStubs.hpp>
+#include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/interpreter/Dispatch.hpp>
+#include <isoline/numerics/CanonicalNan.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/HostFunction.hpp>
@@ -93,8 +108,10 @@ class PerturbingExecutor final: public runtime::ICodeExecutor
 {
     return Participant {
         .name = name,
-        .makeExecutor = [perturbation = std::move(
-                             perturbation)] { return std::make_unique<PerturbingExecutor>(perturbation); },
+        .makeExecutor =
+            [perturbation = std::move(perturbation)](runtime::StoreLimits const& /*limits*/) {
+                return std::make_unique<PerturbingExecutor>(perturbation);
+            },
         .lowerModule = referenceParticipant().lowerModule,
     };
 }
@@ -208,8 +225,8 @@ struct PerturbationRow
                  std::expected<void, runtime::Abrupt>& /*outcome*/) {
                   auto& table = store.table(instanceOf(store, function).tables.front());
                   table.elements().front() = runtime::Ref { .kind = runtime::RefKind::Func,
-                                                          .heap = table.elements().front().heap,
-                                                          .address = function };
+                                                            .heap = table.elements().front().heap,
+                                                            .address = function };
               } },
         { .field = "growth",
           .perturbation =
@@ -296,52 +313,334 @@ constexpr auto EdgeLimits = [] {
     return binaries;
 }
 
-/// Runs @p module on every engine in both lanes, and fails naming the divergence.
-void requireAgreement(std::span<std::byte const> module,
-                      std::span<std::byte const> seed,
-                      InterruptionPlan plan,
-                      std::string const& what,
-                      runtime::StoreLimits const& limits = FuzzLimits)
+/// One part of @p binaries: every @p parts-th of them, from the @p part-th on, so that each part draws on
+/// every directory of the suite alike (a contiguous run would put a proposal's binaries, all SIMD, say, in
+/// one part).
+/// The one split of the suite: specBinariesOfThisPart() takes its part through it, and
+/// Differential.specPartsTakeEveryBinaryOnce checks it.
+/// @param binaries Every binary, in specBinaries()'s order (paths, or what is known of each).
+/// @param part The part.
+/// @param parts How many parts the binaries are split into.
+/// @return The part's binaries, in their order.
+template <typename Binary>
+[[nodiscard]] std::vector<Binary> partOf(std::span<Binary const> binaries, uint64_t part, uint64_t parts)
 {
+    auto taken = std::vector<Binary> {};
+    for (auto const [index, binary]: core::views::enumerate(binaries))
+    {
+        if (static_cast<uint64_t>(index) % parts == part)
+            taken.push_back(binary);
+    }
+    return taken;
+}
+
+/// Whether the harness compares a spec binary (loadForComparison()).
+enum class SpecComparison : uint8_t
+{
+    NotCompared, ///< Malformed, invalid, or an import the harness does not provide.
+    Compared,    ///< Loaded and compared.
+};
+
+/// One spec binary a ctest entry runs.
+struct SpecBinary
+{
+    std::filesystem::path path;                              ///< Where it is.
+    std::vector<std::byte> bytes;                            ///< What it holds.
+    SpecComparison comparison = SpecComparison::NotCompared; ///< Whether it is compared.
+    /// Its seed: how many binaries of the suite up to it, itself included, are compared. Counted over the
+    /// whole suite, so that a binary meets the same seed however the suite is split.
+    uint64_t seed = 0;
+};
+
+/// This ctest entry's part of the spec binaries (partOf()): ISOLINE_DIFFERENTIAL_SPEC_PART of
+/// ISOLINE_DIFFERENTIAL_SPEC_PARTS, which CMake sets per entry (isolineDifferentialShards' part counts), and
+/// all of them when unset; of the part, the ISOLINE_DIFFERENTIAL_SPEC_SAMPLE-th.
+struct SpecPart
+{
+    std::vector<SpecBinary> binaries; ///< The part's binaries, in the suite's order.
+    uint64_t stride = 1; ///< How many binaries of the suite each one taken stands for: parts × sample.
+};
+
+/// This ctest entry's SpecPart.
+[[nodiscard]] SpecPart specBinariesOfThisPart()
+{
+    auto const binaries = specBinaries();
+    REQUIRE(binaries.size() > 1'000);
+    auto const parts = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SPEC_PARTS", 1);
+    auto const part = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SPEC_PART", 0);
+    REQUIRE(part < parts);
+    auto const scope =
+        ReplayScope { .sample = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SPEC_SAMPLE", 1) };
+    // Every binary is loaded, the other parts' too, for the count of compared ones before it (its seed).
+    auto all = std::vector<SpecBinary> {};
+    auto compared = uint64_t { 0 };
+    for (auto const& path: binaries)
+    {
+        auto bytes = readModule(path);
+        REQUIRE(bytes.has_value());
+        auto const comparison =
+            loadForComparison(*bytes) ? SpecComparison::Compared : SpecComparison::NotCompared;
+        if (comparison == SpecComparison::Compared)
+            ++compared;
+        all.push_back(SpecBinary {
+            .path = path, .bytes = std::move(*bytes), .comparison = comparison, .seed = compared });
+    }
+    auto taken = SpecPart { .binaries = {}, .stride = parts * std::max(scope.sample, uint64_t { 1 }) };
+    for (auto&& [index, binary]:
+         core::views::enumerate(partOf(std::span<SpecBinary const> { all }, part, parts)))
+        if (isSampled(static_cast<uint64_t>(index), scope))
+            taken.binaries.push_back(std::move(binary));
+    return taken;
+}
+
+/// How a spec binary is compared, lane by lane: its arguments, and the lanes it is left out of.
+struct SpecLanes
+{
+    ArgumentFloats productionFloats = ArgumentFloats::Any; ///< Lane 2's float arguments; lane 1's are any.
+    bool (*isExcluded)(std::string const& what, Lane lane) = nullptr; ///< Whether a lane leaves it out.
+};
+
+/// A spec module a lane leaves out, and why: lane 2 tolerates an operation's NaN as the CPU made it only in a
+/// NaN-valued result, global or memory word (LaneRules), so a module whose own constants or operations make a
+/// NaN that reaches what no such rule excuses (an integer reinterpretation of it, a comparison of its bits,
+/// the x86 default NaN in place of the reference's canonical one) would be red whatever its arguments.
+/// NaN-free arguments (ArgumentFloats::NanFree) keep every other module's lane 2 green whatever its seed.
+struct SpecExclusion
+{
+    std::string_view module; ///< Its path under tests/spec.
+    Lane lane;               ///< The lane that leaves it out.
+    std::string_view reason; ///< What NaN of its own reaches what.
+};
+
+/// Every spec module a lane leaves out. Lane 1 (Deterministic) is exact on every module: no row names it.
+constexpr auto SpecExclusions = std::to_array<SpecExclusion>({
+    { .module = "wasm3/core/float_exprs/float_exprs.856.wasm",
+      .lane = Lane::Production,
+      .reason =
+          "f32/f64.canonical_nan_bitpattern divide floats it reinterprets from its integer arguments, and "
+          "reinterpret the quotient back: a NaN's payload, which lane 2 leaves as the CPU made it, is an "
+          "integer result" },
+});
+
+static_assert(std::ranges::none_of(SpecExclusions,
+                                   [](SpecExclusion const& row) { return row.lane == Lane::Deterministic; }),
+              "lane 1 is exact on every spec module: no exclusion names it");
+
+/// Whether @p lane leaves out the spec binary at @p path (SpecExclusions), compared in its generic form: the
+/// rows name their modules with forward slashes, which a Windows path spells with backslashes.
+[[nodiscard]] bool isExcludedSpecModule(std::string const& path, Lane lane)
+{
+    auto const generic = std::filesystem::path { path }.generic_string();
+    return std::ranges::any_of(SpecExclusions, [&](SpecExclusion const& row) {
+        return row.lane == lane && generic.ends_with(row.module);
+    });
+}
+
+/// How a spec selftest compares a binary: NaN-free arguments in lane 2, the exclusions left out.
+constexpr auto SpecSelftestLanes =
+    SpecLanes { .productionFloats = ArgumentFloats::NanFree, .isExcluded = &isExcludedSpecModule };
+
+/// Which engines a case compares with the reference.
+enum class Engines : uint8_t
+{
+    Every,        ///< everyEngine(): the interpreters and, where the host runs it, the compiled engine.
+    Interpreters, ///< The reference and the fast interpreter's dispatches.
+    Compiled,     ///< The reference and the compiled engine in the lane's mode.
+};
+
+/// The participants of @p engines in @p lane.
+[[nodiscard]] std::vector<Participant> participantsOf(Engines engines, Lane lane)
+{
+    auto participants = std::vector<Participant> { referenceParticipant() };
+    switch (engines)
+    {
+        case Engines::Every: return everyEngine(lane);
+        case Engines::Interpreters:
+            for (auto const dispatch: interpreter::availableDispatches())
+                participants.push_back(interpreterParticipant(dispatch));
+            break;
+        case Engines::Compiled:
+            participants.push_back(
+                compiledParticipant(modeOf(lane), execution::HostCpuFeatureProbe {}.features()));
+            break;
+    }
+    return participants;
+}
+
+/// Fails naming @p outcome's divergence, when it is one.
+void requireNoFinding(std::expected<Verdict, Divergence> const& outcome, std::string const& what)
+{
+    if (!outcome)
+        FAIL(std::format("{}: {} diverges in {}: expected {}, got {}",
+                         what,
+                         outcome.error().participant,
+                         outcome.error().field,
+                         outcome.error().expected,
+                         outcome.error().actual));
+}
+
+/// Runs @p module on @p engines in both lanes, and fails naming the divergence.
+/// @param lanes For a spec binary: lane 2's float arguments, and the lanes the exclusion table leaves it out
+///              of (whose verdict is reported Agree).
+/// @return The verdict of each lane, in Lane order.
+std::array<Verdict, 2> requireAgreement(std::span<std::byte const> module,
+                                        std::span<std::byte const> seed,
+                                        InterruptionPlan plan,
+                                        std::string const& what,
+                                        runtime::StoreLimits const& limits = FuzzLimits,
+                                        Engines engines = Engines::Every,
+                                        SpecLanes lanes = {})
+{
+    auto verdicts = std::array<Verdict, 2> {};
     for (auto const lane: EveryLane)
     {
-        auto const runner = DifferentialRunner { everyEngine(), lane, limits, plan };
+        if (lanes.isExcluded != nullptr && lanes.isExcluded(what, lane))
+            continue;
+        auto const floats = lane == Lane::Production ? lanes.productionFloats : ArgumentFloats::Any;
+        auto const runner = DifferentialRunner {
+            participantsOf(engines, lane), lane, limits, plan, EveryRunObserved, floats
+        };
         auto const outcome = runner.run(module, seed);
-        if (!outcome)
-            FAIL(std::format("{}: {} diverges in {}: expected {}, got {}",
-                             what,
-                             outcome.error().participant,
-                             outcome.error().field,
-                             outcome.error().expected,
-                             outcome.error().actual));
+        requireNoFinding(outcome, what);
+        verdicts[std::to_underlying(lane)] = verdictOf(outcome);
     }
+    return verdicts;
 }
 
 } // namespace
 
 TEST_CASE("Differential.agreesOnTheSpecSelftests")
 {
-    // R15: the corpus is every binary of the committed spec suite, whatever its fixture format; a build whose
-    // ISOLINE_DIFFERENTIAL_SPEC_SAMPLE is above 1 (ThreadSanitizer's) compares the binaries whose index it
-    // divides.
-    auto const binaries = specBinaries();
-    REQUIRE(binaries.size() > 1'000);
-    auto const scope =
-        ReplayScope { .sample = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SPEC_SAMPLE", 1) };
+    // R15: the corpus is every binary of the committed spec suite, whatever its fixture format, split into
+    // the ctest entries' parts (specBinariesOfThisPart()); a build whose ISOLINE_DIFFERENTIAL_SPEC_SAMPLE is
+    // above 1 (ThreadSanitizer's) compares every sample-th of a part. The interpreters here;
+    // compiledAgreesOnTheSpecSelftests the compiled engine.
+    auto const part = specBinariesOfThisPart();
     auto compared = std::size_t { 0 };
-    for (auto const [index, path]: core::views::enumerate(binaries))
+    for (auto const& binary: part.binaries)
     {
-        if (!isSampled(index, scope))
-            continue;
-        auto const module = readModule(path);
-        REQUIRE(module.has_value());
-        if (loadForComparison(*module))
+        if (binary.comparison == SpecComparison::Compared)
             ++compared;
-        auto const seed = seedBytes(compared);
-        requireAgreement(*module, seed, interruptionFor(seed), path.string());
+        auto const seed = seedBytes(binary.seed);
+        requireAgreement(binary.bytes,
+                         seed,
+                         interruptionFor(seed),
+                         binary.path.string(),
+                         FuzzLimits,
+                         Engines::Interpreters,
+                         SpecSelftestLanes);
     }
     // Most are invalid or malformed on purpose; the valid ones are compared.
-    CHECK(compared * std::max(scope.sample, uint64_t { 1 }) > 1'000);
+    CHECK(compared * part.stride > 1'000);
+}
+
+TEST_CASE("Differential.specExclusionsMatchThePlatformsPaths")
+{
+    // Every exclusion row matches its module as the platform spells the path (backslashes on Windows), and
+    // only in the lane it names.
+    for (auto const& row: SpecExclusions)
+    {
+        auto const native =
+            (std::filesystem::path { "tests" } / "spec" / std::filesystem::path { row.module })
+                .make_preferred()
+                .string();
+        INFO(native);
+        CHECK(isExcludedSpecModule(native, row.lane));
+        CHECK_FALSE(isExcludedSpecModule(
+            native, row.lane == Lane::Production ? Lane::Deterministic : Lane::Production));
+    }
+}
+
+TEST_CASE("Differential.specPartsTakeEveryBinaryOnce")
+{
+    // However many ctest entries the spec selftests are split into, each binary is in exactly one of them.
+    auto const binaries = specBinaries();
+    for (auto const parts: { uint64_t { 1 }, uint64_t { 2 }, uint64_t { 3 }, uint64_t { 4 }, uint64_t { 7 } })
+    {
+        auto taken = std::vector<std::filesystem::path> {};
+        for (auto const part: std::views::iota(uint64_t { 0 }, parts))
+        {
+            auto const ofPart = partOf(std::span<std::filesystem::path const> { binaries }, part, parts);
+            taken.insert(taken.end(), ofPart.begin(), ofPart.end());
+        }
+        std::ranges::sort(taken);
+        CHECK(taken == binaries);
+    }
+}
+
+TEST_CASE("Differential.compiledAgreesOnTheSpecSelftests")
+{
+    if (!hasCompiledEngine())
+        SKIP("this host runs no compiled code");
+    // The same binaries and seeds on the reference and the compiled engine, in both lanes: lane 2 compiles
+    // Production, which leaves an operation's NaN as the CPU made it, so a NaN-valued result or global may
+    // differ (NanPayload) and nothing else may.
+    auto compared = std::size_t { 0 };
+    auto verdicts = std::array<std::array<std::size_t, 4>, 2> {};
+    for (auto const& binary: specBinariesOfThisPart().binaries)
+    {
+        if (binary.comparison == SpecComparison::NotCompared)
+            continue;
+        ++compared;
+        auto const seed = seedBytes(binary.seed);
+        auto const laneVerdicts = requireAgreement(binary.bytes,
+                                                   seed,
+                                                   interruptionFor(seed),
+                                                   binary.path.string(),
+                                                   FuzzLimits,
+                                                   Engines::Compiled,
+                                                   SpecSelftestLanes);
+        for (auto const lane: EveryLane)
+            ++verdicts[std::to_underlying(lane)][std::to_underlying(laneVerdicts[std::to_underlying(lane)])];
+    }
+    UNSCOPED_INFO("lane 1: " << verdicts[0][0] << " agree, " << verdicts[0][2]
+                             << " inconclusive; lane 2: " << verdicts[1][0] << " agree, " << verdicts[1][1]
+                             << " NaN payloads, " << verdicts[1][2] << " inconclusive");
+    // Lane 1 is exact: no NaN payload is tolerated there. Most binaries the compiler compiles; the rest use a
+    // deferred feature (SIMD, exceptions, tail calls, typed references, wide arithmetic).
+    CHECK(verdicts[0][std::to_underlying(Verdict::NanPayload)] == 0);
+    for (auto const lane: EveryLane)
+    {
+        auto const& counts = verdicts[std::to_underlying(lane)];
+        auto const ran =
+            counts[std::to_underlying(Verdict::Agree)] + counts[std::to_underlying(Verdict::NanPayload)];
+        CHECK(ran * 2 > compared);
+    }
+}
+
+TEST_CASE("Differential.specLane2HoldsWhateverTheSeed")
+{
+    // A binary added to the suite shifts every later binary's seed by one (SpecBinary::seed): lane 2's green
+    // must not rest on a seed's luck. Every compared binary of this entry's part, on every engine in lane 2,
+    // with its seed shifted by one to SeedShifts: none diverges but those SpecExclusions leaves out, which
+    // are left out whatever the seed.
+    constexpr auto SeedShifts = uint64_t { 4 };
+    auto failures = std::vector<std::string> {};
+    for (auto const& binary: specBinariesOfThisPart().binaries)
+    {
+        if (binary.comparison == SpecComparison::NotCompared
+            || isExcludedSpecModule(binary.path.string(), Lane::Production))
+            continue;
+        for (auto const shift: std::views::iota(uint64_t { 1 }, SeedShifts + 1))
+        {
+            auto const seed = seedBytes(binary.seed + shift);
+            auto const runner = DifferentialRunner {
+                everyEngine(Lane::Production), Lane::Production, FuzzLimits,
+                interruptionFor(seed),         EveryRunObserved, ArgumentFloats::NanFree
+            };
+            if (auto const outcome = runner.run(binary.bytes, seed); !outcome)
+                failures.push_back(std::format("{} (shift {}): {} diverges in {}: expected {}, got {}",
+                                               binary.path.string(),
+                                               shift,
+                                               outcome.error().participant,
+                                               outcome.error().field,
+                                               outcome.error().expected,
+                                               outcome.error().actual));
+        }
+    }
+    for (auto const& failure: failures)
+        UNSCOPED_INFO(failure);
+    CHECK(failures.empty());
 }
 
 TEST_CASE("Differential.reportsAPlantedDivergence")
@@ -488,7 +787,7 @@ TEST_CASE("Differential.reportsARefusedLowering")
     auto refusing = interpreterParticipant(interpreter::Dispatch::Switch);
     refusing.lowerModule = [](std::shared_ptr<validate::ValidatedModule const> const& /*module*/,
                               runtime::ExecutionMode /*mode*/) {
-        return std::shared_ptr<runtime::ModuleCode const> {};
+        return LoweredCode { std::unexpected { LoweringRefusal::Refused } };
     };
     auto const runner = DifferentialRunner {
         { referenceParticipant(), std::move(refusing) }, Lane::Production, FuzzLimits, InterruptionPlan {}
@@ -512,8 +811,9 @@ TEST_CASE("Differential.leavesOutWhatItCannotCompare")
     REQUIRE_FALSE(unsupported.has_value());
     CHECK(unsupported.error() == Applicability::UnsupportedImport);
     // Not compared, so every participant agrees.
-    auto const runner =
-        DifferentialRunner { everyEngine(), Lane::Deterministic, FuzzLimits, InterruptionPlan {} };
+    auto const runner = DifferentialRunner {
+        everyEngine(Lane::Deterministic), Lane::Deterministic, FuzzLimits, InterruptionPlan {}
+    };
     CHECK(runner.run(invalid, {}).has_value());
 }
 
@@ -537,7 +837,8 @@ TEST_CASE("Differential.interruptAtKthPollAgrees", "[memory]")
     auto const plan = InterruptionPlan { .interruptAtPoll = InterruptAt };
     requireAgreement(module, {}, plan, "the 64 MiB fill");
 
-    auto const runner = DifferentialRunner { everyEngine(), Lane::Deterministic, FuzzLimits, plan };
+    auto const runner =
+        DifferentialRunner { everyEngine(Lane::Deterministic), Lane::Deterministic, FuzzLimits, plan };
     auto const observations = runner.observe(module, {});
     REQUIRE(observations.has_value());
     auto expected = std::vector<std::byte>(Pages * Granule, std::byte { DifferentialRunner::CallRounds });
@@ -709,4 +1010,496 @@ TEST_CASE("Differential.reachesTheEdges")
     CHECK(reach.reentries > 0);
     CHECK(reach.nestingExhausted > 0);
     CHECK(reach.hostWrites > 0);
+}
+
+namespace
+{
+
+/// A module of one export per place a NaN is observed: a result, a global, and memory 0, each the NaN 0 / 0
+/// makes, canonical in every engine of P4.
+constexpr auto NanModule = std::string_view { R"(
+(module
+  (memory 1)
+  (global $nan (mut f32) (f32.const 0))
+  (func (export "result") (result f32) (f32.div (f32.const 0) (f32.const 0)))
+  (func (export "global") (global.set $nan (f32.div (f32.const 0) (f32.const 0))))
+  (func (export "store") (f32.store (i32.const 0) (f32.div (f32.const 0) (f32.const 0))))
+  (func (export "integer") (i32.store (i32.const 8) (i32.const 0x7FC00000)))
+))" };
+
+/// The bits of a NaN other than the canonical one, its payload's low bit set: what an engine that leaves a
+/// NaN as the CPU made it may observe.
+constexpr auto OtherNan = uint32_t { 0x7FC0'0001 };
+
+/// The places NanModule's NaN is observed, each a perturbation that turns its canonical NaN into OtherNan.
+struct NanPlacement
+{
+    std::string_view name;     ///< Where.
+    Perturbation perturbation; ///< What turns it.
+};
+
+[[nodiscard]] std::vector<NanPlacement> nanPlacements()
+{
+    return {
+        { .name = "result",
+          .perturbation =
+              [](runtime::Store& /*store*/,
+                 runtime::ICodeExecutor& /*inner*/,
+                 runtime::FuncAddr /*function*/,
+                 std::span<runtime::Value> results,
+                 std::expected<void, runtime::Abrupt>& outcome) {
+                  if (outcome && !results.empty())
+                      std::get<runtime::F32>(results.front()).bits = OtherNan;
+              } },
+        { .name = "global",
+          .perturbation =
+              [](runtime::Store& store,
+                 runtime::ICodeExecutor& /*inner*/,
+                 runtime::FuncAddr function,
+                 std::span<runtime::Value> /*results*/,
+                 std::expected<void, runtime::Abrupt>& /*outcome*/) {
+                  auto& global = store.global(instanceOf(store, function).globals.front());
+                  if (std::get<runtime::F32>(global.value()).bits == numerics::CanonicalNanF32)
+                      global.assign(runtime::F32 { OtherNan });
+              } },
+        { .name = "memory",
+          .perturbation =
+              [](runtime::Store& store,
+                 runtime::ICodeExecutor& /*inner*/,
+                 runtime::FuncAddr function,
+                 std::span<runtime::Value> /*results*/,
+                 std::expected<void, runtime::Abrupt>& /*outcome*/) {
+                  // The same bits as the result's, stored: little-endian, the payload's low byte first.
+                  auto const bytes = store.memory(instanceOf(store, function).memories.front()).bytes();
+                  if (bytes[3] == std::byte { 0x7F } && bytes[2] == std::byte { 0xC0 }
+                      && bytes[0] == std::byte {})
+                      bytes[0] = std::byte { OtherNan & 0xFFU };
+              } },
+        { .name = "integer store",
+          .perturbation =
+              [](runtime::Store& store,
+                 runtime::ICodeExecutor& /*inner*/,
+                 runtime::FuncAddr function,
+                 std::span<runtime::Value> /*results*/,
+                 std::expected<void, runtime::Abrupt>& /*outcome*/) {
+                  // The same bits, but an i32.store wrote them: a NaN's bits, not a NaN.
+                  auto const bytes = store.memory(instanceOf(store, function).memories.front()).bytes();
+                  if (bytes[11] == std::byte { 0x7F } && bytes[10] == std::byte { 0xC0 }
+                      && bytes[8] == std::byte {})
+                      bytes[8] = std::byte { OtherNan & 0xFFU };
+              } },
+    };
+}
+
+/// The verdict of NanModule in @p lane, of @p nans, when @p placement's NaN is OtherNan in a participant.
+[[nodiscard]] std::expected<Verdict, Divergence> runWithOtherNan(NanPlacement const& placement,
+                                                                 Lane lane,
+                                                                 ModuleNans nans)
+{
+    auto const module = compiled(NanModule);
+    auto const runner = DifferentialRunner {
+        { referenceParticipant(), perturbed("other-nan", placement.perturbation) }, lane, FuzzLimits, {}
+    };
+    return runner.run(module, seedBytes(1), nans);
+}
+
+/// A compiled participant of @p mode whose target selects by x86-64's table with its f32.lt row inverted:
+/// what a selection bug looks like in the lane it is compiled for.
+[[nodiscard]] Participant invertedLessThan(runtime::ExecutionMode mode, std::string_view name)
+{
+    auto table = std::vector<compiler::x86_64::SelectionRow>(compiler::x86_64::SelectionTable.begin(),
+                                                             compiler::x86_64::SelectionTable.end());
+    table[std::to_underlying(compiler::x86_64::SelectionRowId::F32Lt)].emitter.condition =
+        compiler::x86_64::ConditionCode::BelowOrEqual;
+    auto target = compiler::x86_64::testing::TableTarget::create(
+        compiler::machine::TargetDescription { .architecture = compiler::machine::Architecture::X64,
+                                               .abi = HostOperatingSystemAbi,
+                                               .features = execution::HostCpuFeatureProbe {}.features() },
+        std::move(table));
+    REQUIRE(target.has_value());
+    return compiledParticipant(
+        mode, std::shared_ptr<compiler::machine::ITarget const> { std::move(*target) }, name);
+}
+
+} // namespace
+
+TEST_CASE("Differential.lane1IsExact")
+{
+    // A NaN's payload is an observable like any other in lane 1, and in lane 2 on a canonicalized module.
+    for (auto const& placement: nanPlacements())
+    {
+        INFO("the NaN of the " << placement.name);
+        auto const deterministic = runWithOtherNan(placement, Lane::Deterministic, ModuleNans::Arbitrary);
+        CHECK(verdictOf(deterministic) == Verdict::Finding);
+        auto const canonical = runWithOtherNan(placement, Lane::Production, ModuleNans::Canonical);
+        CHECK(verdictOf(canonical) == Verdict::Finding);
+    }
+    // Unperturbed, the module agrees exactly in both lanes.
+    auto const module = compiled(NanModule);
+    for (auto const lane: EveryLane)
+    {
+        auto const runner =
+            DifferentialRunner { { referenceParticipant(), referenceParticipant() }, lane, FuzzLimits, {} };
+        CHECK(verdictOf(runner.run(module, seedBytes(1))) == Verdict::Agree);
+    }
+}
+
+TEST_CASE("Differential.lane2ToleratesOnlyNaNValues")
+{
+    // Lane 2 on any module: a NaN-valued result or global may carry other bits; the same bits stored to
+    // memory are a Finding, as is a NaN where the reference has a number.
+    auto const placements = nanPlacements();
+    auto const verdictAt = [&](std::string_view name) {
+        auto const placement = std::ranges::find(placements, name, &NanPlacement::name);
+        REQUIRE(placement != placements.end());
+        return runWithOtherNan(*placement, Lane::Production, ModuleNans::Arbitrary);
+    };
+    CHECK(verdictOf(verdictAt("result")) == Verdict::NanPayload);
+    CHECK(verdictOf(verdictAt("global")) == Verdict::NanPayload);
+    // The same bits stored to memory are a NaN-valued word in both: what a module of any NaN stores of 0 / 0
+    // in Production. Canonicalized, it is a Finding (lane1IsExact).
+    CHECK(verdictOf(verdictAt("memory")) == Verdict::NanPayload);
+    // The same bits stored by an i32.store are a Finding: they are a NaN's bits, not a NaN (E3).
+    auto const integerStore = verdictAt("integer store");
+    REQUIRE_FALSE(integerStore.has_value());
+    CHECK(integerStore.error().field == "memoryHashes");
+    auto const memoryPlacement =
+        std::ranges::find(placements, std::string_view { "memory" }, &NanPlacement::name);
+    REQUIRE(memoryPlacement != placements.end());
+    auto const canonicalStore = runWithOtherNan(*memoryPlacement, Lane::Production, ModuleNans::Canonical);
+    REQUIRE_FALSE(canonicalStore.has_value());
+    CHECK(canonicalStore.error().field == "memoryHashes");
+    // A memory word that is no NaN in one of them is a Finding on any module.
+    auto const notNan = perturbed("not-a-nan",
+                                  [](runtime::Store& store,
+                                     runtime::ICodeExecutor& /*inner*/,
+                                     runtime::FuncAddr function,
+                                     std::span<runtime::Value> /*results*/,
+                                     std::expected<void, runtime::Abrupt>& /*outcome*/) {
+                                      auto const bytes =
+                                          store.memory(instanceOf(store, function).memories.front()).bytes();
+                                      bytes[3] = std::byte { 0x3F };
+                                  });
+    auto const notNanRunner =
+        DifferentialRunner { { referenceParticipant(), notNan }, Lane::Production, FuzzLimits, {} };
+    auto const notNanOutcome = notNanRunner.run(compiled(NanModule), seedBytes(1), ModuleNans::Arbitrary);
+    REQUIRE_FALSE(notNanOutcome.has_value());
+    CHECK(notNanOutcome.error().field == "memoryHashes");
+    // The memory rule, word by word: only words a float store of their width wrote last, whole.
+    auto const memoryOf = [](std::initializer_list<uint8_t> bytes) {
+        auto memory = std::vector<std::byte> {};
+        for (auto const byte: bytes)
+            memory.push_back(std::byte { byte });
+        return std::vector<std::vector<std::byte>> { memory };
+    };
+    auto const tagsOf = [](std::initializer_list<uint8_t> tags) {
+        return FloatWordTags { std::vector<uint8_t>(tags) };
+    };
+    auto const f32At0 = tagsOf({ 0x40, 0x41, 0x42, 0x43 });
+    auto const none = tagsOf({ 0, 0, 0, 0 });
+    CHECK(differsOnlyInNanWords(memoryOf({ 0, 0, 0xC0, 0x7F }), memoryOf({ 1, 0, 0xC0, 0x7F }), f32At0));
+    CHECK(differsOnlyInNanWords(memoryOf({ 0, 0, 0xC0, 0x7F }), memoryOf({ 0, 0, 0xC0, 0xFF }), f32At0));
+    CHECK_FALSE(differsOnlyInNanWords(memoryOf({ 0, 0, 0xC0, 0x7F }), memoryOf({ 1, 0, 0xC0, 0x7F }), none));
+    CHECK_FALSE(
+        differsOnlyInNanWords(memoryOf({ 0, 0, 0xC0, 0x7F }), memoryOf({ 0, 0, 0xC0, 0x3F }), f32At0));
+    // A word an integer store overwrote in part is no float's any more.
+    CHECK_FALSE(differsOnlyInNanWords(
+        memoryOf({ 0, 0, 0xC0, 0x7F }), memoryOf({ 1, 0, 0xC0, 0x7F }), tagsOf({ 0x40, 0x41, 0, 0x43 })));
+    CHECK(differsOnlyInNanWords(memoryOf({ 0, 0, 0, 0, 0, 0, 0xF8, 0x7F }),
+                                memoryOf({ 0, 0, 0, 0, 1, 0, 0xF8, 0x7F }),
+                                tagsOf({ 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87 })));
+    // An unaligned float word is one too.
+    CHECK(differsOnlyInNanWords(memoryOf({ 9, 0, 0, 0xC0, 0x7F }),
+                                memoryOf({ 9, 1, 0, 0xC0, 0x7F }),
+                                tagsOf({ 0, 0x40, 0x41, 0x42, 0x43 })));
+    CHECK_FALSE(differsOnlyInNanWords(
+        memoryOf({ 0, 0, 0xC0 }), memoryOf({ 1, 0, 0xC0 }), tagsOf({ 0x40, 0x41, 0x42 })));
+    CHECK_FALSE(differsOnlyInNanWords(memoryOf({ 0 }), memoryOf({ 0, 0 }), tagsOf({ 0 })));
+    // The tags as the reference interpreter's writes leave them: a float store tags its word, any other write
+    // clears what it writes, and a copy carries the tags.
+    auto stores = FloatStoreWords {};
+    stores.written(reference::MemoryRange { .memory = 7, .offset = 0, .bytes = 4 },
+                   reference::MemoryWriteKind::Float);
+    stores.written(reference::MemoryRange { .memory = 7, .offset = 8, .bytes = 4 },
+                   reference::MemoryWriteKind::Float);
+    stores.written(reference::MemoryRange { .memory = 7, .offset = 9, .bytes = 1 },
+                   reference::MemoryWriteKind::Bytes);
+    stores.copied(reference::MemoryRange { .memory = 7, .offset = 4, .bytes = 4 },
+                  reference::MemoryRange { .memory = 7, .offset = 0, .bytes = 4 });
+    auto const memories = std::array { runtime::MemAddr { 7 } };
+    auto const sizes = std::array { std::size_t { 12 } };
+    CHECK(stores.tagsOf(memories, sizes)
+          == FloatWordTags { { 0x40, 0x41, 0x42, 0x43, 0x40, 0x41, 0x42, 0x43, 0x40, 0, 0x42, 0x43 } });
+
+    auto const numbered = perturbed("number",
+                                    [](runtime::Store& /*store*/,
+                                       runtime::ICodeExecutor& /*inner*/,
+                                       runtime::FuncAddr /*function*/,
+                                       std::span<runtime::Value> results,
+                                       std::expected<void, runtime::Abrupt>& outcome) {
+                                        if (outcome && !results.empty())
+                                            results.front() = runtime::F32 { 0x3F80'0000 }; // 1.0
+                                    });
+    auto const runner =
+        DifferentialRunner { { referenceParticipant(), numbered }, Lane::Production, FuzzLimits, {} };
+    auto const outcome = runner.run(compiled(NanModule), seedBytes(1), ModuleNans::Arbitrary);
+    REQUIRE_FALSE(outcome.has_value());
+    CHECK(outcome.error().field == "outcome");
+
+    // The rule is data: lane 2 tolerates NaN values on any module and on none canonicalized, lane 1 on none.
+    CHECK(ruleOf(Lane::Production, ModuleNans::Arbitrary) == NanRule::NanValuesTolerated);
+    CHECK(ruleOf(Lane::Production, ModuleNans::Canonical) == NanRule::Exact);
+    CHECK(ruleOf(Lane::Deterministic, ModuleNans::Arbitrary) == NanRule::Exact);
+    CHECK(agreeUpToNanValues(runtime::Value { runtime::F64 { 0x7FF8'0000'0000'0000 } },
+                             runtime::Value { runtime::F64 { 0xFFF8'0000'0000'0001 } }));
+    CHECK_FALSE(agreeUpToNanValues(runtime::Value { runtime::F32 { numerics::CanonicalNanF32 } },
+                                   runtime::Value { runtime::F64 { numerics::CanonicalNanF64 } }));
+    CHECK_FALSE(agreeUpToNanValues(runtime::Value { runtime::I32 { numerics::CanonicalNanF32 } },
+                                   runtime::Value { runtime::I32 { OtherNan } }));
+}
+
+TEST_CASE("Differential.productionOnlyRowBugIsAFinding")
+{
+    if (!hasCompiledEngine())
+        SKIP("this host runs no compiled code");
+    // A NaN-free module (its floats are converted integers) branching on f32.lt, compiled for Production by a
+    // table whose f32.lt row is inverted (testing::TableTarget), against the reference in lane 2: exact, so a
+    // Finding. No verdict re-runs the module in Deterministic, where lane 1's participant is compiled right
+    // and would agree. The same row planted in lane 1's participant is a Finding there.
+    auto const module = compiled(R"(
+        (module (func (export "less") (param i32 i32) (result i32)
+          (block $less
+            (br_if $less (f32.lt (f32.convert_i32_s (local.get 0)) (f32.convert_i32_s (local.get 1))))
+            (return (i32.const 0)))
+          (i32.const 1)))
+    )");
+    auto const planted = invertedLessThan(runtime::ExecutionMode::Production, "compiled.planted");
+    auto const production =
+        DifferentialRunner { { referenceParticipant(), planted }, Lane::Production, FuzzLimits, {} };
+    auto const outcome = production.run(module, seedBytes(1), ModuleNans::Canonical);
+    REQUIRE_FALSE(outcome.has_value());
+    CHECK(outcome.error().participant.starts_with("compiled.planted"));
+    CHECK(outcome.error().field == "outcome");
+    // Lane 1's compiled participant, of x86-64's own table, agrees on the same module.
+    auto const deterministic = DifferentialRunner {
+        participantsOf(Engines::Compiled, Lane::Deterministic), Lane::Deterministic, FuzzLimits, {}
+    };
+    CHECK(verdictOf(deterministic.run(module, seedBytes(1))) == Verdict::Agree);
+    // The same row planted in lane 1's participant is a Finding there too.
+    auto const plantedDeterministic =
+        invertedLessThan(runtime::ExecutionMode::Deterministic, "compiled.planted");
+    auto const lane1 = DifferentialRunner {
+        { referenceParticipant(), plantedDeterministic }, Lane::Deterministic, FuzzLimits, {}
+    };
+    auto const lane1Outcome = lane1.run(module, seedBytes(1));
+    REQUIRE_FALSE(lane1Outcome.has_value());
+    CHECK(lane1Outcome.error().field == "outcome");
+}
+
+namespace
+{
+
+/// How often the compiled code of the counting participant took a poll's slow path (the PollSlow stub).
+std::atomic<uint64_t> slowPolls { 0 };
+
+/// PollSlow, counted: what the counting participant's stores call in its place.
+compiler::StubResult countedPollSlow(compiler::ExecutionState* state,
+                                     compiler::InstanceContext const* context,
+                                     uint64_t site) noexcept
+{
+    slowPolls.fetch_add(1, std::memory_order_relaxed);
+    return execution::pollSlow(state, context, site);
+}
+
+/// The stub entries with PollSlow counted.
+[[nodiscard]] std::vector<void const*> const& countedStubEntries()
+{
+    static auto const entries = [] {
+        auto const original = execution::stubEntries();
+        auto copied = std::vector<void const*>(original.begin(), original.end());
+        copied[std::to_underlying(compiler::RuntimeStub::PollSlow)] =
+            execution::entryAddress(execution::StubEntry { &countedPollSlow });
+        return copied;
+    }();
+    return entries;
+}
+
+/// A compiled executor whose store's code calls countedPollSlow() for every slow path of a poll.
+class CountingExecutor final: public runtime::ICodeExecutor
+{
+  public:
+    explicit CountingExecutor(std::unique_ptr<runtime::ICodeExecutor> inner): _inner { std::move(inner) } {}
+
+    [[nodiscard]] runtime::ExecutionEngine engine() const noexcept override { return _inner->engine(); }
+
+    [[nodiscard]] std::expected<void, runtime::Abrupt> invoke(
+        runtime::Store& store,
+        runtime::FuncAddr function,
+        std::span<runtime::Value const> const& args,
+        std::span<runtime::Value> const& results) override
+    {
+        return _inner->invoke(store, function, args, results);
+    }
+
+    void prepareInstance(runtime::Store& store, uint32_t moduleInstance) noexcept override
+    {
+        _inner->prepareInstance(store, moduleInstance);
+        auto& compiled = static_cast<execution::CompiledExecutor&>(*_inner);
+        execution::testing::ExecutorInternals::state(compiled, store).stubs = countedStubEntries().data();
+    }
+
+  private:
+    std::unique_ptr<runtime::ICodeExecutor> _inner;
+};
+
+/// The compiled engine in @p mode, its slow polls counted (slowPolls).
+[[nodiscard]] Participant countingCompiled(runtime::ExecutionMode mode)
+{
+    auto participant = compiledParticipant(mode, execution::HostCpuFeatureProbe {}.features());
+    participant.name = "compiled.counted";
+    participant.makeExecutor = [make = participant.makeExecutor](runtime::StoreLimits const& limits) {
+        return std::make_unique<CountingExecutor>(make(limits));
+    };
+    return participant;
+}
+
+} // namespace
+
+TEST_CASE("Differential.observerFractionKeepsTheFastPath")
+{
+    // The plan observes a seed-derived one run in eight, per run rather than per call because a store's
+    // observer is fixed at its construction. Every run is unobserved too: there the compiled code takes no
+    // poll's slow path (the PollSlow stub, counted), so its fast path ran; an observed run takes it at every
+    // poll, and only there are polls counted.
+    auto const module = compiled(R"(
+        (module (func (export "count") (param i32) (result i32) (local i32)
+          (loop $again
+            (local.set 1 (i32.add (local.get 1) (i32.const 1)))
+            (br_if $again (i32.lt_u (local.get 1) (i32.const 10))))
+          (local.get 1)))
+    )");
+    constexpr auto Runs = uint64_t { 64 };
+    auto participants = participantsOf(Engines::Interpreters, Lane::Production);
+    if (hasCompiledEngine())
+        participants = { referenceParticipant(), countingCompiled(runtime::ExecutionMode::Production) };
+    auto const runner =
+        DifferentialRunner { participants, Lane::Production, FuzzLimits, {}, ObserverPlan {} };
+    auto observedRuns = uint64_t { 0 };
+    for (auto const run: std::views::iota(uint64_t { 0 }, Runs))
+    {
+        auto const seed = seedBytes(run);
+        slowPolls = 0;
+        auto const observations = runner.observe(module, seed);
+        REQUIRE(observations.has_value());
+        auto const isRunObserved =
+            std::ranges::any_of(*observations, [](ParticipantObservation const& observation) {
+                return observation.mode == ObservationMode::Observed;
+            });
+        CHECK(isRunObserved == isObserved(ObserverPlan {}, seed));
+        observedRuns += isRunObserved ? 1 : 0;
+        auto observedPolls = uint64_t { 0 };
+        for (auto const& observation: *observations)
+        {
+            REQUIRE(observation.observation.has_value());
+            auto polls = uint64_t { 0 };
+            for (auto const& call: observation.observation->calls)
+                for (auto const count: call.polls)
+                    polls += count;
+            // The observer counts every poll of its run; the fast path's polls reach no observer.
+            if (observation.mode == ObservationMode::Observed)
+                CHECK(polls > 0);
+            else
+                CHECK(polls == 0);
+            if (observation.mode == ObservationMode::Observed
+                && observation.participant == "compiled.counted")
+                observedPolls = polls;
+        }
+        if (hasCompiledEngine())
+        {
+            // Unobserved, every poll took the fast path; observed, every one the slow path.
+            INFO("run " << run << ": " << slowPolls.load() << " slow polls, " << observedPolls
+                        << " observed");
+            if (isRunObserved)
+                CHECK(slowPolls.load() >= observedPolls);
+            else
+                CHECK(slowPolls.load() == 0);
+        }
+        CHECK(verdictOf(runner.compare(module, seed, *observations)) == Verdict::Agree);
+    }
+    // One in eight, give or take what 64 seeds make of it; never all, never none.
+    CHECK(observedRuns >= Runs / 32);
+    CHECK(observedRuns <= Runs / 4);
+    CHECK(isObserved(EveryRunObserved, seedBytes(5)));
+    CHECK_FALSE(isObserved(ObserverPlan { .observedOneIn = 0 }, seedBytes(5)));
+}
+
+TEST_CASE("Differential.regressionCorpusAgrees")
+{
+    // Every module a divergence of the compiled engine was found in, on the reference, the fast interpreter
+    // and the compiled engine, in both lanes, each by its recorded policy (<seed>.policy): as
+    // CorpusReplay.everyRegressionAgrees, but naming each participant.
+    auto const modules = regressionModules(sourceDirectory() / "tests" / "differential" / "regressions");
+    if (!modules)
+        UNSCOPED_INFO(modules.error());
+    REQUIRE(modules.has_value());
+    REQUIRE_FALSE(modules->empty());
+    for (auto const& [path, seed, nans]: *modules)
+    {
+        auto const module = readModule(path);
+        REQUIRE(module.has_value());
+        auto const bytes = seedBytes(seed);
+        for (auto const lane: EveryLane)
+        {
+            auto const participants = everyEngine(lane);
+            CHECK(participants.size() >= (hasCompiledEngine() ? 3U : 2U));
+            auto const runner = DifferentialRunner { participants, lane, FuzzLimits, interruptionFor(bytes) };
+            auto const outcome = runner.run(*module, bytes, nans);
+            requireNoFinding(outcome, path.string());
+            // A regression module the compiled engine refuses, or one not compared, no longer tests it.
+            INFO(path.string());
+            CHECK(verdictOf(outcome) != Verdict::Inconclusive);
+        }
+    }
+}
+
+TEST_CASE("Differential.hasTheCompiledEngineOnX64")
+{
+    // Every x86-64 host runs compiled code, so its runs have a compiled participant in each lane.
+    if (HostArchitecture != compiler::machine::Architecture::X64)
+        SKIP("not an x86-64 host");
+    CHECK(hasCompiledEngine());
+    for (auto const lane: EveryLane)
+    {
+        auto const participants = everyEngine(lane);
+        CHECK(std::ranges::any_of(participants, [](Participant const& participant) {
+            return participant.name.starts_with("compiled.");
+        }));
+    }
+}
+
+TEST_CASE("Differential.aModuleNotComparedIsInconclusive")
+{
+    // Bytes that are no module are compared by no participant: nothing agreed.
+    auto const runner =
+        DifferentialRunner { { referenceParticipant() }, Lane::Deterministic, FuzzLimits, {} };
+    auto const notAModule = std::to_array<std::byte>({ std::byte { 0x00 }, std::byte { 0x61 } });
+    auto const outcome = runner.run(notAModule, seedBytes(1));
+    REQUIRE(outcome.has_value());
+    CHECK(*outcome == Verdict::Inconclusive);
+}
+
+TEST_CASE("Differential.refusesOnlyDeferredFeaturesAsInconclusive")
+{
+    // An UnsupportedFeature of a feature the compiler defers is Inconclusive; of one it says it compiles, or
+    // any other error, a refusal: a Finding.
+    using compiler::CompileError;
+    using compiler::CompileErrorCode;
+    CHECK(refusalOf(CompileError { .code = CompileErrorCode::UnsupportedFeature, .feature = Feature::Simd })
+          == LoweringRefusal::DeferredFeature);
+    CHECK(refusalOf(
+              CompileError { .code = CompileErrorCode::UnsupportedFeature, .feature = Feature::MultiValue })
+          == LoweringRefusal::Refused);
+    CHECK(refusalOf(CompileError { .code = CompileErrorCode::UnsupportedFeature })
+          == LoweringRefusal::Refused);
+    CHECK(refusalOf(CompileError { .code = CompileErrorCode::FrameTooLarge }) == LoweringRefusal::Refused);
 }

@@ -23,6 +23,7 @@
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/numerics/CanonicalNan.hpp>
 
 namespace isoline::fuzz
 {
@@ -122,6 +123,36 @@ namespace
     constexpr auto ReferenceTypes =
         std::to_array<ValueType>({ binary::FuncRef, binary::ExternRef, binary::ExnRef });
 
+    /// A value type that needs a feature: a mode without it leaves the type out of every list above, its
+    /// globals and locals, and the fixed types.
+    struct ValueTypeFeature
+    {
+        ValueType type;  ///< The type.
+        Feature feature; ///< The feature it needs.
+    };
+    constexpr auto ValueTypeFeatures = std::to_array<ValueTypeFeature>({
+        { .type = binary::V128, .feature = Feature::Simd },
+        { .type = binary::ExnRef, .feature = Feature::ExceptionHandling },
+    });
+
+    /// Whether a module of @p features may have values of @p type.
+    [[nodiscard]] bool hasType(FeatureSet features, ValueType const& type)
+    {
+        return std::ranges::none_of(ValueTypeFeatures, [&](ValueTypeFeature const& row) {
+            return row.type == type && !features.has(row.feature);
+        });
+    }
+
+    /// The types of @p types a module of @p features may have, in their order.
+    [[nodiscard]] std::vector<ValueType> typesWithin(std::span<ValueType const> types, FeatureSet features)
+    {
+        auto within = std::vector<ValueType> {};
+        for (auto const& type: types)
+            if (hasType(features, type))
+                within.push_back(type);
+        return within;
+    }
+
     /// The fixed function types, at these indices of the type section; the random ones follow them.
     constexpr auto EmptyType = uint32_t { 0 };      ///< [] -> []: tag 0, and the program shapes' entries.
     constexpr auto TagPayloadType = uint32_t { 1 }; ///< [i32] -> []: tag 1, and the deep unwind's worker.
@@ -135,8 +166,9 @@ namespace
     constexpr auto MaxParams = uint32_t { 3 };
     constexpr auto MaxResults = uint32_t { 2 };
 
-    /// The function types of the fixed indices, in order.
-    [[nodiscard]] std::vector<binary::FuncType> fixedTypes()
+    /// The function types of the fixed indices, in order, each without the value types @p features does not
+    /// have (CaughtRefType's exnref without exception handling).
+    [[nodiscard]] std::vector<binary::FuncType> fixedTypes(FeatureSet features)
     {
         using binary::ExnRef;
         using binary::I32;
@@ -146,7 +178,7 @@ namespace
             binary::FuncType { .params = { I32 }, .results = {} },
             binary::FuncType { .params = { I32, I64 }, .results = { I32 } },
             binary::FuncType { .params = { I32 }, .results = { I32 } },
-            binary::FuncType { .params = {}, .results = { I32, ExnRef } },
+            binary::FuncType { .params = {}, .results = typesWithin(std::array { I32, ExnRef }, features) },
         };
     }
 
@@ -190,6 +222,9 @@ namespace
     /// The tags, by tag index: their function types.
     constexpr auto Tags = std::to_array<uint32_t>({ EmptyType, TagPayloadType });
 
+    /// The feature the tags need: a mode without it defines none.
+    constexpr auto TagFeature = Feature::ExceptionHandling;
+
     /// The element segments: 0 is active in table 0, 1 is passive; both list every function.
     constexpr auto ElementSegments = uint32_t { 2 };
 
@@ -227,8 +262,13 @@ namespace
     static_assert(MaxInstructionBytes >= 2 + 16,
                   "v128.const and i8x16.shuffle: a prefixed opcode and 16 bytes");
 
-    /// What closing an empty function body writes at most: its results, made.
-    constexpr auto FunctionCloseInstructions = uint64_t { (2 * MaxResults) + 1 };
+    /// What closing an empty function body writes at most under @p nans: its results, made, and each
+    /// canonicalized under NanPolicy::Canonicalize.
+    [[nodiscard]] constexpr uint64_t functionCloseInstructions(NanPolicy nans) noexcept
+    {
+        auto const perResult = nans == NanPolicy::Canonicalize ? 1 + NanCanonicalizationInstructions : 1;
+        return (uint64_t { 2 } * MaxResults * perResult) + 1;
+    }
 
     /// The edge values of each number type, which a constant is one of a quarter of the time.
     constexpr auto I32Edges = std::to_array<uint64_t>({
@@ -336,13 +376,15 @@ namespace
     constexpr auto NumberTypes =
         std::to_array<ValueType>({ binary::I32, binary::I64, binary::F32, binary::F64 });
 
-    /// What a GeneratorMode makes: the host imports, and the types a random function takes and returns.
+    /// What a GeneratorMode makes: the host imports, the types a random function takes and returns, and the
+    /// features its modules use.
     struct ModeRow
     {
         GeneratorMode mode;
         std::span<HostImport const> imports;
-        std::span<ValueType const> params;
-        std::span<ValueType const> results;
+        std::span<ValueType const> params;  ///< Those of them its features have.
+        std::span<ValueType const> results; ///< Those of them its features have.
+        FeatureSet features;
     };
 
     /// Every GeneratorMode, in enumerator order.
@@ -350,20 +392,42 @@ namespace
         { .mode = GeneratorMode::Harness,
           .imports = HostImports,
           .params = ValueTypes,
-          .results = ValueTypes },
-        { .mode = GeneratorMode::Oracle, .imports = {}, .params = NumberTypes, .results = SelectableTypes },
+          .results = ValueTypes,
+          .features = GeneratorFeatures },
+        { .mode = GeneratorMode::Oracle,
+          .imports = {},
+          .params = NumberTypes,
+          .results = SelectableTypes,
+          .features = GeneratorFeatures },
+        { .mode = GeneratorMode::Compiled,
+          .imports = HostImports,
+          .params = ValueTypes,
+          .results = ValueTypes,
+          .features = CompiledGeneratorFeatures },
     });
+    static_assert(std::ranges::all_of(std::views::iota(std::size_t { 0 }, ModeRows.size()),
+                                      [](std::size_t index) {
+                                          return std::to_underlying(ModeRows[index].mode) == index;
+                                      }),
+                  "ModeRows holds one row per GeneratorMode, at the index of its enumerator");
+    static_assert(std::ranges::all_of(ModeRows,
+                                      [](ModeRow const& row) {
+                                          return GeneratorFeatures.includes(row.features);
+                                      }),
+                  "every mode's features are within GeneratorFeatures, which the harness loads with");
 
-    /// A random function type of @p mode's.
-    [[nodiscard]] binary::FuncType randomType(Entropy& entropy, ModeRow const& mode)
+    /// A random function type, of @p params and @p results.
+    [[nodiscard]] binary::FuncType randomType(Entropy& entropy,
+                                              std::span<ValueType const> params,
+                                              std::span<ValueType const> results)
     {
         auto type = binary::FuncType {};
         for ([[maybe_unused]] auto const index:
              std::views::iota(uint32_t { 0 }, entropy.below(MaxParams + 1)))
-            type.params.push_back(entropy.pick(mode.params));
+            type.params.push_back(entropy.pick(params));
         for ([[maybe_unused]] auto const index:
              std::views::iota(uint32_t { 0 }, entropy.below(MaxResults + 1)))
-            type.results.push_back(entropy.pick(mode.results));
+            type.results.push_back(entropy.pick(results));
         return type;
     }
 
@@ -460,12 +524,162 @@ namespace
     };
 
     /// One open block, and the types of its operand stack.
+    /// Whether a value's bits are the same in every engine and mode: a NaN-producing operation's NaN is not,
+    /// once an engine lowers Production without canonicalizing it.
+    enum class Bits : uint8_t
+    {
+        Exact,           ///< A constant, a load, a variable's value, or bit-exact work on such.
+        EngineDependent, ///< A NaN-producing operation's result, or a block's result, which may hold one.
+    };
+
+    /// An operand on a block's stack: its type, and whether its bits are exact (NanPolicy::Canonicalize).
+    struct StackValue
+    {
+        ValueType type;
+        Bits bits = Bits::Exact;
+    };
+
+    /// @p types as stack values of @p bits.
+    [[nodiscard]] std::vector<StackValue> valuesOf(std::span<ValueType const> types, Bits bits)
+    {
+        auto values = std::vector<StackValue> {};
+        for (auto const& type: types)
+            values.push_back(StackValue { .type = type, .bits = bits });
+        return values;
+    }
+
+    /// Whether @p type is a float: what a NaN's bits live in.
+    [[nodiscard]] bool isFloat(ValueType const& type) noexcept
+    {
+        return type == binary::F32 || type == binary::F64;
+    }
+
+    /// What a fixed-signature operation does with a NaN's bits (P5 Decision "NaNs and determinism"): every
+    /// other operation's result is exact.
+    enum class NanEffect : uint8_t
+    {
+        Produces,     ///< It may make a NaN, whose bits an engine lowering Production leaves as the CPU made
+                      ///< them.
+        Propagates,   ///< Bit-exact (abs, neg): its result is as exact as its first operand.
+        ObservesSign, ///< copysign: as exact as its first operand, and its second's sign is observed (a
+                      ///< sink).
+        ObservesBits, ///< A reinterpretation: its operand's bits become an integer's (a sink).
+    };
+
+    struct NanEffectRow
+    {
+        binary::Opcode opcode;
+        NanEffect effect;
+    };
+
+    /// The operations with a NanEffect: the NaN-producing ones the Decision lists (canonicalizeNan's set),
+    /// the bit-exact ones, and the two that observe a float's bits.
+    constexpr auto NanEffects = [] {
+        using enum binary::Opcode;
+        using enum NanEffect;
+        return std::to_array<NanEffectRow>({
+            { F32Abs, Propagates },
+            { F32Neg, Propagates },
+            { F32Ceil, Produces },
+            { F32Floor, Produces },
+            { F32Trunc, Produces },
+            { F32Nearest, Produces },
+            { F32Sqrt, Produces },
+            { F32Add, Produces },
+            { F32Sub, Produces },
+            { F32Mul, Produces },
+            { F32Div, Produces },
+            { F32Min, Produces },
+            { F32Max, Produces },
+            { F32Copysign, ObservesSign },
+            { F64Abs, Propagates },
+            { F64Neg, Propagates },
+            { F64Ceil, Produces },
+            { F64Floor, Produces },
+            { F64Trunc, Produces },
+            { F64Nearest, Produces },
+            { F64Sqrt, Produces },
+            { F64Add, Produces },
+            { F64Sub, Produces },
+            { F64Mul, Produces },
+            { F64Div, Produces },
+            { F64Min, Produces },
+            { F64Max, Produces },
+            { F64Copysign, ObservesSign },
+            { F32DemoteF64, Produces },
+            { F64PromoteF32, Produces },
+            { I32ReinterpretF32, ObservesBits },
+            { I64ReinterpretF64, ObservesBits },
+        });
+    }();
+
+    /// The NanEffect of @p opcode, or none.
+    [[nodiscard]] std::optional<NanEffect> nanEffectOf(binary::Opcode opcode) noexcept
+    {
+        auto const row = std::ranges::find(NanEffects, opcode, &NanEffectRow::opcode);
+        if (row == NanEffects.end())
+            return std::nullopt;
+        return row->effect;
+    }
+
+    /// A float operation the generator also writes as a statement of memory 0: `store(a, op(x, load(b)))`, a
+    /// load as its second operand and a store of its result, so that a compiler's memory-operand rows and the
+    /// operation-into-store shape are reached, which a value picked off the stack seldom does.
+    struct FloatMemoryRow
+    {
+        binary::Opcode operation;
+        binary::Opcode load;
+        binary::Opcode store;
+        ValueType type;
+        uint32_t alignmentLog2;
+    };
+
+    constexpr auto FloatMemoryOperations = [] {
+        using enum binary::Opcode;
+        return std::to_array<FloatMemoryRow>({
+            { F32Add, F32Load, F32Store, binary::F32, 2 },
+            { F32Sub, F32Load, F32Store, binary::F32, 2 },
+            { F32Mul, F32Load, F32Store, binary::F32, 2 },
+            { F32Div, F32Load, F32Store, binary::F32, 2 },
+            { F64Add, F64Load, F64Store, binary::F64, 3 },
+            { F64Sub, F64Load, F64Store, binary::F64, 3 },
+            { F64Mul, F64Load, F64Store, binary::F64, 3 },
+            { F64Div, F64Load, F64Store, binary::F64, 3 },
+        });
+    }();
+
+    /// The operands of an instruction that are sinks under NanPolicy::Canonicalize, [begin, end) of its
+    /// operands: what a store, a global.set or local.set, a call, a return, a branch out of the function, a
+    /// reinterpretation and copysign's sign observe of a float's bits.
+    struct SinkOperands
+    {
+        std::size_t begin = 0;
+        std::size_t end = 0;
+
+        [[nodiscard]] bool contains(std::size_t index) const noexcept
+        {
+            return index >= begin && index < end;
+        }
+    };
+
+    /// Every one of @p count operands a sink.
+    [[nodiscard]] constexpr SinkOperands allOf(std::size_t count) noexcept
+    {
+        return SinkOperands { .begin = 0, .end = count };
+    }
+
+    /// The last of @p count operands a sink.
+    [[nodiscard]] constexpr SinkOperands lastOf(std::size_t count) noexcept
+    {
+        return count == 0 ? SinkOperands {} : SinkOperands { .begin = count - 1, .end = count };
+    }
+
     struct Frame
     {
         FrameKind kind = FrameKind::Block;
         std::vector<ValueType> params;
         std::vector<ValueType> results;
-        std::vector<ValueType> stack; ///< Its operands, bottom first.
+        std::vector<StackValue> stack; ///< Its operands, bottom first.
         Reachability reach = Reachability::Reachable;
         IfBranch branch = IfBranch::Then;
         uint32_t counter = 0; ///< A loop's counter local.
@@ -566,6 +780,8 @@ namespace
     constexpr auto GroupWeights = std::to_array<uint32_t>({ 30, 18, 12, 14, 14, 5, 3, 2, 2 });
     constexpr auto GroupCount = GroupWeights.size();
 
+    struct Profile;
+
     /// Writes one function's body.
     class FunctionWriter
     {
@@ -574,39 +790,18 @@ namespace
 
         FunctionWriter(Entropy& entropy,
                        Layout const& layout,
+                       Profile const& profile,
                        GeneratorLimits const& limits,
-                       uint32_t typeIndex):
-            _entropy { entropy },
-            _layout { layout },
-            _limits { limits },
-            _type { layout.types[typeIndex] },
-            _counters { std::min(limits.maxNesting, MaxLoopCounters) },
-            _locals { concatenated(_type.params, {}) },
-            _randomLocals { static_cast<uint32_t>(_type.params.size() + ValueTypes.size()) }
-        {
-            _locals.insert(_locals.end(), ValueTypes.begin(), ValueTypes.end());
-            _frames.push_back(Frame { .kind = FrameKind::Function,
-                                      .params = {},
-                                      .results = _type.results,
-                                      .stack = {},
-                                      .reach = Reachability::Reachable,
-                                      .branch = IfBranch::Then,
-                                      .counter = 0 });
-        }
+                       uint32_t typeIndex);
 
-        /// The declared locals: one of each value type, then the loop counters.
-        [[nodiscard]] std::vector<ValueType> declaredLocals() const
-        {
-            auto locals = std::vector<ValueType> { ValueTypes.begin(), ValueTypes.end() };
-            locals.insert(locals.end(), _counters, binary::I32);
-            return locals;
-        }
+        /// The declared locals: one of each value type of the profile, then the loop counters.
+        [[nodiscard]] std::vector<ValueType> declaredLocals() const;
 
         /// Writes the body: steps while the entropy lasts and the budget holds, then closes every block.
         /// @return The body, without its final end.
         [[nodiscard]] Bytes write();
 
-        // The emitters, one per kind of row (rowCandidates()).
+        // The emitters, one per kind of row (candidatesWithin()).
         Emission emitFixed(binary::OpcodeInfo const& row);
         Emission emitAccess(binary::OpcodeInfo const& row);
         Emission emitUnreachable(binary::OpcodeInfo const& row);
@@ -633,6 +828,7 @@ namespace
         Emission emitMemory(binary::OpcodeInfo const& row);
         Emission emitReference(binary::OpcodeInfo const& row);
         Emission emitBranchOnNull(binary::OpcodeInfo const& row);
+        Emission emitFloatMemoryStatement(FloatMemoryRow const& row);
 
       private:
         /// What a step may roll back to: everything but the entropy, which stays consumed.
@@ -647,17 +843,25 @@ namespace
         void step();
         void close();
         void fixStack(std::span<ValueType const> results);
-        void prepare(std::span<ValueType const> types);
-        void prepare(std::span<ValueType const> types, std::span<Operand const> roles, uint32_t memory = 0);
+        void prepare(std::span<ValueType const> types, SinkOperands sinks = {});
+        void prepare(std::span<ValueType const> types,
+                     std::span<Operand const> roles,
+                     uint32_t memory = 0,
+                     SinkOperands sinks = {});
+        [[nodiscard]] bool isReusable(std::span<ValueType const> types, SinkOperands sinks) const;
+        void canonicalizeSinks(std::span<ValueType const> types, SinkOperands sinks);
         void produce(ValueType type);
         void produce(ValueType type, Operand role, uint32_t memory);
+        void push(ValueType type, Bits bits = Bits::Exact);
+        void canonicalizeTop();
+        [[nodiscard]] uint64_t madeCost(std::span<ValueType const> types) const noexcept;
         void instruction(std::initializer_list<Bytes> parts);
         [[nodiscard]] uint64_t reserve() const noexcept;
         [[nodiscard]] Frame& top() noexcept { return _frames.back(); }
         [[nodiscard]] std::size_t depth() const noexcept { return _frames.size() - 1; }
         [[nodiscard]] bool isTopLevel() const noexcept { return _frames.size() == 1; }
         [[nodiscard]] bool isTerminatorSkipped() noexcept;
-        void pushAll(std::span<ValueType const> types);
+        void pushAll(std::span<ValueType const> types, Bits bits);
         void popAll(std::size_t count);
         void markUnreachable() { top().reach = Reachability::Unreachable; }
         [[nodiscard]] BlockSignature blockSignature(BlockParams params);
@@ -665,6 +869,7 @@ namespace
         [[nodiscard]] std::optional<std::size_t> frameLabelled(std::span<ValueType const> types);
         [[nodiscard]] uint32_t labelIndexOf(std::size_t frame) const noexcept;
         [[nodiscard]] std::vector<ValueType> labelTypes(std::size_t frame) const;
+        [[nodiscard]] static SinkOperands sinksOf(std::size_t frame, std::size_t values) noexcept;
         [[nodiscard]] uint32_t localOf(ValueType type);
         [[nodiscard]] uint32_t globalOf(ValueType type) const;
         [[nodiscard]] ValueType topOr(std::span<ValueType const> choices);
@@ -677,6 +882,7 @@ namespace
 
         Entropy& _entropy;
         Layout const& _layout;
+        Profile const& _profile;
         GeneratorLimits _limits;
         binary::FuncType _type;
         uint32_t _counters;
@@ -705,7 +911,7 @@ namespace
 
     /// Every special row that is no memory access: control, parametric, variable, table, memory, reference
     /// and exception instructions. A row of the cut found neither here nor in SignatureTable nor
-    /// MemoryAccessTable stops the generator (rowCandidates()), so a new instruction lands with its row.
+    /// MemoryAccessTable stops the generator (candidatesWithin()), so a new instruction lands with its row.
     [[nodiscard]] std::span<SpecialRow const> specialRows()
     {
         using enum binary::Opcode;
@@ -797,34 +1003,71 @@ namespace
         return rows;
     }
 
-    /// Every row of the cut, by group: what a step picks from.
-    [[nodiscard]] std::array<std::vector<Candidate>, GroupCount> const& rowCandidates()
+    /// Every row of the cut that @p features decode, by group: what a step picks from.
+    [[nodiscard]] std::array<std::vector<Candidate>, GroupCount> candidatesWithin(FeatureSet features)
     {
-        static auto const candidates = [] {
-            auto groups = std::array<std::vector<Candidate>, GroupCount> {};
-            for (auto const& row: binary::OpcodeTable)
+        auto groups = std::array<std::vector<Candidate>, GroupCount> {};
+        for (auto const& row: binary::OpcodeTable)
+        {
+            if (!features.includes(row.required))
+                continue;
+            if (row.signature != binary::OpcodeSignature::Special)
             {
-                if (!GeneratorFeatures.includes(row.required))
-                    continue;
-                if (row.signature != binary::OpcodeSignature::Special)
-                {
-                    groups[std::to_underlying(groupOfSignature(row))].push_back(
-                        { .row = &row, .emit = &FunctionWriter::emitFixed });
-                    continue;
-                }
-                if (binary::memoryAccessOf(row.opcode) != nullptr)
-                {
-                    groups[std::to_underlying(RowGroup::Memory)].push_back(
-                        { .row = &row, .emit = &FunctionWriter::emitAccess });
-                    continue;
-                }
-                auto const special = std::ranges::find(specialRows(), row.opcode, &SpecialRow::opcode);
-                Require(special != specialRows().end());
-                groups[std::to_underlying(special->group)].push_back({ .row = &row, .emit = special->emit });
+                groups[std::to_underlying(groupOfSignature(row))].push_back(
+                    { .row = &row, .emit = &FunctionWriter::emitFixed });
+                continue;
             }
-            return groups;
+            if (binary::memoryAccessOf(row.opcode) != nullptr)
+            {
+                groups[std::to_underlying(RowGroup::Memory)].push_back(
+                    { .row = &row, .emit = &FunctionWriter::emitAccess });
+                continue;
+            }
+            auto const special = std::ranges::find(specialRows(), row.opcode, &SpecialRow::opcode);
+            Require(special != specialRows().end());
+            groups[std::to_underlying(special->group)].push_back({ .row = &row, .emit = special->emit });
+        }
+        return groups;
+    }
+
+    /// What a GeneratorMode's modules are made of: its row, and the instructions, value types, fixed types
+    /// and tags its features have.
+    struct Profile
+    {
+        ModeRow const* mode = nullptr;                                ///< The mode's row.
+        std::array<std::vector<Candidate>, GroupCount> candidates {}; ///< candidatesWithin() its features.
+        std::vector<binary::FuncType> fixedTypes;                     ///< fixedTypes() of its features.
+        std::vector<ValueType> valueTypes;      ///< ValueTypes: its locals, its globals, its blocks'.
+        std::vector<ValueType> selectableTypes; ///< SelectableTypes.
+        std::vector<ValueType> referenceTypes;  ///< ReferenceTypes.
+        std::vector<ValueType> params;          ///< Its mode's params.
+        std::vector<ValueType> results;         ///< Its mode's results.
+        std::vector<uint32_t> tags;             ///< Tags, or none without TagFeature.
+    };
+
+    /// The profile of @p mode, made once.
+    [[nodiscard]] Profile const& profileOf(GeneratorMode mode)
+    {
+        static auto const profiles = [] {
+            auto made = std::array<Profile, ModeRows.size()> {};
+            for (auto const& row: ModeRows)
+            {
+                auto const features = row.features;
+                auto& profile = made[std::to_underlying(row.mode)];
+                profile.mode = &row;
+                profile.candidates = candidatesWithin(features);
+                profile.fixedTypes = fixedTypes(features);
+                profile.valueTypes = typesWithin(ValueTypes, features);
+                profile.selectableTypes = typesWithin(SelectableTypes, features);
+                profile.referenceTypes = typesWithin(ReferenceTypes, features);
+                profile.params = typesWithin(row.params, features);
+                profile.results = typesWithin(row.results, features);
+                if (features.has(TagFeature))
+                    profile.tags.assign(Tags.begin(), Tags.end());
+            }
+            return made;
         }();
-        return candidates;
+        return profiles[std::to_underlying(mode)];
     }
 
     /// The group a step picks from: by GroupWeights.
@@ -844,6 +1087,37 @@ namespace
             point -= GroupWeights[group];
         }
         return RowGroup::Numeric;
+    }
+
+    FunctionWriter::FunctionWriter(Entropy& entropy,
+                                   Layout const& layout,
+                                   Profile const& profile,
+                                   GeneratorLimits const& limits,
+                                   uint32_t typeIndex):
+        _entropy { entropy },
+        _layout { layout },
+        _profile { profile },
+        _limits { limits },
+        _type { layout.types[typeIndex] },
+        _counters { std::min(limits.maxNesting, MaxLoopCounters) },
+        _locals { concatenated(_type.params, {}) },
+        _randomLocals { static_cast<uint32_t>(_type.params.size() + profile.valueTypes.size()) }
+    {
+        _locals.insert(_locals.end(), profile.valueTypes.begin(), profile.valueTypes.end());
+        _frames.push_back(Frame { .kind = FrameKind::Function,
+                                  .params = {},
+                                  .results = _type.results,
+                                  .stack = {},
+                                  .reach = Reachability::Reachable,
+                                  .branch = IfBranch::Then,
+                                  .counter = 0 });
+    }
+
+    std::vector<ValueType> FunctionWriter::declaredLocals() const
+    {
+        auto locals = _profile.valueTypes;
+        locals.insert(locals.end(), _counters, binary::I32);
+        return locals;
     }
 
     Bytes FunctionWriter::write()
@@ -882,7 +1156,7 @@ namespace
             popAll(1);
             return;
         }
-        auto const& group = rowCandidates()[std::to_underlying(pickGroup(_entropy))];
+        auto const& group = _profile.candidates[std::to_underlying(pickGroup(_entropy))];
         if (group.empty())
             return;
         auto const& candidate = _entropy.pick(std::span { group });
@@ -893,12 +1167,13 @@ namespace
     {
         // Closing a block drops its stack and makes its results, after an else and the else branch's results
         // for an if, after the back edge for a loop; its results then land on the block around it.
+        // Under NanPolicy::Canonicalize each float made costs its canonicalization too (madeCost()).
         auto cost = uint64_t { 0 };
         for (auto const& frame: _frames)
         {
-            cost += frame.stack.size() + (2 * frame.results.size()) + 1;
+            cost += frame.stack.size() + (2 * madeCost(frame.results)) + 1;
             if (frame.kind == FrameKind::If && frame.branch == IfBranch::Then)
-                cost += 1 + frame.params.size() + frame.results.size();
+                cost += 1 + frame.params.size() + madeCost(frame.results);
             if (frame.kind == FrameKind::Loop)
                 cost += MaxBackEdgeInstructions;
         }
@@ -913,7 +1188,7 @@ namespace
             // An if whose results are not its params needs an else, reachable or not.
             fixStack(frame.results);
             instruction({ { 0x05 } });
-            frame.stack = frame.params;
+            frame.stack = valuesOf(frame.params, Bits::EngineDependent);
             frame.reach = Reachability::Reachable;
             frame.branch = IfBranch::Else;
         }
@@ -939,14 +1214,22 @@ namespace
         if (kind == FrameKind::Function)
             return; // build() appends the function's end
         instruction({ { 0x0B } });
-        pushAll(results);
+        // A block's results may be any branch's values: not known exact.
+        pushAll(results, Bits::EngineDependent);
     }
 
     void FunctionWriter::fixStack(std::span<ValueType const> results)
     {
         auto& frame = top();
-        if (frame.reach == Reachability::Unreachable || std::ranges::equal(frame.stack, results))
+        if (frame.reach == Reachability::Unreachable)
             return;
+        // The function's results are a sink (NanPolicy::Canonicalize): what it returns is observed.
+        auto const sinks = frame.kind == FrameKind::Function ? allOf(results.size()) : SinkOperands {};
+        if (frame.stack.size() == results.size() && isReusable(results, sinks))
+        {
+            canonicalizeSinks(results, sinks);
+            return;
+        }
         for ([[maybe_unused]] auto const& value: frame.stack)
             instruction({ { 0x1A } });
         frame.stack.clear();
@@ -954,25 +1237,53 @@ namespace
             produce(type);
     }
 
-    void FunctionWriter::prepare(std::span<ValueType const> types)
+    bool FunctionWriter::isReusable(std::span<ValueType const> types, SinkOperands sinks) const
     {
-        auto const& stack = top().stack;
-        if (stack.size() >= types.size() && std::ranges::equal(std::span { stack }.last(types.size()), types))
+        auto const& stack = _frames.back().stack;
+        if (stack.size() < types.size()
+            || !std::ranges::equal(std::span { stack }.last(types.size()), types, {}, &StackValue::type))
+            return false;
+        if (_limits.nans != NanPolicy::Canonicalize)
+            return true;
+        // A sink operand that may hold an engine's NaN is canonicalized where it is made only on top of the
+        // stack (canonicalizeSinks()); one below another operand is made afresh instead.
+        auto const operands = std::span { stack }.last(types.size());
+        for (auto const index: std::views::iota(sinks.begin, std::min(sinks.end, types.size())))
+        {
+            auto const isTop = index + 1 == types.size();
+            if (operands[index].bits == Bits::EngineDependent && isFloat(types[index]) && !isTop)
+                return false;
+        }
+        return true;
+    }
+
+    void FunctionWriter::canonicalizeSinks(std::span<ValueType const> types, SinkOperands sinks)
+    {
+        if (_limits.nans != NanPolicy::Canonicalize || types.empty() || !sinks.contains(types.size() - 1))
             return;
-        for (auto const& type: types)
-            produce(type);
+        auto const& value = top().stack.back();
+        if (value.bits == Bits::EngineDependent && isFloat(value.type))
+            canonicalizeTop();
+    }
+
+    void FunctionWriter::prepare(std::span<ValueType const> types, SinkOperands sinks)
+    {
+        if (!isReusable(types, sinks))
+            for (auto const& type: types)
+                produce(type);
+        canonicalizeSinks(types, sinks);
     }
 
     void FunctionWriter::prepare(std::span<ValueType const> types,
                                  std::span<Operand const> roles,
-                                 uint32_t memory)
+                                 uint32_t memory,
+                                 SinkOperands sinks)
     {
         Require(types.size() == roles.size());
-        auto const& stack = top().stack;
-        if (stack.size() >= types.size() && std::ranges::equal(std::span { stack }.last(types.size()), types))
-            return;
-        for (auto const index: std::views::iota(std::size_t { 0 }, types.size()))
-            produce(types[index], roles[index], memory);
+        if (!isReusable(types, sinks))
+            for (auto const index: std::views::iota(std::size_t { 0 }, types.size()))
+                produce(types[index], roles[index], memory);
+        canonicalizeSinks(types, sinks);
     }
 
     void FunctionWriter::instruction(std::initializer_list<Bytes> parts)
@@ -982,9 +1293,10 @@ namespace
         ++_written;
     }
 
-    void FunctionWriter::pushAll(std::span<ValueType const> types)
+    void FunctionWriter::pushAll(std::span<ValueType const> types, Bits bits)
     {
-        top().stack.insert(top().stack.end(), types.begin(), types.end());
+        for (auto const& type: types)
+            push(type, bits);
     }
 
     void FunctionWriter::popAll(std::size_t count)
@@ -1013,16 +1325,17 @@ namespace
 
     uint32_t FunctionWriter::globalOf(ValueType type) const
     {
-        auto const global = std::ranges::find(ValueTypes, type);
-        Require(global != ValueTypes.end());
-        return static_cast<uint32_t>(std::distance(ValueTypes.begin(), global));
+        auto const& globals = _profile.valueTypes;
+        auto const global = std::ranges::find(globals, type);
+        Require(global != globals.end());
+        return static_cast<uint32_t>(std::distance(globals.begin(), global));
     }
 
     ValueType FunctionWriter::topOr(std::span<ValueType const> choices)
     {
         auto const& stack = top().stack;
-        if (!stack.empty() && std::ranges::find(choices, stack.back()) != choices.end())
-            return stack.back();
+        if (!stack.empty() && std::ranges::find(choices, stack.back().type) != choices.end())
+            return stack.back().type;
         return _entropy.pick(choices);
     }
 
@@ -1110,7 +1423,48 @@ namespace
             case 2: instruction({ { 0x23 }, u32(globalOf(type)) }); break;
             default: instruction({ constantOf(type) }); break;
         }
-        top().stack.push_back(type);
+        push(type);
+    }
+
+    void FunctionWriter::push(ValueType type, Bits bits)
+    {
+        top().stack.push_back(StackValue { .type = type, .bits = bits });
+    }
+
+    void FunctionWriter::canonicalizeTop()
+    {
+        // x → local.tee s, const +nan, local.get s, local.get s, eq, select: x unless it is a NaN. The
+        // scratch s is the declared local of the type; a local holds exact bits only, so it may be reused.
+        auto& value = top().stack.back();
+        auto const isSingle = value.type == binary::F32;
+        auto const scratch =
+            u32(static_cast<uint32_t>(_type.params.size()
+                                      + std::distance(_profile.valueTypes.begin(),
+                                                      std::ranges::find(_profile.valueTypes, value.type))));
+        auto canonical = Bytes { isSingle ? uint8_t { 0x43 } : uint8_t { 0x44 } };
+        if (isSingle)
+            std::ranges::copy(littleEndian(numerics::CanonicalNanF32, 4), std::back_inserter(canonical));
+        else
+            std::ranges::copy(littleEndian(numerics::CanonicalNanF64, 8), std::back_inserter(canonical));
+        instruction({ { 0x22 }, scratch });
+        instruction({ canonical });
+        instruction({ { 0x20 }, scratch });
+        instruction({ { 0x20 }, scratch });
+        instruction({ { isSingle ? uint8_t { 0x5B } : uint8_t { 0x61 } } }); // f32.eq, f64.eq
+        instruction({ { 0x1B } });                                           // select
+        instruction({ { 0x22 }, scratch });                                  // the local exact again
+        value.bits = Bits::Exact;
+    }
+
+    uint64_t FunctionWriter::madeCost(std::span<ValueType const> types) const noexcept
+    {
+        auto cost = uint64_t { types.size() };
+        if (_limits.nans == NanPolicy::Canonicalize)
+            cost += NanCanonicalizationInstructions
+                    * static_cast<uint64_t>(std::ranges::count_if(types, [](ValueType const& type) {
+                          return type == binary::F32 || type == binary::F64;
+                      }));
+        return cost;
     }
 
     void FunctionWriter::produce(ValueType type, Operand role, uint32_t memory)
@@ -1136,7 +1490,7 @@ namespace
         std::ranges::copy(binary::testing::encodeS64(static_cast<int64_t>(value)),
                           std::back_inserter(constant));
         instruction({ constant });
-        top().stack.push_back(type);
+        push(type);
     }
 
     BlockSignature FunctionWriter::blockSignature(BlockParams params)
@@ -1146,7 +1500,7 @@ namespace
             case 0: return { .encoding = { 0x40 }, .params = {}, .results = {} };
             case 1:
             case 2: {
-                auto const type = _entropy.pick(std::span { ValueTypes });
+                auto const type = _entropy.pick(std::span<ValueType const> { _profile.valueTypes });
                 return { .encoding = binary::testing::encodeValueType(type),
                          .params = {},
                          .results = { type } };
@@ -1185,6 +1539,12 @@ namespace
         return static_cast<uint32_t>(_frames.size() - 1 - frame);
     }
 
+    SinkOperands FunctionWriter::sinksOf(std::size_t frame, std::size_t values) noexcept
+    {
+        // A branch to the function's own frame returns its values: a sink.
+        return frame == 0 ? allOf(values) : SinkOperands {};
+    }
+
     std::vector<ValueType> FunctionWriter::labelTypes(std::size_t frame) const
     {
         auto const& target = _frames[frame];
@@ -1215,12 +1575,48 @@ namespace
 
     Emission FunctionWriter::emitFixed(binary::OpcodeInfo const& row)
     {
+        auto const statement =
+            std::ranges::find(FloatMemoryOperations, row.opcode, &FloatMemoryRow::operation);
+        if (statement != FloatMemoryOperations.end() && _entropy.isOneIn(2))
+            return emitFloatMemoryStatement(*statement);
         auto const& signature = binary::signatureInfo(row.signature);
         auto const params = valueTypesOf(signature.paramKinds());
-        prepare(params);
+        auto const effect = nanEffectOf(row.opcode);
+        auto const observes = effect == NanEffect::ObservesSign || effect == NanEffect::ObservesBits;
+        prepare(params, observes ? lastOf(params.size()) : SinkOperands {});
+        auto const firstBits =
+            params.empty() ? Bits::Exact : top().stack[top().stack.size() - params.size()].bits;
         popAll(params.size());
         instruction({ opcodeBytes(row.opcode), numberImmediate(row) });
-        pushAll(valueTypesOf(signature.resultKinds()));
+        auto bits = Bits::Exact;
+        if (effect == NanEffect::Produces)
+            bits = Bits::EngineDependent;
+        else if (effect == NanEffect::Propagates || effect == NanEffect::ObservesSign)
+            bits = firstBits;
+        pushAll(valueTypesOf(signature.resultKinds()), bits);
+        return Emission::Written;
+    }
+
+    Emission FunctionWriter::emitFloatMemoryStatement(FloatMemoryRow const& row)
+    {
+        // store(a, op(x, load(b))) on memory 0: the store's address first, then the operation's operands.
+        auto const memarg = [&] {
+            auto bytes = u32(row.alignmentLog2);
+            std::ranges::copy(binary::testing::encodeU64(_entropy.below(64)), std::back_inserter(bytes));
+            return bytes;
+        };
+        produce(binary::I32, Operand::Address, 0);
+        produce(row.type);
+        produce(binary::I32, Operand::Address, 0);
+        popAll(1);
+        instruction({ opcodeBytes(row.load), memarg() });
+        push(row.type);
+        popAll(2);
+        instruction({ opcodeBytes(row.operation) });
+        push(row.type, Bits::EngineDependent);
+        canonicalizeSinks(std::array { binary::I32, row.type }, lastOf(2));
+        popAll(2);
+        instruction({ opcodeBytes(row.store), memarg() });
         return Emission::Written;
     }
 
@@ -1237,7 +1633,8 @@ namespace
             params.push_back(valueTypeOf(access.value));
             roles.push_back(Operand::Value);
         }
-        prepare(params, roles, memory);
+        // A store observes its value's bits.
+        prepare(params, roles, memory, isLoad ? SinkOperands {} : lastOf(params.size()));
         popAll(params.size());
         // The alignment's bit 6 says a memory index follows it (multi-memory).
         constexpr auto MemoryIndexFlag = uint32_t { 0x40 };
@@ -1253,7 +1650,7 @@ namespace
             memarg.push_back(static_cast<uint8_t>(_entropy.below(lanesOf(row))));
         instruction({ opcodeBytes(row.opcode), memarg });
         if (isLoad)
-            top().stack.push_back(valueTypeOf(access.value));
+            push(valueTypeOf(access.value));
         return Emission::Written;
     }
 
@@ -1274,7 +1671,7 @@ namespace
         prepare(signature.params);
         popAll(signature.params.size());
         instruction({ { 0x02 }, signature.encoding });
-        auto stack = signature.params;
+        auto stack = valuesOf(signature.params, Bits::EngineDependent);
         _frames.push_back(Frame { .kind = FrameKind::Block,
                                   .params = std::move(signature.params),
                                   .results = std::move(signature.results),
@@ -1332,7 +1729,7 @@ namespace
         prepare(concatenated(signature.params, { binary::I32 }));
         popAll(signature.params.size() + 1);
         instruction({ { 0x04 }, signature.encoding });
-        auto stack = signature.params;
+        auto stack = valuesOf(signature.params, Bits::EngineDependent);
         _frames.push_back(Frame { .kind = FrameKind::If,
                                   .params = std::move(signature.params),
                                   .results = std::move(signature.results),
@@ -1351,7 +1748,7 @@ namespace
         fixStack(results);
         instruction({ { 0x05 } });
         auto& frame = top();
-        frame.stack = frame.params;
+        frame.stack = valuesOf(frame.params, Bits::EngineDependent);
         frame.branch = IfBranch::Else;
         return Emission::Written;
     }
@@ -1413,8 +1810,8 @@ namespace
     {
         if (isTerminatorSkipped())
             return Emission::Skipped;
-        auto const tag = _entropy.below(Tags.size());
-        auto const params = _layout.types[Tags[tag]].params;
+        auto const tag = _entropy.below(_profile.tags.size());
+        auto const params = _layout.types[_profile.tags[tag]].params;
         prepare(params);
         instruction({ { 0x08 }, u32(tag) });
         markUnreachable();
@@ -1436,7 +1833,8 @@ namespace
         if (isTerminatorSkipped())
             return Emission::Skipped;
         auto const target = branchTarget();
-        prepare(labelTypes(target));
+        auto const types = labelTypes(target);
+        prepare(types, sinksOf(target, types.size()));
         instruction({ { 0x0C }, u32(labelIndexOf(target)) });
         markUnreachable();
         return Emission::Written;
@@ -1453,13 +1851,13 @@ namespace
             auto const operands = valueTypesOf(binary::signatureInfo(compare.signature).paramKinds());
             auto stack = concatenated(types, {});
             stack.insert(stack.end(), operands.begin(), operands.end());
-            prepare(stack);
+            prepare(stack, sinksOf(target, types.size()));
             popAll(operands.size());
             instruction({ opcodeBytes(compare.opcode) });
         }
         else
         {
-            prepare(concatenated(types, { binary::I32 }));
+            prepare(concatenated(types, { binary::I32 }), sinksOf(target, types.size()));
             popAll(1);
         }
         instruction({ { 0x0D }, u32(labelIndexOf(target)) });
@@ -1478,11 +1876,16 @@ namespace
                 matching.push_back(frame);
         auto const count = _entropy.below(MaxBranchTableLabels + 1);
         auto labels = u32(count);
+        auto leavesTheFunction = fallback == 0;
         for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, count))
-            std::ranges::copy(u32(labelIndexOf(_entropy.pick(std::span<std::size_t const> { matching }))),
-                              std::back_inserter(labels));
+        {
+            auto const label = _entropy.pick(std::span<std::size_t const> { matching });
+            leavesTheFunction = leavesTheFunction || label == 0;
+            std::ranges::copy(u32(labelIndexOf(label)), std::back_inserter(labels));
+        }
         std::ranges::copy(u32(labelIndexOf(fallback)), std::back_inserter(labels));
-        prepare(concatenated(types, { binary::I32 }));
+        prepare(concatenated(types, { binary::I32 }),
+                leavesTheFunction ? allOf(types.size()) : SinkOperands {});
         instruction({ { 0x0E }, labels });
         markUnreachable();
         return Emission::Written;
@@ -1492,7 +1895,7 @@ namespace
     {
         if (isTerminatorSkipped())
             return Emission::Skipped;
-        prepare(_type.results);
+        prepare(_type.results, allOf(_type.results.size()));
         instruction({ { 0x0F } });
         markUnreachable();
         return Emission::Written;
@@ -1507,13 +1910,13 @@ namespace
         if (!callee)
             return Emission::Skipped;
         auto const type = _layout.typeOf(*callee);
-        prepare(type.params);
+        prepare(type.params, allOf(type.params.size()));
         popAll(type.params.size());
         instruction({ opcodeBytes(row.opcode), u32(*callee) });
         if (isTail)
             markUnreachable();
         else
-            pushAll(type.results);
+            pushAll(type.results, Bits::Exact); // a callee canonicalizes what it returns
         return Emission::Written;
     }
 
@@ -1528,13 +1931,13 @@ namespace
         auto const type = _layout.types[*typeIndex];
         auto roles = std::vector<Operand>(type.params.size(), Operand::Value);
         roles.push_back(Operand::Index);
-        prepare(concatenated(type.params, { binary::I32 }), roles);
+        prepare(concatenated(type.params, { binary::I32 }), roles, 0, allOf(type.params.size()));
         popAll(type.params.size() + 1);
         instruction({ opcodeBytes(row.opcode), u32(*typeIndex), u32(FunctionTable) });
         if (isTail)
             markUnreachable();
         else
-            pushAll(type.results);
+            pushAll(type.results, Bits::Exact); // a callee canonicalizes what it returns
         return Emission::Written;
     }
 
@@ -1548,7 +1951,7 @@ namespace
             return Emission::Skipped;
         auto const typeIndex = _layout.functionTypes[*callee];
         auto const type = _layout.types[typeIndex];
-        prepare(type.params);
+        prepare(type.params, allOf(type.params.size()));
         popAll(type.params.size());
         // The callee as a typed reference: ref.func, or now and then the null of its type, which traps.
         if (_entropy.isOneIn(8))
@@ -1561,7 +1964,7 @@ namespace
         if (isTail)
             markUnreachable();
         else
-            pushAll(type.results);
+            pushAll(type.results, Bits::Exact); // a callee canonicalizes what it returns
         return Emission::Written;
     }
 
@@ -1577,14 +1980,16 @@ namespace
     Emission FunctionWriter::emitSelect(binary::OpcodeInfo const& row)
     {
         auto const isTyped = row.opcode == binary::Opcode::SelectTyped;
-        auto const type = isTyped ? topOr(ValueTypes) : topOr(SelectableTypes);
+        auto const type = isTyped ? topOr(_profile.valueTypes) : topOr(_profile.selectableTypes);
         prepare(std::array { type, type, binary::I32 });
+        auto const& operands = top().stack;
+        auto const bits = std::max(operands[operands.size() - 3].bits, operands[operands.size() - 2].bits);
         popAll(3);
         if (isTyped)
             instruction({ { 0x1C, 0x01 }, binary::testing::encodeValueType(type) });
         else
             instruction({ { 0x1B } });
-        top().stack.push_back(type);
+        push(type, bits);
         return Emission::Written;
     }
 
@@ -1594,11 +1999,13 @@ namespace
         {
             auto const local = _entropy.below(_randomLocals);
             instruction({ { 0x20 }, u32(local) });
-            top().stack.push_back(_locals[local]);
+            push(_locals[local]);
             return Emission::Written;
         }
-        auto const local = top().stack.empty() ? _entropy.below(_randomLocals) : localOf(top().stack.back());
-        prepare(std::array { _locals[local] });
+        // A local holds exact bits only, so that every local.get is exact: a value goes in canonicalized.
+        auto const local =
+            top().stack.empty() ? _entropy.below(_randomLocals) : localOf(top().stack.back().type);
+        prepare(std::array { _locals[local] }, allOf(1));
         instruction({ opcodeBytes(row.opcode), u32(local) });
         if (row.opcode == binary::Opcode::LocalSet)
             popAll(1);
@@ -1609,13 +2016,13 @@ namespace
     {
         if (row.opcode == binary::Opcode::GlobalGet)
         {
-            auto const global = _entropy.below(ValueTypes.size());
+            auto const global = _entropy.below(_profile.valueTypes.size());
             instruction({ { 0x23 }, u32(global) });
-            top().stack.push_back(ValueTypes[global]);
+            push(_profile.valueTypes[global]);
             return Emission::Written;
         }
-        auto const type = topOr(ValueTypes);
-        prepare(std::array { type });
+        auto const type = topOr(_profile.valueTypes);
+        prepare(std::array { type }, allOf(1));
         popAll(1);
         instruction({ { 0x24 }, u32(globalOf(type)) });
         return Emission::Written;
@@ -1634,7 +2041,7 @@ namespace
                 prepare(std::array { I32 }, std::array { Operand::Index });
                 popAll(1);
                 instruction({ opcode, u32(table) });
-                top().stack.push_back(element);
+                push(element);
                 break;
             case TableSet:
                 prepare(std::array { I32, element }, std::array { Operand::Index, Operand::Value });
@@ -1658,11 +2065,11 @@ namespace
                 prepare(std::array { element, I32 }, std::array { Operand::Value, Operand::Count });
                 popAll(2);
                 instruction({ opcode, u32(table) });
-                top().stack.push_back(I32);
+                push(I32);
                 break;
             case TableSize:
                 instruction({ opcode, u32(table) });
-                top().stack.push_back(I32);
+                push(I32);
                 break;
             case TableFill:
                 prepare(std::array { I32, element, I32 },
@@ -1686,7 +2093,7 @@ namespace
         {
             case MemorySize:
                 instruction({ opcode, u32(memory) });
-                top().stack.push_back(address);
+                push(address);
                 break;
             case MemoryGrow:
                 prepare(std::array { address }, std::array { Operand::Count }, memory);
@@ -1725,24 +2132,24 @@ namespace
         switch (row.opcode)
         {
             case RefNull: {
-                auto const type = _entropy.pick(std::span { ReferenceTypes });
+                auto const type = _entropy.pick(std::span<ValueType const> { _profile.referenceTypes });
                 instruction({ { 0xD0 }, binary::testing::encodeHeapType(type.heap) });
-                top().stack.push_back(type);
+                push(type);
                 break;
             }
             case RefIsNull:
-                prepare(std::array { topOr(ReferenceTypes) });
+                prepare(std::array { topOr(_profile.referenceTypes) });
                 popAll(1);
                 instruction({ { 0xD1 } });
-                top().stack.push_back(binary::I32);
+                push(binary::I32);
                 break;
             case RefFunc:
                 instruction({ { 0xD2 }, u32(_entropy.below(_layout.functionCount())) });
-                top().stack.push_back(binary::FuncRef);
+                push(binary::FuncRef);
                 break;
             case RefAsNonNull:
                 // The non-null reference is kept as its nullable type, which every use of it accepts.
-                prepare(std::array { topOr(ReferenceTypes) });
+                prepare(std::array { topOr(_profile.referenceTypes) });
                 instruction({ { 0xD4 } });
                 break;
             default: Require(false); // specialRows() names this emitter for reference instructions only
@@ -1763,12 +2170,12 @@ namespace
             // Or to an enclosing label of no values, a loop's among them; the non-null reference stays.
             if (auto const target = frameLabelled({}))
             {
-                prepare(std::array { topOr(ReferenceTypes) });
+                prepare(std::array { topOr(_profile.referenceTypes) });
                 instruction({ opcodeBytes(row.opcode), u32(labelIndexOf(*target)) });
                 return Emission::Written;
             }
         }
-        auto const type = _entropy.pick(std::span { ReferenceTypes });
+        auto const type = _entropy.pick(std::span<ValueType const> { _profile.referenceTypes });
         instruction({ { 0x02 }, isOnNull ? Bytes { 0x40 } : binary::testing::encodeValueType(type) });
         produce(type);
         popAll(1);
@@ -1779,7 +2186,7 @@ namespace
             instruction({ { 0xD0 }, binary::testing::encodeHeapType(type.heap) });
         instruction({ { 0x0B } });
         if (!isOnNull)
-            top().stack.push_back(type);
+            push(type);
         return Emission::Written;
     }
 
@@ -1796,12 +2203,13 @@ namespace
     };
 
     /// A program shape: the bodies of its consecutive functions, the most instructions and the deepest
-    /// nesting any of them has.
+    /// nesting any of them has, and the feature it needs.
     struct ProgramShape
     {
         std::vector<FunctionBody> bodies;
         uint32_t instructions;
         uint32_t nesting;
+        Feature feature; ///< A mode without it never picks the shape.
     };
 
     /// The labels the unwind worker nests its recursion in, and the least frames it recurses: with the frame
@@ -1819,8 +2227,12 @@ namespace
         static auto const shapes = std::vector<ProgramShape> {
             { .bodies = { FunctionBody::UnwindEntry, FunctionBody::UnwindWorker },
               .instructions = 5 + 4 + (2 * UnwindLabels),
-              .nesting = UnwindLabels },
-            { .bodies = { FunctionBody::ExceptionChurn }, .instructions = 14, .nesting = 3 },
+              .nesting = UnwindLabels,
+              .feature = Feature::ExceptionHandling },
+            { .bodies = { FunctionBody::ExceptionChurn },
+              .instructions = 14,
+              .nesting = 3,
+              .feature = Feature::ExceptionHandling },
         };
         return shapes;
     }
@@ -2040,8 +2452,8 @@ namespace
 
 uint64_t maxFunctionInstructions(GeneratorLimits const& limits) noexcept
 {
-    // Closing the body may write FunctionCloseInstructions past an empty budget; the + 1 is the final end.
-    return std::max(uint64_t { limits.maxBodyInstructions }, FunctionCloseInstructions) + 1;
+    // Closing the body may write functionCloseInstructions() past an empty budget; the + 1 is the final end.
+    return std::max(uint64_t { limits.maxBodyInstructions }, functionCloseInstructions(limits.nans)) + 1;
 }
 
 uint64_t maxModuleBytes(GeneratorLimits const& limits) noexcept
@@ -2065,13 +2477,17 @@ std::vector<std::byte> generateModule(std::span<std::byte const> entropyBytes,
                                       GeneratorLimits const& limits,
                                       GeneratorMode modeName)
 {
-    auto const& mode = ModeRows[std::to_underlying(modeName)];
-    Require(mode.mode == modeName);
+    auto const& profile = profileOf(modeName);
+    auto const& mode = *profile.mode;
     auto entropy = Entropy { entropyBytes };
-    auto layout = Layout { .types = fixedTypes(), .functionTypes = {} };
+    auto layout = Layout { .types = profile.fixedTypes, .functionTypes = {} };
     for ([[maybe_unused]] auto const index:
          std::views::iota(uint32_t { 0 }, 1 + entropy.below(MaxRandomTypes)))
-        layout.types.push_back(randomType(entropy, mode));
+        layout.types.push_back(randomType(entropy, profile.params, profile.results));
+    auto shapes = std::vector<ProgramShape const*> {};
+    for (auto const& shape: programShapes())
+        if (mode.features.has(shape.feature))
+            shapes.push_back(&shape);
     for (auto const index: std::views::iota(std::size_t { 0 }, mode.imports.size()))
         layout.functionTypes.push_back(HostImportTypes[index]);
 
@@ -2080,9 +2496,9 @@ std::vector<std::byte> generateModule(std::span<std::byte const> entropyBytes,
     auto bodies = std::vector<FunctionBody> {};
     while (bodies.size() < defined)
     {
-        if (entropy.isOneIn(6))
+        if (entropy.isOneIn(6) && !shapes.empty())
         {
-            auto const& shape = entropy.pick(programShapes());
+            auto const& shape = *entropy.pick(std::span<ProgramShape const* const> { shapes });
             if (bodies.size() + shape.bodies.size() <= defined
                 && shape.instructions <= limits.maxBodyInstructions && shape.nesting <= limits.maxNesting)
             {
@@ -2114,7 +2530,7 @@ std::vector<std::byte> generateModule(std::span<std::byte const> entropyBytes,
         switch (bodies[index])
         {
             case FunctionBody::Random: {
-                auto writer = FunctionWriter { entropy, layout, limits, typeIndex };
+                auto writer = FunctionWriter { entropy, layout, profile, limits, typeIndex };
                 written = WrittenFunction { .locals = writer.declaredLocals(), .body = writer.write() };
                 break;
             }
@@ -2139,10 +2555,10 @@ std::vector<std::byte> generateModule(std::span<std::byte const> entropyBytes,
         builder.memory(binary::MemoryType {
             .limits = { .min = memory.minPages, .max = memory.maxPages, .addressType = memory.addressType },
             .pageSizeLog2 = memory.pageSizeLog2 });
-    for (auto const& type: ValueTypes)
+    for (auto const& type: profile.valueTypes)
         builder.global(binary::GlobalType { .type = type, .mutability = binary::Mutability::Var },
                        zeroOf(type));
-    for (auto const tag: Tags)
+    for (auto const tag: profile.tags)
         builder.tag(tag);
 
     // Element segment 0: active, every function into table 0 from 0; 1: passive, the same functions.

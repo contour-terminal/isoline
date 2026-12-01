@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "DifferentialRunner.hpp"
+#include "Observation.hpp"
 #include <isoline/binary/Module.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
@@ -39,11 +40,16 @@ runtime::StoreLimits laneLimitsFor(std::span<std::byte const> module,
                                    std::size_t participants,
                                    uint64_t slowdown)
 {
-    auto limits = fuzzLimitsFor(module);
     auto const loaded = loadForComparison(module);
-    if (!loaded)
-        return limits;
-    auto const& decoded = (*loaded)->module();
+    return loaded ? laneLimitsFor(**loaded, participants, slowdown) : FuzzLimits;
+}
+
+runtime::StoreLimits laneLimitsFor(validate::ValidatedModule const& module,
+                                   std::size_t participants,
+                                   uint64_t slowdown)
+{
+    auto limits = fuzzLimitsFor(module);
+    auto const& decoded = module.module();
     auto longest = std::size_t { 1 };
     for (auto const& function: decoded.code)
         longest = std::max(longest, function.body.size());

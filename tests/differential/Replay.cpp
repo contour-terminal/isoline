@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // isoline-differential-replay <module.wasm|module.wat> <seed> [--lane deterministic|production]
-//                             [--interrupt-at <poll>] [--oracle <wasmtime>]
+//                             [--nans arbitrary|canonical] [--interrupt-at <poll>] [--oracle <wasmtime>]
+//
+// What the module's floats may carry, which picks lane 2's rule, has no default: a regression's <seed>.policy
+// beside it names it, and --nans does for any other module (a corpus module's is arbitrary). Both given,
+// they must agree.
 //
 // Replays one module of the differential corpus (or a regression) on every engine of this build, prints
 // what each observed and the interpreter's lowered listing, and the first divergence. Exits with 0
 // when every participant agrees (or the module is not compared), 1 on a divergence, which is what
 // tests/fuzz/shrink-predicate.py asks of it, and 2 on a usage or input error.
+#include <array>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
@@ -51,6 +56,7 @@ struct Options
     std::filesystem::path module;
     uint64_t seed = 0;
     Lane lane = Lane::Deterministic;
+    std::optional<ModuleNans> nans;
     InterruptionPlan interruptions;
     std::optional<std::filesystem::path> oracle;
 };
@@ -71,6 +77,7 @@ struct Options
     auto options = Options { .module = arguments[0],
                              .seed = 0,
                              .lane = Lane::Deterministic,
+                             .nans = std::nullopt,
                              .interruptions = {},
                              .oracle = std::nullopt };
     auto const seed = numberOf(arguments[1]);
@@ -92,6 +99,13 @@ struct Options
                 return std::unexpected { std::format("no lane is named '{}'", value) };
             options.lane = *lane;
         }
+        else if (name == "--nans")
+        {
+            auto const nans = nansNamed(value);
+            if (!nans)
+                return std::unexpected { std::format("no NaN policy is named '{}'", value) };
+            options.nans = nans;
+        }
         else if (name == "--interrupt-at")
         {
             auto const poll = numberOf(value);
@@ -107,6 +121,20 @@ struct Options
         else
             return std::unexpected { std::format("unknown option '{}'", name) };
     }
+    // A regression's policy file names its NaN policy; otherwise the command line must.
+    if (std::filesystem::exists(policyPathOf(options.module)))
+    {
+        auto const policy = readPolicy(options.module);
+        if (!policy)
+            return std::unexpected { policy.error() };
+        if (options.nans && *options.nans != policy->nans)
+            return std::unexpected { std::format(
+                "--nans {} contradicts {}", nameOf(*options.nans), policyPathOf(options.module).string()) };
+        options.nans = policy->nans;
+    }
+    if (!options.nans)
+        return std::unexpected { std::string {
+            "the module has no policy file: --nans arbitrary|canonical" } };
     return options;
 }
 
@@ -174,7 +202,7 @@ int main(int argc, char const* argv[])
         return ExitUsage;
     }
     auto const seed = seedBytes(options->seed);
-    auto participants = everyEngine();
+    auto participants = everyEngine(options->lane);
     auto const limits = laneLimitsFor(*module, participants.size(), thisBuild().slowdown);
     auto const runner =
         DifferentialRunner { std::move(participants), options->lane, limits, options->interruptions };
@@ -187,17 +215,25 @@ int main(int argc, char const* argv[])
     for (auto const& observation: *observations)
     {
         std::println("== {} ({})", observation.participant, describe(observation.mode));
-        std::print("{}",
-                   observation.observation ? describe(*observation.observation)
-                                           : std::string { "refused to lower\n" });
+        if (observation.observation)
+            std::print("{}", describe(*observation.observation));
+        else if (observation.observation.error() == LoweringRefusal::DeferredFeature)
+            std::println("refused a feature its engine defers");
+        else
+            std::println("refused to lower");
     }
     printListings(*module, options->lane);
     if (options->oracle)
         consultOracle(*options->oracle, *module, options->seed);
-    auto const outcome = runner.compare(*module, seed, *observations);
+    auto const outcome = runner.compare(*module, seed, *observations, *options->nans);
     if (outcome)
     {
-        std::println("every participant agrees");
+        constexpr auto VerdictTexts = std::to_array<std::string_view>({
+            "every participant agrees",
+            "every participant agrees, but for the bits of NaN-valued results, globals and memory words",
+            "inconclusive: a participant refused a feature its engine defers",
+        });
+        std::println("{}", VerdictTexts[std::to_underlying(*outcome)]);
         return ExitAgrees;
     }
     std::println("divergence: {} in {}\n  expected {}\n  actual   {}",

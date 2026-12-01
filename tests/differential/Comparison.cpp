@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <format>
+#include <map>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -18,6 +20,7 @@
 #include "Observation.hpp"
 #include <isoline/binary/Types.hpp>
 #include <isoline/interpreter/LittleEndian.hpp>
+#include <isoline/numerics/Float.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -255,38 +258,176 @@ std::string describe(std::span<std::string const> items)
     return listOf(items, [](std::string const& item) { return item; });
 }
 
-std::optional<FieldDifference> compare(ModuleObservation const& expected, ModuleObservation const& actual)
+bool agreeUpToNanValues(runtime::Value const& expected, runtime::Value const& actual) noexcept
+{
+    if (expected == actual)
+        return true;
+    if (auto const* left = std::get_if<runtime::F32>(&expected))
+        if (auto const* right = std::get_if<runtime::F32>(&actual))
+            return numerics::isNan(*left) && numerics::isNan(*right);
+    if (auto const* left = std::get_if<runtime::F64>(&expected))
+        if (auto const* right = std::get_if<runtime::F64>(&actual))
+            return numerics::isNan(*left) && numerics::isNan(*right);
+    return false;
+}
+
+bool agreeUpToNanValues(std::span<runtime::Value const> expected,
+                        std::span<runtime::Value const> actual) noexcept
+{
+    return std::ranges::equal(expected, actual, [](runtime::Value const& left, runtime::Value const& right) {
+        return agreeUpToNanValues(left, right);
+    });
+}
+
+namespace
+{
+    /// The tag of byte @p index of a float word of @p width bytes (FloatWordTags).
+    [[nodiscard]] constexpr uint8_t floatTagOf(uint64_t width, uint64_t index) noexcept
+    {
+        return static_cast<uint8_t>((width << 4U) | index);
+    }
+} // namespace
+
+std::vector<uint8_t>& FloatStoreWords::tagsAtLeast(runtime::MemAddr memory, uint64_t bytes)
+{
+    auto& tags = _tags[memory];
+    if (tags.size() < bytes)
+        tags.resize(bytes);
+    return tags;
+}
+
+void FloatStoreWords::written(reference::MemoryRange const& range, reference::MemoryWriteKind kind)
+{
+    auto& tags = tagsAtLeast(range.memory, range.offset + range.bytes);
+    for (auto const index: std::views::iota(uint64_t { 0 }, range.bytes))
+        tags[range.offset + index] =
+            kind == reference::MemoryWriteKind::Float ? floatTagOf(range.bytes, index) : uint8_t { 0 };
+}
+
+void FloatStoreWords::copied(reference::MemoryRange const& destination, reference::MemoryRange const& source)
+{
+    // The source's tags first, as memory.copy reads every byte before it writes one.
+    auto& from = tagsAtLeast(source.memory, source.offset + source.bytes);
+    auto const moved =
+        std::vector<uint8_t>(from.begin() + static_cast<std::ptrdiff_t>(source.offset),
+                             from.begin() + static_cast<std::ptrdiff_t>(source.offset + source.bytes));
+    auto& to = tagsAtLeast(destination.memory, destination.offset + destination.bytes);
+    std::ranges::copy(moved, to.begin() + static_cast<std::ptrdiff_t>(destination.offset));
+}
+
+FloatWordTags FloatStoreWords::tagsOf(std::span<runtime::MemAddr const> memories,
+                                      std::span<std::size_t const> sizes) const
+{
+    auto tags = FloatWordTags {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, memories.size()))
+    {
+        auto& memoryTags = tags.emplace_back(sizes[index], uint8_t { 0 });
+        if (auto const found = _tags.find(memories[index]); found != _tags.end())
+            std::ranges::copy(std::span { found->second }.first(std::min(found->second.size(), sizes[index])),
+                              memoryTags.begin());
+    }
+    return tags;
+}
+
+bool differsOnlyInNanWords(std::span<std::vector<std::byte> const> expected,
+                           std::span<std::vector<std::byte> const> actual,
+                           FloatWordTags const& floatWords) noexcept
+{
+    if (expected.size() != actual.size() || floatWords.size() != expected.size())
+        return false;
+    auto const wordAt = [](std::vector<std::byte> const& bytes, std::size_t offset, std::size_t width) {
+        auto word = uint64_t { 0 };
+        for (auto const index: std::views::iota(std::size_t { 0 }, width))
+            word |= std::to_integer<uint64_t>(bytes[offset + index]) << (8 * index);
+        return word;
+    };
+    // Whether the byte at @p offset lies in a word a float store wrote last, whole, and that word is a NaN of
+    // its width in both.
+    auto const isFloatNanPair = [&](std::vector<std::byte> const& left,
+                                    std::vector<std::byte> const& right,
+                                    std::vector<uint8_t> const& tags,
+                                    std::size_t offset) {
+        if (offset >= tags.size() || tags[offset] == 0)
+            return false;
+        auto const width = std::size_t { tags[offset] } >> 4U;
+        auto const start = offset - (tags[offset] & 0xFU);
+        if (start + width > tags.size())
+            return false;
+        for (auto const index: std::views::iota(std::size_t { 0 }, width))
+            if (tags[start + index] != floatTagOf(width, index))
+                return false;
+        if (width == 4)
+            return numerics::isNan(runtime::F32 { static_cast<uint32_t>(wordAt(left, start, 4)) })
+                   && numerics::isNan(runtime::F32 { static_cast<uint32_t>(wordAt(right, start, 4)) });
+        return width == 8 && numerics::isNan(runtime::F64 { wordAt(left, start, 8) })
+               && numerics::isNan(runtime::F64 { wordAt(right, start, 8) });
+    };
+    for (auto const memory: std::views::iota(std::size_t { 0 }, expected.size()))
+    {
+        auto const& left = expected[memory];
+        auto const& right = actual[memory];
+        if (left.size() != right.size())
+            return false;
+        for (auto const offset: std::views::iota(std::size_t { 0 }, left.size()))
+        {
+            if (left[offset] == right[offset])
+                continue;
+            if (!isFloatNanPair(left, right, floatWords[memory], offset))
+                return false;
+        }
+    }
+    return true;
+}
+
+NanRule ruleOf(Lane lane, ModuleNans nans) noexcept
+{
+    auto const row = std::ranges::find_if(LaneRules, [&](LaneRuleRow const& candidate) {
+        return candidate.lane == lane && candidate.nans == nans;
+    });
+    return row->rule;
+}
+
+std::expected<Verdict, FieldDifference> compare(ModuleObservation const& expected,
+                                                ModuleObservation const& actual,
+                                                NanRule rule)
 {
     if (expected.instantiation != actual.instantiation)
-        return FieldDifference { .field = "instantiation",
-                                 .expected = expected.instantiation,
-                                 .actual = actual.instantiation };
-    auto const compareCall = [](Observation const& expectedCall,
-                                Observation const& actualCall,
-                                std::size_t call) -> std::optional<FieldDifference> {
+        return std::unexpected { FieldDifference {
+            .field = "instantiation", .expected = expected.instantiation, .actual = actual.instantiation } };
+    auto verdict = Verdict::Agree;
+    auto const compareCall = [rule, &verdict](Observation const& expectedCall,
+                                              Observation const& actualCall,
+                                              std::size_t call) -> std::optional<FieldDifference> {
         for (auto const& field: ObservationFields)
         {
-            if (!field.agree(expectedCall, actualCall))
-                return FieldDifference { .field = std::string { field.name },
-                                         .call = call,
-                                         .expected = inCall(expectedCall, field.show(expectedCall)),
-                                         .actual = inCall(actualCall, field.show(actualCall)) };
+            if (field.agree(expectedCall, actualCall))
+                continue;
+            if (rule == NanRule::NanValuesTolerated && field.agreeUpToNans != nullptr
+                && field.agreeUpToNans(expectedCall, actualCall))
+            {
+                verdict = Verdict::NanPayload;
+                continue;
+            }
+            return FieldDifference { .field = std::string { field.name },
+                                     .call = call,
+                                     .expected = inCall(expectedCall, field.show(expectedCall)),
+                                     .actual = inCall(actualCall, field.show(actualCall)) };
         }
         return std::nullopt;
     };
     if (auto difference = compareCall(expected.instantiated, actual.instantiated, 0))
-        return difference;
+        return std::unexpected { std::move(*difference) };
     for (auto const index:
          std::views::iota(std::size_t { 0 }, std::min(expected.calls.size(), actual.calls.size())))
     {
         if (auto difference = compareCall(expected.calls[index], actual.calls[index], index + 1))
-            return difference;
+            return std::unexpected { std::move(*difference) };
     }
     if (expected.calls.size() != actual.calls.size())
-        return FieldDifference { .field = "calls",
-                                 .expected = std::to_string(expected.calls.size()),
-                                 .actual = std::to_string(actual.calls.size()) };
-    return std::nullopt;
+        return std::unexpected { FieldDifference { .field = "calls",
+                                                   .expected = std::to_string(expected.calls.size()),
+                                                   .actual = std::to_string(actual.calls.size()) } };
+    return verdict;
 }
 
 std::string describe(Observation const& observation)

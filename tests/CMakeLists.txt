@@ -20,6 +20,7 @@ add_subdirectory(fuzz)
 add_subdirectory(guests/quickjs)
 add_subdirectory(encoding)
 # Compiled code is byte-identical across two processes.
+add_subdirectory(determinism)
 # The compiler's code dumps and profiler output, for a person or a profiler to read the generated code.
 add_subdirectory(inspect)
 

@@ -9,11 +9,32 @@
 #include <vector>
 
 #include <isoline/Features.hpp>
+#include <isoline/compiler/FeatureSupport.hpp>
 
 namespace isoline::fuzz
 {
 
-/// The caps on what generateModule() builds.
+/// What a generated module does with the NaNs its float operations produce.
+enum class NanPolicy : uint8_t
+{
+    Raw, ///< Nothing: a NaN keeps whatever payload and sign its operation gave it.
+    /// Every float whose bits may be an engine's (a NaN-producing operation's result) is canonicalized where
+    /// it reaches a sink (NanCanonicalizationInstructions): a store, a global.set or local.set, a call's
+    /// argument, a return or a branch out of the function, a reinterpretation, and copysign's sign. Loads,
+    /// reinterpretations, abs, neg, copysign, variables and constants are bit-exact and stay as they are, so
+    /// an operation feeds another, a load an operation, and a load a store, as unconstrained code does.
+    Canonicalize,
+};
+
+/// The instructions that canonicalize a float `x` on top of the stack before a sink, under
+/// NanPolicy::Canonicalize: `local.tee s; <float>.const +nan; local.get s; local.get s; <float>.eq; select;
+/// local.tee s`, which leaves `x` unless it is a NaN, and the positive canonical NaN
+/// (numerics::CanonicalNanF32, CanonicalNanF64) when it is, and the scratch local s exact again. So no
+/// payload or sign of an engine's NaN is ever observed, and an engine that lowers Production otherwise
+/// compares exactly.
+inline constexpr auto NanCanonicalizationInstructions = uint32_t { 7 };
+
+/// The caps on what generateModule() builds, and what its bodies do with NaNs.
 struct GeneratorLimits
 {
     uint32_t maxFunctions = 8;          ///< The most functions the module defines; its imports aside.
@@ -25,12 +46,23 @@ struct GeneratorLimits
     /// The most empty functions it defines now and then past its own: in the store, as many function
     /// instances.
     uint32_t maxExtraFunctions = 8'192;
+    NanPolicy nans = NanPolicy::Raw; ///< What the bodies do with the NaNs they make.
 };
 
 /// The features every generated module validates under: WebAssembly 3.0, and the proposals Isoline runs
 /// beyond it whose instructions or types a module states: wide arithmetic and custom page sizes.
 inline constexpr auto GeneratorFeatures =
     FeatureSet::wasm3().with(Feature::WideArithmetic).with(Feature::CustomPageSizes);
+
+/// The features a module of GeneratorMode::Compiled uses: GeneratorFeatures but every feature the compiler
+/// defers (compiler::CompilerFeatureTable), so that the compiled engine compiles what it is given.
+inline constexpr auto CompiledGeneratorFeatures = [] {
+    auto features = GeneratorFeatures;
+    for (auto const& row: compiler::CompilerFeatureTable)
+        if (row.support == compiler::CompilerSupport::Deferred)
+            features = features.without(row.feature);
+    return features;
+}();
 
 /// Whom a generated module is for.
 enum class GeneratorMode : uint8_t
@@ -42,6 +74,9 @@ enum class GeneratorMode : uint8_t
     /// vectors, which Wasmtime's command line passes (WasmtimeOracle.hpp's eligibility). Reference and
     /// interpreter share their numeric kernels, so only the oracle checks those.
     Oracle,
+    /// The differential harness with the compiled engine: as Harness, within CompiledGeneratorFeatures, so
+    /// no vector, tag, exception, tail call, typed reference or wide arithmetic.
+    Compiled,
 };
 
 /// A function every generated module of GeneratorMode::Harness imports, as function indices 0 and 1, from the
@@ -86,6 +121,8 @@ inline constexpr auto HostImports = std::to_array<HostImport>({
 /// entities after every other: a fused pair whose operands are the values of one call or block (a mul and the
 /// add of its product, an add and the load of its sum), and up to GeneratorLimits::maxExtraGlobals globals
 /// and maxExtraFunctions empty functions. An input written before the tails builds the module it did.
+/// A mode's features leave out the rows, value types, tags and shapes they do not have (ModeRows), and
+/// @p limits' NanPolicy canonicalizes every float a body makes (NanCanonicalizationInstructions).
 /// The same entropy builds the same module; when the entropy runs out, every open block is closed and the
 /// module ends there, so an empty entropy builds a module of one empty function. Termination is not
 /// guaranteed: loops count down, but calls may recurse, so the runner's maxSteps bounds it.

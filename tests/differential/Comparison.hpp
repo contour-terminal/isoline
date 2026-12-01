@@ -4,16 +4,22 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <variant>
 #include <vector>
 
 #include "Observation.hpp"
+#include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
 
 namespace isoline::differential
@@ -90,6 +96,60 @@ namespace isoline::differential
 /// @return The text.
 [[nodiscard]] std::string describe(std::span<std::string const> items);
 
+/// Whether two values agree but for the bits of a NaN: equal, or two NaNs of the same float type.
+/// @param expected A value.
+/// @param actual Another.
+/// @return Whether they do.
+[[nodiscard]] bool agreeUpToNanValues(runtime::Value const& expected, runtime::Value const& actual) noexcept;
+
+/// Whether two runs of values agree but for the bits of their NaNs, value by value (agreeUpToNanValues()).
+/// @param expected Values.
+/// @param actual Others.
+/// @return Whether they are as many, and each pair does.
+[[nodiscard]] bool agreeUpToNanValues(std::span<runtime::Value const> expected,
+                                      std::span<runtime::Value const> actual) noexcept;
+
+/// Per memory of an instance, in its memory index order, per byte: which float store wrote it last, as a tag:
+/// zero when none did (or another write came after), else the store's width times 16 plus the byte's index
+/// within the stored word (FloatStoreWords).
+using FloatWordTags = std::vector<std::vector<uint8_t>>;
+
+/// Which bytes of each memory float stores wrote last, as the reference interpreter tells it
+/// (reference::IMemoryWriteObserver): f32.store and f64.store tag their word's bytes, every other write
+/// clears what it writes, and memory.copy carries the tags with the bytes.
+class FloatStoreWords final: public reference::IMemoryWriteObserver
+{
+  public:
+    void written(reference::MemoryRange const& range, reference::MemoryWriteKind kind) override;
+    void copied(reference::MemoryRange const& destination, reference::MemoryRange const& source) override;
+
+    /// The tags of @p memories, in their order, each as long as the memory's @p sizes entry.
+    /// @param memories The instance's memories (runtime::ModuleInstance::memories).
+    /// @param sizes Each one's size in bytes.
+    /// @return The tags.
+    [[nodiscard]] FloatWordTags tagsOf(std::span<runtime::MemAddr const> memories,
+                                       std::span<std::size_t const> sizes) const;
+
+  private:
+    /// The tags of @p memory, at least @p bytes long.
+    [[nodiscard]] std::vector<uint8_t>& tagsAtLeast(runtime::MemAddr memory, uint64_t bytes);
+
+    std::map<runtime::MemAddr, std::vector<uint8_t>> _tags; ///< Per memory written, its tags so far.
+};
+
+/// Whether two instances' memories, each memory's bytes, differ solely in NaN-valued floats that float stores
+/// wrote: as many memories of the same sizes, and every differing byte within the word of the float store
+/// that wrote it last (@p floatWords), a NaN of that width in both. What lane 2 tolerates of a module that
+/// may carry any NaN, whose operations' NaNs an engine may store as the CPU made them (P5 Decision
+/// "Differential lanes"); the same bits an integer store wrote are a finding.
+/// @param expected The first participant's memories.
+/// @param actual Another participant's.
+/// @param floatWords Which bytes float stores wrote last, as the reference interpreter ran the module.
+/// @return Whether they do.
+[[nodiscard]] bool differsOnlyInNanWords(std::span<std::vector<std::byte> const> expected,
+                                         std::span<std::vector<std::byte> const> actual,
+                                         FloatWordTags const& floatWords) noexcept;
+
 /// One field of an Observation, as the comparison reads it: a row of ObservationFields.
 struct ObservationField
 {
@@ -98,6 +158,10 @@ struct ObservationField
     bool (*agree)(Observation const& expected, Observation const& actual);
     /// The field's value as text.
     std::string (*show)(Observation const& observation);
+    /// Whether two observations agree on it but for the bits of NaN-valued floats, for a field that holds
+    /// float values (results, globals); null for every other field, which NanRule::NanValuesTolerated
+    /// compares exactly too.
+    bool (*agreeUpToNans)(Observation const& expected, Observation const& actual) = nullptr;
 };
 
 /// Every field of an Observation but its export's name (the runner's, the same in every participant), in
@@ -113,7 +177,15 @@ inline constexpr auto ObservationFields = std::to_array<ObservationField>({
     { .name = "outcome",
       .agree = [](Observation const& expected,
                   Observation const& actual) { return expected.outcome == actual.outcome; },
-      .show = [](Observation const& observation) { return describe(observation.outcome); } },
+      .show = [](Observation const& observation) { return describe(observation.outcome); },
+      .agreeUpToNans =
+          [](Observation const& expected, Observation const& actual) {
+              auto const* expectedResults = std::get_if<std::vector<runtime::Value>>(&expected.outcome);
+              auto const* actualResults = std::get_if<std::vector<runtime::Value>>(&actual.outcome);
+              if (expectedResults == nullptr || actualResults == nullptr)
+                  return expected.outcome == actual.outcome;
+              return agreeUpToNanValues(*expectedResults, *actualResults);
+          } },
     { .name = "steps",
       .agree = [](Observation const& expected,
                   Observation const& actual) { return expected.steps == actual.steps; },
@@ -135,6 +207,10 @@ inline constexpr auto ObservationFields = std::to_array<ObservationField>({
       .show =
           [](Observation const& observation) {
               return describe(std::span<runtime::Value const> { observation.globals });
+          },
+      .agreeUpToNans =
+          [](Observation const& expected, Observation const& actual) {
+              return agreeUpToNanValues(expected.globals, actual.globals);
           } },
     { .name = "tables",
       .agree = [](Observation const& expected,
@@ -182,13 +258,74 @@ struct FieldDifference
     std::string actual;   ///< The actual value, after the call's name.
 };
 
-/// The first difference between two observations of a module, comparing the instantiation, then each call
-/// in order, each by the rows of ObservationFields.
+/// Whether a module's floats can carry a NaN's payload or sign into what is observed.
+enum class ModuleNans : uint8_t
+{
+    Arbitrary, ///< Any module: an operation's NaN may reach a result, a global or a memory as it is.
+    /// A module whose every float is canonicalized as it is made (fuzz::NanPolicy::Canonicalize): no NaN
+    /// but the positive canonical one is ever observed.
+    Canonical,
+};
+
+/// How a lane compares the observations of a module.
+enum class NanRule : uint8_t
+{
+    Exact, ///< Every field exactly.
+    /// Every field exactly, but the fields with an agreeUpToNans row, which may differ solely in the bits of
+    /// NaN-valued floats: the NanPayload verdict.
+    NanValuesTolerated,
+};
+
+/// One row of LaneRules: how @p lane compares a module of @p nans.
+struct LaneRuleRow
+{
+    Lane lane;       ///< The lane.
+    ModuleNans nans; ///< What the module's floats may carry.
+    NanRule rule;    ///< How it is compared.
+};
+
+/// How each lane compares each kind of module (P5 Decision "Differential lanes"): lane 1 exactly; lane 2
+/// exactly on a canonicalized module, where no NanPayload verdict exists, and on any other up to the NaN
+/// values of the results and globals, and of memory words that are NaNs in both (differsOnlyInNanWords()): a
+/// spec module that stores 0/0 stores the CPU's NaN in Production. There is no "re-run in Deterministic" row:
+/// it hid Production-only selection bugs.
+inline constexpr auto LaneRules = std::to_array<LaneRuleRow>({
+    { .lane = Lane::Deterministic, .nans = ModuleNans::Arbitrary, .rule = NanRule::Exact },
+    { .lane = Lane::Deterministic, .nans = ModuleNans::Canonical, .rule = NanRule::Exact },
+    { .lane = Lane::Production, .nans = ModuleNans::Arbitrary, .rule = NanRule::NanValuesTolerated },
+    { .lane = Lane::Production, .nans = ModuleNans::Canonical, .rule = NanRule::Exact },
+});
+
+static_assert(
+    [] {
+        auto index = std::size_t { 0 };
+        for (auto const& row: LaneRules)
+        {
+            constexpr auto NansPerLane = std::size_t { 2 };
+            if ((std::size_t { std::to_underlying(row.lane) } * NansPerLane) + std::to_underlying(row.nans)
+                != index++)
+                return false;
+        }
+        return index == 4;
+    }(),
+    "LaneRules holds one row per lane and ModuleNans, lane-major, in enumerator order");
+
+/// The rule @p lane compares a module of @p nans by: its LaneRules row.
+/// @param lane The lane.
+/// @param nans What the module's floats may carry.
+/// @return The rule.
+[[nodiscard]] NanRule ruleOf(Lane lane, ModuleNans nans) noexcept;
+
+/// Compares two observations of a module, the instantiation, then each call in order, each by the rows of
+/// ObservationFields.
 /// @param expected The first participant's observation.
 /// @param actual Another participant's observation of the same module, lane and observation mode.
-/// @return The first difference, or none when they agree on every field.
-[[nodiscard]] std::optional<FieldDifference> compare(ModuleObservation const& expected,
-                                                     ModuleObservation const& actual);
+/// @param rule How: exactly, or up to the NaN values of the fields with an agreeUpToNans row.
+/// @return Agree when every field is equal; NanPayload when the only differences are ones @p rule
+///         tolerates; or the first difference it does not.
+[[nodiscard]] std::expected<Verdict, FieldDifference> compare(ModuleObservation const& expected,
+                                                              ModuleObservation const& actual,
+                                                              NanRule rule);
 
 /// An observation as text, one field per line: what isoline-differential-replay prints.
 /// @param observation The observation.

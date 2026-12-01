@@ -39,6 +39,11 @@ using isoline::fuzz::ExitUsage;
 /// The generated seeds of each target.
 constexpr auto GeneratedSeedCount = uint32_t { 64 };
 
+/// The generator's limits for the seeds: its own, but without the tails of thousands of globals and
+/// functions, whose text alone would pass the text target's -max_len. Fuzzing reaches the tails from the
+/// seeds.
+constexpr auto SeedLimits = isoline::fuzz::GeneratorLimits { .maxExtraGlobals = 0, .maxExtraFunctions = 0 };
+
 /// Writes @p bytes to @p path, refusing more than @p maxLength bytes.
 [[nodiscard]] std::expected<void, std::string> writeSeed(std::filesystem::path const& path,
                                                          std::span<std::byte const> bytes,
@@ -66,7 +71,7 @@ constexpr auto GeneratedSeedCount = uint32_t { 64 };
             return written;
     index = 0;
     for (auto const& module:
-         isoline::fuzz::generatedSeeds(GeneratedSeedCount, isoline::fuzz::GeneratorMode::Harness))
+         isoline::fuzz::generatedSeeds(GeneratedSeedCount, isoline::fuzz::GeneratorMode::Harness, SeedLimits))
         if (auto const written =
                 writeSeed(directory / std::format("generated-{}.wasm", index++), module, maxLength);
             !written)
@@ -81,7 +86,7 @@ constexpr auto GeneratedSeedCount = uint32_t { 64 };
     auto const writer = isoline::text::ModuleWriter { isoline::text::WriterOptions {} };
     auto index = 0;
     for (auto const& module:
-         isoline::fuzz::generatedSeeds(GeneratedSeedCount, isoline::fuzz::GeneratorMode::Harness))
+         isoline::fuzz::generatedSeeds(GeneratedSeedCount, isoline::fuzz::GeneratorMode::Harness, SeedLimits))
     {
         auto const loaded = isoline::validate::ValidatedModule::load(
             module, isoline::fuzz::GeneratorFeatures, isoline::binary::DecodeLimits {});

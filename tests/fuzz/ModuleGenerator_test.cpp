@@ -7,11 +7,14 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <memory_resource>
+#include <optional>
 #include <ranges>
 #include <set>
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -21,16 +24,31 @@
 #include <Corpus.hpp>
 #include <DifferentialRunner.hpp>
 #include <Observation.hpp>
+#include <WorkBudget.hpp>
 #include <isoline/Features.hpp>
+#include <isoline/HostTarget.hpp>
 #include <isoline/binary/DecodeError.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
+#include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Opcode.hpp>
+#include <isoline/binary/Types.hpp>
+#include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/FeatureSupport.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/x86_64/Selector.hpp>
+#include <isoline/compiler/x86_64/testing/TableTarget.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/Lowering.hpp>
+#include <isoline/numerics/CanonicalNan.hpp>
+#include <isoline/numerics/Float.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/Value.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 #include <isoline/validate/ValidationError.hpp>
 
@@ -526,4 +544,348 @@ TEST_CASE("ModuleGenerator.tailsReachFusedRunsAndWideModules")
     CHECK(fusedRuns > 0);
     CHECK(wideGlobals > 0);
     CHECK(wideFunctions > 0);
+}
+
+namespace
+{
+
+/// The bits of @p value when it is a float NaN other than the positive canonical one.
+[[nodiscard]] std::optional<uint64_t> nonCanonicalNan(runtime::Value const& value)
+{
+    if (auto const* single = std::get_if<runtime::F32>(&value))
+        if (numerics::isNan(*single) && single->bits != numerics::CanonicalNanF32)
+            return single->bits;
+    if (auto const* wide = std::get_if<runtime::F64>(&value))
+        if (numerics::isNan(*wide) && wide->bits != numerics::CanonicalNanF64)
+            return wide->bits;
+    return std::nullopt;
+}
+
+/// Whether @p value is a float NaN.
+[[nodiscard]] bool isNanValue(runtime::Value const& value)
+{
+    if (auto const* single = std::get_if<runtime::F32>(&value))
+        return numerics::isNan(*single);
+    if (auto const* wide = std::get_if<runtime::F64>(&value))
+        return numerics::isNan(*wide);
+    return false;
+}
+
+/// The x86-64 target of this build's host ABI with every CPU feature, selecting by SelectionTable and
+/// counting the rows: compile-only, so it runs on every host.
+[[nodiscard]] std::unique_ptr<compiler::x86_64::testing::TableTarget> countingTarget()
+{
+    auto features = compiler::machine::CpuFeatures {};
+    for (auto const feature: std::views::iota(std::size_t { 0 }, compiler::machine::CpuFeatureCount))
+        features = features.with(static_cast<compiler::machine::CpuFeature>(feature));
+    auto target = compiler::x86_64::testing::TableTarget::create(
+        compiler::machine::TargetDescription { .architecture = compiler::machine::Architecture::X64,
+                                               .abi = HostOperatingSystemAbi,
+                                               .features = features },
+        std::vector<compiler::x86_64::SelectionRow>(compiler::x86_64::SelectionTable.begin(),
+                                                    compiler::x86_64::SelectionTable.end()));
+    REQUIRE(target.has_value());
+    return std::move(*target);
+}
+
+/// A lane-2 runner of @p participants for @p module, every run observed by none, within the work budget the
+/// differential fuzz target gives the module (differential::laneLimitsFor(), this build's slowdown).
+[[nodiscard]] differential::DifferentialRunner runnerWithinBudget(
+    std::vector<differential::Participant> participants, validate::ValidatedModule const& module)
+{
+    auto const limits =
+        differential::laneLimitsFor(module, participants.size(), differential::thisBuild().slowdown);
+    return differential::DifferentialRunner { std::move(participants),
+                                              differential::Lane::Production,
+                                              limits,
+                                              {},
+                                              differential::ObserverPlan { .observedOneIn = 0 } };
+}
+
+} // namespace
+
+TEST_CASE("ModuleGenerator.canonicalizeLeavesNoNaNPayloads")
+{
+    // NanPolicy::Canonicalize: every NaN that reaches a sink has bits every engine agrees on. A NaN an
+    // operation made is canonicalized there; one a constant, a load or an argument holds is bit-exact in
+    // every engine and stays as it is. The reference observes NaNs of both kinds in results and globals, of
+    // modules in the compiled engine's mode, which lane 2 fuzzes. Each module runs within the fuzz target's
+    // work budget (differential::laneLimitsFor()), so that a module that loops ends in StepLimitExceeded as
+    // it would there.
+    auto const limits = GeneratorLimits { .nans = fuzz::NanPolicy::Canonicalize };
+    auto canonicalNans = uint64_t { 0 };
+    auto exactNans = uint64_t { 0 };
+    for (auto const index: std::views::iota(uint32_t { 0 }, SeedCount))
+    {
+        auto const module = generateModule(entropyOf(index), limits, GeneratorMode::Compiled);
+        auto const loaded = differential::loadForComparison(module);
+        REQUIRE(loaded.has_value());
+        auto const reference = runnerWithinBudget({ differential::referenceParticipant() }, **loaded);
+        for (auto const& observation: reference.observe(*loaded, differential::seedBytes(index)))
+        {
+            REQUIRE(observation.observation.has_value());
+            auto calls = observation.observation->calls;
+            calls.push_back(observation.observation->instantiated);
+            for (auto const& call: calls)
+            {
+                auto values = call.globals;
+                if (auto const* results = std::get_if<std::vector<runtime::Value>>(&call.outcome))
+                    values.insert(values.end(), results->begin(), results->end());
+                for (auto const& value: values)
+                {
+                    if (!isNanValue(value))
+                        continue;
+                    if (nonCanonicalNan(value))
+                        ++exactNans;
+                    else
+                        ++canonicalNans;
+                }
+            }
+        }
+    }
+    // Not vacuous: NaNs reach the sinks, canonical ones and the bit-exact payloads of constants and
+    // arguments.
+    CHECK(canonicalNans > 0);
+    CHECK(exactNans > 0);
+}
+
+TEST_CASE("ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2")
+{
+    // Where the host runs compiled code, the compiled engine's Production code, which leaves an operation's
+    // NaN as the CPU made it, agrees exactly with the reference on every observable (results, globals,
+    // memory, the host's arguments) of the modules canonicalizeLeavesNoNaNPayloads observes: lane 2's exact
+    // comparison, within the same work budget. A case of its own, as it compiles every module.
+    if (!differential::hasCompiledEngine())
+        return;
+    auto const limits = GeneratorLimits { .nans = fuzz::NanPolicy::Canonicalize };
+    constexpr auto CompiledSeeds = uint32_t { 1'000 };
+    auto const participants = std::vector<differential::Participant> {
+        differential::referenceParticipant(),
+        differential::compiledParticipant(runtime::ExecutionMode::Production,
+                                          execution::HostCpuFeatureProbe {}.features())
+    };
+    for (auto const index: std::views::iota(uint32_t { 0 }, CompiledSeeds))
+    {
+        auto const module = generateModule(entropyOf(index), limits, GeneratorMode::Compiled);
+        auto const loaded = differential::loadForComparison(module);
+        REQUIRE(loaded.has_value());
+        auto const lane2 = runnerWithinBudget(participants, **loaded);
+        auto const seed = differential::seedBytes(index);
+        auto const outcome =
+            lane2.compare(module, seed, lane2.observe(*loaded, seed), differential::ModuleNans::Canonical);
+        if (!outcome)
+            UNSCOPED_INFO("entropy " << index << ": " << outcome.error().participant << " in "
+                                     << outcome.error().field << "\n  expected " << outcome.error().expected
+                                     << "\n  actual   " << outcome.error().actual);
+        REQUIRE(outcome.has_value());
+        CHECK(*outcome == differential::Verdict::Agree);
+    }
+}
+
+namespace
+{
+
+/// The operations that may make a NaN of an engine's bits (P5 Decision "NaNs and determinism"), as the test's
+/// own list: the generator's NanEffects table is checked against it, not read from it.
+constexpr auto NanProducing = [] {
+    using enum binary::Opcode;
+    return std::to_array<binary::Opcode>({
+        F32Add,   F32Sub,   F32Mul,     F32Div,   F32Sqrt,  F32Min,     F32Max,       F32Ceil,
+        F32Floor, F32Trunc, F32Nearest, F64Add,   F64Sub,   F64Mul,     F64Div,       F64Sqrt,
+        F64Min,   F64Max,   F64Ceil,    F64Floor, F64Trunc, F64Nearest, F32DemoteF64, F64PromoteF32,
+    });
+}();
+
+/// The instructions that observe the float on top of the stack: what a NaN-producing operation's result must
+/// not reach without canonicalization.
+constexpr auto TopSinks = [] {
+    using enum binary::Opcode;
+    return std::to_array<binary::Opcode>({
+        F32Store,
+        F64Store,
+        GlobalSet,
+        LocalSet,
+        LocalTee,
+        Return,
+        Call,
+        I32ReinterpretF32,
+        I64ReinterpretF64,
+        F32Copysign,
+        F64Copysign,
+    });
+}();
+
+/// Whether @p sink, an instruction of TopSinks in @p function, takes a float from the top of the stack: a
+/// call whose last parameter is one, a return of a function whose last result is one, a set of a float
+/// variable.
+[[nodiscard]] bool takesAFloatOnTop(binary::Module const& module,
+                                    binary::Function const& function,
+                                    binary::Instruction const& sink)
+{
+    auto const isFloat = [](binary::ValueType const& type) {
+        return type.kind == binary::ValueKind::F32 || type.kind == binary::ValueKind::F64;
+    };
+    auto const lastIsFloat = [&](std::span<binary::ValueType const> types) {
+        return !types.empty() && isFloat(types.back());
+    };
+    using enum binary::Opcode;
+    switch (sink.opcode)
+    {
+        case Call: {
+            // Every import of a generated module is a function: they precede the defined ones.
+            auto const imported = static_cast<uint32_t>(module.imports.size());
+            auto const typeIndex =
+                sink.a < imported ? module.imports[sink.a].typeIndex : module.functions[sink.a - imported];
+            return lastIsFloat(module.types[typeIndex].params);
+        }
+        case Return: return lastIsFloat(module.types[function.typeIndex].results);
+        case LocalSet:
+        case LocalTee: {
+            auto locals = module.types[function.typeIndex].params;
+            for (auto const& run: function.locals)
+                locals.insert(locals.end(), run.count, run.type);
+            return isFloat(locals[sink.a]);
+        }
+        case GlobalSet: return isFloat(module.globals[sink.a].type.type);
+        default: return true;
+    }
+}
+
+} // namespace
+
+TEST_CASE("ModuleGenerator.canonicalizesBeforeEverySink")
+{
+    // Under NanPolicy::Canonicalize no NaN-producing operation's result goes straight into an instruction
+    // that observes it (a store, a variable's set, a call, a return, a reinterpretation, copysign's sign) or
+    // out of the function at its end; while an operation feeds another operation, and a load an operation,
+    // unwrapped.
+    // The default caps, and short bodies, which close on their results far more often.
+    auto const limitRows = std::to_array<GeneratorLimits>({
+        GeneratorLimits { .nans = fuzz::NanPolicy::Canonicalize },
+        GeneratorLimits { .maxFunctions = 8,
+                          .maxBodyInstructions = 12,
+                          .maxNesting = 2,
+                          .nans = fuzz::NanPolicy::Canonicalize },
+    });
+    auto operationIntoOperation = uint64_t { 0 };
+    auto canonicalizedSinks = uint64_t { 0 };
+    for (auto const& limits: limitRows)
+        for (auto const index: std::views::iota(uint32_t { 0 }, SeedCount))
+        {
+            auto const module = generateModule(entropyOf(index), limits, GeneratorMode::Compiled);
+            auto const validated = loaded(module, index);
+            auto const& decoded = validated->module();
+            for (auto const& function: decoded.code)
+            {
+                auto const& body = function.body;
+                auto const produces = [](binary::Opcode opcode) {
+                    return std::ranges::find(NanProducing, opcode) != NanProducing.end();
+                };
+                for (auto const at: std::views::iota(std::size_t { 1 }, body.size()))
+                {
+                    auto const previous = body[at - 1].opcode;
+                    auto const current = body[at].opcode;
+                    auto const isFunctionEnd =
+                        at + 1 == body.size() && !decoded.types[function.typeIndex].results.empty();
+                    // The canonicalization itself begins with a local.tee before the canonical NaN's
+                    // constant.
+                    auto const beginsCanonicalization =
+                        current == binary::Opcode::LocalTee && at + 1 < body.size()
+                        && (body[at + 1].opcode == binary::Opcode::F32Const
+                            || body[at + 1].opcode == binary::Opcode::F64Const)
+                        && (body[at + 1].c == numerics::CanonicalNanF32
+                            || body[at + 1].c == numerics::CanonicalNanF64);
+                    if (produces(previous) && !beginsCanonicalization
+                        && ((std::ranges::find(TopSinks, current) != TopSinks.end()
+                             && takesAFloatOnTop(decoded, function, body[at]))
+                            || isFunctionEnd))
+                    {
+                        UNSCOPED_INFO("entropy " << index << ": " << binary::opcodeInfo(previous).text
+                                                 << " into " << binary::opcodeInfo(current).text);
+                        CHECK(false);
+                    }
+                    operationIntoOperation += produces(previous) && produces(current) ? 1 : 0;
+                    canonicalizedSinks += previous == binary::Opcode::LocalTee && at >= 2
+                                                  && body[at - 2].opcode == binary::Opcode::Select
+                                                  && std::ranges::find(TopSinks, current) != TopSinks.end()
+                                              ? 1
+                                              : 0;
+                }
+            }
+        }
+    // Not vacuous: operations still feed operations, and sinks are reached through the canonicalization.
+    CHECK(operationIntoOperation > 0);
+    CHECK(canonicalizedSinks > 0);
+}
+
+TEST_CASE("ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows")
+{
+    // Canonicalizing at the sinks alone leaves a load feeding a float operation: lane 2's modules select
+    // x86-64's memory-operand float rows, which canonicalizing every float made would never reach.
+    using compiler::x86_64::SelectionRowId;
+    constexpr auto Rows = std::to_array<SelectionRowId>({
+        SelectionRowId::F32AddMemory,
+        SelectionRowId::F32SubMemory,
+        SelectionRowId::F32MulMemory,
+        SelectionRowId::F32DivMemory,
+        SelectionRowId::F64AddMemory,
+        SelectionRowId::F64SubMemory,
+        SelectionRowId::F64MulMemory,
+        SelectionRowId::F64DivMemory,
+    });
+    constexpr auto Seeds = uint32_t { 2'000 };
+    auto const target = countingTarget();
+    auto const limits = GeneratorLimits { .nans = fuzz::NanPolicy::Canonicalize };
+    for (auto const index: std::views::iota(uint32_t { 0 }, Seeds))
+    {
+        auto const module = generateModule(entropyOf(index), limits, GeneratorMode::Compiled);
+        auto const validated = loaded(module, index);
+        auto arena = runtime::CountingArena { uint64_t { 256 } << 20, *std::pmr::new_delete_resource() };
+        auto const cancellation = compiler::CompileCancellation {};
+        auto const compiler =
+            compiler::Compiler { compiler::CompileConfig { target->description(),
+                                                           runtime::ExecutionMode::Production },
+                                 *target,
+                                 arena,
+                                 cancellation };
+        auto const compiled = compiler.compile(*validated);
+        if (!compiled)
+            UNSCOPED_INFO("entropy " << index << ": " << compiler::describe(compiled.error()));
+        REQUIRE(compiled.has_value());
+    }
+    for (auto const row: Rows)
+    {
+        INFO(compiler::x86_64::nameOf(row));
+        CHECK(target->statistics().hitsOf(row) > 0);
+    }
+}
+
+TEST_CASE("ModuleGenerator.compiledModeCompiles")
+{
+    // GeneratorMode::Compiled stays within the compiled engine's features, so the compiler refuses none of
+    // its modules for a deferred feature, and it still writes every instruction those features decode.
+    auto missingRows = std::set<binary::Opcode> {};
+    for (auto const& row: binary::OpcodeTable)
+        if (fuzz::CompiledGeneratorFeatures.includes(row.required))
+            missingRows.insert(row.opcode);
+    for (auto const index: std::views::iota(uint32_t { 0 }, SeedCount))
+    {
+        auto const module = generateModule(entropyOf(index), GeneratorLimits {}, GeneratorMode::Compiled);
+        auto const validated = loaded(module, index);
+        auto const checked = compiler::checkModule(*validated);
+        if (!checked)
+            UNSCOPED_INFO("entropy " << index << ": " << compiler::describe(checked.error()));
+        REQUIRE(checked.has_value());
+        for (auto const& function: validated->module().code)
+            for (auto const& instruction: function.body)
+                missingRows.erase(instruction.opcode);
+    }
+    for (auto const opcode: missingRows)
+        UNSCOPED_INFO("never generated: " << binary::opcodeInfo(opcode).text);
+    CHECK(missingRows.empty());
+    // Its features lack every deferred one and keep the rest.
+    for (auto const& row: compiler::CompilerFeatureTable)
+        if (fuzz::GeneratorFeatures.has(row.feature))
+            CHECK(fuzz::CompiledGeneratorFeatures.has(row.feature)
+                  == (row.support == compiler::CompilerSupport::Compiled));
 }
