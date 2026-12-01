@@ -1594,6 +1594,92 @@ namespace
         uint32_t _slotCount = 0;
     };
 
+    /// Where each register is taken after the scan: the live ranges of the values placed in it (clipped to
+    /// their children), and the fixed ranges. A register taken nowhere around a gap may carry a value from
+    /// one slot to another there.
+    class Occupancy
+    {
+      public:
+        /// The occupancy of @p placements' @p registers virtual registers under @p facts.
+        /// @param positions What the layout's positions lie below.
+        /// @param poll The allocation's cancellation: each child and range is counted on it, and so is the
+        ///             count that orders them.
+        /// @return The occupancy; or Cancelled.
+        [[nodiscard]] static std::expected<Occupancy, CompileError> of(Placements const& placements,
+                                                                       Facts const& facts,
+                                                                       uint32_t registers,
+                                                                       uint64_t positions,
+                                                                       CancellationPoll& poll,
+                                                                       std::pmr::memory_resource& memory)
+        {
+            using Keyed = std::pair<uint32_t, LiveRange>;
+            auto keyed = std::pmr::vector<Keyed> { &memory };
+            for (auto const reg: std::views::iota(uint32_t { 0 }, registers))
+            {
+                auto const ranges = facts.ranges.of(reg);
+                for (auto const& part: placements.children(reg))
+                {
+                    if (auto polled = poll.step(1); !polled)
+                        return std::unexpected { polled.error() };
+                    if (part.placement != Placement::Register)
+                        continue;
+                    auto const first = std::ranges::partition_point(
+                        ranges, [&](LiveRange range) { return range.end <= part.from; });
+                    for (auto const& range: std::span { first, ranges.end() })
+                    {
+                        if (auto polled = poll.step(1); !polled)
+                            return std::unexpected { polled.error() };
+                        if (range.start >= part.to)
+                            break;
+                        keyed.emplace_back(registerIndex(part.physical),
+                                           LiveRange { .start = std::max(range.start, part.from),
+                                                       .end = std::min(range.end, part.to) });
+                    }
+                }
+            }
+            if (auto sorted = countingSort<Keyed>(
+                    keyed,
+                    { { .count = RegisterIndexCount, .of = [](Keyed const& entry) { return entry.first; } },
+                      { .count = positions, .of = [](Keyed const& entry) { return entry.second.start; } } },
+                    poll);
+                !sorted)
+                return std::unexpected { sorted.error() };
+            auto occupancy = Occupancy { facts, memory };
+            if (auto built = occupancy._held.build(keyed, RegisterIndexCount, poll); !built)
+                return std::unexpected { built.error() };
+            return occupancy;
+        }
+
+        /// The first of @p candidates outside @p named that no value holds and no fixed range takes from the
+        /// instruction before @p gap to the one after it; none if each is taken.
+        /// @param named The registers the gap's moves read or write: a value an edge move brings in or takes
+        ///              out lives in its register only past the gap's block, not around the gap.
+        [[nodiscard]] std::optional<PhysicalRegister> freeAround(uint32_t gap,
+                                                                 std::span<PhysicalRegister const> candidates,
+                                                                 RegisterSet named) const noexcept
+        {
+            auto const window = LiveRange { .start = gap == 0 ? 0 : gap - 1, .end = gap + 2 };
+            auto const meets = [&](std::span<LiveRange const> ranges) {
+                auto const found = std::ranges::partition_point(
+                    ranges, [&](LiveRange range) { return range.end <= window.start; });
+                return found != ranges.end() && found->start < window.end;
+            };
+            for (auto const candidate: candidates)
+                if (!named.contains(candidate) && !meets(_held.of(registerIndex(candidate)))
+                    && !meets(_facts.fixed.of(registerIndex(candidate))))
+                    return candidate;
+            return std::nullopt;
+        }
+
+      private:
+        Occupancy(Facts const& facts, std::pmr::memory_resource& memory): _facts { facts }, _held { memory }
+        {
+        }
+
+        Facts const& _facts;
+        Runs<LiveRange> _held; ///< Per register index, the ranges of the values placed in it, by start.
+    };
+
     /// Whether @p reg is live at @p position.
     [[nodiscard]] bool isLiveAt(Facts const& facts, uint32_t reg, uint32_t position) noexcept
     {
@@ -1937,6 +2023,7 @@ namespace
     {
         std::pmr::vector<std::pair<uint32_t, std::pmr::vector<Move>>> runs; ///< (instruction, its moves)
         ScratchSlot scratch = ScratchSlot::Unused; ///< Whether a cycle was broken through the scratch slot.
+        RegisterSet carriers {}; ///< The free registers moves from one slot to another went through.
     };
 
     /// @return The moves; or Cancelled, each move counted on @p poll.
@@ -1944,16 +2031,31 @@ namespace
         std::span<GapMove const> moves,
         std::span<uint32_t const> instructionAt,
         Location scratch,
+        Occupancy const& occupancy,
+        std::span<PhysicalRegister const> carriers,
         CancellationPoll& poll,
         std::pmr::memory_resource& memory)
     {
         auto result = SequentialMoves { .runs = decltype(SequentialMoves::runs) { &memory } };
         auto parallel = std::pmr::vector<Move> { &memory };
+        auto named = RegisterSet {}; // the registers the moves of the current gap, every phase, read or write
         for (auto const index: std::views::iota(std::size_t { 0 }, moves.size()))
         {
             if (auto polled = poll.step(1); !polled)
                 return std::unexpected { polled.error() };
             auto const& move = moves[index];
+            if (index == 0 || moves[index - 1].gap != move.gap)
+            {
+                named = RegisterSet {};
+                for (auto const& sameGap: moves.subspan(index))
+                {
+                    if (sameGap.gap != move.gap)
+                        break;
+                    for (auto const place: { sameGap.move.from, sameGap.move.to })
+                        if (place.kind == LocationKind::Register)
+                            named = named.with(place.physicalRegister());
+                }
+            }
             parallel.push_back(move.move);
             if (index + 1 != moves.size() && moves[index + 1].gap == move.gap
                 && moves[index + 1].phase == move.phase)
@@ -1966,7 +2068,23 @@ namespace
             {
                 if (sequential.from.samePlace(scratch) || sequential.to.samePlace(scratch))
                     result.scratch = ScratchSlot::Used;
-                result.runs.back().second.push_back(sequential);
+                // A move from one slot to another goes through a register no value holds around the gap,
+                // where there is one: a load and a store, not a push and a pop of memory operands.
+                auto const carrier = sequential.from.kind == LocationKind::Slot
+                                             && sequential.to.kind == LocationKind::Slot
+                                             && sequential.from.registerClass == RegisterClass::General
+                                         ? occupancy.freeAround(move.gap, carriers, named)
+                                         : std::nullopt;
+                if (!carrier)
+                {
+                    result.runs.back().second.push_back(sequential);
+                    continue;
+                }
+                result.carriers = result.carriers.with(*carrier);
+                result.runs.back().second.push_back(
+                    Move { .from = sequential.from, .to = Location::of(*carrier) });
+                result.runs.back().second.push_back(
+                    Move { .from = Location::of(*carrier), .to = sequential.to });
             }
             parallel.clear();
         }
@@ -2136,13 +2254,26 @@ namespace
             if (auto const position = live.instructionPositions[index]; position != intermediate::Unnumbered)
                 instructionAt[position / 2] = index;
         }
-        auto const sequentialized = sequentialize(*moves, instructionAt, scratch, poll, memory);
+        auto const occupancy = Occupancy::of(
+            placements, facts, function.virtualRegisterCount(), uint64_t { layout.end() } + 1, poll, memory);
+        if (!occupancy)
+            return std::unexpected { occupancy.error() };
+        auto const sequentialized = sequentialize(*moves,
+                                                  instructionAt,
+                                                  scratch,
+                                                  *occupancy,
+                                                  target.allocatable(RegisterClass::General),
+                                                  poll,
+                                                  memory);
         if (!sequentialized)
             return std::unexpected { sequentialized.error() };
         auto const& sequential = *sequentialized;
 
         enterPhase(work, AllocationPhase::Rewrite);
         auto written = facts.written;
+        for (auto const reg: target.allocatable(RegisterClass::General))
+            if (sequential.carriers.contains(reg))
+                written = written.with(reg);
         for (auto const& child: scan.children())
         {
             if (auto polled = poll.step(1); !polled)

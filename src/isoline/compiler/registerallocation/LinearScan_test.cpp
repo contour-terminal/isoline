@@ -2165,6 +2165,50 @@ TEST_CASE("LinearScan.loopCarriedValuesShareTheirParametersSlots")
     });
 }
 
+TEST_CASE("LinearScan.slotToSlotMovesGoThroughAFreeRegister")
+{
+    // Six values a loop rotates (each parameter takes the next one's value) across a call, which clobbers
+    // every register: all wait in their slots, and the back edge moves each from one slot to another, which
+    // no slot sharing can avoid, the values being live at once. No register holds anything there, so each
+    // such move goes through one, a load and a store, rather than memory to memory; the checker sees every
+    // value arrive.
+    onEachRegisterFile([&](isoline::compiler::machine::ITarget const& target) {
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const allocation = allocateAndCheck(
+            [&](Builder& b) {
+                auto& f = b.function();
+                auto const entry = f.createBlock(Hotness::Normal);
+                auto const header = f.createBlock(Hotness::Normal);
+                auto const latch = f.createBlock(Hotness::Normal);
+                auto const exit = f.createBlock(Hotness::Normal);
+                auto initial = std::vector<VirtualRegister> {};
+                auto parameters = std::vector<VirtualRegister> {};
+                for (auto const index: std::views::iota(0, 6))
+                {
+                    initial.push_back(b.general());
+                    b.constant(entry, initial.back(), index);
+                    parameters.push_back(b.general());
+                }
+                b.jumpWith(entry, header, initial);
+                f.setParameters(header, parameters);
+                b.call(header);
+                auto const condition = b.general();
+                b.constant(header, condition, 1);
+                b.branch(header, condition, latch, exit);
+                auto rotated = std::vector<VirtualRegister> { parameters.begin() + 1, parameters.end() };
+                rotated.push_back(parameters.front());
+                b.jumpWith(latch, header, rotated);
+                b.ret(exit, b.sum(exit, parameters));
+            },
+            memory,
+            target);
+        auto const moves = allMoves(allocation.after);
+        CHECK(std::ranges::none_of(moves, [](Move const& move) {
+            return move.from.kind == LocationKind::Slot && move.to.kind == LocationKind::Slot;
+        }));
+    });
+}
+
 TEST_CASE("LinearScan.readsAnIndirectCallsTargetFromARegister")
 {
     auto memory = std::pmr::monotonic_buffer_resource {};
