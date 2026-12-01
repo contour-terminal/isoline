@@ -234,6 +234,35 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
         CHECK(depth <= Budget);
         measured.push_back(stub);
     }
+    // The helpers generated code calls through fields of their own run on the same reserve, every row of
+    // theirs: copyBytes copies a page, copyStored a page of the instance's memory through the operands it
+    // reads from the state.
+    for (auto const& row: isoline::execution::RuntimeHelperTable)
+    {
+        auto status = uint64_t { 0 };
+        auto depth = std::size_t { 0 };
+        auto from = std::vector<uint8_t>(65'536, 7);
+        auto to = std::vector<uint8_t>(65'536);
+        instance.lent(
+            [&](isoline::compiler::ExecutionState& state, isoline::compiler::InstanceContext const& context) {
+                state.stubOperands = { 0, 0, 100, 0, 65'536 };
+                depth = stackDepthOf([&] {
+                    switch (row.helper)
+                    {
+                        case isoline::execution::RuntimeHelper::CopyBytes:
+                            std::ignore = std::get<0>(row.entry)(to.data(), from.data(), from.size());
+                            break;
+                        case isoline::execution::RuntimeHelper::CopyStored:
+                            status = std::get<1>(row.entry)(&state, &context);
+                            break;
+                    }
+                });
+            });
+        INFO(row.name << " took " << depth << " bytes");
+        CHECK(status == isoline::compiler::StubSucceeded);
+        deepest = std::max(deepest, depth);
+        CHECK(depth <= Budget);
+    }
     // The painting sees frames below its margin: a recursion known to take CalibrationBytesPerLevel a level
     // at the least measures at least that, far past the margin. (A stub need not: an optimized arm64 build
     // runs every one within the margin.)

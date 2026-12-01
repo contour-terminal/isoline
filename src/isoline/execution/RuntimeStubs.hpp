@@ -295,6 +295,58 @@ static_assert(
     return RuntimeStubTable[static_cast<std::size_t>(stub)];
 }
 
+/// A helper generated code calls through a field of ExecutionState of its own, outside the stubs' shape:
+/// memory.copy's fast path calls memmove, and its slow path a stub whose operands it stored. Each runs on the
+/// stub reserve as a stub does (StackBounds.stubReserveCoversEveryStub measures them too).
+enum class RuntimeHelper : uint8_t
+{
+    CopyBytes,  ///< ExecutionState::copyBytes: copyBytes().
+    CopyStored, ///< ExecutionState::copyStored: memoryCopyStored().
+};
+
+/// The last RuntimeHelper enumerator, for checking RuntimeHelperTable's size.
+inline constexpr auto LastRuntimeHelper = RuntimeHelper::CopyStored;
+
+/// A helper's entry: the type of its ExecutionState field.
+using HelperEntry = std::variant<decltype(compiler::ExecutionState::copyBytes),
+                                 decltype(compiler::ExecutionState::copyStored)>;
+
+/// One runtime helper.
+struct RuntimeHelperRow
+{
+    RuntimeHelper helper;  ///< The helper; equal to the row's index.
+    std::string_view name; ///< Its name, its ExecutionState field's.
+    HelperEntry entry;     ///< Its function.
+};
+
+/// Every runtime helper, in RuntimeHelper's order.
+inline constexpr auto RuntimeHelperTable = std::to_array<RuntimeHelperRow>({
+    { RuntimeHelper::CopyBytes, "copyBytes", &copyBytes },
+    { RuntimeHelper::CopyStored, "copyStored", &memoryCopyStored },
+});
+
+static_assert(
+    [] {
+        auto index = std::size_t { 0 };
+        for (auto const& row: RuntimeHelperTable)
+            if (static_cast<std::size_t>(row.helper) != index++)
+                return false;
+        return index == static_cast<std::size_t>(LastRuntimeHelper) + 1;
+    }(),
+    "RuntimeHelperTable must hold one row per RuntimeHelper, at the index of its enumerator");
+
+/// The entry of @p Helper, typed as its ExecutionState field.
+template <RuntimeHelper Helper>
+[[nodiscard]] constexpr auto helperEntry() noexcept
+{
+    return std::get<static_cast<std::size_t>(Helper)>(
+        RuntimeHelperTable[static_cast<std::size_t>(Helper)].entry);
+}
+
+static_assert(helperEntry<RuntimeHelper::CopyBytes>() == &copyBytes
+                  && helperEntry<RuntimeHelper::CopyStored>() == &memoryCopyStored,
+              "each helper's entry is its alternative of HelperEntry, in RuntimeHelper's order");
+
 /// Every stub's entry, by RuntimeStub: what ExecutionState::stubs points at. Built once, and fixed for the
 /// process's lifetime.
 [[nodiscard]] std::span<void const* const> stubEntries() noexcept;

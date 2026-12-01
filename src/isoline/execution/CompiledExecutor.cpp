@@ -88,8 +88,8 @@ CompiledExecutor::StoreBinding::StoreBinding(runtime::Store& store, CompiledExec
             .stubs = stubEntries().data(),
             .dispatch = &store.dispatchView(),
             .executorState = &record,
-            .copyBytes = &copyBytes,
-            .copyStored = &memoryCopyStored },
+            .copyBytes = helperEntry<RuntimeHelper::CopyBytes>(),
+            .copyStored = helperEntry<RuntimeHelper::CopyStored>() },
     stack { *executor._stackBounds }
 {
     coverHostFunctions(state, record);
