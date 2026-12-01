@@ -24,8 +24,9 @@ set -eu
 # The image is pinned by its multi-arch manifest digest (ubuntu:24.04 as of 2026-08-17), so the base
 # system is reproducible; apt-get still installs the packages current in the noble archive.
 base="docker.io/library/ubuntu:24.04@sha256:33ceb71981b602c1a7443a53469e4dba065f7503eab3078a2d7a57a2ab987517"
-# binutils: tests/c reads the C library's exports with the host's nm, which a GitHub runner has preinstalled.
-packages="g++-14-s390x-linux-gnu qemu-user cmake ninja-build python3 git ca-certificates binutils"
+# binutils and pkgconf: tests/c reads the C library's exports with the host's nm and checks its pkg-config file,
+# tools a GitHub runner has preinstalled.
+packages="g++-14-s390x-linux-gnu qemu-user cmake ninja-build python3 git ca-certificates binutils pkgconf"
 tag="noble-gcc14-2"
 image="localhost/isoline-s390x:$tag"
 
