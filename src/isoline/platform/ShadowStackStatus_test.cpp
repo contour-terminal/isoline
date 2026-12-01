@@ -300,6 +300,28 @@ TEST_CASE("ShadowStackStatus.readsTheX86FeatureNote")
     CHECK(x86FeaturesOfNotes(std::span { marked }.first(marked.size() - 8), 8) == 0);
     CHECK(x86FeaturesOfNotes(std::span { marked }.first(10), 8) == 0);
     CHECK(x86FeaturesOfNotes({}, 8) == 0);
+    // A property whose size runs past its note: nothing.
+    auto oversized = propertiesOf({ { X86FeatureAnd, Both } });
+    oversized[4] = std::byte { 0xff };
+    CHECK(x86FeaturesOfNotes(noteOf(PropertyNote, Gnu, oversized, 8), 8) == 0);
+}
+
+TEST_CASE("ShadowStackStatus.readsTheGlibcVersion")
+{
+    using isoline::platform::glibcVersionOf;
+    CHECK(glibcVersionOf("glibc 2.43") == std::pair { 2, 43 });
+    CHECK(glibcVersionOf("glibc 2.39") == std::pair { 2, 39 });
+    CHECK(glibcVersionOf("glibc 10.0") == std::pair { 10, 0 });
+    for (auto const text: { std::string_view {},
+                            std::string_view { "musl 1.2" },
+                            std::string_view { "glibc 2" },
+                            std::string_view { "glibc x.1" },
+                            std::string_view { "glibc 2." },
+                            std::string_view { "glibc 2,39" } })
+    {
+        CAPTURE(text);
+        CHECK_FALSE(glibcVersionOf(text).has_value());
+    }
 }
 
 TEST_CASE("ShadowStackStatus.readsCpuInfoFlags")
@@ -316,6 +338,8 @@ TEST_CASE("ShadowStackStatus.readsCpuInfoFlags")
     CHECK_FALSE(cpuInfoListsFlag(Without, "user_shstk"));
     CHECK_FALSE(cpuInfoListsFlag(Without, "shs"));
     CHECK_FALSE(cpuInfoListsFlag("", "user_shstk"));
+    // Lines without a key are passed over.
+    CHECK(cpuInfoListsFlag("\n\nno key here\nflags\t: user_shstk\n", "user_shstk"));
     // The first processor's line decides.
     CHECK_FALSE(cpuInfoListsFlag("flags\t: fpu\nflags\t: user_shstk\n", "user_shstk"));
 }

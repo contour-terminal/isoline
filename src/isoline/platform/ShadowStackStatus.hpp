@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -245,6 +246,11 @@ inline constexpr auto GnuPropertyX86FeatureShadowStack = uint32_t { 1 } << 1;
 /// @return The feature bits (GnuPropertyX86Feature*); 0 where no note carries the property, or a note is
 /// malformed.
 [[nodiscard]] uint32_t x86FeaturesOfNotes(std::span<std::byte const> notes, std::size_t alignment) noexcept;
+
+/// The (major, minor) version of the glibc that @p version names, as confstr(_CS_GNU_LIBC_VERSION) gives it.
+/// @param version The text: "glibc 2.43" reads as (2, 43).
+/// @return The version; none for another C library's text, or a malformed one.
+[[nodiscard]] std::optional<std::pair<int, int>> glibcVersionOf(std::string_view version) noexcept;
 
 /// Whether the /proc/cpuinfo text @p cpuInfo lists @p flag on its first processor's flags line.
 /// @param cpuInfo The text.

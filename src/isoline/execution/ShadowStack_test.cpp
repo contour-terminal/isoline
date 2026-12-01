@@ -318,6 +318,15 @@ TEST_CASE("Encoder.cetRowsMatchTheOracle")
     }
 }
 
+TEST_CASE("ShadowStack.rowsAreFoundByArchitecture")
+{
+    for (auto const& row: isoline::compiler::machine::ShadowStackTable)
+    {
+        CAPTURE(std::to_underlying(row.architecture));
+        CHECK(&isoline::compiler::machine::shadowStackRow(row.architecture) == &row);
+    }
+}
+
 TEST_CASE("Trampoline.savesTheShadowStackPointerInItsFrame")
 {
     // The save, after the frame is built and before the parameters reach their registers: the pointer read
