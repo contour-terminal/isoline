@@ -6,6 +6,7 @@
 #include <memory_resource>
 #include <ranges>
 #include <span>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -152,7 +153,7 @@ std::expected<void, CompileError> Arm64Target::encode(machine::MachineFunction c
     // The whole function sized before a byte is written: past the code limit from the buffer's start, a b or
     // bl of it could not reach the trampoline or another function.
     auto sizing = SizingAssembler {};
-    emitFunction(function, frame, labels, hardening, *order, layout->forms, sizing, memory);
+    std::ignore = emitFunction(function, frame, labels, hardening, *order, *layout, sizing, memory);
     auto const end = buffer.offset() + sizing.offset();
     if (end > codeLimit())
         return std::unexpected { CompileError {
@@ -165,10 +166,9 @@ std::expected<void, CompileError> Arm64Target::encode(machine::MachineFunction c
         blockLabels.push_back(buffer.createLabel());
     auto assembler = BufferAssembler { buffer, blockLabels, memory };
     auto const start = buffer.offset();
-    auto const body =
-        emitFunction(function, frame, labels, hardening, *order, layout->forms, assembler, memory);
-    // The layout sized the body by the encoder's own expansion: the bytes must agree.
-    Require(body == layout->codeBytes && buffer.offset() - start == sizing.offset());
+    auto const body = emitFunction(function, frame, labels, hardening, *order, *layout, assembler, memory);
+    // The layout sized the function by the encoder's own expansion: the bytes must agree.
+    Require(body.bytes == layout->codeBytes && buffer.offset() - start == sizing.offset());
     return verifyFunctionHardening(
         function, blockLabels, assembler.boundOffsets(), start, buffer, _hardening, memory);
 }

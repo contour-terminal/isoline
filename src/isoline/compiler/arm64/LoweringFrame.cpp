@@ -95,12 +95,18 @@ namespace
         assembler.emit(mnemonic, std::span { operands.begin(), operands.size() });
     }
 
+    /// A branch of @p mnemonic to @p target: a relaxable one may reach past its short range (an out-of-line
+    /// path or a trap site after the body), so it is a far branch, in the form the layout chose.
     void branch(IAssembler& assembler,
                 Mnemonic mnemonic,
                 std::initializer_list<MachineOperand> operands,
                 LocalLabel target)
     {
-        assembler.branchTo(mnemonic, std::span { operands.begin(), operands.size() }, target);
+        auto const explicitOperands = std::span { operands.begin(), operands.size() };
+        if (relaxationOf(mnemonic).has_value())
+            assembler.farBranchTo(mnemonic, explicitOperands, target);
+        else
+            assembler.branchTo(mnemonic, explicitOperands, target);
     }
 
     /// A Label operand standing in for a local label.
@@ -939,22 +945,18 @@ void FunctionLowering::finish(IAssembler& assembler)
     }
 }
 
-uint64_t emitFunction(machine::MachineFunction const& function,
-                      machine::FrameLayout const& frame,
-                      machine::ModuleLabels const& labels,
-                      OsHardeningRow const& hardening,
-                      machine::BlockOrder const& order,
-                      std::span<BranchForm const> forms,
-                      IAssembler& assembler,
-                      std::pmr::memory_resource& memory)
+BodyExtent emitFunction(machine::MachineFunction const& function,
+                        machine::FrameLayout const& frame,
+                        machine::ModuleLabels const& labels,
+                        OsHardeningRow const& hardening,
+                        machine::BlockOrder const& order,
+                        BranchLayout const& layout,
+                        IAssembler& assembler,
+                        std::pmr::memory_resource& memory)
 {
     auto lowering = FunctionLowering { function, frame, labels, hardening, memory };
-    lowering.prologue(assembler);
-    auto const start = assembler.offset();
-    emitBody(function, order, forms, assembler, nullptr, memory, &lowering);
-    auto const body = assembler.offset() - start;
-    lowering.finish(assembler);
-    return body;
+    return emitFunctionWith(
+        function, order, layout.forms, layout.farForms, assembler, nullptr, memory, &lowering);
 }
 
 } // namespace isoline::compiler::arm64

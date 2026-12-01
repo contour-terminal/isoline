@@ -338,13 +338,14 @@ TEST_CASE("Arm64Target.compilesForEveryAbi")
     CHECK(codes[0].size() > codes[1].size());
 }
 
-TEST_CASE("Arm64Target.refusesAFunctionPastTheBranchReach")
+TEST_CASE("Arm64Target.relaxesBranchesPastTheShortReach")
 {
-    // A b.cond or cbz reaches ±1 MiB, and branch relaxation is Task 15's: a function whose branches to its
-    // out-of-line paths span more is refused with BranchOutOfRange, on every host, and never miscompiled. The
-    // function's first i32.div_s branches to its trap sites past the function's last instruction, over a body
-    // of xors with 64-bit constants that each differ (no two fold into one), five instructions apiece; the
-    // same body well within the reach compiles.
+    // A b.cond or cbz reaches ±1 MiB: a function whose branches to its out-of-line paths span more has those
+    // branches relaxed (the inverse over a b), on every host, never refused and never miscompiled
+    // (Arm64Hostile.threeMebibyteFunctionRuns executes one). The function's first i32.div_s branches to its
+    // trap sites past the function's last instruction, over a body of xors with 64-bit constants that each
+    // differ (no two fold into one), five instructions apiece. Within the reach no far branch is relaxed,
+    // past it some are: the code grows by more than the body's words alone.
     auto const body = [](uint32_t count) {
         auto wat = std::string { "(module (func (param i32 i64) (result i64)"
                                  " (drop (i32.div_s (local.get 0) (local.get 0)))" };
@@ -363,7 +364,7 @@ TEST_CASE("Arm64Target.refusesAFunctionPastTheBranchReach")
     // 70,000 xors of about 20 bytes each span some 1.3 MiB, past the reach and within the artifact cap.
     auto const beyond = isoline::execution::testing::compileModule(
         *isoline::execution::testing::moduleOf(body(70'000)), config);
-    REQUIRE_FALSE(beyond.has_value());
-    INFO(isoline::compiler::describe(beyond.error()));
-    CHECK(beyond.error().code == CompileErrorCode::BranchOutOfRange);
+    if (!beyond)
+        FAIL(isoline::compiler::describe(beyond.error()));
+    CHECK((*beyond)->compiled().code.size() > (uint64_t { 1 } << 20));
 }

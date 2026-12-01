@@ -221,6 +221,13 @@ void SizingAssembler::branchTo(Mnemonic /*mnemonic*/,
     _offset += 4;
 }
 
+void SizingAssembler::farBranchTo(Mnemonic mnemonic,
+                                  std::span<machine::MachineOperand const> operands,
+                                  LocalLabel target)
+{
+    branchTo(mnemonic, operands, target);
+}
+
 LocalLabel SizingAssembler::label()
 {
     return LocalLabel { _labels++ };
@@ -269,6 +276,13 @@ void BufferAssembler::branchTo(Mnemonic mnemonic,
     Require(encoded.has_value());
 }
 
+void BufferAssembler::farBranchTo(Mnemonic mnemonic,
+                                  std::span<machine::MachineOperand const> operands,
+                                  LocalLabel target)
+{
+    branchTo(mnemonic, operands, target);
+}
+
 LocalLabel BufferAssembler::label()
 {
     return LocalLabel { std::to_underlying(_buffer->createLabel()) };
@@ -299,35 +313,130 @@ void BufferAssembler::tableEntryTo(machine::BlockId block, LocalLabel anchor)
     _buffer->emitLittleEndian(0, 4);
 }
 
+namespace
+{
+    /// The inverse of relaxable branch @p mnemonic with @p operands, to a label: the row and its operands,
+    /// the condition inverted for a b.cond.
+    struct InverseBranch
+    {
+        Mnemonic mnemonic;
+        std::array<MachineOperand, MaximumExplicitOperands> operands;
+        std::size_t count;
+
+        [[nodiscard]] std::span<MachineOperand const> explicitOperands() const noexcept
+        {
+            return std::span { operands }.first(count);
+        }
+    };
+
+    InverseBranch inverseOf(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands)
+    {
+        auto const relaxation = relaxationOf(mnemonic);
+        Require(relaxation.has_value());
+        auto inverted =
+            InverseBranch { .mnemonic = relaxation->inverse, .operands = {}, .count = operands.size() };
+        Require(operands.size() <= inverted.operands.size());
+        std::ranges::copy(operands, inverted.operands.begin());
+        if (relaxation->inversion == Inversion::Condition)
+        {
+            // al and nv have no inverse that does not branch (layoutBranches refuses them).
+            auto const condition = inverse(static_cast<ConditionCode>(immediateOf(operands[0])));
+            Require(condition.has_value());
+            inverted.operands[0] = immediate(std::to_underlying(*condition));
+        }
+        return inverted;
+    }
+} // namespace
+
 void expandBranch(IAssembler& assembler,
                   Mnemonic mnemonic,
                   std::span<machine::MachineOperand const> operands,
                   BranchForm form)
 {
-    auto const relaxation = relaxationOf(mnemonic);
-    Require(relaxation.has_value());
     if (form == BranchForm::Short)
     {
+        Require(relaxationOf(mnemonic).has_value());
         assembler.emit(mnemonic, operands);
         return;
     }
     // The inverse skips the b when the branch would not be taken; the b reaches the block.
-    auto inverseOperands = std::array<MachineOperand, MaximumExplicitOperands> {};
-    Require(operands.size() <= inverseOperands.size());
-    std::ranges::copy(operands, inverseOperands.begin());
-    if (relaxation->inversion == Inversion::Condition)
-    {
-        // al and nv have no inverse that does not branch (layoutBranches refuses them).
-        auto const inverted = inverse(static_cast<ConditionCode>(immediateOf(operands[0])));
-        Require(inverted.has_value());
-        inverseOperands[0] = immediate(std::to_underlying(*inverted));
-    }
+    auto const inverted = inverseOf(mnemonic, operands);
     auto const skip = assembler.label();
-    assembler.branchTo(relaxation->inverse, std::span { inverseOperands }.first(operands.size()), skip);
+    assembler.branchTo(inverted.mnemonic, inverted.explicitOperands(), skip);
     auto const jump =
         std::to_array({ MachineOperand { machine::LabelOperand { .block = targetOf(operands) } } });
     assembler.emit(Mnemonic::B, jump);
     assembler.bind(skip);
+}
+
+FarBranchAssembler::FarBranchAssembler(IAssembler& inner,
+                                       std::span<BranchForm const> forms,
+                                       IBodyObserver* observer) noexcept:
+    _inner { &inner }, _forms { forms }, _observer { observer }
+{
+}
+
+void FarBranchAssembler::emit(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands)
+{
+    _inner->emit(mnemonic, operands);
+}
+
+void FarBranchAssembler::branchTo(Mnemonic mnemonic,
+                                  std::span<machine::MachineOperand const> operands,
+                                  LocalLabel target)
+{
+    _inner->branchTo(mnemonic, operands, target);
+}
+
+void FarBranchAssembler::farBranchTo(Mnemonic mnemonic,
+                                     std::span<machine::MachineOperand const> operands,
+                                     LocalLabel target)
+{
+    auto const site = _farBranches++;
+    // Only a layout's pass, which observes, may run past the forms it has so far: its first knows none.
+    Require(_observer != nullptr || site < _forms.size());
+    if (_observer != nullptr)
+        _observer->farBranchAt(site, mnemonic, target, _inner->offset());
+    if (site >= _forms.size() || _forms[site] == BranchForm::Short)
+    {
+        Require(relaxationOf(mnemonic).has_value());
+        _inner->branchTo(mnemonic, operands, target);
+        return;
+    }
+    // The inverse skips the b when the branch would not be taken; the b reaches the label.
+    auto const inverted = inverseOf(mnemonic, operands);
+    auto const skip = _inner->label();
+    _inner->branchTo(inverted.mnemonic, inverted.explicitOperands(), skip);
+    auto const jump = std::to_array({ MachineOperand { machine::LabelOperand {} } });
+    _inner->branchTo(Mnemonic::B, jump, target);
+    _inner->bind(skip);
+}
+
+LocalLabel FarBranchAssembler::label()
+{
+    return _inner->label();
+}
+
+void FarBranchAssembler::bind(LocalLabel label)
+{
+    if (_observer != nullptr)
+        _observer->labelAt(label, _inner->offset());
+    _inner->bind(label);
+}
+
+void FarBranchAssembler::bindBlock(machine::BlockId block)
+{
+    _inner->bindBlock(block);
+}
+
+uint64_t FarBranchAssembler::offset() const noexcept
+{
+    return _inner->offset();
+}
+
+void FarBranchAssembler::tableEntryTo(machine::BlockId block, LocalLabel anchor)
+{
+    _inner->tableEntryTo(block, anchor);
 }
 
 void expandConstant(IAssembler& assembler,
@@ -448,6 +557,29 @@ void emitBody(machine::MachineFunction const& function,
             assembler.emit(mnemonic, operands);
         }
     }
+}
+
+BodyExtent emitFunctionWith(machine::MachineFunction const& function,
+                            machine::BlockOrder const& order,
+                            std::span<BranchForm const> forms,
+                            std::span<BranchForm const> farForms,
+                            IAssembler& assembler,
+                            IBodyObserver* observer,
+                            std::pmr::memory_resource& memory,
+                            IPseudoExpander* lowering)
+{
+    auto far = FarBranchAssembler { assembler, farForms, observer };
+    auto const functionStart = far.offset();
+    if (lowering != nullptr)
+        lowering->prologue(far);
+    auto const bodyStart = far.offset();
+    emitBody(function, order, forms, far, observer, memory, lowering);
+    auto const extent = BodyExtent { .start = bodyStart - functionStart, .bytes = far.offset() - bodyStart };
+    if (lowering != nullptr)
+        lowering->finish(far);
+    // Every far branch had its form: a layout's are as many as its last pass counted.
+    Require(observer != nullptr || far.farBranches() == farForms.size());
+    return extent;
 }
 
 } // namespace isoline::compiler::arm64

@@ -53,6 +53,14 @@ class IAssembler
                           std::span<machine::MachineOperand const> operands,
                           LocalLabel target) = 0;
 
+    /// Emits a relaxable branch row (RelaxationTable) to @p target, a label anywhere in the function (an
+    /// out-of-line path, a trap site) and so possibly past the row's short reach: in the form the function's
+    /// layout chose for it (FarBranchAssembler, BranchLayout::farForms). An assembler no layout drives emits
+    /// it short, as branchTo() does; the code buffer refuses one out of reach (BranchOutOfRange).
+    virtual void farBranchTo(Mnemonic mnemonic,
+                             std::span<machine::MachineOperand const> operands,
+                             LocalLabel target) = 0;
+
     /// A new local label, not bound yet.
     [[nodiscard]] virtual LocalLabel label() = 0;
 
@@ -85,6 +93,9 @@ class SizingAssembler final: public IAssembler
     void branchTo(Mnemonic mnemonic,
                   std::span<machine::MachineOperand const> operands,
                   LocalLabel target) override;
+    void farBranchTo(Mnemonic mnemonic,
+                     std::span<machine::MachineOperand const> operands,
+                     LocalLabel target) override;
     [[nodiscard]] LocalLabel label() override;
     void bind(LocalLabel label) override;
     void bindBlock(machine::BlockId block) override;
@@ -110,6 +121,9 @@ class BufferAssembler final: public IAssembler
     void branchTo(Mnemonic mnemonic,
                   std::span<machine::MachineOperand const> operands,
                   LocalLabel target) override;
+    void farBranchTo(Mnemonic mnemonic,
+                     std::span<machine::MachineOperand const> operands,
+                     LocalLabel target) override;
     [[nodiscard]] LocalLabel label() override;
     void bind(LocalLabel label) override;
     void bindBlock(machine::BlockId block) override;
@@ -232,6 +246,10 @@ class IPseudoExpander
   public:
     virtual ~IPseudoExpander() = default;
 
+    /// Emits the function's prologue, before its body: the frame and the entry's checks, which may branch
+    /// out of line. Forgets what a previous emission deferred.
+    virtual void prologue(IAssembler& assembler) = 0;
+
     /// Forgets what a previous emission of the body deferred: called once before each.
     virtual void beginBody() = 0;
 
@@ -244,6 +262,9 @@ class IPseudoExpander
                         uint32_t instruction,
                         Pseudo pseudo,
                         std::span<machine::MachineOperand const> operands) = 0;
+
+    /// Emits what follows the body: the out-of-line paths and trap sites the prologue and the body deferred.
+    virtual void finish(IAssembler& assembler) = 0;
 
   protected:
     IPseudoExpander() = default;
@@ -264,6 +285,13 @@ class IBodyObserver
 
     /// The relaxable branch of instruction @p instruction, to @p target, stands at @p offset.
     virtual void branchAt(uint32_t instruction, machine::BlockId target, uint64_t offset) = 0;
+
+    /// The far branch (IAssembler::farBranchTo()) of index @p site, counted from the function's start in
+    /// emission order, a @p mnemonic to @p target, stands at @p offset.
+    virtual void farBranchAt(uint32_t site, Mnemonic mnemonic, LocalLabel target, uint64_t offset) = 0;
+
+    /// Local label @p label is bound at @p offset.
+    virtual void labelAt(LocalLabel label, uint64_t offset) = 0;
 
   protected:
     IBodyObserver() = default;
@@ -286,5 +314,64 @@ void emitBody(machine::MachineFunction const& function,
               IBodyObserver* observer,
               std::pmr::memory_resource& memory,
               IPseudoExpander* lowering = nullptr);
+
+/// An assembler that emits each far branch (IAssembler::farBranchTo()) in the form a layout chose for it
+/// and passes everything else on: the one place an out-of-line branch is relaxed, into the inverted branch
+/// over a b (±128 MiB), as a block's branch is (expandBranch()). A far branch is known by its index in
+/// emission order, which no form changes: a relaxed one emits through the inner assembler, counted once.
+class FarBranchAssembler final: public IAssembler
+{
+  public:
+    /// Emits into @p inner, the far branch of index i in form @p forms[i] (Short past the span's end, which
+    /// only a layout's first pass reaches), each told to @p observer with every label bound; null for none.
+    FarBranchAssembler(IAssembler& inner,
+                       std::span<BranchForm const> forms,
+                       IBodyObserver* observer) noexcept;
+
+    void emit(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands) override;
+    void branchTo(Mnemonic mnemonic,
+                  std::span<machine::MachineOperand const> operands,
+                  LocalLabel target) override;
+    void farBranchTo(Mnemonic mnemonic,
+                     std::span<machine::MachineOperand const> operands,
+                     LocalLabel target) override;
+    [[nodiscard]] LocalLabel label() override;
+    void bind(LocalLabel label) override;
+    void bindBlock(machine::BlockId block) override;
+    [[nodiscard]] uint64_t offset() const noexcept override;
+    void tableEntryTo(machine::BlockId block, LocalLabel anchor) override;
+
+    /// The far branches emitted so far.
+    [[nodiscard]] uint32_t farBranches() const noexcept { return _farBranches; }
+
+  private:
+    IAssembler* _inner;
+    std::span<BranchForm const> _forms;
+    IBodyObserver* _observer;
+    uint32_t _farBranches = 0;
+};
+
+/// Where a function's body lies within its emission.
+struct BodyExtent
+{
+    uint64_t start = 0; ///< The body's offset from the function's start: the prologue's bytes.
+    uint64_t bytes = 0; ///< The body's bytes.
+};
+
+/// Emits @p function whole through a FarBranchAssembler over @p assembler: @p lowering's prologue, the body
+/// (emitBody(), each block's branch in its form of @p forms) and @p lowering's finish, each far branch in
+/// its form of @p farForms. What the layout sizes and the encoder writes, by one sequence.
+/// @param observer What watches the offsets, the far branches and the labels included; null for none.
+/// @param lowering What expands the frame's pseudo-instructions, its prologue and its out-of-line paths;
+///                 null for a function with none (only the body is emitted).
+/// @return Where the body lies.
+BodyExtent emitFunctionWith(machine::MachineFunction const& function,
+                            machine::BlockOrder const& order,
+                            std::span<BranchForm const> forms,
+                            std::span<BranchForm const> farForms,
+                            IAssembler& assembler,
+                            IBodyObserver* observer,
+                            std::pmr::memory_resource& memory,
+                            IPseudoExpander* lowering);
 
 } // namespace isoline::compiler::arm64
