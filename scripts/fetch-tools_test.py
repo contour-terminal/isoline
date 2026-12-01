@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import urllib.error
 import threading
 import time
 import unittest
@@ -407,6 +408,74 @@ class FetchToolsTest(unittest.TestCase):
                                 capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(pathlib.Path(result.stdout.strip()).name, "nested")
+
+
+class DownloadRetryTest(unittest.TestCase):
+    URL = "https://example.invalid/tool.tar.gz"
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.target = pathlib.Path(directory.name) / "tool.tar.gz"
+        self.sleeps = []
+
+    def httpError(self, code):
+        return urllib.error.HTTPError(self.URL, code, "jwt:expired" if code == 618 else "failure", {}, None)
+
+    def download(self, outcomes):
+        """Downloads through an opener answering each request with the next outcome: an exception to
+        raise, or the bytes to serve. Returns the requests the opener saw."""
+        requests = []
+
+        def opener(request, timeout):
+            requests.append(request)
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return io.BytesIO(outcome)
+
+        with mock.patch.object(sys, "stderr", io.StringIO()):
+            fetchTools.download(self.URL, self.target, opener=opener, sleep=self.sleeps.append)
+        return requests
+
+    def partials(self):
+        return list(self.target.parent.glob("*.part"))
+
+    def test_anExpiredRedirectIsRetriedWithANewRequest(self):
+        requests = self.download([self.httpError(618), b"payload"])
+        self.assertEqual(self.target.read_bytes(), b"payload")
+        self.assertEqual(len(requests), 2, "the request is sent again")
+        self.assertEqual(self.sleeps, [fetchTools.DOWNLOAD_RETRY_DELAYS[0]])
+        self.assertEqual(self.partials(), [])
+
+    def test_everyTransientFailureIsRetried(self):
+        failures = [self.httpError(503), self.httpError(429), urllib.error.URLError("reset")]
+        self.download([*failures, b"payload"])
+        self.assertEqual(self.target.read_bytes(), b"payload")
+        self.assertEqual(self.sleeps, list(fetchTools.DOWNLOAD_RETRY_DELAYS))
+
+    def test_aTimeoutIsRetried(self):
+        self.download([TimeoutError("timed out"), b"payload"])
+        self.assertEqual(self.target.read_bytes(), b"payload")
+
+    def test_aMissingAssetFailsAtOnce(self):
+        outcomes = [self.httpError(404), b"payload"]
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            self.download(outcomes)
+        self.assertEqual(raised.exception.code, 404)
+        self.assertEqual(self.sleeps, [], "a 404 is not retried")
+        self.assertEqual(len(outcomes), 1, "no second request is sent")
+        self.assertFalse(self.target.exists())
+        self.assertEqual(self.partials(), [])
+
+    def test_theLastTransientFailureIsRaised(self):
+        attempts = len(fetchTools.DOWNLOAD_RETRY_DELAYS) + 1
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            self.download([self.httpError(618) for _ in range(attempts)])
+        self.assertEqual(raised.exception.code, 618)
+        self.assertEqual(self.sleeps, list(fetchTools.DOWNLOAD_RETRY_DELAYS))
+        self.assertFalse(self.target.exists())
+        self.assertEqual(self.partials(), [])
 
 
 class LockTest(unittest.TestCase):
