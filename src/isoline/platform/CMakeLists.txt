@@ -34,6 +34,7 @@ target_sources(isoline_core
             NativeFaultContext.hpp
             Platform.hpp
             PlatformTable.hpp
+            ShadowStackStatus.hpp
             UnwindRegistration.hpp
             VirtualMemory.hpp
             "${PROJECT_BINARY_DIR}/include/isoline/platform/ThisPlatform.hpp")

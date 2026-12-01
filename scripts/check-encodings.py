@@ -10,7 +10,9 @@ block, then an `int3` block as a fence), normalizes both texts by the rows of NO
 when any sample decodes to other than exactly its intended instruction: another instruction, more than
 one, or none because llvm-mc reports the encoding invalid. A dropped REX.B fails because llvm-mc reads
 `mov rax, rcx` where the intent says `mov rax, r9`, not because a golden changed. Every disagreement is
-printed with the Encodings.def row it belongs to.
+printed with the Encodings.def row it belongs to. A row whose prefix llvm-mc's disassembler leaves unprinted
+(UNPRINTED_PREFIXES: notrack) is read back without it, and its prefix checked by having llvm-mc assemble the
+intended text to the sample's bytes.
 
 With --golden, the samples must also equal the cached agreement, tests/encoding/x86_64.golden, line for
 line, which Encoder.matchesTheCachedAgreement checks offline; --update rewrites it, and only once llvm-mc
@@ -60,6 +62,17 @@ NORMALIZATION = [
     # The low byte of r8-r15: Intel's manual spells it r8l as well as r8b, and LLVM r8b.
     ("registerAlias", re.compile(r"\b(r(?:8|9|1[0-5]))l\b"), r"\1b", ("mov r9l, al", "mov r9b, al")),
 ]
+
+# Rows whose leading prefix llvm-mc's disassembler leaves unprinted: {row: (prefix, why)}. The rest of such a
+# sample is read back as every other (the prefix taken off the intended text), and the prefix is checked the
+# other way round: llvm-mc assembles the intended text, and its bytes must be the sample's.
+UNPRINTED_PREFIXES = {
+    "NotrackJmp": ("notrack ", "llvm-mc 22 drops a register jump's notrack (3E) when it disassembles; "
+                               "its assembler encodes `notrack jmp r64` as 3E FF /4"),
+}
+
+# The encoding llvm-mc --show-encoding prints after an instruction it assembles: `# encoding: [0x3e,0xff,0xe0]`.
+ENCODING = re.compile(r"# encoding: \[(?P<bytes>[^\]]*)\]")
 
 # One diagnostic of llvm-mc on its input: `<stdin>:<line>:<column>: <severity>: <message>`.
 DIAGNOSTIC = re.compile(r"^<stdin>:(?P<line>\d+):\d+: (?P<severity>warning|error): (?P<message>.*)$")
@@ -149,12 +162,45 @@ def disassemble(llvmMc, samples):
     return [(group, diagnostics.get(index, [])) for index, group in enumerate(groups)]
 
 
+def readable(sample):
+    """What llvm-mc's disassembler is to read @p sample as: its intended text, less an unprinted prefix."""
+    _, intended, row = sample
+    prefix = UNPRINTED_PREFIXES.get(row, ("", ""))[0]
+    return normalize(intended.removeprefix(prefix))
+
+
 def compare(samples, readings):
     """The samples llvm-mc does not read as intended: (index, sample, what llvm-mc read and reported)."""
     mismatches = []
     for index, (sample, (group, diagnostics)) in enumerate(zip(samples, readings)):
-        if diagnostics or group != [normalize(sample[1])]:
+        if diagnostics or group != [readable(sample)]:
             mismatches.append((index, sample, group + diagnostics))
+    return mismatches
+
+
+def assembleUnprinted(llvmMc, samples):
+    """The samples of UNPRINTED_PREFIXES' rows whose intended text llvm-mc assembles to other bytes than
+    theirs: (index, sample, [what llvm-mc encoded]); none when no sample is of such a row."""
+    chosen = [(index, sample) for index, sample in enumerate(samples) if sample[2] in UNPRINTED_PREFIXES]
+    if not chosen:
+        return []
+    completed = subprocess.run(
+        [llvmMc, "-triple=x86_64", "--show-encoding"],
+        input=".intel_syntax noprefix\n" + "".join(sample[1] + "\n" for _, sample in chosen),
+        capture_output=True,
+        text=True,
+        timeout=LLVM_MC_TIMEOUT,
+        check=False,
+    )
+    encodings = [match.group("bytes") for match in map(ENCODING.search, completed.stdout.splitlines()) if match]
+    if completed.returncode != 0 or len(encodings) != len(chosen):
+        raise SystemExit(f"llvm-mc assembled {len(encodings)} of {len(chosen)} samples "
+                         f"(exit {completed.returncode}): {completed.stderr.strip()[:2000]}")
+    mismatches = []
+    for (index, sample), encoded in zip(chosen, encodings):
+        hexText = " ".join(byte.strip().removeprefix("0x") for byte in encoded.split(","))
+        if hexText != sample[0]:
+            mismatches.append((index, sample, [f"assembled to {hexText}"]))
     return mismatches
 
 
@@ -181,7 +227,7 @@ def main(argv=None):
     if not samples:
         raise SystemExit("no samples")
 
-    mismatches = compare(samples, disassemble(args.llvm_mc, samples))
+    mismatches = compare(samples, disassemble(args.llvm_mc, samples)) + assembleUnprinted(args.llvm_mc, samples)
     rows = {sample[2] for sample in samples}
     for index, (hexText, intended, row), read in mismatches[:REPORTED_MISMATCHES]:
         print(f"{row}: sample {index + 1}: {hexText}: intended `{intended}`, llvm-mc read {read}")

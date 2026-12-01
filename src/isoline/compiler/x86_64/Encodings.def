@@ -8,8 +8,8 @@
 //
 // - Form: where the explicit operands go (FormTable): ModRM.reg, ModRM.rm, the opcode's low three bits, an
 //   immediate, a rel32, or a condition code added to the opcode's last byte.
-// - Prefix: the mandatory or operand-size prefix (Hex66, HexF2, HexF3), emitted before REX; or a VEX prefix
-//   (VexF20F3A), which stands for REX and the escape bytes (PrefixTable).
+// - Prefix: the mandatory or operand-size prefix (Hex66, HexF2, HexF3) or notrack (Hex3E), emitted before REX;
+//   or a VEX prefix (VexF20F3A), which stands for REX and the escape bytes (PrefixTable).
 // - RexW: W1 for a 64-bit operand size.
 // - Opcode: one to three bytes, escapes included (a VEX row's map is its prefix's).
 // - ModRm: Register when ModRM.reg holds an operand, DigitN for an opcode extension /N, None without ModRM.
@@ -207,7 +207,7 @@ ISOLINE_ENCODING(Jcc,        ConditionRelative,      None, W0, (0x0f, 0x80), Non
 
 // Control: jumps and calls (direct, through a register, through memory: a stub's address in the context),
 // the return, the trap, and the pushes and pops of the prologue, the epilogue and slot-to-slot moves. The
-// jump-table sequence ends in Jmp64R.
+// jump-table sequence ends in NotrackJmp (below).
 ISOLINE_ENCODING(Jmp,     Relative,       None, W0, (0xe9),       None,   Relative32, (use(Label)),                                "jmp {0}")
 ISOLINE_ENCODING(Jmp64R,  ModRmOnly,      None, W0, (0xff),       Digit4, None,       (use(G64)),                                  "jmp {0}")
 ISOLINE_ENCODING(Call,    Relative,       None, W0, (0xe8),       None,   Relative32, (use(Label), implicitUseDef(Gpr::Rsp)),      "call {0}")
@@ -219,6 +219,16 @@ ISOLINE_ENCODING(Push64R, OpcodeRegister, None, W0, (0x50),       None,   None, 
 ISOLINE_ENCODING(Pop64R,  OpcodeRegister, None, W0, (0x58),       None,   None,       (def(G64), implicitUseDef(Gpr::Rsp)),        "pop {0}")
 ISOLINE_ENCODING(Push64M, ModRmOnly,      None, W0, (0xff),       Digit6, None,       (use(M64), implicitUseDef(Gpr::Rsp)),        "push {0}")
 ISOLINE_ENCODING(Pop64M,  ModRmOnly,      None, W0, (0x8f),       Digit0, None,       (use(M64), implicitUseDef(Gpr::Rsp)),        "pop {0}")
+
+// Intel CET (compiler/machine/ShadowStack.hpp): endbr64, the landing pad IBT checks an indirect branch's target
+// for (a NOP where IBT is off); rdsspq, which reads the shadow-stack pointer (a NOP where shadow stacks are off,
+// so its register keeps what it held: used and defined); incsspq, which pops the shadow stack by its register's
+// low byte of entries; and notrack jmp, an indirect jump IBT does not check, for the jump tables (as GCC's
+// -fcf-protection switch tables).
+ISOLINE_ENCODING(Endbr64,    ZeroOperands, HexF3, W0, (0x0f, 0x1e, 0xfa), None,   None, (),            "endbr64")
+ISOLINE_ENCODING(Rdsspq,     ModRmOnly,    HexF3, W1, (0x0f, 0x1e),       Digit1, None, (useDef(G64)), "rdsspq {0}")
+ISOLINE_ENCODING(Incsspq,    ModRmOnly,    HexF3, W1, (0x0f, 0xae),       Digit5, None, (use(G64)),    "incsspq {0}")
+ISOLINE_ENCODING(NotrackJmp, ModRmOnly,    Hex3E, W0, (0xff),             Digit4, None, (use(G64)),    "notrack jmp {0}")
 
 // Scalar SSE moves: between XMM registers, from and to memory, and between the register files.
 ISOLINE_ENCODING(MovssRR,  RegisterModRm, HexF3, W0, (0x0f, 0x10), Register, None, (useDef(X), use(X)), "movss {0}, {1}")

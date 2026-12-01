@@ -94,3 +94,57 @@ full `.xdata` record, never packed `.pdata`, with these properties:
   either key. Windows signs with key B (`pacibsp`/`autibsp`, `ReturnAddressSigning::KeyBSpModifier`),
   which is what Microsoft documents for `pac_sign_lr`. Every frame-pointer walker on the other systems
   strips the saved `lr` the same way before it uses it.
+
+## Shadow stacks and landing pads
+
+A trap leaves generated code through the trampoline's trap exit, which resets the stack pointer past every
+generated frame. On a shadow stack (Intel CET on x86-64, Arm GCS on arm64) the return addresses of those
+frames are still on it, and the trampoline's own `ret` would then not match. That ends the process. So the
+trampoline reads the shadow-stack pointer once, after its frame is built and before it calls the adapter,
+into its frame's lowest word, the slot `ExecutionState::entryStackPointer` points at. The trap exit, once it
+has reset the stack pointer, reads the slot. When the slot is not zero it pops the shadow stack back to it,
+before the restores and the `ret`. There is no per-invocation state outside that frame, so a nested
+invocation's trap exit pops back to its own entry and the outer one to its own.
+
+`compiler::machine::ShadowStackTable` holds one row per architecture, with the sequences as text that the
+shape tests (`ShadowStack_test`) read the emitted code against:
+
+| Architecture | Kind | Save | Unwind |
+|---|---|---|---|
+| x86-64 | `IntelCet` | `xor eax, eax; rdsspq rax; mov [rsp], rax` | `rdsspq rcx`; (saved − rcx) / 8 entries popped by `incsspq`, at most 255 each |
+| arm64 | `ArmGcs` | `chkfeat x16`; `mrs x17, gcspr_el0` where GCS is on, else 0; `str x17, [sp]` | `gcspopm` until `gcspr_el0` reaches the saved pointer (P6 emits it; P7 Task 7 proves it) |
+
+Where shadow stacks are off, the read is a no-op (`rdsspq` and `chkfeat` are hint-space instructions), the
+slot holds 0 and the unwind is skipped. That matters, because `incsspq` faults where shadow stacks are off.
+
+**Landing pads.** Every address reached indirectly starts with `endbr64`: the trampoline (the host calls it
+through a pointer), the trap exit (a fault handler resumes there), each adapter (the trampoline calls it
+through a register) and each function (`call_indirect` targets). Where IBT is off, `endbr64` is a 4-byte
+`nop`. One rule keeps the code the same on every x86-64 system. A `br_table` jumps through its table with
+`notrack jmp`, as GCC's `-fcf-protection` switch tables do, so its targets carry no pad. No shipping
+operating system enforces user-mode IBT, so the pads are proved by shape tests only.
+
+**The proof: probe first, then require.** `platform::IShadowStackStatus` answers whether the runner can
+enforce shadow stacks (processor, kernel and, on Linux, glibc 2.39 or later) and whether this process runs
+on one. A build with `ISOLINE_SHADOW_STACK` (the `clang-cet` preset: `-fcf-protection=full`, an unmarked
+input refused at link; `/CETCOMPAT` on Windows) registers two ctests:
+
+- `platform.shadowStackEnforceable` passes where the runner can enforce. Where it cannot, it is a visible
+  skip, and its reason is printed and shown in the CI job's summary.
+- `platform.shadowStackEnforced` fails where the runner can enforce but the tests ran without a shadow
+  stack.
+
+The `[shadow-stack]` cases run where the process runs on a shadow stack. They fail where the build asks for
+shadow stacks and the runner could give them but did not. They skip, with the reason, everywhere else. The
+development box (`user_shstk`, glibc 2.43) enforces CET locally with `GLIBC_TUNABLES=glibc.cpu.hwcaps=SHSTK`,
+which the `clang-cet` test preset sets. glibc leaves CET inactive by default since 2.39:
+`glibc.cpu.x86_shstk=on` alone does not turn the shadow stack on, `glibc.cpu.hwcaps=SHSTK` does, for a binary
+marked throughout.
+
+- **Linux** restores the shadow-stack pointer through `sigreturn`, so a fault handler's redirect to the trap
+  exit lands on a consistent shadow stack.
+- **Windows** does the same through `NtContinue`, in CET compatibility mode. Generated code is not declared
+  CET-compatible: `SetProcessDynamicEnforcedCetCompatibleRanges` is not called. Windows CET has no local
+  fallback; only `windows-cfg-cet` runs it, and only where the runner enforces it.
+- **GCS** has no local hardware, and qemu does not stand in for the kernel's enforcement. It is checked only
+  where an arm64 runner enforces it.

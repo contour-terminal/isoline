@@ -201,9 +201,10 @@ TEST_CASE("Trampoline.savesWhatTheHostPreserves")
 
 TEST_CASE("Trampoline.trapExitSetsTheFramePointerBeforeTheStackPointer")
 {
-    // The trap exit takes the trampoline's frame back from ExecutionState::entryStackPointer: rbp first (from
-    // r11), then rsp, so that rbp never points below rsp and, once rbp is the trampoline's frame pointer
-    // again, the unwinder recovers the trampoline's caller (rsp first would leave the callee's rbp below it).
+    // The trap exit, past its landing pad, takes the trampoline's frame back from
+    // ExecutionState::entryStackPointer: rbp first (from r11), then rsp, so that rbp never points below rsp
+    // and, once rbp is the trampoline's frame pointer again, the unwinder recovers the trampoline's caller
+    // (rsp first would leave the callee's rbp below it).
     auto arena = std::pmr::monotonic_buffer_resource {};
     for (auto const abi: { OperatingSystemAbi::SystemV, OperatingSystemAbi::Windows })
     {
@@ -225,6 +226,7 @@ TEST_CASE("Trampoline.trapExitSetsTheFramePointerBeforeTheStackPointer")
         auto assembler = x64::Assembler { expected, {}, nullptr };
         auto const entryStackPointer = static_cast<int64_t>(
             isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::EntryStackPointer).offset);
+        assembler.emit(x64::Mnemonic::Endbr64, {}); // a fault handler resumes here too
         assembler.emit(x64::Mnemonic::Mov64RM,
                        { x64::physicalOperand(x64::Gpr::R11), x64::at(x64::Gpr::R15, entryStackPointer) });
         assembler.emit(x64::Mnemonic::Lea64RM,

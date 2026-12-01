@@ -96,6 +96,7 @@ target_sources(isoline_core
             machine/MachineVerifier.hpp
             machine/RegisterRoles.hpp
             machine/Registers.hpp
+            machine/ShadowStack.hpp
             machine/Target.hpp
             machine/TargetDescription.hpp
             machine/TargetTable.hpp

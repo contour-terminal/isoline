@@ -2061,8 +2061,10 @@ void enterFrame(FunctionEmitter& emitter)
     // Each instruction that builds the frame is recorded as it is emitted (FrameDescription.hpp): the frame
     // pointer is established at once, the callee-saved registers are pushed below it (so the unwinder pops
     // them; Windows can describe no save below a frame pointer established before it), then the rest of the
-    // frame is allocated.
+    // frame is allocated. First the landing pad of an indirect call: call_indirect and the adapters reach a
+    // function through a register (IBT; a NOP where it is off).
     buffer.recordFrame(ReturnAddressSigning::None);
+    assembler.emit(Mnemonic::Endbr64, {});
     assembler.emit(Mnemonic::Push64R, { gpr(Gpr::Rbp) });
     buffer.recordUnwind(UnwindOperation::PushNonvolatile, std::to_underlying(Gpr::Rbp), 0);
     assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::Rbp), gpr(Gpr::Rsp) });
@@ -2471,7 +2473,9 @@ void switchTable(FunctionEmitter& emitter, uint32_t instruction)
                                                   .scale = 4 } };
     assembler.emit(Mnemonic::Movsxd64M32, { clamped, entry });
     assembler.emit(Mnemonic::Add64RR, { table, clamped });
-    assembler.emit(Mnemonic::Jmp64R, { table });
+    // notrack: IBT does not check a jump-table jump (as GCC's -fcf-protection switch tables), so the targets,
+    // which only the table names, carry no landing pad.
+    assembler.emit(Mnemonic::NotrackJmp, { table });
     emitter.defer(
         OutOfLinePath { .kind = OutOfLinePath::Kind::JumpTable, .label = label, .instruction = instruction });
 }

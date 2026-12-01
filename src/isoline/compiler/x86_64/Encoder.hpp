@@ -132,6 +132,7 @@ enum class Prefix : uint8_t
     Hex66,     ///< 0x66: the operand-size override, or SSE's mandatory 66.
     HexF2,     ///< 0xF2: SSE's scalar-double prefix.
     HexF3,     ///< 0xF3: SSE's scalar-single prefix, and lzcnt's, tzcnt's and popcnt's.
+    Hex3E,     ///< 0x3E: the DS override, which CET reads as notrack before an indirect jmp or call.
     VexF20F3A, ///< A three-byte VEX of the implied F2 and the 0F 3A opcode map (BMI2's rorx).
     Vex0F38,   ///< A three-byte VEX of no implied prefix and the 0F 38 opcode map (BMI1's andn).
 };
@@ -164,6 +165,7 @@ inline constexpr auto PrefixTable = std::to_array<PrefixRow>({
     { .prefix = Prefix::Hex66, .kind = PrefixKind::Legacy, .legacy = 0x66 },
     { .prefix = Prefix::HexF2, .kind = PrefixKind::Legacy, .legacy = 0xf2 },
     { .prefix = Prefix::HexF3, .kind = PrefixKind::Legacy, .legacy = 0xf3 },
+    { .prefix = Prefix::Hex3E, .kind = PrefixKind::Legacy, .legacy = 0x3e },
     { .prefix = Prefix::VexF20F3A, .kind = PrefixKind::Vex, .vexPp = 3, .vexMap = 3 },
     { .prefix = Prefix::Vex0F38, .kind = PrefixKind::Vex, .vexPp = 0, .vexMap = 2 },
 });

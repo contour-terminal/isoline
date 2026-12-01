@@ -51,9 +51,7 @@ option(ISOLINE_BENCHMARKS
 # Windows' hardened build (the windows-cfg-cet CI job): every target compiled and linked with Control Flow Guard,
 # so the process enforces it and each indirect call is checked. The probes that need enforcement
 # (tests/faults: ControlFlowGuard.*) are registered only here, where they must find it (probe first, then
-# require). Not yet linked CET-compatible (/CETCOMPAT): the trap exit resets rsp past generated frames without
-# unwinding the shadow stack, so under enforced shadow stacks the trampoline's ret would fail fast; P7 Task 6's
-# shadow-stack unwind adds the flag together with its proof.
+# require). The same job links CET-compatible too (ISOLINE_SHADOW_STACK, below).
 option(ISOLINE_CONTROL_FLOW_GUARD "Compile and link every target with /guard:cf (MSVC, clang-cl)" OFF)
 if(ISOLINE_CONTROL_FLOW_GUARD)
     if(NOT MSVC)
@@ -81,6 +79,39 @@ endif()
 set(ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT "")
 if(ISOLINE_SANITIZE STREQUAL "address")
     set(ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT "ASAN_OPTIONS=string_append::allow_user_segv_handler=1")
+endif()
+
+# Shadow stacks (the clang-cet preset, the linux-shadow-stack and windows-cfg-cet CI jobs): every target compiled
+# and linked so that the process may run on a shadow stack, which the trampoline's save and the trap exit's
+# unwind keep balanced (compiler/machine/ShadowStack.hpp). GCC and Clang mark each object for CET
+# (-fcf-protection=full), and the link refuses an unmarked input (-z cet-report=error), which would leave the
+# whole binary unmarked and glibc running it without one; MSVC and clang-cl link /CETCOMPAT. No sanitizer: their
+# runtimes are not marked. A build of it registers the enforcement ctests (tests/platform/ShadowStackEnforcement.cpp),
+# and its [shadow-stack] cases fail rather than skip on a runner that could enforce but did not
+# (ISOLINE_TEST_REQUESTS_SHADOW_STACKS, execution/testing/ShadowStacks.hpp).
+option(ISOLINE_SHADOW_STACK "Compile and link every target shadow-stack compatible (-fcf-protection=full, /CETCOMPAT)" OFF)
+set(isolineTestRequestsShadowStacks 0)
+if(ISOLINE_SHADOW_STACK)
+    if(ISOLINE_SANITIZE)
+        message(FATAL_ERROR "ISOLINE_SHADOW_STACK takes no sanitizer: their runtimes are not marked for shadow stacks.")
+    endif()
+    # The build's global flags, not target options: every object of the build needs them, dependencies built
+    # from source too (Catch2, core-cpp), and none is recorded with an installed target.
+    if(MSVC)
+        foreach(kind IN ITEMS EXE SHARED MODULE)
+            string(APPEND CMAKE_${kind}_LINKER_FLAGS " /CETCOMPAT")
+        endforeach()
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        foreach(language IN ITEMS C CXX)
+            string(APPEND CMAKE_${language}_FLAGS " -fcf-protection=full")
+        endforeach()
+        foreach(kind IN ITEMS EXE SHARED MODULE)
+            string(APPEND CMAKE_${kind}_LINKER_FLAGS " -Wl,-z,cet-report=error")
+        endforeach()
+    else()
+        message(FATAL_ERROR "ISOLINE_SHADOW_STACK is for Linux (GCC, Clang) and Windows (MSVC, clang-cl) builds.")
+    endif()
+    set(isolineTestRequestsShadowStacks 1)
 endif()
 
 # The C++26 language features' options, ISOLINE_<FEATURE> (AUTO, ON or OFF, default AUTO), are defined by

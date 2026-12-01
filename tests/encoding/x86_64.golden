@@ -41497,6 +41497,55 @@ ff 35 00 00 01 00	push qword ptr [rip + 65536]	Push64M
 8f 05 00 00 00 00	pop qword ptr [rip]	Pop64M
 8f 05 08 00 00 00	pop qword ptr [rip + 8]	Pop64M
 8f 05 00 00 01 00	pop qword ptr [rip + 65536]	Pop64M
+f3 0f 1e fa	endbr64	Endbr64
+f3 48 0f 1e c8	rdsspq rax	Rdsspq
+f3 48 0f 1e c9	rdsspq rcx	Rdsspq
+f3 48 0f 1e ca	rdsspq rdx	Rdsspq
+f3 48 0f 1e cb	rdsspq rbx	Rdsspq
+f3 48 0f 1e cc	rdsspq rsp	Rdsspq
+f3 48 0f 1e cd	rdsspq rbp	Rdsspq
+f3 48 0f 1e ce	rdsspq rsi	Rdsspq
+f3 48 0f 1e cf	rdsspq rdi	Rdsspq
+f3 49 0f 1e c8	rdsspq r8	Rdsspq
+f3 49 0f 1e c9	rdsspq r9	Rdsspq
+f3 49 0f 1e ca	rdsspq r10	Rdsspq
+f3 49 0f 1e cb	rdsspq r11	Rdsspq
+f3 49 0f 1e cc	rdsspq r12	Rdsspq
+f3 49 0f 1e cd	rdsspq r13	Rdsspq
+f3 49 0f 1e ce	rdsspq r14	Rdsspq
+f3 49 0f 1e cf	rdsspq r15	Rdsspq
+f3 48 0f ae e8	incsspq rax	Incsspq
+f3 48 0f ae e9	incsspq rcx	Incsspq
+f3 48 0f ae ea	incsspq rdx	Incsspq
+f3 48 0f ae eb	incsspq rbx	Incsspq
+f3 48 0f ae ec	incsspq rsp	Incsspq
+f3 48 0f ae ed	incsspq rbp	Incsspq
+f3 48 0f ae ee	incsspq rsi	Incsspq
+f3 48 0f ae ef	incsspq rdi	Incsspq
+f3 49 0f ae e8	incsspq r8	Incsspq
+f3 49 0f ae e9	incsspq r9	Incsspq
+f3 49 0f ae ea	incsspq r10	Incsspq
+f3 49 0f ae eb	incsspq r11	Incsspq
+f3 49 0f ae ec	incsspq r12	Incsspq
+f3 49 0f ae ed	incsspq r13	Incsspq
+f3 49 0f ae ee	incsspq r14	Incsspq
+f3 49 0f ae ef	incsspq r15	Incsspq
+3e ff e0	notrack jmp rax	NotrackJmp
+3e ff e1	notrack jmp rcx	NotrackJmp
+3e ff e2	notrack jmp rdx	NotrackJmp
+3e ff e3	notrack jmp rbx	NotrackJmp
+3e ff e4	notrack jmp rsp	NotrackJmp
+3e ff e5	notrack jmp rbp	NotrackJmp
+3e ff e6	notrack jmp rsi	NotrackJmp
+3e ff e7	notrack jmp rdi	NotrackJmp
+3e 41 ff e0	notrack jmp r8	NotrackJmp
+3e 41 ff e1	notrack jmp r9	NotrackJmp
+3e 41 ff e2	notrack jmp r10	NotrackJmp
+3e 41 ff e3	notrack jmp r11	NotrackJmp
+3e 41 ff e4	notrack jmp r12	NotrackJmp
+3e 41 ff e5	notrack jmp r13	NotrackJmp
+3e 41 ff e6	notrack jmp r14	NotrackJmp
+3e 41 ff e7	notrack jmp r15	NotrackJmp
 f3 0f 10 c0	movss xmm0, xmm0	MovssRR
 f3 0f 10 c1	movss xmm0, xmm1	MovssRR
 f3 0f 10 c2	movss xmm0, xmm2	MovssRR

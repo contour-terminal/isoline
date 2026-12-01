@@ -32,8 +32,9 @@ does and fails when one moved by more than the baseline's tolerance either way, 
 instructions on the typed path, or saves them unrecorded, is seen; and when a phase misses the baseline's bar,
 typed over hand-written at most its limit, the merge bar with a margin that leaves the cycles to measure, not
 to decide by noise. Both need an optimized build measured by callgrind: a tree not built Release, a cross
-build and a machine without valgrind skip the check (exit status 77). The pinned counts are one compiler's as
-well: a Release tree of another compiler skips only them, and still checks the bar.
+build and a machine without valgrind skip the check (exit status 77). The pinned counts are one compiler's at
+one set of Release flags as well: a Release tree of another compiler, or of other flags (clang-cet's -O2 with
+assertions), skips only them, and still checks the bar.
 
 Beside the steady state, `run` and `check` report load's first call, (I(1) - I(0)) / 1 with no warm-up: what
 a session's first load pays, the one-time set-up included, which the bar does not judge.
@@ -260,10 +261,20 @@ def skipReason(buildType, valgrind, cross=False):
     return None
 
 
-def pinsSkipReason(baseline, compiler):
-    """Why the pinned counts do not apply to a tree the check runs on, or None when they do: the bar still does."""
+def releaseFlagsOf(tree):
+    """The tree's CMAKE_CXX_FLAGS_RELEASE, whitespace collapsed; empty for none."""
+    cache = (tree / "CMakeCache.txt").read_text()
+    flags = re.search(r"^CMAKE_CXX_FLAGS_RELEASE:\w+=(.*)$", cache, re.M)
+    return " ".join(flags.group(1).split()) if flags else ""
+
+
+def pinsSkipReason(baseline, compiler, releaseFlags):
+    """Why the pinned counts do not apply to a tree the check runs on, or None when they do: the bar still does.
+    The counts are one compiler's under one set of Release flags (clang-cet's -O2 with assertions is not it)."""
     if compiler != baseline["compiler"]:
         return f"the tree's compiler is {compiler}, the counts are {baseline['compiler']}'s"
+    if releaseFlags != baseline["releaseFlags"]:
+        return f"the tree's Release flags are '{releaseFlags}', the counts are '{baseline['releaseFlags']}''s"
     return None
 
 
@@ -461,7 +472,7 @@ def commandCheck(arguments):
     scratch = tree / "component-benchmark-callgrind"
     scratch.mkdir(parents=True, exist_ok=True)
     measured = measureCells(tree, tablesOf(tree), baseline["instructions"], scratch)
-    pinsReason = pinsSkipReason(baseline, compilerOf(tree))
+    pinsReason = pinsSkipReason(baseline, compilerOf(tree), releaseFlagsOf(tree))
     if pinsReason:
         print(f"measure.py check: pinned counts skipped: {pinsReason}; the bar is checked")
     moved = [] if pinsReason else movedCells(baseline, measured)
