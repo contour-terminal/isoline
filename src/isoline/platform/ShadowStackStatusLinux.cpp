@@ -72,9 +72,9 @@ namespace
     [[nodiscard]] std::optional<uint64_t> kernelFeatures() noexcept
     {
         auto features = uint64_t { 0 };
-        if (syscall(SYS_arch_prctl, ArchShadowStackStatus, &features) != 0)
-            return std::nullopt;
-        return features;
+        // One line for both answers: which one a coverage run takes is its kernel's.
+        return syscall(SYS_arch_prctl, ArchShadowStackStatus, &features) == 0 ? std::optional { features }
+                                                                              : std::nullopt;
     }
 
     /// The C library's (major, minor) version, where it is glibc: "glibc 2.43" reads as (2, 43).
