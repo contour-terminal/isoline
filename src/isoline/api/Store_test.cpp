@@ -1295,6 +1295,18 @@ TEST_CASE("Store.createChecksTheCompiledGrant", "[api]")
         shallow.stackBounds = std::make_shared<ShallowStackBounds>(config.nativeStackBytes / 2);
         CHECK(refusalOf(Store::create(Engine { shallow }, allocator)) == StoreError::NativeStackTooSmall);
     }
+    SECTION("room for the grant but not for the stub reserve below it")
+    {
+        // Every outermost entry would refuse such a thread (it keeps the reserve below the grant), so the
+        // store is refused when it is made; with the reserve too, it is made.
+        auto shallow = config;
+        shallow.stackBounds = std::make_shared<ShallowStackBounds>(config.nativeStackBytes
+                                                                   + (isoline::execution::StubReserve / 2));
+        CHECK(refusalOf(Store::create(Engine { shallow }, allocator)) == StoreError::NativeStackTooSmall);
+        shallow.stackBounds =
+            std::make_shared<ShallowStackBounds>(config.nativeStackBytes + isoline::execution::StubReserve);
+        CHECK(Store::create(Engine { shallow }, allocator).has_value());
+    }
     SECTION("a thread whose bounds are unknown")
     {
         auto unknown = config;

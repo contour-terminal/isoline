@@ -255,10 +255,13 @@ namespace
                   })
                   .transform_error(&storeErrorOf);
           },
-          // In Deterministic mode an outermost invocation refuses a thread with less than its grant left; in
-          // Production the native stack limit traps wherever the thread's stack ends, so it needs none.
+          // In Deterministic mode an outermost invocation refuses a thread with less than its grant left
+          // above the stub reserve (CompiledExecutor::enter()), saturated; in Production the native stack
+          // limit traps wherever the thread's stack ends, so it needs none.
           .threadStack = [](EngineConfig const& config, runtime::StoreLimits const& /*limits*/) -> uint64_t {
-              return config.mode == runtime::ExecutionMode::Deterministic ? config.nativeStackBytes : 0;
+              if (config.mode != runtime::ExecutionMode::Deterministic)
+                  return 0;
+              return execution::detail::multiplyAdd(1, config.nativeStackBytes, execution::StubReserve);
           } },
     });
 
