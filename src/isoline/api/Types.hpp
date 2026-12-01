@@ -99,6 +99,8 @@ using runtime::GrowthRecord;
 using runtime::Limit;
 using runtime::LimitExceeded;
 using runtime::Refusal;
+/// How a refusal and an exceeded limit read (runtime/Limits.hpp): describe(Refusal), describe(LimitExceeded).
+using runtime::describe;
 using runtime::StoreLimits;
 
 // --- Linking ---

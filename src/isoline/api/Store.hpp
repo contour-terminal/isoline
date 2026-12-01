@@ -195,8 +195,27 @@ enum class StoreError : uint8_t
     NoBackendForHost,
 };
 
-/// What one store changes about the engine it is made for, fixed at its construction: its limits, and
-/// who observes its polls.
+/// How Store::create() takes a store's maxNestedInvocations against the creating thread's stack.
+enum class StackFit : uint8_t
+{
+    /// As given: create() refuses limits whose nestings the thread's stack cannot hold (NativeStackTooSmall).
+    AsGiven,
+    /// Fitted to the creating thread: create() lowers maxNestedInvocations to the most nestings the thread's
+    /// stack holds once StoreOptions::reservedStackBytes are set aside, and refuses only a thread that holds
+    /// none. Where the thread's bounds are unknown it behaves exactly as AsGiven.
+    FitToThisThread,
+};
+
+/// The stack StackFit::FitToThisThread sets aside by default for what the nestings' measurement
+/// (runtime::nestedInvocationBytes()) does not count: the embedder's frames between Store::create() and its
+/// calls into the store (an event loop, a UI toolkit's dispatch, a scripting layer: a few KiB each, tens of
+/// KiB together), and the deepest host function's own frame on top of the last nesting (a formatting buffer,
+/// a path, a small decoder: a few KiB to tens of KiB). 64 KiB covers both with room to spare, and costs about
+/// five nestings of a debug or MSVC build's interpreters (13 KB each), of the 80 or so a 1 MiB thread holds.
+inline constexpr auto DefaultReservedStackBytes = std::size_t { 64 } << 10U;
+
+/// What one store changes about the engine it is made for, fixed at its construction: its limits, how they
+/// fit the creating thread's stack, and who observes its polls.
 ///
 /// None of it is part of EngineIdentity, so a store of any options instantiates every module its
 /// engine loads, and a module of an engine of other limits but the same identity.
@@ -219,6 +238,26 @@ struct StoreOptions
     /// store's own call limits (execution::requiredNativeStack()); the constructor checks only what the
     /// store's executor cannot be made without.
     std::optional<StoreLimits> limits;
+
+    /// How Store::create() takes the limits' maxNestedInvocations against the creating thread's stack: as
+    /// given, refused where they do not fit, or fitted to the thread. Fitting is how an embedder runs on a
+    /// thread whose stack it does not choose: Windows gives a main thread 1 MiB, which the default 100
+    /// nestings of a debug or MSVC build's interpreters (13 KB each) do not fit. Unlike a larger stack
+    /// linked into the executable (/STACK), which only its main thread gets and only an embedder that links
+    /// the executable can ask for, it serves every thread and every embedder; fewer nestings only mean a
+    /// deeper Wasm → host → Wasm recursion traps sooner (CallStackExhausted). Only the nestings are lowered:
+    /// a Deterministic compiled store's grant (EngineConfig::nativeStackBytes) is the embedder's to choose,
+    /// is no nesting's, and is checked against the thread's whole stack, the reserve not set aside for it,
+    /// as with AsGiven. The store's constructor checks
+    /// nothing against the stack, so it requires AsGiven.
+    StackFit stackFit = StackFit::AsGiven;
+
+    /// The stack StackFit::FitToThisThread sets aside, below Store::create()'s frame, for the frames no
+    /// nesting's measurement counts: the embedder's own between create() and its calls into the store,
+    /// however deep, and the deepest host function's frame. An interpreter has no runtime stack guard, so
+    /// a frame the reserve does not cover overflows the thread's stack: a crash, not CallStackExhausted.
+    /// Ignored with StackFit::AsGiven.
+    std::size_t reservedStackBytes = DefaultReservedStackBytes;
 
     /// Observes every poll of the store's executions; none when null. Must outlive the store.
     IPollObserver* observer = nullptr;
@@ -363,7 +402,13 @@ class BoundInvocationScope
 /// It copies what it needs of the engine's configuration, so the Engine may go before it.
 ///
 /// Threads: the store and every handle of it (its instances, and every Function, Memory, Global, Table
-/// and Tag) are one unit, used by one thread at a time; the unit may move between threads between calls.
+/// and Tag) are one unit, used by one thread at a time; the unit may move between threads between calls,
+/// but its nestings are bounded on the stack of the thread it was created on: Store::create() checks or fits
+/// maxNestedInvocations against the stack that thread had left below create()'s frame. That bound, that
+/// the nesting past the limit traps (CallStackExhausted) before the stack ends, holds on a thread that
+/// calls with at least as much stack left; on one with less, a deep Wasm → host → Wasm recursion may
+/// overflow the stack first, which on an interpreter is a crash. A store moved between threads is created
+/// on (or fitted to) the one with the least stack.
 /// Destroying the store on one thread while another thread holds or uses one of its handles is a
 /// contract violation: the alive-token a handle checks guards against a store destroyed before the use,
 /// on the same thread, and synchronizes nothing. Destroying the store from inside one of its own host
@@ -390,13 +435,16 @@ class Store
     /// @param engine The engine: its configuration (limits, identity, guard size) is copied, so it may
     ///               be destroyed before the store.
     /// @param allocator Allocates every linear memory of the store; must outlive it.
-    /// @param options The store's own limits, if it overrides its engine's, and its poll observer.
-    /// @return The store; NativeStackTooSmall when the creating thread's stack cannot hold
-    ///         maxNestedInvocations nestings of the engine, or, for the compiled engine in Deterministic
-    ///         mode, when the grant does not cover execution::requiredNativeStack() of the limits or exceeds
-    ///         the stack the thread has left; StackBoundsUnavailable when the compiled engine cannot learn
-    ///         where the thread's stack ends (an interpreter's store is not checked then); NoBackendForHost
-    ///         for the compiled engine on a host without a backend.
+    /// @param options The store's own limits, if it overrides its engine's, how they fit the thread
+    ///                (StoreOptions::stackFit), and its poll observer.
+    /// @return The store, with maxNestedInvocations lowered to what the thread holds after the reserve under
+    ///         StackFit::FitToThisThread (Store::limits()); NativeStackTooSmall when the creating thread's
+    ///         stack cannot hold maxNestedInvocations nestings of the engine (fitted: not one after the
+    ///         reserve), or, for the compiled engine in Deterministic mode (fitted or not, the reserve not
+    ///         set aside), when the grant does not cover execution::requiredNativeStack() of the limits or
+    ///         exceeds the stack the thread has left; StackBoundsUnavailable when the compiled engine cannot
+    ///         learn where the thread's stack ends (an interpreter's store is not checked then);
+    ///         NoBackendForHost for the compiled engine on a host without a backend.
     /// @throws std::bad_alloc When the host has no memory for the empty store.
     [[nodiscard]] static std::expected<std::unique_ptr<Store>, StoreError> create(
         Engine const& engine, IMemoryAllocator& allocator, StoreOptions const& options = {});
@@ -406,7 +454,8 @@ class Store
     ///
     /// Precondition (checked): the store's executor can be made, which only the compiled engine may
     /// refuse: Store::create() refuses every such store with a value, so an embedder whose limits or
-    /// threads it does not control calls that instead.
+    /// threads it does not control calls that instead. Precondition (checked): @p options asks for no fit
+    /// (StackFit::AsGiven), as only Store::create() fits a store to its thread.
     /// @param engine The engine: its configuration (limits, identity, guard size) is copied, so it may
     ///               be destroyed before the store.
     /// @param allocator Allocates every linear memory of the store; must outlive it.
@@ -439,6 +488,11 @@ class Store
     /// @param limit The limit.
     /// @return What the store holds of it, in the unit its LimitTable row names; at most its limit.
     [[nodiscard]] uint64_t used(Limit limit) const noexcept { return _runtime.used(limit); }
+
+    /// The limits the store keeps to: StoreOptions::limits, else its engine's, with maxNestedInvocations as
+    /// Store::create() fitted it (StackFit::FitToThisThread).
+    /// @return The limits, valid as long as the store.
+    [[nodiscard]] StoreLimits const& limits() const noexcept { return _runtime.limits(); }
 
     /// The identity its handles carry.
     /// @return It, valid as long as the store.

@@ -8,6 +8,7 @@
 #include <memory_resource>
 #include <optional>
 #include <span>
+#include <string_view>
 
 #include <isoline/Contracts.hpp>
 #include <isoline/Features.hpp>
@@ -135,6 +136,51 @@ struct EngineConfig
     /// @return The identity of an engine of this configuration.
     [[nodiscard]] EngineIdentity identity() const noexcept;
 };
+
+/// The engine bestExecutionEngine() chose, and why.
+struct ExecutionEngineChoice
+{
+    ExecutionEngine engine = ExecutionEngine::Interpreter; ///< The engine: Compiled or Interpreter.
+    /// Why the compiled engine cannot run here, when it was passed over (engineUnavailableRow() words it);
+    /// none when it was chosen.
+    std::optional<EngineUnavailableReason> compiledUnavailable;
+
+    /// Two choices are equal when their engines and reasons are.
+    bool operator==(ExecutionEngineChoice const&) const = default;
+};
+
+/// The fastest engine this host runs: the compiled engine where it has a backend, otherwise the interpreter,
+/// which runs everywhere.
+///
+/// It checks exactly what a compiled load checks first, for an EngineConfig of compiledFeatures() whose
+/// cpuFeatures are the running CPU's own (HostCpuFeatureProbe): that the target table has a backend for this
+/// host's architecture (else NoBackendForHost). As the CPU features are the probed CPU's, none can be
+/// missing.
+///
+/// It deliberately checks nothing that depends on a module or on the embedder's configuration, which a load
+/// of the chosen engine reports instead: the CPU features the embedder's own EngineConfig::cpuFeatures name
+/// (MissingCpuFeatures where it names one the CPU lacks) and what one module's code needs of them, the
+/// backend accepting this host's calling convention (TargetRefused), executable memory (CodeMemoryRefused)
+/// and profiler output (ProfilerUnavailable).
+/// @return The engine, with the reason the compiled one was passed over.
+[[nodiscard]] ExecutionEngineChoice bestExecutionEngine() noexcept;
+
+/// Why parseExecutionEngine() refused a name.
+enum class EngineNameError : uint8_t
+{
+    Unknown, ///< No engine has that name.
+};
+
+/// The engine command lines and configuration files name @p name: reference, interpreter or compiled.
+/// @param name The name, as executionEngineName() spells it.
+/// @return The engine; Unknown for a name no engine has.
+[[nodiscard]] std::expected<ExecutionEngine, EngineNameError> parseExecutionEngine(
+    std::string_view name) noexcept;
+
+/// The name of @p engine, which parseExecutionEngine() reads back.
+/// @param engine An ExecutionEngine enumerator (checked).
+/// @return Its name: reference, interpreter or compiled.
+[[nodiscard]] std::string_view executionEngineName(ExecutionEngine engine) noexcept;
 
 /// Why Engine::prepareThread() could not make the calling thread ready to run guest code.
 enum class PrepareError : uint8_t
