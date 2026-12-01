@@ -477,6 +477,12 @@ set_tests_properties(contract-flags-selftest PROPERTIES LABELS lint TIMEOUT 120)
 add_test(NAME language-features-selftest
          COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/language-features_test.cmake")
 set_tests_properties(language-features-selftest PROPERTIES LABELS lint)
+# The configure-time download's retries (cmake/IsolineDownload.cmake), in script mode, against file:// URLs:
+# which failures are transient, the retries and their final failure, an immediate hash mismatch, and the
+# vendored CPM.cmake pin it reads.
+add_test(NAME download-selftest
+         COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/download_test.cmake")
+set_tests_properties(download-selftest PROPERTIES LABELS lint TIMEOUT 60)
 # Whether the reflected module surface's test registers, and when its absence fails the configure
 # (cmake/IsolineModuleSurface.cmake), one row per case.
 add_test(NAME module-surface-selftest
