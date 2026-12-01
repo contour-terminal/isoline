@@ -141,15 +141,12 @@ std::expected<void, CompileError> Arm64Target::encode(machine::MachineFunction c
     auto order = machine::linearize(function, *loops, memory, poll.interruption());
     if (!order)
         return std::unexpected { order.error() };
-    // Each of the passes below walks every instruction: counted as such between them.
-    auto const work = uint64_t { function.instructionCount() };
     auto const& hardening = hardeningFor(_description.abi);
     auto bodyLowering = FunctionLowering { function, frame, labels, hardening, memory };
-    auto const layout = layoutBranches(function, *order, memory, &bodyLowering);
+    // Each layout pass walks every instruction and polls as it ends, as the sizing below does.
+    auto const layout = layoutBranches(function, *order, memory, poll, &bodyLowering);
     if (!layout)
-        return std::unexpected { layout.error() }; // uncovered(layout-refuses-the-selection)
-    if (auto polled = poll.step(work); !polled)
-        return polled;
+        return std::unexpected { layout.error() };
     // The whole function sized before a byte is written: past the code limit from the buffer's start, a b or
     // bl of it could not reach the trampoline or another function.
     auto sizing = SizingAssembler {};
@@ -158,7 +155,7 @@ std::expected<void, CompileError> Arm64Target::encode(machine::MachineFunction c
     if (end > codeLimit())
         return std::unexpected { CompileError {
             .code = CompileErrorCode::ArtifactTooLarge, .requested = end, .limit = codeLimit() } };
-    if (auto polled = poll.step(work); !polled)
+    if (auto polled = poll.step(function.instructionCount()); !polled)
         return polled;
     auto blockLabels = std::pmr::vector<machine::CodeLabel> { &memory };
     blockLabels.reserve(function.blockCount());

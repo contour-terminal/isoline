@@ -23,11 +23,13 @@
 #include <isoline/compiler/arm64/Expansion.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 
+using isoline::compiler::CancellationPoll;
 using isoline::compiler::CompileErrorCode;
 using isoline::compiler::arm64::BranchForm;
 using isoline::compiler::arm64::BranchLayout;
@@ -46,6 +48,9 @@ using isoline::compiler::arm64::physical;
 using isoline::compiler::arm64::ProbePageBytes;
 using isoline::compiler::arm64::Pseudo;
 using isoline::compiler::arm64::RelaxationTable;
+using isoline::compiler::intermediate::WalkControl;
+using isoline::compiler::intermediate::testing::FixedInterruption;
+using isoline::compiler::intermediate::testing::StoppingInterruption;
 using isoline::compiler::machine::BlockId;
 using isoline::compiler::machine::BlockOrder;
 using isoline::compiler::machine::CodeBuffer;
@@ -74,6 +79,18 @@ MachineOperand reg(GeneralRegister general)
 MachineOperand immediate(int64_t value)
 {
     return isoline::compiler::machine::Immediate { .value = value };
+}
+
+/// @p function's layout in @p order, allocated from @p memory, its passes never cancelled.
+std::expected<BranchLayout, isoline::compiler::CompileError> uncancelledLayout(
+    MachineFunction const& function,
+    BlockOrder const& order,
+    std::pmr::memory_resource& memory,
+    isoline::compiler::arm64::IPseudoExpander* lowering = nullptr)
+{
+    auto const interruption = FixedInterruption { WalkControl::Continue };
+    auto poll = CancellationPoll { interruption };
+    return layoutBranches(function, order, memory, poll, lowering);
 }
 
 /// A function under construction: blocks in creation order, instructions appended to them.
@@ -129,7 +146,7 @@ struct Function
     BranchLayout layout()
     {
         auto const blockOrder = order();
-        auto result = layoutBranches(function, blockOrder, memory);
+        auto result = uncancelledLayout(function, blockOrder, memory);
         REQUIRE(result.has_value());
         return std::move(*result);
     }
@@ -508,7 +525,7 @@ TEST_CASE("BranchLayout.refusesAnUnconditionalConditionalBranch")
         std::ignore = function.function.append(entry, opcodeOf(Mnemonic::BCond), operands);
         function.filler(target, 1);
         auto const order = function.order();
-        auto const result = layoutBranches(function.function, order, function.memory);
+        auto const result = uncancelledLayout(function.function, order, function.memory);
         REQUIRE_FALSE(result.has_value());
         CHECK(result.error().code == CompileErrorCode::InternalVerificationFailed);
         CHECK(result.error().pass == "branch-layout");
@@ -607,7 +624,7 @@ std::size_t layoutBytesOf(Convergence convergence, int branches, uint8_t passes)
     appendBranches(function, convergence, branches);
     auto const order = function.order();
     auto counting = CountingResource {};
-    auto const layout = layoutBranches(function.function, order, counting);
+    auto const layout = uncancelledLayout(function.function, order, counting);
     REQUIRE(layout.has_value());
     CHECK(layout->passes == passes);
     return counting.allocatedBytes();
@@ -656,6 +673,34 @@ TEST_CASE("BranchLayout.passesShareTheirScratch")
     CHECK(fallback < 2 * fixedPoint);
 }
 
+TEST_CASE("BranchLayout.pollsItsCancellationEveryPass")
+{
+    // Each pass walks every instruction and polls as it ends: past the poll's interval of instructions (the
+    // 20-chain's MiB of them), the fallback's passes ask once each, and a Stop at any pass's question ends
+    // the layout Cancelled there.
+    auto function = Function {};
+    appendBranches(function, Convergence::Fallback, 1);
+    REQUIRE(function.function.instructionCount()
+            >= isoline::compiler::intermediate::InterruptionPoll::Interval);
+    auto const order = function.order();
+    for (auto const continues: std::views::iota(uint64_t { 0 }, uint64_t { FallbackPasses }))
+    {
+        INFO("stopped at question " << continues + 1);
+        auto const interruption = StoppingInterruption { continues };
+        auto poll = CancellationPoll { interruption };
+        auto const stopped = layoutBranches(function.function, order, function.memory, poll);
+        REQUIRE_FALSE(stopped.has_value());
+        CHECK(stopped.error().code == CompileErrorCode::Cancelled);
+        CHECK(interruption.questions() == continues + 1);
+    }
+    auto const interruption = FixedInterruption { WalkControl::Continue };
+    auto poll = CancellationPoll { interruption };
+    auto const layout = layoutBranches(function.function, order, function.memory, poll);
+    REQUIRE(layout.has_value());
+    CHECK(layout->passes == FallbackPasses);
+    CHECK(interruption.questions() == FallbackPasses);
+}
+
 TEST_CASE("Contract.BranchLayout.branchToABlockLeftOut", "[.contract]")
 {
     // Every block a branch reaches is laid out: one left out would have no offset to branch to.
@@ -665,7 +710,7 @@ TEST_CASE("Contract.BranchLayout.branchToABlockLeftOut", "[.contract]")
     auto const target = function.function.createBlock(Hotness::Normal); // not in the order
     std::ignore = function.branch(entry, Mnemonic::CbzX, target);
     auto const order = function.order();
-    std::ignore = layoutBranches(function.function, order, function.memory);
+    std::ignore = uncancelledLayout(function.function, order, function.memory);
     FAIL("SURVIVED: a branch to a block the order leaves out");
 }
 
@@ -681,20 +726,50 @@ TEST_CASE("Contract.BranchLayout.conditionIsAnImmediate", "[.contract]")
     std::ignore = function.function.append(entry, opcodeOf(Mnemonic::BCond), operands);
     function.filler(target, 1);
     auto const order = function.order();
-    std::ignore = layoutBranches(function.function, order, function.memory);
+    std::ignore = uncancelledLayout(function.function, order, function.memory);
     FAIL("SURVIVED: a b.cond whose condition is no Immediate");
 }
 
 namespace
 {
 
-/// One far branch of a FarPaths lowering: its row, and how many one-word instructions its finish emits
-/// before it binds the branch's label.
+/// Whether a FarPaths lowering binds a path's label.
+enum class LabelBinding : uint8_t
+{
+    Bound,   ///< After the path's words.
+    Unbound, ///< Never: a far branch to nowhere.
+};
+
+/// How many far branches a FarPaths prologue emits, call after call.
+enum class FarBranchCount : uint8_t
+{
+    Fixed,        ///< One per path, every call.
+    GrowsPerCall, ///< One per path, and one more to the first path's label for every earlier call.
+};
+
+/// One far branch of a FarPaths lowering: its row, how many one-word instructions its finish emits before it
+/// binds the branch's label, a b.cond's condition, and whether the label is bound at all.
 struct FarPath
 {
     Mnemonic mnemonic;
     int64_t words;
+    ConditionCode condition = ConditionCode::NotEqual;
+    LabelBinding binding = LabelBinding::Bound;
 };
+
+/// The explicit operands a far branch of @p path's row takes: a b.cond its condition, a cbz x3, a tbz x3's
+/// bit 5; the label stood in for.
+std::vector<MachineOperand> operandsOf(FarPath const& path)
+{
+    auto const label = MachineOperand { LabelOperand {} };
+    switch (path.mnemonic)
+    {
+        case Mnemonic::BCond: return { immediate(std::to_underlying(path.condition)), label };
+        case Mnemonic::Tbz:
+        case Mnemonic::Tbnz: return { reg(GeneralRegister::X3), immediate(5), label };
+        default: return { reg(GeneralRegister::X3), label };
+    }
+}
 
 /// A lowering whose prologue branches out of line, one far branch per path (IAssembler::farBranchTo()), and
 /// whose finish binds each path's label after its words: what a function's trap sites and slow paths are to
@@ -702,7 +777,10 @@ struct FarPath
 class FarPaths final: public isoline::compiler::arm64::IPseudoExpander
 {
   public:
-    explicit FarPaths(std::vector<FarPath> paths): _paths { std::move(paths) } {}
+    explicit FarPaths(std::vector<FarPath> paths, FarBranchCount count = FarBranchCount::Fixed):
+        _paths { std::move(paths) }, _count { count }
+    {
+    }
 
     void prologue(isoline::compiler::arm64::IAssembler& assembler) override
     {
@@ -710,28 +788,12 @@ class FarPaths final: public isoline::compiler::arm64::IPseudoExpander
         for (auto const& path: _paths)
         {
             _labels.push_back(assembler.label());
-            auto const label = MachineOperand { LabelOperand {} };
-            switch (path.mnemonic)
-            {
-                case Mnemonic::BCond: {
-                    auto const operands =
-                        std::to_array({ immediate(std::to_underlying(ConditionCode::NotEqual)), label });
-                    assembler.farBranchTo(path.mnemonic, operands, _labels.back());
-                    break;
-                }
-                case Mnemonic::Tbz:
-                case Mnemonic::Tbnz: {
-                    auto const operands = std::to_array({ reg(GeneralRegister::X3), immediate(5), label });
-                    assembler.farBranchTo(path.mnemonic, operands, _labels.back());
-                    break;
-                }
-                default: {
-                    auto const operands = std::to_array({ reg(GeneralRegister::X3), label });
-                    assembler.farBranchTo(path.mnemonic, operands, _labels.back());
-                    break;
-                }
-            }
+            assembler.farBranchTo(path.mnemonic, operandsOf(path), _labels.back());
         }
+        if (_count == FarBranchCount::GrowsPerCall)
+            for ([[maybe_unused]] auto const call: std::views::iota(uint32_t { 0 }, _calls))
+                assembler.farBranchTo(_paths.front().mnemonic, operandsOf(_paths.front()), _labels.front());
+        ++_calls;
     }
 
     void beginBody() override {}
@@ -751,14 +813,48 @@ class FarPaths final: public isoline::compiler::arm64::IPseudoExpander
         {
             for ([[maybe_unused]] auto const word: std::views::iota(int64_t { 0 }, path.words))
                 assembler.emit(Mnemonic::Isb, {});
-            assembler.bind(_labels[static_cast<std::size_t>(index)]);
+            if (path.binding == LabelBinding::Bound)
+                assembler.bind(_labels[index]);
         }
     }
 
   private:
     std::vector<FarPath> _paths;
+    FarBranchCount _count;
+    uint32_t _calls = 0;
     std::vector<isoline::compiler::arm64::LocalLabel> _labels;
 };
+
+/// The first word of @p mnemonic with @p operands, its label @p displacement bytes on: encoded on its own.
+std::string wordTo(Mnemonic mnemonic, std::span<MachineOperand const> operands, int64_t displacement)
+{
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto buffer = CodeBuffer { memory };
+    auto const labels = std::to_array({ buffer.createLabel() });
+    REQUIRE(isoline::compiler::arm64::encode(mnemonic, operands, EncodeLabels { .blocks = labels }, buffer)
+                .has_value());
+    buffer.emit(std::vector<uint8_t>(static_cast<std::size_t>(displacement - 4), uint8_t { 0 }));
+    buffer.bind(labels[0]);
+    REQUIRE(buffer.resolve().has_value());
+    return isoline::compiler::arm64::hexOf(buffer.bytes().first(4));
+}
+
+/// The far branch @p lowering's prologue emits in @p form, encoded with its labels bound by its finish.
+/// @return The code; or the code buffer's refusal.
+std::expected<std::vector<uint8_t>, isoline::compiler::CompileError> encodedFarPaths(FarPaths& lowering,
+                                                                                     BranchForm form)
+{
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto buffer = CodeBuffer { memory };
+    auto inner = BufferAssembler { buffer, {}, memory };
+    auto const forms = std::to_array({ form });
+    auto far = isoline::compiler::arm64::FarBranchAssembler { inner, forms, nullptr };
+    lowering.prologue(far);
+    lowering.finish(far);
+    CHECK(far.farBranches() == 1);
+    return buffer.resolve().transform(
+        [&] { return std::vector<uint8_t>(buffer.bytes().begin(), buffer.bytes().end()); });
+}
 
 } // namespace
 
@@ -780,7 +876,7 @@ TEST_CASE("BranchLayout.relaxesOutOfLineBranchesPastTheirReach")
         { .mnemonic = Mnemonic::BCond, .words = 16 },
     } };
     auto const order = function.order();
-    auto const layout = layoutBranches(function.function, order, function.memory, &lowering);
+    auto const layout = uncancelledLayout(function.function, order, function.memory, &lowering);
     REQUIRE(layout.has_value());
     CHECK(layout->farForms
           == std::pmr::vector<BranchForm> {
@@ -813,8 +909,10 @@ TEST_CASE("BranchLayout.relaxesOutOfLineBranchesPastTheirReach")
 
 TEST_CASE("BranchLayout.relaxedFarBranchesBranchWhereTheShortOneWould")
 {
-    // A far branch's relaxed form is the inverse over a b to the same label: two words where the short one
-    // is one, its inverse skipping exactly the b, for every relaxable row.
+    // A far branch's relaxed form is the inverse over a b to the same label, for every relaxable row: the
+    // layout relaxes a tbz or tbnz 512 KiB short of its label and keeps a b.cond, cbz or cbnz short; encoded,
+    // the short form is the row itself to the label, and the relaxed one the inverse row (b.ne's inverse
+    // b.eq) skipping exactly the b (displacement 8), then a b to the label.
     for (auto const& row: RelaxationTable)
     {
         INFO(isoline::compiler::arm64::encodingRow(row.branch).name);
@@ -822,19 +920,159 @@ TEST_CASE("BranchLayout.relaxedFarBranchesBranchWhereTheShortOneWould")
         std::ignore = function.block();
         auto lowering = FarPaths { { { .mnemonic = row.branch, .words = ConditionalReach / 8 } } };
         auto const order = function.order();
-        auto const layout = layoutBranches(function.function, order, function.memory, &lowering);
+        auto const layout = uncancelledLayout(function.function, order, function.memory, &lowering);
         REQUIRE(layout.has_value());
         REQUIRE(layout->farForms.size() == 1);
         auto const reachesHalfAMebibyte = row.branch != Mnemonic::Tbz && row.branch != Mnemonic::Tbnz;
         CHECK(layout->farForms[0] == (reachesHalfAMebibyte ? BranchForm::Short : BranchForm::Relaxed));
-        for (auto const form: { BranchForm::Short, BranchForm::Relaxed })
-        {
-            auto sizing = isoline::compiler::arm64::SizingAssembler {};
-            auto const forms = std::to_array({ form });
-            auto far = isoline::compiler::arm64::FarBranchAssembler { sizing, forms, nullptr };
-            lowering.prologue(far);
-            CHECK(far.offset() == (form == BranchForm::Short ? 4U : 8U));
-            CHECK(far.farBranches() == 1);
-        }
+
+        // 1'022 words after the branch: the label 4'092 bytes past the short form, 4'092 past the relaxed b.
+        auto const path = FarPath { .mnemonic = row.branch, .words = 1'022 };
+        auto near = FarPaths { { path } };
+        auto const operands = operandsOf(path);
+        auto const shortCode = encodedFarPaths(near, BranchForm::Short);
+        REQUIRE(shortCode.has_value());
+        CHECK(shortCode->size() == 4 + 4'088);
+        CHECK(isoline::compiler::arm64::hexOf(std::span { *shortCode }.first(4))
+              == wordTo(row.branch, operands, 4'092));
+        auto const relaxedCode = encodedFarPaths(near, BranchForm::Relaxed);
+        REQUIRE(relaxedCode.has_value());
+        CHECK(relaxedCode->size() == 8 + 4'088);
+        auto inverseOperands = operands;
+        if (row.inversion == isoline::compiler::arm64::Inversion::Condition)
+            inverseOperands.front() = immediate(std::to_underlying(ConditionCode::Equal));
+        CHECK(isoline::compiler::arm64::hexOf(std::span { *relaxedCode }.first(4))
+              == wordTo(row.inverse, inverseOperands, 8));
+        CHECK(isoline::compiler::arm64::hexOf(std::span { *relaxedCode }.subspan(4, 4)) == "ff 03 00 14");
     }
+}
+
+TEST_CASE("BranchLayout.relaxesAFarBranchThatAlwaysBranchesIntoItsB")
+{
+    // b.al and b.nv (which A64 executes as al) always branch and have no inverse: past their reach, a far one
+    // relaxes into the b alone, one word as its short form is. Both labels lie 1 MiB + 8 past their branch,
+    // at 0 and 4.
+    auto function = Function {};
+    std::ignore = function.block();
+    auto lowering = FarPaths { {
+        { .mnemonic = Mnemonic::BCond, .words = ConditionalReach / 4, .condition = ConditionCode::Always },
+        { .mnemonic = Mnemonic::BCond, .words = 1, .condition = ConditionCode::Never },
+    } };
+    auto const order = function.order();
+    auto const layout = uncancelledLayout(function.function, order, function.memory, &lowering);
+    REQUIRE(layout.has_value());
+    CHECK(layout->farForms == std::pmr::vector<BranchForm> { BranchForm::Relaxed, BranchForm::Relaxed });
+    auto buffer = CodeBuffer { function.memory };
+    auto const labels = std::to_array({ buffer.createLabel() });
+    auto inner = BufferAssembler { buffer, labels, function.memory };
+    std::ignore = isoline::compiler::arm64::emitFunctionWith(function.function,
+                                                             order,
+                                                             layout->forms,
+                                                             layout->farForms,
+                                                             inner,
+                                                             nullptr,
+                                                             function.memory,
+                                                             &lowering);
+    REQUIRE(buffer.resolve().has_value());
+    CHECK(buffer.offset() == 8 + ConditionalReach + 4);
+    CHECK(isoline::compiler::arm64::hexOf(buffer.bytes().first(8))
+          == "02 00 04 14 02 00 04 14"); // b #0x100008
+}
+
+TEST_CASE("BranchLayout.relaxingABlockBranchPushesAFarBranchOutOfReach")
+{
+    // The prologue's cbz reaches its label exactly (1 MiB − 4) past a body whose tbz reaches its block 32 KiB
+    // on, one word too far: the first pass relaxes the tbz, which grows the body by a word and so moves the
+    // label out of the cbz's reach; the second relaxes the cbz; the third changes nothing.
+    auto function = Function {};
+    auto const entry = function.block();
+    auto const gap = function.block();
+    auto const target = function.block();
+    auto const branch = function.branch(entry, Mnemonic::Tbz, target);
+    function.filler(gap, (TestReach / 4) - 1);
+    function.filler(target, 1);
+    // The cbz at 0, then the body from 4 (TestReach + 4 bytes while the tbz is short): the label at 1 MiB
+    // − 4.
+    auto lowering =
+        FarPaths { { { .mnemonic = Mnemonic::CbzX, .words = (ConditionalReach - TestReach - 12) / 4 } } };
+    auto const order = function.order();
+    auto const layout = uncancelledLayout(function.function, order, function.memory, &lowering);
+    REQUIRE(layout.has_value());
+    CHECK(layout->forms[branch] == BranchForm::Relaxed);
+    CHECK(layout->farForms == std::pmr::vector<BranchForm> { BranchForm::Relaxed });
+    CHECK(layout->passes == 3);
+    CHECK(layout->codeBytes == TestReach + 8);
+
+    auto buffer = CodeBuffer { function.memory };
+    auto labels = std::vector<isoline::compiler::machine::CodeLabel> {};
+    for ([[maybe_unused]] auto const block: function.blocks)
+        labels.push_back(buffer.createLabel());
+    auto assembler = BufferAssembler { buffer, labels, function.memory };
+    std::ignore = isoline::compiler::arm64::emitFunctionWith(function.function,
+                                                             order,
+                                                             layout->forms,
+                                                             layout->farForms,
+                                                             assembler,
+                                                             nullptr,
+                                                             function.memory,
+                                                             &lowering);
+    CHECK(buffer.resolve().has_value());
+}
+
+TEST_CASE("Contract.BranchLayout.farBranchToALabelNeverBound", "[.contract]")
+{
+    // Every far branch's label is bound by the function's end: one never bound has no offset to branch to.
+    isoline::runtime::testing::endAtContractViolation();
+    auto function = Function {};
+    std::ignore = function.block();
+    auto lowering =
+        FarPaths { { { .mnemonic = Mnemonic::CbzX, .words = 1, .binding = LabelBinding::Unbound } } };
+    auto const order = function.order();
+    std::ignore = uncancelledLayout(function.function, order, function.memory, &lowering);
+    FAIL("SURVIVED: a far branch to a label never bound");
+}
+
+TEST_CASE("Contract.BranchLayout.farBranchesCountTheSameEveryPass", "[.contract]")
+{
+    // A pass counts the same far branches whatever their forms: a lowering that emits one more each pass
+    // would leave the forms of one pass to the branches of another.
+    isoline::runtime::testing::endAtContractViolation();
+    auto function = Function {};
+    std::ignore = function.block();
+    auto lowering = FarPaths { { { .mnemonic = Mnemonic::CbzX, .words = ConditionalReach / 4 } },
+                               FarBranchCount::GrowsPerCall };
+    auto const order = function.order();
+    std::ignore = uncancelledLayout(function.function, order, function.memory, &lowering);
+    FAIL("SURVIVED: a far branch more in the second pass than in the first");
+}
+
+TEST_CASE("Contract.BranchLayout.farBranchWithoutAForm", "[.contract]")
+{
+    // Emitted without a layout watching, every far branch has its form: one past the forms was never laid
+    // out.
+    isoline::runtime::testing::endAtContractViolation();
+    auto function = Function {};
+    std::ignore = function.block();
+    auto lowering = FarPaths { { { .mnemonic = Mnemonic::CbzX, .words = 1 } } };
+    auto const order = function.order();
+    auto sizing = isoline::compiler::arm64::SizingAssembler {};
+    std::ignore = isoline::compiler::arm64::emitFunctionWith(
+        function.function, order, {}, {}, sizing, nullptr, function.memory, &lowering);
+    FAIL("SURVIVED: a far branch past its layout's forms");
+}
+
+TEST_CASE("Contract.BranchLayout.farFormWithoutABranch", "[.contract]")
+{
+    // Emitted without a layout watching, every form has its far branch: forms left over belong to another
+    // function, or another lowering.
+    isoline::runtime::testing::endAtContractViolation();
+    auto function = Function {};
+    std::ignore = function.block();
+    auto lowering = FarPaths { { { .mnemonic = Mnemonic::CbzX, .words = 1 } } };
+    auto const order = function.order();
+    auto sizing = isoline::compiler::arm64::SizingAssembler {};
+    auto const farForms = std::to_array({ BranchForm::Short, BranchForm::Short });
+    std::ignore = isoline::compiler::arm64::emitFunctionWith(
+        function.function, order, {}, farForms, sizing, nullptr, function.memory, &lowering);
+    FAIL("SURVIVED: a far form no branch took");
 }

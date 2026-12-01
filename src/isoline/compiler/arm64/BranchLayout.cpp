@@ -2,6 +2,7 @@
 #include <isoline/compiler/arm64/BranchLayout.hpp>
 
 #include <core/Assert.hpp>
+#include <core/Utils.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -31,10 +32,9 @@ namespace
         uint64_t offset;
     };
 
-    /// One far branch of a pass: its index, its label, where it stands.
+    /// One far branch of a pass: its row, its label, where it stands. Its index is its position in the pass.
     struct FarBranchSite
     {
-        uint32_t site;
         Mnemonic mnemonic;
         LocalLabel target;
         uint64_t offset;
@@ -65,10 +65,9 @@ namespace
             branches.push_back({ .instruction = instruction, .target = target, .offset = offset });
         }
 
-        void farBranchAt(uint32_t site, Mnemonic mnemonic, LocalLabel target, uint64_t offset) override
+        void farBranchAt(Mnemonic mnemonic, LocalLabel target, uint64_t offset) override
         {
-            Require(site == farBranches.size()); // counted in emission order
-            farBranches.push_back({ .site = site, .mnemonic = mnemonic, .target = target, .offset = offset });
+            farBranches.push_back({ .mnemonic = mnemonic, .target = target, .offset = offset });
         }
 
         void labelAt(LocalLabel label, uint64_t offset) override
@@ -143,15 +142,17 @@ namespace
     }
 
     /// One pass: the function sized whole with @p forms and @p farForms, into @p observer (cleared first);
-    /// @p farForms grown, Short, to as many far branches as the pass counted.
-    /// @return Where its body lies.
-    BodyExtent sizeFunction(machine::MachineFunction const& function,
-                            machine::BlockOrder const& order,
-                            std::span<BranchForm const> forms,
-                            std::pmr::vector<BranchForm>& farForms,
-                            PassObserver& observer,
-                            std::pmr::memory_resource& memory,
-                            IPseudoExpander* lowering)
+    /// @p farForms grown, Short, to as many far branches as the pass counted; @p poll stepped by the
+    /// function's instructions.
+    /// @return Where its body lies; or Cancelled.
+    std::expected<BodyExtent, CompileError> sizeFunction(machine::MachineFunction const& function,
+                                                         machine::BlockOrder const& order,
+                                                         std::span<BranchForm const> forms,
+                                                         std::pmr::vector<BranchForm>& farForms,
+                                                         PassObserver& observer,
+                                                         std::pmr::memory_resource& memory,
+                                                         CancellationPoll& poll,
+                                                         IPseudoExpander* lowering)
     {
         observer.clear();
         auto sizing = SizingAssembler {};
@@ -161,7 +162,7 @@ namespace
         // assembler.
         Require(farForms.empty() || farForms.size() == observer.farBranches.size());
         farForms.resize(observer.farBranches.size(), BranchForm::Short);
-        return extent;
+        return poll.step(function.instructionCount()).transform([&] { return extent; });
     }
 
     BranchLayout layoutOf(PassObserver const& observer,
@@ -188,6 +189,7 @@ namespace
 std::expected<BranchLayout, CompileError> layoutBranches(machine::MachineFunction const& function,
                                                          machine::BlockOrder const& order,
                                                          std::pmr::memory_resource& memory,
+                                                         CancellationPoll& poll,
                                                          IPseudoExpander* lowering)
 {
     if (hasUnconditionalBCond(function))
@@ -199,7 +201,9 @@ std::expected<BranchLayout, CompileError> layoutBranches(machine::MachineFunctio
     auto observer = PassObserver { function.blockCount(), memory };
     for (auto const pass: std::views::iota(uint8_t { 1 }, uint8_t { MaximumRelaxationPasses + 1 }))
     {
-        auto const extent = sizeFunction(function, order, forms, farForms, observer, memory, lowering);
+        auto const extent = sizeFunction(function, order, forms, farForms, observer, memory, poll, lowering);
+        if (!extent)
+            return std::unexpected { extent.error() };
         auto relaxed = false;
         for (auto const& site: observer.branches)
         {
@@ -211,14 +215,14 @@ std::expected<BranchLayout, CompileError> layoutBranches(machine::MachineFunctio
                                          *mnemonicOf(function.instruction(site.instruction).opcode),
                                          displacement);
         }
-        for (auto const& site: observer.farBranches)
+        for (auto const [index, site]: core::views::enumerate(observer.farBranches))
         {
             auto const displacement =
                 static_cast<int64_t>(observer.offsetOf(site.target)) - static_cast<int64_t>(site.offset);
-            relaxed |= relaxIfOutOfReach(farForms[site.site], site.mnemonic, displacement);
+            relaxed |= relaxIfOutOfReach(farForms[index], site.mnemonic, displacement);
         }
         if (!relaxed)
-            return layoutOf(observer, extent, std::move(forms), std::move(farForms), pass, memory);
+            return layoutOf(observer, *extent, std::move(forms), std::move(farForms), pass, memory);
     }
     // No fixed point within the cap: every relaxable branch relaxed reaches (b's ±128 MiB covers the
     // module, ITarget::codeLimit()). Sizing that is one pass more.
@@ -227,8 +231,10 @@ std::expected<BranchLayout, CompileError> layoutBranches(machine::MachineFunctio
             mnemonic && relaxationOf(*mnemonic).has_value())
             forms[index] = BranchForm::Relaxed;
     std::ranges::fill(farForms, BranchForm::Relaxed);
-    auto const extent = sizeFunction(function, order, forms, farForms, observer, memory, lowering);
-    return layoutOf(observer, extent, std::move(forms), std::move(farForms), FallbackPasses, memory);
+    return sizeFunction(function, order, forms, farForms, observer, memory, poll, lowering)
+        .transform([&](BodyExtent extent) {
+            return layoutOf(observer, extent, std::move(forms), std::move(farForms), FallbackPasses, memory);
+        });
 }
 
 } // namespace isoline::compiler::arm64

@@ -286,9 +286,9 @@ class IBodyObserver
     /// The relaxable branch of instruction @p instruction, to @p target, stands at @p offset.
     virtual void branchAt(uint32_t instruction, machine::BlockId target, uint64_t offset) = 0;
 
-    /// The far branch (IAssembler::farBranchTo()) of index @p site, counted from the function's start in
-    /// emission order, a @p mnemonic to @p target, stands at @p offset.
-    virtual void farBranchAt(uint32_t site, Mnemonic mnemonic, LocalLabel target, uint64_t offset) = 0;
+    /// The next far branch (IAssembler::farBranchTo()), a @p mnemonic to @p target, stands at @p offset: told
+    /// in emission order, so the k-th told from the function's start is the far branch of index k.
+    virtual void farBranchAt(Mnemonic mnemonic, LocalLabel target, uint64_t offset) = 0;
 
     /// Local label @p label is bound at @p offset.
     virtual void labelAt(LocalLabel label, uint64_t offset) = 0;
@@ -317,8 +317,9 @@ void emitBody(machine::MachineFunction const& function,
 
 /// An assembler that emits each far branch (IAssembler::farBranchTo()) in the form a layout chose for it
 /// and passes everything else on: the one place an out-of-line branch is relaxed, into the inverted branch
-/// over a b (±128 MiB), as a block's branch is (expandBranch()). A far branch is known by its index in
-/// emission order, which no form changes: a relaxed one emits through the inner assembler, counted once.
+/// over a b (±128 MiB), as a block's branch is (expandBranch()); a b.al or b.nv, which always branches, into
+/// the b alone. A far branch is known by its index in emission order, which no form changes: a relaxed one
+/// emits through the inner assembler, counted once.
 class FarBranchAssembler final: public IAssembler
 {
   public:

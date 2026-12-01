@@ -346,6 +346,15 @@ namespace
         }
         return inverted;
     }
+
+    /// Whether relaxable @p mnemonic with @p operands branches whatever the flags: a b.cond on al or nv.
+    bool alwaysBranches(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands)
+    {
+        auto const relaxation = relaxationOf(mnemonic);
+        Require(relaxation.has_value());
+        return relaxation->inversion == Inversion::Condition
+               && !inverse(static_cast<ConditionCode>(immediateOf(operands[0]))).has_value();
+    }
 } // namespace
 
 void expandBranch(IAssembler& assembler,
@@ -396,18 +405,24 @@ void FarBranchAssembler::farBranchTo(Mnemonic mnemonic,
     // Only a layout's pass, which observes, may run past the forms it has so far: its first knows none.
     Require(_observer != nullptr || site < _forms.size());
     if (_observer != nullptr)
-        _observer->farBranchAt(site, mnemonic, target, _inner->offset());
+        _observer->farBranchAt(mnemonic, target, _inner->offset());
     if (site >= _forms.size() || _forms[site] == BranchForm::Short)
     {
         Require(relaxationOf(mnemonic).has_value());
         _inner->branchTo(mnemonic, operands, target);
         return;
     }
+    auto const jump = std::to_array({ MachineOperand { machine::LabelOperand {} } });
+    if (alwaysBranches(mnemonic, operands))
+    {
+        // b.al and b.nv (which A64 executes as al) have no inverse, and need none: relaxed, they are the b.
+        _inner->branchTo(Mnemonic::B, jump, target);
+        return;
+    }
     // The inverse skips the b when the branch would not be taken; the b reaches the label.
     auto const inverted = inverseOf(mnemonic, operands);
     auto const skip = _inner->label();
     _inner->branchTo(inverted.mnemonic, inverted.explicitOperands(), skip);
-    auto const jump = std::to_array({ MachineOperand { machine::LabelOperand {} } });
     _inner->branchTo(Mnemonic::B, jump, target);
     _inner->bind(skip);
 }
