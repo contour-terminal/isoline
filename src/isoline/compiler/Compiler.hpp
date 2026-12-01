@@ -304,6 +304,22 @@ inline constexpr uint64_t CompileLiveInEntryBytes = 21;
 /// @return The bytes.
 [[nodiscard]] uint64_t compileReservationOf(binary::Function const& function) noexcept;
 
+/// The bytes per function of the metadata CompiledCode keeps beside its code: a function's and an adapter's
+/// offset, its frame's cost and its adapter's area.
+inline constexpr uint64_t ArtifactBytesPerFunction =
+    (2 * sizeof(uint32_t)) + sizeof(uint64_t) + sizeof(uint64_t);
+
+/// What the compile reserves for the artifact it copies out of its code buffer (CompiledCode's code and its
+/// per-function metadata): the copy exists beside the buffer until the compile ends, so it counts toward
+/// the compile's peak, within LoadLimits::maxCompileBytes, as any of its work does.
+/// @param codeBytes The code's bytes.
+/// @param functions The module's functions.
+/// @return The bytes.
+[[nodiscard]] constexpr uint64_t artifactReservationOf(uint64_t codeBytes, uint64_t functions) noexcept
+{
+    return codeBytes + (functions * ArtifactBytesPerFunction);
+}
+
 /// The cap on a module's code: max(artifactBytesFloor, artifactBytesPerModuleByte × @p sourceBytes +
 /// artifactBytesPerFunction × @p functions + artifactBytesPerSwitchTarget × @p switchTargets), and never past
 /// what a 32-bit code offset addresses (CompiledCode's offsets).

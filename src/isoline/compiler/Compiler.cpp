@@ -240,6 +240,14 @@ namespace
             }
             if (auto const capped = checkCap(buffer, std::nullopt); !capped)
                 return std::unexpected { capped.error() };
+            // The artifact's copy, charged before it is made: the last function's reservation goes back
+            // first.
+            _arena.release(_arena.reserved());
+            auto const artifact = artifactReservationOf(buffer.bytes().size(), functionCount);
+            if (auto const reserved = _arena.reserve(artifact); !reserved)
+                return std::unexpected { CompileError { .code = CompileErrorCode::BudgetExceeded,
+                                                        .requested = artifact,
+                                                        .limit = _arena.budget() } };
             return buffer.resolve().transform([&] {
                 return codeOf(
                     buffer, functions, trampoline, labels.trapExit, adapters, std::move(adapterAreas));
