@@ -355,6 +355,47 @@ configure_file(runtime/OptimizationBarrier.hpp.in
 # identity there (cmake/IsolineBuildIdentity.cmake).
 isoline_build_identity_alternatives(TARGET isoline_core
     FILES runtime/FloatControlArm64.cpp runtime/FloatControlPortable.cpp runtime/FloatControlX86_64.cpp)
+# How shared memory's bytes are reached atomically (runtime/AtomicSupport.hpp, runtime/AtomicAccess.hpp):
+# std::atomic_ref where its probe passes (ISOLINE_ATOMIC_REF_PATH, cmake/IsolineLanguageFeatures.cmake), else the
+# front end's own builtins; and the per-target kernel of sharedCopy() (runtime/SharedBulk.hpp, plan D5), one row
+# per target: `<source>|<language>`, where the source is assembled with the language. A target without a row, or
+# a build for several architectures at once, copies in relaxed C++ steps. MSVC/x86-64 has no MASM kernel yet.
+if(ISOLINE_ATOMIC_REF_PATH STREQUAL "native")
+    set(isolineHasStdAtomicRef 1)
+else()
+    set(isolineHasStdAtomicRef 0)
+endif()
+if(isolineBarrierFrontend STREQUAL "GNU")
+    set(isolineHasGnuAtomicBuiltins 1)
+    set(isolineHasInterlockedIntrinsics 0)
+elseif(isolineBarrierFrontend STREQUAL "MSVC")
+    set(isolineHasGnuAtomicBuiltins 0)
+    set(isolineHasInterlockedIntrinsics 1)
+else()
+    set(isolineHasGnuAtomicBuiltins 0)
+    set(isolineHasInterlockedIntrinsics 0)
+endif()
+set(isolineSharedCopyKernel "")
+if(isolineOsxArchitectureCount LESS_EQUAL 1 AND isolineBarrierFrontend STREQUAL "GNU")
+    if(ISOLINE_TARGET_X86_64_GNU AND NOT ISOLINE_TARGET_ARM64EC)
+        set(isolineSharedCopyKernel runtime/SharedCopyX86_64.S)
+    elseif(ISOLINE_TARGET_ARM64_GNU)
+        set(isolineSharedCopyKernel runtime/SharedCopyArm64.S)
+    endif()
+endif()
+if(isolineSharedCopyKernel)
+    enable_language(ASM)
+    set(isolineHasSharedCopyKernelValue true)
+    message(STATUS "[isoline] shared copy kernel: ${isolineSharedCopyKernel}")
+    target_sources(isoline_core PRIVATE ${isolineSharedCopyKernel})
+    # Only the source that calls the kernel declares it; no header carries the macro.
+    set_property(SOURCE runtime/SharedBulk.cpp APPEND PROPERTY COMPILE_DEFINITIONS ISOLINE_HAS_SHARED_COPY_KERNEL=1)
+else()
+    set(isolineHasSharedCopyKernelValue false)
+    set(isolineSharedCopyKernel "none, relaxed C++ steps")
+    message(STATUS "[isoline] shared copy kernel: none (relaxed C++ steps)")
+endif()
+configure_file(runtime/AtomicSupport.hpp.in "${PROJECT_BINARY_DIR}/include/isoline/runtime/AtomicSupport.hpp" @ONLY)
 target_sources(isoline_core
     PRIVATE
         Contracts.cpp
@@ -383,6 +424,7 @@ target_sources(isoline_core
         reference/ReferenceInterpreter.cpp
         reference/Simd.cpp
         ${isolineFloatControl}
+        runtime/AtomicAccess.cpp
         runtime/ConstantExpression.cpp
         runtime/CountingArena.cpp
         runtime/FloatEnvironment.cpp
@@ -394,6 +436,7 @@ target_sources(isoline_core
         runtime/MemoryLayout.cpp
         runtime/ReservedMemoryAllocator.cpp
         runtime/PollGate.cpp
+        runtime/SharedBulk.cpp
         runtime/Store.cpp
         runtime/ValueCheck.cpp
         runtime/ValueWords.cpp
@@ -443,6 +486,7 @@ target_sources(isoline_core
             reference/ReferenceInterpreter.hpp
             reference/Simd.hpp
             runtime/Abrupt.hpp
+            runtime/AtomicAccess.hpp
             runtime/ConstantExpression.hpp
             runtime/CountingArena.hpp
             runtime/FloatEnvironment.hpp
@@ -459,6 +503,7 @@ target_sources(isoline_core
             runtime/RawValue.hpp
             runtime/ReservedMemoryAllocator.hpp
             runtime/Segment.hpp
+            runtime/SharedBulk.hpp
             runtime/StableVector.hpp
             runtime/Store.hpp
             runtime/Trap.hpp
@@ -477,7 +522,8 @@ target_sources(isoline_core
             "${PROJECT_BINARY_DIR}/include/isoline/Inline.hpp"
             "${PROJECT_BINARY_DIR}/include/isoline/VersionConfig.hpp"
             "${PROJECT_BINARY_DIR}/include/isoline/runtime/NestedInvocationBytes.hpp"
-            "${PROJECT_BINARY_DIR}/include/isoline/runtime/OptimizationBarrier.hpp")
+            "${PROJECT_BINARY_DIR}/include/isoline/runtime/OptimizationBarrier.hpp"
+            "${PROJECT_BINARY_DIR}/include/isoline/runtime/AtomicSupport.hpp")
 # The platform layer (isoline::platform): its sources and headers, the row's implementation files among them.
 add_subdirectory(platform)
 target_compile_features(isoline_core PUBLIC cxx_std_23)
@@ -525,6 +571,7 @@ isoline_add_module(
     # beside it in isoline/runtime/OptimizationBarrier.hpp a stub's settled path kept out of line. And
     # isoline/Inline.hpp's: the forced inlining, cold and hot paths of the component call route.
     DEFINED_MACROS ISOLINE_ALWAYS_INLINE ISOLINE_COLD ISOLINE_HOT ISOLINE_DECLARATION_CONTRACTS ISOLINE_PRE ISOLINE_POST ISOLINE_INTERPRETER_MUSTTAIL
+                   ISOLINE_HAS_STD_ATOMIC_REF ISOLINE_HAS_GNU_ATOMIC_BUILTINS ISOLINE_HAS_INTERLOCKED_INTRINSICS
                    ISOLINE_INTERPRETER_BODY ISOLINE_INTERPRETER_THREADED_FUNCTION
                    ISOLINE_INTERPRETER_THREADED_JUMP ISOLINE_INTERPRETER_THREADED_PIN
                    ISOLINE_INTERPRETER_THREADED_MARK ISOLINE_RUNTIME_BULK
@@ -857,6 +904,7 @@ if(ISOLINE_TESTING)
         "Selector|600"
         "ShadowStack"
         "ShadowStackStatus"
+        "SharedBulk"
         "Simd|300|interpreter"
         "SimdKernels"
         "SlotCodec|interpreter"
@@ -875,6 +923,7 @@ if(ISOLINE_TESTING)
         "TargetTable"
         "ThreadCpuTime"
         "Threads"
+        "ThreadsTsan"
         "Trampoline"
         "Translator|300"
         "Trap"
