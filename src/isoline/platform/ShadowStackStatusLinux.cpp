@@ -197,13 +197,18 @@ namespace
     [[nodiscard]] std::unique_ptr<IShadowStackStatus> probe()
     {
         auto const features = kernelFeatures();
-        auto observations = ShadowStackObservations {};
-        observations[std::to_underlying(ShadowStackEvidence::ProcessorFeature)] = processorSupport();
-        observations[std::to_underlying(ShadowStackEvidence::KernelInterface)] =
-            features.has_value() ? CapabilityState::Supported : CapabilityState::Unsupported;
-        observations[std::to_underlying(ShadowStackEvidence::KernelFeature)] = kernelFeature();
-        observations[std::to_underlying(ShadowStackEvidence::LibraryVersion)] = librarySupport();
-        observations[std::to_underlying(ShadowStackEvidence::LibraryMarked)] = libraryMarked();
+        auto const observations = observeEach([&features](ShadowStackEvidence evidence) {
+            switch (evidence)
+            {
+                case ShadowStackEvidence::ProcessorFeature: return processorSupport();
+                case ShadowStackEvidence::KernelInterface:
+                    return features.has_value() ? CapabilityState::Supported : CapabilityState::Unsupported;
+                case ShadowStackEvidence::KernelFeature: return kernelFeature();
+                case ShadowStackEvidence::LibraryVersion: return librarySupport();
+                case ShadowStackEvidence::LibraryMarked: return libraryMarked();
+            }
+            return CapabilityState::Unsupported;
+        });
         return std::make_unique<ObservedShadowStackStatus>(
             observations,
             (features.value_or(0) & ArchShadowStackEnabled) != 0 ? ShadowStackEnforcement::Enforced

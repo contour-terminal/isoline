@@ -84,12 +84,18 @@ namespace
     [[nodiscard]] std::unique_ptr<IShadowStackStatus> probe()
     {
         auto const policy = userShadowStackPolicy();
-        auto observations = ShadowStackObservations {};
-        observations.fill(CapabilityState::Supported); // no library step
-        observations[std::to_underlying(ShadowStackEvidence::ProcessorFeature)] = processorSupport();
-        observations[std::to_underlying(ShadowStackEvidence::KernelInterface)] =
-            policy.has_value() ? CapabilityState::Supported : CapabilityState::Unsupported;
-        observations[std::to_underlying(ShadowStackEvidence::KernelFeature)] = kernelFeature();
+        auto const observations = observeEach([&policy](ShadowStackEvidence evidence) {
+            switch (evidence)
+            {
+                case ShadowStackEvidence::ProcessorFeature: return processorSupport();
+                case ShadowStackEvidence::KernelInterface:
+                    return policy.has_value() ? CapabilityState::Supported : CapabilityState::Unsupported;
+                case ShadowStackEvidence::KernelFeature: return kernelFeature();
+                case ShadowStackEvidence::LibraryVersion: // Windows has no library step.
+                case ShadowStackEvidence::LibraryMarked: return CapabilityState::Supported;
+            }
+            return CapabilityState::Unsupported;
+        });
         return std::make_unique<ObservedShadowStackStatus>(
             observations,
             policy.has_value() && policy->EnableUserShadowStack != 0 ? ShadowStackEnforcement::Enforced
