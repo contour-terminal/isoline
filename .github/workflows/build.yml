@@ -1302,6 +1302,14 @@ jobs:
           elif [ "$status" != 0 ]; then
             exit "$status"
           fi
+          # Each [shadow-stack] case alone first, so that one ending the process (a #CP is 0xc0000409) is named.
+          set +e
+          out/msvc-debug/src/isoline/isoline_test "[shadow-stack]" --list-tests --verbosity quiet | tr -d '\r' | grep -v '^$' |
+            while read -r name; do
+              out/msvc-debug/src/isoline/isoline_test "$name" > case.txt 2>&1
+              echo "$name: exit $?"; tail -n 15 case.txt
+            done
+          set -e
           ctest --preset msvc-debug --output-on-failure --no-tests=error -L shadow-stack
           out/msvc-debug/src/isoline/isoline_test "ShadowStack.*,Trampoline.*,Lowering.landingPadsAtEveryIndirectTarget"
 
