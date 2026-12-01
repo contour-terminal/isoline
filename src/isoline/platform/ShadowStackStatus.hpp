@@ -127,6 +127,20 @@ static_assert(
 /// What a probe observed, by ShadowStackEvidence.
 using ShadowStackObservations = std::array<CapabilityState, ShadowStackEvidenceTable.size()>;
 
+/// The observations @p observe makes, one per ShadowStackEvidenceTable row: a probe's one place to fill them,
+/// so that a row of its platform is answered by a switch over ShadowStackEvidence, which names a new
+/// enumerator wherever it is unanswered.
+/// @param observe The observation of one evidence: CapabilityState(ShadowStackEvidence).
+/// @return Every row's observation.
+template <typename Observe>
+[[nodiscard]] ShadowStackObservations observeEach(Observe const& observe)
+{
+    auto observations = ShadowStackObservations {};
+    for (auto const& row: ShadowStackEvidenceTable)
+        observations.at(std::to_underlying(row.evidence)) = observe(row.evidence);
+    return observations;
+}
+
 /// Whether this process runs on a shadow stack.
 enum class ShadowStackEnforcement : uint8_t
 {
