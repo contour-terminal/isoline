@@ -21,6 +21,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include "Comparison.hpp"
@@ -29,6 +30,7 @@
 #include "Observation.hpp"
 #include "ProcessRunner.hpp"
 #include "WasmtimeOracle.hpp"
+#include "WorkBudget.hpp"
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/Listing.hpp>
 #include <isoline/interpreter/Lowering.hpp>
@@ -172,8 +174,10 @@ int main(int argc, char const* argv[])
         return ExitUsage;
     }
     auto const seed = seedBytes(options->seed);
+    auto participants = everyEngine();
+    auto const limits = laneLimitsFor(*module, participants.size(), thisBuild().slowdown);
     auto const runner =
-        DifferentialRunner { everyEngine(), options->lane, fuzzLimitsFor(*module), options->interruptions };
+        DifferentialRunner { std::move(participants), options->lane, limits, options->interruptions };
     auto const observations = runner.observe(*module, seed);
     if (!observations)
     {

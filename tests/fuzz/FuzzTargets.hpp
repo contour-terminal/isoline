@@ -78,9 +78,9 @@ enum class LaneSelection : uint8_t
 inline constexpr auto DifferentialGeneratorLimits = GeneratorLimits {};
 
 /// Generates a module from @p input and runs it on every engine of the build, in the selected lanes, under
-/// differential::FuzzLimits, with the interruption plan the seed asks for (differential::interruptionFor()).
-/// A generated module that does not validate is the generator's divergence: participant "generator", field
-/// "validation".
+/// differential::laneLimitsFor() (FuzzLimits, its steps sized from libFuzzer's timeout and the build), with
+/// the interruption plan the seed asks for (differential::interruptionFor()). A generated module that does
+/// not validate is the generator's divergence: participant "generator", field "validation".
 /// @param input The fuzzer's bytes (splitDifferentialInput()).
 /// @param lanes The lanes.
 /// @return Nothing, or the first divergence.

@@ -29,7 +29,11 @@ half the time), br_table, br_on_null or catch clause from inside it. Calls may s
 `FuzzLimits.maxSteps` bounds them; a module that throws runs with `ThrowingModuleSteps` (10'000) instead, as
 each throw on a full exception arena sweeps it, which charges a step per 4'096 items it visits, and a module
 whose longest body has n instructions with at most `FuzzInstructionBudget` (2'000'000) / n, as a step is a poll
-and a body runs straight through at most once between two (`fuzzLimitsFor()`). A step that would take the body past its budget is rolled back, and the
+and a body runs straight through at most once between two (`fuzzLimitsFor()`). On top of that, an input's
+work is sized from libFuzzer's timeout and the build (`laneLimitsFor()` in `tests/differential/WorkBudget.hpp`):
+every participant's every call, in both observation modes, shares a quarter of the 10 s timeout, scaled by the
+build's `BuildCosts` row (ASan's 8), so a slow but legal input ends in `StepLimitExceeded` well inside the
+timeout, and a timeout is work no step charges. A step that would take the body past its budget is rolled back, and the
 open blocks are closed, so a body holds at most `maxFunctionInstructions()` instructions and a module at most
 `maxModuleBytes()` bytes.
 

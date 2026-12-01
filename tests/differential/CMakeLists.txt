@@ -16,8 +16,10 @@ endif()
 
 add_library(isoline_differential STATIC
             Arguments.cpp Comparison.cpp Corpus.cpp DifferentialRunner.cpp ProcessRunner.cpp Reach.cpp
-            ${isolineProcessRunnerSource} RecordingHost.cpp WasmtimeOracle.cpp)
+            ${isolineProcessRunnerSource} RecordingHost.cpp WasmtimeOracle.cpp WorkBudget.cpp)
 target_include_directories(isoline_differential PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+# The build WorkBudget.hpp's BuildCosts row is looked up by: a sanitizer without a row does not compile.
+target_compile_definitions(isoline_differential PRIVATE ISOLINE_DIFFERENTIAL_SANITIZER="${ISOLINE_SANITIZE}")
 # The text format compiles the .wat modules a replay or a test is given.
 target_link_libraries(isoline_differential PUBLIC isoline::core isoline::text)
 isoline_apply_target_policy(isoline_differential)
@@ -35,7 +37,8 @@ target_include_directories(isoline_differential_child PRIVATE "${CMAKE_CURRENT_S
 isoline_apply_target_policy(isoline_differential_child TEST)
 
 add_executable(isoline_differential_test
-               CorpusReplay_test.cpp DifferentialRunner_test.cpp ProcessRunner_test.cpp WasmtimeOracle_test.cpp)
+               CorpusReplay_test.cpp DifferentialRunner_test.cpp ProcessRunner_test.cpp WasmtimeOracle_test.cpp
+               WorkBudget_test.cpp)
 target_link_libraries(isoline_differential_test PRIVATE isoline_differential Catch2::Catch2WithMain)
 # The tests read their modules from the source tree: tests/spec's binaries, the edge modules, the
 # regressions, and the corpus under out/.
