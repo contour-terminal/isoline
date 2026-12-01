@@ -21,6 +21,45 @@ namespace isoline::reference
 /// reserve.
 inline constexpr auto ValueBytes = sizeof(runtime::Value);
 
+/// What bytes a memory write put in place, as an IMemoryWriteObserver is told.
+enum class MemoryWriteKind : uint8_t
+{
+    Bytes, ///< Anything but a float's bits: an integer or vector store, memory.fill, memory.init.
+    Float, ///< A float's bits: an f32.store or an f64.store.
+};
+
+/// A run of a memory's bytes.
+struct MemoryRange
+{
+    runtime::MemAddr memory = 0; ///< The memory.
+    uint64_t offset = 0;         ///< Where the run starts.
+    uint64_t bytes = 0;          ///< How long it is.
+};
+
+/// Told of every write the reference interpreter makes to a memory: a test-only seam (dependency injection),
+/// through which a differential capture learns which words float stores wrote, the only words whose NaN bits
+/// lane 2 tolerates (tests/differential). An interpreter without one pays one null test per write.
+class IMemoryWriteObserver
+{
+  public:
+    IMemoryWriteObserver() = default;
+    IMemoryWriteObserver(IMemoryWriteObserver const&) = delete;
+    IMemoryWriteObserver(IMemoryWriteObserver&&) = delete;
+    IMemoryWriteObserver& operator=(IMemoryWriteObserver const&) = delete;
+    IMemoryWriteObserver& operator=(IMemoryWriteObserver&&) = delete;
+    virtual ~IMemoryWriteObserver() = default;
+
+    /// @p range was written, with bytes of @p kind.
+    /// @param range Where.
+    /// @param kind What the bytes were.
+    virtual void written(MemoryRange const& range, MemoryWriteKind kind) = 0;
+
+    /// @p source was copied to @p destination, as memory.copy does (the ranges may overlap).
+    /// @param destination Where to; as long as @p source.
+    /// @param source Where from.
+    virtual void copied(MemoryRange const& destination, MemoryRange const& source) = 0;
+};
+
 /// Executes Wasm by the spec's small-step semantics, for clarity. Never a production engine.
 ///
 /// It is the oracle later engines are checked against, so it follows the spec's execution rules
@@ -53,6 +92,10 @@ class ReferenceInterpreter final: public runtime::ICodeExecutor
 {
   public:
     ReferenceInterpreter() = default;
+
+    /// An interpreter that tells @p writes of every write it makes to a memory (test-only).
+    /// @param writes The observer; must outlive the interpreter.
+    explicit ReferenceInterpreter(IMemoryWriteObserver& writes) noexcept: _writes { &writes } {}
 
     /// The reference engine, which runs the validated module itself: its instances hold no code.
     /// @return ExecutionEngine::Reference.
@@ -90,6 +133,7 @@ class ReferenceInterpreter final: public runtime::ICodeExecutor
     /// The Wasm frames live across every invocation in progress: a host function that invokes
     /// Wasm again nests within the depth of the call that reached it.
     uint32_t _depth = 0;
+    IMemoryWriteObserver* _writes = nullptr; ///< Told of every memory write; none outside tests.
 };
 
 } // namespace isoline::reference

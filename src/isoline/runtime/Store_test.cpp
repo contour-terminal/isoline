@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <array>
 #include <cstddef>
@@ -26,6 +27,7 @@
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/PollGate.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
@@ -46,6 +48,12 @@ using isoline::binary::TableType;
 using isoline::binary::testing::ModuleBuilder;
 using isoline::runtime::AllocationError;
 using isoline::runtime::AllocationFailure;
+using isoline::runtime::BudgetState;
+using isoline::runtime::DispatchChunkRows;
+using isoline::runtime::DispatchRows;
+using isoline::runtime::DispatchView;
+using isoline::runtime::FuncAddr;
+using isoline::runtime::FunctionDispatch;
 using isoline::runtime::GrowthRecord;
 using isoline::runtime::HeapMemoryAllocator;
 using isoline::runtime::I32;
@@ -175,7 +183,7 @@ TEST_CASE("Store.constAccessors")
     // A const store answers through the const overloads, with the same instances.
     auto const& view = static_cast<Store const&>(store);
     CHECK(view.function(function).isHost());
-    CHECK(view.table(*table).elements.size() == 1);
+    CHECK(view.table(*table).elements().size() == 1);
     CHECK(view.memory(*memory).bytes().size() == PageSize);
     CHECK(view.global(global).value() == Value { I32 { .bits = 7 } });
     CHECK(&view.global(global) == &store.global(global));
@@ -199,7 +207,7 @@ TEST_CASE("Store.addressTypesBoundGrowth", "[memory]")
     CHECK(store.growTable(*table, ~uint64_t { 0 }, Ref {}) == std::unexpected { Refusal::TypeMaximum });
     CHECK(store.growTable(*table, uint64_t { 1 } << 62, Ref {}) == std::unexpected { Refusal::TypeMaximum });
     CHECK(store.memory(*memory).bytes().size() == PageSize);
-    CHECK(store.table(*table).elements.size() == 1);
+    CHECK(store.table(*table).elements().size() == 1);
     // What the store grants, it grows by.
     CHECK(store.growMemory(*memory, 1) == 1U);
     CHECK(store.growTable(*table, 1, Ref {}) == 1U);
@@ -726,7 +734,7 @@ TEST_CASE("Store.growPastLimitIsRefused", "[memory]")
     REQUIRE(table.has_value());
     CHECK(store.growTable(*table, 1, NullFunction) == 1U);
     CHECK(store.growTable(*table, 1, NullFunction) == std::unexpected { Refusal::Limit });
-    CHECK(store.table(*table).elements.size() == 2);
+    CHECK(store.table(*table).elements().size() == 2);
 }
 
 TEST_CASE("Store.tableLimitIsStoreWide")
@@ -1549,6 +1557,91 @@ TEST_CASE("Store.sharedInvocationRestoresTheRecord", "[memory]")
     CHECK(store.growthRecord() == before);
 }
 
+namespace
+{
+
+/// The dispatch row of @p address in @p view, as generated code finds it: chunk, then row in the chunk.
+FunctionDispatch const& dispatchRowOf(DispatchView const& view, FuncAddr address)
+{
+    REQUIRE(address < view.rows);
+    return view.chunks[address / DispatchChunkRows][address % DispatchChunkRows];
+}
+
+} // namespace
+
+TEST_CASE("Store.dispatchRowsAreStable")
+{
+    // Every function added gets a dispatch row with its TypeId and no code; adding more, across
+    // chunk boundaries, moves no row, and the view at its fixed address counts every one.
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {},
+                         StoreServices { .allocator = allocator, .dispatchRows = DispatchRows::Kept } };
+    auto const& view = store.dispatchView();
+    CHECK(view.rows == 0);
+    auto const nullary = store.internType(FuncType {});
+    auto const unary = store.internType(FuncType { .params = { isoline::binary::I32 }, .results = {} });
+    auto const host = store.addHostFunction(FuncType {}, isoline::runtime::makeHostFunction(NoHost));
+    REQUIRE(host.has_value());
+    constexpr auto Count = uint32_t { 10'000 };
+    auto addresses = std::vector<FuncAddr> { *host };
+    auto rows = std::vector<FunctionDispatch const*> { &dispatchRowOf(view, *host) };
+    for (auto const index: std::views::iota(uint32_t { 1 }, Count))
+    {
+        auto const address = store.addModuleFunction(index % 2 == 0 ? nullary : unary, 0, index);
+        addresses.push_back(address);
+        rows.push_back(&dispatchRowOf(view, address));
+    }
+    REQUIRE(&store.dispatchView() == &view);
+    CHECK(view.rows == Count);
+    CHECK(view.rows == store.functionCount());
+    for (auto const index: std::views::iota(std::size_t { 0 }, addresses.size()))
+    {
+        auto const address = addresses[index];
+        INFO("function " << address);
+        auto const& current = dispatchRowOf(view, address);
+        REQUIRE(&current == rows[index]);
+        CHECK(current.typeId == store.function(address).typeId);
+        CHECK(current.code == nullptr);
+        CHECK(current.context == nullptr);
+    }
+}
+
+TEST_CASE("Store.bindDispatchWritesTheModuleFunctionsRow")
+{
+    // An executor binds a module function's code and context; no other row changes.
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {},
+                         StoreServices { .allocator = allocator, .dispatchRows = DispatchRows::Kept } };
+    auto const typeId = store.internType(FuncType {});
+    auto const first = store.addModuleFunction(typeId, 0, 0);
+    auto const second = store.addModuleFunction(typeId, 0, 1);
+    auto const code = std::array<std::byte, 2> {};
+    auto const context = 7;
+    store.bindDispatch(second, 0, &code, &context);
+    auto const& view = store.dispatchView();
+    CHECK(dispatchRowOf(view, second).code == &code);
+    CHECK(dispatchRowOf(view, second).context == &context);
+    CHECK(dispatchRowOf(view, second).typeId == typeId);
+    CHECK(dispatchRowOf(view, first).code == nullptr);
+    CHECK(dispatchRowOf(view, first).context == nullptr);
+}
+
+TEST_CASE("Store.dispatchRowsOnlyWhenKept")
+{
+    // A store that omits the rows, as the interpreters' do, allocates none as functions are added: its
+    // view stays empty. One that keeps them has a row per function.
+    auto allocator = HeapMemoryAllocator {};
+    auto const rows = GENERATE(DispatchRows::Omitted, DispatchRows::Kept);
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator, .dispatchRows = rows } };
+    auto const typeId = store.internType(FuncType {});
+    for (auto const index: std::views::iota(uint32_t { 0 }, DispatchChunkRows + 1))
+        std::ignore = store.addModuleFunction(typeId, 0, index);
+    auto const& view = store.dispatchView();
+    INFO("rows kept: " << (rows == DispatchRows::Kept));
+    CHECK(view.rows == (rows == DispatchRows::Kept ? DispatchChunkRows + 1 : 0));
+    CHECK((view.chunks == nullptr) == (rows == DispatchRows::Omitted));
+}
+
 // The contract checks: each ends the process on purpose, so the unit run skips them and CTest runs
 // each alone (tests/CMakeLists.txt).
 
@@ -1611,4 +1704,107 @@ TEST_CASE("Contract.Store.grownMemoryKeepsItsTail", "[.contract]")
     REQUIRE(address.has_value());
     std::ignore = store.growMemory(*address, 1);
     FAIL("SURVIVED: a memory grew past the tail its size needs");
+}
+
+TEST_CASE("Contract.Store.lentBudgetForbidsStorePolls", "[.contract]")
+{
+    // While the budget is lent the store's step count is stale: a poll through it would charge
+    // against steps generated code has taken already.
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto gate = isoline::runtime::PollGate { store };
+    std::ignore = gate.lend();
+    REQUIRE(store.budgetState() == BudgetState::Lent);
+    std::ignore = store.poll(PollSite::LoopBackEdge);
+    FAIL("SURVIVED: a store poll while the budget was lent");
+}
+
+TEST_CASE("Contract.Store.lentBudgetForbidsChargingFrames", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto gate = isoline::runtime::PollGate { store };
+    std::ignore = gate.lend();
+    std::ignore = store.chargeFrame(1);
+    FAIL("SURVIVED: a frame charged through the store while the budget was lent");
+}
+
+TEST_CASE("Contract.Store.invocationEndsSettled", "[.contract]")
+{
+    // An invocation that ends with its budget lent has skipped a settle on its way out: the steps and stack
+    // values generated code counted down are lost, so its scope refuses to end there.
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto gate = isoline::runtime::PollGate { store };
+    {
+        auto const scope = isoline::runtime::InvocationScope { store };
+        std::ignore = gate.lend();
+    }
+    FAIL("SURVIVED: an invocation ended with its budget lent");
+}
+
+TEST_CASE("Contract.Store.lentBudgetForbidsReleasingFrames", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    REQUIRE(store.chargeFrame(1).has_value());
+    auto gate = isoline::runtime::PollGate { store };
+    std::ignore = gate.lend();
+    store.releaseFrame(1);
+    FAIL("SURVIVED: a frame released through the store while the budget was lent");
+}
+
+TEST_CASE("Contract.Store.bindOnlyModuleFunctions", "[.contract]")
+{
+    // A host function's row keeps null code: compiled call_indirect takes that for CallHost.
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {},
+                         StoreServices { .allocator = allocator, .dispatchRows = DispatchRows::Kept } };
+    auto const host = store.addHostFunction(FuncType {}, isoline::runtime::makeHostFunction(NoHost));
+    REQUIRE(host.has_value());
+    auto const code = 1;
+    store.bindDispatch(*host, 0, &code, nullptr);
+    FAIL("SURVIVED: a host function's dispatch row bound to code");
+}
+
+TEST_CASE("Contract.Store.bindOnlyExistingFunctions", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {},
+                         StoreServices { .allocator = allocator, .dispatchRows = DispatchRows::Kept } };
+    auto const code = 1;
+    store.bindDispatch(0, 0, &code, nullptr);
+    FAIL("SURVIVED: a dispatch row bound past the last function");
+}
+
+TEST_CASE("Contract.Store.bindOnlyTheInstancesOwnFunctions", "[.contract]")
+{
+    // An instance's executor binds the functions its instance defines; one it imports keeps the row its
+    // own instance's executor bound, with that instance's context.
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {},
+                         StoreServices { .allocator = allocator, .dispatchRows = DispatchRows::Kept } };
+    auto const imported = store.addModuleFunction(store.internType(FuncType {}), 0, 0);
+    auto const code = 1;
+    store.bindDispatch(imported, 1, &code, nullptr);
+    FAIL("SURVIVED: an instance bound a function another instance defines");
+}
+
+TEST_CASE("Contract.Store.bindOnlyWhereRowsAreKept", "[.contract]")
+{
+    // A store that omits the rows has none to bind.
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto const function = store.addModuleFunction(store.internType(FuncType {}), 0, 0);
+    auto const code = 1;
+    store.bindDispatch(function, 0, &code, nullptr);
+    FAIL("SURVIVED: a dispatch row bound on a store that omits them");
 }

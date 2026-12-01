@@ -133,8 +133,8 @@ constexpr auto TableWriteRows = std::to_array<TableWriteCase>({
 constexpr auto HostImport = std::string_view { "host" };
 
 /// A store of @p engine with an instance of a module whose function "fwd" forwards to element 0 of its table,
-/// which @p element fills (or not), and an instance importing "fwd" (or @p imported, from the same module, or
-/// a host function for HostImport) whose "run" calls it.
+/// which @p element fills (or not), and "far" to element 5, past its end, and an instance importing "fwd" (or
+/// @p imported, from the same module, or a host function for HostImport) whose "run" calls it.
 struct BindingFixture
 {
     BindingFixture(isoline::api::testing::EngineRow const& row,
@@ -146,6 +146,7 @@ struct BindingFixture
         auto const shimText = std::string { R"((module (type $t (func (param i32) (result i32)))
             (table 1 funcref)
             (func (export "fwd") (type $t) local.get 0 i32.const 0 call_indirect (type $t))
+            (func (export "far") (type $t) local.get 0 i32.const 5 call_indirect (type $t))
             (func $inc (export "inc") (type $t) local.get 0 i32.const 1 i32.add)
             (func $wide (param i64) (result i64) local.get 0)
             (elem declare func $inc $wide) )" }
@@ -213,6 +214,10 @@ constexpr auto BindingRows = std::to_array<BindingCase>({
       .imported = "fwd",
       .binding = ForwarderBinding::Bound },
     { .name = "unfilled", .element = "", .imported = "fwd", .binding = ForwarderBinding::Unfilled },
+    { .name = "past the table",
+      .element = "(elem (i32.const 0) func $inc)",
+      .imported = "far",
+      .binding = ForwarderBinding::Unfilled },
     { .name = "of another type",
       .element = "(elem (i32.const 0) func $wide)",
       .imported = "fwd",

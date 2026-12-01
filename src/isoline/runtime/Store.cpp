@@ -170,12 +170,66 @@ namespace
         instances.append(std::move(instance));
         return static_cast<uint32_t>(instances.size() - 1);
     }
+
+    /// @p memory's bytes as generated code reads them. Precondition (checked): @p memory is not null.
+    [[nodiscard]] MemoryView viewOf(ILinearMemory* memory) noexcept
+    {
+        ISOLINE_PRECONDITION(memory != nullptr);
+        auto const bytes = memory->bytes();
+        return MemoryView { .base = bytes.data(), .bytes = bytes.size() };
+    }
+
+    /// @p elements as generated code reads them.
+    [[nodiscard]] TableView viewOf(std::vector<Ref>& elements) noexcept
+    {
+        return TableView { .data = elements.data(), .size = elements.size() };
+    }
 } // namespace
 
 MemoryInstance::MemoryInstance(binary::MemoryType type, std::unique_ptr<ILinearMemory> memory):
-    type { type }, _memory { std::move(memory) }
+    type { type }, _memory { std::move(memory) }, _view { viewOf(_memory.get()) }
 {
-    Require(_memory != nullptr);
+}
+
+std::expected<void, Refusal> MemoryInstance::grow(uint64_t newBytes) noexcept
+{
+    auto const before = _view;
+    auto grown = _memory->grow(GrowRequest { .newBytes = newBytes });
+    _view = viewOf(_memory.get());
+    if (grown)
+    {
+        auto const& memory = *_memory;
+        ISOLINE_INVARIANT(_view.bytes == newBytes);
+        ISOLINE_INVARIANT(keepsItsTail(memory));
+    }
+    else
+        ISOLINE_INVARIANT(_view.bytes == before.bytes && (before.bytes == 0 || _view.base == before.base));
+    return grown;
+}
+
+TableInstance::TableInstance(binary::TableType type, std::vector<Ref> elements) noexcept:
+    type { type }, _elements { std::move(elements) }, _view { viewOf(_elements) }
+{
+}
+
+TableInstance::TableInstance(TableInstance&& other) noexcept:
+    type { other.type }, _elements { std::move(other._elements) }, _view { viewOf(_elements) }
+{
+    other.refreshView();
+}
+
+TableInstance& TableInstance::operator=(TableInstance&& other) noexcept
+{
+    type = other.type;
+    _elements = std::move(other._elements);
+    refreshView();
+    other.refreshView();
+    return *this;
+}
+
+void TableInstance::refreshView() noexcept
+{
+    _view = viewOf(_elements);
 }
 
 Store::Store(StoreLimits limits, StoreServices services):
@@ -186,13 +240,15 @@ Store::Store(StoreLimits limits, StoreServices services):
     _interrupter { std::make_shared<Interrupter>() },
     _interrupt { _interrupter.get() },
     _limits { limits },
-    _growthRecord {}
+    _growthRecord {},
+    _dispatchRows { services.dispatchRows }
 {
     Require(_roundingMode != nullptr);
 }
 
 TypeId Store::internType(binary::FuncType type)
 {
+    requireUnobserved();
     auto const named = [this](binary::ValueType const& value) {
         return !binary::isConcreteRef(value) || value.heap.typeIndex < _types.size();
     };
@@ -230,26 +286,63 @@ TypeId Store::typeCount() const noexcept
 std::expected<FuncAddr, LimitExceeded> Store::addHostFunction(binary::FuncType type,
                                                               std::shared_ptr<IHostFunction> function)
 {
+    requireUnobserved();
     Require(function != nullptr);
     if (!findType(type) && typeUnits(type) > _limits.maxTypes - used(Limit::Types))
         return std::unexpected { LimitExceeded { .limit = Limit::Types } };
     auto const typeId = internType(std::move(type));
-    return append(_functions,
-                  FunctionInstance {
-                      .typeId = typeId, .moduleInstance = 0, .codeIndex = 0, .host = std::move(function) });
+    return addFunction(FunctionInstance {
+        .typeId = typeId, .moduleInstance = 0, .codeIndex = 0, .host = std::move(function) });
 }
 
 FuncAddr Store::addModuleFunction(TypeId typeId, uint32_t moduleInstance, uint32_t codeIndex)
 {
     Require(typeId < _types.size());
-    return append(
-        _functions,
-        FunctionInstance {
-            .typeId = typeId, .moduleInstance = moduleInstance, .codeIndex = codeIndex, .host = {} });
+    return addFunction(FunctionInstance {
+        .typeId = typeId, .moduleInstance = moduleInstance, .codeIndex = codeIndex, .host = {} });
+}
+
+FuncAddr Store::addFunction(FunctionInstance function)
+{
+    requireUnobserved();
+    if (_dispatchRows == DispatchRows::Omitted)
+        return append(_functions, std::move(function));
+    // The chunk comes first, so that running out of memory for it adds no function without a row.
+    auto const rows = _dispatchView.rows;
+    if (rows / DispatchChunkRows == _dispatchChunks.size())
+    {
+        _dispatchChunkRows.reserve(_dispatchChunks.size() + 1);
+        _dispatchChunks.push_back(std::make_unique<std::array<FunctionDispatch, DispatchChunkRows>>());
+        _dispatchChunkRows.push_back(_dispatchChunks.back()->data());
+        _dispatchView.chunks = _dispatchChunkRows.data();
+    }
+    auto const typeId = function.typeId;
+    auto const address = append(_functions, std::move(function));
+    _dispatchChunkRows[address / DispatchChunkRows][address % DispatchChunkRows] =
+        FunctionDispatch { .code = nullptr, .context = nullptr, .typeId = typeId };
+    _dispatchView.rows = address + 1;
+    return address;
+}
+
+void Store::bindDispatch(FuncAddr address,
+                         uint32_t moduleInstance,
+                         void const* code,
+                         void const* context) noexcept
+{
+    requireUnobserved();
+    ISOLINE_PRECONDITION(_dispatchRows == DispatchRows::Kept);
+    ISOLINE_PRECONDITION(address < _dispatchView.rows);
+    auto const& functions = _functions;
+    ISOLINE_PRECONDITION(!functions[address].isHost());
+    ISOLINE_PRECONDITION(functions[address].moduleInstance == moduleInstance);
+    auto& row = _dispatchChunkRows[address / DispatchChunkRows][address % DispatchChunkRows];
+    row.code = code;
+    row.context = context;
 }
 
 std::expected<TableAddr, AllocationError> Store::addTable(binary::TableType type, Ref init)
 {
+    requireUnobserved();
     if (_tables.size() >= _limits.maxTables)
         return std::unexpected { LimitExceeded { .limit = Limit::Tables } };
     auto elements = std::vector<Ref> {};
@@ -264,8 +357,7 @@ std::expected<TableAddr, AllocationError> Store::addTable(binary::TableType type
         .transform_error(
             [](Refusal refusal) { return allocationError(refusal, ExternKind::Table, Limit::TableElements); })
         .transform([&] {
-            auto const address =
-                append(_tables, TableInstance { .type = type, .elements = std::move(elements) });
+            auto const address = append(_tables, TableInstance { type, std::move(elements) });
             _tableElements = total;
             return address;
         });
@@ -273,6 +365,7 @@ std::expected<TableAddr, AllocationError> Store::addTable(binary::TableType type
 
 std::expected<MemAddr, AllocationError> Store::addMemory(binary::MemoryType type)
 {
+    requireUnobserved();
     Require(type.pageSizeLog2 < binary::PageSizeLog2Limit);
     if (_memories.size() >= _limits.maxMemories)
         return std::unexpected { LimitExceeded { .limit = Limit::Memories } };
@@ -320,6 +413,7 @@ std::expected<MemAddr, AllocationError> Store::addMemory(binary::MemoryType type
 
 GlobalAddr Store::addGlobal(binary::GlobalType type, Value value)
 {
+    requireUnobserved();
     // Through assign(), whose check that the value is of the type's kind is the precondition.
     auto global = GlobalInstance { .type = type, .cell = {} };
     global.assign(value);
@@ -328,6 +422,7 @@ GlobalAddr Store::addGlobal(binary::GlobalType type, Value value)
 
 std::expected<TagAddr, LimitExceeded> Store::addTag(TypeId typeId)
 {
+    requireUnobserved();
     Require(typeId < _types.size());
     if (_tags.size() >= _limits.maxTags)
         return std::unexpected { LimitExceeded { .limit = Limit::Tags } };
@@ -336,6 +431,7 @@ std::expected<TagAddr, LimitExceeded> Store::addTag(TypeId typeId)
 
 std::expected<ExnAddr, Trap> Store::addException(TagAddr tag, std::vector<Value> payload)
 {
+    requireUnobserved();
     Require(tag < _tags.size());
     // A host may allocate one, so its payload is checked as host results are, references included:
     // what a handler pushes is read by the tag's params, and no forged funcref or exnref may enter.
@@ -371,8 +467,10 @@ std::expected<ExnAddr, Trap> Store::addException(TagAddr tag, std::vector<Value>
 
 void Store::markEscaped(Value const& value) noexcept
 {
-    // Not through exceptionOf(): GCC builds its optional in memory field by field and reads it back whole,
-    // a load no store forwards to, a stall of every result of every call.
+    // Bookkeeping, not storage: it flips an exception's slot, allocating and moving nothing, so a poll
+    // observer's reads (api::Store::globalValue(), tableGet()) may reach it. Not through exceptionOf():
+    // GCC builds its optional in memory field by field and reads it back whole, a load no store forwards
+    // to, a stall of every result of every call.
     if (auto const* reference = std::get_if<Ref>(&value);
         reference && reference->kind == RefKind::Exn && isLiveException(reference->address))
         _exceptions[reference->address].slot = ExceptionSlot::Escaped;
@@ -391,6 +489,7 @@ bool Store::exceptionFits(std::size_t payloadSize) const noexcept
 
 std::expected<void, Trap> Store::sweepExceptions(std::span<Value const> pending)
 {
+    requireUnobserved();
     using Swept = std::expected<void, Trap>;
     auto& worklist = _exceptionWorklist;
     worklist.clear();
@@ -427,10 +526,15 @@ std::expected<void, Trap> Store::sweepExceptions(std::span<Value const> pending)
     };
     // Only exn's hierarchy holds exnrefs, and of it only exn itself anything but null: tables of other
     // types are skipped whole, however large they grew.
-    auto exnTables = _tables | std::views::filter([](TableInstance const& table) {
-                         return table.type.element.heap.kind == binary::AbstractHeapType::Exn;
-                     })
-                     | std::views::transform(&TableInstance::elements) | std::views::join;
+    auto const scanExnTables = [&]() -> Swept {
+        auto scanned = Swept {};
+        for (auto const& table: _tables)
+        {
+            if (table.type.element.heap.kind == binary::AbstractHeapType::Exn)
+                scanned = scanned.and_then([&] { return scan(table.elements(), markReference); });
+        }
+        return scanned;
+    };
     // A segment of exnrefs has items of global.get only, and is dropped once used; the passive ones a
     // module keeps are as long as its bytes, so they are scanned whatever their type. Loops, not a
     // join of joins: GCC 14's release build reads the inner join iterator's optional as maybe
@@ -489,7 +593,7 @@ std::expected<void, Trap> Store::sweepExceptions(std::span<Value const> pending)
     };
     auto const marked = scan(pending, markValue)
                             .and_then([&] { return scan(_globals, markGlobal); })
-                            .and_then([&] { return scan(exnTables, markReference); })
+                            .and_then(scanExnTables)
                             .and_then(scanKeptSegments)
                             .and_then([&] { return scan(_sweepRoots.ranges | std::views::join, markValue); })
                             .and_then([&] { return visitOpaque(_sweepRoots.opaqueItems); })
@@ -519,6 +623,7 @@ std::expected<void, Trap> Store::sweepExceptions(std::span<Value const> pending)
 
 uint32_t Store::addModuleInstance(ModuleInstance instance)
 {
+    requireUnobserved();
     Require(_moduleInstances.size() < _limits.maxInstances);
     // A function's frame cost comes from its validated module's frame shapes, so only an instance of
     // no code may lack one.
@@ -607,9 +712,16 @@ void Store::abandonHeldInvocations() noexcept
 
 std::expected<void, Trap> Store::poll(PollSite site, uint64_t bytes) noexcept
 {
+    requireUnobserved();
     ISOLINE_PRECONDITION(_invocationDepth > 0 || isInvocationHeld());
+    ISOLINE_PRECONDITION(_budgetState == BudgetState::Settled);
     if (_pollObserver != nullptr)
+    {
+        // The observer must not change the store (IPollObserver), as at poll().
+        _pollObservation = PollObservation::Observing;
         _pollObserver->onPoll(site);
+        _pollObservation = PollObservation::Idle;
+    }
     if (_interrupt->state() == InterruptState::Interrupted)
         return trap(TrapCode::Interrupted);
     auto const steps = stepsCharged(PollSiteTable[static_cast<std::size_t>(site)].charge, bytes);
@@ -651,9 +763,10 @@ std::size_t Store::tagCount() const noexcept
 
 void Store::releaseTrailing(TableAddr firstTable, MemAddr firstMemory) noexcept
 {
+    requireUnobserved();
     ISOLINE_PRECONDITION(firstTable <= _tables.size() && firstMemory <= _memories.size());
     for (auto const address: std::views::iota(firstTable, static_cast<TableAddr>(_tables.size())))
-        _tableElements -= _tables[address].elements.size();
+        _tableElements -= _tables[address].elements().size();
     _tables.truncate(firstTable);
     for (auto const address: std::views::iota(firstMemory, static_cast<MemAddr>(_memories.size())))
         _memoryBytes -= _memories[address].bytes().size();
@@ -698,7 +811,7 @@ ForwarderBinding Store::bindForwarder(uint32_t instance, uint32_t function)
     auto const forwarder = forwarderOf(*owner.module, bound.codeIndex);
     if (!forwarder)
         return ForwarderBinding::NotForwarder;
-    auto const& elements = table(owner.tables[forwarder->table]).elements;
+    auto const& elements = table(owner.tables[forwarder->table]).elements();
     if (forwarder->element >= elements.size() || elements[forwarder->element].kind == RefKind::Null)
         return ForwarderBinding::Unfilled;
     // The check call_indirect makes, and the import's own: the function stays of the type it was bound at.
@@ -712,6 +825,7 @@ ForwarderBinding Store::bindForwarder(uint32_t instance, uint32_t function)
 
 std::expected<uint64_t, Refusal> Store::growMemory(MemAddr address, uint64_t deltaPages)
 {
+    requireUnobserved();
     auto& instance = memory(address);
     auto const pageBytes = binary::pageSize(instance.type);
     auto const oldPages = uint64_t { instance.bytes().size() / pageBytes };
@@ -745,15 +859,19 @@ uint64_t const* Store::memoryGenerationAddress() const noexcept
 
 std::expected<uint64_t, Refusal> Store::growTable(TableAddr address, uint64_t delta, Ref init)
 {
+    requireUnobserved();
     auto& instance = table(address);
-    auto const oldSize = uint64_t { instance.elements.size() };
+    auto const oldSize = uint64_t { instance.elements().size() };
     auto const grown =
-        growElements(instance.elements,
+        growElements(instance._elements,
                      delta,
                      slotLimit(instance.type),
                      init,
                      Budget { .total = _tableElements, .limit = _limits.maxTableElements, .unitCost = 1 })
             .transform([oldSize] { return oldSize; });
+    // A refused grow leaves the slots as they were; the view is refreshed whatever the outcome, from
+    // where they are.
+    instance.refreshView();
     if (!grown)
         recordFirst(_growthRecord.table, grown.error());
     return grown;
@@ -762,6 +880,8 @@ std::expected<uint64_t, Refusal> Store::growTable(TableAddr address, uint64_t de
 InvocationScope::InvocationScope(Store& store) noexcept:
     _store { &store }, _floatEnvironment { *store._roundingMode }
 {
+    // Invoking re-enters the guest, which may grow a memory: never from a poll observer.
+    _store->requireUnobserved();
     ISOLINE_PRECONDITION(_store->checkInvocationNesting().has_value());
     // The outermost invocation's budget is fresh, unless a held one (SharedInvocationScope) began it;
     // nested ones share it.

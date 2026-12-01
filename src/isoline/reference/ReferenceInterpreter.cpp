@@ -187,8 +187,16 @@ namespace
         /// @param store The store to execute on.
         /// @param executor What a host function it calls re-enters the guest through: the interpreter.
         /// @param depth The frames active over every invocation in progress; kept up to date.
-        Machine(Store& store, runtime::ICodeExecutor& executor, uint32_t& depth):
-            _store { store }, _executor { executor }, _depth { depth }, _rootsRegistration { store, *this }
+        /// @param writes Told of every memory write; null outside tests.
+        Machine(Store& store,
+                runtime::ICodeExecutor& executor,
+                uint32_t& depth,
+                IMemoryWriteObserver* writes):
+            _store { store },
+            _executor { executor },
+            _depth { depth },
+            _writes { writes },
+            _rootsRegistration { store, *this }
         {
         }
 
@@ -419,9 +427,9 @@ namespace
         {
             auto const& table = _store.table(instance().tables.at(instruction.b));
             auto const index = popAddress(table.type.limits.addressType);
-            if (index >= table.elements.size())
+            if (index >= table.elements().size())
                 return trapNaming(TrapCode::UndefinedElement, index);
-            auto const reference = table.elements[index];
+            auto const reference = table.elements()[index];
             if (reference.kind == RefKind::Null)
                 return trapNaming(TrapCode::UninitializedElement, index);
             if (_store.function(reference.address).typeId != instance().types.at(instruction.a))
@@ -617,7 +625,19 @@ namespace
 
         [[nodiscard]] runtime::MemoryInstance& memory(uint32_t index)
         {
-            return _store.memory(instance().memories.at(index));
+            return _store.memory(memoryAddress(index));
+        }
+
+        /// The store address of the current instance's memory @p index.
+        [[nodiscard]] runtime::MemAddr memoryAddress(uint32_t index) { return instance().memories.at(index); }
+
+        /// Tells the observer, if any, that @p bytes at @p offset of memory @p index were written, as @p
+        /// kind.
+        void tellWritten(uint32_t index, uint64_t offset, uint64_t bytes, MemoryWriteKind kind)
+        {
+            if (_writes != nullptr)
+                _writes->written(
+                    MemoryRange { .memory = memoryAddress(index), .offset = offset, .bytes = bytes }, kind);
         }
 
         /// The address of a load or store of @p width bytes at @p address + @p offset in a memory of
@@ -650,6 +670,12 @@ namespace
             {
                 for (auto const index: std::views::iota(0U, width))
                     bytes[index] = static_cast<std::byte>(raw >> (8U * index));
+                tellWritten(instruction.b,
+                            *effective,
+                            width,
+                            row.value == ValueKind::F32 || row.value == ValueKind::F64
+                                ? MemoryWriteKind::Float
+                                : MemoryWriteKind::Bytes);
                 return {};
             }
             auto loaded = uint64_t { 0 };
@@ -681,6 +707,7 @@ namespace
             if (row.access == MemoryAccessKind::Store)
             {
                 std::ranges::copy(lanes, bytes.begin());
+                tellWritten(instruction.b, *effective, width, MemoryWriteKind::Bytes);
                 return {};
             }
             std::ranges::copy(bytes, lanes.begin());
@@ -744,8 +771,11 @@ namespace
             auto const value = static_cast<std::byte>(popI32());
             auto const destination = popAddress(type);
             auto poll = granulePoll();
-            return runtime::fillItems(
+            auto filled = runtime::fillItems(
                 target.bytes(), destination, count, value, TrapCode::OutOfBoundsMemoryAccess, poll);
+            if (filled)
+                tellWritten(instruction.a, destination, count, MemoryWriteKind::Bytes);
+            return filled;
         }
 
         [[nodiscard]] Step memoryCopy(Instruction const& instruction)
@@ -759,13 +789,19 @@ namespace
             auto const source = popAddress(sourceType);
             auto const destination = popAddress(destinationType);
             auto poll = granulePoll();
-            return runtime::copyItems(std::as_const(sourceMemory).bytes(),
-                                      source,
-                                      destinationMemory.bytes(),
-                                      destination,
-                                      count,
-                                      TrapCode::OutOfBoundsMemoryAccess,
-                                      poll);
+            auto copied = runtime::copyItems(std::as_const(sourceMemory).bytes(),
+                                             source,
+                                             destinationMemory.bytes(),
+                                             destination,
+                                             count,
+                                             TrapCode::OutOfBoundsMemoryAccess,
+                                             poll);
+            if (copied && _writes != nullptr)
+                _writes->copied(
+                    MemoryRange {
+                        .memory = memoryAddress(instruction.a), .offset = destination, .bytes = count },
+                    MemoryRange { .memory = memoryAddress(instruction.b), .offset = source, .bytes = count });
+            return copied;
         }
 
         [[nodiscard]] Step memoryInit(Instruction const& instruction)
@@ -775,13 +811,16 @@ namespace
             auto const count = popI32();
             auto const source = popI32();
             auto const destination = popAddress(target.type.limits.addressType);
-            return runtime::copySegment(segment,
-                                        source,
-                                        count,
-                                        target.bytes(),
-                                        destination,
-                                        TrapCode::OutOfBoundsMemoryAccess,
-                                        granulePoll());
+            auto initialized = runtime::copySegment(segment,
+                                                    source,
+                                                    count,
+                                                    target.bytes(),
+                                                    destination,
+                                                    TrapCode::OutOfBoundsMemoryAccess,
+                                                    granulePoll());
+            if (initialized)
+                tellWritten(instruction.b, destination, count, MemoryWriteKind::Bytes);
+            return initialized;
         }
 
         // --- Tables ---
@@ -795,9 +834,9 @@ namespace
         {
             auto const& target = table(instruction.a);
             auto const index = popAddress(target.type.limits.addressType);
-            if (index >= target.elements.size())
+            if (index >= target.elements().size())
                 return trap(TrapCode::OutOfBoundsTableAccess);
-            push(target.elements[index]);
+            push(target.elements()[index]);
             return {};
         }
 
@@ -806,16 +845,16 @@ namespace
             auto& target = table(instruction.a);
             auto const reference = popRef();
             auto const index = popAddress(target.type.limits.addressType);
-            if (index >= target.elements.size())
+            if (index >= target.elements().size())
                 return trap(TrapCode::OutOfBoundsTableAccess);
-            target.elements[index] = reference;
+            target.elements()[index] = reference;
             return {};
         }
 
         void tableSize(Instruction const& instruction)
         {
             auto const& target = table(instruction.a);
-            pushAddress(target.type.limits.addressType, target.elements.size());
+            pushAddress(target.type.limits.addressType, target.elements().size());
         }
 
         void tableGrow(Instruction const& instruction)
@@ -835,12 +874,8 @@ namespace
             auto const value = popRef();
             auto const destination = popAddress(type);
             auto poll = granulePoll();
-            return runtime::fillItems(std::span { target.elements },
-                                      destination,
-                                      count,
-                                      value,
-                                      TrapCode::OutOfBoundsTableAccess,
-                                      poll);
+            return runtime::fillItems(
+                target.elements(), destination, count, value, TrapCode::OutOfBoundsTableAccess, poll);
         }
 
         [[nodiscard]] Step tableCopy(Instruction const& instruction)
@@ -854,9 +889,9 @@ namespace
             auto const source = popAddress(sourceType);
             auto const destination = popAddress(destinationType);
             auto poll = granulePoll();
-            return runtime::copyItems(std::span<Ref const> { sourceTable.elements },
+            return runtime::copyItems(std::span<Ref const> { sourceTable.elements() },
                                       source,
-                                      std::span { destinationTable.elements },
+                                      destinationTable.elements(),
                                       destination,
                                       count,
                                       TrapCode::OutOfBoundsTableAccess,
@@ -874,7 +909,7 @@ namespace
             return runtime::copySegment(items,
                                         source,
                                         count,
-                                        std::span { target.elements },
+                                        target.elements(),
                                         destination,
                                         TrapCode::OutOfBoundsTableAccess,
                                         granulePoll());
@@ -1119,6 +1154,7 @@ namespace
         Store& _store;
         runtime::ICodeExecutor& _executor;
         uint32_t& _depth;
+        IMemoryWriteObserver* _writes; ///< Told of every memory write; null outside tests.
         std::vector<Value> _values;
         std::vector<Value> _locals;
         std::vector<Label> _labels;
@@ -1138,7 +1174,7 @@ std::expected<void, Abrupt> ReferenceInterpreter::invoke(Store& store,
            == FE_TONEAREST);
     // The invocation's scope, its nesting limit and its step budget, is the entry's to open.
     Require(store.invocationDepth() > 0);
-    return Machine { store, *this, _depth }.run(function, args, results);
+    return Machine { store, *this, _depth, _writes }.run(function, args, results);
 }
 
 } // namespace isoline::reference

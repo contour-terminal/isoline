@@ -4,6 +4,7 @@
 #include <functional>
 
 #include <pthread.h>
+#include <unistd.h>
 
 #include <isoline/runtime/testing/SmallStackThread.hpp>
 
@@ -18,6 +19,13 @@ namespace
         (*static_cast<std::function<void()>*>(work))();
         return nullptr;
     }
+
+    /// This system's page size; 0 when it names none.
+    [[nodiscard]] std::size_t pageBytes() noexcept
+    {
+        auto const page = sysconf(_SC_PAGESIZE);
+        return page <= 0 ? 0 : static_cast<std::size_t>(page);
+    }
 } // namespace
 
 std::expected<void, SmallStackError> runOnSmallStack(std::size_t stackBytes,
@@ -29,7 +37,7 @@ std::expected<void, SmallStackError> runOnSmallStack(std::size_t stackBytes,
     // The thread takes its argument as a void*: a copy of the work this frame owns, alive until the join.
     auto task = work;
     auto thread = pthread_t {};
-    auto const created = pthread_attr_setstacksize(&attributes, stackBytes) == 0
+    auto const created = pthread_attr_setstacksize(&attributes, wholePages(stackBytes, pageBytes())) == 0
                          && pthread_create(&thread, &attributes, &runWork, &task) == 0;
     pthread_attr_destroy(&attributes);
     if (!created)

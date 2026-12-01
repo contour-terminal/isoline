@@ -17,13 +17,16 @@ configure_file(Inline.hpp.in "${PROJECT_BINARY_DIR}/include/isoline/Inline.hpp" 
 
 add_library(isoline_core STATIC)
 
-# The floating-point control register's row of the target (runtime/FloatEnvironment.hpp): exactly one
-# per build, chosen here from the compiler's target architecture (its predefined macros, so cross and
-# Visual Studio -A builds choose right), so that no source selects it with #ifdef. MSVC has no inline
-# assembly for arm64's FPCR and defines no __aarch64__, so it takes the portable row there; so does a
-# build for several architectures at once, where one object serves them all.
+# The target this build's code runs on, chosen here from the compiler's target architecture (its
+# predefined macros, so cross and Visual Studio -A builds choose right), so that no source selects
+# with #ifdef: the floating-point control register's row (runtime/FloatEnvironment.hpp), exactly one
+# system ABI as the compiler describes them (compiler/machine/TargetDescription.hpp). MSVC has no
+# inline assembly for arm64's FPCR and defines no __aarch64__, so it takes the portable float row
+# there; so does a build for several architectures at once, where one object serves them all and no
+# one architecture is the host's. ARM64EC runs x86-64 code under an arm64 ABI no row describes.
 include(CheckCXXSymbolExists)
 list(LENGTH CMAKE_OSX_ARCHITECTURES isolineOsxArchitectureCount)
+set(isolineHostArchitecture "")
 if(isolineOsxArchitectureCount GREATER 1)
     message(STATUS "[isoline] several target architectures (${CMAKE_OSX_ARCHITECTURES}): portable float control row")
     set(isolineFloatControl runtime/FloatControlPortable.cpp)
@@ -32,15 +35,47 @@ else()
     check_cxx_symbol_exists(_M_X64 "" ISOLINE_TARGET_X86_64_MSVC)
     check_cxx_symbol_exists(_M_ARM64EC "" ISOLINE_TARGET_ARM64EC)
     check_cxx_symbol_exists(__aarch64__ "" ISOLINE_TARGET_ARM64_GNU)
+    check_cxx_symbol_exists(_M_ARM64 "" ISOLINE_TARGET_ARM64_MSVC)
     if((ISOLINE_TARGET_X86_64_GNU OR ISOLINE_TARGET_X86_64_MSVC) AND NOT ISOLINE_TARGET_ARM64EC)
         set(isolineFloatControl runtime/FloatControlX86_64.cpp)
+        set(isolineHostArchitecture X64)
     elseif(ISOLINE_TARGET_ARM64_GNU)
         set(isolineFloatControl runtime/FloatControlArm64.cpp)
+        set(isolineHostArchitecture Arm64)
+    elseif(ISOLINE_TARGET_ARM64_MSVC AND NOT ISOLINE_TARGET_ARM64EC)
+        set(isolineFloatControl runtime/FloatControlPortable.cpp)
+        set(isolineHostArchitecture Arm64)
     else()
         set(isolineFloatControl runtime/FloatControlPortable.cpp)
     endif()
 endif()
+check_cxx_symbol_exists(_WIN32 "" ISOLINE_TARGET_WINDOWS)
+check_cxx_symbol_exists(__APPLE__ "" ISOLINE_TARGET_APPLE)
+if(ISOLINE_TARGET_WINDOWS)
+    set(isolineHostAbi Windows)
+elseif(ISOLINE_TARGET_APPLE)
+    set(isolineHostAbi Apple)
+else()
+    set(isolineHostAbi SystemV)
+endif()
+if(isolineHostArchitecture)
+    set(ISOLINE_HOST_ARCHITECTURE "compiler::machine::Architecture::${isolineHostArchitecture}")
+else()
+    set(ISOLINE_HOST_ARCHITECTURE "std::nullopt")
+endif()
+set(ISOLINE_HOST_OPERATING_SYSTEM_ABI "compiler::machine::OperatingSystemAbi::${isolineHostAbi}")
+# The architectures a compiled backend generates code for: compiler/machine/TargetTable.cpp's rows, which
+# TargetTable.rowsAreTheBuildsBackends checks this list against (P6 appends Arm64). The other directories
+# register the compiled engine's tests (tests/spec's spec.compiled.*) only where the host is among them.
+set(isolineCompiledArchitectures X64)
+set_property(GLOBAL PROPERTY ISOLINE_COMPILED_ARCHITECTURES ${isolineCompiledArchitectures})
+if(isolineHostArchitecture IN_LIST isolineCompiledArchitectures)
+    set_property(GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE ON)
+else()
+    set_property(GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE OFF)
+endif()
 message(STATUS "[isoline] float control row: ${isolineFloatControl}")
+message(STATUS "[isoline] host target: ${ISOLINE_HOST_ARCHITECTURE}, ${ISOLINE_HOST_OPERATING_SYSTEM_ABI}")
 add_library(isoline::core ALIAS isoline_core)
 
 # The host-stack rows, one per build flavour: the bytes one nested invocation takes at the most on the
@@ -53,14 +88,16 @@ add_library(isoline::core ALIAS isoline_core)
 # (-Wframe-larger-than=4096, interpreter/CMakeLists.txt). A row is the flavour, then the reference's, the
 # interpreter's and the small thread's bytes. A flavour may have a row of its own for one target architecture,
 # "<flavour>-<target>", which that target's builds take instead: s390x's ABI gives every frame a 160-byte
-# register save area, so its frames are larger than any other target's.
+# register save area, so its frames are larger than any other target's; arm64's address build has one, as ASan
+# grows its frames past x86-64's.
 set(isolineNestingRows
-    "release|3328|4864|524288"
+    "release|4352|4864|524288"
     "release-s390x|4864|6144|2097152"
-    "debug|13056|12544|3145728"
-    "address|12288|11264|3145728"
-    "thread|10752|9728|3145728"
-    "coverage|7424|7168|2097152")
+    "debug|13056|13056|3145728"
+    "address|12288|11520|3145728"
+    "address-arm64|15360|23808|5242880"
+    "thread|10752|10496|3145728"
+    "coverage|7424|7424|2097152")
 # The flavour: an instrumented build's (address, thread, coverage) first, then an optimized single-config GCC
 # or Clang build's (release); every other is debug, a multi-config generator's included, which may build
 # unoptimized, and MSVC's, whose frames no option bounds.
@@ -79,7 +116,8 @@ endif()
 # the suffix of its flavours' rows. A build for that target takes the flavour's row with the suffix when there
 # is one; chosen by the macros, as the float control row is, so that a cross build chooses right.
 set(isolineNestingTargets
-    "__s390x__|s390x")
+    "__s390x__|s390x"
+    "__aarch64__|arm64")
 list(TRANSFORM isolineNestingRows REPLACE "\\|.*$" "" OUTPUT_VARIABLE isolineNestingFlavours)
 foreach(target IN LISTS isolineNestingTargets)
     string(REPLACE "|" ";" fields "${target}")
@@ -103,7 +141,25 @@ endforeach()
 if(NOT ISOLINE_NESTING_FLAVOUR)
     message(FATAL_ERROR "[isoline] no host-stack row for the build flavour '${isolineNestingFlavour}'")
 endif()
-message(STATUS "[isoline] host-stack row: ${ISOLINE_NESTING_FLAVOUR}")
+message(STATUS "[isoline] host-stack row: ${ISOLINE_NESTING_FLAVOUR}, ${isolineHostArchitecture}")
+# The cancellation sweeps' stride per build flavour (compiler/x86_64/CancellationSweep_test.cpp): every Nth
+# question of a phase answered Stop, and its last one always. Every question everywhere but under
+# ThreadSanitizer, whose instrumented compiles take the full sweep past its 600 s (CI 46260683013).
+# A target's own host-stack row (release-s390x) takes its flavour's stride.
+set(isolineSweepStrideRows "debug|1" "address|1" "thread|16" "coverage|1" "release|1")
+string(REGEX REPLACE "-.*$" "" isolineSweepFlavour "${isolineNestingFlavour}")
+foreach(row IN LISTS isolineSweepStrideRows)
+    string(REPLACE "|" ";" fields "${row}")
+    list(GET fields 0 flavour)
+    if(flavour STREQUAL isolineSweepFlavour)
+        list(GET fields 1 isolineSweepStride)
+    endif()
+endforeach()
+if(NOT isolineSweepStride)
+    message(FATAL_ERROR "[isoline] no cancellation-sweep stride for the build flavour '${isolineNestingFlavour}'")
+endif()
+# The small threads' stack, for the other test directories that run one (tests/spec's runner).
+set_property(GLOBAL PROPERTY ISOLINE_SMALL_STACK_BYTES ${isolineSmallStackBytes})
 configure_file(runtime/NestedInvocationBytes.hpp.in
                "${PROJECT_BINARY_DIR}/include/isoline/runtime/NestedInvocationBytes.hpp" @ONLY)
 # The optimization barrier (runtime/OptimizationBarrier.hpp): an empty GNU assembly statement on a GNU-compatible
@@ -127,12 +183,15 @@ endif()
 # and where it does not. The definitions land in the generated headers: the bulk helpers' forced inlining
 # (ISOLINE_RUNTIME_BULK, runtime/Segment.hpp) in OptimizationBarrier.hpp, an indeterminate automatic
 # (ISOLINE_INTERPRETER_INDETERMINATE, interpreter/Interpreter.cpp) and the call path's steps kept out of line
-# (ISOLINE_INTERPRETER_APART, ISOLINE_INTERPRETER_COLD) in DispatchAvailability.hpp.
+# (ISOLINE_INTERPRETER_APART, ISOLINE_INTERPRETER_COLD) in DispatchAvailability.hpp, and a runtime stub's
+# settled path kept out of its fast path's frame (ISOLINE_RUNTIME_COLD, execution/RuntimeStubs.cpp) in
+# OptimizationBarrier.hpp.
 set(isolineAttributeRows
     "gnu::always_inline|ISOLINE_HAS_ALWAYS_INLINE|isolineRuntimeBulkDefinition|ISOLINE_RUNTIME_BULK [[gnu::always_inline]] inline|ISOLINE_RUNTIME_BULK inline"
     "indeterminate|ISOLINE_HAS_INDETERMINATE|ISOLINE_INTERPRETER_INDETERMINATE_DEFINITION|ISOLINE_INTERPRETER_INDETERMINATE [[indeterminate]]|ISOLINE_INTERPRETER_INDETERMINATE"
     "gnu::noinline|ISOLINE_HAS_NOINLINE|ISOLINE_INTERPRETER_APART_DEFINITION|ISOLINE_INTERPRETER_APART [[gnu::noinline]]|ISOLINE_INTERPRETER_APART"
-    "gnu::cold|ISOLINE_HAS_COLD|ISOLINE_INTERPRETER_COLD_DEFINITION|ISOLINE_INTERPRETER_COLD [[gnu::cold, gnu::noinline]]|ISOLINE_INTERPRETER_COLD")
+    "gnu::cold|ISOLINE_HAS_COLD|ISOLINE_INTERPRETER_COLD_DEFINITION|ISOLINE_INTERPRETER_COLD [[gnu::cold, gnu::noinline]]|ISOLINE_INTERPRETER_COLD"
+    "gnu::cold|ISOLINE_HAS_COLD|ISOLINE_RUNTIME_COLD_DEFINITION|ISOLINE_RUNTIME_COLD [[gnu::cold, gnu::noinline]]|ISOLINE_RUNTIME_COLD")
 include(CheckCXXSourceCompiles)
 foreach(attributeRow IN LISTS isolineAttributeRows)
     string(REPLACE "|" ";" fields "${attributeRow}")
@@ -201,6 +260,7 @@ target_sources(isoline_core
             api/Module.hpp
             api/Store.hpp
             api/Types.hpp
+            binary/BodyUnits.hpp
             binary/BranchHints.hpp
             binary/ByteReader.hpp
             binary/ByteWriter.hpp
@@ -271,8 +331,8 @@ add_subdirectory(text)
 add_subdirectory(cli)
 
 # Module isoline: the public names of isoline_core's header set, re-exported by the generated isoline.cppm.
-# binary, runtime, validate, interpreter, reference, numerics and meta are internal: isoline::api re-exports
-# what of them is public. isoline::api::engines, the engine rows, is public.
+# binary, runtime, validate, interpreter, reference, compiler, execution, numerics and meta are internal:
+# isoline::api re-exports what of them is public. isoline::api::engines, the engine rows, is public.
 isoline_add_module(
     NAME isoline
     LIBRARY isoline_core
@@ -285,13 +345,15 @@ isoline_add_module(
     # of the operation bodies' forced inlining where the front end has it, and of the threaded dispatch's
     # function, of the indeterminate invocation, and of the call path's steps kept out of line. And
     # isoline/interpreter/Threaded.hpp's: the threaded dispatch's jump, pc pin and label mark. And
-    # isoline/runtime/Segment.hpp's: the forced inlining of the bulk helpers where the attribute exists. And
+    # isoline/runtime/Segment.hpp's: the forced inlining of the bulk helpers where the attribute exists, and
+    # beside it in isoline/runtime/OptimizationBarrier.hpp a stub's settled path kept out of line. And
     # isoline/Inline.hpp's: the forced inlining, cold and hot paths of the component call route.
     DEFINED_MACROS ISOLINE_ALWAYS_INLINE ISOLINE_COLD ISOLINE_HOT ISOLINE_DECLARATION_CONTRACTS ISOLINE_PRE ISOLINE_POST ISOLINE_INTERPRETER_MUSTTAIL
                    ISOLINE_INTERPRETER_BODY ISOLINE_INTERPRETER_THREADED_FUNCTION
                    ISOLINE_INTERPRETER_THREADED_JUMP ISOLINE_INTERPRETER_THREADED_PIN
                    ISOLINE_INTERPRETER_THREADED_MARK ISOLINE_RUNTIME_BULK
-                   ISOLINE_INTERPRETER_INDETERMINATE ISOLINE_INTERPRETER_APART ISOLINE_INTERPRETER_COLD)
+                   ISOLINE_INTERPRETER_INDETERMINATE ISOLINE_INTERPRETER_APART ISOLINE_INTERPRETER_COLD
+                   ISOLINE_RUNTIME_COLD)
 
 # The C API, a library of its own over isoline_core, with its own C++ tests (src/isoline/c/).
 if(ISOLINE_C_API)
@@ -302,14 +364,15 @@ if(ISOLINE_TESTING)
     # Every *_test.cpp under src/isoline/ is one translation unit of the single unit-test binary,
     # except in the directories whose tests link a target of their own and build their own binary
     # (meta/reflection's only where reflection is native, below).
-    # Those under a posix/ directory test what only POSIX systems have (signal dispositions), and are
-    # added on those alone, so that no test source checks for the platform.
+    # Those under a posix/ directory test what only POSIX systems have (signal dispositions), and those under a
+    # linux/ directory what only Linux has (glibc's stack query), each added on those alone, so that no test
+    # source checks for the platform.
     set(isolineSeparateTestDirectories text cli meta/reflection)
     file(GLOB_RECURSE isolineTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
     foreach(directory IN LISTS isolineSeparateTestDirectories)
         list(FILTER isolineTestSources EXCLUDE REGEX "/${directory}/[^/]*_test\\.cpp$")
     endforeach()
-    list(FILTER isolineTestSources EXCLUDE REGEX "/posix/[^/]*_test\\.cpp$")
+    list(FILTER isolineTestSources EXCLUDE REGEX "/(posix|linux)/[^/]*_test\\.cpp$")
     # The C API's C++ tests link the C library, so they are a binary of their own (src/isoline/c/).
     list(FILTER isolineTestSources EXCLUDE REGEX "^${CMAKE_CURRENT_SOURCE_DIR}/c/")
     # The component model's tests are a binary of their own (component/CMakeLists.txt), as isoline_core
@@ -320,15 +383,25 @@ if(ISOLINE_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/*/posix/*_test.cpp")
         list(APPEND isolineTestSources ${isolinePosixTestSources})
     endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        file(GLOB_RECURSE isolineLinuxTestSources CONFIGURE_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/*/linux/*_test.cpp")
+        list(APPEND isolineTestSources ${isolineLinuxTestSources})
+    endif()
     # A separate directory's posix/ tests are its own binary's too.
     foreach(directory IN LISTS isolineSeparateTestDirectories)
-        list(FILTER isolineTestSources EXCLUDE REGEX "/${directory}/posix/[^/]*_test\\.cpp$")
+        list(FILTER isolineTestSources EXCLUDE REGEX "/${directory}/(posix|linux)/[^/]*_test\\.cpp$")
     endforeach()
-    # The platform's half of runtime/testing/SmallStackThread.hpp, one row per platform.
+    # The platform's half of runtime/testing/SmallStackThread.hpp and of runtime/testing/ThreadCpuTime.hpp, one
+    # row per platform.
     if(WIN32)
-        list(APPEND isolineTestSources runtime/testing/SmallStackThreadWindows.cpp)
+        list(APPEND isolineTestSources runtime/testing/SmallStackThreadWindows.cpp
+                                       runtime/testing/ThreadCpuTimeWindows.cpp)
+        set_source_files_properties(runtime/testing/ThreadCpuTimeWindows.cpp
+            PROPERTIES COMPILE_DEFINITIONS "NOMINMAX;WIN32_LEAN_AND_MEAN")
     else()
-        list(APPEND isolineTestSources runtime/testing/SmallStackThreadPosix.cpp)
+        list(APPEND isolineTestSources runtime/testing/SmallStackThreadPosix.cpp
+                                       runtime/testing/ThreadCpuTimePosix.cpp)
     endif()
     # The compiler's half of runtime/testing/StackAddress.hpp: GCC and Clang's frame-address builtin, or MSVC's
     # (and clang-cl's) return-address intrinsic.
@@ -343,17 +416,57 @@ if(ISOLINE_TESTING)
         list(APPEND isolineTestSources runtime/testing/ContractViolationHandler.cpp)
         set_source_files_properties(runtime/testing/ContractViolationHandler.cpp PROPERTIES SKIP_LINTING ON)
     endif()
+    # The compiled-code harness (execution/testing/CompileOne.hpp) and the platform's half of the page
+    # protection the code memory tests read (execution/testing/PageProtection.hpp), one row per platform.
+    list(APPEND isolineTestSources )
+    if(ISOLINE_TARGET_WINDOWS)
+        list(APPEND isolineTestSources )
+    elseif(ISOLINE_TARGET_APPLE)
+        list(APPEND isolineTestSources )
+    else()
+        list(APPEND isolineTestSources )
+    endif()
+    # The encoding oracle's samples (compiler/x86_64/EncodingSamples.hpp): test support, built into the unit
+    # tests and tests/encoding's isoline_encoding_samples, never into the library.
+    list(APPEND isolineTestSources )
     add_executable(isoline_test ${isolineTestSources})
-    target_link_libraries(isoline_test PRIVATE isoline::core Catch2::Catch2WithMain)
+    # The text format, which the compiled-code suites build their modules from (execution/testing/CompileOne.hpp).
+    target_link_libraries(isoline_test PRIVATE isoline::core isoline::text Catch2::Catch2WithMain)
     # The stack of the tests' small threads (SmallStackBytes): the host-stack row's, above.
     target_compile_definitions(isoline_test PRIVATE ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes})
+    # A function the tests need called, never inlined (the stack painting's calibration): the attribute each
+    # compiler frontend spells it with, MSVC's (and clang-cl's) or GCC's and Clang's.
+    if(MSVC)
+        target_compile_definitions(isoline_test PRIVATE "ISOLINE_TEST_NOINLINE=__declspec(noinline)")
+    else()
+        target_compile_definitions(isoline_test PRIVATE "ISOLINE_TEST_NOINLINE=[[gnu::noinline]]")
+    endif()
     if(NOT WIN32)
         find_package(Threads REQUIRED)
         target_link_libraries(isoline_test PRIVATE Threads::Threads)
     endif()
     # The source tree, from which tests derive the paths of their data: tests/spec, and docs/embedding.md,
-    # whose generated blocks PublishedLimits_test checks against the tables.
-    target_compile_definitions(isoline_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+    # whose generated blocks PublishedLimits_test checks against the tables. The operating system the tests
+    # run on, by CMake's name for it: what HostTarget_test checks the generated host ABI, which the
+    # compiler's predefined macros chose, against.
+    # The architecture CMake found a backend's row for (empty where none, as on s390x), which HostTarget_test
+    # checks the generated HostArchitecture against; and whether the tests run under a cross build's emulator
+    # (qemu-user, wine), whose guest stack no RLIMIT_STACK sizes.
+    if(CMAKE_CROSSCOMPILING_EMULATOR)
+        set(isolineTestEmulated 1)
+    else()
+        set(isolineTestEmulated 0)
+    endif()
+    target_compile_definitions(isoline_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+                                                   ISOLINE_TEST_SYSTEM_NAME="${CMAKE_SYSTEM_NAME}"
+                                                   ISOLINE_TEST_HOST_ARCHITECTURE="${isolineHostArchitecture}"
+                                                   ISOLINE_TEST_EMULATED=${isolineTestEmulated}
+                                                   ISOLINE_CANCELLATION_SWEEP_STRIDE=${isolineSweepStride})
+    # The architectures CMake registers the compiled engine's tests for, which TargetTable_test checks against
+    # the target table.
+    list(JOIN isolineCompiledArchitectures "," isolineCompiledArchitectureList)
+    target_compile_definitions(isoline_test
+                               PRIVATE ISOLINE_TEST_COMPILED_ARCHITECTURES="${isolineCompiledArchitectureList}")
     isoline_apply_target_policy(isoline_test TEST)
     # The unit run, one test per area: an area is the part of a case's name before its first dot, and
     # isoline_test.<area> runs every case of it ("<area>.*"), so that the areas run in parallel and each has a
@@ -367,67 +480,121 @@ if(ISOLINE_TESTING)
     # broken bound fails small instead of starving a shared machine.
     set(isolineTestDefaultTimeout 120)
     set(isolineTestAreas
+        "BodyUnits"
+        "BoundsChecks|300"
         "BranchHints"
         "Bulk|interpreter"
         "ByteReader"
+        "CallingConvention"
         "Calls|300|interpreter"
         "Code|interpreter"
+        "CodeBuffer"
+        "CodeDump"
+        "CodeMap"
+        "CodeMemory"
+        "CompileCancellation"
+        "CompileConfig"
+        "CompileError"
+        "Compiler|300"
+        "ConstantDivision"
         "ConstantExpression"
-        "Contract"
+        "ContextLayout"
+        "Contract|300"
         "Contracts"
         "CountingArena"
+        "CountingSort"
+        "CpuFeatureProbe"
+        "CpuFeatures"
         "DecodeError"
         "Decoder"
+        "Disassembler"
         "Dispatch|interpreter"
+        "Dominators|300"
         "Encoder|300"
+        "EncodingSamples"
         "Engine"
         "EnumRows"
         "Exceptions|interpreter"
         "Externs"
+        "FeatureSupport"
         "Features"
         "FixedText"
         "FloatEnvironment"
+        "Function"
+        "FunctionArena"
+        "Guards"
         "HeapMemoryAllocator"
         "HostBoundary|interpreter"
         "HostCall"
         "HostFunction"
+        "HostTarget"
+        "Hostile|600"
         "Imports"
         "Instantiate"
         "Interpreter|interpreter"
         "Interrupt"
         "Interrupter"
+        "KnownStackBounds"
         "Limits"
         "LinearMemory"
+        "LinearScan|300"
+        "Linearize|300"
         "LittleEndian|interpreter"
+        "Liveness|300"
+        "LoopAssignments|300"
         "Lowering|600|interpreter"
         "LoweringRows|interpreter"
+        "MachineFunction"
+        "MachineVerifier"
         "Memory|interpreter"
         "MemoryAccess"
+        "MemoryTranslation|300"
         "Module"
         "ModuleEquality"
         "NameSection"
         "NullNormalization|interpreter"
+        "NumericEdges|600"
         "Numerics"
+        "Observer"
         "Opcode"
         "OpcodeNames"
         "OperationTable|interpreter"
+        "Optimization|300"
+        "ParallelMoves"
         "PollGate"
+        "PolledGrowth"
+        "Profiler"
         "ProvidedMemoryAllocator"
         "PublishedLimits"
         "RawValue"
         "Readme"
         "ReallocatingMemoryAllocator"
         "ReferenceInterpreter|300"
+        "Registers"
         "Relaxed"
+        "Rewrite"
+        "RuntimeStubs"
         "Segment"
+        "Selector|600"
         "Simd|300|interpreter"
         "SimdKernels"
         "SlotCodec|interpreter"
+        "SlotCopies"
+        "SmallStackThread"
+        "SpillSlots"
         "StableVector"
+        "StackBounds"
         "Store"
+        "StoreForwarding"
         "Subtyping"
         "Tables|interpreter"
+        "Target|1200"
+        "TargetDescription"
+        "TargetTable"
+        "ThreadCpuTime"
         "Threads"
+        "Trampoline"
+        "Translator|300"
         "Trap"
         "TypeCanon"
         "TypeMatching"
@@ -437,7 +604,33 @@ if(ISOLINE_TESTING)
         "Value"
         "ValueCheck"
         "ValueWords"
-        "Version")
+        "Verifier|300"
+        "Version"
+        "Views")
+    # The cases of an area that run an entry each, side by side, as the compiler's hostile cases do: a row is
+    # the area, the case's name past the area's dot, and the entry's TIMEOUT in seconds. Each runs as
+    # isoline_test.<area>.<case>; the area's own entry runs its other cases. The cancellation sweeps, one per
+    # phase, the passes' included, each compile a shape again for every question it stops at: under ASan on a
+    # loaded 32-core host the verifier's took 30 s, selection's 15 s, encoding's 200 s and allocation's 696 s,
+    # whose bound alone stays above the usual 600.
+    set(isolineTestAreaCases
+        "CompileCancellation|stopsThePassesAtEveryQuestion|600"
+        "CompileCancellation|stopsTheVerifierAtEveryQuestion|300"
+        "CompileCancellation|stopsSelectionAtEveryQuestion|300"
+        "CompileCancellation|stopsAllocationAtEveryQuestion|1200"
+        "CompileCancellation|stopsEncodingAtEveryQuestion|600")
+    foreach(row IN LISTS isolineTestAreaCases)
+        if(row MATCHES "^([A-Za-z]+)\\|([A-Za-z]+)\\|([0-9]+)$")
+            set(area "${CMAKE_MATCH_1}")
+            set(case "${CMAKE_MATCH_2}")
+            math(EXPR timeout "${CMAKE_MATCH_3} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
+        else()
+            message(FATAL_ERROR "isolineTestAreaCases: expected '<area>|<case>|<seconds>', got '${row}'")
+        endif()
+        string(APPEND isolineTestAreaApart_${area} " ~\"${area}.${case}\"")
+        add_test(NAME isoline_test.${area}.${case} COMMAND isoline_test "~[.] ~[memory] ${area}.${case}")
+        set_tests_properties(isoline_test.${area}.${case} PROPERTIES LABELS unit TIMEOUT ${timeout})
+    endforeach()
     set(isolineTestAreaNames)
     foreach(row IN LISTS isolineTestAreas)
         if(row MATCHES "^([A-Za-z]+)(\\|([0-9]+))?(\\|(interpreter))?$")
@@ -452,9 +645,9 @@ if(ISOLINE_TESTING)
         endif()
         math(EXPR timeout "${timeout} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
         list(APPEND isolineTestAreaNames "${area}")
-        # The tags first: Catch2 reads a name pattern to the end of the argument. A name pattern selects
-        # hidden cases too, which ~[.] leaves to their own tests.
-        add_test(NAME isoline_test.${area} COMMAND isoline_test "~[.] ~[memory] ${area}.*")
+        # The tags and the cases run apart first: Catch2 reads a name pattern to the end of the argument. A name
+        # pattern selects hidden cases too, which ~[.] leaves to their own tests.
+        add_test(NAME isoline_test.${area} COMMAND isoline_test "~[.] ~[memory]${isolineTestAreaApart_${area}} ${area}.*")
         set_tests_properties(isoline_test.${area} PROPERTIES LABELS "${labels}" TIMEOUT ${timeout})
     endforeach()
     # A cross build's emulator runs the binary there too; a list, passed with | between its items.
@@ -472,8 +665,20 @@ if(ISOLINE_TESTING)
     # excludes the perf label (CMakePresets.json): a plain `ctest --preset` on a loaded box, or under an
     # emulator (wine, qemu), does not run it.
     if(CMAKE_BUILD_TYPE STREQUAL "Release")
-        add_test(NAME isoline_interrupt_latency COMMAND isoline_test "[perf]")
+        add_test(NAME isoline_interrupt_latency COMMAND isoline_test "[perf]~\"Hostile.compileTimeOf16MiBModule\"")
         set_tests_properties(isoline_interrupt_latency PROPERTIES LABELS perf TIMEOUT 300)
+        # Spec §10's compile time, on the pinned 16 MiB smith module: the fixture makes it (fetching the pinned
+        # wasm-tools), so the perf run measures it rather than skipping it; the case fails when it is missing.
+        find_package(Python3 COMPONENTS Interpreter)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME compile-time-module
+                     COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/make-compile-time-module.py")
+            set_tests_properties(compile-time-module PROPERTIES LABELS perf TIMEOUT 900
+                                 FIXTURES_SETUP compileTimeModule)
+            add_test(NAME isoline_compile_time COMMAND isoline_test "Hostile.compileTimeOf16MiBModule")
+            set_tests_properties(isoline_compile_time PROPERTIES LABELS perf TIMEOUT 300
+                                 FIXTURES_REQUIRED compileTimeModule)
+        endif()
     endif()
 
     # The reflection checks (docs/language-features.md), only where reflection is native: their test,

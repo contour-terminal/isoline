@@ -63,6 +63,7 @@ using isoline::runtime::Limit;
 using isoline::runtime::LimitExceeded;
 using isoline::runtime::LinkError;
 using isoline::runtime::LinkErrorCode;
+using isoline::runtime::nullReference;
 using isoline::runtime::PollSite;
 using isoline::runtime::Ref;
 using isoline::runtime::RefKind;
@@ -136,6 +137,70 @@ class StubExecutor final: public isoline::runtime::ICodeExecutor
 
   private:
     ExecutionEngine _engine;
+};
+
+/// Records when the instantiation prepares an instance (ICodeExecutor::prepareInstance()) and what the
+/// store held of it then, and which functions it is asked to invoke, in one order.
+class PreparingExecutor final: public isoline::runtime::ICodeExecutor
+{
+  public:
+    /// What the executor was asked to do.
+    enum class Event : uint8_t
+    {
+        Prepared, ///< prepareInstance() ran.
+        Invoked,  ///< invoke() ran.
+    };
+
+    /// The store's state of the instance when prepareInstance() ran.
+    struct Preparation
+    {
+        uint32_t moduleInstance;              ///< The instance prepared.
+        std::size_t instances;                ///< How many instances the store held.
+        std::vector<FuncAddr> functions;      ///< Its functions.
+        std::size_t globals;                  ///< How many globals it had.
+        std::vector<std::vector<Ref>> tables; ///< Its tables' elements.
+    };
+
+    std::vector<Event> events;             ///< Every event, in order.
+    std::vector<Preparation> preparations; ///< Every preparation, in order.
+
+    [[nodiscard]] ExecutionEngine engine() const noexcept override { return ExecutionEngine::Reference; }
+
+    void prepareInstance(Store& store, uint32_t moduleInstance) noexcept override
+    {
+        events.push_back(Event::Prepared);
+        // An executor asked to prepare an instance the store does not hold records just that.
+        if (moduleInstance >= store.moduleInstanceCount())
+        {
+            preparations.push_back(Preparation { .moduleInstance = moduleInstance,
+                                                 .instances = store.moduleInstanceCount(),
+                                                 .functions = {},
+                                                 .globals = 0,
+                                                 .tables = {} });
+            return;
+        }
+        auto const& instance = store.moduleInstance(moduleInstance);
+        auto tables = std::vector<std::vector<Ref>> {};
+        for (auto const table: instance.tables)
+        {
+            auto const elements = store.table(table).elements();
+            tables.emplace_back(elements.begin(), elements.end());
+        }
+        preparations.push_back(Preparation { .moduleInstance = moduleInstance,
+                                             .instances = store.moduleInstanceCount(),
+                                             .functions = instance.functions,
+                                             .globals = instance.globals.size(),
+                                             .tables = std::move(tables) });
+    }
+
+    [[nodiscard]] std::expected<void, Abrupt> invoke(Store& /*store*/,
+                                                     FuncAddr /*function*/,
+                                                     std::span<Value const> const& /*args*/,
+                                                     std::span<Value> const& /*results*/) override
+    {
+        events.push_back(Event::Invoked);
+        return {};
+    }
 };
 
 /// Code of the engine it was made for, holding nothing.
@@ -261,6 +326,89 @@ TEST_CASE("Contract.Instantiate.referenceCodeIsNull", "[.contract]")
                               std::make_shared<StubCode const>(ExecutionEngine::Reference),
                               {});
     FAIL("SURVIVED: instantiate accepted code that claims the reference engine");
+}
+
+TEST_CASE("Instantiate.preparesBeforeAnyElementIsWritten")
+{
+    // The executor prepares the instance once its functions and globals exist and before any table is
+    // written: an initialized table's fill, the active segments, the start function. A segment that
+    // traps midway leaves the instance in the store, and its function in an imported table, so the
+    // instance must already be prepared when any other instance can reach that function.
+    auto const nullFunc = nullReference(FuncRef.heap);
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {})
+        .importTable("m", "t", TableType { .element = FuncRef, .limits = atLeast(2) })
+        .function(0, {}, {})
+        .function(0, {}, {})
+        .table(TableType { .element = FuncRef, .limits = atLeast(1) }, { 0xD2, 0x00 }) // ref.func 0
+        .global(GlobalType { .type = isoline::binary::I32, .mutability = Mutability::Var }, i32Const(42));
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto const imported = store.addTable(TableType { .element = FuncRef, .limits = atLeast(2) }, nullFunc);
+    REQUIRE(imported.has_value());
+    auto const imports = std::vector { ExternValue { .kind = ExternKind::Table, .address = *imported } };
+
+    SECTION("a segment that traps midway")
+    {
+        builder
+            .element({ 0x00, 0x41, 0x01, 0x0B, 0x01, 0x01 })        // t[1] = f1
+            .element({ 0x00, 0x41, 0x01, 0x0B, 0x02, 0x00, 0x00 }); // t[1..3): one slot too far
+        auto executor = PreparingExecutor {};
+        auto const result = instantiate(store, executor, moduleOf(builder, FeatureSet::wasm3()), imports);
+        CHECK(errorOf(result) == InstantiationError { Trap { TrapCode::OutOfBoundsTableAccess } });
+        REQUIRE(store.moduleInstanceCount() == 1);
+        auto const& instance = store.moduleInstance(0);
+        REQUIRE(executor.preparations.size() == 1);
+        auto const& prepared = executor.preparations.front();
+        CHECK(executor.events == std::vector { PreparingExecutor::Event::Prepared });
+        CHECK(prepared.moduleInstance == 0);
+        CHECK(prepared.instances == 1);
+        CHECK(prepared.functions == instance.functions);
+        CHECK(prepared.functions.size() == 2);
+        CHECK(prepared.globals == 1);
+        // Nothing was written when it prepared; the first segment was written after.
+        CHECK(prepared.tables
+              == std::vector { std::vector { nullFunc, nullFunc }, std::vector { nullFunc } });
+        auto const elements = store.table(*imported).elements();
+        CHECK(elements[1]
+              == Ref { .kind = RefKind::Func, .heap = FuncRef.heap, .address = instance.functions[1] });
+        CHECK(store.table(instance.tables[1]).elements()[0].kind == RefKind::Func);
+    }
+
+    SECTION("before the start function")
+    {
+        builder.start(1);
+        auto executor = PreparingExecutor {};
+        auto const result = instantiate(store, executor, moduleOf(builder, FeatureSet::wasm3()), imports);
+        REQUIRE(result.has_value());
+        CHECK(executor.events
+              == std::vector { PreparingExecutor::Event::Prepared, PreparingExecutor::Event::Invoked });
+        REQUIRE(executor.preparations.size() == 1);
+        CHECK(executor.preparations.front().moduleInstance == *result);
+    }
+
+    SECTION("not when allocation is refused before the instance exists")
+    {
+        // The embedder refuses the module's memory, which is allocated before the instance is added: no
+        // instance is added, and none is prepared.
+        builder.memory(atLeast(3));
+        auto refusing = ProvidedMemoryAllocator { 2 * PageSize, 0, grantAll };
+        auto refused = Store { StoreLimits {}, StoreServices { .allocator = refusing } };
+        auto const table = refused.addTable(TableType { .element = FuncRef, .limits = atLeast(2) }, nullFunc);
+        REQUIRE(table.has_value());
+        auto executor = PreparingExecutor {};
+        auto const result =
+            instantiate(refused,
+                        executor,
+                        moduleOf(builder, FeatureSet::wasm3()),
+                        std::vector { ExternValue { .kind = ExternKind::Table, .address = *table } });
+        CHECK(errorOf(result)
+              == InstantiationError {
+                  AllocationFailure { .kind = ExternKind::Memory, .reason = Refusal::Embedder } });
+        CHECK(refused.moduleInstanceCount() == 0);
+        CHECK(executor.preparations.empty());
+        CHECK(executor.events.empty());
+    }
 }
 
 TEST_CASE("Instantiate.unknownImport")
@@ -500,7 +648,7 @@ TEST_CASE("Instantiate.tableSegmentOutOfBounds")
     auto executor = StubExecutor {};
     auto const result = instantiate(store, executor, moduleOf(builder), {});
     CHECK(errorOf(result) == InstantiationError { Trap { TrapCode::OutOfBoundsTableAccess } });
-    auto const& elements = store.table(0).elements;
+    auto const elements = store.table(0).elements();
     REQUIRE(elements.size() == 2);
     CHECK(elements[0].kind == RefKind::Null);
     CHECK(elements[1] == Ref { .kind = RefKind::Func, .heap = FuncRef.heap, .address = 0 });
@@ -535,7 +683,7 @@ TEST_CASE("Instantiate.segmentsDropped")
     REQUIRE(instance.data[1].has_value());
     CHECK(instance.data[1]->size() == 2);
     CHECK(store.memory(instance.memories[0]).bytes()[3] == std::byte { 0x11 });
-    CHECK(store.table(instance.tables[0]).elements[0].kind == RefKind::Func);
+    CHECK(store.table(instance.tables[0]).elements()[0].kind == RefKind::Func);
 }
 
 TEST_CASE("Instantiate.globalsAndStart")
@@ -668,7 +816,7 @@ TEST_CASE("Instantiate.tableGrow")
     auto const init = Ref { .kind = RefKind::Func, .heap = FuncRef.heap, .address = 7 };
     CHECK(store.growTable(*table, 3, init) == std::unexpected { Refusal::TypeMaximum });
     CHECK(store.growTable(*table, 2, init) == 1U);
-    auto const& elements = store.table(*table).elements;
+    auto const elements = store.table(*table).elements();
     REQUIRE(elements.size() == 3);
     CHECK(elements[0].kind == RefKind::Null);
     CHECK(elements[2] == init);
@@ -1049,7 +1197,7 @@ TEST_CASE("Instantiate.tableInitializer")
     auto const address = instantiate(store, interpreter, moduleOf(builder, FeatureSet::wasm3()), {});
     REQUIRE(address.has_value());
     auto const& instance = store.moduleInstance(*address);
-    auto const& elements = store.table(instance.tables.at(0)).elements;
+    auto const elements = store.table(instance.tables.at(0)).elements();
     REQUIRE(elements.size() == 3);
     for (auto const& element: elements)
     {

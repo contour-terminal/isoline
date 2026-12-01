@@ -3,6 +3,8 @@
 
 #include <core/Assert.hpp>
 
+#include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -11,6 +13,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -46,6 +49,95 @@ using TypeId = uint32_t;
 
 class IHostFunction; // HostFunction.hpp
 class Store;
+
+/// A memory's bytes as generated code reads them: where they start and how many there are. Laid out
+/// for generated code, which loads both fields at fixed offsets. Each memory instance keeps its own at a
+/// stable address (MemoryInstance::view()), which Store::growMemory() updates in the same step that moves
+/// Store::memoryGeneration(): while the generation is unchanged, so is every view, so a reader that
+/// copied one may keep the copy until the generation moves.
+struct MemoryView
+{
+    std::byte* base = nullptr; ///< The first byte.
+    uint64_t bytes = 0;        ///< How many bytes there are: a whole number of pages.
+};
+static_assert(std::is_standard_layout_v<MemoryView> && std::is_trivially_copyable_v<MemoryView>);
+static_assert(offsetof(MemoryView, base) == 0);
+static_assert(offsetof(MemoryView, bytes) == sizeof(std::byte*));
+static_assert(sizeof(MemoryView) == sizeof(std::byte*) + sizeof(uint64_t));
+
+/// A table's slots as generated code reads them: where they start and how many there are. Laid out
+/// for generated code, which loads both fields at fixed offsets. Each table instance keeps its own at a
+/// stable address (TableInstance::view()), which Store::growTable(), the only change to either field,
+/// updates; no generation counts it, so a reader re-reads it after anything that may grow a table.
+struct TableView
+{
+    Ref* data = nullptr; ///< The first slot.
+    uint64_t size = 0;   ///< How many slots there are.
+};
+static_assert(std::is_standard_layout_v<TableView> && std::is_trivially_copyable_v<TableView>);
+static_assert(offsetof(TableView, data) == 0);
+static_assert(offsetof(TableView, size) == sizeof(Ref*));
+static_assert(sizeof(TableView) == sizeof(Ref*) + sizeof(uint64_t));
+
+/// A function's dispatch row: what a call through a function address reaches. The store adds one row
+/// with every function (Store::addHostFunction(), Store::addModuleFunction()) and writes its typeId;
+/// the executor that runs the function's instance writes code and context (Store::bindDispatch()) when
+/// it prepares the instance (ICodeExecutor::prepareInstance()). Laid out for generated code, which
+/// loads every field at a fixed offset.
+struct FunctionDispatch
+{
+    /// The function's entry, the executor's to define; null for a host function, whose calls take the
+    /// host-call path, and for a function no executor bound.
+    void const* code = nullptr;
+    /// What the code runs against, the executor's to define (its instance context); null when unbound.
+    void const* context = nullptr;
+    TypeId typeId = 0; ///< The function's type, which call_indirect compares.
+};
+static_assert(std::is_standard_layout_v<FunctionDispatch> && std::is_trivially_copyable_v<FunctionDispatch>);
+static_assert(offsetof(FunctionDispatch, code) == 0);
+static_assert(offsetof(FunctionDispatch, context) == sizeof(void const*));
+static_assert(offsetof(FunctionDispatch, typeId) == 2 * sizeof(void const*));
+// A row is three pointers wide, typeId padded to the pointer alignment: generated code strides by it.
+static_assert(sizeof(FunctionDispatch) == 3 * sizeof(void const*));
+
+/// How many dispatch rows a chunk holds: rows live in chunks of this many, so that adding functions
+/// never moves a row. Function address a is row a % DispatchChunkRows of chunk a / DispatchChunkRows.
+inline constexpr auto DispatchChunkRows = uint32_t { 4'096 };
+// Generated code splits a function address into chunk and row by a shift and a mask.
+static_assert(std::has_single_bit(DispatchChunkRows));
+
+/// Every function's dispatch row (FunctionDispatch), by function address, as generated code reads
+/// them: through the chunk of a row, then the row in it. The store keeps it at a fixed address
+/// (Store::dispatchView()); adding a function may reallocate chunks, the array of chunk pointers, so
+/// generated code reloads it after every call into the runtime.
+struct DispatchView
+{
+    FunctionDispatch* const* chunks = nullptr; ///< The chunks, each DispatchChunkRows rows.
+    uint32_t rows = 0;                         ///< How many rows exist: every FuncAddr below it.
+};
+static_assert(std::is_standard_layout_v<DispatchView> && std::is_trivially_copyable_v<DispatchView>);
+static_assert(offsetof(DispatchView, chunks) == 0);
+static_assert(offsetof(DispatchView, rows) == sizeof(FunctionDispatch* const*));
+// rows is padded to the pointer alignment.
+static_assert(sizeof(DispatchView) == 2 * sizeof(void const*));
+
+/// Whether a store keeps a dispatch row per function (DispatchView): what only an executor whose code
+/// calls through the rows needs, so that every other store spends nothing on them.
+enum class DispatchRows : uint8_t
+{
+    Omitted, ///< No rows: the view stays empty and nothing may bind one (Store::bindDispatch()).
+    Kept,    ///< A row per function, in chunks of DispatchChunkRows allocated as functions are added.
+};
+
+/// Who holds a store's execution budget: the steps and stack values left (PollGate::lend()).
+enum class BudgetState : uint8_t
+{
+    /// The store's own counts are current: Store::poll(), chargeFrame() and releaseFrame() may run.
+    Settled,
+    /// Lent to an executor, which counts both down itself until it settles (PollGate::settle()); the
+    /// store's counts are stale, so nothing may poll or charge through it.
+    Lent,
+};
 class ExceptionRootsRegistration;
 
 /// The exception @p value refers to.
@@ -102,11 +194,49 @@ struct FunctionInstance
     [[nodiscard]] bool isHost() const noexcept { return host != nullptr; }
 };
 
-/// A table instance.
-struct TableInstance
+/// A table instance: its type, and its slots.
+///
+/// The slots are private, so that only the store, which charges growth against its budget, changes how
+/// many there are; it keeps view() current with every change (Store::growTable()).
+class TableInstance
 {
-    binary::TableType type;    ///< Its type as allocated; its current size is elements.size().
-    std::vector<Ref> elements; ///< Its slots.
+  public:
+    /// @param type Its type as allocated.
+    /// @param elements Its slots.
+    TableInstance(binary::TableType type, std::vector<Ref> elements) noexcept;
+
+    /// A move keeps the slots' storage, so the view moves with them; the moved-from table is left with
+    /// no slots and a view of none. Unlike MemoryInstance, whose storage is behind a pointer, the moves
+    /// are written out, so that neither side's view is a copy of the other's.
+    TableInstance(TableInstance&& other) noexcept;
+    /// @copydoc TableInstance(TableInstance&&)
+    TableInstance& operator=(TableInstance&& other) noexcept;
+    TableInstance(TableInstance const&) = delete;
+    TableInstance& operator=(TableInstance const&) = delete;
+    ~TableInstance() = default;
+
+    binary::TableType type; ///< Its type as allocated; its current size is elements().size().
+
+    /// Its slots, which a guest or the embedder may write but never resize.
+    /// @return The slots; valid until the next growTable() of the table.
+    [[nodiscard]] std::span<Ref> elements() noexcept { return _elements; }
+
+    /// @copydoc elements()
+    [[nodiscard]] std::span<Ref const> elements() const noexcept { return _elements; }
+
+    /// Its slots as generated code reads them, at an address stable for the table's lifetime: always
+    /// elements()'s data and size, since growTable() updates it whenever they change.
+    /// @return The view.
+    [[nodiscard]] TableView const& view() const noexcept { return _view; }
+
+  private:
+    friend class Store;
+
+    /// Makes the view what the slots are now.
+    void refreshView() noexcept;
+
+    std::vector<Ref> _elements; ///< Its slots.
+    TableView _view;            ///< The slots' data and size (view()).
 };
 
 /// A memory instance: its type, and its storage from the store's IMemoryAllocator.
@@ -118,6 +248,10 @@ class MemoryInstance
   public:
     /// @param type Its type as allocated.
     /// @param memory Its storage (checked: not null).
+    ///
+    /// Unlike TableInstance, it keeps the implicit moves: the storage sits behind a pointer that a move
+    /// hands over, so the view copied with it stays the moved-to instance's. The moved-from instance
+    /// holds no storage and a stale view: it may only be destroyed or assigned to.
     MemoryInstance(binary::MemoryType type, std::unique_ptr<ILinearMemory> memory);
 
     binary::MemoryType type; ///< Its type as allocated; its size is bytes().size() / pageSize(type).
@@ -136,24 +270,28 @@ class MemoryInstance
     /// @return The storage.
     [[nodiscard]] ILinearMemory const& storage() const noexcept { return *_memory; }
 
+    /// Its bytes as generated code reads them, at an address stable for the memory's lifetime: always
+    /// bytes()'s data and size, since a grow, the only change to either (ILinearMemory::grow()),
+    /// updates it. While Store::memoryGeneration() is unchanged, so is every memory's view.
+    /// @return The view.
+    [[nodiscard]] MemoryView const& view() const noexcept { return _view; }
+
   private:
     friend class Store;
 
     /// Grows the storage to @p newBytes, zeroed, asking it for the tail the new size needs
-    /// (ILinearMemory::grow(), GrowRequest): only the store, which charges the growth against its budget,
-    /// grows a memory. A storage that cannot keep that tail refuses with Guard; one that grew without it
-    /// anyway (keepsItsTail()) lied, breaking ILinearMemory's contract, which is checked: a refusal could not
-    /// undo the grow it already made.
+    /// (ILinearMemory::grow(), GrowRequest), and updates the view: only the store, which charges the growth
+    /// against its budget, grows a memory. A storage that cannot keep that tail refuses with Guard.
+    /// Preconditions (checked), the storage's contract: a grow it grants leaves exactly @p newBytes and the
+    /// tail (keepsItsTail()), one it refuses leaves the bytes where and as large as they were (where only if
+    /// there are any: an empty view views nothing), so that the view and the store's generation stay true; a
+    /// refusal could not undo a grow already made.
     /// @param newBytes The new size in bytes.
     /// @return Nothing, or the storage's refusal.
-    [[nodiscard]] std::expected<void, Refusal> grow(uint64_t newBytes) noexcept
-    {
-        return _memory->grow(GrowRequest { .newBytes = newBytes }).transform([this] {
-            Require(keepsItsTail(*_memory));
-        });
-    }
+    [[nodiscard]] std::expected<void, Refusal> grow(uint64_t newBytes) noexcept;
 
     std::unique_ptr<ILinearMemory> _memory;
+    MemoryView _view; ///< The bytes' data and size (view()).
 };
 
 /// A global instance: its type and its raw cell, the value's two words (RawValue), which every engine
@@ -250,6 +388,10 @@ struct StoreServices
     /// How the invocations' floating-point scopes read and set the rounding mode: the C library's,
     /// unless a test stands in another (FloatEnvironmentScope). Referenced, so it must outlive the store.
     IRoundingMode* roundingMode = &libraryRoundingMode();
+
+    /// Whether the store keeps dispatch rows (Store::dispatchView()): Kept for an executor whose code
+    /// calls through them; omitted otherwise, so that the interpreters' stores allocate none.
+    DispatchRows dispatchRows = DispatchRows::Omitted;
 };
 
 /// The store: every function, table, memory, global and module instance, addressed by index.
@@ -443,12 +585,15 @@ class Store
 
     /// Charges a frame's static stack cost (StoreLimits::maxStackValues): what an executor does at
     /// every callee entry. The charged sum is the store's, so it spans the invocations host
-    /// functions nest: re-entry cannot multiply the cap.
+    /// functions nest: re-entry cannot multiply the cap. Precondition (checked): the budget is
+    /// Settled (budgetState()).
     /// @param cost The frame's cost in stack values.
     /// @return Nothing, the cost charged; or Trap{CallStackExhausted}, nothing charged, when it
     ///         would exceed maxStackValues.
     [[nodiscard]] std::expected<void, Trap> chargeFrame(uint64_t cost) noexcept
     {
+        requireUnobserved();
+        Require(_budgetState == BudgetState::Settled);
         if (cost > _limits.maxStackValues - _chargedStackValues)
             return trap(TrapCode::CallStackExhausted);
         _chargedStackValues += cost;
@@ -456,10 +601,13 @@ class Store
     }
 
     /// Gives a frame's charge back (chargeFrame()): what an executor does at every frame's end,
-    /// however it ends. Precondition (checked): @p cost is at most what is charged.
+    /// however it ends. Precondition (checked): the budget is Settled (budgetState()), and @p cost is
+    /// at most what is charged.
     /// @param cost The cost chargeFrame() charged for the frame.
     void releaseFrame(uint64_t cost) noexcept
     {
+        requireUnobserved();
+        Require(_budgetState == BudgetState::Settled);
         Require(cost <= _chargedStackValues);
         _chargedStackValues -= cost;
     }
@@ -467,6 +615,33 @@ class Store
     /// The static stack costs of the frames in progress, over every invocation (chargeFrame()).
     /// @return Their sum; 0 when no frame is in progress.
     [[nodiscard]] uint64_t chargedStackValues() const noexcept { return _chargedStackValues; }
+
+    /// Who holds the execution budget: the store, or an executor it is lent to (PollGate::lend()).
+    /// @return Settled unless a lease is outstanding.
+    [[nodiscard]] BudgetState budgetState() const noexcept { return _budgetState; }
+
+    /// Every function's dispatch row, at an address that stays fixed as long as the store: what
+    /// generated code reads to call through a function address.
+    /// @return The view; its rows are functionCount() when the store keeps them
+    ///         (StoreServices::dispatchRows), and none otherwise.
+    [[nodiscard]] DispatchView const& dispatchView() const noexcept { return _dispatchView; }
+
+    /// Binds a module function's dispatch row to its executor's code and context: what an executor
+    /// does for its instance's functions when it prepares the instance
+    /// (ICodeExecutor::prepareInstance()). The row's typeId stays as the store wrote it.
+    ///
+    /// Precondition (checked): the store keeps dispatch rows (StoreServices::dispatchRows); @p address
+    /// is a function of the store, and a module function: a host function's row keeps null code, which
+    /// generated code takes for the host-call path; and @p moduleInstance defines it, so that an
+    /// instance's executor binds its own functions only, never those it imports with its own context.
+    /// @param address The function's address.
+    /// @param moduleInstance The instance being prepared, which must define the function.
+    /// @param code Its entry, as its executor defines it.
+    /// @param context What its code runs against, as its executor defines it.
+    void bindDispatch(FuncAddr address,
+                      uint32_t moduleInstance,
+                      void const* code,
+                      void const* context) noexcept;
 
     /// How many invocations are in progress (InvocationScope): the outermost and those nested in it.
     /// @return Their count; 0 when none is.
@@ -494,15 +669,24 @@ class Store
     /// Polls: what an executor calls at every PollSite. It notifies the poll observer, checks the
     /// interrupt, then charges what the site's PollSiteTable row charges against
     /// StoreLimits::maxSteps (stepsCharged(), of no work for a StepCharge::PerGranule row): at one
-    /// poll, Interrupted beats StepLimitExceeded.
+    /// poll, Interrupted beats StepLimitExceeded. Precondition (checked): the budget is Settled
+    /// (budgetState()).
     /// @param site Where execution polls.
     /// @return Nothing to go on; Trap{Interrupted} once the store was interrupted; or
     ///         Trap{StepLimitExceeded}, no step charged, when the outermost invocation took
     ///         maxSteps steps already.
     [[nodiscard]] std::expected<void, Trap> poll(PollSite site) noexcept
     {
+        requireUnobserved();
+        Require(_budgetState == BudgetState::Settled);
         if (_pollObserver != nullptr)
+        {
+            // The observer must not change the store (IPollObserver), which every changing entry point
+            // checks while this is Observing.
+            _pollObservation = PollObservation::Observing;
             _pollObserver->onPoll(site);
+            _pollObservation = PollObservation::Idle;
+        }
         if (_interrupt->state() == InterruptState::Interrupted)
             return trap(TrapCode::Interrupted);
         if (PollSiteTable[static_cast<std::size_t>(site)].charge == StepCharge::None)
@@ -516,7 +700,8 @@ class Store
     /// Polls at @p site after @p bytes of the host's own work: poll(), charging stepsCharged() of the
     /// site's row for @p bytes, whole or not at all. What the embedder's bulk work polls by
     /// (PollSite::HostBulk). Precondition (checked): an invocation is in progress or held
-    /// (InvocationScope, SharedInvocationScope), whose budget the steps are charged to.
+    /// (InvocationScope, SharedInvocationScope), whose budget the steps are charged to, and the budget is
+    /// Settled (budgetState()).
     /// @param site Where the host polls.
     /// @param bytes The bytes of work done since its last poll.
     /// @return Nothing to go on; Trap{Interrupted} once the store was interrupted; or
@@ -737,6 +922,10 @@ class Store
     ///         HostMemory, as growMemory()'s. The first refusal is recorded in growthRecord().table.
     [[nodiscard]] std::expected<uint64_t, Refusal> growTable(TableAddr address, uint64_t delta, Ref init);
 
+    /// Requires that no poll observer is running: what every entry point of ObserverRefusedEntryPoints
+    /// checks first (IPollObserver's contract). Public so that api::Store's writers check it too.
+    void requireUnobserved() const noexcept { Require(_pollObservation == PollObservation::Idle); }
+
   private:
     friend class RefusalScope;
     friend class HostCallScope;
@@ -759,6 +948,10 @@ class Store
         No,  ///< Every outermost call or instantiation starts a fresh budget.
         Yes, ///< The outermost calls and instantiations share the held budget.
     };
+
+    /// Adds @p function and its dispatch row, whose typeId it writes.
+    /// @return Its address.
+    [[nodiscard]] FuncAddr addFunction(FunctionInstance function);
 
     /// What an exception arena slot holds.
     enum class ExceptionSlot : uint8_t
@@ -805,7 +998,16 @@ class Store
     std::optional<uint32_t> _heldDepth; ///< The depth of the innermost held record, if any.
     StepsHeld _stepsHeld = StepsHeld::No; ///< Whether the step budget is held across outermost calls.
     uint64_t _chargedStackValues = 0;     ///< The static costs of the frames in progress.
+    BudgetState _budgetState = BudgetState::Settled; ///< Who holds the steps and stack values left.
+    /// Whether the poll observer is running, which no entry point that changes the store tolerates.
+    PollObservation _pollObservation = PollObservation::Idle;
+    DispatchRows _dispatchRows; ///< Whether the dispatch rows are kept.
     StableVector<FunctionInstance> _functions;
+    /// The dispatch rows' chunks, DispatchChunkRows rows each, owned; rows never move.
+    std::vector<std::unique_ptr<std::array<FunctionDispatch, DispatchChunkRows>>> _dispatchChunks;
+    /// The chunks' first rows, in chunk order: what _dispatchView.chunks points at.
+    std::vector<FunctionDispatch*> _dispatchChunkRows;
+    DispatchView _dispatchView; ///< The rows as generated code reads them, at a fixed address.
     StableVector<TableInstance> _tables;
     StableVector<MemoryInstance> _memories;
     StableVector<GlobalInstance> _globals;
@@ -913,8 +1115,14 @@ class InvocationScope
     /// @param store The store; must outlive the scope.
     explicit InvocationScope(Store& store) noexcept;
 
-    /// Ends the invocation.
-    ~InvocationScope() { --_store->_invocationDepth; }
+    /// Ends the invocation. Precondition (checked): the store's budget is Settled (Store::budgetState()): an
+    /// executor that lent it settles it on every way out, a trap exit included, so a trap exit that skipped
+    /// the settle aborts here, at the boundary, not at a later poll against stale counts.
+    ~InvocationScope()
+    {
+        Require(_store->_budgetState == BudgetState::Settled);
+        --_store->_invocationDepth;
+    }
 
     InvocationScope(InvocationScope const&) = delete;
     InvocationScope(InvocationScope&&) = delete;
