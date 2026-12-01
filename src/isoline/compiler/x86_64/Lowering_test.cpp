@@ -305,13 +305,13 @@ TEST_CASE("Lowering.pollCountsDownWithoutWrapping")
     CHECK(findRun(inBody, Names { "Add64MI8", "Sub64RI", "MovapsMR" }).has_value());
     // The slow path undoes an exhausted countdown's borrow (the interrupt's entry is past it), stores the
     // countdown, keeps what the host call clobbers but the poll's scratch (System
-    // V: seven General registers, all sixteen Float ones, those whole), calls PollSlow, leaves on a failed
+    // V: eight General registers, all sixteen Float ones, those whole), calls PollSlow, leaves on a failed
     // status, restores them and only then reloads the countdown, which may be one of them.
     auto memory = std::pmr::monotonic_buffer_resource {};
     auto const kept = x64::pollKeptRegisters(systemV(), memory);
     auto const floats = static_cast<std::size_t>(std::ranges::count(
         kept, isoline::compiler::machine::RegisterClass::Float, &PhysicalRegister::registerClass));
-    REQUIRE(kept.size() == 7 + 16);
+    REQUIRE(kept.size() == 8 + 16);
     REQUIRE(floats == 16);
     auto slow = Names { "Add64RI8", "Mov64MR", "Sub64RI" };
     slow.insert(slow.end(), floats, "MovapsMR");
@@ -450,6 +450,52 @@ TEST_CASE("Lowering.innerLoopsLeaveTheValuesTheyDoNotTouchInTheirSlots")
     auto slotMoves = std::size_t { 0 };
     for (auto const index: std::views::iota(*header, latch + 1))
         for (auto const instruction: function.instructions(BlockId { index }))
+            for (auto const& move: function.movesBefore(instruction))
+                if (move.from.kind == isoline::compiler::machine::LocationKind::Slot
+                    || move.to.kind == isoline::compiler::machine::LocationKind::Slot)
+                    ++slotMoves;
+    CHECK(slotMoves == 0);
+}
+
+TEST_CASE("Lowering.aPollTakesOneRegisterFromItsLoop")
+{
+    // A poll's fast path needs one scratch register, for the interrupt flag's pointer (PollScratch): a loop
+    // keeps every other allocatable register across it. Nine i64 values rotated into each other every
+    // iteration, the loop's counter and the step countdown are eleven of the twelve, all live at the poll;
+    // none is moved through a slot in the loop. (A poll that also clobbered rcx put one of them in a slot at
+    // each back edge, and the ChaCha-style rounds of seqhash and xchacha20 shuffled theirs there.)
+    using namespace isoline::binary::testing;
+    constexpr auto Values = uint32_t { 9 };
+    constexpr auto First = uint32_t { 3 }; // past the three i32 parameters
+    static_assert(Values + 2 + 1 == x64::AllocatableGeneral.size());
+    auto rotation = Bytes {};
+    for (auto const index: std::views::iota(uint32_t { 0 }, Values))
+        rotation = code({ rotation,
+                          localGet(First + index),
+                          localGet(First + ((index + 1) % Values)),
+                          { 0x7C }, // i64.add
+                          localSet(First + index) });
+    auto sum = code({ localGet(First) });
+    for (auto const index: std::views::iota(uint32_t { 1 }, Values))
+        sum = code({ sum, localGet(First + index), { 0x7C } });
+    auto const body = code({ loop(code({ rotation,
+                                         localGet(0),
+                                         i32Const(1),
+                                         { 0x6B }, // i32.sub
+                                         localSet(0),
+                                         localGet(0),
+                                         brIf(0) })),
+                             i32Const(0),
+                             sum,
+                             memoryAccess(0x37, 3, 0) });
+    auto const selected =
+        allocatedOf(moduleOf(body, 1, std::vector<isoline::binary::ValueType>(Values, isoline::binary::I64)));
+    auto const& function = *selected->function;
+    auto const loopBlocks = loopBlocksOf(function);
+    REQUIRE(loopBlocks.size() >= 2);
+    auto slotMoves = std::size_t { 0 };
+    for (auto const block: loopBlocks)
+        for (auto const instruction: function.instructions(block))
             for (auto const& move: function.movesBefore(instruction))
                 if (move.from.kind == isoline::compiler::machine::LocationKind::Slot
                     || move.to.kind == isoline::compiler::machine::LocationKind::Slot)

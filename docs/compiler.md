@@ -84,7 +84,7 @@ A poll is `mov rax,[r15+InterruptFlag]; cmp byte [rax],0; jne slow`, then the st
 register, decremented and tested at once (`sub` borrows to the slow path, which undoes the borrow before it
 stores the countdown, so no reader sees it wrap). The flag's load is only a hint: acting on an interrupt goes
 through `PollSlow` → `Store::poll`, which reads the interrupter's state with acquire ordering, so the argument
-holds on every target. The slow path keeps every register the host call clobbers but `PollScratch`
+holds on every target. The slow path keeps every register the host call clobbers but `PollScratch` (rax)
 (`pollKeptRegisters()`), on the stack below the frame.
 
 ## The execution budget and per-invocation state

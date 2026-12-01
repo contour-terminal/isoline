@@ -235,10 +235,9 @@ TEST_CASE("Registers.callersSaveExactlyWhatTheirConventionClobbers")
                                                    physical(Gpr::R11) };
     std::ranges::copy(xmm(6), std::back_inserter(windows));
     CHECK(clobbersOf(Convention::Windows64) == windows);
-    // A poll clobbers its fast path's scratch registers alone, whatever the host: its slow path keeps the
-    // rest.
-    CHECK(clobbersOf(Convention::Safepoint)
-          == std::vector<PhysicalRegister> { physical(Gpr::Rax), physical(Gpr::Rcx) });
+    // A poll clobbers its fast path's scratch register alone, the interrupt flag's pointer, whatever the
+    // host: its slow path keeps the rest.
+    CHECK(clobbersOf(Convention::Safepoint) == std::vector<PhysicalRegister> { physical(Gpr::Rax) });
 }
 
 TEST_CASE("Contract.Registers.registerRowOfARegister", "[.contract]")

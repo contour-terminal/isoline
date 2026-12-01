@@ -2019,8 +2019,8 @@ void leaveFrame(FunctionEmitter& emitter)
 
 void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<PhysicalRegister> steps)
 {
-    // rax and rcx are what a poll clobbers (PollScratch, the Safepoint convention), so the fast path may use
-    // them; its slow path keeps every other register the host call clobbers.
+    // rax is what a poll clobbers (PollScratch, the Safepoint convention), so the fast path may use it; its
+    // slow path keeps every other register the host call clobbers.
     auto& assembler = emitter.assembler();
     auto const slow = assembler.label();
     auto const resume = assembler.label();
