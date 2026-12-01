@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -99,6 +100,39 @@ StepCounts storedIn(std::size_t bytes, std::size_t count)
     auto counts = StepCounts {};
     counts.stores.at(std::countr_zero(bytes)) = count;
     return counts;
+}
+
+/// A test double of the relaxed steps of a host whose byte order is not this host's: an access of more than
+/// one byte reads and writes its bytes in the other order, as such a host's aligned load and store see the
+/// little-endian bytes of linear memory. With it, the primitives' path for the other byte order runs on every
+/// host (big-endian on a little-endian one, and the converse on s390x).
+struct OtherHostOrderSteps
+{
+    template <AtomicWidth T>
+    [[nodiscard]] T load(std::byte const* address) const noexcept
+    {
+        return std::byteswap(RelaxedSharedSteps {}.load<T>(address));
+    }
+
+    template <AtomicWidth T>
+    void store(std::byte* address, std::type_identity_t<T> value) const noexcept
+    {
+        RelaxedSharedSteps {}.store<T>(address, std::byteswap(value));
+    }
+};
+
+/// The other byte order than this host's.
+constexpr auto OtherHostOrder =
+    std::endian::native == std::endian::little ? std::endian::big : std::endian::little;
+
+/// The little-endian value of the @p T at @p address, composed byte by byte.
+template <AtomicWidth T>
+T littleEndianAt(std::byte const* address) noexcept
+{
+    auto value = T {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, sizeof(T)))
+        value |= static_cast<T>(T { std::to_integer<uint8_t>(address[index]) } << (8U * index));
+    return value;
 }
 
 } // namespace
@@ -297,6 +331,48 @@ TEST_CASE("SharedBulk.vectorAccessSplitsByAlignment", "[atomics]")
     lane(std::type_identity<uint16_t> {});
     lane(std::type_identity<uint32_t> {});
     lane(std::type_identity<uint64_t> {});
+}
+
+TEST_CASE("SharedBulk.plainAndVectorAccessAreLittleEndianOnEveryHost", "[atomics]")
+{
+    // A plain access and a v128 read and write linear memory's little-endian bytes on a host of either byte
+    // order: the host's own through RelaxedSharedSteps, the other simulated through OtherHostOrderSteps, at
+    // aligned addresses (one access, swapped by the primitive) and unaligned ones (composed byte by byte).
+    auto const plain = [&]<AtomicWidth T>(std::type_identity<T>) {
+        for (auto const offset: { std::size_t { 0 }, sizeof(T), std::size_t { 1 }, sizeof(T) + 1 })
+        {
+            INFO(std::format("{} bytes at offset {}", sizeof(T), offset));
+            auto buffer = Buffer {};
+            auto* const address = buffer.bytes.data() + offset;
+            auto const expected = littleEndianAt<T>(address);
+            CHECK(sharedPlainLoad<T, OtherHostOrder>(address, OtherHostOrderSteps {}) == expected);
+            CHECK(sharedPlainLoad<T, std::endian::native>(address, RelaxedSharedSteps {}) == expected);
+
+            auto const value = static_cast<T>(0x8877'6655'4433'2211);
+            sharedPlainStore<T, OtherHostOrder>(address, value, OtherHostOrderSteps {});
+            CHECK(littleEndianAt<T>(address) == value);
+            sharedPlainStore<T, std::endian::native>(address, static_cast<T>(~value), RelaxedSharedSteps {});
+            CHECK(littleEndianAt<T>(address) == static_cast<T>(~value));
+        }
+    };
+    plain(std::type_identity<uint8_t> {});
+    plain(std::type_identity<uint16_t> {});
+    plain(std::type_identity<uint32_t> {});
+    plain(std::type_identity<uint64_t> {});
+
+    for (auto const offset: { 0, 8, 1, 13 })
+    {
+        INFO(std::format("v128 at offset {}", offset));
+        auto buffer = Buffer {};
+        auto* const address = buffer.bytes.data() + offset;
+        auto const bytes = std::span<std::byte const, 16> { address, 16 };
+        CHECK(sharedVectorLoadWith<OtherHostOrder>(address, OtherHostOrderSteps {}) == v128FromBytes(bytes));
+
+        auto const vector = V128 { .lanes = { 0x0706'0504'0302'0100, 0x0F0E'0D0C'0B0A'0908 } };
+        sharedVectorStoreWith<OtherHostOrder>(address, vector, OtherHostOrderSteps {});
+        for (auto const index: std::views::iota(std::size_t { 0 }, std::size_t { 16 }))
+            CHECK(address[index] == static_cast<std::byte>(index));
+    }
 }
 
 TEST_CASE("SharedBulk.asmKernelMatchesRelaxedCopy", "[atomics]")
