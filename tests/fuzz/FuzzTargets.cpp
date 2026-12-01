@@ -216,13 +216,28 @@ std::expected<LoadVerdict, std::string> runText(std::span<std::byte const> bytes
     return runLoad(*compiled, LoadCompileBudget);
 }
 
-bool isCompileFinding(CompileSource source, compiler::CompileError const& error) noexcept
+bool isCompileFinding(CompileSource source,
+                      compiler::CompileError const& error,
+                      uint64_t artifactBound) noexcept
 {
     if (source == CompileSource::Generated)
         return true;
     if (error.code == compiler::CompileErrorCode::UnsupportedFeature)
         return differential::refusalOf(error) != differential::LoweringRefusal::DeferredFeature;
+    if (error.code == compiler::CompileErrorCode::ArtifactTooLarge)
+        return error.limit != artifactBound || error.requested <= artifactBound;
     return std::ranges::find(RawCompileFindings, error.code) != RawCompileFindings.end();
+}
+
+uint64_t artifactBoundOf(validate::ValidatedModule const& module,
+                         compiler::CompileConfig const& config,
+                         compiler::CompileError const& error) noexcept
+{
+    if (!error.function || *error.function >= module.module().code.size())
+        return compiler::MaxModuleCodeBytes;
+    return compiler::artifactCapOf(config.limits,
+                                   config.target.architecture,
+                                   compiler::artifactShapeOf(module.module(), *error.function));
 }
 
 CompileInput splitCompileInput(std::span<std::byte const> input) noexcept
@@ -273,13 +288,13 @@ std::expected<CompileVerdict, std::string> runCompile(std::span<std::byte const>
         return std::unexpected { std::string { "the x86-64 target refused its description" } };
     auto arena = runtime::CountingArena { CompileFuzzBudget, *std::pmr::new_delete_resource() };
     auto const cancellation = compiler::CompileCancellation {};
-    auto const compiler = compiler::Compiler {
-        compiler::CompileConfig { (*target)->description(), request.mode }, **target, arena, cancellation
-    };
+    auto const config = compiler::CompileConfig { (*target)->description(), request.mode };
+    auto const compiler = compiler::Compiler { config, **target, arena, cancellation };
     auto const compiled = compiler.compile(**loaded);
     if (compiled)
         return CompileVerdict::Compiled;
-    if (isCompileFinding(request.source, compiled.error()))
+    if (isCompileFinding(
+            request.source, compiled.error(), artifactBoundOf(**loaded, config, compiled.error())))
         return std::unexpected { std::format("the compiler refused a {} module: {}",
                                              request.source == CompileSource::Generated ? "generated" : "raw",
                                              compiler::describe(compiled.error())) };

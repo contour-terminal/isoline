@@ -32,10 +32,8 @@ TEST_CASE("CompileConfig.defaults")
     CHECK(limits.maxPoolEntries == 4'294'967'295);
     CHECK(limits.maxBranchArguments == 16'000'000);
     CHECK(limits.maxLiveInEntries == uint64_t { 1 } << 24U);
-    CHECK(limits.artifactBytesPerModuleByte == 4);
     CHECK(limits.artifactBytesFloor == uint64_t { 64 } * 1024);
-    CHECK(limits.artifactBytesPerFunction == 1024);
-    CHECK(limits.artifactBytesPerSwitchTarget == 4);
+    CHECK(limits.artifactBytesCeiling == uint64_t { 64 } << 20U);
     auto const config = CompileConfig { TargetDescription {}, ExecutionMode::Production };
     CHECK(config.spectre == SpectreGuard::Enabled);
     CHECK(config.limits == limits);
@@ -58,12 +56,9 @@ TEST_CASE("CompileConfig.equalityCoversEveryField")
     auto limits = base;
     limits.limits.artifactBytesFloor = 1;
     CHECK(limits != base);
-    auto perFunction = base;
-    perFunction.limits.artifactBytesPerFunction = 1;
-    CHECK(perFunction != base);
-    auto perTarget = base;
-    perTarget.limits.artifactBytesPerSwitchTarget = 1;
-    CHECK(perTarget != base);
+    auto ceiling = base;
+    ceiling.limits.artifactBytesCeiling = 1;
+    CHECK(ceiling != base);
     auto liveSet = base;
     liveSet.limits.maxLiveInEntries = 1;
     CHECK(liveSet != base);

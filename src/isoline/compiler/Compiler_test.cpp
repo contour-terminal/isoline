@@ -7,12 +7,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <limits>
 #include <memory>
 #include <memory_resource>
 #include <new>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -425,52 +427,114 @@ TEST_CASE("Compiler.mapsTheHostRunningOutOfMemory")
 
 TEST_CASE("Compiler.checksTheArtifactPerFunction")
 {
-    // The artifact's cap is checked after each function: a module whose code is too large is refused at the
-    // first function past the cap, not after the last.
+    // Each function's code is checked against its own cap right after it: a function past it is refused at
+    // that function, before the next one is compiled, naming its own bytes and its cap.
+    auto const fits = compileOf(Mixed, hostConfig(ExecutionMode::Production, {}));
+    REQUIRE(fits.has_value());
+    auto const firstBytes = uint64_t { fits->functionOffsets[1] } - fits->functionOffsets[0];
     auto config = hostConfig(ExecutionMode::Production, {});
-    config.limits.artifactBytesFloor = 1;
-    config.limits.artifactBytesPerModuleByte = 0;
-    config.limits.artifactBytesPerFunction = 0;
-    config.limits.artifactBytesPerSwitchTarget = 0;
+    config.limits.artifactBytesCeiling = 1;
     auto const compiled = compileOf(Mixed, config);
     REQUIRE_FALSE(compiled.has_value());
     CHECK(compiled.error().code == CompileErrorCode::ArtifactTooLarge);
     CHECK(compiled.error().function == 0);
+    CHECK(compiled.error().requested == firstBytes);
     CHECK(compiled.error().limit == 1);
-    SECTION("the cap scales with the module")
+    SECTION("the cap derives from the function's shape")
     {
+        using isoline::compiler::artifactCapOf;
+        using isoline::compiler::ArtifactShape;
+        using isoline::compiler::machine::Architecture;
         auto const defaults = isoline::compiler::CompileLimits {};
-        CHECK(isoline::compiler::artifactCapOf(defaults, 1'000, 0, 0) == uint64_t { 64 } * 1024);
-        CHECK(isoline::compiler::artifactCapOf(defaults, 100'000, 0, 0) == 400'000);
-        CHECK(isoline::compiler::artifactCapOf(defaults, uint64_t { 1 } << 40, 0, 0)
-              == std::numeric_limits<uint32_t>::max());
-        // Each function adds its allowance: names.wast's 7'584 bytes and 480 functions get 30'336 + 491'520.
-        CHECK(isoline::compiler::artifactCapOf(defaults, 7'584, 480, 0) == 521'856);
-        CHECK(isoline::compiler::artifactCapOf(defaults, 1'000, 10, 0) == uint64_t { 64 } * 1024);
-        CHECK(isoline::compiler::artifactCapOf(defaults, uint64_t { 1 } << 40, uint64_t { 1 } << 40, 0)
-              == std::numeric_limits<uint32_t>::max());
-        CHECK(isoline::compiler::artifactCapOf(defaults, 0, uint64_t { 1 } << 40, 0)
-              == std::numeric_limits<uint32_t>::max());
-        // Each br_table label adds its jump table entry: 19'096 bytes, 72 functions and 15'716 labels get
-        // 76'384 + 73'728 + 62'864.
-        CHECK(isoline::compiler::artifactCapOf(defaults, 19'096, 72, 15'716) == 212'976);
-        CHECK(isoline::compiler::artifactCapOf(defaults, 0, 0, uint64_t { 1 } << 40)
-              == std::numeric_limits<uint32_t>::max());
+        auto const& x64 = isoline::compiler::ArtifactExpansionTable[0];
+        REQUIRE(x64.architecture == Architecture::X64);
+        // The floor for a small function, the trampoline's empty shape among them.
+        CHECK(artifactCapOf(defaults, Architecture::X64, ArtifactShape {}) == uint64_t { 64 } * 1024);
+        CHECK(artifactCapOf(defaults, Architecture::X64, ArtifactShape { .bodyUnits = 10, .locals = 10 })
+              == uint64_t { 64 } * 1024);
+        // Past it, each body unit and each parameter, result or declared local adds its architecture's bytes.
+        CHECK(artifactCapOf(defaults, Architecture::X64, ArtifactShape { .bodyUnits = 100'000, .locals = 0 })
+              == uint64_t { x64.bytesPerUnit } * 100'000);
+        CHECK(
+            artifactCapOf(defaults, Architecture::X64, ArtifactShape { .bodyUnits = 2'000, .locals = 3'000 })
+            == (uint64_t { x64.bytesPerUnit } * 2'000) + (uint64_t { x64.bytesPerLocal } * 3'000));
+        auto const& arm64 = isoline::compiler::ArtifactExpansionTable[1];
+        CHECK(artifactCapOf(defaults, Architecture::Arm64, ArtifactShape { .bodyUnits = 10'000, .locals = 0 })
+              == uint64_t { arm64.bytesPerUnit } * 10'000);
+        // Under the hard ceiling, whatever the shape derives.
+        CHECK(artifactCapOf(
+                  defaults,
+                  Architecture::X64,
+                  ArtifactShape { .bodyUnits = uint64_t { 1 } << 32U, .locals = uint64_t { 1 } << 32U })
+              == defaults.artifactBytesCeiling);
+        auto tight = defaults;
+        tight.artifactBytesCeiling = 100;
+        CHECK(artifactCapOf(tight, Architecture::X64, ArtifactShape {}) == 100);
     }
-    SECTION("the trampoline and the adapters count too")
+    SECTION("the shape counts the body's units, the parameters, the results and the declared locals")
     {
-        auto const fits = compileOf(Mixed, hostConfig(ExecutionMode::Production, {}));
-        REQUIRE(fits.has_value());
+        auto const module = moduleOf(R"((module
+          (func (param i32 i64) (result i32 i32 i32) (local f32 f64 i32 i32)
+            (block (br_table 0 0 0 (i32.const 0))) (i32.const 1) (i32.const 2) (i32.const 3))))");
+        auto const shape = isoline::compiler::artifactShapeOf(module->module(), 0);
+        CHECK(shape.bodyUnits == isoline::binary::bodyUnits(module->module().code[0]));
+        CHECK(shape.locals == 2 + 3 + 4);
+    }
+    SECTION("the trampoline counts too, against the empty shape's cap")
+    {
         auto tight = hostConfig(ExecutionMode::Production, {});
-        tight.limits.artifactBytesFloor = fits->trampolineOffset;
-        tight.limits.artifactBytesPerModuleByte = 0;
-        tight.limits.artifactBytesPerFunction = 0;
-        tight.limits.artifactBytesPerSwitchTarget = 0;
+        tight.limits.artifactBytesFloor = fits->adapterOffsets[0] - fits->trampolineOffset - 1;
         auto const refused = compileOf(Mixed, tight);
         REQUIRE_FALSE(refused.has_value());
         CHECK(refused.error().code == CompileErrorCode::ArtifactTooLarge);
         CHECK_FALSE(refused.error().function.has_value());
+        CHECK(refused.error().limit == tight.limits.artifactBytesFloor);
     }
+    SECTION("an entry adapter counts toward its function's cap")
+    {
+        // Every function's code within a ceiling of the largest one's: the largest one's adapter goes past.
+        auto ends = std::vector<uint64_t>(fits->functionOffsets.begin() + 1, fits->functionOffsets.end());
+        ends.push_back(fits->trampolineOffset);
+        auto largest = uint64_t { 0 };
+        auto largestIndex = uint32_t { 0 };
+        for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(ends.size())))
+            if (auto const bytes = ends[index] - fits->functionOffsets[index]; bytes > largest)
+            {
+                largest = bytes;
+                largestIndex = index;
+            }
+        REQUIRE(fits->adapterOffsets[0] - fits->trampolineOffset <= largest);
+        auto tight = hostConfig(ExecutionMode::Production, {});
+        tight.limits.artifactBytesCeiling = largest;
+        auto const refused = compileOf(Mixed, tight);
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().code == CompileErrorCode::ArtifactTooLarge);
+        CHECK(refused.error().function == largestIndex);
+        CHECK(refused.error().requested > largest);
+        CHECK(refused.error().limit == largest);
+    }
+}
+
+TEST_CASE("Compiler.compilesAThousandParametersUnderTheDefaultCaps")
+{
+    // The decode limit's thousand i64 parameters, each passed on to a host import of the same type: the entry
+    // adapter and the call move every one, and the function's derived cap holds them (E5).
+    auto params = std::string {};
+    auto arguments = std::string {};
+    for (auto const index: std::views::iota(0, 1'000))
+    {
+        params += " i64";
+        arguments += std::format(" (local.get {})", index);
+    }
+    auto const wat = std::format(R"((module
+      (import "env" "reenter" (func $reenter (param{0})))
+      (func (export "nest") (param{0}) (call $reenter{1})))
+    )",
+                                 params,
+                                 arguments);
+    auto const compiled = compileOf(wat, hostConfig(ExecutionMode::Production, {}));
+    INFO((compiled ? std::string { "compiled" } : isoline::compiler::describe(compiled.error())));
+    CHECK(compiled.has_value());
 }
 
 TEST_CASE("Compiler.refusesAFunctionTooLarge")

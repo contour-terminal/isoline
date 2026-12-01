@@ -24,6 +24,7 @@
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/interpreter/Lowering.hpp>
@@ -349,15 +350,30 @@ TEST_CASE("CompileFuzzer.compilesGeneratedModules")
     REQUIRE(compiled != compiler::CompilerFeatureTable.end());
     auto const unsupportedDeferred = errorOf(CompileErrorCode::UnsupportedFeature, deferred->feature);
     auto const unsupportedCompiled = errorOf(CompileErrorCode::UnsupportedFeature, compiled->feature);
-    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Generated, unsupportedDeferred));
-    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Generated, errorOf(CompileErrorCode::BudgetExceeded)));
-    CHECK_FALSE(fuzz::isCompileFinding(fuzz::CompileSource::Raw, unsupportedDeferred));
-    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Raw, unsupportedCompiled));
-    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Raw, errorOf(CompileErrorCode::UnsupportedFeature)));
-    CHECK_FALSE(fuzz::isCompileFinding(fuzz::CompileSource::Raw, errorOf(CompileErrorCode::BudgetExceeded)));
-    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Raw,
-                                 errorOf(CompileErrorCode::InternalVerificationFailed)));
-    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Raw, errorOf(CompileErrorCode::FrameTooLarge)));
+    // The bound an ArtifactTooLarge must name: these errors are not one, so any.
+    auto const findingOf = [](fuzz::CompileSource source, compiler::CompileError const& error) {
+        return fuzz::isCompileFinding(source, error, compiler::MaxModuleCodeBytes);
+    };
+    CHECK(findingOf(fuzz::CompileSource::Generated, unsupportedDeferred));
+    CHECK(findingOf(fuzz::CompileSource::Generated, errorOf(CompileErrorCode::BudgetExceeded)));
+    CHECK_FALSE(findingOf(fuzz::CompileSource::Raw, unsupportedDeferred));
+    CHECK(findingOf(fuzz::CompileSource::Raw, unsupportedCompiled));
+    CHECK(findingOf(fuzz::CompileSource::Raw, errorOf(CompileErrorCode::UnsupportedFeature)));
+    CHECK_FALSE(findingOf(fuzz::CompileSource::Raw, errorOf(CompileErrorCode::BudgetExceeded)));
+    CHECK(findingOf(fuzz::CompileSource::Raw, errorOf(CompileErrorCode::InternalVerificationFailed)));
+    CHECK(findingOf(fuzz::CompileSource::Raw, errorOf(CompileErrorCode::FrameTooLarge)));
+    // ArtifactTooLarge of raw bytes is allowed only above the function's derived cap, and naming it: a
+    // refusal below it, or at a cap the compiler did not derive, is a finding; of a generated module, always
+    // one.
+    auto const tooLarge = [](uint64_t requested, uint64_t limit) {
+        return compiler::CompileError {
+            .code = CompileErrorCode::ArtifactTooLarge, .function = 0, .requested = requested, .limit = limit
+        };
+    };
+    CHECK_FALSE(fuzz::isCompileFinding(fuzz::CompileSource::Raw, tooLarge(70'000, 65'536), 65'536));
+    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Raw, tooLarge(70'000, 65'536), 131'072));
+    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Raw, tooLarge(65'536, 65'536), 65'536));
+    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Generated, tooLarge(70'000, 65'536), 65'536));
     // A raw module the compiler defers a feature of is refused, not a finding.
     auto simd = std::vector<std::byte> { std::byte { 0x01 } };
     for (auto const byte: { 0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60, 0x00,

@@ -13,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include <isoline/api/Engine.hpp>
@@ -204,24 +205,26 @@ std::vector<std::string> compilerConstantLines()
               .rule =
                   "what each value live into a block reserves past its function's bound, as liveness finds "
                   "it" },
-            { .name = "artifactBytesPerModuleByte",
-              .value = limits.artifactBytesPerModuleByte,
-              .unit = "bytes per module byte",
-              .rule = "the artifact cap's share of the module's size" },
-            { .name = "artifactBytesPerFunction",
-              .value = limits.artifactBytesPerFunction,
-              .unit = "bytes per function",
-              .rule =
-                  "the artifact cap's allowance for each function's prologue, epilogue and entry adapter" },
-            { .name = "artifactBytesPerSwitchTarget",
-              .value = limits.artifactBytesPerSwitchTarget,
-              .unit = "bytes per br_table label",
-              .rule = "the artifact cap's allowance for each jump table entry" },
             { .name = "artifactBytesFloor",
               .value = limits.artifactBytesFloor,
               .unit = "bytes",
-              .rule = "the artifact cap of the smallest module" },
+              .rule = "the code cap of the smallest function, its entry adapter included" },
+            { .name = "artifactBytesCeiling",
+              .value = limits.artifactBytesCeiling,
+              .unit = "bytes",
+              .rule = "the hard ceiling on a function's code cap, whatever its shape derives" },
         });
+    for (auto const& row: isoline::compiler::ArtifactExpansionTable)
+        for (auto const& [term, value, unit]:
+             { std::tuple { "bytesPerUnit", uint64_t { row.bytesPerUnit }, "bytes per body unit" },
+               std::tuple { "bytesPerLocal",
+                            uint64_t { row.bytesPerLocal },
+                            "bytes per parameter, result or local" } })
+            constants.push_back(
+                CompilerConstant { .name = std::format("ArtifactExpansionTable {} {}", row.name, term),
+                                   .value = value,
+                                   .unit = unit,
+                                   .rule = "a function's code cap past the floor, per its shape" });
     auto lines = std::vector<std::string> {};
     for (auto const& constant: constants)
         lines.push_back(

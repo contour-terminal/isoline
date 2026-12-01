@@ -26,7 +26,8 @@ enum class CompileErrorCode : uint8_t
     BudgetExceeded,         ///< The compile's arena refused: LoadLimits::maxCompileBytes is spent.
     HostMemoryExhausted,    ///< The compile's arena refused: the host is out of memory.
     FrameTooLarge,          ///< A native frame exceeds the target's frame rule.
-    ArtifactTooLarge,       ///< The module's code exceeds its artifact cap (CompileLimits).
+    ArtifactTooLarge,       ///< A function's code exceeds its derived cap, or the module's what an offset
+                            ///< addresses.
     BranchOutOfRange,       ///< A branch's displacement does not fit its encoding.
     LiveSetTooLarge, ///< Liveness found more than CompileLimits::maxLiveInEntries (values live into blocks).
     Cancelled,       ///< The compile was cancelled (CompileCancellation).

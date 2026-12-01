@@ -452,7 +452,8 @@ constexpr auto HostileShapes = std::array {
 [[nodiscard]] CompileConfig uncappedConfig(ExecutionMode mode = ExecutionMode::Production)
 {
     auto config = hostConfig(mode, {});
-    config.limits.artifactBytesFloor = std::numeric_limits<uint32_t>::max();
+    config.limits.artifactBytesFloor = isoline::compiler::MaxModuleCodeBytes;
+    config.limits.artifactBytesCeiling = isoline::compiler::MaxModuleCodeBytes;
     return config;
 }
 
@@ -1288,8 +1289,8 @@ TEST_CASE("Hostile.compilesLargeOrdinaryFunctionsUnderTheDefaultBudget", "[.host
 TEST_CASE("Hostile.manyTinyFunctionsStayWithinTheArtifactCap", "[.hostile]")
 {
     // Task 16's carry: the functions of a module that adds almost nothing per function, and whose entry
-    // adapters move the most a signature can: compiled within the artifact cap or refused ArtifactTooLarge,
-    // never past it.
+    // adapters move the most a signature can, compile under the default caps: each function's cap is its
+    // own, and its parameters' allowance pays for its adapter (E5).
     auto const config = hostConfig(ExecutionMode::Production, {});
     struct Shape
     {
@@ -1302,17 +1303,12 @@ TEST_CASE("Hostile.manyTinyFunctionsStayWithinTheArtifactCap", "[.hostile]")
            Shape { "2'000 empty functions of 1'000 parameters", 2'000, std::vector(1'000, I64) } })
     {
         auto const module = manyTinyFunctions(functions, params);
-        auto const cap = isoline::compiler::artifactCapOf(
-            config.limits, module->sourceBytes(), module->module().functions.size(), 0);
         auto arena = MeasuringArena { LargeBudget };
         auto const compiled = compileOn(*module, config, arena, CompileCancellation {});
-        INFO(name << ": cap " << cap << ", "
+        INFO(name << ": "
                   << (compiled ? std::format("{} bytes of code", compiled->code.size())
                                : isoline::compiler::describe(compiled.error())));
-        if (compiled)
-            CHECK(compiled->code.size() <= cap);
-        else
-            CHECK(compiled.error().code == CompileErrorCode::ArtifactTooLarge);
+        CHECK(compiled.has_value());
         CHECK(arena.charged() == 0);
     }
 }
@@ -1336,17 +1332,21 @@ TEST_CASE("Hostile.refusesPastTheMemoryBudget", "[.hostile]")
 
 TEST_CASE("Hostile.refusesPastTheArtifactCap")
 {
-    // A module whose code outgrows its cap is refused ArtifactTooLarge at the function past it, before the
-    // next function is compiled, and the cap it names is the module's.
+    // A function whose code and adapter outgrow its cap is refused ArtifactTooLarge at that function, before
+    // the next one is compiled, and the cap it names is its own: here the ceiling, under what its shape
+    // derives, and under what an adapter moving 1'000 parameters takes.
     auto config = hostConfig(ExecutionMode::Production, {});
-    config.limits.artifactBytesPerFunction = 0;
+    config.limits.artifactBytesFloor = 0;
+    config.limits.artifactBytesCeiling = 4'096;
     auto const module = manyTinyFunctions(2'000, std::vector(1'000, I64));
     auto const cap = isoline::compiler::artifactCapOf(
-        config.limits, module->sourceBytes(), module->module().functions.size(), 0);
+        config.limits, config.target.architecture, isoline::compiler::artifactShapeOf(module->module(), 0));
+    REQUIRE(cap == config.limits.artifactBytesCeiling);
     auto arena = MeasuringArena { LargeBudget };
     auto const compiled = compileOn(*module, config, arena, CompileCancellation {});
     REQUIRE_FALSE(compiled.has_value());
     CHECK(compiled.error().code == CompileErrorCode::ArtifactTooLarge);
+    CHECK(compiled.error().function == 0);
     CHECK(compiled.error().limit == cap);
     CHECK(compiled.error().requested > cap);
     CHECK(arena.charged() == 0);

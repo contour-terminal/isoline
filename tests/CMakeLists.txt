@@ -886,12 +886,21 @@ set(isolineHostileCases
     "MemoryTranslation.wideIndirectCallsRefuseAtThePoolCap|300"
     "Translator.branchArgumentsAreCharged|300")
 # Hostile.eachWeightClassStaysWithinItsWeight, one case per weight class (Hostile_test.cpp registers one per
-# row of CompileWeights), named after the row's name, read from the table itself.
+# row of CompileWeights), named after the row's name, read from the table itself: from its opening line to the
+# first line that closes a table, since the header holds other tables with names of their own.
 set(isolineWeightTable "${PROJECT_SOURCE_DIR}/src/isoline/compiler/Compiler.hpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${isolineWeightTable}")
-file(STRINGS "${isolineWeightTable}" isolineWeightRows REGEX "^ *\\.name = \"[^\"]+\",$")
+file(READ "${isolineWeightTable}" isolineWeightText)
+string(FIND "${isolineWeightText}" "inline constexpr auto CompileWeights =" isolineWeightStart)
+if(isolineWeightStart EQUAL -1)
+    message(FATAL_ERROR "CompileWeights not found in ${isolineWeightTable}")
+endif()
+string(SUBSTRING "${isolineWeightText}" ${isolineWeightStart} -1 isolineWeightText)
+string(FIND "${isolineWeightText}" "\n});" isolineWeightEnd)
+string(SUBSTRING "${isolineWeightText}" 0 ${isolineWeightEnd} isolineWeightText)
+string(REGEX MATCHALL "\n *\\.name = \"[^\"]+\",\n" isolineWeightRows "${isolineWeightText}")
 foreach(row IN LISTS isolineWeightRows)
-    string(REGEX REPLACE "^ *\\.name = \"([^\"]+)\",$" "\\1" weightClass "${row}")
+    string(REGEX REPLACE "^\n *\\.name = \"([^\"]+)\",\n$" "\\1" weightClass "${row}")
     string(REPLACE " " "_" weightClass "${weightClass}")
     list(APPEND isolineHostileCases "Hostile.eachWeightClassStaysWithinItsWeight.${weightClass}|1200")
 endforeach()

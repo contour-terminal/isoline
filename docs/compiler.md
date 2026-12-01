@@ -142,9 +142,16 @@ its opcode's, a `br_table` label and a declared local are classes of their own),
 `CompileFunctionOverheadBytes`. A module whose function's bound does not fit what is left of the budget is
 refused `BudgetExceeded` before that function is translated, not after its peak; a body over
 `CompileLimits::maxFunctionBodyUnits` is refused `FunctionTooLarge` before its bound is reserved. Past its bound,
-a function draws on the rest of the budget, refused at the first allocation past it. The code built so far is
-checked against the artifact cap after each function and once more after the trampoline and the entry
-adapters; past it, the module is refused `ArtifactTooLarge`.
+a function draws on the rest of the budget, refused at the first allocation past it. Each function's code is
+checked against its own cap right after it, and again once its entry adapter is added; the trampoline against the
+floor. A function's cap is derived from its shape (`compiler::artifactCapOf()`): its body units times its
+architecture's `bytesPerUnit`, plus its parameters, results and declared locals times `bytesPerLocal`
+(`compiler::ArtifactExpansionTable`: on x86-64, 416 and 36 bytes, the most measured over the compile fuzzer's
+generated functions, the spec suite and a function of 1'000 parameters re-entering through a host import, by half
+again), never under `CompileLimits::artifactBytesFloor` (64 KiB) nor over
+`artifactBytesCeiling` (64 MiB). Past it, the module is refused `ArtifactTooLarge`, naming the function, its
+bytes and its cap; a module's code past what a 32-bit offset addresses is refused naming no function. The cap
+bounds code, not memory: the code buffer draws on the same budget.
 
 A function allocates its temporaries from an arena of its own (`compiler::FunctionArena`), chunks of 4 KiB
 doubling to 64 KiB over the counting arena, a block of its own past 16 KiB, and a freed small block kept for the
@@ -167,10 +174,12 @@ The published constants (checked against the code by `PublishedLimits.compilerCo
 - `CompileWeights float rounding`: 8712 bytes per unit, the compile memory a unit of the class reserves, measured on f32 and f64 ceil, floor, trunc and nearest without SSE4.1.
 - `CompileFunctionOverheadBytes`: 187854 bytes, what every function reserves besides, however small its body.
 - `CompileLiveInEntryBytes`: 21 bytes per live-in entry, what each value live into a block reserves past its function's bound, as liveness finds it.
-- `artifactBytesPerModuleByte`: 4 bytes per module byte, the artifact cap's share of the module's size.
-- `artifactBytesPerFunction`: 1024 bytes per function, the artifact cap's allowance for each function's prologue, epilogue and entry adapter.
-- `artifactBytesPerSwitchTarget`: 4 bytes per br_table label, the artifact cap's allowance for each jump table entry.
-- `artifactBytesFloor`: 65536 bytes, the artifact cap of the smallest module.
+- `artifactBytesFloor`: 65536 bytes, the code cap of the smallest function, its entry adapter included.
+- `artifactBytesCeiling`: 67108864 bytes, the hard ceiling on a function's code cap, whatever its shape derives.
+- `ArtifactExpansionTable x86-64 bytesPerUnit`: 416 bytes per body unit, a function's code cap past the floor, per its shape.
+- `ArtifactExpansionTable x86-64 bytesPerLocal`: 36 bytes per parameter, result or local, a function's code cap past the floor, per its shape.
+- `ArtifactExpansionTable arm64 bytesPerUnit`: 832 bytes per body unit, a function's code cap past the floor, per its shape.
+- `ArtifactExpansionTable arm64 bytesPerLocal`: 72 bytes per parameter, result or local, a function's code cap past the floor, per its shape.
 <!-- compiler-constants:end -->
 
 ### How the weights were measured
@@ -225,8 +234,9 @@ Under the default 256 MiB `maxCompileBytes`, a function of 200'000 plain units r
 50'000 units of calls of two arguments 95 MB (`Hostile.compilesLargeOrdinaryFunctionsUnderTheDefaultBudget`),
 and every bundled guest of Contour's (`plasma.wasm`, the largest at 92'684 bytes, reserves 2.6 MB for its largest
 function, and compiles in 52 ms at a 3.0 MB peak). Of Review Focus 5's hostile shapes, the 100'000 nested blocks
-compile; the switches, the 50'000 locals across a loop and the nested loops are refused `BudgetExceeded` before
-any of their work, and the 10'000-parameter merge, whose spills outgrow the artifact cap, `ArtifactTooLarge`.
+and the 10'000-parameter merge compile (the merge's 650 KB of code within the 25 MB its shape derives); the
+switches, the 50'000 locals across a loop and the nested loops are refused `BudgetExceeded` before any of their
+work.
 
 Not every large function compiles under the default budget. A `call_indirect` is the costliest unit: about 22 KB
 of compile memory each (its bounds and signature checks, the dispatch row and the host-call path), so it reserves

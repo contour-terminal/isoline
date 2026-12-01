@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <memory_resource>
 #include <span>
 #include <string_view>
@@ -304,18 +305,70 @@ inline constexpr uint64_t CompileLiveInEntryBytes = 21;
 /// @return The bytes.
 [[nodiscard]] uint64_t compileReservationOf(binary::Function const& function) noexcept;
 
-/// The cap on a module's code: max(artifactBytesFloor, artifactBytesPerModuleByte × @p sourceBytes +
-/// artifactBytesPerFunction × @p functions + artifactBytesPerSwitchTarget × @p switchTargets), and never past
-/// what a 32-bit code offset addresses (CompiledCode's offsets).
+/// One architecture's code expansion: what derives a function's code cap from its shape (artifactCapOf()).
+struct ArtifactExpansionRow
+{
+    machine::Architecture architecture; ///< The architecture; equal to the row's index.
+    std::string_view name;              ///< Its name, as docs/compiler.md publishes it.
+    uint32_t bytesPerUnit;              ///< The code each body unit (binary::bodyUnits()) is allowed.
+    /// The code each parameter, result and declared local is allowed: what an entry adapter moves, the
+    /// prologue zeroes and a frame spills per value, which no body unit pays for.
+    uint32_t bytesPerLocal;
+};
+
+/// Every architecture's expansion. x86-64's is what was measured, by half again: 275 bytes per unit at most
+/// over the compile fuzzer's generated functions (P6 Task 14's inputs, tests/fuzz/regressions/compile) and
+/// the spec suite, and 23 bytes per value on a function of 1'000 parameters re-entering through a host
+/// import, its entry adapter included (docs/compiler.md). arm64's is P6's to measure; until then it is
+/// x86-64's, doubled for its fixed four-byte instructions.
+inline constexpr auto ArtifactExpansionTable = std::to_array<ArtifactExpansionRow>({
+    { .architecture = machine::Architecture::X64,
+      .name = "x86-64",
+      .bytesPerUnit = 416,
+      .bytesPerLocal = 36 },
+    { .architecture = machine::Architecture::Arm64,
+      .name = "arm64",
+      .bytesPerUnit = 832,
+      .bytesPerLocal = 72 },
+});
+
+static_assert(
+    [] {
+        auto index = std::size_t { 0 };
+        for (auto const& row: ArtifactExpansionTable)
+            if (static_cast<std::size_t>(row.architecture) != index++)
+                return false;
+        return index == static_cast<std::size_t>(machine::Architecture::Arm64) + 1;
+    }(),
+    "ArtifactExpansionTable must hold one row per Architecture, at the index of its enumerator");
+
+/// What a function's code cap is derived from.
+struct ArtifactShape
+{
+    uint64_t bodyUnits = 0; ///< Its body's units (binary::bodyUnits()).
+    uint64_t locals = 0;    ///< Its parameters, its results and its declared locals.
+};
+
+/// The shape of the function of @p codeIndex in @p module.
+/// @param module The module.
+/// @param codeIndex The function's index in its code section.
+/// @return Its shape.
+[[nodiscard]] ArtifactShape artifactShapeOf(binary::Module const& module, uint32_t codeIndex) noexcept;
+
+/// The cap on the code of a function of @p shape and its entry adapter on @p architecture:
+/// min(artifactBytesCeiling, max(artifactBytesFloor, bytesPerUnit × body units + bytesPerLocal × locals))
+/// (ArtifactExpansionTable). The empty shape's is the entry trampoline's.
 /// @param limits The caps.
-/// @param sourceBytes The module's size (validate::ValidatedModule::sourceBytes()).
-/// @param functions The functions of its code section.
-/// @param switchTargets The labels of all its br_tables, each one's default included.
+/// @param architecture The target's architecture.
+/// @param shape The function's shape (artifactShapeOf()).
 /// @return The bytes.
 [[nodiscard]] uint64_t artifactCapOf(CompileLimits const& limits,
-                                     uint64_t sourceBytes,
-                                     uint64_t functions,
-                                     uint64_t switchTargets) noexcept;
+                                     machine::Architecture architecture,
+                                     ArtifactShape shape) noexcept;
+
+/// The most code a module may take: what CompiledCode's 32-bit offsets address, refused ArtifactTooLarge
+/// with no function named past it.
+inline constexpr auto MaxModuleCodeBytes = uint64_t { std::numeric_limits<uint32_t>::max() };
 
 /// What one function of a module is selected with: everything a compile shares across its functions.
 struct FunctionInput

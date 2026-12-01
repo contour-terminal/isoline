@@ -24,6 +24,7 @@
 #include <isoline/compiler/LiveInCharge.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
+#include <isoline/meta/Check.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 
 namespace isoline::compiler
@@ -31,15 +32,6 @@ namespace isoline::compiler
 
 namespace
 {
-    /// The labels of every br_table of @p module, each one's default included: what its jump tables take.
-    [[nodiscard]] uint64_t switchTargetsOf(binary::Module const& module) noexcept
-    {
-        auto targets = uint64_t { 0 };
-        for (auto const& function: module.code)
-            targets += function.brTableLabels.size();
-        return targets;
-    }
-
     /// When the passes verify on this build (ISOLINE_COMPILE_VERIFICATION, set by CMake from the build type):
     /// after each pass in a debug build, once after the pipeline in a release one.
     constexpr auto BuildVerification = optimization::Verification::ISOLINE_COMPILE_VERIFICATION;
@@ -170,11 +162,7 @@ namespace
             _arena { arena },
             _cancellation { cancellation },
             _interruption { cancellation },
-            _module { module },
-            _cap { artifactCapOf(config.limits,
-                                 module.sourceBytes(),
-                                 module.module().functions.size(),
-                                 switchTargetsOf(module.module())) }
+            _module { module }
         {
         }
 
@@ -213,6 +201,9 @@ namespace
             buffer.emit(std::array<uint8_t, LeadingPadBytes> {});
             auto functions = std::vector<uint64_t> {};
             functions.reserve(functionCount);
+            // Per code index, the code its function took: its adapter's cap is what is left of it.
+            auto functionBytes = std::vector<uint64_t> {};
+            functionBytes.reserve(functionCount);
             for (auto const codeIndex: std::views::iota(uint32_t { 0 }, functionCount))
             {
                 _current = codeIndex;
@@ -222,24 +213,30 @@ namespace
                 functions.push_back(buffer.offset());
                 if (auto const compiled = compileFunction(state, labels, codeIndex); !compiled)
                     return std::unexpected { compiled.error() };
-                if (auto const capped = checkCap(buffer, codeIndex); !capped)
+                functionBytes.push_back(buffer.offset() - functions.back());
+                if (auto const capped = checkCap(buffer, functionBytes.back(), codeIndex); !capped)
                     return std::unexpected { capped.error() };
             }
             _current = std::nullopt;
             auto const trampoline = buffer.offset();
             _target.emitEntryTrampoline(buffer, labels.trapExit);
+            if (auto const capped = checkCap(buffer, buffer.offset() - trampoline, std::nullopt); !capped)
+                return std::unexpected { capped.error() };
             auto adapters = std::vector<uint64_t> {};
             adapters.reserve(functionCount);
             auto adapterAreas = std::vector<uint64_t> {};
             adapterAreas.reserve(functionCount);
-            for (auto const typeIndex: module.functions)
+            for (auto const codeIndex: std::views::iota(uint32_t { 0 }, functionCount))
             {
+                auto const& type = module.types[module.functions[codeIndex]];
                 adapters.push_back(buffer.offset());
-                _target.emitEntryAdapter(module.types[typeIndex], buffer);
-                adapterAreas.push_back(_target.entryAdapterAreaBytes(module.types[typeIndex]));
+                _target.emitEntryAdapter(type, buffer);
+                adapterAreas.push_back(_target.entryAdapterAreaBytes(type));
+                if (auto const capped = checkCap(
+                        buffer, functionBytes[codeIndex] + (buffer.offset() - adapters.back()), codeIndex);
+                    !capped)
+                    return std::unexpected { capped.error() };
             }
-            if (auto const capped = checkCap(buffer, std::nullopt); !capped)
-                return std::unexpected { capped.error() };
             return buffer.resolve().transform([&] {
                 return codeOf(
                     buffer, functions, trampoline, labels.trapExit, adapters, std::move(adapterAreas));
@@ -324,16 +321,27 @@ namespace
             });
         }
 
-        /// Nothing while the code built so far is within the cap; ArtifactTooLarge at @p function otherwise.
+        /// Nothing while @p bytes, the code of @p function and what of its adapter is built (the entry
+        /// trampoline's without a function), are within its cap and the module's code within
+        /// MaxModuleCodeBytes; ArtifactTooLarge otherwise, at @p function, or at none past the module's.
         [[nodiscard]] std::expected<void, CompileError> checkCap(machine::CodeBuffer const& buffer,
+                                                                 uint64_t bytes,
                                                                  std::optional<uint32_t> function) const
         {
-            if (buffer.offset() <= _cap)
+            if (buffer.offset() > MaxModuleCodeBytes)
+                // uncovered-begin(module-code-past-offsets)
+                return std::unexpected { CompileError { .code = CompileErrorCode::ArtifactTooLarge,
+                                                        .requested = buffer.offset(),
+                                                        .limit = MaxModuleCodeBytes } };
+            // uncovered-end(module-code-past-offsets)
+            auto const shape = function ? artifactShapeOf(_module.module(), *function) : ArtifactShape {};
+            auto const cap = artifactCapOf(_config.limits, _config.target.architecture, shape);
+            if (bytes <= cap)
                 return {};
             return std::unexpected { CompileError { .code = CompileErrorCode::ArtifactTooLarge,
                                                     .function = function,
-                                                    .requested = buffer.offset(),
-                                                    .limit = _cap } };
+                                                    .requested = bytes,
+                                                    .limit = cap } };
         }
 
         CompileConfig const& _config;
@@ -342,7 +350,6 @@ namespace
         CompileCancellation const& _cancellation;
         CancellationInterruption _interruption; ///< _cancellation, as allocation and encoding ask it.
         validate::ValidatedModule const& _module;
-        uint64_t _cap;
         std::optional<uint32_t> _current {}; ///< The function being compiled, which a refusal names.
     };
 } // namespace
@@ -422,22 +429,25 @@ uint64_t compileReservationOf(binary::Function const& function) noexcept
     return bytes;
 }
 
-uint64_t artifactCapOf(CompileLimits const& limits,
-                       uint64_t sourceBytes,
-                       uint64_t functions,
-                       uint64_t switchTargets) noexcept
+ArtifactShape artifactShapeOf(binary::Module const& module, uint32_t codeIndex) noexcept
 {
-    constexpr auto Addressable = uint64_t { std::numeric_limits<uint32_t>::max() };
-    // Each product saturates at what an offset addresses, and so does their sum.
-    auto const scaled = [](uint64_t factor, uint64_t count) {
-        return factor != 0 && count > Addressable / factor ? Addressable : factor * count;
-    };
-    auto const sum = std::min(std::min(scaled(limits.artifactBytesPerModuleByte, sourceBytes)
-                                           + scaled(limits.artifactBytesPerFunction, functions),
-                                       Addressable)
-                                  + scaled(limits.artifactBytesPerSwitchTarget, switchTargets),
-                              Addressable);
-    return std::min(std::max(limits.artifactBytesFloor, sum), Addressable);
+    ISOLINE_PRECONDITION(codeIndex < module.code.size() && codeIndex < module.functions.size());
+    auto const& function = module.code[codeIndex];
+    auto const& type = module.types[module.functions[codeIndex]];
+    return ArtifactShape { .bodyUnits = binary::bodyUnits(function),
+                           .locals =
+                               uint64_t { function.localCount } + type.params.size() + type.results.size() };
+}
+
+uint64_t artifactCapOf(CompileLimits const& limits,
+                       machine::Architecture architecture,
+                       ArtifactShape shape) noexcept
+{
+    auto const& row = ArtifactExpansionTable[std::to_underlying(architecture)];
+    // A body has at most a few million units and a function at most a few million locals (DecodeLimits),
+    // and an expansion is a few hundred bytes: the products and their sum stay far from uint64_t's range.
+    auto const derived = (row.bytesPerUnit * shape.bodyUnits) + (row.bytesPerLocal * shape.locals);
+    return std::min(limits.artifactBytesCeiling, std::max(limits.artifactBytesFloor, derived));
 }
 
 std::expected<machine::MachineFunction, CompileError> selectFunction(FunctionInput const& input,

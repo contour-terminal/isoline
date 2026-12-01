@@ -538,11 +538,9 @@ TEST_CASE("Contract.entryChecksTheNativeLimit")
         (2 * isoline::execution::StubReserve) + isoline::execution::EntryOverheadBytes + (area / 2);
     auto const bounds = BoundsBelowHere { room };
     auto polls = PollCounter {};
-    // A wide signature's code is large for its module: past the default artifact floor.
-    auto config = hostConfig(Production, {});
-    config.limits.artifactBytesFloor = uint64_t { 1 } << 20;
-    auto created = CompiledInstance::create(
-        moduleOf(wide), config, InstanceOptions { .observer = &polls, .bounds = &bounds });
+    auto created = CompiledInstance::create(moduleOf(wide),
+                                            hostConfig(Production, {}),
+                                            InstanceOptions { .observer = &polls, .bounds = &bounds });
     REQUIRE(created.has_value());
     auto& instance = *created;
     auto const arguments = std::vector<Value>(Values, isoline::runtime::I64 { .bits = 1 });

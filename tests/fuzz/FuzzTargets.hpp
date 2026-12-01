@@ -14,9 +14,11 @@
 #include "ModuleGenerator.hpp"
 #include <DifferentialRunner.hpp>
 #include <Observation.hpp>
+#include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/interpreter/Lowering.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/validate/ValidatedModule.hpp>
 
 // What each fuzz target does with one input, apart from libFuzzer's entry point, so that the unit tests run
 // the same code on chosen inputs and the targets stay one call each (DifferentialFuzzer.cpp, LoadFuzzer.cpp,
@@ -245,12 +247,27 @@ inline constexpr auto RawCompileFindings = std::to_array<compiler::CompileErrorC
 });
 
 /// Whether a compile error of a module from @p source is a finding: any for a generated module; for raw
-/// bytes one of RawCompileFindings, or an UnsupportedFeature of a feature the compiler does not defer
-/// (refusalOf(): the compiler refused what its CompilerFeatureTable says it compiles).
+/// bytes one of RawCompileFindings, an UnsupportedFeature of a feature the compiler does not defer
+/// (refusalOf(): the compiler refused what its CompilerFeatureTable says it compiles), or an ArtifactTooLarge
+/// that is not above @p artifactBound (the code grew past a cap the compiler did not derive).
 /// @param source Where the module came from.
 /// @param error The error.
+/// @param artifactBound The cap an ArtifactTooLarge of @p error must name (artifactBoundOf()).
 /// @return Whether it is.
-[[nodiscard]] bool isCompileFinding(CompileSource source, compiler::CompileError const& error) noexcept;
+[[nodiscard]] bool isCompileFinding(CompileSource source,
+                                    compiler::CompileError const& error,
+                                    uint64_t artifactBound) noexcept;
+
+/// The code cap an ArtifactTooLarge @p error of @p module may name: its function's, derived from the
+/// function's shape (compiler::artifactCapOf()); compiler::MaxModuleCodeBytes when it names none (only the
+/// module's code as a whole is a raw module's to grow, never the entry trampoline).
+/// @param module The module compiled.
+/// @param config How it was compiled.
+/// @param error The error.
+/// @return The bytes.
+[[nodiscard]] uint64_t artifactBoundOf(validate::ValidatedModule const& module,
+                                       compiler::CompileConfig const& config,
+                                       compiler::CompileError const& error) noexcept;
 
 /// The compile budget the compile target compiles within: api::LoadLimits::maxCompileBytes' default, which
 /// the fuzzer's RSS limit (2 GiB) holds with room for its own.

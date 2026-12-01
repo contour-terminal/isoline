@@ -1334,10 +1334,9 @@ TEST_CASE("Store.compiledNestingStackCostIsPublished", "[api]")
         auto builder = ModuleBuilder {};
         builder.type(type).importFunction("env", "reenter", 0).function(0, {}, code({ body, call(0) }));
         builder.exportFunction("nest", 1);
-        // A thousand parameters take two entry adapters and a call past the artifact cap's floor.
-        auto config = compiledStoreConfig();
-        config.compile.artifactBytesFloor = uint64_t { 1 } << 20;
-        auto const engine = Engine { config };
+        // Under the default caps: a thousand parameters' adapter and call are within the function's derived
+        // code cap (CompileLimits::artifactBytesFloor).
+        auto const engine = Engine { compiledStoreConfig() };
         auto const module = engine.load(builder.build());
         REQUIRE(module.has_value());
         auto hostStack = std::vector<std::uintptr_t> {};
