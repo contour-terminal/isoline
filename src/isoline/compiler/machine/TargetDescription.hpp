@@ -21,6 +21,9 @@ enum class Architecture : uint8_t
 /// The last Architecture enumerator.
 inline constexpr auto LastArchitecture = Architecture::Arm64;
 
+/// How many Architecture enumerators there are: the rows of a table indexed by one.
+inline constexpr auto ArchitectureCount = static_cast<std::size_t>(LastArchitecture) + 1;
+
 /// The operating-system ABI generated code runs under: which calling convention the host uses, and
 /// which platform rules (hardening, unwinding) apply. On x86-64, Apple uses the SystemV convention but
 /// is a row of its own, so that the platform tables and an artifact's key can tell macOS apart.

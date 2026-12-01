@@ -56,7 +56,7 @@ static_assert(
         for (auto const& row: StubStackBudgetTable)
             if (static_cast<std::size_t>(row.architecture) != index++ || row.bytes >= StubReserveBytes)
                 return false;
-        return index == static_cast<std::size_t>(Architecture::Arm64) + 1;
+        return index == ArchitectureCount;
     }(),
     "StubStackBudgetTable must hold one row per Architecture, at the index of its enumerator, each within "
     "StubReserveBytes");

@@ -9,7 +9,6 @@
 #include <memory_resource>
 #include <span>
 #include <string_view>
-#include <utility>
 
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Opcode.hpp>
@@ -55,18 +54,15 @@ enum class CompileWeightClass : uint8_t
 /// The last CompileWeightClass enumerator.
 inline constexpr auto LastCompileWeightClass = CompileWeightClass::FloatRounding;
 
-/// How many architectures the compiler targets (machine::Architecture): each has a weight column of its own.
-inline constexpr auto CompileArchitectureCount =
-    std::size_t { std::to_underlying(machine::Architecture::Arm64) } + 1;
-
-/// One value per machine::Architecture, at its enumerator's index: x86-64's, then arm64's. A target's backend
-/// allocates what its own selection, allocation and encoding allocate, so each is measured on its own.
-using PerArchitecture = std::array<uint64_t, CompileArchitectureCount>;
+/// One value per machine::Architecture, at its enumerator's index: x86-64's, then arm64's; each has a weight
+/// column of its own. A target's backend allocates what its own selection, allocation and encoding allocate,
+/// so each is measured on its own.
+using PerArchitecture = std::array<uint64_t, machine::ArchitectureCount>;
 
 /// Each architecture's name, as docs/compiler.md publishes its columns, at its enumerator's index.
 inline constexpr auto CompileArchitectureNames = std::to_array<std::string_view>({ "x86-64", "arm64" });
 
-static_assert(CompileArchitectureNames.size() == CompileArchitectureCount,
+static_assert(CompileArchitectureNames.size() == machine::ArchitectureCount,
               "CompileArchitectureNames must name every architecture, at the index of its enumerator");
 
 /// One row of the weight column: the compile memory one unit of its class reserves (published).
