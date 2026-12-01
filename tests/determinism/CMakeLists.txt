@@ -20,3 +20,12 @@ set_tests_properties(determinism-two-processes PROPERTIES LABELS unit)
 add_test(NAME determinism-names-its-refusal COMMAND isoline_determinism "${CMAKE_CURRENT_SOURCE_DIR}/missing.wat")
 set_tests_properties(determinism-names-its-refusal PROPERTIES
                      LABELS unit PASS_REGULAR_EXPRESSION "missing[.]wat: cannot be read")
+
+# Cross-host determinism of x86-64's code (CrossHostX64_test.cpp): every host that builds the compiler compiles
+# the spec binaries for x86-64 to the goldens x64-<row>.sha256 generated on x86-64 Linux.
+add_executable(isoline_crosshost_x64_test CrossHostX64_test.cpp)
+target_link_libraries(isoline_crosshost_x64_test PRIVATE isoline::core Catch2::Catch2WithMain)
+target_compile_definitions(isoline_crosshost_x64_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+isoline_apply_target_policy(isoline_crosshost_x64_test TEST)
+add_test(NAME isoline_crosshost_x64_test COMMAND isoline_crosshost_x64_test)
+set_tests_properties(isoline_crosshost_x64_test PROPERTIES LABELS unit TIMEOUT 900)
