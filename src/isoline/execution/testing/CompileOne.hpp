@@ -201,14 +201,13 @@ struct ExecutorInternals
         return instances[moduleInstance]->context;
     }
 
-    /// An executor whose frame rule is @p rule, the rule of the code's target, whatever the host: what a test
-    /// on a host without a compiled backend (arm64 until P6) sets a store up with for calling stubs directly,
-    /// which runs no generated code. CompiledExecutor::create() refuses such a host (NoBackendForHost).
-    [[nodiscard]] static std::unique_ptr<CompiledExecutor> createWithRule(CompiledExecutorConfig config,
-                                                                          compiler::machine::FrameRule rule,
-                                                                          IStackBounds const& stackBounds)
+    /// An executor made whatever the host: what a test on a host without a compiled backend sets a store up
+    /// with for calling stubs directly, which runs no generated code. CompiledExecutor::create() refuses such
+    /// a host (NoBackendForHost).
+    [[nodiscard]] static std::unique_ptr<CompiledExecutor> createOnAnyHost(CompiledExecutorConfig config,
+                                                                           IStackBounds const& stackBounds)
     {
-        return std::unique_ptr<CompiledExecutor> { new CompiledExecutor { config, rule, stackBounds } };
+        return std::unique_ptr<CompiledExecutor> { new CompiledExecutor { config, stackBounds } };
     }
 
     /// CompiledExecutor::invoke() through @p trampoline instead of the module's.

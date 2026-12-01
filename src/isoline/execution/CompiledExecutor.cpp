@@ -106,13 +106,11 @@ std::expected<std::unique_ptr<CompiledExecutor>, ExecutorError> CompiledExecutor
         return std::unexpected { ExecutorError::GrantBelowRequired };
     if (!stackBounds.lowestUsableAddress())
         return std::unexpected { ExecutorError::StackBoundsUnavailable };
-    return std::unique_ptr<CompiledExecutor> { new CompiledExecutor { config, *rule, stackBounds } };
+    return std::unique_ptr<CompiledExecutor> { new CompiledExecutor { config, stackBounds } };
 }
 
-CompiledExecutor::CompiledExecutor(CompiledExecutorConfig config,
-                                   compiler::machine::FrameRule rule,
-                                   IStackBounds const& stackBounds) noexcept:
-    _config { config }, _rule { rule }, _stackBounds { &stackBounds }
+CompiledExecutor::CompiledExecutor(CompiledExecutorConfig config, IStackBounds const& stackBounds) noexcept:
+    _config { config }, _stackBounds { &stackBounds }
 {
 }
 

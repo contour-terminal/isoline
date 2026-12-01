@@ -198,7 +198,6 @@ class CompiledExecutor final: public runtime::ICodeExecutor
                                                              compiler::EntryTrampoline trampoline);
 
     CompiledExecutorConfig _config;
-    compiler::machine::FrameRule _rule;
     IStackBounds const* _stackBounds;
     std::unique_ptr<StoreBinding> _binding;
 };

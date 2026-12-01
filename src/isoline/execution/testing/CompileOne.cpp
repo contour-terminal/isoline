@@ -118,7 +118,7 @@ CompiledInstance::CompiledInstance(std::shared_ptr<validate::ValidatedModule con
     {
         // No backend runs on this host: the tests that get here call stubs directly and run no generated
         // code.
-        _executor = ExecutorInternals::createWithRule(config, compiler::x86_64::X64FrameRule, bounds);
+        _executor = ExecutorInternals::createOnAnyHost(config, bounds);
     }
     auto const imports = _options.imports ? _options.imports(_store) : std::vector<runtime::ExternValue> {};
     auto const instantiated = runtime::instantiate(_store, *_executor, _module, _code, imports);
