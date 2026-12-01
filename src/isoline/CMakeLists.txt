@@ -1074,6 +1074,14 @@ if(ISOLINE_TESTING)
     add_test(NAME isoline_test_shadow_stack COMMAND isoline_test "[shadow-stack]")
     set_tests_properties(isoline_test_shadow_stack PROPERTIES LABELS "unit;shadow-stack" SKIP_RETURN_CODE 4
                                                               TIMEOUT ${isolineTestDefaultTimeout})
+    # The cases tagged [threading] or [atomics], whatever their area, run again as a test of their own, labelled
+    # threading, which the TSan gate selects (ctest -L threading). The area runs keep them: an area all of whose
+    # cases are tagged would otherwise select none, which Catch2 fails.
+    add_test(NAME isoline_test.threading
+             COMMAND isoline_test "~[.] ~[memory] [threading],~[.] ~[memory] [atomics]")
+    math(EXPR isolineThreadingTestTimeout "${isolineTestDefaultTimeout} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
+    set_tests_properties(isoline_test.threading PROPERTIES LABELS "unit;threading"
+                         TIMEOUT ${isolineThreadingTestTimeout})
     # The interrupt latency the specification publishes (p99 interrupt-to-return within 10 ms) is a
     # property of optimized code: measured in release builds only, by the hidden [perf] cases, which
     # the unit run above skips. It asserts wall-clock time, so every test preset but clang-release-perf

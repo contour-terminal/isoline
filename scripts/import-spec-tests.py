@@ -36,10 +36,13 @@ A row is imported into tests/spec/<source>/<path>/:
     Isoline's engines do not run yet (UNRUNNABLE): the cut without the proposal's feature rejects it. The
     module itself is no skip but an `unrunnable` entry, `<feature>: runs from <task>: <message>`: it is loaded
     only (its parity checked, decoded, typed, and refused as an unsupported proposal), never instantiated, and
-    it poisons its uses as a cut module does.
+    it poisons its uses as a cut module does. A module such a chain poisons (in a thread that shares the root,
+    or importing from its registration) is loaded only as well when it is itself unrunnable, with its own
+    reason; every other use stays a skip.
   A thread (the threads proposal's `thread`) is read with its own commands after it, in pre-order
   (flattenCommands), and they see only the modules it shares, as the spec interpreter runs them; a skipped
-  thread skips its own commands and its `wait`.
+  thread skips its own commands and its `wait`, all but its `unrunnable` modules, which the runner loads only
+  there too, as loading needs no agent.
 - `message` and `parity` entries, the divergences tests/spec/divergences.txt records for the file,
   each checked against the command it names (DIVERGENCE_KINDS); a stale one fails the import.
 - A file tests/spec/selections.txt names is imported in part: only its commands that start on the lines
@@ -257,7 +260,8 @@ def encodedModuleOf(command):
 class Poison:
     """Why a module is skipped: the reason of the command it was rooted at, that command's line, and the kind
     of the root's own entry: `skip` for a module the cut removes, `unrunnable` for one that is loaded only
-    because no engine runs its proposal yet. The commands it poisons are skips either way."""
+    because no engine runs its proposal yet. The commands it poisons are skips either way, except a module an
+    `unrunnable` chain poisons that is unrunnable itself, which is loaded only with its own reason."""
 
     def __init__(self, reason, line, rootKind="skip"):
         self.reason = reason
@@ -319,6 +323,10 @@ class Poisoning:
         try:
             poison = self.context.poison or self.poisonOf(command)
             entry = ("skip", poison.dependentReason(where)) if poison else None
+            if poison is not None and poison.rootKind == "unrunnable":
+                own = self.cutOf(command)
+                if own is not None and own.rootKind == "unrunnable":
+                    entry = (own.rootKind, own.rootReason())
             if poison is None:
                 poison = self.cutOf(command)
                 entry = (poison.rootKind, poison.rootReason()) if poison else None

@@ -28,6 +28,7 @@
 
 using isoline::FeatureSet;
 using isoline::spectest::Command;
+using isoline::spectest::CommandKind;
 using isoline::spectest::IAgentObserver;
 using isoline::spectest::NoAgentObserver;
 using isoline::spectest::Oracle;
@@ -156,13 +157,17 @@ struct NotAnException
 class StuckObserver final: public IAgentObserver
 {
   public:
+    /// @param stuck The ordinal of the Thread command whose agent never finishes; nullopt for every thread's.
+    explicit StuckObserver(std::optional<std::size_t> stuck = std::nullopt): _stuck { stuck } {}
+
     void agentFinished(std::optional<std::size_t> thread, isoline::runtime::Store const& /*store*/) override
     {
-        if (thread)
+        if (thread && (!_stuck || *_stuck == *thread))
             _never.get_future().wait();
     }
 
   private:
+    std::optional<std::size_t> _stuck;
     std::promise<void> _never;
 };
 } // namespace
@@ -370,6 +375,40 @@ TEST_CASE("ScriptRunner.loadsUnrunnableModulesOnly")
     CHECK(ran.output.contains("script.wast:4: unexpected failure: unsupported proposal"));
 }
 
+TEST_CASE("ScriptRunner.loadsUnrunnableModulesOfASkippedThreadOnly", "[threading]")
+{
+    // A skipped thread runs none of its commands, but a module of its own the oracle records as unrunnable
+    // needs no agent to be loaded only, so it is, nested threads' included; every other command is skipped.
+    auto commands = commandsOf("(thread $T\n"
+                               "  (module (memory 1 1 shared))\n"
+                               "  (thread $U (module (memory 1 shared)))\n"
+                               "  (module (memory 1 1 shared)))\n"
+                               "(wait $T)\n");
+    for (auto const ordinal: { std::size_t { 0 }, std::size_t { 2 }, std::size_t { 5 } })
+    {
+        commands.at(ordinal).kind = CommandKind::Skip;
+        commands.at(ordinal).text = "threads: runs from P21 Task 9";
+    }
+    auto oracle = Oracle { .commands = commands.size(), .entries = {} };
+    for (auto const ordinal: { std::size_t { 1 }, std::size_t { 3 }, std::size_t { 4 } })
+        oracle.entries.emplace(ordinal, OracleEntry { ordinal, ordinal + 1 }).first->second.unrunnable =
+            "threads: runs from P21 Task 9";
+    auto output = std::ostringstream {};
+    auto observer = NoAgentObserver {};
+    auto const runner =
+        ScriptRunner { ScriptOptions { .features = FeatureSet::all(), .engine = {} }, output, observer };
+    auto const verdicts = runner.run(commands, oracle, "script.wast");
+    INFO(output.str());
+    constexpr auto P = Verdict::Passed;
+    constexpr auto F = Verdict::Failed;
+    constexpr auto S = Verdict::Skipped;
+    CHECK(verdicts == std::vector { S, P, S, F, P, S });
+    CHECK(output.str()
+          == "script.wast:3: expected a module loaded only to be refused as an unsupported proposal, got "
+             "validate "
+             "failure 'shared memory must have maximum'\n");
+}
+
 TEST_CASE("ScriptRunner.harnessExceptionsCrossThePromise", "[threading]")
 {
     // An exception the harness throws on a thread ends it, and fails the Wait that joins it with its text;
@@ -433,5 +472,33 @@ TEST_CASE("ScriptRunner.abortsOverAThreadStuckPastItsInterrupt", "[.abandon]")
                                        observer };
     auto const verdicts =
         runner.run(commands, Oracle { .commands = commands.size(), .entries = {} }, "stuck.wast");
+    FAIL("the run returned over a stuck thread, with " << verdicts.size() << " verdicts");
+}
+
+TEST_CASE("ScriptRunner.abortsNamingTheInnermostStuckThread", "[.abandon]")
+{
+    // A thread stuck below another is the one reported: each level's grace outlasts the one below it by
+    // ScriptOptions::nestedGraceSlack, so the agent that waits for the stuck thread aborts before the agents
+    // above it give up on theirs. Run apart, as abortsOverAThreadStuckPastItsInterrupt is.
+    std::signal(SIGABRT, exitOnAbort);
+    // $T spins until the deadline interrupts it, and only then waits for $U: $U's own deadline has not passed
+    // yet, so $U is interrupted after $T, and without the slack $T's grace would end first.
+    auto const commands = commandsOf("(thread $T\n"
+                                     "  (thread $U (module))\n"
+                                     "  (module (func (export \"spin\") (loop (br 0))))\n"
+                                     "  (invoke \"spin\")\n"
+                                     "  (wait $U))\n"
+                                     "(wait $T)\n");
+    auto observer = StuckObserver { std::size_t { 1 } };
+    auto const runner =
+        ScriptRunner { ScriptOptions { .features = FeatureSet::all(),
+                                       .engine = {},
+                                       .waitDeadline = std::chrono::milliseconds { 100 },
+                                       .interruptGrace = std::chrono::milliseconds { 200 },
+                                       .nestedGraceSlack = std::chrono::milliseconds { 500 } },
+                       std::cerr,
+                       observer };
+    auto const verdicts =
+        runner.run(commands, Oracle { .commands = commands.size(), .entries = {} }, "nested.wast");
     FAIL("the run returned over a stuck thread, with " << verdicts.size() << " verdicts");
 }

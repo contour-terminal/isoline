@@ -570,6 +570,44 @@ class UnrunnableTest(unittest.TestCase):
                                f"1 2 skip {hexOf(f'{reason} (root wast line 1; wast line 2)')}\n")
         self.assertEqual(skipped, 1)
 
+    def test_unrunnableModulesPastTheRootAreLoadedOnly(self):
+        # A module the chain poisons is loaded only too when it is itself unrunnable: in a thread that shares the
+        # root, or importing from the name the root was registered under. One the chain poisons that could run
+        # on its own stays a skip, as does every action.
+        reason = "threads: runs from P21 Task 9: threads must be enabled for shared memories"
+        thread = {"type": "thread", "line": 3, "name": "T", "shared_module": "Mem",
+                  "commands": [module(4, filename="t.wasm"), module(5, filename="plain.wasm"), invoke(6)]}
+        commands = importer.flattenCommands([module(1, name="Mem", filename="s.wasm"), register(2, "mem", "Mem"),
+                                             thread, {"type": "wait", "line": 7, "thread": "T"}])
+        imports = {"u.wasm": ["mem"], "plain2.wasm": ["mem"]}
+        commands += [module(8, filename="u.wasm"), module(9, filename="plain2.wasm")]
+        unrunnable = {name: reason for name in ("s.wasm", "t.wasm", "u.wasm")}
+        text, _, skipped = importer.oracleManifest("x", "x.wast", commands, ["binary"] * len(commands),
+                                                   lambda filename: imports.get(filename, []), lambda filename: None,
+                                                   (), lambda filename: unrunnable.get(filename))
+        self.assertEqual(text, "commands 9\n"
+                               f"0 1 unrunnable {hexOf(f'{reason} (wast line 1)')}\n"
+                               f"1 2 skip {hexOf(f'{reason} (root wast line 1; wast line 2)')}\n"
+                               f"2 3 skip {hexOf(f'{reason} (root wast line 1; wast line 3)')}\n"
+                               f"3 4 unrunnable {hexOf(f'{reason} (wast line 4)')}\n"
+                               f"4 5 skip {hexOf(f'{reason} (root wast line 1; wast line 5)')}\n"
+                               f"5 6 skip {hexOf(f'{reason} (root wast line 1; wast line 6)')}\n"
+                               f"6 7 skip {hexOf(f'{reason} (root wast line 1; wast line 7)')}\n"
+                               f"7 8 unrunnable {hexOf(f'{reason} (wast line 8)')}\n"
+                               f"8 9 skip {hexOf(f'{reason} (root wast line 1; wast line 9)')}\n")
+        self.assertEqual(skipped, 6)
+
+    def test_aGcPoisonedModuleStaysASkipEvenWhenUnrunnable(self):
+        # Only an unrunnable chain loads what it poisons; a GC root's dependants stay skips.
+        thread = {"type": "thread", "line": 2, "name": "T", "shared_module": "G",
+                  "commands": [module(3, filename="t.wasm")]}
+        commands = importer.flattenCommands([module(1, name="G", filename="g.wasm"), thread])
+        text, _, skipped = importer.oracleManifest("x", "x.wast", commands, ["binary"] * len(commands),
+                                                   lambda filename: [], {"g.wasm": GC_MESSAGE}.get, (),
+                                                   {"t.wasm": "threads: runs from x: y"}.get)
+        self.assertIn(f"2 3 skip {hexOf(f'gc: {GC_MESSAGE} (root wast line 1; wast line 3)')}\n", text)
+        self.assertEqual(skipped, 3)
+
     def test_aGcCutModuleStaysASkip(self):
         # The cut's root is a skip, whatever UNRUNNABLE would say of it.
         text, _, skipped = self.manifest([module(1, filename="g.wasm")], {"g.wasm": "threads: runs from x: y"},
