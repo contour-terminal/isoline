@@ -257,7 +257,7 @@ endif()
 add_executable(isoline_require_canary canary/RequireCanary.cpp)
 target_link_libraries(isoline_require_canary PRIVATE isoline_canary_check_positions isoline::core)
 isoline_apply_target_policy(isoline_require_canary TEST)
-target_link_libraries(isoline_require_canary PRIVATE Catch2::Catch2) # 's StringMaker
+target_link_libraries(isoline_require_canary PRIVATE Catch2::Catch2) # testing/EngineRows.hpp's StringMaker
 # Where contracts are native, the same canary with a violation handler that throws
 # (canary/ThrowingHandler.cpp), for the contract-spelled cases: every contract sits in a noexcept
 # function, so the exception ends the process where it is thrown, and never reaches main()'s catch.
@@ -427,7 +427,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${isolineRequire
 file(STRINGS "${isolineRequireCanaryTable}" isolineRequireCanaryCases REGEX "^ISOLINE_REQUIRE_CANARY_CASE[(]")
 foreach(canaryCase IN LISTS isolineRequireCanaryCases)
     if(NOT canaryCase MATCHES "^ISOLINE_REQUIRE_CANARY_CASE[(][A-Za-z]+, \"([a-z-]+)\", (contract|require|pre|post), \"([^\"]+)\"[)]$")
-        message(FATAL_ERROR ": malformed case: ${canaryCase}")
+        message(FATAL_ERROR "RequireCanaryCases.def: malformed case: ${canaryCase}")
     endif()
     set(canaryName "${CMAKE_MATCH_1}")
     set(canarySpelling "${CMAKE_MATCH_2}")
@@ -435,7 +435,7 @@ foreach(canaryCase IN LISTS isolineRequireCanaryCases)
     isoline_contract_report_pattern(COMPILER "${CMAKE_CXX_COMPILER_ID}" PATH "${ISOLINE_CONTRACTS_PATH}"
                                     SPELLING ${canarySpelling} OUT_PREFIX canaryPrefix OUT_SUFFIX canarySuffix)
     if(NOT DEFINED canaryPrefix)
-        message(FATAL_ERROR ": no report row for ${CMAKE_CXX_COMPILER_ID}, "
+        message(FATAL_ERROR "RequireCanaryCases.def: no report row for ${CMAKE_CXX_COMPILER_ID}, "
                             "${ISOLINE_CONTRACTS_PATH}, ${canarySpelling} (cmake/IsolineLanguageFeatures.cmake)")
     endif()
     add_test(NAME isoline_require_canary.${canaryName} COMMAND isoline_require_canary ${canaryName})

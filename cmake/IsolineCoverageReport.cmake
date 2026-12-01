@@ -3,7 +3,7 @@
 # The coverage report and its ratchet, run in script mode by the target isoline_coverage_check
 # (cmake/IsolineCoverage.cmake), which passes every variable below:
 #     cmake -DPROFDATA=<llvm-profdata> -DCOV=<llvm-cov> -DPYTHON=<python3> -DOBJECTS_FILE=<one binary per line>
-#           -DIGNORE_REGEX=<regex> -DPROFILE_DIR=<dir of *.profraw> -DOUTPUT_DIR=<dir> -DSOURCE_DIR=<Isoline>
+#           -DIGNORE_REGEX=<regex> -DPROFILE_DIR=<dir of *.profraw or *.profdata> -DOUTPUT_DIR=<dir> -DSOURCE_DIR=<Isoline>
 #           -P IsolineCoverageReport.cmake
 # llvm-cov warns "N functions have mismatched data", which is benign: a binary that includes a header's
 # inline or constexpr function without emitting it (it calls none, or only in constant evaluation, as the
@@ -19,7 +19,8 @@ foreach(variable IN ITEMS PROFDATA COV PYTHON OBJECTS_FILE IGNORE_REGEX PROFILE_
     endif()
 endforeach()
 
-file(GLOB profiles LIST_DIRECTORIES false "${PROFILE_DIR}/*.profraw")
+# Raw profiles, and indexed ones merged from them elsewhere (CI's coverage shards).
+file(GLOB profiles LIST_DIRECTORIES false "${PROFILE_DIR}/*.profraw" "${PROFILE_DIR}/*.profdata")
 if(NOT profiles)
     message(FATAL_ERROR "[isoline] coverage: ${PROFILE_DIR} holds no profile: run the tests first "
                         "(ctest --preset clang-coverage)")

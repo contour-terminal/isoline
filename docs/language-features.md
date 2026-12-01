@@ -653,6 +653,23 @@ and one that deletes a registered table's row, which must fail.
 - `component/runtime/Calls.cpp`: `CoreValueTypes`, indexed by CoreValueKind, no row struct; read by the file's loweredCoreType() alone
 - `component/validate/Names.cpp`: `SemanticVersionErrorTexts`, indexed by SemanticVersionErrorKind; its rows hold the semver crate's messages only the file's name errors read
 - `component/validate/Validator.cpp`: `SortLimitTable`, indexed by Sort; its rows hold the limits only the file's validator reads
+- `component/binary/Component.hpp`: `seen`, indexed by CanonBuiltin; local to a static_assert lambda that checks the builtin table covers each enumerator once
+- `component/canonical/Values.cpp`: `OwnershipTexts`, indexed by Ownership, no row struct; the words only the file's handle errors read
+- `component/text/ComponentReader.cpp`: `CoreExternSorts`, keyed by Sort, a subset: the core sorts a core instance exports, read only by the file's reader
+- `component/text/ComponentReader.cpp`: `ExportSorts`, keyed by Sort, a subset: the sorts a component export names, read only by the file's reader
+- `component/text/ComponentReader.cpp`: `OuterAliasSorts`, keyed by Sort, a subset in wast's ComponentOuterAliasKind order, read only by the file's reader
+- `component/text/ComponentReader.cpp`: `ScopeKinds`, indexed by ScopeForm, no row struct; the pool entry kinds only the file's reader reads
+- `component/text/ComponentReader.cpp`: `counters`, indexed by Sort; local to Reading::resolve(), its rows the per-call index counters
+- `component/text/ComponentReader.cpp`: `early`, indexed by Sort; local to the file's first resolution phase, its rows the identifiers computed per scope
+- `component/validate/CoreTypes.cpp`: `AbstractHeapWords`, indexed by AbstractHeapType, a prefix up to Bot; the spellings only the file's core type text reads
+- `component/validate/CoreTypes.cpp`: `NumberWords`, indexed by ValueKind, a prefix up to V128, no row struct; the spellings only the file's core type text reads
+- `component/validate/CoreTypes.cpp`: `UnknownIndexCodes`, indexed by ExternKind, no row struct; the validator errors only the file's export checks read
+- `component/validate/CoreTypes.cpp`: `spaces`, indexed by ExternKind; local to the file's module type builder, its rows the index spaces computed per module
+- `component/validate/Names.cpp`: `SemanticVersionPartWords`, indexed by a version part, no row struct; the words only the file's name errors read
+- `component/validate/Subtyping.cpp`: `ValueKindRuleTable`, indexed by ValueKind; its rows hold the subtyping rules only the file's checker reads
+- `component/validate/Validator.cpp`: `CoreAliasWords`, indexed by ExternKind, no row struct; the words only the file's core export alias refusals read
+- `component/validate/Validator.cpp`: `Words`, indexed by ValueKind, a prefix up to V128, no row struct; local to coreTypeListText(), the spellings only it reads
+- `runtime/Forwarders.cpp`: `ElementConstants`, keyed by Opcode, a subset: the two constants a forwarder names its element by, read only by the file's forwarder match
 - `binary/Encoder.cpp`: `SectionWriters`, keyed by SectionAnchor; its rows name ModuleEncoder's member functions
 - `binary/NameSection.cpp`: `ShapeCodecs`, indexed by NameShape; its rows name the file's codec functions
 - `compiler/x86_64/Target.cpp`: `RegisterCopies`, a set of Mnemonic, not indexed by it: the forms only X64Target::copiesRegister() reads
