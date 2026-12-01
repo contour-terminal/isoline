@@ -869,6 +869,7 @@ TEST_CASE("BranchLayout.relaxesOutOfLineBranchesPastTheirReach")
     auto function = Function {};
     auto const entry = function.block();
     function.filler(entry, 4);
+    auto const leftOut = function.function.createBlock(Hotness::Normal); // not in the order: offset 0
     auto lowering = FarPaths { {
         { .mnemonic = Mnemonic::Tbz, .words = 0 },
         { .mnemonic = Mnemonic::CbzX, .words = ConditionalReach / 4 },
@@ -883,6 +884,7 @@ TEST_CASE("BranchLayout.relaxesOutOfLineBranchesPastTheirReach")
               BranchForm::Short, BranchForm::Relaxed, BranchForm::Relaxed, BranchForm::Relaxed });
     CHECK(layout->codeBytes == 16);
     CHECK(layout->blockOffsets[std::to_underlying(entry)] == 0);
+    CHECK(layout->blockOffsets[std::to_underlying(leftOut)] == 0);
 
     auto const encode = [&](std::span<BranchForm const> farForms) {
         auto buffer = CodeBuffer { function.memory };
@@ -945,6 +947,26 @@ TEST_CASE("BranchLayout.relaxedFarBranchesBranchWhereTheShortOneWould")
               == wordTo(row.inverse, inverseOperands, 8));
         CHECK(isoline::compiler::arm64::hexOf(std::span { *relaxedCode }.subspan(4, 4)) == "ff 03 00 14");
     }
+}
+
+TEST_CASE("BranchLayout.assemblersNoLayoutDrivesEmitFarBranchesShort")
+{
+    // An assembler no layout drives emits a far branch as it is, as branchTo() does: one word, the row itself
+    // to the label.
+    auto const path = FarPath { .mnemonic = Mnemonic::CbzX, .words = 1 };
+    auto const operands = operandsOf(path);
+    auto sizing = isoline::compiler::arm64::SizingAssembler {};
+    sizing.farBranchTo(path.mnemonic, operands, sizing.label());
+    CHECK(sizing.offset() == 4);
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto buffer = CodeBuffer { memory };
+    auto assembler = BufferAssembler { buffer, {}, memory };
+    auto const label = assembler.label();
+    assembler.farBranchTo(path.mnemonic, operands, label);
+    assembler.emit(Mnemonic::Isb, {});
+    assembler.bind(label);
+    REQUIRE(buffer.resolve().has_value());
+    CHECK(isoline::compiler::arm64::hexOf(buffer.bytes().first(4)) == wordTo(path.mnemonic, operands, 8));
 }
 
 TEST_CASE("BranchLayout.relaxesAFarBranchThatAlwaysBranchesIntoItsB")
