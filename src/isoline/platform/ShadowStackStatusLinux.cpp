@@ -14,7 +14,6 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
-#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -22,7 +21,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 
 #include <cpuid.h>
@@ -66,7 +64,7 @@ namespace
         auto ecx = 0U;
         auto edx = 0U;
         if (__get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx) == 0)
-            return CapabilityState::Unsupported;
+            return CapabilityState::Unsupported; // uncovered(cpuid-leaf-7-absent)
         return (ecx & CetShadowStackBit) != 0 ? CapabilityState::Supported : CapabilityState::Unsupported;
     }
 
@@ -84,21 +82,9 @@ namespace
     {
         auto text = std::array<char, 64> {};
         auto const length = confstr(_CS_GNU_LIBC_VERSION, text.data(), text.size());
-        if (length == 0 || length > text.size())
-            return std::nullopt;
-        auto const version = std::string_view { text.data(), length - 1 };
-        constexpr auto Prefix = std::string_view { "glibc " };
-        if (!version.starts_with(Prefix))
-            return std::nullopt;
-        auto major = 0;
-        auto minor = 0;
-        auto const* const end = version.data() + version.size();
-        auto const parsedMajor = std::from_chars(version.data() + Prefix.size(), end, major);
-        if (parsedMajor.ec != std::errc {} || parsedMajor.ptr == end || *parsedMajor.ptr != '.')
-            return std::nullopt;
-        if (std::from_chars(parsedMajor.ptr + 1, end, minor).ec != std::errc {})
-            return std::nullopt;
-        return std::pair { major, minor };
+        return glibcVersionOf(length == 0 || length > text.size()
+                                  ? std::string_view {}
+                                  : std::string_view { text.data(), length - 1 });
     }
 
     /// Whether the C library is glibc 2.39 or later.
@@ -120,13 +106,13 @@ namespace
         auto text = std::string {};
         auto const descriptor = open(path, O_RDONLY | O_CLOEXEC);
         if (descriptor < 0)
-            return text;
+            return text; // uncovered(proc-cpuinfo-unopened)
         auto chunk = std::array<char, 4096> {};
         while (true)
         {
             auto const count = read(descriptor, chunk.data(), chunk.size());
             if (count < 0 && errno == EINTR)
-                continue;
+                continue; // uncovered(proc-cpuinfo-read-interrupted)
             if (count <= 0)
                 break;
             text.append(chunk.data(), static_cast<std::size_t>(count));
@@ -207,7 +193,7 @@ namespace
                 case ShadowStackEvidence::LibraryVersion: return librarySupport();
                 case ShadowStackEvidence::LibraryMarked: return libraryMarked();
             }
-            return CapabilityState::Unsupported;
+            return CapabilityState::Unsupported; // uncovered(shadow-stack-evidence-no-case)
         });
         return std::make_unique<ObservedShadowStackStatus>(
             observations,

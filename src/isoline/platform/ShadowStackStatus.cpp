@@ -4,6 +4,7 @@
 // /proc/cpuinfo's flags line.
 #include <isoline/platform/ShadowStackStatus.hpp>
 
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -11,6 +12,8 @@
 #include <ranges>
 #include <span>
 #include <string_view>
+#include <system_error>
+#include <utility>
 
 namespace isoline::platform
 {
@@ -89,6 +92,22 @@ uint32_t x86FeaturesOfNotes(std::span<std::byte const> notes, std::size_t alignm
         offset = alignedUp(descriptor + *descriptorSize, alignment);
     }
     return 0;
+}
+
+std::optional<std::pair<int, int>> glibcVersionOf(std::string_view version) noexcept
+{
+    constexpr auto Prefix = std::string_view { "glibc " };
+    if (!version.starts_with(Prefix))
+        return std::nullopt;
+    auto major = 0;
+    auto minor = 0;
+    auto const* const end = version.data() + version.size();
+    auto const parsedMajor = std::from_chars(version.data() + Prefix.size(), end, major);
+    if (parsedMajor.ec != std::errc {} || parsedMajor.ptr == end || *parsedMajor.ptr != '.')
+        return std::nullopt;
+    if (std::from_chars(parsedMajor.ptr + 1, end, minor).ec != std::errc {})
+        return std::nullopt;
+    return std::pair { major, minor };
 }
 
 bool cpuInfoListsFlag(std::string_view cpuInfo, std::string_view flag) noexcept
