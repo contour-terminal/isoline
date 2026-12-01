@@ -8,6 +8,8 @@
 
 include_guard(GLOBAL)
 
+include(IsolineDownload)
+
 if(NOT TARGET core::base)
     # Only the modules Isoline links are wanted. Normal variables override core-cpp's option()
     # defaults (CMP0077) without writing into the cache.
@@ -26,6 +28,11 @@ if(NOT TARGET core::base)
     set(CORE_CPP_WITH_TLS OFF)
     set(CORE_CPP_WITH_SYSTEMD OFF)
     set(CORE_CPP_FETCH_DEPS ${ISOLINE_FETCH_DEPS})
+    # core-cpp includes its CPM.cmake bootstrap when it fetches a dependency; seeding the bootstrap
+    # here is what gives that download its retries.
+    if(ISOLINE_FETCH_DEPS)
+        isoline_seed_cpm_bootstrap("${PROJECT_SOURCE_DIR}/vendor/core-cpp/cmake/CPM.cmake")
+    endif()
     # EXCLUDE_FROM_ALL builds only the core-cpp targets Isoline links; SYSTEM keeps its headers out
     # of Isoline's warning set.
     add_subdirectory("${PROJECT_SOURCE_DIR}/vendor/core-cpp" "${PROJECT_BINARY_DIR}/vendor/core-cpp"
@@ -47,6 +54,7 @@ if(ISOLINE_TESTING AND NOT TARGET Catch2::Catch2WithMain)
         message(STATUS "[isoline] Catch2: found by find_package(Catch2 3), version ${Catch2_VERSION}")
     elseif(ISOLINE_FETCH_DEPS)
         if(NOT COMMAND CPMAddPackage)
+            isoline_seed_cpm_bootstrap("${PROJECT_SOURCE_DIR}/vendor/core-cpp/cmake/CPM.cmake")
             include("${PROJECT_SOURCE_DIR}/vendor/core-cpp/cmake/CPM.cmake")
         endif()
         CPMAddPackage(NAME Catch2 VERSION 3.8.0 GITHUB_REPOSITORY catchorg/Catch2
