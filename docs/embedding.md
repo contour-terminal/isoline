@@ -657,8 +657,26 @@ counted alike everywhere. `maxSteps` and the static stack cost apply in both mod
 compiled executor bounds it: an outermost invocation may take `EngineConfig::nativeStackBytes`
 (1 MiB by default) below its entry, and never runs into the thread's end. In Deterministic mode the
 store's static limits must always fire before that native one, so the grant must cover
-`requiredNativeStack()` of the limits: `32 × maxStackValues + 256 × maxCallDepth + 64 KiB ×
-maxNestedInvocations + 16 KiB + 512` bytes on x86-64, about 137 MiB for the default limits. An `Engine` of
+`requiredNativeStack()` of the limits: `bytesPerStackValue × maxStackValues + frameOverhead × maxCallDepth +
+NestedInvocationBytes × maxNestedInvocations + StubReserve + EntryOverheadBytes` bytes, the frame rule's two
+being the target's, with these constants (generated, checked by `PublishedLimits.docsMatchTables`):
+
+<!-- native-stack:begin -->
+- `bytesPerStackValue` (x86-64): 32 bytes per Wasm stack value
+- `frameOverhead` (x86-64): 256 bytes per call
+- `StubReserve`: 16384 bytes
+- `NestedInvocationBytes`: 65536 bytes per nested invocation
+- `EntryOverheadBytes`: 512 bytes
+- `requiredNativeStack()` of the default limits (x86-64): 143348224 bytes
+<!-- native-stack:end -->
+
+`bytesPerStackValue` bounds the frame bytes a function spends per Wasm stack value it charges, and
+`frameOverhead` what every frame may take beyond them (docs/compiler.md, "The native stack"). `StubReserve` is the stack every
+prologue keeps free below its frame, for a callee's entry and the deepest runtime stub that is not a host call
+(`StackBounds.stubReserveCoversEveryStub` measures each). `NestedInvocationBytes` is what a host function that
+invokes the guest again adds below its caller (`Store.compiledNestingStackCostIsPublished` measures it, for a
+function of no parameters and of a thousand), and `EntryOverheadBytes` the entry trampoline's saves and the
+entry adapter's fixed frame. An `Engine` of
 the compiled engine in Deterministic mode checks it for `EngineConfig::store` at construction (a contract
 violation), and `Store::create` for a store's own limits (`StoreError::NativeStackTooSmall`). An outermost
 Deterministic invocation on a thread with less than the grant left traps `CallStackExhausted` before its

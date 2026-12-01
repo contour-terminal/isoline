@@ -1,10 +1,137 @@
 # The compiler
 
 Isoline's optimizing compiler turns a validated module into position-independent machine code for one
-target (x86-64 in P5). This page holds what the compiler publishes about its resource caps and what its
-compile costs were measured at; the full description of its pipeline, tables and contracts follows with
-the rest of P5's documentation. How to read the code it generates, and to profile it with `perf`, is
-[inspecting-generated-code.md](inspecting-generated-code.md).
+target (x86-64 in P5). This page publishes its pipeline, its tables, the contracts its code keeps with the
+runtime, its resource caps and what its compile costs were measured at. How to read the code it generates,
+and to profile it with `perf`, is [inspecting-generated-code.md](inspecting-generated-code.md).
+
+## The pipeline
+
+`compiler::Compiler::compile()` takes a validated module and a `CompileConfig` (the target description, the
+execution mode, the Spectre guard and the `CompileLimits`) and returns a `CompiledCode`, or a `CompileError`.
+It runs inside a `FloatEnvironmentScope`, so constant folding never sees the host's rounding or flush-to-zero.
+Every function goes through the same stages, one function at a time, its bound reserved before any of its work
+(below):
+
+1. **Feature check** (`FeatureSupport.cpp`): every type position and every opcode, dead code included, against
+   `CompilerFeatureTable`; a deferred feature refuses the module `UnsupportedFeature`.
+2. **Translation** (`compiler/translation`): the body to SSA with block parameters, without recursion; the
+   step countdown and memory 0's base and bound are SSA values (`loadContext`, `storeContext`).
+3. **Passes** (`compiler/optimization`), `PassTable` in its order: remove trivial parameters, fold constants
+   (through P4's `numerics::` kernels, `FoldingTable`), simplify control flow, eliminate bounds checks, forward
+   stored values, eliminate dead code, simplify control flow again. A debug build verifies the IR after each
+   pass, a release build once at the end.
+4. **Selection** (`ITarget::select`): table-driven maximal munch over single-use trees within a block.
+5. **Machine layer** (`compiler/machine`): linearization (loops contiguous, cold blocks to the end of their
+   innermost loop), liveness, and linear-scan register allocation with lifetime holes and splitting
+   (`compiler/registerallocation`), checked by the machine verifier.
+6. **Encoding** (`ITarget::encode`): the encoding table, every row verified against `llvm-mc` by
+   `scripts/check-encodings.py`; then the module's entry trampoline and one entry adapter per function.
+
+The module's artifact is checked against its cap after each function; the copy of the finished artifact is
+charged to the budget before it is made (`artifactReservationOf()`).
+
+## The tables
+
+Each of these is one table, in its enumerator's order with the repository's row-order `static_assert`; adding
+an operation, a pattern or an encoding is adding a row:
+
+| What | Table |
+|---|---|
+| IR operations, their operands, results, effect and immediates | `intermediate/Operations.def` (`OperationTable`) |
+| Immediate fields and their ranges | `ImmediateFieldTable` |
+| Folding | `optimization/FoldingTable.hpp` |
+| Passes | `PassTable` |
+| Compiler feature support | `CompilerFeatureTable` |
+| Compile weights per instruction class | `CompileWeights` |
+| Calling conventions | `ConventionRow`s: `WasmInternal`, `SystemV`, `Windows64`, `Safepoint` |
+| Frame rule | `ITarget::frameRule()`; x86-64's `X64FrameRule` |
+| Instruction selection | `x86_64/Selector.hpp`'s selection table |
+| Encodings | `x86_64/Encodings.def` |
+| Context layout | `ContextLayout.hpp`'s field rows, checked against a golden on every host |
+| Runtime stubs and helpers | `RuntimeStubTable`, `RuntimeHelperTable` |
+| Exceptions to an effect's rule | `MemoryMotionTable` (which Poll operations run no code), `CountdownRuleTable` |
+
+## The Ref word
+
+A `Ref` travels through compiled code as one 64-bit word, `kind | heap.kind << 8 | address << 32`
+(`RefWordHeapKindShift`, `RefWordAddressShift`): in a register, a spill slot, a block parameter or an argument
+like an `I64`. It is exact while typed function references are deferred, as `heap.typeIndex` is then always 0.
+Table elements are read and written field by field through the published `RefLayout`. P5b, which compiles
+typed function references, widens the word to two (the type index beside the address), as the value codec's
+`RawValue` already carries it.
+
+## The native stack
+
+Compiled code runs on the calling thread's stack. Every frame is bounded by the target's frame rule,
+`bytesPerStackValue × frameCost + frameOverhead`: x86-64's is `{32, 256}`, from at most 8 bytes of spill, 8 of
+outgoing argument, 8 of result area and 8 of slack per Wasm stack value, and an overhead for the saved
+registers, the alignment, the return address, `rbp` and the three context values. Host-call arguments and
+results never sit in a frame: `CallHost` marshals them through `ExecutionState`'s heap scratch.
+
+Only the outermost entry sets the native limit, `max(entry − nativeStackBytes, lowest + StubReserve)`, the
+thread's lowest usable address from the injected `IStackBounds`, kept across entries by the store's binding
+while its answer key (RLIMIT_STACK's soft limit on POSIX systems) holds and the entry stays within the stack
+range it was asked from. Every prologue checks `rsp − (frameBytes + StubReserve)` against it before it allocates
+the frame and traps `CallStackExhausted`. Frames past a page are allocated a page at a time, each page touched,
+and when the frame's rest and what the code touches below it first (a poll's slow path, a call's return
+address) pass a page, the new `rsp` is touched too, as Windows' guard pages require. `requiredNativeStack()`
+and its constants are published in [embedding.md](embedding.md#deterministic-mode).
+
+## The poll fast path
+
+A poll is `mov rax,[r15+InterruptFlag]; cmp byte [rax],0; jne slow`, then the step countdown, which lives in a
+register, decremented and tested at once (`sub` borrows to the slow path, which undoes the borrow before it
+stores the countdown, so no reader sees it wrap). The flag's load is only a hint: acting on an interrupt goes
+through `PollSlow` → `Store::poll`, which reads the interrupter's state with acquire ordering, so the argument
+holds on every target. The slow path keeps every register the host call clobbers but `PollScratch`
+(`pollKeptRegisters()`), on the stack below the frame.
+
+## The execution budget and per-invocation state
+
+The executor lends steps and stack values through P4's `PollGate` into `ExecutionState` at entry; generated
+code counts them down inline. Every call into the runtime (`PollSlow`, a host call, a stub whose row
+`Settles`) and every exit settles first and lends again after. With a poll observer installed the lease lends
+no steps, so every poll takes the slow path. One `ExecutionState` serves a store's nested invocations: each
+entry saves the entry stack pointer, the depth and the stack values on its own C++ frame, and both exits
+restore them; a nested entry carries on the caller's depth.
+
+## Traps, the trap exit and P7's obligations
+
+No C++ frame is ever skipped. Stubs return a status and never trap themselves; a trap site stores the
+countdown, writes the trap into `ExecutionState::pending` and jumps to the entry trampoline's trap exit, which
+restores `rsp` from the entry stack pointer and the host's callee-saved registers and returns a status. Only
+generated frames lie between a trap and its trampoline. **P7 owns** what that jump means for the platform:
+CET shadow-stack correctness (`incssp` over the generated frames the exit leaves), unwind information for
+generated code, and control-flow-guard registration of the entry points.
+
+## Exception roots (P5b's obligation)
+
+P3's contract has every local and operand of every active frame a root of the exception sweep. Compiled code
+in P5 holds no `exnref` (exception handling is deferred), so `CompiledExecutor` registers no roots and a
+host-created exception during a compiled call sweeps nothing. P5b, which compiles exception handling, must add
+per-site stack maps that decode every Wasm local and operand of every compiled frame for the sweep.
+
+## Behind `ITarget`, and what P8 caches
+
+A backend implements `machine::ITarget`: its description, frame and stack rules, convention rows, allocatable
+registers, operand constraints, register copies, `select`, `encode`, the entry adapters (and their argument
+area) and the entry trampoline. P6's arm64 backend is another implementation of it. A `CompiledCode` holds no
+absolute address and depends only on the module's bytes and the `CompileConfig` it was compiled under (the
+target description included): it is what P8 caches, keyed by both.
+
+## Cancelling a compile
+
+A compile polls its `CompileCancellation` between functions, every 65'536 IR instructions of translation and
+the passes, and every 4'096 intervals of allocation; once cancelled it fails `Cancelled` within that much work.
+An embedder cancels a load through `Engine::load(bytes, LoadCancellation const&)`: `cancel()` from any thread
+ends the compile, and the load is refused `CompileRefused` with `CompileErrorCode::Cancelled`.
+
+## P5b
+
+Deferred to roadmap row P5b, each a `Deferred` row of `CompilerFeatureTable` refused `UnsupportedFeature`:
+SIMD, relaxed SIMD, tail calls, typed function references (with the two-word `Ref`), exception handling (with
+the exception roots above) and wide arithmetic.
 
 ## Compile memory and the artifact cap
 
@@ -94,7 +221,7 @@ the arena's last chunk, at most 64 KiB. The artifact's own containers (the code 
 which grow by doubling) are counted apart from a function's temporaries, as the arena's budget covers both: one
 function's temporaries plus the artifact built so far.
 
-Under the default 256 MiB `maxCompileBytes`, a function of 200'000 plain units reserves 190 MB and one of
+Under the default 256 MiB `maxCompileBytes`, a function of 200'000 plain units reserves 198.6 MB and one of
 50'000 units of calls of two arguments 95 MB (`Hostile.compilesLargeOrdinaryFunctionsUnderTheDefaultBudget`),
 and every bundled guest of Contour's (`plasma.wasm`, the largest at 92'684 bytes, reserves 2.6 MB for its largest
 function, and compiles in 52 ms at a 3.0 MB peak). Of Review Focus 5's hostile shapes, the 100'000 nested blocks

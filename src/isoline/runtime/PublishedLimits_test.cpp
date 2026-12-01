@@ -19,6 +19,8 @@
 #include <isoline/api/Module.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/x86_64/Registers.hpp>
+#include <isoline/execution/StackBounds.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
 #include <isoline/interpreter/Lowering.hpp>
@@ -111,6 +113,23 @@ std::vector<std::string> compileLimitLines()
     for (auto const& row: isoline::api::CompileLimitTable)
         lines.push_back(std::format("- **{}** ({}): {}.", row.name, row.unit, row.rule));
     return lines;
+}
+
+/// The native-stack block: the compiled engine's x86-64 frame rule, the published reserves, and the stack
+/// requiredNativeStack() asks of the default limits.
+std::vector<std::string> nativeStackLines()
+{
+    auto const rule = isoline::compiler::x86_64::X64FrameRule;
+    return {
+        std::format("- `bytesPerStackValue` (x86-64): {} bytes per Wasm stack value", rule.bytesPerStackValue),
+        std::format("- `frameOverhead` (x86-64): {} bytes per call", rule.frameOverhead),
+        std::format("- `StubReserve`: {} bytes", isoline::execution::StubReserve),
+        std::format("- `NestedInvocationBytes`: {} bytes per nested invocation",
+                    isoline::execution::NestedInvocationBytes),
+        std::format("- `EntryOverheadBytes`: {} bytes", isoline::execution::EntryOverheadBytes),
+        std::format("- `requiredNativeStack()` of the default limits (x86-64): {} bytes",
+                    isoline::execution::requiredNativeStack(rule, StoreLimits {})),
+    };
 }
 
 /// One published bound of the interpreter: its name, its value and its unit.
@@ -232,7 +251,8 @@ TEST_CASE("PublishedLimits.docsMatchTables")
     };
     for (auto const& [name, expected]: { Block { "limits", limitLines() },
                                          Block { "poll-sites", pollSiteLines() },
-                                         Block { "compile-limits", compileLimitLines() } })
+                                         Block { "compile-limits", compileLimitLines() },
+                                         Block { "native-stack", nativeStackLines() } })
     {
         INFO("block " << name << " of " << EmbeddingGuide << " should read:\n" << joined(expected));
         auto const block = blockOf(lines, name);
