@@ -100,8 +100,7 @@ namespace
             _graph { intermediate::controlFlowGraphOf(function, context.memory) },
             _tree { _graph, context.memory },
             _definitions { definitionsOf(function, context.memory) },
-            _interruption { context.cancellation },
-            _walkPoll { &_interruption },
+            _walkPoll { &context.interruption },
             _stretches { function, _graph, _walkPoll, context.memory },
             _heads(function.valueCount(), Unnumbered, &context.memory),
             _facts(&context.memory),
@@ -311,9 +310,8 @@ namespace
         intermediate::ControlFlowGraph _graph;
         intermediate::DominatorTree _tree;
         std::pmr::vector<uint32_t> _definitions;
-        CancellationInterruption
-            _interruption; ///< The compile's cancellation, as the stretches' walk asks it.
-        intermediate::InterruptionPoll _walkPoll; ///< The stretches' walk's poll of it.
+        intermediate::InterruptionPoll
+            _walkPoll; ///< The stretches' walk's poll of the compile's cancellation.
         intermediate::MemoryStretches _stretches; ///< The stretches no memory motion interrupts.
         std::pmr::vector<uint32_t> _heads; ///< Per value, its newest fact as an index; Unnumbered if none.
         std::pmr::vector<Fact> _facts;     ///< Every fact recorded, in order; at most one per check.

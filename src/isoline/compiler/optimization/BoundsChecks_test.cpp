@@ -1032,9 +1032,10 @@ TEST_CASE("BoundsChecks.widensABlockAtExactCapacity")
     auto const anyModule = translateOf(Program { .memories = { memoryOf(1) }, .steps = {} }.module());
     auto const config = CompileConfig { TargetDescription {}, ExecutionMode::Production };
     auto const cancellation = CompileCancellation {};
+    auto const interruption = CancellationInterruption { cancellation };
     auto context = PassContext { .module = *anyModule->module,
                                  .config = config,
-                                 .cancellation = cancellation,
+                                 .interruption = interruption,
                                  .memory = memory,
                                  .verification = Verification::AfterEachPass };
     REQUIRE(runPasses(function, context, rowOf(Pass::EliminateBoundsChecks)).has_value());
