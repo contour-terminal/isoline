@@ -24,6 +24,9 @@ enum class Architecture : uint8_t
 /// The last Architecture enumerator.
 inline constexpr auto LastArchitecture = Architecture::Arm64;
 
+/// How many Architecture enumerators there are: the rows of a table indexed by one.
+inline constexpr auto ArchitectureCount = static_cast<std::size_t>(LastArchitecture) + 1;
+
 /// One architecture as the platform layer names it (platform::PlatformTable's rows, and the runtime's
 /// per-architecture rows such as runtime::StoreFaultAtomicityTable).
 struct ArchitectureRow
@@ -44,7 +47,7 @@ static_assert(
         for (auto const& row: ArchitectureTable)
             if (std::to_underlying(row.architecture) != index++)
                 return false;
-        return index == std::size_t { std::to_underlying(Architecture::Arm64) } + 1;
+        return index == ArchitectureCount;
     }(),
     "ArchitectureTable holds one row per Architecture, at its enumerator's index");
 
