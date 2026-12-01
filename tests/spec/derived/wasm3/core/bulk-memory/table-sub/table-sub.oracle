@@ -1,0 +1,4 @@
+commands 3
+0 4 wasm table-sub.0.wasm
+1 11 wasm table-sub.1.wasm
+2 22 wasm table-sub.2.wasm

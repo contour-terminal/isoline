@@ -179,6 +179,22 @@ enum class ExportAccessError : uint8_t
 /// error rows (c/detail/ErrorRows.hpp) hold one row per enumerator up to it.
 inline constexpr auto LastExportAccessError = ExportAccessError::StoreDeleted;
 
+/// Why Store::create() refused a store.
+enum class StoreError : uint8_t
+{
+    /// The store's limits need more native stack than it can have: more nested invocations than the
+    /// creating thread's stack holds (EngineRow's per-nesting bytes, runtime::nestedInvocationBytes(), ×
+    /// StoreLimits::maxNestedInvocations), or, for the compiled engine in Deterministic mode, a grant
+    /// (EngineConfig::nativeStackBytes) below execution::requiredNativeStack() of the store's limits, or more
+    /// grant than the thread has left.
+    NativeStackTooSmall,
+    /// The compiled engine cannot run on the creating thread: the system does not report its stack bounds
+    /// (EngineConfig::stackBounds), so no native stack limit could be set.
+    StackBoundsUnavailable,
+    /// The compiled engine has no backend for this host (compiler::machine::targetRows()).
+    NoBackendForHost,
+};
+
 /// What one store changes about the engine it is made for, fixed at its construction: its limits, and
 /// who observes its polls.
 ///
@@ -198,10 +214,10 @@ struct StoreOptions
     ///
     /// maxNestedInvocations bounds recursion on the calling thread's stack, in every engine, the
     /// interpreters included: each Wasm → host → Wasm nesting takes host stack. Its value must fit that
-    /// thread's stack (StoreLimits::maxNestedInvocations has the measurements), which the library does
-    /// not check yet; a fallible factory (Store::create) is to check it for every engine. Code of an
-    /// engine that relies on a limit (a guard region sized for maxMemoryBytes, a native stack sized for
-    /// the call limits) must likewise check the store's effective limits, not its engine's.
+    /// thread's stack (StoreLimits::maxNestedInvocations has the measurements), which Store::create()
+    /// checks for every engine against the creating thread, and the compiled engine's grant against the
+    /// store's own call limits (execution::requiredNativeStack()); the constructor checks only what the
+    /// store's executor cannot be made without.
     std::optional<StoreLimits> limits;
 
     /// Observes every poll of the store's executions; none when null. Must outlive the store.
@@ -368,13 +384,29 @@ class BoundInvocationScope
 class Store
 {
   public:
-    /// An empty store for modules of @p engine, under @p options.
+    /// An empty store for modules of @p engine, under @p options, once its effective limits
+    /// (StoreOptions::limits, else its engine's) are checked against the native stack: what an embedder
+    /// whose limits come from its input calls, so that a refusal is a value.
+    /// @param engine The engine: its configuration (limits, identity, guard size) is copied, so it may
+    ///               be destroyed before the store.
+    /// @param allocator Allocates every linear memory of the store; must outlive it.
+    /// @param options The store's own limits, if it overrides its engine's, and its poll observer.
+    /// @return The store; NativeStackTooSmall when the creating thread's stack cannot hold
+    ///         maxNestedInvocations nestings of the engine, or, for the compiled engine in Deterministic
+    ///         mode, when the grant does not cover execution::requiredNativeStack() of the limits or exceeds
+    ///         the stack the thread has left; StackBoundsUnavailable when the compiled engine cannot learn
+    ///         where the thread's stack ends (an interpreter's store is not checked then); NoBackendForHost
+    ///         for the compiled engine on a host without a backend.
+    /// @throws std::bad_alloc When the host has no memory for the empty store.
+    [[nodiscard]] static std::expected<std::unique_ptr<Store>, StoreError> create(
+        Engine const& engine, IMemoryAllocator& allocator, StoreOptions const& options = {});
+
+    /// An empty store for modules of @p engine, under @p options, its limits unchecked against the
+    /// thread's stack (Store::create() checks them).
     ///
-    /// The constructor refuses no limits. Those that must fit the host are not checked yet, above all
-    /// maxNestedInvocations, which bounds recursion on the calling thread's stack in every engine (see
-    /// StoreOptions::limits). The checks are to come with a factory (Store::create) that checks the
-    /// store's effective limits (StoreOptions::limits, else its engine's) and reports a refusal as a
-    /// value.
+    /// Precondition (checked): the store's executor can be made, which only the compiled engine may
+    /// refuse: Store::create() refuses every such store with a value, so an embedder whose limits or
+    /// threads it does not control calls that instead.
     /// @param engine The engine: its configuration (limits, identity, guard size) is copied, so it may
     ///               be destroyed before the store.
     /// @param allocator Allocates every linear memory of the store; must outlive it.
@@ -582,7 +614,8 @@ class Store
         Memory const& memory) const noexcept;
 
     /// A view of @p length bytes of @p memory from @p offset, valid until the next call into the store or
-    /// grow of the memory, either of which may move it.
+    /// grow of the memory, either of which may move it. A writable view: a poll observer must not take it
+    /// (IPollObserver, checked); the const overload is the read-only one.
     /// @param memory A memory of this store: an instance's export, or one defineMemory() added.
     /// @param offset The first byte's offset.
     /// @param length The number of bytes; 0 views nothing, at any offset.
@@ -605,6 +638,16 @@ class Store
     ///         ForeignHandle for a memory of another store.
     [[nodiscard]] std::expected<MemoryBytes, MemoryAccessError> memoryBytes(Memory const& memory) noexcept;
 
+    /// A read-only view of @p length bytes of @p memory from @p offset, as memoryRange() gives, valid as
+    /// long. What a poll observer may take (IPollObserver: it may read the store, never write it), where the
+    /// writable view is refused.
+    /// @param memory A memory of this store: an instance's export, or one defineMemory() added.
+    /// @param offset The first byte's offset.
+    /// @param length The number of bytes; 0 views nothing, at any offset.
+    /// @return As memoryRange().
+    [[nodiscard]] std::expected<std::span<std::byte const>, MemoryAccessError> memoryRange(
+        Memory const& memory, uint64_t offset, uint64_t length) const noexcept;
+
     /// Grows @p memory by @p deltaPages zeroed pages, as memory.grow does: through the guest's own path,
     /// charged against StoreLimits::maxMemoryBytes alike, so that its limits and refusals are the guest's.
     /// @param memory A memory of this store: an instance's export, or one defineMemory() added.
@@ -625,7 +668,8 @@ class Store
     /// @return Its value; ForeignHandle for a global of another store.
     [[nodiscard]] std::expected<Value, GlobalAccessError> globalValue(Global const& global) noexcept;
 
-    /// Assigns @p value to @p global, as global.set does.
+    /// Assigns @p value to @p global, as global.set does. Never from a poll observer (IPollObserver,
+    /// checked).
     /// @param global A global of this store: an instance's export, or one defineGlobal() added.
     /// @param value Its new value, of its type.
     /// @return Nothing, or, the global unchanged: ForeignHandle for a global of another store, Immutable
@@ -654,7 +698,8 @@ class Store
     ///         below its size.
     [[nodiscard]] std::expected<Ref, TableAccessError> tableGet(Table const& table, uint64_t index) noexcept;
 
-    /// Assigns @p value to the element at @p index of @p table, as table.set does.
+    /// Assigns @p value to the element at @p index of @p table, as table.set does. Never from a poll observer
+    /// (IPollObserver, checked).
     /// @param table A table of this store: an instance's export, or one defineTable() added.
     /// @param index The element's index.
     /// @param value The element's new value, of the table's element type.
@@ -772,9 +817,18 @@ class Store
     /// @return The error.
     [[nodiscard]] CallError callError(Abrupt const& abrupt, GrowthRecord const& refusedGrowth) noexcept;
 
+    /// A store whose executor @p executor is: what create() and the constructor make.
+    Store(Engine const& engine,
+          IMemoryAllocator& allocator,
+          StoreOptions const& options,
+          std::shared_ptr<execution::IStackBounds const> stackBounds,
+          std::unique_ptr<runtime::ICodeExecutor> executor);
+
     EngineIdentity _identity;           ///< The identity of the engine it was made for.
     std::shared_ptr<StoreId const> _id; ///< Its identity; shared with the Imports that name it.
     runtime::Store _runtime;            ///< The store proper.
+    /// Where its threads' stacks end, which its executor refers to: its engine's, else the system's.
+    std::shared_ptr<execution::IStackBounds const> _stackBounds;
     std::unique_ptr<runtime::ICodeExecutor> _executor; ///< Runs its code: one per store.
 
     HostFunctions _hostFunctions; ///< The host functions added so far, by implementation and type.
@@ -832,7 +886,8 @@ class Instance
     ///         of exports, StoreDeleted when its store is gone.
     [[nodiscard]] std::expected<Extern, ExportAccessError> exportAt(uint32_t index) const noexcept;
 
-    /// Calls @p function, as Store::call() does once the instance's store is found alive.
+    /// Calls @p function, as Store::call() does once the instance's store is found alive. A poll observer
+    /// must not call it (runtime::IPollObserver, checked): an invocation re-enters the guest.
     ///
     /// Exnrefs among the results are escaped, valid for the store's life. noexcept: the call changes
     /// the store, so running out of memory midway terminates (see Store).
@@ -851,7 +906,8 @@ class Instance
     }
 
     /// A view of @p size bytes of @p memory from @p address, valid until the memory grows or the next call
-    /// into the store, either of which may move it.
+    /// into the store, either of which may move it. A writable view: a poll observer must not take it
+    /// (runtime::IPollObserver, checked); the store's const memoryRange() is the read-only one.
     /// @param memory A memory of this instance's store; Store::memoryRange() reaches one without an
     ///               instance.
     /// @param address The first byte's address.

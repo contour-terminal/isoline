@@ -3,43 +3,299 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
 #include <memory>
+#include <memory_resource>
+#include <optional>
 #include <ranges>
 #include <string_view>
 #include <utility>
 
+#include <isoline/HostTarget.hpp>
+#include <isoline/compiler/CodeMap.hpp>
+#include <isoline/compiler/CompiledCode.hpp>
+#include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/FeatureSupport.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
+#include <isoline/execution/CodeMemory.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
+#include <isoline/execution/CompiledModuleCode.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/execution/Profiler.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
+#include <isoline/interpreter/Lowering.hpp>
+#include <isoline/meta/Check.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/CountingArena.hpp>
+#include <isoline/runtime/NestedInvocationBytes.hpp>
 
 namespace isoline::api::engines
 {
 
 namespace
 {
+    static_assert(ModuleLevel == interpreter::NoFunction, "the API names the same module-level refusal");
+
+    /// Which compile limit each lowering failure but the host's memory is.
+    struct FailureLimit
+    {
+        interpreter::LoweringFailure failure; ///< Why lowering refused.
+        CompileLimit limit;                   ///< The limit the API reports.
+    };
+
+    constexpr auto FailureLimits = std::to_array<FailureLimit>({
+        { .failure = interpreter::LoweringFailure::Budget, .limit = CompileLimit::Budget },
+        { .failure = interpreter::LoweringFailure::FrameSlots, .limit = CompileLimit::FrameSlots },
+        { .failure = interpreter::LoweringFailure::CodeWords, .limit = CompileLimit::CodeWords },
+    });
+
+    /// How Engine::load() reports a module the interpreter refused to lower: the host out of memory as
+    /// such, which is not the module's to answer for, and every other refusal as the limit it met.
+    [[nodiscard]] LoadError loweringErrorOf(interpreter::LoweringError const& error) noexcept
+    {
+        auto const limit = std::ranges::find(FailureLimits, error.reason, &FailureLimit::failure);
+        if (limit == FailureLimits.end())
+            return LoadError { HostMemoryExhausted {} };
+        return LoadError { CompileLimitExceeded { .codeIndex = error.codeIndex,
+                                                  .requested = error.requested,
+                                                  .limit = error.limit,
+                                                  .kind = limit->limit } };
+    }
+
+    /// What an interpreter's thread needs: one nesting's host stack per invocation a store may nest
+    /// (runtime::nestedInvocationBytes()).
+    template <runtime::ExecutionEngine Engine>
+    [[nodiscard]] uint64_t interpreterStack(EngineConfig const& /*config*/,
+                                            runtime::StoreLimits const& limits) noexcept
+    {
+        constexpr auto Bytes = uint64_t { runtime::nestedInvocationBytes(Engine) };
+        static_assert(Bytes > 0, "every interpreter has a nesting row");
+        return execution::detail::multiplyAdd(limits.maxNestedInvocations, Bytes, 0);
+    }
+
+    /// How a load reports profiler output that cannot be written, whatever the reason.
+    [[nodiscard]] LoadError profilerRefusalOf(execution::ProfilerError /*error*/) noexcept
+    {
+        return LoadError { EngineUnavailable { EngineUnavailableReason::ProfilerUnavailable } };
+    }
+
+    /// Where @p config's profiler output goes: nowhere without output, its sink, else the host's; refused
+    /// (ProfilerUnavailable) on a host without profiler files.
+    [[nodiscard]] std::expected<std::shared_ptr<execution::IProfilerSink>, LoadError> profilerSinkOf(
+        EngineConfig const& config)
+    {
+        if (config.profilerOutput == execution::ProfilerOutput::None)
+            return nullptr;
+        if (config.profilerSink != nullptr)
+            return config.profilerSink;
+        return execution::hostProfilerSink().transform_error(&profilerRefusalOf);
+    }
+
+    /// Tells @p sink of @p code, sealed from @p module's compile, as @p config's profiler output asks.
+    [[nodiscard]] std::expected<void, LoadError> recordProfile(validate::ValidatedModule const& module,
+                                                               EngineConfig const& config,
+                                                               execution::IProfilerSink& sink,
+                                                               execution::CompiledModuleCode const& code)
+    {
+        auto const& compiled = code.compiled();
+        auto const map = compiler::codeMapOf(compiled, compiler::functionNamesOf(module.module()));
+        auto const sealed = std::span { static_cast<std::byte const*>(code.at(0)), compiled.codeBytes };
+        return execution::recordCode(
+                   config.profilerOutput,
+                   sink,
+                   execution::ProfiledCode {
+                       .map = map, .sealed = sealed, .architecture = compiled.config.target.architecture })
+            .transform_error(&profilerRefusalOf);
+    }
+
+    /// Seals a compile's code through an engine's code memory straight from the code buffer, keeping the
+    /// outcome for the load to read once the compile returns.
+    class CodeMemorySealer final: public compiler::ICodeSealer
+    {
+      public:
+        explicit CodeMemorySealer(execution::ICodeMemory& memory) noexcept: _memory { memory } {}
+
+        void seal(std::span<std::byte const> code) override { _sealed = _memory.seal(code); }
+
+        /// The sealed code, or why the code memory refused it (Require: seal() ran, as every compiled
+        /// module's compile calls it).
+        [[nodiscard]] std::expected<std::unique_ptr<execution::ISealedCode>, execution::CodeMemoryError>
+        take() noexcept
+        {
+            ISOLINE_PRECONDITION(_sealed.has_value());
+            return std::move(*_sealed);
+        }
+
+      private:
+        execution::ICodeMemory& _memory;
+        std::optional<std::expected<std::unique_ptr<execution::ISealedCode>, execution::CodeMemoryError>>
+            _sealed {};
+    };
+
+    /// The compiled engine's code of @p module for @p target under @p config: compiled within
+    /// LoadLimits::maxCompileBytes, then sealed through the engine's code memory, then told to the profiler
+    /// sink @p profiler, if any.
+    [[nodiscard]] CodeOutcome compileFor(validate::ValidatedModule const& module,
+                                         EngineConfig const& config,
+                                         compiler::machine::ITarget const& target,
+                                         std::shared_ptr<execution::IProfilerSink> const& profiler,
+                                         compiler::CompileCancellation const& cancellation)
+    {
+        auto arena =
+            config.loweringMemory != nullptr
+                ? runtime::CountingArena { config.load.maxCompileBytes, config.loweringMemory }
+                : runtime::CountingArena { config.load.maxCompileBytes, *std::pmr::new_delete_resource() };
+        auto const compiler = compiler::Compiler {
+            compiler::CompileConfig { target.description(), config.mode, config.spectre, config.compile },
+            target,
+            arena,
+            cancellation
+        };
+        auto fallback = execution::PortableCodeMemory {};
+        auto sealer = CodeMemorySealer { config.codeMemory != nullptr ? *config.codeMemory : fallback };
+        auto compiled = compiler.compile(module, sealer);
+        if (!compiled)
+            return std::unexpected { loadErrorOf(compiled.error()) };
+        return sealer.take()
+            .transform([&](std::unique_ptr<execution::ISealedCode>&& sealed) {
+                return execution::CompiledModuleCode::create(
+                    std::make_shared<compiler::CompiledCode const>(std::move(*compiled)), std::move(sealed));
+            })
+            .transform_error([](execution::CodeMemoryError /*error*/) {
+                return LoadError { EngineUnavailable { EngineUnavailableReason::CodeMemoryRefused } };
+            })
+            .and_then([&](std::shared_ptr<execution::CompiledModuleCode const> code) -> CodeOutcome {
+                if (profiler != nullptr)
+                    if (auto const recorded = recordProfile(module, config, *profiler, *code); !recorded)
+                        return std::unexpected { recorded.error() };
+                return std::shared_ptr<runtime::ModuleCode const> { std::move(code) };
+            });
+    }
+
+    /// The compiled engine's code of @p module under @p config: the host checked (checkCompiledHost()), this
+    /// host's target made from its row (TargetRefused where the backend refuses the description), then
+    /// compileFor().
+    [[nodiscard]] CodeOutcome compiledCode(validate::ValidatedModule const& module,
+                                           EngineConfig const& config,
+                                           compiler::CompileCancellation const& cancellation)
+    {
+        auto const hostProbe = execution::HostCpuFeatureProbe {};
+        auto const& probe = config.cpuProbe != nullptr ? *config.cpuProbe : hostProbe;
+        if (auto const host = checkCompiledHost(config, HostArchitecture, probe.features()); !host)
+            return std::unexpected { LoadError { host.error() } };
+        return compiler::machine::createTarget(
+                   compiler::machine::TargetDescription { .architecture = *HostArchitecture,
+                                                          .abi = HostOperatingSystemAbi,
+                                                          .features = *config.cpuFeatures })
+            .transform_error(&targetRefusalOf)
+            .and_then([&](std::unique_ptr<compiler::machine::ITarget const> const& target) {
+                // The profiler's sink first: a host without one refuses before the compile, not after it.
+                return profilerSinkOf(config).and_then(
+                    [&](std::shared_ptr<execution::IProfilerSink> const& profiler) {
+                        return compileFor(module, config, *target, profiler, cancellation);
+                    });
+            });
+    }
+
+    /// Why a CompiledExecutor could not be created, as the store reports it: by ExecutorError, in its order.
+    constexpr auto StoreErrorOfExecutorError = std::to_array<StoreError>({
+        StoreError::NativeStackTooSmall,    // GrantBelowRequired
+        StoreError::StackBoundsUnavailable, // StackBoundsUnavailable
+        StoreError::NoBackendForHost,       // NoBackendForHost
+    });
+
+    static_assert(
+        StoreErrorOfExecutorError.size()
+                == std::to_underlying(execution::ExecutorError::NoBackendForHost) + std::size_t { 1 }
+            && StoreErrorOfExecutorError[std::to_underlying(execution::ExecutorError::GrantBelowRequired)]
+                   == StoreError::NativeStackTooSmall
+            && StoreErrorOfExecutorError[std::to_underlying(execution::ExecutorError::StackBoundsUnavailable)]
+                   == StoreError::StackBoundsUnavailable,
+        "one StoreError per ExecutorError, in its order");
+
+    /// @copydoc StoreErrorOfExecutorError
+    [[nodiscard]] StoreError storeErrorOf(execution::ExecutorError error) noexcept
+    {
+        return StoreErrorOfExecutorError[std::to_underlying(error)];
+    }
+
     constexpr auto Rows = std::to_array<EngineRow>({
         { .engine = runtime::ExecutionEngine::Reference,
           .name = "reference",
           .dispatch = DispatchUse::None,
+          .compile = CompileUse::None,
+          .dispatchRows = runtime::DispatchRows::Omitted,
+          .admits = [](EngineConfig const& /*config*/) { return true; },
           .code = [](validate::ValidatedModule const& /*module*/,
-                     CodeRequest const& /*request*/) -> CodeOutcome { return nullptr; },
-          .executor = [](interpreter::Dispatch /*dispatch*/) -> std::unique_ptr<runtime::ICodeExecutor> {
+                     EngineConfig const& /*config*/,
+                     compiler::CompileCancellation const& /*cancellation*/) -> CodeOutcome {
+              return nullptr;
+          },
+          .executor = [](ExecutorRequest const& /*request*/) -> ExecutorOutcome {
               return std::make_unique<reference::ReferenceInterpreter>();
-          } },
+          },
+          .threadStack = &interpreterStack<runtime::ExecutionEngine::Reference> },
         { .engine = runtime::ExecutionEngine::Interpreter,
           .name = "interpreter",
           .dispatch = DispatchUse::Lowered,
-          .code = [](validate::ValidatedModule const& module, CodeRequest const& request) -> CodeOutcome {
+          .compile = CompileUse::None,
+          .dispatchRows = runtime::DispatchRows::Omitted,
+          // An engine that lowers for its dispatch runs with it too, which this build must have compiled.
+          .admits = [](EngineConfig const& config) { return interpreter::isAvailable(config.dispatch); },
+          .code = [](validate::ValidatedModule const& module,
+                     EngineConfig const& config,
+                     compiler::CompileCancellation const& /*cancellation*/) -> CodeOutcome {
               return interpreter::lower(
                          module,
-                         interpreter::LoweringConfig { .mode = request.mode, .dispatch = request.dispatch },
-                         std::make_shared<runtime::CountingArena>(request.budget, request.memory))
+                         interpreter::LoweringConfig { .mode = config.mode, .dispatch = config.dispatch },
+                         std::make_shared<runtime::CountingArena>(config.load.maxCompileBytes,
+                                                                  config.loweringMemory))
                   .transform([](std::shared_ptr<interpreter::LoweredModule const> lowered) {
                       return std::shared_ptr<runtime::ModuleCode const> { std::move(lowered) };
-                  });
+                  })
+                  .transform_error(&loweringErrorOf);
           },
-          .executor = [](interpreter::Dispatch dispatch) -> std::unique_ptr<runtime::ICodeExecutor> {
-              return std::make_unique<interpreter::Interpreter>(dispatch);
+          .executor = [](ExecutorRequest const& request) -> ExecutorOutcome {
+              return std::make_unique<interpreter::Interpreter>(request.config.dispatch);
+          },
+          .threadStack = &interpreterStack<runtime::ExecutionEngine::Interpreter> },
+        { .engine = runtime::ExecutionEngine::Compiled,
+          .name = "compiled",
+          .dispatch = DispatchUse::None,
+          .compile = CompileUse::Compiled,
+          .dispatchRows = runtime::DispatchRows::Kept,
+          // Every engine refuses exactly the same modules: the compiled one decodes and validates only with
+          // features it compiles (P5 Decision "Scope of the compiled language"). In Deterministic mode the
+          // engine's own store limits must fit its grant, so that its stores' static limits fire first.
+          .admits =
+              [](EngineConfig const& config) {
+                  auto const rule = execution::hostFrameRule();
+                  return compiler::compiledFeatures().includes(config.features)
+                         && (config.mode != runtime::ExecutionMode::Deterministic || !rule
+                             || config.nativeStackBytes
+                                    >= execution::requiredNativeStack(*rule, config.store));
+              },
+          .code = &compiledCode,
+          .executor = [](ExecutorRequest const& request) -> ExecutorOutcome {
+              return execution::CompiledExecutor::create(
+                         execution::CompiledExecutorConfig { request.config.mode,
+                                                             request.config.nativeStackBytes },
+                         request.limits,
+                         request.stackBounds)
+                  .transform([](std::unique_ptr<execution::CompiledExecutor> executor) {
+                      return std::unique_ptr<runtime::ICodeExecutor> { std::move(executor) };
+                  })
+                  .transform_error(&storeErrorOf);
+          },
+          // In Deterministic mode an outermost invocation refuses a thread with less than its grant left
+          // above the stub reserve (CompiledExecutor::enter()), saturated; in Production the native stack
+          // limit traps wherever the thread's stack ends, so it needs none.
+          .threadStack = [](EngineConfig const& config, runtime::StoreLimits const& /*limits*/) -> uint64_t {
+              if (config.mode != runtime::ExecutionMode::Deterministic)
+                  return 0;
+              return execution::detail::multiplyAdd(1, config.nativeStackBytes, execution::StubReserve);
           } },
     });
 
@@ -60,6 +316,39 @@ EngineRow const* rowNamed(std::string_view name) noexcept
 {
     auto const found = std::ranges::find(Rows, name, &EngineRow::name);
     return found == Rows.end() ? nullptr : &*found;
+}
+
+LoadError targetRefusalOf(compiler::CompileError const& /*error*/) noexcept
+{
+    return LoadError { EngineUnavailable { EngineUnavailableReason::TargetRefused } };
+}
+
+LoadError loadErrorOf(compiler::CompileError const& error) noexcept
+{
+    switch (error.code)
+    {
+        case compiler::CompileErrorCode::BudgetExceeded:
+            return LoadError { CompileLimitExceeded { .codeIndex = error.function.value_or(ModuleLevel),
+                                                      .requested = error.requested,
+                                                      .limit = error.limit,
+                                                      .kind = CompileLimit::Budget } };
+        case compiler::CompileErrorCode::HostMemoryExhausted: return LoadError { HostMemoryExhausted {} };
+        default: return LoadError { CompileRefused { error } };
+    }
+}
+
+std::expected<void, EngineUnavailable> checkCompiledHost(
+    EngineConfig const& config,
+    std::optional<compiler::machine::Architecture> architecture,
+    compiler::machine::CpuFeatures cpu) noexcept
+{
+    if (compiler::machine::targetRowOf(architecture) == nullptr)
+        return std::unexpected { EngineUnavailable { EngineUnavailableReason::NoBackendForHost } };
+    if (!config.cpuFeatures)
+        return std::unexpected { EngineUnavailable { EngineUnavailableReason::CpuFeaturesNotGiven } };
+    if (!cpu.containsAll(*config.cpuFeatures))
+        return std::unexpected { EngineUnavailable { EngineUnavailableReason::MissingCpuFeatures } };
+    return {};
 }
 
 } // namespace isoline::api::engines

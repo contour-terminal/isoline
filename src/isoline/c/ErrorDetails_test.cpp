@@ -233,6 +233,31 @@ TEST_CASE("ErrorDetails.PrepareErrorIsPinned", "[c-api]")
                 }));
 }
 
+TEST_CASE("ErrorDetails.EngineUnavailableReasonIsPinned", "[c-api]")
+{
+    // Both codes the reasons are reported with number them alike.
+    checkPinned(ISOLINE_ERROR_ENGINE_UNAVAILABLE,
+                api::LastEngineUnavailableReason,
+                std::to_array<Pinned<api::EngineUnavailableReason>>({
+                    { 1, api::EngineUnavailableReason::NoBackendForHost },
+                    { 2, api::EngineUnavailableReason::CpuFeaturesNotGiven },
+                    { 3, api::EngineUnavailableReason::MissingCpuFeatures },
+                    { 4, api::EngineUnavailableReason::CodeMemoryRefused },
+                    { 5, api::EngineUnavailableReason::TargetRefused },
+                    { 6, api::EngineUnavailableReason::ProfilerUnavailable },
+                }));
+    checkPinned(ISOLINE_ERROR_CPU_FEATURES_MISSING,
+                api::LastEngineUnavailableReason,
+                std::to_array<Pinned<api::EngineUnavailableReason>>({
+                    { 1, api::EngineUnavailableReason::NoBackendForHost },
+                    { 2, api::EngineUnavailableReason::CpuFeaturesNotGiven },
+                    { 3, api::EngineUnavailableReason::MissingCpuFeatures },
+                    { 4, api::EngineUnavailableReason::CodeMemoryRefused },
+                    { 5, api::EngineUnavailableReason::TargetRefused },
+                    { 6, api::EngineUnavailableReason::ProfilerUnavailable },
+                }));
+}
+
 TEST_CASE("ErrorDetails.oneFamilyPerCode", "[c-api]")
 {
     // A family is the details of the codes that name it, and no code names two: a code's row holds one.
@@ -241,7 +266,7 @@ TEST_CASE("ErrorDetails.oneFamilyPerCode", "[c-api]")
     for (auto const& row: ErrorCodeRows)
         if (row.family != DetailFamily::None)
             named.insert(row.family);
-    CHECK(named.size() == 8);
+    CHECK(named.size() == 9);
 
     // Outside its family, an enumerator gives detail 0.
     CHECK(detailOf(ISOLINE_ERROR_CALL, runtime::Refusal::Limit) == 0);

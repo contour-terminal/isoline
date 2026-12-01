@@ -18,6 +18,10 @@ add_subdirectory(differential)
 add_subdirectory(fuzz)
 # The guest suites: real programs compiled to WebAssembly, run on every engine (docs/javascript-guests.md).
 add_subdirectory(guests/quickjs)
+add_subdirectory(encoding)
+# Compiled code is byte-identical across two processes.
+# The compiler's code dumps and profiler output, for a person or a profiler to read the generated code.
+add_subdirectory(inspect)
 
 # The spec runner's self-test: a script with wrong assertions the runner must report and fail on.
 # Two are wrong in their values (1 + 2 is not 4, and dividing by zero is no overflow). The rest pin
@@ -252,7 +256,7 @@ endif()
 add_executable(isoline_require_canary canary/RequireCanary.cpp)
 target_link_libraries(isoline_require_canary PRIVATE isoline_canary_check_positions isoline::core)
 isoline_apply_target_policy(isoline_require_canary TEST)
-target_link_libraries(isoline_require_canary PRIVATE Catch2::Catch2) # testing/EngineRows.hpp's StringMaker
+target_link_libraries(isoline_require_canary PRIVATE Catch2::Catch2) # 's StringMaker
 # Where contracts are native, the same canary with a violation handler that throws
 # (canary/ThrowingHandler.cpp), for the contract-spelled cases: every contract sits in a noexcept
 # function, so the exception ends the process where it is thrown, and never reaches main()'s catch.
@@ -422,7 +426,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${isolineRequire
 file(STRINGS "${isolineRequireCanaryTable}" isolineRequireCanaryCases REGEX "^ISOLINE_REQUIRE_CANARY_CASE[(]")
 foreach(canaryCase IN LISTS isolineRequireCanaryCases)
     if(NOT canaryCase MATCHES "^ISOLINE_REQUIRE_CANARY_CASE[(][A-Za-z]+, \"([a-z-]+)\", (contract|require|pre|post), \"([^\"]+)\"[)]$")
-        message(FATAL_ERROR "RequireCanaryCases.def: malformed case: ${canaryCase}")
+        message(FATAL_ERROR ": malformed case: ${canaryCase}")
     endif()
     set(canaryName "${CMAKE_MATCH_1}")
     set(canarySpelling "${CMAKE_MATCH_2}")
@@ -430,7 +434,7 @@ foreach(canaryCase IN LISTS isolineRequireCanaryCases)
     isoline_contract_report_pattern(COMPILER "${CMAKE_CXX_COMPILER_ID}" PATH "${ISOLINE_CONTRACTS_PATH}"
                                     SPELLING ${canarySpelling} OUT_PREFIX canaryPrefix OUT_SUFFIX canarySuffix)
     if(NOT DEFINED canaryPrefix)
-        message(FATAL_ERROR "RequireCanaryCases.def: no report row for ${CMAKE_CXX_COMPILER_ID}, "
+        message(FATAL_ERROR ": no report row for ${CMAKE_CXX_COMPILER_ID}, "
                             "${ISOLINE_CONTRACTS_PATH}, ${canarySpelling} (cmake/IsolineLanguageFeatures.cmake)")
     endif()
     add_test(NAME isoline_require_canary.${canaryName} COMMAND isoline_require_canary ${canaryName})
@@ -516,6 +520,11 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME conformance-doc-current
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-conformance.py")
     set_tests_properties(conformance-doc-current PROPERTIES LABELS lint)
+    # The derived spec scripts the compiled engine runs are what scripts/derive-spec-tests.py derives from the
+    # imports they name; and docs/conformance.md pins the compiled engine's deferred skips as their sum.
+    add_test(NAME spec-derived-current
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/derive-spec-tests.py" --check)
+    set_tests_properties(spec-derived-current PROPERTIES LABELS lint)
     add_test(NAME check-conformance-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-conformance_test.py")
     set_tests_properties(check-conformance-selftest PROPERTIES LABELS lint)
@@ -551,6 +560,10 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME fetch-tools-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/fetch-tools_test.py")
     set_tests_properties(fetch-tools-selftest PROPERTIES LABELS lint)
+    # The x86-64 encoding oracle's checker, against a fake llvm-mc: every way a disassembly must fail it.
+    add_test(NAME check-encodings-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-encodings_test.py")
+    set_tests_properties(check-encodings-selftest PROPERTIES LABELS lint)
     # A contract is spelled through the seam's macros, never as a raw contract_assert
     # (scripts/check-contract-spelling.py), and the checker's own fixtures.
     add_test(NAME contract-spelling
@@ -729,7 +742,18 @@ if(NOT CMAKE_CROSSCOMPILING AND ISOLINE_CONTRACTS_PATH STREQUAL "native")
     add_test(NAME benchmark-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/benchmark_test.py")
     set_tests_properties(benchmark-selftest PROPERTIES LABELS lint)
+    # The compile-time module's generator: its entropy, smith flags and pinned digest, with a stand-in wasm-tools.
+    add_test(NAME make-compile-time-module-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/make-compile-time-module_test.py")
+    set_tests_properties(make-compile-time-module-selftest PROPERTIES LABELS lint)
 endif()
+
+# The compiler's translation handles every instruction of the features it compiles: no core::todo is
+# left under it (MemoryTranslation.everyCompiledOpcodeTranslates runs each of them).
+add_test(NAME compiler-translation-no-todo
+         COMMAND "${CMAKE_COMMAND}" "-DROOT=${PROJECT_SOURCE_DIR}/src/isoline/compiler/translation"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckNoTodo.cmake")
+set_tests_properties(compiler-translation-no-todo PROPERTIES LABELS lint)
 
 # How long the text memory suite may run before its timeout stops it: five minutes natively. Under ASan
 # it takes 66 seconds on a workstation and 92 to more than 120 on a CI runner, whose speed varies by
@@ -887,6 +911,10 @@ set(isolineContractRows
     "Contract.Instantiate.referenceCodeIsNull|code == nullptr \\|\\| code->engine\\(\\) != ExecutionEngine::Reference"
     "Contract.PollGate.observedPollNeedsTheStoresCountdown|stepsLeft == reload\\(\\)"
     "Contract.PollGate.commitWithinTheBudget|stepsLeft <= _maxSteps"
+    "Contract.PollGate.lendOnlyWhenSettled|_store->_budgetState == BudgetState::Settled"
+    "Contract.PollGate.settleOnlyALease|_store->_budgetState == BudgetState::Lent"
+    "Contract.PollGate.settleNoMoreStepsThanLent|left\\.steps <= lent\\.steps"
+    "Contract.PollGate.settleWithinTheStackBudget|left\\.stackValues <= _maxStackValues"
     "Contract.SlotCodec.storeIntoItsWidth|slots\\.size\\(\\) == width"
     "Contract.SlotCodec.loadFromItsWidth|slots\\.size\\(\\) == width"
     "Contract.ValueWords.decodeRefusesATypedNull|isStoredForm\\(reference\\)"
@@ -897,13 +925,59 @@ set(isolineContractRows
     "Contract.HostCall.resultsAsWideAsTheResults|results\\.size\\(\\) == type\\.results\\.size\\(\\)"
     "Contract.RawValue.globalAssignsItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
     "Contract.Store.addGlobalOfItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
-    "Contract.Store.grownMemoryKeepsItsTail|keepsItsTail\\(\\*_memory\\)"
+    "Contract.Store.grownMemoryKeepsItsTail|keepsItsTail\\(memory\\)"
     "Contract.Store.destroyedMidCall|_invocationDepth == 0"
     "Contract.Lowering.dispatchMustBeAvailable|isAvailable\\(config\\.dispatch\\)"
+    # IPollObserver: one row per row of runtime::ObserverRefusedEntryPoints.
+    "Contract.Observer.growMemory|_pollObservation == PollObservation::Idle"
+    "Contract.Observer.growTable|_pollObservation == PollObservation::Idle"
+    "Contract.Observer.internType|_pollObservation == PollObservation::Idle"
+    "Contract.Observer.addHostFunction|_pollObservation == PollObservation::Idle"
+    "Contract.Observer.addModuleFunction|_pollObservation == PollObservation::Idle"
+    "Contract.Observer.addTable|_pollObservation == PollObservation::Idle"
+    "Contract.Observer.addMemory|_pollObservation == PollObservation::Idle"
+    "Contract.Observer.addGlobal|_pollObservation == PollObservation::Idle"
+    "Contract.Observer.addTag|_pollObservation == PollObservation::Idle"
+    "Contract.Observer.addException|_pollObservation == PollObservation::Idle"
+    "Contract.Observer.addModuleInstance|_pollObservation == PollObservation::Idle"
+    "Contract.Observer.releaseTrailing|_pollObservation == PollObservation::Idle"
+    "Contract.Observer.poll|_pollObservation == PollObservation::Idle"
+    "Contract.Observer.chargeFrame|_pollObservation == PollObservation::Idle"
+    "Contract.Observer.releaseFrame|_pollObservation == PollObservation::Idle"
+    "Contract.Observer.bindDispatch|_pollObservation == PollObservation::Idle"
+    "Contract.Observer.invocation|_pollObservation == PollObservation::Idle"
+    "Contract.Observer.setGlobal|_pollObservation == PollObservation::Idle"
+    "Contract.Observer.tableSet|_pollObservation == PollObservation::Idle"
+    "Contract.Observer.memoryRange|_pollObservation == PollObservation::Idle"
+    "Contract.Observer.instanceCall|_pollObservation == PollObservation::Idle"
+    "Contract.Observer.instanceMemoryRange|_pollObservation == PollObservation::Idle"
+    "Contract.Store.lentBudgetForbidsStorePolls|_budgetState == BudgetState::Settled"
+    "Contract.Store.lentBudgetForbidsChargingFrames|_budgetState == BudgetState::Settled"
+    "Contract.Store.lentBudgetForbidsReleasingFrames|_budgetState == BudgetState::Settled"
+    "Contract.Store.invocationEndsSettled|_store->_budgetState == BudgetState::Settled"
+    "Contract.Store.bindOnlyModuleFunctions|!functions\\[address\\]\\.isHost\\(\\)"
+    "Contract.Store.bindOnlyExistingFunctions|address < _dispatchView\\.rows"
+    # GCC 16 with modules prints this expression elaborated: "...FunctionInstance::moduleInstance) ==
+    # ((unsigned int)((const uint32_t)moduleInstance))".
+    "Contract.Store.bindOnlyTheInstancesOwnFunctions|.*functions.*moduleInstance\\)? == .*moduleInstance"
+    "Contract.Store.bindOnlyWhereRowsAreKept|_dispatchRows == DispatchRows::Kept"
+    "Contract.Store.refusedGrowLeavesTheMemory|_view\\.bytes == before\\.bytes && \\(before\\.bytes == 0 \\|\\| _view\\.base == before\\.base\\)"
+    "Contract.Store.grantedGrowReachesItsSize|_view\\.bytes == newBytes"
     "Contract.Listing.wholeOperations|row\\.words <= code\\.size\\(\\)"
     "Contract.Interpreter.dispatchMustBeAvailable|isAvailable\\(dispatch\\)"
-    "Contract.Engine.interpreterDispatchMustBeAvailable|engines::rowOf\\(_config\\.engine\\)->dispatch == engines::DispatchUse::None \\|\\| interpreter::isAvailable\\(_config\\.dispatch\\)"
-    "Contract.Engine.knownEngine|engines::rowOf\\(_config\\.engine\\) != nullptr")
+    # Engine's constructor checks each engine's own precondition through its row (EngineRow::admits).
+    "Contract.Engine.interpreterDispatchMustBeAvailable|engines::rowOf\\(_config\\.engine\\)->admits\\(_config\\)"
+    "Contract.Engine.compiledRefusesDeferredFeatureSets|engines::rowOf\\(_config\\.engine\\)->admits\\(_config\\)"
+    "Contract.Engine.deterministicCompiledNeedsAFittingGrant|engines::rowOf\\(_config\\.engine\\)->admits\\(_config\\)"
+    "Contract.Store.constructorNeedsAnExecutor|executor\\.has_value\\(\\)"
+    "Contract.Engine.knownEngine|engines::rowOf\\(_config\\.engine\\) != nullptr"
+    "Contract.Function.moveAssignmentStaysInItsArena|_memory == other\\._memory"
+    "Contract.Registers.registerRowOfARegister|reg\\.number < RegistersPerFile"
+    "Contract.Function.removeBlocksKeepsTheEntry|index != 0 && index < _blocks\\.size\\(\\) && \\(!previous \\|\\| \\*previous < index\\)"
+    "Contract.Function.removeBlocksLeavesNoEdgeIntoThem|target != Unnumbered"
+    "Contract.Rewrite.substitutionRefusesACycle|resolve\\(to\\) != from"
+    "Contract.Rewrite.substitutionReplacesOnce|index < _next\\.size\\(\\) && _next\\[index\\] == from"
+    "Contract.Rewrite.dropsNoParameterOfTheEntry|!isDropped\\(value\\)")
 set(isolineContractCases)
 foreach(contract IN LISTS isolineContractRows)
     string(FIND "${contract}" "|" separator)
@@ -928,3 +1002,91 @@ add_test(NAME contract-rows-complete
          COMMAND ${CMAKE_COMMAND} -DTEST_BINARY=$<TARGET_FILE:isoline_test> "-DTEST_EMULATOR=${isolineTestEmulator}"
                  "-DEXPECTED=${isolineContractCaseList}" -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckContractRows.cmake")
 set_tests_properties(contract-rows-complete PROPERTIES LABELS unit)
+
+# The memory-bound cases of the unit tests: each case tagged [.hostile] in isoline_test builds a hostile
+# shape that a broken cap would let grow without bound, so the unit run hides them and they run here,
+# capped. A sanitizer build caps its resident memory through ASan; any other build its address space
+# through prlimit where the host has it; an emulated cross build (wine, qemu) runs them uncapped. The cases'
+# own arenas bound nothing: they measure on a budget no shape reaches, so the cap is what keeps a broken bound
+# from taking the host.
+find_program(ISOLINE_PRLIMIT prlimit)
+# One capped ctest entry: @name runs isoline_test's cases of @spec within @seconds (scaled by the flavour's
+# ISOLINE_TEST_TIMEOUT_FACTOR).
+function(isolineAddHostileTest name spec seconds)
+    if(ISOLINE_SANITIZE STREQUAL "address")
+        add_test(NAME ${name} COMMAND isoline_test "${spec}")
+        set_tests_properties(${name} PROPERTIES
+                             ENVIRONMENT "ASAN_OPTIONS=hard_rss_limit_mb=4096:allocator_may_return_null=1")
+    elseif(ISOLINE_PRLIMIT AND NOT CMAKE_CROSSCOMPILING AND NOT ISOLINE_SANITIZE STREQUAL "thread")
+        add_test(NAME ${name} COMMAND "${ISOLINE_PRLIMIT}" --as=6442450944 -- $<TARGET_FILE:isoline_test> "${spec}")
+    else()
+        add_test(NAME ${name} COMMAND isoline_test "${spec}")
+    endif()
+    math(EXPR timeout "${seconds} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
+    set_tests_properties(${name} PROPERTIES LABELS unit TIMEOUT ${timeout})
+endfunction()
+# The hostile cases, each a compile or translation of millions of body units, run an entry each, side by side:
+# one row per case, its name and its seconds; the entry is named after the case, less a "Hostile." prefix.
+set(isolineHostileCases
+    "Hostile.compilesLargeOrdinaryFunctionsUnderTheDefaultBudget|300"
+    "Hostile.liveInEntriesStayWithinTheReservation.dense.Production|300"
+    "Hostile.liveInEntriesStayWithinTheReservation.dense.Deterministic|300"
+    "Hostile.liveInEntriesStayWithinTheReservation.pastAPowerOfTwo.Production|300"
+    "Hostile.liveInEntriesStayWithinTheReservation.pastAPowerOfTwo.Deterministic|300"
+    "Hostile.manyTinyFunctionsStayWithinTheArtifactCap|600"
+    "Hostile.refusesPastTheMemoryBudget|300"
+    "Hostile.refusesTheLargestBodyPastTheDefaultBudget|300"
+    "Hostile.specFunctionsStayWithinTheirReservation|900"
+    "LoopAssignments.refusesPastTheTotalCap|300"
+    "MemoryTranslation.wideIndirectCallsRefuseAtThePoolCap|300"
+    "Translator.branchArgumentsAreCharged|300")
+# Hostile.eachWeightClassStaysWithinItsWeight, one case per weight class (Hostile_test.cpp registers one per
+# row of CompileWeights), named after the row's name, read from the table itself: from its opening line to the
+# first line that closes a table, since the header holds other tables with names of their own.
+set(isolineWeightTable "${PROJECT_SOURCE_DIR}/src/isoline/compiler/Compiler.hpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${isolineWeightTable}")
+file(READ "${isolineWeightTable}" isolineWeightText)
+string(FIND "${isolineWeightText}" "inline constexpr auto CompileWeights =" isolineWeightStart)
+if(isolineWeightStart EQUAL -1)
+    message(FATAL_ERROR "CompileWeights not found in ${isolineWeightTable}")
+endif()
+string(SUBSTRING "${isolineWeightText}" ${isolineWeightStart} -1 isolineWeightText)
+string(FIND "${isolineWeightText}" "\n});" isolineWeightEnd)
+string(SUBSTRING "${isolineWeightText}" 0 ${isolineWeightEnd} isolineWeightText)
+string(REGEX MATCHALL "\n *\\.name = \"[^\"]+\",\n" isolineWeightRows "${isolineWeightText}")
+foreach(row IN LISTS isolineWeightRows)
+    string(REGEX REPLACE "^\n *\\.name = \"([^\"]+)\",\n$" "\\1" weightClass "${row}")
+    string(REPLACE " " "_" weightClass "${weightClass}")
+    list(APPEND isolineHostileCases "Hostile.eachWeightClassStaysWithinItsWeight.${weightClass}|1200")
+endforeach()
+# Hostile.hostileShapesStayWithinTheBudget, one case per hostile shape (Hostile_test.cpp registers one per row
+# of HostileShapes), named after the row's entry, read from the table itself.
+set(isolineHostileShapeTable "${PROJECT_SOURCE_DIR}/src/isoline/compiler/Hostile_test.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${isolineHostileShapeTable}")
+file(STRINGS "${isolineHostileShapeTable}" isolineHostileShapeRows REGEX "\\.entry = \"[a-z_]+\"")
+foreach(row IN LISTS isolineHostileShapeRows)
+    string(REGEX MATCH "\\.entry = \"([a-z_]+)\"" match "${row}")
+    list(APPEND isolineHostileCases "Hostile.hostileShapesStayWithinTheBudget.${CMAKE_MATCH_1}|900")
+endforeach()
+set(isolineHostileNames "")
+foreach(row IN LISTS isolineHostileCases)
+    string(REPLACE "|" ";" fields "${row}")
+    list(GET fields 0 case)
+    list(GET fields 1 seconds)
+    list(APPEND isolineHostileNames "${case}")
+    string(REGEX REPLACE "^Hostile\\." "" entry "${case}")
+    isolineAddHostileTest(isoline_hostile.${entry} "${case}" ${seconds})
+endforeach()
+# Every [.hostile] case has its entry, and every entry a case: a case without one would never run.
+string(REPLACE ";" "," isolineHostileCaseList "${isolineHostileNames}")
+add_test(NAME hostile-rows-complete
+         COMMAND ${CMAKE_COMMAND} -DTEST_BINARY=$<TARGET_FILE:isoline_test> "-DTEST_EMULATOR=${isolineTestEmulator}"
+                 "-DSPEC=[.hostile]" "-DEXPECTED=${isolineHostileCaseList}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckContractRows.cmake")
+set_tests_properties(hostile-rows-complete PROPERTIES LABELS unit)
+
+# The time-bound cases of the unit tests: each case tagged [.timing] in isoline_test pins a ratio of
+# times on a shape that a quadratic pass would blow up, so it runs alone, serially, with a generous
+# timeout.
+add_test(NAME isoline_timing COMMAND isoline_test "[.timing]")
+set_tests_properties(isoline_timing PROPERTIES LABELS unit TIMEOUT 900 RUN_SERIAL TRUE)
