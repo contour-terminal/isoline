@@ -996,6 +996,51 @@ TEST_CASE("BoundsChecks.widensAWindowsChecksIntoItsFirst")
     }
 }
 
+TEST_CASE("BoundsChecks.widensABlockAtExactCapacity")
+{
+    // Widening a window whose first check is past the lowest offset appends a check to the block's list. With
+    // the list at exact capacity that append reallocates it, so a walk holding iterators into the list reads
+    // freed memory: a store closes the window while the walk goes on past it. The function lives on
+    // new/delete, not on a monotonic arena that never frees, so ASan sees such a read.
+    auto& memory = *std::pmr::new_delete_resource();
+    auto function = Function { memory };
+    auto builder = Builder { function };
+    auto const entry = builder.createBlock();
+    builder.switchTo(entry);
+    auto const index = builder.addParameter(entry, Type::I32);
+    auto const bound = builder.addParameter(entry, Type::I64);
+    auto const base = builder.emit(
+        Operation::MemoryBase, std::array { Type::Pointer }, {}, std::array<uint64_t, 1> { 0 })[0];
+    auto checked = ValueId {};
+    for (auto const offset: { uint64_t { 4 }, uint64_t { 0 } })
+    {
+        checked = builder.emit(Operation::CheckMemory,
+                               std::array { Type::Pointer },
+                               std::array { index, base, bound },
+                               std::array<uint64_t, 3> { 0, offset, 4 })[0];
+        std::ignore = builder.emit(Operation::Load,
+                                   std::array { Type::I32 },
+                                   std::array { checked },
+                                   std::array<uint64_t, 4> { 0, 4, 0, std::to_underlying(Type::I32) });
+    }
+    std::ignore =
+        builder.emit(Operation::Store, {}, std::array { checked, index }, std::array<uint64_t, 2> { 0, 4 });
+    builder.ret({});
+    auto& instructions = function.block(entry).instructions;
+    instructions.shrink_to_fit();
+    REQUIRE(instructions.capacity() == instructions.size());
+    auto const anyModule = translateOf(Program { .memories = { memoryOf(1) }, .steps = {} }.module());
+    auto const config = CompileConfig { TargetDescription {}, ExecutionMode::Production };
+    auto const cancellation = CompileCancellation {};
+    auto context = PassContext { .module = *anyModule->module,
+                                 .config = config,
+                                 .cancellation = cancellation,
+                                 .memory = memory,
+                                 .verification = Verification::AfterEachPass };
+    REQUIRE(runPasses(function, context, rowOf(Pass::EliminateBoundsChecks)).has_value());
+    CHECK(context.statistics.count(PassStatistic::ChecksWidened) == 1);
+}
+
 TEST_CASE("BoundsChecks.neverAcrossSiblingsMemoriesOrIndices")
 {
     // Rule (b) needs the same memory, the same SSA index, a dominating check, and nothing on any path

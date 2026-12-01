@@ -356,8 +356,11 @@ namespace
             for (auto const block: std::views::iota(uint32_t { 0 }, _function.blockCount()))
             {
                 _inserted.clear();
-                for (auto const index: _function.block(BlockId { block }).instructions)
+                // By position over the block's list as it was: widen() appends to it, which may reallocate.
+                auto const count = _function.block(BlockId { block }).instructions.size();
+                for (auto const position: std::views::iota(std::size_t { 0 }, count))
                 {
+                    auto const index = _function.block(BlockId { block }).instructions[position];
                     if (auto stepped = _cancellation.step(1 + _groups.size()); !stepped)
                         return stepped;
                     auto const operation = _function.instruction(index).operation;
