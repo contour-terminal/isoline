@@ -56,6 +56,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -74,6 +75,14 @@ PLATFORMS = [
 
 # Seconds a download may stall (connecting, or between reads) before it fails instead of hanging.
 DOWNLOAD_TIMEOUT = 60
+# Seconds to wait before each retry of a download that failed transiently: one entry per retry, so a
+# download is attempted len(DOWNLOAD_RETRY_DELAYS) + 1 times. Every attempt sends a new request, so a
+# release asset's signed CDN redirect is fetched afresh.
+DOWNLOAD_RETRY_DELAYS = (2, 4, 8)
+# HTTP status codes worth retrying: GitHub's release-asset CDN answers 618 ("jwt:expired") when it
+# rejects the signed redirect it was sent to, 429 is rate limiting, and every 5xx is the server's fault.
+# Any other status, a 404 among them, fails at once. Connection errors and timeouts are retried too.
+TRANSIENT_HTTP_STATUSES = frozenset({429, 618, *range(500, 600)})
 # Seconds a run waits for another run of the same tool to release the cache, before it fails naming the
 # lock. A run holds it for one download and one extraction.
 LOCK_TIMEOUT = 1800
@@ -183,21 +192,44 @@ def sha256Of(path):
     return digest.hexdigest()
 
 
-def download(url, target):
-    """Downloads url to target through a temporary file of its own, so a broken download leaves
-    nothing and a concurrent one never writes into it."""
-    request = urllib.request.Request(url, headers={"User-Agent": "isoline-fetch-tools"})
+def isTransient(error):
+    """Whether a failed download is worth another attempt: a transient HTTP status, or a connection
+    failure or timeout. HTTPError is a URLError, so its status is judged first."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in TRANSIENT_HTTP_STATUSES
+    return isinstance(error, (urllib.error.URLError, TimeoutError, ConnectionError))
+
+
+def downloadOnce(request, target, opener):
+    """Makes one attempt at downloading request to target through a temporary file of its own, so a
+    broken download leaves nothing and a concurrent one never writes into it."""
     descriptor, partial = tempfile.mkstemp(dir=target.parent, prefix=target.name + ".", suffix=".part")
     try:
         # The file is closed before it is removed or renamed, which Windows requires: it is opened
         # first, so a failing request closes it too.
-        with os.fdopen(descriptor, "wb") as out, \
-                urllib.request.urlopen(request, timeout=DOWNLOAD_TIMEOUT) as response:
+        with os.fdopen(descriptor, "wb") as out, opener(request, timeout=DOWNLOAD_TIMEOUT) as response:
             shutil.copyfileobj(response, out)
         os.replace(partial, target)
     except BaseException:
         pathlib.Path(partial).unlink(missing_ok=True)
         raise
+
+
+def download(url, target, opener=urllib.request.urlopen, sleep=time.sleep):
+    """Downloads url to target, retrying a transient failure after each of DOWNLOAD_RETRY_DELAYS with a
+    new request; any other failure, or the last transient one, is raised. opener and sleep are the
+    network and the clock, for tests to replace."""
+    request = urllib.request.Request(url, headers={"User-Agent": "isoline-fetch-tools"})
+    for delay in DOWNLOAD_RETRY_DELAYS:
+        try:
+            downloadOnce(request, target, opener)
+            return
+        except Exception as error:
+            if not isTransient(error):
+                raise
+            print(f"fetch-tools: {url}: {error}; retrying in {delay} s", file=sys.stderr)
+        sleep(delay)
+    downloadOnce(request, target, opener)
 
 
 def extract(archive, destination):
