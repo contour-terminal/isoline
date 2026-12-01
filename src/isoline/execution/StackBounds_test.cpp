@@ -9,8 +9,10 @@
 #include <expected>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <ranges>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include <isoline/HostTarget.hpp>
@@ -301,4 +303,99 @@ TEST_CASE("StackBounds.unknownBoundsRefuseTheEntry")
         CHECK(instance.store().used(isoline::runtime::Limit::Steps) == 0);
         CHECK(instance.store().budgetState() == isoline::runtime::BudgetState::Settled);
     }
+}
+
+namespace
+{
+
+/// Stack bounds a test sets: the answer, the key it is given under, and how often it was asked.
+class CountingStackBounds final: public isoline::execution::IStackBounds
+{
+  public:
+    std::expected<std::uintptr_t, isoline::execution::StackBoundsError> answer = std::uintptr_t { 0x1000 };
+    std::optional<uint64_t> key = uint64_t { 1 };
+    mutable uint32_t asked = 0;
+
+    [[nodiscard]] std::expected<std::uintptr_t, isoline::execution::StackBoundsError> lowestUsableAddress()
+        const noexcept override
+    {
+        ++asked;
+        return answer;
+    }
+
+    [[nodiscard]] std::optional<uint64_t> answerKey() const noexcept override { return key; }
+};
+
+} // namespace
+
+TEST_CASE("KnownStackBounds.keepsAnAnswerWithinItsRangeAndKey")
+{
+    // An answer is kept for the stack range it was asked from, up to the highest address asked from, while
+    // its key holds: a deeper entry takes it as it is; a shallower one, another stack's, or another key asks
+    // again.
+    struct Row
+    {
+        std::string_view name;
+        std::uintptr_t second; ///< Where the second entry asks from; the first asks from 0x8000.
+        uint64_t secondKey;    ///< The key at the second entry; the first's is 1.
+        uint32_t asked;        ///< How often the bounds were asked for the two.
+    };
+    for (auto const& row: std::to_array<Row>({
+             { "deeper on the same stack", 0x4000, 1, 1 },
+             { "at the same frame", 0x8000, 1, 1 },
+             { "shallower: past the range", 0x9000, 1, 2 },
+             { "another stack below the answer", 0x0800, 1, 2 },
+             { "at the answer itself", 0x1000, 1, 2 },
+             { "another key", 0x4000, 2, 2 },
+         }))
+    {
+        INFO(row.name);
+        auto bounds = CountingStackBounds {};
+        auto known = isoline::execution::KnownStackBounds { bounds };
+        CHECK(known.lowestUsableAddress(0x8000) == std::uintptr_t { 0x1000 });
+        bounds.key = row.secondKey;
+        CHECK(known.lowestUsableAddress(row.second) == std::uintptr_t { 0x1000 });
+        CHECK(bounds.asked == row.asked);
+    }
+    SECTION("an answer asked again from a shallower frame widens the range")
+    {
+        auto bounds = CountingStackBounds {};
+        auto known = isoline::execution::KnownStackBounds { bounds };
+        std::ignore = known.lowestUsableAddress(0x4000);
+        std::ignore = known.lowestUsableAddress(0x8000);
+        std::ignore = known.lowestUsableAddress(0x4000);
+        std::ignore = known.lowestUsableAddress(0x8000);
+        CHECK(bounds.asked == 2);
+    }
+    SECTION("a changed answer starts its range anew")
+    {
+        auto bounds = CountingStackBounds {};
+        auto known = isoline::execution::KnownStackBounds { bounds };
+        std::ignore = known.lowestUsableAddress(0x8000);
+        bounds.answer = std::uintptr_t { 0x2000 };
+        bounds.key = 2;
+        CHECK(known.lowestUsableAddress(0x4000) == std::uintptr_t { 0x2000 });
+        bounds.key = 2;
+        CHECK(known.lowestUsableAddress(0x6000) == std::uintptr_t { 0x2000 });
+        CHECK(bounds.asked == 3);
+    }
+}
+
+TEST_CASE("KnownStackBounds.answersWithoutAKeyAreNotKept")
+{
+    // A refusal is never kept, so that a sandbox that refuses is asked again; nor is an answer without a key
+    // (IStackBounds' default), nor does one keep what was kept before it.
+    auto bounds = CountingStackBounds {};
+    auto known = isoline::execution::KnownStackBounds { bounds };
+    bounds.answer = std::unexpected { isoline::execution::StackBoundsError::Unavailable };
+    CHECK_FALSE(known.lowestUsableAddress(0x8000).has_value());
+    CHECK_FALSE(known.lowestUsableAddress(0x8000).has_value());
+    CHECK(bounds.asked == 2);
+    bounds.answer = std::uintptr_t { 0x1000 };
+    std::ignore = known.lowestUsableAddress(0x8000);
+    bounds.key = std::nullopt;
+    std::ignore = known.lowestUsableAddress(0x8000);
+    bounds.key = 1;
+    std::ignore = known.lowestUsableAddress(0x8000);
+    CHECK(bounds.asked == 5);
 }

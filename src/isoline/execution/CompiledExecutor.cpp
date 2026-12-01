@@ -89,7 +89,8 @@ CompiledExecutor::StoreBinding::StoreBinding(runtime::Store& store, CompiledExec
             .dispatch = &store.dispatchView(),
             .executorState = &record,
             .copyBytes = &copyBytes,
-            .copyStored = &memoryCopyStored }
+            .copyStored = &memoryCopyStored },
+    stack { *executor._stackBounds }
 {
     coverHostFunctions(state, record);
 }
@@ -231,7 +232,7 @@ std::expected<void, runtime::Abrupt> CompiledExecutor::enter(runtime::Store& sto
         // its caller's, so that depth spans every invocation in progress.
         // The thread's end is asked for here only: a nested entry runs on the thread its outermost one
         // checked, under the limit that one set.
-        auto const lowest = _stackBounds->lowestUsableAddress();
+        auto const lowest = binding.stack.lowestUsableAddress(stackAddress);
         if (!lowest)
             return unavailable(); // No limit can be set without the thread's end: nothing ran.
         auto const floor = *lowest + static_cast<std::uintptr_t>(StubReserve);

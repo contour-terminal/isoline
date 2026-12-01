@@ -23,13 +23,13 @@ if(ISOLINE_TARGET_WINDOWS)
         PROPERTIES COMPILE_DEFINITIONS "NOMINMAX;WIN32_LEAN_AND_MEAN")
 elseif(ISOLINE_TARGET_APPLE)
     set(isolineCodeMemory CodeMemoryPosix.cpp)
-    set(isolineStackBounds StackBoundsMacOS.cpp)
+    set(isolineStackBounds StackBoundsMacOS.cpp StackBoundsKeyPosix.cpp)
 elseif(ISOLINE_TARGET_FREEBSD)
     set(isolineCodeMemory CodeMemoryPosix.cpp)
-    set(isolineStackBounds StackBoundsFreeBsd.cpp)
+    set(isolineStackBounds StackBoundsFreeBsd.cpp StackBoundsKeyPosix.cpp)
 else()
     set(isolineCodeMemory CodeMemoryPosix.cpp)
-    set(isolineStackBounds StackBoundsPosix.cpp)
+    set(isolineStackBounds StackBoundsPosix.cpp StackBoundsKeyPosix.cpp)
 endif()
 if(isolineHostArchitecture STREQUAL "X64")
     if(MSVC)
@@ -60,6 +60,7 @@ target_sources(isoline_core
         Profiler.cpp
         ProfilerFiles.cpp
         RuntimeStubs.cpp
+        StackBounds.cpp
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES

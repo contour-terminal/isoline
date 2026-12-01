@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <optional>
 
 #include <windows.h>
 
@@ -26,6 +27,12 @@ std::expected<std::uintptr_t, StackBoundsError> ThreadStackBounds::lowestUsableA
     auto high = ULONG_PTR {};
     ::GetCurrentThreadStackLimits(&low, &high);
     return static_cast<std::uintptr_t>(low) + ReservationGuardBytes;
+}
+
+std::optional<uint64_t> ThreadStackBounds::answerKey() const noexcept
+{
+    // A thread's reservation is made once, at its creation: every answer holds for its stack.
+    return uint64_t { 0 };
 }
 
 } // namespace isoline::execution

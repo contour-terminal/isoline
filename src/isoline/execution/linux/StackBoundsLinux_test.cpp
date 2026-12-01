@@ -47,17 +47,19 @@ class SoftStackLimit
 TEST_CASE("StackBounds.mainThreadsAnswerFollowsTheSoftLimit")
 {
     // The main thread's stack extends to RLIMIT_STACK's soft limit, which glibc reads at every query, with
-    // /proc/self/maps, and ThreadStackBounds keeps the answer while that limit holds (an outermost entry
-    // would otherwise pay some 100'000 instructions for it). A lowered limit raises the lowest usable
-    // address, and the limit restored gives the first answer again: a kept answer never outlives the limit it
-    // was read under. Under a cross build's emulator (qemu-user) the guest's main stack is the emulator's
-    // fixed allocation, which no soft limit moves: nothing to follow there.
+    // /proc/self/maps, and KnownStackBounds keeps ThreadStackBounds' answer while that limit, its answer key,
+    // holds (an outermost entry would otherwise pay some 100'000 instructions for it). A lowered limit raises
+    // the lowest usable address, and the limit restored gives the first answer again: a kept answer never
+    // outlives the limit it was read under. Under a cross build's emulator (qemu-user) the guest's main stack
+    // is the emulator's fixed allocation, which no soft limit moves: nothing to follow there.
     if constexpr (ISOLINE_TEST_EMULATED != 0)
         SKIP("the emulator's guest stack does not follow RLIMIT_STACK");
     auto const bounds = isoline::execution::ThreadStackBounds {};
+    auto known = isoline::execution::KnownStackBounds { bounds };
     auto const first = bounds.lowestUsableAddress();
     REQUIRE(first.has_value());
     CHECK(bounds.lowestUsableAddress() == first);
+    CHECK(known.lowestUsableAddress(isoline::runtime::testing::stackAddress()) == first);
 
     constexpr auto OneMiB = rlim_t { 1 } << 20U;
     auto const before = SoftStackLimit::current().rlim_cur;
@@ -71,6 +73,8 @@ TEST_CASE("StackBounds.mainThreadsAnswerFollowsTheSoftLimit")
         REQUIRE(raised.has_value());
         CHECK(*raised > *first);
         CHECK(*raised < isoline::runtime::testing::stackAddress());
+        CHECK(known.lowestUsableAddress(isoline::runtime::testing::stackAddress()) == raised);
     }
     CHECK(bounds.lowestUsableAddress() == first);
+    CHECK(known.lowestUsableAddress(isoline::runtime::testing::stackAddress()) == first);
 }

@@ -180,11 +180,12 @@ class CompiledExecutor final: public runtime::ICodeExecutor
         /// Per instance address, its binding; null for an instance it did not prepare.
         std::vector<std::unique_ptr<InstanceBinding>> instances;
         uint32_t invocations = 0; ///< Its invocations of module functions in progress, nested ones too.
+        /// The thread's stack bounds, kept across its outermost entries: a store runs on one thread at a
+        /// time.
+        KnownStackBounds stack;
     };
 
-    CompiledExecutor(CompiledExecutorConfig config,
-                     compiler::machine::FrameRule rule,
-                     IStackBounds const& stackBounds) noexcept;
+    CompiledExecutor(CompiledExecutorConfig config, IStackBounds const& stackBounds) noexcept;
 
     /// The binding of @p store, made the first time (Require: the store it serves).
     [[nodiscard]] StoreBinding& bindingOf(runtime::Store& store);
