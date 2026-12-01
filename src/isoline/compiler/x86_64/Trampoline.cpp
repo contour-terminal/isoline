@@ -121,8 +121,10 @@ namespace
     };
 
     /// The trap exit's shadow-stack unwind (ShadowStack's unwind sequence), once rsp is entryStackPointer
-    /// again: nothing for a 0 slot (shadow stacks off, where incsspq would fault) or a balanced shadow stack;
-    /// otherwise the entries above the saved pointer, (saved − current) / entryBytes, popped at most
+    /// again: nothing for a 0 slot (shadow stacks off, where incsspq would fault), a 0 current pointer
+    /// (shadow stacks turned off since the save, as glibc's permissive mode does on a dlopen of an unmarked
+    /// object inside a host call: rdsspq is then a no-op, so rcx is cleared first) or a balanced shadow
+    /// stack; otherwise the entries above the saved pointer, (saved − current) / entryBytes, popped at most
     /// mostPopsPerInstruction at a time. rax counts, rcx is the chunk.
     void emitShadowStackUnwind(Assembler& assembler)
     {
@@ -135,7 +137,10 @@ namespace
                        { rax, at(Gpr::Rsp, static_cast<int64_t>(machine::SavedShadowStackPointerOffset)) });
         assembler.emit(Mnemonic::Test64RR, { rax, rax });
         assembler.jumpTo(done, ConditionCode::Equal);
+        assembler.emit(Mnemonic::Xor32RR, { rcx, rcx });
         assembler.emit(Mnemonic::Rdsspq, { rcx });
+        assembler.emit(Mnemonic::Test64RR, { rcx, rcx });
+        assembler.jumpTo(done, ConditionCode::Equal);
         assembler.emit(Mnemonic::Sub64RR, { rax, rcx });
         assembler.emit(Mnemonic::Shr64RI8, { rax, immediate(std::countr_zero(ShadowStack.entryBytes)) });
         assembler.jumpTo(done, ConditionCode::Equal);

@@ -34,12 +34,17 @@
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/execution/CodeMemory.hpp>
+#include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/execution/testing/FaultHandlerAccess.hpp>
 #include <isoline/execution/testing/SentinelThunk.hpp>
 #include <isoline/execution/testing/ShadowStacks.hpp>
 #include <isoline/execution/testing/SystemCodeMemory.hpp>
+#include <isoline/platform/FaultInterception.hpp>
 #include <isoline/platform/ShadowStackStatus.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/HostFunction.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
@@ -48,7 +53,11 @@ namespace x64 = isoline::compiler::x86_64;
 
 using isoline::compiler::machine::OperatingSystemAbi;
 using isoline::compiler::machine::TargetDescription;
+using isoline::execution::FaultHandler;
+using isoline::execution::FaultHandlerConfig;
 using isoline::execution::testing::CompiledInstance;
+using isoline::execution::testing::FaultHandlerAccess;
+using isoline::execution::testing::guardConfig;
 using isoline::execution::testing::hostConfig;
 using isoline::execution::testing::hostRunsCompiledCode;
 using isoline::execution::testing::moduleOf;
@@ -207,10 +216,27 @@ struct ShimRun
     uint64_t savedWord = 0; ///< The word in the trampoline's SavedShadowStackPointer slot.
 };
 
+/// What a slot shim does to the trampoline's slot before it jumps to the trap exit.
+enum class SlotShim : uint8_t
+{
+    Keeps,      ///< It leaves the slot as the trampoline saved it.
+    Overwrites, ///< It stores StaleSavedPointer there and StaleRcx in rcx: a process whose shadow stack was
+                ///< on at the save and is off at the trap exit (glibc's permissive mode, on a dlopen of an
+                ///< unmarked object inside a host call), whose rdsspq leaves rcx as it was.
+};
+
+/// A shadow-stack pointer the trampoline could have saved: non-zero, 8-aligned, far above any current one.
+constexpr auto StaleSavedPointer = int64_t { 0x7fff'ffff'f000 };
+
+/// What rcx holds at the trap exit, as a no-op rdsspq would leave it: non-zero and below StaleSavedPointer,
+/// so that an unwind reading it would count entries to pop.
+constexpr auto StaleRcx = int64_t { 0x1000 };
+
 /// Runs a hand-encoded function through the trampoline of ShimModule: it copies the trampoline's slot
-/// (SavedShadowStackPointerOffset above ExecutionState::entryStackPointer) into the first cell and jumps to
-/// the trap exit, two calls (the trampoline's of the adapter, the adapter's of it) above the saved pointer.
-[[nodiscard]] ShimRun runSlotShim()
+/// (SavedShadowStackPointerOffset above ExecutionState::entryStackPointer) into the first cell, does what
+/// @p shim says to it, and jumps to the trap exit, two calls (the trampoline's of the adapter, the adapter's
+/// of it) above the saved pointer.
+[[nodiscard]] ShimRun runSlotShim(SlotShim shim = SlotShim::Keeps)
 {
     auto created = CompiledInstance::create(moduleOf(ShimModule), hostConfig(Deterministic, {}));
     REQUIRE(created.has_value());
@@ -220,14 +246,21 @@ struct ShimRun
     auto buffer = isoline::compiler::machine::CodeBuffer { arena };
     auto assembler = x64::Assembler { buffer, {}, nullptr };
     auto const r11 = x64::physicalOperand(x64::Gpr::R11);
+    auto const rax = x64::physicalOperand(x64::Gpr::Rax);
+    auto const rcx = x64::physicalOperand(x64::Gpr::Rcx);
     auto const entryStackPointer = static_cast<int64_t>(
         isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::EntryStackPointer).offset);
+    auto const slot = x64::at(x64::Gpr::R11, isoline::compiler::machine::SavedShadowStackPointerOffset);
     assembler.emit(x64::Mnemonic::Mov64RM, { r11, x64::at(x64::Gpr::R15, entryStackPointer) });
-    assembler.emit(
-        x64::Mnemonic::Mov64RM,
-        { r11, x64::at(x64::Gpr::R11, isoline::compiler::machine::SavedShadowStackPointerOffset) });
+    assembler.emit(x64::Mnemonic::Mov64RM, { rax, slot });
     // The adapter keeps the cells in r10 up to its call.
-    assembler.emit(x64::Mnemonic::Mov64MR, { x64::at(x64::Gpr::R10, 0), r11 });
+    assembler.emit(x64::Mnemonic::Mov64MR, { x64::at(x64::Gpr::R10, 0), rax });
+    if (shim == SlotShim::Overwrites)
+    {
+        assembler.emit(x64::Mnemonic::Mov64RI, { rax, x64::immediate(StaleSavedPointer) });
+        assembler.emit(x64::Mnemonic::Mov64MR, { slot, rax });
+        assembler.emit(x64::Mnemonic::Mov64RI, { rcx, x64::immediate(StaleRcx) });
+    }
     assembler.emit(x64::Mnemonic::Mov64RI, { r11, x64::immediate(static_cast<int64_t>(trapExit)) });
     assembler.emit(x64::Mnemonic::Jmp64R, { r11 });
     REQUIRE_FALSE(assembler.failure().has_value());
@@ -390,6 +423,22 @@ TEST_CASE("ShadowStack.offIsANoOp")
     CHECK(run.status == std::to_underlying(isoline::compiler::EntryStatus::Pending));
 }
 
+TEST_CASE("ShadowStack.offSinceTheSaveIsANoOp")
+{
+    // Shadow stacks on at the save and off at the trap exit: the slot holds a pointer, rdsspq is a no-op and
+    // would leave rcx as the code left it (StaleRcx), so the unwind clears rcx before the read and leaves on
+    // a 0 pointer: incsspq, which faults where shadow stacks are off (SIGILL), never runs.
+    if (!hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    if (isoline::platform::makeSystemShadowStackStatus()->enforcement()
+        == isoline::platform::ShadowStackEnforcement::Enforced)
+        SKIP("this process runs on a shadow stack, which glibc locks on: it cannot turn it off since the "
+             "save");
+    auto const run = runSlotShim(SlotShim::Overwrites);
+    CHECK(run.savedWord == 0);
+    CHECK(run.status == std::to_underlying(isoline::compiler::EntryStatus::Pending));
+}
+
 TEST_CASE("ShadowStack.trapExitPopsToTheSavedPointer", "[shadow-stack]")
 {
     // On a shadow stack: the slot holds the pointer the trampoline read (a return address's slot, 8-aligned),
@@ -405,9 +454,10 @@ TEST_CASE("ShadowStack.trapExitPopsToTheSavedPointer", "[shadow-stack]")
 
 TEST_CASE("ShadowStack.trapUnwindsTheShadowStack", "[shadow-stack]")
 {
-    // 200 compiled frames deep, unreachable: the trap exit pops 200 return addresses and more (past one
-    // incsspq's 255 with the adapter's), the trampoline's ret matches, the process lives (a mismatch is #CP,
-    // SIGSEGV), and the instance runs on, trapping alike again.
+    // 200 and 300 compiled frames deep, unreachable: the trap exit pops every return address above the saved
+    // pointer (the 300-deep run more than one incsspq's 255, so the loop pops twice; 200 with the adapter's
+    // stays within one), the trampoline's ret matches, the process lives (a mismatch is #CP, SIGSEGV), and
+    // the instance runs on, trapping alike again.
     if (!hostRunsCompiledCode())
         SKIP("the code is x86-64's");
     requireShadowStacks();
@@ -418,6 +468,47 @@ TEST_CASE("ShadowStack.trapUnwindsTheShadowStack", "[shadow-stack]")
         CAPTURE(depth);
         CHECK(trapOf((*created)->call(0, std::vector<Value> { I32 { .bits = depth } }))
               == TrapCode::Unreachable);
+        CHECK((*created)->call(1, {})
+              == std::expected<std::vector<Value>, Abrupt> { std::vector<Value> { I32 { .bits = 7 } } });
+    }
+}
+
+TEST_CASE("ShadowStack.faultTrapUnwindsTheShadowStack", "[shadow-stack]")
+{
+    // A trap that is a fault, not a jump: 200 frames deep, an out-of-bounds load of guard-page code (Wasmtime
+    // parity: no check, the access lands in the guard) faults, and the fault handler's return (sigreturn;
+    // NtContinue on Windows) resumes at the trap exit with the shadow stack as deep as the fault left it. The
+    // exit pops it back to the saved pointer, the trampoline's ret matches, and the instance runs on.
+    if (!hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    requireShadowStacks();
+    constexpr auto DeepFaultModule = std::string_view { R"((module
+  (memory 1)
+  (func $deep (param i32 i32) (result i32)
+    (if (result i32) (local.get 0)
+      (then (call $deep (i32.sub (local.get 0) (i32.const 1)) (local.get 1)))
+      (else (i32.load (local.get 1)))))
+  (func $ok (result i32) (i32.const 7)))
+)" };
+    constexpr auto MemoryCap = uint64_t { 16 } << 16;
+    auto handler = FaultHandler::install(FaultHandlerConfig {}, isoline::platform::systemFaultInterception());
+    REQUIRE(handler.has_value());
+    auto options = isoline::execution::testing::InstanceOptions { .faultHandler = *handler };
+    options.limits.maxMemoryBytes = MemoryCap;
+    auto const layout = isoline::runtime::layoutOf(isoline::runtime::LayoutRow::WasmtimeParity,
+                                                   MemoryCap,
+                                                   isoline::platform::SystemVirtualMemory {}.pageSize());
+    auto created = CompiledInstance::create(
+        moduleOf(DeepFaultModule), guardConfig(Deterministic, layout), std::move(options));
+    REQUIRE(created.has_value());
+    for (auto const depth: { uint32_t { 200 }, uint32_t { 300 }, uint32_t { 0 } })
+    {
+        CAPTURE(depth);
+        auto const faultsBefore = FaultHandlerAccess::convertedFaults(**handler);
+        CHECK(
+            trapOf((*created)->call(0, std::vector<Value> { I32 { .bits = depth }, I32 { .bits = 65'536 } }))
+            == TrapCode::OutOfBoundsMemoryAccess);
+        CHECK(FaultHandlerAccess::convertedFaults(**handler) == faultsBefore + 1);
         CHECK((*created)->call(1, {})
               == std::expected<std::vector<Value>, Abrupt> { std::vector<Value> { I32 { .bits = 7 } } });
     }
