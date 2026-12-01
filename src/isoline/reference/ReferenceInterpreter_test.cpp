@@ -667,6 +667,118 @@ TEST_CASE("ReferenceInterpreter.bulkMemory")
           == 3 * PageSize);
 }
 
+namespace
+{
+
+/// Records what an interpreter tells it of memory writes, in order, up to Capacity of them.
+class WriteLog final: public isoline::reference::IMemoryWriteObserver
+{
+  public:
+    /// One write, or one copy (a source).
+    struct Entry
+    {
+        isoline::reference::MemoryRange destination;
+        std::optional<isoline::reference::MemoryRange> source;
+        isoline::reference::MemoryWriteKind kind = isoline::reference::MemoryWriteKind::Bytes;
+    };
+
+    static constexpr auto Capacity = std::size_t { 16 };
+
+    void written(isoline::reference::MemoryRange const& range,
+                 isoline::reference::MemoryWriteKind kind) override
+    {
+        record(Entry { .destination = range, .source = std::nullopt, .kind = kind });
+    }
+
+    void copied(isoline::reference::MemoryRange const& destination,
+                isoline::reference::MemoryRange const& source) override
+    {
+        record(Entry { .destination = destination, .source = source });
+    }
+
+    /// What was recorded.
+    [[nodiscard]] std::span<Entry const> entries() const noexcept
+    {
+        return std::span { _entries }.first(_count);
+    }
+
+  private:
+    void record(Entry const& entry) noexcept
+    {
+        if (_count < Capacity)
+            _entries[_count++] = entry;
+    }
+
+    std::array<Entry, Capacity> _entries {};
+    std::size_t _count = 0;
+};
+
+} // namespace
+
+TEST_CASE("ReferenceInterpreter.tellsAnObserverOfEveryMemoryWrite")
+{
+    // Each store, fill and copy that completes, with its range and whether a float's bits were stored; a
+    // store that traps tells nothing.
+    using isoline::reference::MemoryWriteKind;
+    auto builder = ModuleBuilder {};
+    builder.type(signature({}, {}))
+        .memory(atLeast(1))
+        .function(0,
+                  {},
+                  code({ i32Const(0),
+                         { 0x43, 0x00, 0x00, 0xC0, 0x7F }, // f32.const nan
+                         memoryAccess(0x38, 2, 0),         // f32.store
+                         i32Const(8),
+                         i64Const(-1),
+                         memoryAccess(0x37, 3, 0), // i64.store
+                         i32Const(16),
+                         i32Const(0xAB),
+                         i32Const(4),
+                         memoryFill(),
+                         i32Const(24),
+                         i32Const(0),
+                         i32Const(4),
+                         { 0xFC, 0x0A, 0x00, 0x00 }, // memory.copy
+                         i32Const(32),
+                         { 0x44, 0, 0, 0, 0, 0, 0, 0xF8, 0x7F }, // f64.const nan
+                         memoryAccess(0x39, 3, 4) }))            // f64.store offset=4
+        .function(
+            0,
+            {},
+            code({ i32Const(65534), i32Const(1), memoryAccess(0x36, 2, 0) })); // i32.store, out of bounds
+    auto log = WriteLog {};
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, isoline::runtime::StoreServices { .allocator = allocator } };
+    auto interpreter = ReferenceInterpreter { log };
+    auto validated = isoline::validate::ValidatedModule::load(
+        builder.build(), FeatureSet::all(), isoline::binary::DecodeLimits {});
+    REQUIRE(validated.has_value());
+    auto const instance = isoline::runtime::instantiate(store, interpreter, std::move(*validated), {});
+    REQUIRE(instance.has_value());
+    auto const& module = store.moduleInstance(*instance);
+    auto const memory = module.memories.front();
+    auto results = std::vector<Value> {};
+    REQUIRE(isoline::runtime::invokeChecked(store, interpreter, module.functions.at(0), {}, results).outcome);
+    CHECK_FALSE(
+        isoline::runtime::invokeChecked(store, interpreter, module.functions.at(1), {}, results).outcome);
+    auto const entries = log.entries();
+    REQUIRE(entries.size() == 5);
+    auto const isWrite =
+        [&](WriteLog::Entry const& entry, uint64_t offset, uint64_t bytes, MemoryWriteKind kind) {
+            return entry.destination.memory == memory && entry.destination.offset == offset
+                   && entry.destination.bytes == bytes && !entry.source && entry.kind == kind;
+        };
+    CHECK(isWrite(entries[0], 0, 4, MemoryWriteKind::Float));
+    CHECK(isWrite(entries[1], 8, 8, MemoryWriteKind::Bytes));
+    CHECK(isWrite(entries[2], 16, 4, MemoryWriteKind::Bytes));
+    CHECK(entries[3].destination.offset == 24);
+    CHECK(entries[3].destination.bytes == 4);
+    REQUIRE(entries[3].source.has_value());
+    CHECK(entries[3].source->memory == memory);
+    CHECK(entries[3].source->offset == 0);
+    CHECK(isWrite(entries[4], 36, 8, MemoryWriteKind::Float));
+}
+
 TEST_CASE("ReferenceInterpreter.byteGranularMemory")
 {
     // A memory of 1-byte pages, three of them: sizes and growth count bytes.

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -14,9 +15,11 @@
 #include <vector>
 
 #include "Observation.hpp"
+#include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
 
 namespace isoline::differential
@@ -106,15 +109,46 @@ namespace isoline::differential
 [[nodiscard]] bool agreeUpToNanValues(std::span<runtime::Value const> expected,
                                       std::span<runtime::Value const> actual) noexcept;
 
-/// Whether two instances' memories, each memory's bytes, differ solely in NaN-valued floats: as many memories
-/// of the same sizes, and every differing byte within an aligned 4-byte word that is an f32 NaN in both, or
-/// an aligned 8-byte word that is an f64 NaN in both. What lane 2 tolerates of a module that may carry any
-/// NaN, whose operations' NaNs an engine may store as the CPU made them (P5 Decision "Differential lanes").
+/// Per memory of an instance, in its memory index order, per byte: which float store wrote it last, as a tag:
+/// zero when none did (or another write came after), else the store's width times 16 plus the byte's index
+/// within the stored word (FloatStoreWords).
+using FloatWordTags = std::vector<std::vector<uint8_t>>;
+
+/// Which bytes of each memory float stores wrote last, as the reference interpreter tells it
+/// (reference::IMemoryWriteObserver): f32.store and f64.store tag their word's bytes, every other write
+/// clears what it writes, and memory.copy carries the tags with the bytes.
+class FloatStoreWords final: public reference::IMemoryWriteObserver
+{
+  public:
+    void written(reference::MemoryRange const& range, reference::MemoryWriteKind kind) override;
+    void copied(reference::MemoryRange const& destination, reference::MemoryRange const& source) override;
+
+    /// The tags of @p memories, in their order, each as long as the memory's @p sizes entry.
+    /// @param memories The instance's memories (runtime::ModuleInstance::memories).
+    /// @param sizes Each one's size in bytes.
+    /// @return The tags.
+    [[nodiscard]] FloatWordTags tagsOf(std::span<runtime::MemAddr const> memories,
+                                       std::span<std::size_t const> sizes) const;
+
+  private:
+    /// The tags of @p memory, at least @p bytes long.
+    [[nodiscard]] std::vector<uint8_t>& tagsAtLeast(runtime::MemAddr memory, uint64_t bytes);
+
+    std::map<runtime::MemAddr, std::vector<uint8_t>> _tags; ///< Per memory written, its tags so far.
+};
+
+/// Whether two instances' memories, each memory's bytes, differ solely in NaN-valued floats that float stores
+/// wrote: as many memories of the same sizes, and every differing byte within the word of the float store
+/// that wrote it last (@p floatWords), a NaN of that width in both. What lane 2 tolerates of a module that
+/// may carry any NaN, whose operations' NaNs an engine may store as the CPU made them (P5 Decision
+/// "Differential lanes"); the same bits an integer store wrote are a finding.
 /// @param expected The first participant's memories.
 /// @param actual Another participant's.
+/// @param floatWords Which bytes float stores wrote last, as the reference interpreter ran the module.
 /// @return Whether they do.
 [[nodiscard]] bool differsOnlyInNanWords(std::span<std::vector<std::byte> const> expected,
-                                         std::span<std::vector<std::byte> const> actual) noexcept;
+                                         std::span<std::vector<std::byte> const> actual,
+                                         FloatWordTags const& floatWords) noexcept;
 
 /// One field of an Observation, as the comparison reads it: a row of ObservationFields.
 struct ObservationField

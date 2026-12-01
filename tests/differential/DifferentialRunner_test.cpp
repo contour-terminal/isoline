@@ -1024,6 +1024,7 @@ constexpr auto NanModule = std::string_view { R"(
   (func (export "result") (result f32) (f32.div (f32.const 0) (f32.const 0)))
   (func (export "global") (global.set $nan (f32.div (f32.const 0) (f32.const 0))))
   (func (export "store") (f32.store (i32.const 0) (f32.div (f32.const 0) (f32.const 0))))
+  (func (export "integer") (i32.store (i32.const 8) (i32.const 0x7FC00000)))
 ))" };
 
 /// The bits of a NaN other than the canonical one, its payload's low bit set: what an engine that leaves a
@@ -1073,6 +1074,19 @@ struct NanPlacement
                   if (bytes[3] == std::byte { 0x7F } && bytes[2] == std::byte { 0xC0 }
                       && bytes[0] == std::byte {})
                       bytes[0] = std::byte { OtherNan & 0xFFU };
+              } },
+        { .name = "integer store",
+          .perturbation =
+              [](runtime::Store& store,
+                 runtime::ICodeExecutor& /*inner*/,
+                 runtime::FuncAddr function,
+                 std::span<runtime::Value> /*results*/,
+                 std::expected<void, runtime::Abrupt>& /*outcome*/) {
+                  // The same bits, but an i32.store wrote them: a NaN's bits, not a NaN.
+                  auto const bytes = store.memory(instanceOf(store, function).memories.front()).bytes();
+                  if (bytes[11] == std::byte { 0x7F } && bytes[10] == std::byte { 0xC0 }
+                      && bytes[8] == std::byte {})
+                      bytes[8] = std::byte { OtherNan & 0xFFU };
               } },
     };
 }
@@ -1145,6 +1159,10 @@ TEST_CASE("Differential.lane2ToleratesOnlyNaNValues")
     // The same bits stored to memory are a NaN-valued word in both: what a module of any NaN stores of 0 / 0
     // in Production. Canonicalized, it is a Finding (lane1IsExact).
     CHECK(verdictOf(verdictAt("memory")) == Verdict::NanPayload);
+    // The same bits stored by an i32.store are a Finding: they are a NaN's bits, not a NaN (E3).
+    auto const integerStore = verdictAt("integer store");
+    REQUIRE_FALSE(integerStore.has_value());
+    CHECK(integerStore.error().field == "memoryHashes");
     auto const memoryPlacement =
         std::ranges::find(placements, std::string_view { "memory" }, &NanPlacement::name);
     REQUIRE(memoryPlacement != placements.end());
@@ -1167,20 +1185,51 @@ TEST_CASE("Differential.lane2ToleratesOnlyNaNValues")
     auto const notNanOutcome = notNanRunner.run(compiled(NanModule), seedBytes(1), ModuleNans::Arbitrary);
     REQUIRE_FALSE(notNanOutcome.has_value());
     CHECK(notNanOutcome.error().field == "memoryHashes");
-    // The memory rule, word by word.
+    // The memory rule, word by word: only words a float store of their width wrote last, whole.
     auto const memoryOf = [](std::initializer_list<uint8_t> bytes) {
         auto memory = std::vector<std::byte> {};
         for (auto const byte: bytes)
             memory.push_back(std::byte { byte });
         return std::vector<std::vector<std::byte>> { memory };
     };
-    CHECK(differsOnlyInNanWords(memoryOf({ 0, 0, 0xC0, 0x7F }), memoryOf({ 1, 0, 0xC0, 0x7F })));
-    CHECK(differsOnlyInNanWords(memoryOf({ 0, 0, 0xC0, 0x7F }), memoryOf({ 0, 0, 0xC0, 0xFF })));
-    CHECK_FALSE(differsOnlyInNanWords(memoryOf({ 0, 0, 0xC0, 0x7F }), memoryOf({ 0, 0, 0xC0, 0x3F })));
+    auto const tagsOf = [](std::initializer_list<uint8_t> tags) {
+        return FloatWordTags { std::vector<uint8_t>(tags) };
+    };
+    auto const f32At0 = tagsOf({ 0x40, 0x41, 0x42, 0x43 });
+    auto const none = tagsOf({ 0, 0, 0, 0 });
+    CHECK(differsOnlyInNanWords(memoryOf({ 0, 0, 0xC0, 0x7F }), memoryOf({ 1, 0, 0xC0, 0x7F }), f32At0));
+    CHECK(differsOnlyInNanWords(memoryOf({ 0, 0, 0xC0, 0x7F }), memoryOf({ 0, 0, 0xC0, 0xFF }), f32At0));
+    CHECK_FALSE(differsOnlyInNanWords(memoryOf({ 0, 0, 0xC0, 0x7F }), memoryOf({ 1, 0, 0xC0, 0x7F }), none));
+    CHECK_FALSE(
+        differsOnlyInNanWords(memoryOf({ 0, 0, 0xC0, 0x7F }), memoryOf({ 0, 0, 0xC0, 0x3F }), f32At0));
+    // A word an integer store overwrote in part is no float's any more.
+    CHECK_FALSE(differsOnlyInNanWords(
+        memoryOf({ 0, 0, 0xC0, 0x7F }), memoryOf({ 1, 0, 0xC0, 0x7F }), tagsOf({ 0x40, 0x41, 0, 0x43 })));
     CHECK(differsOnlyInNanWords(memoryOf({ 0, 0, 0, 0, 0, 0, 0xF8, 0x7F }),
-                                memoryOf({ 0, 0, 0, 0, 1, 0, 0xF8, 0x7F })));
-    CHECK_FALSE(differsOnlyInNanWords(memoryOf({ 0, 0, 0xC0 }), memoryOf({ 1, 0, 0xC0 })));
-    CHECK_FALSE(differsOnlyInNanWords(memoryOf({ 0 }), memoryOf({ 0, 0 })));
+                                memoryOf({ 0, 0, 0, 0, 1, 0, 0xF8, 0x7F }),
+                                tagsOf({ 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87 })));
+    // An unaligned float word is one too.
+    CHECK(differsOnlyInNanWords(memoryOf({ 9, 0, 0, 0xC0, 0x7F }),
+                                memoryOf({ 9, 1, 0, 0xC0, 0x7F }),
+                                tagsOf({ 0, 0x40, 0x41, 0x42, 0x43 })));
+    CHECK_FALSE(differsOnlyInNanWords(
+        memoryOf({ 0, 0, 0xC0 }), memoryOf({ 1, 0, 0xC0 }), tagsOf({ 0x40, 0x41, 0x42 })));
+    CHECK_FALSE(differsOnlyInNanWords(memoryOf({ 0 }), memoryOf({ 0, 0 }), tagsOf({ 0 })));
+    // The tags as the reference interpreter's writes leave them: a float store tags its word, any other write
+    // clears what it writes, and a copy carries the tags.
+    auto stores = FloatStoreWords {};
+    stores.written(reference::MemoryRange { .memory = 7, .offset = 0, .bytes = 4 },
+                   reference::MemoryWriteKind::Float);
+    stores.written(reference::MemoryRange { .memory = 7, .offset = 8, .bytes = 4 },
+                   reference::MemoryWriteKind::Float);
+    stores.written(reference::MemoryRange { .memory = 7, .offset = 9, .bytes = 1 },
+                   reference::MemoryWriteKind::Bytes);
+    stores.copied(reference::MemoryRange { .memory = 7, .offset = 4, .bytes = 4 },
+                  reference::MemoryRange { .memory = 7, .offset = 0, .bytes = 4 });
+    auto const memories = std::array { runtime::MemAddr { 7 } };
+    auto const sizes = std::array { std::size_t { 12 } };
+    CHECK(stores.tagsOf(memories, sizes)
+          == FloatWordTags { { 0x40, 0x41, 0x42, 0x43, 0x40, 0x41, 0x42, 0x43, 0x40, 0, 0x42, 0x43 } });
 
     auto const numbered = perturbed("number",
                                     [](runtime::Store& /*store*/,

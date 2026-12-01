@@ -235,7 +235,26 @@ namespace
     {
         std::size_t call = 0; ///< The call.
         MemoryBytes bytes;    ///< Its memories, once observed.
+        /// What the participant's executor told of float stores, when it tells (a reference interpreter
+        /// observed by it); null otherwise.
+        FloatStoreWords const* floatStores = nullptr;
+        FloatWordTags
+            floatWords {}; ///< Which bytes of its memories float stores wrote last, from floatStores.
     };
+
+    /// Keeps what @p capture asks for of @p store's instance: its memories, and which of their bytes float
+    /// stores wrote last.
+    void keep(Capture& capture, runtime::Store const& store, std::optional<uint32_t> instance)
+    {
+        capture.bytes = memoryBytesOf(store, instance);
+        if (capture.floatStores == nullptr || !instance)
+            return;
+        auto const& memories = store.moduleInstance(*instance).memories;
+        auto sizes = std::vector<std::size_t> {};
+        for (auto const& bytes: capture.bytes)
+            sizes.push_back(bytes.size());
+        capture.floatWords = capture.floatStores->tagsOf(memories, sizes);
+    }
 
     /// What one participant observed of a module, or why it did not lower it.
     using ObservationOutcome = std::expected<ModuleObservation, LoweringRefusal>;
@@ -301,7 +320,7 @@ namespace
         }
         readState(store, instance, instantiated.refusedGrowth, result.instantiated);
         if (capture != nullptr && capture->call == 0)
-            capture->bytes = memoryBytesOf(store, instance);
+            keep(*capture, store, instance);
         if (!instance)
             return result;
 
@@ -343,7 +362,7 @@ namespace
                 call.outcome = invoked.outcome.error();
             readState(store, instance, invoked.refusedGrowth, call);
             if (capture != nullptr && capture->call == result.calls.size())
-                capture->bytes = memoryBytesOf(store, instance);
+                keep(*capture, store, instance);
         }
         return result;
     }
@@ -724,10 +743,34 @@ std::expected<Verdict, Divergence> DifferentialRunner::compare(
                                                       &captured);
             return std::move(captured.bytes);
         };
+        // Which bytes float stores wrote by that call: the reference interpreter's run once more, observed.
+        auto const floatWordsAt = [&](std::size_t call) {
+            auto stores = FloatStoreWords {};
+            auto const witness = Participant {
+                .name = "reference",
+                .makeExecutor =
+                    [&stores](runtime::StoreLimits const& /*limits*/) {
+                        return std::make_unique<reference::ReferenceInterpreter>(stores);
+                    },
+                .lowerModule = referenceParticipant().lowerModule,
+            };
+            auto captured = Capture { .call = call, .bytes = {}, .floatStores = &stores };
+            if (validated) [[maybe_unused]]
+                auto const again = observeParticipant(witness,
+                                                      *validated,
+                                                      _lane,
+                                                      actual.mode,
+                                                      _limits,
+                                                      _interruptions,
+                                                      argumentSeed,
+                                                      _floats,
+                                                      &captured);
+            return std::move(captured.floatWords);
+        };
         while (!compared && compared.error().field == "memoryHashes" && rule == NanRule::NanValuesTolerated)
         {
             auto const call = compared.error().call;
-            if (!differsOnlyInNanWords(capture(*expected, call), capture(actual, call)))
+            if (!differsOnlyInNanWords(capture(*expected, call), capture(actual, call), floatWordsAt(call)))
                 break;
             auto& toleratedCall = call == 0 ? tolerated.instantiated : tolerated.calls[call - 1];
             toleratedCall.memoryHashes = call == 0 ? expected->observation->instantiated.memoryHashes

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <map>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -278,10 +279,61 @@ bool agreeUpToNanValues(std::span<runtime::Value const> expected,
     });
 }
 
-bool differsOnlyInNanWords(std::span<std::vector<std::byte> const> expected,
-                           std::span<std::vector<std::byte> const> actual) noexcept
+namespace
 {
-    if (expected.size() != actual.size())
+    /// The tag of byte @p index of a float word of @p width bytes (FloatWordTags).
+    [[nodiscard]] constexpr uint8_t floatTagOf(uint64_t width, uint64_t index) noexcept
+    {
+        return static_cast<uint8_t>((width << 4U) | index);
+    }
+} // namespace
+
+std::vector<uint8_t>& FloatStoreWords::tagsAtLeast(runtime::MemAddr memory, uint64_t bytes)
+{
+    auto& tags = _tags[memory];
+    if (tags.size() < bytes)
+        tags.resize(bytes);
+    return tags;
+}
+
+void FloatStoreWords::written(reference::MemoryRange const& range, reference::MemoryWriteKind kind)
+{
+    auto& tags = tagsAtLeast(range.memory, range.offset + range.bytes);
+    for (auto const index: std::views::iota(uint64_t { 0 }, range.bytes))
+        tags[range.offset + index] =
+            kind == reference::MemoryWriteKind::Float ? floatTagOf(range.bytes, index) : uint8_t { 0 };
+}
+
+void FloatStoreWords::copied(reference::MemoryRange const& destination, reference::MemoryRange const& source)
+{
+    // The source's tags first, as memory.copy reads every byte before it writes one.
+    auto& from = tagsAtLeast(source.memory, source.offset + source.bytes);
+    auto const moved =
+        std::vector<uint8_t>(from.begin() + static_cast<std::ptrdiff_t>(source.offset),
+                             from.begin() + static_cast<std::ptrdiff_t>(source.offset + source.bytes));
+    auto& to = tagsAtLeast(destination.memory, destination.offset + destination.bytes);
+    std::ranges::copy(moved, to.begin() + static_cast<std::ptrdiff_t>(destination.offset));
+}
+
+FloatWordTags FloatStoreWords::tagsOf(std::span<runtime::MemAddr const> memories,
+                                      std::span<std::size_t const> sizes) const
+{
+    auto tags = FloatWordTags {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, memories.size()))
+    {
+        auto& memoryTags = tags.emplace_back(sizes[index], uint8_t { 0 });
+        if (auto const found = _tags.find(memories[index]); found != _tags.end())
+            std::ranges::copy(std::span { found->second }.first(std::min(found->second.size(), sizes[index])),
+                              memoryTags.begin());
+    }
+    return tags;
+}
+
+bool differsOnlyInNanWords(std::span<std::vector<std::byte> const> expected,
+                           std::span<std::vector<std::byte> const> actual,
+                           FloatWordTags const& floatWords) noexcept
+{
+    if (expected.size() != actual.size() || floatWords.size() != expected.size())
         return false;
     auto const wordAt = [](std::vector<std::byte> const& bytes, std::size_t offset, std::size_t width) {
         auto word = uint64_t { 0 };
@@ -289,17 +341,25 @@ bool differsOnlyInNanWords(std::span<std::vector<std::byte> const> expected,
             word |= std::to_integer<uint64_t>(bytes[offset + index]) << (8 * index);
         return word;
     };
-    auto const isNanWordPair = [&](std::vector<std::byte> const& left,
-                                   std::vector<std::byte> const& right,
-                                   std::size_t offset,
-                                   std::size_t width) {
-        auto const start = offset - (offset % width);
-        if (start + width > left.size())
+    // Whether the byte at @p offset lies in a word a float store wrote last, whole, and that word is a NaN of
+    // its width in both.
+    auto const isFloatNanPair = [&](std::vector<std::byte> const& left,
+                                    std::vector<std::byte> const& right,
+                                    std::vector<uint8_t> const& tags,
+                                    std::size_t offset) {
+        if (offset >= tags.size() || tags[offset] == 0)
             return false;
+        auto const width = std::size_t { tags[offset] } >> 4U;
+        auto const start = offset - (tags[offset] & 0xFU);
+        if (start + width > tags.size())
+            return false;
+        for (auto const index: std::views::iota(std::size_t { 0 }, width))
+            if (tags[start + index] != floatTagOf(width, index))
+                return false;
         if (width == 4)
             return numerics::isNan(runtime::F32 { static_cast<uint32_t>(wordAt(left, start, 4)) })
                    && numerics::isNan(runtime::F32 { static_cast<uint32_t>(wordAt(right, start, 4)) });
-        return numerics::isNan(runtime::F64 { wordAt(left, start, 8) })
+        return width == 8 && numerics::isNan(runtime::F64 { wordAt(left, start, 8) })
                && numerics::isNan(runtime::F64 { wordAt(right, start, 8) });
     };
     for (auto const memory: std::views::iota(std::size_t { 0 }, expected.size()))
@@ -312,7 +372,7 @@ bool differsOnlyInNanWords(std::span<std::vector<std::byte> const> expected,
         {
             if (left[offset] == right[offset])
                 continue;
-            if (!isNanWordPair(left, right, offset, 4) && !isNanWordPair(left, right, offset, 8))
+            if (!isFloatNanPair(left, right, floatWords[memory], offset))
                 return false;
         }
     }
