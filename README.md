@@ -245,6 +245,15 @@ lists each excluded file and skipped assertion with its reason.
 Isoline follows the contour-terminal C++ guidelines in [AGENT.md](AGENT.md): C++23, `std::expected` for
 fallible APIs, `enum class` over `bool`, dependency injection for every external resource, configuration
 at construction, data-driven design, and a zero-warning build. New code lands with tests.
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to propose a change, build and test it, and what the test policy
+requires.
+
+## Getting help and reporting bugs
+
+Ask questions and report bugs in [GitHub issues](https://github.com/contour-terminal/isoline/issues), with
+the Isoline version or commit, the platform and compiler, and the smallest `.wasm` or `.wat` input that shows
+the problem. Report security vulnerabilities privately as [SECURITY.md](SECURITY.md) describes — never in a
+public issue.
 
 ## License
 
