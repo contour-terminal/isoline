@@ -451,27 +451,41 @@ Outcome InstructionReader::readImmediates(Cursor& cursor, NodeId node, Instructi
     static constexpr auto ImmediateReaders = std::to_array<ImmediateReader>({
         { .kind = ImmediateKind::None, .read = nullptr },
         { .kind = ImmediateKind::BlockType, .read = &InstructionReader::readBlock },
-        { .kind = ImmediateKind::LabelIndex, .read = &InstructionReader::readIndexImmediate },
+        { .kind = ImmediateKind::LabelIndex,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::LabelIndex> },
         { .kind = ImmediateKind::LabelTable,
           .read = &InstructionReader::readWithoutNode<&InstructionReader::readLabelTable> },
-        { .kind = ImmediateKind::FunctionIndex, .read = &InstructionReader::readIndexImmediate },
+        { .kind = ImmediateKind::FunctionIndex,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::FunctionIndex> },
         { .kind = ImmediateKind::CallIndirect,
           .read = &InstructionReader::readWithoutNode<&InstructionReader::readCallIndirect> },
-        { .kind = ImmediateKind::TypeIndex, .read = &InstructionReader::readIndexImmediate },
-        { .kind = ImmediateKind::TagIndex, .read = &InstructionReader::readIndexImmediate },
+        { .kind = ImmediateKind::TypeIndex,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::TypeIndex> },
+        { .kind = ImmediateKind::TagIndex,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::TagIndex> },
         { .kind = ImmediateKind::TryTable, .read = &InstructionReader::readBlock },
-        { .kind = ImmediateKind::LocalIndex, .read = &InstructionReader::readIndexImmediate },
-        { .kind = ImmediateKind::GlobalIndex, .read = &InstructionReader::readIndexImmediate },
-        { .kind = ImmediateKind::TableIndex, .read = &InstructionReader::readIndexImmediate },
-        { .kind = ImmediateKind::TableCopy, .read = &InstructionReader::readIndexImmediate },
-        { .kind = ImmediateKind::TableInit, .read = &InstructionReader::readIndexImmediate },
-        { .kind = ImmediateKind::ElemIndex, .read = &InstructionReader::readIndexImmediate },
+        { .kind = ImmediateKind::LocalIndex,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::LocalIndex> },
+        { .kind = ImmediateKind::GlobalIndex,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::GlobalIndex> },
+        { .kind = ImmediateKind::TableIndex,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::TableIndex> },
+        { .kind = ImmediateKind::TableCopy,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::TableCopy> },
+        { .kind = ImmediateKind::TableInit,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::TableInit> },
+        { .kind = ImmediateKind::ElemIndex,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::ElemIndex> },
         { .kind = ImmediateKind::MemArg,
           .read = &InstructionReader::readWithoutNode<&InstructionReader::readMemArg> },
-        { .kind = ImmediateKind::MemoryIndex, .read = &InstructionReader::readIndexImmediate },
-        { .kind = ImmediateKind::MemoryCopy, .read = &InstructionReader::readIndexImmediate },
-        { .kind = ImmediateKind::MemoryInit, .read = &InstructionReader::readIndexImmediate },
-        { .kind = ImmediateKind::DataIndex, .read = &InstructionReader::readIndexImmediate },
+        { .kind = ImmediateKind::MemoryIndex,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::MemoryIndex> },
+        { .kind = ImmediateKind::MemoryCopy,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::MemoryCopy> },
+        { .kind = ImmediateKind::MemoryInit,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::MemoryInit> },
+        { .kind = ImmediateKind::DataIndex,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::DataIndex> },
         { .kind = ImmediateKind::I32Const,
           .read = &InstructionReader::readWithoutNode<&InstructionReader::readConstant> },
         { .kind = ImmediateKind::I64Const,
@@ -490,12 +504,16 @@ Outcome InstructionReader::readImmediates(Cursor& cursor, NodeId node, Instructi
           .read = &InstructionReader::readWithoutNode<&InstructionReader::readLane> },
         { .kind = ImmediateKind::MemArgLane,
           .read = &InstructionReader::readWithoutNode<&InstructionReader::readMemArgLane> },
-        { .kind = ImmediateKind::TypeField, .read = &InstructionReader::readIndexImmediate },
+        { .kind = ImmediateKind::TypeField,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::TypeField> },
         { .kind = ImmediateKind::TypeLength,
           .read = &InstructionReader::readWithoutNode<&InstructionReader::readTypeLength> },
-        { .kind = ImmediateKind::TypeData, .read = &InstructionReader::readIndexImmediate },
-        { .kind = ImmediateKind::TypeElement, .read = &InstructionReader::readIndexImmediate },
-        { .kind = ImmediateKind::TypeType, .read = &InstructionReader::readIndexImmediate },
+        { .kind = ImmediateKind::TypeData,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::TypeData> },
+        { .kind = ImmediateKind::TypeElement,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::TypeElement> },
+        { .kind = ImmediateKind::TypeType,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::TypeType> },
         { .kind = ImmediateKind::HeapTypeNullable,
           .read = &InstructionReader::readWithoutNode<&InstructionReader::readCastType> },
         { .kind = ImmediateKind::HeapTypeNonNull,
@@ -521,11 +539,14 @@ Outcome InstructionReader::readWithoutNode(Cursor& cursor, NodeId /*node*/, Inst
     return (this->*Read)(cursor, instruction);
 }
 
+template <ImmediateKind Kind>
 Outcome InstructionReader::readIndexImmediate(Cursor& cursor, NodeId /*node*/, Instruction& instruction)
 {
-    auto const* row = indexImmediateOf(binary::opcodeInfo(instruction.opcode).immediate);
-    Require(row != nullptr); // ImmediateReaders gives this reader to the kinds of IndexImmediates only.
-    return readIndices(cursor, *row, instruction);
+    static constexpr auto Row = static_cast<std::size_t>(
+        std::ranges::find(IndexImmediates, Kind, &IndexImmediate::kind) - IndexImmediates.begin());
+    static_assert(Row < IndexImmediates.size(),
+                  "ImmediateReaders gives this reader to IndexImmediates' kinds only");
+    return readIndices(cursor, IndexImmediates[Row], instruction);
 }
 
 Outcome InstructionReader::readIndices(Cursor& cursor, IndexImmediate const& row, Instruction& instruction)

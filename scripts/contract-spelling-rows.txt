@@ -327,7 +327,6 @@ text/FieldReader.cpp | FieldReader::readStrings | 1 | allocates (std::bad_alloc 
 text/FloatLiteral.cpp | roundQuotient | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 text/InstructionReader.cpp | InstructionReader::stepIf | 1 | calls a function that may throw
 text/InstructionReader.cpp | InstructionReader::startFolded | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-text/InstructionReader.cpp | InstructionReader::readImmediates | 1 | calls a function that may throw
 text/InstructionReader.cpp | InstructionReader::readOffsetAndAlignment | 1 | calls a function that may throw
 text/InstructionReader.cpp | InstructionReader::readConstant | 1 | calls a function that may throw
 text/Lexer.cpp | decodeString | 1 | allocates (std::bad_alloc reaches the P17 boundary)

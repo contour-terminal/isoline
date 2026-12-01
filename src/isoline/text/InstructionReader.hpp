@@ -152,7 +152,8 @@ class InstructionReader
     /// Reads an immediate whose reader @p Read needs no instruction node, as readImmediates() calls it.
     template <auto Read>
     [[nodiscard]] Outcome readWithoutNode(Cursor& cursor, NodeId node, binary::Instruction& instruction);
-    /// Reads the indices of an immediate kind that is a row of IndexImmediates.
+    /// Reads the indices of @p Kind, a row of IndexImmediates (checked at compile time).
+    template <binary::ImmediateKind Kind>
     [[nodiscard]] Outcome readIndexImmediate(Cursor& cursor, NodeId node, binary::Instruction& instruction);
     [[nodiscard]] Outcome readIndices(Cursor& cursor,
                                       IndexImmediate const& row,
