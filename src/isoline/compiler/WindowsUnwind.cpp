@@ -125,27 +125,6 @@ namespace
     /// The most code words an .xdata record holds (the extension word's 8 bits).
     constexpr auto MaximumArm64CodeWords = uint32_t { 255 };
 
-    /// The value @p record puts into @p form's fields; none where it does not fit them.
-    [[nodiscard]] std::optional<uint32_t> arm64CodeOf(Arm64UnwindForm const& form, UnwindRecord const& record)
-    {
-        if (record.size % form.scale != 0 || record.size / form.scale < form.bias)
-            return std::nullopt;
-        auto const size = (record.size / form.scale) - form.bias;
-        if (size >= (uint64_t { 1 } << form.sizeBits))
-            return std::nullopt;
-        auto code = form.pattern | (size << form.sizeShift);
-        if (form.registerUse == Arm64RegisterUse::Field)
-        {
-            if (record.registerNumber < form.registerBase)
-                return std::nullopt;
-            auto const index = uint32_t { record.registerNumber } - form.registerBase;
-            if (index >= (uint32_t { 1 } << form.registerBits))
-                return std::nullopt;
-            code |= index << form.registerShift;
-        }
-        return code;
-    }
-
     /// Appends @p record's arm64 code: the first of its forms it fits, big-endian.
     void appendArm64Code(std::vector<std::byte>& codes, UnwindRecord const& record)
     {
@@ -157,7 +136,7 @@ namespace
         {
             if (value)
                 break;
-            value = arm64CodeOf(form, record);
+            value = arm64UnwindCodeOf(form, record);
             bytes = form.bytes;
         }
         // A form holds the record's register and size.
@@ -264,6 +243,26 @@ namespace
             bytes[offset + index] = static_cast<std::byte>((value >> (8 * index)) & 0xffU);
     }
 } // namespace
+
+std::optional<uint32_t> arm64UnwindCodeOf(Arm64UnwindForm const& form, UnwindRecord const& record)
+{
+    if (record.size % form.scale != 0 || record.size / form.scale < form.bias)
+        return std::nullopt;
+    auto const size = (record.size / form.scale) - form.bias;
+    if (size >= (uint64_t { 1 } << form.sizeBits))
+        return std::nullopt;
+    auto code = form.pattern | (size << form.sizeShift);
+    if (form.registerUse == Arm64RegisterUse::Field)
+    {
+        if (record.registerNumber < form.registerBase)
+            return std::nullopt;
+        auto const index = uint32_t { record.registerNumber } - form.registerBase;
+        if (index >= (uint32_t { 1 } << form.registerBits))
+            return std::nullopt;
+        code |= index << form.registerShift;
+    }
+    return code;
+}
 
 std::vector<std::byte> encodeWindowsUnwindInfo(platform::Architecture architecture,
                                                std::span<FrameDescription const> frames,

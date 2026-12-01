@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <set>
 #include <span>
 #include <string_view>
@@ -19,6 +20,8 @@
 #include <isoline/platform/UnwindRegistration.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 
+using isoline::compiler::arm64UnwindCodeOf;
+using isoline::compiler::Arm64UnwindForm;
 using isoline::compiler::encodeWindowsUnwindInfo;
 using isoline::compiler::FrameDescription;
 using isoline::compiler::ReturnAddressSigning;
@@ -488,6 +491,47 @@ TEST_CASE("WindowsUnwind.arm64LargeFrameForms")
     CHECK(arm64CodesOf(
               arm64TableOf(std::vector { arm64Record(4, UnwindOperation::SetFramePointer, X29, 0x40) }))
           == bytesOf({ 0xe2, 0x08, 0xe4, 0xe3 }));
+}
+
+TEST_CASE("WindowsUnwind.arm64FormFitsOnlyItsFields")
+{
+    // A record fits a form only where its size is a whole number of the form's scale, at least its bias and
+    // within its field, and its register lies in the form's field; encoding falls through to the next form
+    // (or refuses the record) on none.
+    auto const formOf = [](UnwindOperation operation, std::size_t index) -> Arm64UnwindForm const& {
+        return unwindOperationRow(operation).windowsArm64->forms.at(index);
+    };
+    struct Row
+    {
+        std::string_view what;
+        UnwindOperation operation;
+        std::size_t form;
+        uint8_t registerNumber;
+        uint32_t size;
+        std::optional<uint32_t> code;
+    };
+    auto const rows = std::to_array<Row>({
+        { "save_regp x21, 16", UnwindOperation::SaveRegisterPair, 0, 21, 16, 0xc882 },
+        { "alloc_s 496", UnwindOperation::AllocateStack, 0, 31, 496, 0x1f },
+        { "alloc_s: not a whole number of slots", UnwindOperation::AllocateStack, 0, 31, 24, std::nullopt },
+        { "alloc_s: past its five bits", UnwindOperation::AllocateStack, 0, 31, 512, std::nullopt },
+        { "save_fplr_x: below its bias", UnwindOperation::SaveFramePointerPair, 0, X29, 0, std::nullopt },
+        { "save_regp: a register below x19", UnwindOperation::SaveRegisterPair, 0, 18, 16, std::nullopt },
+        { "save_regp: a register past its four bits",
+          UnwindOperation::SaveRegisterPair,
+          0,
+          35,
+          16,
+          std::nullopt },
+        { "set_fp: only x29", UnwindOperation::SetFramePointer, 0, 30, 0, std::nullopt },
+    });
+    for (auto const& row: rows)
+    {
+        CAPTURE(row.what);
+        CHECK(arm64UnwindCodeOf(formOf(row.operation, row.form),
+                                arm64Record(4, row.operation, row.registerNumber, row.size))
+              == row.code);
+    }
 }
 
 TEST_CASE("WindowsUnwind.arm64PrologueShapes")
