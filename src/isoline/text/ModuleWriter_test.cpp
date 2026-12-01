@@ -690,10 +690,66 @@ TEST_CASE("ModuleWriter.writesSharedMemories")
             .pageSizeLog2 = form.pageSizeLog2,
             .sharing = isoline::binary::Sharing::Shared,
         });
-        CHECK(written(decoded(encodeModule(module))).contains(form.text));
+        auto const bytes = encodeModule(module);
+        auto const text = written(decoded(bytes));
+        CHECK(text.contains(form.text));
+        // And it reads back as the same shared memory.
+        auto const canonical = canonicalize(bytes, features());
+        REQUIRE(canonical.has_value());
+        CHECK(compiled(text) == *canonical);
         module.memories.front().sharing = isoline::binary::Sharing::Unshared;
         CHECK_FALSE(written(decoded(encodeModule(module))).contains("shared"));
     }
+}
+
+TEST_CASE("ModuleWriter.roundTripsAtomics")
+{
+    // Text -> binary -> text is identical for shared memories and atomic instructions: an imported and a
+    // defined shared memory, the fence, wait and notify, loads, stores and read-modify-writes, narrow and
+    // full, on memory 0 and 1, with and without an offset (the natural alignment stays implicit).
+    constexpr auto Source = std::string_view { R"wat((module
+  (type (func (result i64)))
+  (import "env" "memory" (memory 1 2 shared))
+  (func (type 0)
+    atomic.fence
+    i32.const 0
+    i32.const 1
+    memory.atomic.notify offset=4
+    drop
+    i32.const 0
+    i32.const 0
+    i64.const -1
+    memory.atomic.wait32
+    drop
+    i64.const 8
+    i64.const 0
+    i64.const -1
+    memory.atomic.wait64 1
+    drop
+    i32.const 2
+    i32.const 7
+    i32.atomic.store16 offset=2
+    i32.const 0
+    i32.atomic.load
+    i32.const 1
+    i32.atomic.rmw8.add_u offset=1
+    drop
+    i64.const 0
+    i64.const 3
+    i64.const 4
+    i64.atomic.rmw32.cmpxchg_u 1 offset=16
+    drop
+    i64.const 8
+    i64.const 5
+    i64.atomic.rmw.xchg 1
+  )
+  (memory i64 1 1 shared)
+)
+)wat" };
+    auto const bytes = compiled(std::string { Source });
+    auto const text = written(decoded(bytes));
+    CHECK(text == Source);
+    CHECK(compiled(text) == bytes);
 }
 
 TEST_CASE("ModuleWriter.namesAcrossScopes")

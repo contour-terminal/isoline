@@ -16,7 +16,8 @@ namespace isoline::text
 /// Every keyword of the text format that names no instruction, sorted: the reference lexer's keyword
 /// cases (`interpreter/text/lexer.mll`) that are no opcode's text, without the GC proposal's (Isoline
 /// implements no GC: neither its heap types, nofunc and noextern among them, nor their reference
-/// types), with custom-page-sizes' `pagesize`. With opcodeNamed() it is the vocabulary
+/// types), with custom-page-sizes' `pagesize`, and the threads proposal's `shared` and the `thread` and
+/// `wait` of its scripts. With opcodeNamed() it is the vocabulary
 /// that tells a misplaced keyword from an unknown one; isKnownKeyword() adds the component model's.
 inline constexpr auto Keywords = std::to_array<std::string_view>({
     "assert_exception",
@@ -82,12 +83,15 @@ inline constexpr auto Keywords = std::to_array<std::string_view>({
     "register",
     "result",
     "script",
+    "shared",
     "start",
     "table",
     "tag",
     "then",
+    "thread",
     "type",
     "v128",
+    "wait",
 });
 
 static_assert(std::ranges::is_sorted(Keywords) && std::ranges::adjacent_find(Keywords) == Keywords.end(),
