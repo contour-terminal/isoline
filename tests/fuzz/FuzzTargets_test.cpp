@@ -9,6 +9,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <optional>
 #include <ranges>
 #include <set>
 #include <span>
@@ -19,8 +20,11 @@
 
 #include "FuzzTargets.hpp"
 #include "Seeds.hpp"
+#include <isoline/Features.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/interpreter/Lowering.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
@@ -330,13 +334,30 @@ TEST_CASE("CompileFuzzer.compilesGeneratedModules")
     CHECK_FALSE(none.features.contains(compiler::machine::CpuFeature::Sse41));
     CHECK(none.nans == fuzz::NanPolicy::Raw);
     // Which refusals are findings: any of a generated module; of raw bytes, the compiler's bugs alone.
+    // An UnsupportedFeature of raw bytes is one only when it names a feature the compiler does not defer.
     using compiler::CompileErrorCode;
-    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Generated, CompileErrorCode::UnsupportedFeature));
-    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Generated, CompileErrorCode::BudgetExceeded));
-    CHECK_FALSE(fuzz::isCompileFinding(fuzz::CompileSource::Raw, CompileErrorCode::UnsupportedFeature));
-    CHECK_FALSE(fuzz::isCompileFinding(fuzz::CompileSource::Raw, CompileErrorCode::BudgetExceeded));
-    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Raw, CompileErrorCode::InternalVerificationFailed));
-    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Raw, CompileErrorCode::FrameTooLarge));
+    auto const errorOf = [](CompileErrorCode code, std::optional<isoline::Feature> feature = std::nullopt) {
+        return compiler::CompileError { .code = code, .feature = feature };
+    };
+    auto const deferred = std::ranges::find(compiler::CompilerFeatureTable,
+                                            compiler::CompilerSupport::Deferred,
+                                            &compiler::CompilerFeatureRow::support);
+    auto const compiled = std::ranges::find(compiler::CompilerFeatureTable,
+                                            compiler::CompilerSupport::Compiled,
+                                            &compiler::CompilerFeatureRow::support);
+    REQUIRE(deferred != compiler::CompilerFeatureTable.end());
+    REQUIRE(compiled != compiler::CompilerFeatureTable.end());
+    auto const unsupportedDeferred = errorOf(CompileErrorCode::UnsupportedFeature, deferred->feature);
+    auto const unsupportedCompiled = errorOf(CompileErrorCode::UnsupportedFeature, compiled->feature);
+    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Generated, unsupportedDeferred));
+    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Generated, errorOf(CompileErrorCode::BudgetExceeded)));
+    CHECK_FALSE(fuzz::isCompileFinding(fuzz::CompileSource::Raw, unsupportedDeferred));
+    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Raw, unsupportedCompiled));
+    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Raw, errorOf(CompileErrorCode::UnsupportedFeature)));
+    CHECK_FALSE(fuzz::isCompileFinding(fuzz::CompileSource::Raw, errorOf(CompileErrorCode::BudgetExceeded)));
+    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Raw,
+                                 errorOf(CompileErrorCode::InternalVerificationFailed)));
+    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Raw, errorOf(CompileErrorCode::FrameTooLarge)));
     // A raw module the compiler defers a feature of is refused, not a finding.
     auto simd = std::vector<std::byte> { std::byte { 0x01 } };
     for (auto const byte: { 0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60, 0x00,

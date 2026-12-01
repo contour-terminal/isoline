@@ -652,9 +652,10 @@ std::expected<Verdict, Divergence> DifferentialRunner::run(std::span<std::byte c
                                                            std::span<std::byte const> argumentSeed,
                                                            ModuleNans nans) const
 {
+    // A module not compared (invalid, or past what the lanes compare) agrees with nothing.
     auto const observations = observe(module, argumentSeed);
     if (!observations)
-        return Verdict::Agree;
+        return Verdict::Inconclusive;
     return compare(module, argumentSeed, *observations, nans);
 }
 

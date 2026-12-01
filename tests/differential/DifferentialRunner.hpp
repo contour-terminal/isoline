@@ -200,7 +200,8 @@ class DifferentialRunner
                        ArgumentFloats floats = ArgumentFloats::Any);
 
     /// Runs @p module, whose floats carry @p nans, on every participant and compares.
-    /// @param module The module's bytes. One the harness does not compare (loadForComparison()) agrees.
+    /// @param module The module's bytes. One the harness does not compare (loadForComparison()) is
+    ///               Inconclusive: nothing was compared, so nothing agreed.
     /// @param argumentSeed What the calls' arguments are derived from.
     /// @param nans What the module's floats may carry, which picks the lane's rule (ruleOf()): any NaN unless
     ///             the caller generated it canonicalized.

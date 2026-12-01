@@ -244,12 +244,13 @@ inline constexpr auto RawCompileFindings = std::to_array<compiler::CompileErrorC
     compiler::CompileErrorCode::InternalVerificationFailed,
 });
 
-/// Whether a compile error of a module from @p source is a finding: any for a generated module, one of
-/// RawCompileFindings for raw bytes.
+/// Whether a compile error of a module from @p source is a finding: any for a generated module; for raw
+/// bytes one of RawCompileFindings, or an UnsupportedFeature of a feature the compiler does not defer
+/// (refusalOf(): the compiler refused what its CompilerFeatureTable says it compiles).
 /// @param source Where the module came from.
-/// @param code The error.
+/// @param error The error.
 /// @return Whether it is.
-[[nodiscard]] bool isCompileFinding(CompileSource source, compiler::CompileErrorCode code) noexcept;
+[[nodiscard]] bool isCompileFinding(CompileSource source, compiler::CompileError const& error) noexcept;
 
 /// The compile budget the compile target compiles within: api::LoadLimits::maxCompileBytes' default, which
 /// the fuzzer's RSS limit (2 GiB) holds with room for its own.

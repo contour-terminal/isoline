@@ -1404,7 +1404,11 @@ TEST_CASE("Differential.regressionCorpusAgrees")
             auto const participants = everyEngine(lane);
             CHECK(participants.size() >= (hasCompiledEngine() ? 3U : 2U));
             auto const runner = DifferentialRunner { participants, lane, FuzzLimits, interruptionFor(bytes) };
-            requireNoFinding(runner.run(*module, bytes, nans), path.string());
+            auto const outcome = runner.run(*module, bytes, nans);
+            requireNoFinding(outcome, path.string());
+            // A regression module the compiled engine refuses, or one not compared, no longer tests it.
+            INFO(path.string());
+            CHECK(verdictOf(outcome) != Verdict::Inconclusive);
         }
     }
 }
@@ -1422,6 +1426,17 @@ TEST_CASE("Differential.hasTheCompiledEngineOnX64")
             return participant.name.starts_with("compiled.");
         }));
     }
+}
+
+TEST_CASE("Differential.aModuleNotComparedIsInconclusive")
+{
+    // Bytes that are no module are compared by no participant: nothing agreed.
+    auto const runner =
+        DifferentialRunner { { referenceParticipant() }, Lane::Deterministic, FuzzLimits, {} };
+    auto const notAModule = std::to_array<std::byte>({ std::byte { 0x00 }, std::byte { 0x61 } });
+    auto const outcome = runner.run(notAModule, seedBytes(1));
+    REQUIRE(outcome.has_value());
+    CHECK(*outcome == Verdict::Inconclusive);
 }
 
 TEST_CASE("Differential.refusesOnlyDeferredFeaturesAsInconclusive")

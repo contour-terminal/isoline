@@ -105,10 +105,12 @@ inline constexpr auto FuzzLimits = runtime::StoreLimits {
 /// verdict is the most severe of its participants'.
 enum class Verdict : uint8_t
 {
-    Agree,        ///< Every participant observed what the first one did, exactly.
-    NanPayload,   ///< They differ, solely in NaN-valued float results and globals, which the lane tolerates.
-    Inconclusive, ///< A participant refused a feature its engine defers (LoweringRefusal::DeferredFeature).
-    Finding,      ///< They differ otherwise: a bug, reported as a Divergence.
+    Agree,      ///< Every participant observed what the first one did, exactly.
+    NanPayload, ///< They differ, solely in NaN-valued float results and globals, which the lane tolerates.
+    /// A participant refused a feature its engine defers (LoweringRefusal::DeferredFeature), or the module
+    /// was not compared at all (DifferentialRunner::run() of a module observe() refuses).
+    Inconclusive,
+    Finding, ///< They differ otherwise: a bug, reported as a Divergence.
 };
 
 /// How a call ended: its results, or how it ended abruptly (a refused call too: the arguments do not fit).

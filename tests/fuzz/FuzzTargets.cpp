@@ -216,10 +216,13 @@ std::expected<LoadVerdict, std::string> runText(std::span<std::byte const> bytes
     return runLoad(*compiled, LoadCompileBudget);
 }
 
-bool isCompileFinding(CompileSource source, compiler::CompileErrorCode code) noexcept
+bool isCompileFinding(CompileSource source, compiler::CompileError const& error) noexcept
 {
-    return source == CompileSource::Generated
-           || std::ranges::find(RawCompileFindings, code) != RawCompileFindings.end();
+    if (source == CompileSource::Generated)
+        return true;
+    if (error.code == compiler::CompileErrorCode::UnsupportedFeature)
+        return differential::refusalOf(error) != differential::LoweringRefusal::DeferredFeature;
+    return std::ranges::find(RawCompileFindings, error.code) != RawCompileFindings.end();
 }
 
 CompileInput splitCompileInput(std::span<std::byte const> input) noexcept
@@ -276,7 +279,7 @@ std::expected<CompileVerdict, std::string> runCompile(std::span<std::byte const>
     auto const compiled = compiler.compile(**loaded);
     if (compiled)
         return CompileVerdict::Compiled;
-    if (isCompileFinding(request.source, compiled.error().code))
+    if (isCompileFinding(request.source, compiled.error()))
         return std::unexpected { std::format("the compiler refused a {} module: {}",
                                              request.source == CompileSource::Generated ? "generated" : "raw",
                                              compiler::describe(compiled.error())) };
