@@ -36,15 +36,29 @@ target_link_libraries(isoline_spectest_test PRIVATE isoline_spectest Catch2::Cat
 # WastReader.ordinalsMatchWasmTools reads its fixture, tests/spec/ordinals, from the source tree.
 target_compile_definitions(isoline_spectest_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 isoline_apply_target_policy(isoline_spectest_test TEST)
+# The cases tagged [threading] or [atomics] run again as a test of their own, labelled threading, which the TSan
+# gate selects (ctest -L threading).
 add_test(NAME isoline_spectest_test COMMAND isoline_spectest_test)
+add_test(NAME isoline_spectest_test.threading COMMAND isoline_spectest_test "[threading],[atomics]")
 math(EXPR isolineSpecUnitTestTimeout "600 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 set_tests_properties(isoline_spectest_test PROPERTIES LABELS unit TIMEOUT ${isolineSpecUnitTestTimeout})
-# The hidden case of a thread stuck past its interrupt, which ends the process: judged by the run's report
-# alone (PASS_REGULAR_EXPRESSION, which ignores the exit status), which only the abort path prints.
+set_tests_properties(isoline_spectest_test.threading PROPERTIES LABELS "unit;threading"
+                     TIMEOUT ${isolineSpecUnitTestTimeout})
+# The hidden cases of a thread stuck past its interrupt, which end the process: each judged by the run's report
+# alone (PASS_REGULAR_EXPRESSION, which ignores the exit status), which only the abort path prints, naming the
+# stuck thread (each up to the `;` of the report, which would split the property into a list whose every item
+# alone passes). Each aborts within a second; its own bound fails a run that hangs instead, long before the
+# preset's.
+math(EXPR isolineSpecAbandonTimeout "30 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 add_test(NAME isoline_spectest_test.abandon
          COMMAND isoline_spectest_test "ScriptRunner.abortsOverAThreadStuckPastItsInterrupt")
-set_tests_properties(isoline_spectest_test.abandon PROPERTIES LABELS "unit;threading"
-                     PASS_REGULAR_EXPRESSION "stuck.wast:1: the thread of command 0 did not end within 200 ms of its interrupt; aborting, as a running thread is never detached")
+set_tests_properties(isoline_spectest_test.abandon PROPERTIES LABELS "unit;threading" TIMEOUT ${isolineSpecAbandonTimeout}
+                     PASS_REGULAR_EXPRESSION "stuck.wast:1: the thread of command 0 did not end within 200 ms of its interrupt")
+add_test(NAME isoline_spectest_test.abandonNested
+         COMMAND isoline_spectest_test "ScriptRunner.abortsNamingTheInnermostStuckThread")
+set_tests_properties(isoline_spectest_test.abandonNested PROPERTIES LABELS "unit;threading"
+                     TIMEOUT ${isolineSpecAbandonTimeout}
+                     PASS_REGULAR_EXPRESSION "nested.wast:2: the thread of command 1 did not end within 200 ms of its interrupt")
 
 # The feature set each suite source runs with: the 3.0 release its own standard, a proposal's suite
 # every feature Isoline knows, as its tests build on 3.0.
