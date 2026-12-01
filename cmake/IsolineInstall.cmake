@@ -302,8 +302,9 @@ function(isoline_add_install_tests)
     set_tests_properties(install-core-cpp PROPERTIES LABELS install TIMEOUT 900
                                                      FIXTURES_SETUP isoline-install-core-cpp)
     set(testCount 2)
-    # Every installed object marked for CET, where the build marks them (ISOLINE_CET_MARKING on Linux x86-64).
-    if(isolineCetMarked)
+    # Every installed object marked for CET, where the build marks them (ISOLINE_CET_MARKING on Linux x86-64);
+    # where the toolchain cannot deliver the mark (isoline_probe_cet_marking()), a skip that says so.
+    if(isolineCetMarked OR NOT isolineCetUnmarkedReason STREQUAL "")
         set(readelf "${CMAKE_READELF}")
         if(NOT readelf)
             find_program(readelf NAMES readelf llvm-readelf)
@@ -321,9 +322,18 @@ function(isoline_add_install_tests)
                  COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${PROJECT_BINARY_DIR}"
                          "-DPREFIX=${PROJECT_BINARY_DIR}/install-tests/cet-marked/prefix"
                          "-DCOMPONENTS=${cetComponentArgument}" "-DREADELF=${readelf}" "-DCONFIG=$<CONFIG>"
+                         "-DUNMARKED_BY_TOOLCHAIN=${isolineCetUnmarkedReason}"
                          -P "${PROJECT_SOURCE_DIR}/tests/cmake/check-cet-marked.cmake")
-        set_tests_properties(install-cet-marked PROPERTIES LABELS install TIMEOUT 300)
-        math(EXPR testCount "${testCount} + 1")
+        set_tests_properties(install-cet-marked PROPERTIES LABELS install TIMEOUT 300
+                                                           SKIP_REGULAR_EXPRESSION "unmarked by toolchain")
+        # The note reader both rest on, against a library compiled marked and one compiled unmarked.
+        add_test(NAME cet-note-reader
+                 COMMAND "${CMAKE_COMMAND}" "-DCOMPILER=${CMAKE_C_COMPILER}" "-DREADELF=${readelf}"
+                         "-DDIRECTORY=${PROJECT_BINARY_DIR}/install-tests/cet-note-reader"
+                         "-DUNMARKED_BY_TOOLCHAIN=${isolineCetUnmarkedReason}"
+                         -P "${PROJECT_SOURCE_DIR}/tests/cmake/check-cet-note-reader.cmake")
+        set_tests_properties(cet-note-reader PROPERTIES LABELS install TIMEOUT 120)
+        math(EXPR testCount "${testCount} + 2")
     endif()
     isoline_consumer_mode("" every)
     foreach(mode IN LISTS everyKnownModes)
