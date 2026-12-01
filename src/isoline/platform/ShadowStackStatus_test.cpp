@@ -5,9 +5,15 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <initializer_list>
+#include <optional>
 #include <ranges>
+#include <span>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #include <isoline/execution/testing/ShadowStacks.hpp>
 #include <isoline/platform/HardwareCapabilities.hpp>
@@ -17,7 +23,10 @@ using isoline::execution::testing::ShadowStackBuild;
 using isoline::execution::testing::ShadowStackCase;
 using isoline::execution::testing::shadowStackDecisionOf;
 using isoline::platform::CapabilityState;
+using isoline::platform::ObservedShadowStackStatus;
 using isoline::platform::ShadowStackEnforcement;
+using isoline::platform::ShadowStackEvidence;
+using isoline::platform::ShadowStackObservations;
 using isoline::platform::ShadowStackRequirement;
 using isoline::platform::ShadowStackRequirementTable;
 
@@ -126,6 +135,189 @@ TEST_CASE("ShadowStackStatus.caseDecisionRows")
     CHECK(lacking.reason
           == "shadow stacks not enforceable on this runner: "
                  + std::string { isoline::platform::describeMissing(ShadowStackRequirement::Library) });
+}
+
+TEST_CASE("ShadowStackStatus.observationRows")
+{
+    // A requirement is met only where every observation of it is: each shape in which an interface answers
+    // but shadow stacks still cannot be enforced names the requirement it fails; a process already on a
+    // shadow stack meets every one, whatever an observation missed.
+    struct Row
+    {
+        std::string_view shape;
+        std::vector<ShadowStackEvidence> missing;
+        ShadowStackEnforcement enforcement;
+        std::optional<ShadowStackRequirement> lacking;
+    };
+    auto const rows = std::to_array<Row>({
+        { "every observation made", {}, ShadowStackEnforcement::Off, std::nullopt },
+        { "a processor without CET_SS",
+          { ShadowStackEvidence::ProcessorFeature },
+          ShadowStackEnforcement::Off,
+          ShadowStackRequirement::Processor },
+        { "a kernel built without CONFIG_X86_USER_SHADOW_STACK (no ARCH_SHSTK_STATUS)",
+          { ShadowStackEvidence::KernelInterface },
+          ShadowStackEnforcement::Off,
+          ShadowStackRequirement::Kernel },
+        { "ARCH_SHSTK_STATUS answers, no user_shstk: a VM whose XSAVES lacks CET_U, or nousershstk",
+          { ShadowStackEvidence::KernelFeature },
+          ShadowStackEnforcement::Off,
+          ShadowStackRequirement::Kernel },
+        { "Windows: the shadow-stack policy answers, user CET unavailable",
+          { ShadowStackEvidence::KernelFeature },
+          ShadowStackEnforcement::Off,
+          ShadowStackRequirement::Kernel },
+        { "glibc 2.39 or later, built without --enable-cet (libc or ld.so unmarked)",
+          { ShadowStackEvidence::LibraryMarked },
+          ShadowStackEnforcement::Off,
+          ShadowStackRequirement::Library },
+        { "a marked glibc older than 2.39",
+          { ShadowStackEvidence::LibraryVersion },
+          ShadowStackEnforcement::Off,
+          ShadowStackRequirement::Library },
+        { "no kernel and no library: the processor's lack is not the first",
+          { ShadowStackEvidence::KernelFeature, ShadowStackEvidence::LibraryMarked },
+          ShadowStackEnforcement::Off,
+          ShadowStackRequirement::Kernel },
+        { "on a shadow stack, /proc/cpuinfo masked (a container)",
+          { ShadowStackEvidence::KernelFeature },
+          ShadowStackEnforcement::Enforced,
+          std::nullopt },
+    });
+    for (auto const& row: rows)
+    {
+        CAPTURE(row.shape);
+        auto observations = ShadowStackObservations {};
+        observations.fill(CapabilityState::Supported);
+        for (auto const evidence: row.missing)
+            observations[std::to_underlying(evidence)] = CapabilityState::Unsupported;
+        auto const status = ObservedShadowStackStatus { observations, row.enforcement };
+        CHECK(status.enforcement() == row.enforcement);
+        auto const enforceable = isoline::platform::enforceability(status);
+        CHECK(enforceable.has_value() == !row.lacking.has_value());
+        if (row.lacking.has_value() && !enforceable.has_value())
+            CHECK(enforceable.error() == *row.lacking);
+        // A build that asks for shadow stacks fails on such a runner only where it really could enforce them.
+        auto const decision = shadowStackDecisionOf(status, ShadowStackBuild::Requested);
+        CHECK(decision.action
+              == (row.enforcement == ShadowStackEnforcement::Enforced ? ShadowStackCase::Runs
+                  : row.lacking.has_value()                           ? ShadowStackCase::Skips
+                                                                      : ShadowStackCase::Fails));
+    }
+}
+
+namespace
+{
+
+/// The bytes of a note: its header, @p owner padded, @p descriptor padded, each to @p alignment.
+[[nodiscard]] std::vector<std::byte> noteOf(uint32_t type,
+                                            std::string_view owner,
+                                            std::span<std::byte const> descriptor,
+                                            std::size_t alignment)
+{
+    auto bytes = std::vector<std::byte> {};
+    auto const append = [&](uint32_t word) {
+        auto const* const first = reinterpret_cast<std::byte const*>(&word);
+        bytes.insert(bytes.end(), first, first + sizeof(word));
+    };
+    auto const pad = [&] {
+        while (bytes.size() % alignment != 0)
+            bytes.push_back(std::byte { 0 });
+    };
+    append(static_cast<uint32_t>(owner.size()));
+    append(static_cast<uint32_t>(descriptor.size()));
+    append(type);
+    for (auto const character: owner)
+        bytes.push_back(static_cast<std::byte>(character));
+    pad();
+    bytes.insert(bytes.end(), descriptor.begin(), descriptor.end());
+    pad();
+    return bytes;
+}
+
+/// A GNU property descriptor of the properties @p properties: each (type, 4-byte value), padded to 8.
+[[nodiscard]] std::vector<std::byte> propertiesOf(
+    std::initializer_list<std::pair<uint32_t, uint32_t>> properties)
+{
+    auto bytes = std::vector<std::byte> {};
+    auto const append = [&](uint32_t word) {
+        auto const* const first = reinterpret_cast<std::byte const*>(&word);
+        bytes.insert(bytes.end(), first, first + sizeof(word));
+    };
+    for (auto const& [type, value]: properties)
+    {
+        append(type);
+        append(sizeof(uint32_t));
+        append(value);
+        append(0);
+    }
+    return bytes;
+}
+
+/// The owner name of a GNU note, NUL included.
+constexpr auto Gnu = std::string_view { "GNU\0", 4 };
+
+/// NT_GNU_PROPERTY_TYPE_0.
+constexpr auto PropertyNote = uint32_t { 5 };
+
+/// GNU_PROPERTY_X86_FEATURE_1_AND.
+constexpr auto X86FeatureAnd = uint32_t { 0xc000'0002 };
+
+/// GNU_PROPERTY_X86_ISA_1_NEEDED: a property before the one read.
+constexpr auto X86IsaNeeded = uint32_t { 0xc000'8002 };
+
+} // namespace
+
+TEST_CASE("ShadowStackStatus.readsTheX86FeatureNote")
+{
+    using isoline::platform::GnuPropertyX86FeatureIbt;
+    using isoline::platform::GnuPropertyX86FeatureShadowStack;
+    using isoline::platform::x86FeaturesOfNotes;
+    constexpr auto Both = GnuPropertyX86FeatureIbt | GnuPropertyX86FeatureShadowStack;
+    // glibc's own shape: a build-id note (4-aligned) elsewhere, the property note behind PT_GNU_PROPERTY with
+    // an ISA property before the features.
+    auto const marked =
+        noteOf(PropertyNote, Gnu, propertiesOf({ { X86IsaNeeded, 1 }, { X86FeatureAnd, Both } }), 8);
+    CHECK(x86FeaturesOfNotes(marked, 8) == Both);
+    // Behind a PT_NOTE that holds another note first.
+    auto const buildId = std::to_array<std::byte>({ std::byte { 1 }, std::byte { 2 }, std::byte { 3 } });
+    auto notes = noteOf(3, Gnu, buildId, 8);
+    notes.insert(notes.end(), marked.begin(), marked.end());
+    CHECK(x86FeaturesOfNotes(notes, 8) == Both);
+    // IBT only: an object without SHSTK.
+    CHECK(x86FeaturesOfNotes(
+              noteOf(PropertyNote, Gnu, propertiesOf({ { X86FeatureAnd, GnuPropertyX86FeatureIbt } }), 8), 8)
+          == GnuPropertyX86FeatureIbt);
+    // No feature property, another owner, an unknown alignment, a truncated note: nothing.
+    CHECK(x86FeaturesOfNotes(noteOf(PropertyNote, Gnu, propertiesOf({ { X86IsaNeeded, 1 } }), 8), 8) == 0);
+    CHECK(x86FeaturesOfNotes(noteOf(PropertyNote,
+                                    std::string_view { "XYZ\0", 4 },
+                                    propertiesOf({ { X86FeatureAnd, Both } }),
+                                    8),
+                             8)
+          == 0);
+    CHECK(x86FeaturesOfNotes(marked, 2) == 0);
+    CHECK(x86FeaturesOfNotes(std::span { marked }.first(marked.size() - 8), 8) == 0);
+    CHECK(x86FeaturesOfNotes(std::span { marked }.first(10), 8) == 0);
+    CHECK(x86FeaturesOfNotes({}, 8) == 0);
+}
+
+TEST_CASE("ShadowStackStatus.readsCpuInfoFlags")
+{
+    using isoline::platform::cpuInfoListsFlag;
+    constexpr auto WithFlag =
+        std::string_view { "processor\t: 0\nvendor_id\t: AuthenticAMD\n"
+                           "flags\t\t: fpu vme shstk user_shstk ibt\n\nprocessor\t: 1\n" };
+    CHECK(cpuInfoListsFlag(WithFlag, "user_shstk"));
+    CHECK(cpuInfoListsFlag(WithFlag, "ibt"));
+    // A whole word only, and only on a flags line: the processor's shstk without the kernel's user_shstk.
+    constexpr auto Without =
+        std::string_view { "processor\t: 0\nflags\t\t: fpu shstk ibt\nbugs\t\t: user_shstk\n" };
+    CHECK_FALSE(cpuInfoListsFlag(Without, "user_shstk"));
+    CHECK_FALSE(cpuInfoListsFlag(Without, "shs"));
+    CHECK_FALSE(cpuInfoListsFlag("", "user_shstk"));
+    // The first processor's line decides.
+    CHECK_FALSE(cpuInfoListsFlag("flags\t: fpu\nflags\t: user_shstk\n", "user_shstk"));
 }
 
 TEST_CASE("ShadowStackStatus.systemAnswersConsistently")
