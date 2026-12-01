@@ -78,6 +78,13 @@ else()
 endif()
 message(STATUS "[isoline] float control row: ${isolineFloatControl}")
 message(STATUS "[isoline] host target: ${ISOLINE_HOST_ARCHITECTURE}, ${ISOLINE_HOST_OPERATING_SYSTEM_ABI}")
+# The default shared memory allocator's reservation (runtime/LinearMemory.hpp's ReservedSharedMemoryAllocator):
+# VirtualAlloc on Windows, mmap everywhere else. Replaced by P7's IVirtualMemory rows once they land.
+if(WIN32)
+    set(isolineSharedMemoryReservation runtime/SharedMemoryReservationWindows.cpp)
+else()
+    set(isolineSharedMemoryReservation runtime/SharedMemoryReservationPosix.cpp)
+endif()
 add_library(isoline::core ALIAS isoline_core)
 
 # The host-stack rows, one per build flavour: the bytes one nested invocation takes at the most on the
@@ -306,6 +313,7 @@ target_sources(isoline_core
         reference/ReferenceInterpreter.cpp
         reference/Simd.cpp
         ${isolineFloatControl}
+        ${isolineSharedMemoryReservation}
         runtime/AtomicAccess.cpp
         runtime/ConstantExpression.cpp
         runtime/CountingArena.cpp
@@ -317,6 +325,7 @@ target_sources(isoline_core
         runtime/LinearMemory.cpp
         runtime/PollGate.cpp
         runtime/SharedBulk.cpp
+        runtime/SharedLinearMemory.cpp
         runtime/Store.cpp
         runtime/ValueCheck.cpp
         runtime/ValueWords.cpp
@@ -378,6 +387,8 @@ target_sources(isoline_core
             runtime/RawValue.hpp
             runtime/Segment.hpp
             runtime/SharedBulk.hpp
+            runtime/SharedLinearMemory.hpp
+            runtime/SharedMemoryReservation.hpp
             runtime/StableVector.hpp
             runtime/Store.hpp
             runtime/Trap.hpp
@@ -619,6 +630,7 @@ if(ISOLINE_TESTING)
         "HeapMemoryAllocator"
         "HostBoundary|interpreter"
         "HostCall"
+        "HostContext"
         "HostFunction"
         "HostTarget"
         "Hostile|600"
@@ -670,6 +682,8 @@ if(ISOLINE_TESTING)
         "Segment"
         "Selector|600"
         "SharedBulk"
+        "SharedLinearMemory"
+        "SharedMemoryLimitTable"
         "Simd|300|interpreter"
         "SimdKernels"
         "SlotCodec|interpreter"
@@ -786,6 +800,16 @@ if(ISOLINE_TESTING)
     math(EXPR isolineThreadingTestTimeout "${isolineTestDefaultTimeout} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
     set_tests_properties(isoline_test.threading PROPERTIES LABELS "unit;threading"
                          TIMEOUT ${isolineThreadingTestTimeout})
+    # The system shared memory allocator under an address-space limit (runtime/posix/
+    # SharedMemoryReservationPosix_test.cpp), set by the native row of the memory cap (cmake/
+    # IsolineCappedTest.cmake): only there, since a sanitizer reserves its shadow past any such limit and a
+    # cross build's prlimit would cap the emulator.
+    if(isolineMemoryCapKind STREQUAL "native")
+        add_test(NAME isoline_test.address_space_limit
+                 COMMAND "${ISOLINE_PRLIMIT}" ${isolineMemoryCapValue} -- $<TARGET_FILE:isoline_test>
+                         "[address-space-limit]")
+        set_tests_properties(isoline_test.address_space_limit PROPERTIES LABELS unit)
+    endif()
     # The interrupt latency the specification publishes (p99 interrupt-to-return within 10 ms) is a
     # property of optimized code: measured in release builds only, by the hidden [perf] cases, which
     # the unit run above skips. It asserts wall-clock time, so every test preset but clang-release-perf

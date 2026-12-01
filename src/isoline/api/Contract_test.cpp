@@ -716,7 +716,7 @@ TEST_CASE("Contract.nestedCallKeepsTheOuterRecord", "[contract]")
     auto const error = errorOf(callI32(*instance, "grow-absorb-then-trap"));
     CHECK(host.nested() == nestedHostFailure());
     CHECK(error.failure() == CallFailure::Trap);
-    CHECK(error.refusedGrowth == GrowthRecord { .memory = Refusal::Limit, .table = {} });
+    CHECK(error.refusedGrowth == GrowthRecord { .memory = Refusal::Limit, .table = {}, .sharedMaximum = {} });
 }
 
 TEST_CASE("Contract.twoRuntimesShareHostImports", "[contract]")
@@ -740,7 +740,8 @@ TEST_CASE("Contract.memoryCapRefusesGrowth", "[contract]")
         auto const instance = runtime.instantiate(runtime.load(instanceModule()));
         auto const error = errorOf(callI32(instance, "grow"));
         CHECK(error.failure() == CallFailure::Trap);
-        CHECK(error.refusedGrowth == GrowthRecord { .memory = Refusal::Limit, .table = {} });
+        CHECK(error.refusedGrowth
+              == GrowthRecord { .memory = Refusal::Limit, .table = {}, .sharedMaximum = {} });
         CHECK(errorOf(instance.memoryRange(memoryOf(instance), 0, 2 * PageBytes))
               == MemoryAccessError::OutOfBounds);
     }
@@ -752,7 +753,8 @@ TEST_CASE("Contract.memoryCapRefusesGrowth", "[contract]")
         auto const instance = runtime.instantiate(runtime.load(instanceModule()));
         auto const error = errorOf(callI32(instance, "grow"));
         CHECK(error.failure() == CallFailure::Trap);
-        CHECK(error.refusedGrowth == GrowthRecord { .memory = Refusal::Embedder, .table = {} });
+        CHECK(error.refusedGrowth
+              == GrowthRecord { .memory = Refusal::Embedder, .table = {}, .sharedMaximum = {} });
         CHECK(errorOf(instance.memoryRange(memoryOf(instance), 0, 2 * PageBytes))
               == MemoryAccessError::OutOfBounds);
     }

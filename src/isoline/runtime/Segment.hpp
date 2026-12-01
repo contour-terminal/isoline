@@ -15,6 +15,7 @@
 
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/OptimizationBarrier.hpp>
+#include <isoline/runtime/SharedBulk.hpp>
 #include <isoline/runtime/Trap.hpp>
 
 namespace isoline::runtime
@@ -342,6 +343,48 @@ template <typename T, GranulePoll Poll>
                                                                 static_cast<std::size_t>(size)),
                                                 target.begin()
                                                     + static_cast<std::ptrdiff_t>(destination + offset));
+                          });
+}
+
+/// copySegment() of a data segment into a shared memory, as memory.init and an active data segment do there:
+/// the same checks, masking and granules, each granule written in relaxed steps (sharedWrite()), since
+/// another agent may read the bytes while they are written (D5).
+/// @param segment The segment's bytes; empty once dropped.
+/// @param source The first byte of @p segment to copy.
+/// @param count How many bytes to copy.
+/// @param target The shared memory's first byte.
+/// @param targetBytes The memory's size, read once for the check, as instantiation's bounds checks are
+///                    atomic.
+/// @param destination Where in the memory the first byte goes.
+/// @param outOfBounds The trap either range out of bounds ends with.
+/// @param poll Polled before each granule.
+/// @return Nothing, the trap @p outOfBounds, or the poll's error.
+template <GranulePoll Poll>
+[[nodiscard]] std::expected<void, Trap> copySegmentToShared(std::span<std::byte const> segment,
+                                                            uint64_t source,
+                                                            uint64_t count,
+                                                            std::byte* target,
+                                                            uint64_t targetBytes,
+                                                            uint64_t destination,
+                                                            TrapCode outOfBounds,
+                                                            Poll poll)
+{
+    auto const checked = checkedRanges<RangeWidth::Wide>(std::array {
+        ItemRange { source, count, segment.size() }, ItemRange { destination, count, targetBytes } });
+    if (checked.left < 0)
+        return trap(outOfBounds);
+    auto const mask = checked.mask;
+    source &= mask;
+    destination &= mask;
+    count &= mask;
+    return forEachGranule(count,
+                          GranuleItems<std::byte>,
+                          GranuleOrder::Ascending,
+                          poll,
+                          [segment, target, source, destination](uint64_t offset, uint64_t size) {
+                              sharedWrite(target + destination + offset,
+                                          segment.subspan(static_cast<std::size_t>(source + offset),
+                                                          static_cast<std::size_t>(size)));
                           });
 }
 
