@@ -853,12 +853,14 @@ if(ISOLINE_TESTING)
         HEADER_TARGETS isoline_core isoline_text isoline_cli
         EXCLUDE ${isolineDeclarationContractsExcludes})
     # The test helpers it reads include runtime/testing/SmallStackThread.hpp, whose stack size is the build's
-    # host-stack row, and api/testing/EngineRows.hpp, which reads whether the guard-page rows run, as
+    # host-stack row, api/testing/EngineRows.hpp, which reads whether the guard-page rows run, and
+    # execution/testing/ShadowStacks.hpp, which reads whether the build asks for shadow stacks, as
     # isoline_test's do.
     if(TARGET isoline_declaration_contracts_check)
         target_compile_definitions(isoline_declaration_contracts_check
                                    PRIVATE ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes}
-                                           ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
+                                           ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES}
+                                           ISOLINE_TEST_REQUESTS_SHADOW_STACKS=${isolineTestRequestsShadowStacks})
     endif()
 endif()
 
