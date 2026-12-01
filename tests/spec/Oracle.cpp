@@ -53,6 +53,35 @@ namespace
         return false;
     }
 
+    /// Whether a command loads a module the suite expects valid: the only modules loaded only, whose
+    /// proposal no engine runs yet (the importer's CUT_EXPECTATIONS).
+    [[nodiscard]] bool expectsValidModule(Command const& command) noexcept
+    {
+        switch (command.kind)
+        {
+            case CommandKind::Module:
+            case CommandKind::ModuleDefinition:
+            case CommandKind::AssertUnlinkable:
+            case CommandKind::AssertUninstantiable:
+            case CommandKind::AssertTrapModule:
+            case CommandKind::AssertInvalidCustom: return true;
+            case CommandKind::AssertInvalid:
+            case CommandKind::AssertMalformed:
+            case CommandKind::AssertMalformedCustom:
+            case CommandKind::ModuleInstance:
+            case CommandKind::Register:
+            case CommandKind::Invoke:
+            case CommandKind::AssertReturn:
+            case CommandKind::AssertTrap:
+            case CommandKind::AssertExhaustion:
+            case CommandKind::AssertException:
+            case CommandKind::Skip:
+            case CommandKind::Thread:
+            case CommandKind::Wait: break;
+        }
+        return false;
+    }
+
     /// Whether a command loads a module or a component the script gives as text, `quote` included: the
     /// only ones the oracle's binary is checked against, and whose text can diverge in its error.
     [[nodiscard]] bool hasTextModule(Command const& command) noexcept
@@ -208,6 +237,11 @@ namespace
           .encoding = ValueEncoding::Hex,
           .checkValue = nullptr,
           .refusedBesideSkip = {} },
+        { .keyword = "unrunnable",
+          .member = &OracleEntry::unrunnable,
+          .encoding = ValueEncoding::Hex,
+          .checkValue = nullptr,
+          .refusedBesideSkip = "an unrunnable reason" },
         { .keyword = "message",
           .member = &OracleEntry::message,
           .encoding = ValueEncoding::Hex,
@@ -226,7 +260,7 @@ namespace
         auto const tokens = tokensOf(line);
         if (tokens.size() != 4)
             return std::unexpected { std::format(
-                "expected '<ordinal> <line> wasm|skip|message|parity <value>', got '{}'", line) };
+                "expected '<ordinal> <line> wasm|skip|unrunnable|message|parity <value>', got '{}'", line) };
         auto const ordinal = parseDecimal(tokens[0], "ordinal");
         if (!ordinal)
             return std::unexpected { ordinal.error() };
@@ -327,6 +361,8 @@ std::expected<void, std::string> checkEntries(Oracle const& oracle, std::span<Co
             return fails("names a binary of a module given as text");
         if (entry.parity && !entry.wasm)
             return fails("records a parity divergence without the oracle's binary");
+        if (entry.unrunnable && !expectsValidModule(command))
+            return fails("names an unrunnable module");
         if (entry.message)
         {
             // Malformed text of either kind, or a malformed binary module: Isoline's decode message.

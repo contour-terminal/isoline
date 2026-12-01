@@ -9,26 +9,16 @@ add_library(isoline_spectest STATIC ComponentSpectest.cpp ComponentValues.cpp He
 target_include_directories(isoline_spectest PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 # The component model's suites run through the same reader and runner (D12), so the harness links it.
 target_link_libraries(isoline_spectest PUBLIC isoline::core isoline::text isoline::component isoline::component_text)
-# A script's threads run on std::threads (ScriptRunner).
+# A script's threads run on std::threads, each waiting for its agent on a thread of the host-stack row's stack
+# (ScriptRunner).
 find_package(Threads REQUIRED)
-target_link_libraries(isoline_spectest PUBLIC Threads::Threads)
+target_link_libraries(isoline_spectest PUBLIC Threads::Threads isoline_small_stack_thread)
 isoline_apply_target_policy(isoline_spectest)
 
 # The runner runs a Deterministic compiled script on a thread of the stack its grant needs
-# (runtime/testing/SmallStackThread.hpp), the platform's half selected as the unit tests select it.
-if(WIN32)
-    set(specSmallStackThread "${PROJECT_SOURCE_DIR}/src/isoline/runtime/testing/SmallStackThreadWindows.cpp")
-else()
-    set(specSmallStackThread "${PROJECT_SOURCE_DIR}/src/isoline/runtime/testing/SmallStackThreadPosix.cpp")
-endif()
-get_property(specSmallStackBytes GLOBAL PROPERTY ISOLINE_SMALL_STACK_BYTES)
-add_executable(isoline_spec_runner SpecRunner.cpp "${specSmallStackThread}")
+# (runtime/testing/SmallStackThread.hpp), which it reaches through the harness's isoline_small_stack_thread.
+add_executable(isoline_spec_runner SpecRunner.cpp)
 target_link_libraries(isoline_spec_runner PRIVATE isoline_spectest)
-target_compile_definitions(isoline_spec_runner PRIVATE ISOLINE_SMALL_STACK_BYTES=${specSmallStackBytes})
-if(NOT WIN32)
-    find_package(Threads REQUIRED)
-    target_link_libraries(isoline_spec_runner PRIVATE Threads::Threads)
-endif()
 # TEST: it is run by ctest alone, so a failing spec file must end it rather than open a dialog.
 isoline_apply_target_policy(isoline_spec_runner TEST)
 
@@ -49,6 +39,12 @@ isoline_apply_target_policy(isoline_spectest_test TEST)
 add_test(NAME isoline_spectest_test COMMAND isoline_spectest_test)
 math(EXPR isolineSpecUnitTestTimeout "600 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 set_tests_properties(isoline_spectest_test PROPERTIES LABELS unit TIMEOUT ${isolineSpecUnitTestTimeout})
+# The hidden case of a thread stuck past its interrupt, which ends the process: judged by the run's report
+# alone (PASS_REGULAR_EXPRESSION, which ignores the exit status), which only the abort path prints.
+add_test(NAME isoline_spectest_test.abandon
+         COMMAND isoline_spectest_test "ScriptRunner.abortsOverAThreadStuckPastItsInterrupt")
+set_tests_properties(isoline_spectest_test.abandon PROPERTIES LABELS "unit;threading"
+                     PASS_REGULAR_EXPRESSION "stuck.wast:1: the thread of command 0 did not end within 200 ms of its interrupt; aborting, as a running thread is never detached")
 
 # The feature set each suite source runs with: the 3.0 release its own standard, a proposal's suite
 # every feature Isoline knows, as its tests build on 3.0.

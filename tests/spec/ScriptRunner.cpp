@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <exception>
 #include <expected>
 #include <format>
@@ -68,6 +69,7 @@
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/testing/SmallStackThread.hpp>
 #include <isoline/text/TextError.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
@@ -116,6 +118,23 @@ namespace
         if (auto const* failure = std::get_if<runtime::HostFailure>(&abrupt))
             return hostFailure(*failure);
         return trapFailure(stage, std::get<runtime::Trap>(abrupt));
+    }
+
+    /// The failure of a module that does not load: a decode error's or a validation error's spec message.
+    [[nodiscard]] Failure loadFailure(validate::ModuleError const& error)
+    {
+        struct Describe
+        {
+            Failure operator()(binary::DecodeError const& error) const
+            {
+                return Failure { .stage = Stage::Decode, .message = binary::specMessage(error) };
+            }
+            Failure operator()(validate::ValidationError const& error) const
+            {
+                return Failure { .stage = Stage::Validate, .message = validate::specMessage(error) };
+            }
+        };
+        return std::visit(Describe {}, error);
     }
 
     /// The stage a text error is reported at, by text::TextErrorStage: a malformed custom annotation is
@@ -364,8 +383,8 @@ namespace
     /// starts, so that the thread never reads the other agent's store while that agent runs.
     struct SharedInstance
     {
-        runtime::Store const* owner = nullptr;                    ///< The store it lives in.
-        std::vector<std::pair<std::string, ExternValue>> exports; ///< Its exports, addresses in owner.
+        /// Its exports, their addresses in the store of the agent that shares it.
+        std::vector<std::pair<std::string, ExternValue>> exports;
     };
 
     /// A core module instance a script names: one of the agent's store, or one another agent shares.
@@ -425,6 +444,14 @@ namespace
 
     class Agent;
 
+    /// Why the agent that started a thread interrupted it.
+    enum class Interruption : uint8_t
+    {
+        None,     ///< It did not.
+        Deadline, ///< The thread had not ended by its deadline.
+        Agent,    ///< The agent was interrupted itself while it waited for the thread.
+    };
+
     /// A thread an agent started: the agent that runs its commands, its interrupter, and how it ends.
     struct ThreadRun
     {
@@ -433,6 +460,9 @@ namespace
         std::shared_ptr<runtime::Interrupter> interrupter; ///< Its store's.
         std::future<void> finished;                        ///< Ready once the agent finished.
         std::thread thread;                                ///< The thread it runs on.
+        Interruption interruption = Interruption::None;    ///< Whether, and why, it was interrupted.
+        /// When it was interrupted, when it must have ended by: ScriptOptions::interruptGrace later.
+        std::chrono::steady_clock::time_point graceEnd {};
     };
 
     /// How finely an agent that waits for a thread looks at its own interrupter: an agent interrupted while
@@ -586,10 +616,16 @@ namespace
         [[nodiscard]] Outcome executeCommand(std::size_t ordinal)
         {
             auto const& command = _context.commands[ordinal];
-            // A command the oracle records a divergence for is checked against it instead of run.
+            // A command the oracle records a divergence for is checked against it instead of run, and a
+            // module it records as unrunnable is loaded only.
             if (auto const entry = _context.oracle.entries.find(ordinal);
-                entry != _context.oracle.entries.end() && entry->second.message)
-                return checkDivergence(command, *entry->second.message);
+                entry != _context.oracle.entries.end())
+            {
+                if (entry->second.message)
+                    return checkDivergence(command, *entry->second.message);
+                if (entry->second.unrunnable)
+                    return loadOnly(command);
+            }
             return _context.options.suite.execution == Execution::ValidateOnly ? validateOnly(command)
                                                                                : performCommand(command);
         }
@@ -705,6 +741,33 @@ namespace
             return {};
         }
 
+        /// Loads a module the oracle records as unrunnable, and never instantiates it: it must decode and
+        /// type in full, and then be refused as ValidationErrorCode::UnsupportedProposal, as every module of
+        /// a proposal no engine runs yet is. Its uses are skipped (the oracle's `skip` entries), so it is
+        /// neither named nor made current.
+        /// @param command A command whose module the suite expects valid (checkEntries).
+        /// @return Nothing, or how the module failed otherwise: it validates (the proposal runs now, so its
+        ///         importer row is stale), or it fails before typing ends.
+        [[nodiscard]] Outcome loadOnly(Command const& command) const
+        {
+            auto const bytes = moduleBytesOf(command.source);
+            if (!bytes)
+                return std::unexpected { describeFailure(bytes.error()) };
+            auto const loaded =
+                validate::ValidatedModule::load(*bytes, _context.options.features, binary::DecodeLimits {});
+            if (loaded)
+                return std::unexpected { std::string { "expected a module loaded only to be refused as an "
+                                                       "unsupported proposal, but it validates" } };
+            auto const* const refusal = std::get_if<validate::ValidationError>(&loaded.error());
+            if (refusal && validate::isUnsupported(refusal->code))
+                return {};
+            auto const failure = loadFailure(loaded.error());
+            return std::unexpected { std::format(
+                "expected a module loaded only to be refused as an unsupported proposal, got {} failure '{}'",
+                stageName(failure.stage),
+                failure.message) };
+        }
+
         /// Checks that a module loads, and that one of the custom sections the decoder interpreted was
         /// refused with a message starting with the expected one.
         [[nodiscard]] Outcome assertInvalidCustom(Command const& command) const
@@ -730,20 +793,8 @@ namespace
         [[nodiscard]] std::expected<std::shared_ptr<validate::ValidatedModule const>, Failure> loadModule(
             std::span<std::byte const> bytes) const
         {
-            struct Describe
-            {
-                Failure operator()(binary::DecodeError const& error) const
-                {
-                    return Failure { .stage = Stage::Decode, .message = binary::specMessage(error) };
-                }
-                Failure operator()(validate::ValidationError const& error) const
-                {
-                    return Failure { .stage = Stage::Validate, .message = validate::specMessage(error) };
-                }
-            };
             return validate::ValidatedModule::load(bytes, _context.options.features, binary::DecodeLimits {})
-                .transform_error(
-                    [](validate::ModuleError const& error) { return std::visit(Describe {}, error); });
+                .transform_error(&loadFailure);
         }
 
         /// Decodes and validates a command's module.
@@ -855,17 +906,17 @@ namespace
                     deferred != _deferredRegistered.end())
                     return std::unexpected { defer(deferred->second) };
                 auto const exporter = _registered.find(binary::importModuleOf(module, import));
+                // A shared module's exports are shared memories of another agent's store, which the runtime
+                // cannot import into this one yet; nor can it tell which of them the store would admit.
+                if (exporter != _registered.end() && !std::holds_alternative<uint32_t>(exporter->second))
+                    return std::unexpected { harnessFailure(
+                        std::format("importing '{}' from another agent's store needs the shared-memory "
+                                    "runtime (P21 Task 7)",
+                                    import.name)) };
                 auto const value =
                     exporter == _registered.end() ? std::nullopt : exportOf(exporter->second, import.name);
                 if (!value)
                     return std::unexpected { Failure { .stage = Stage::Link, .message = "unknown import" } };
-                // A shared module's exports are shared memories of another agent's store, which the runtime
-                // cannot import into this one yet.
-                if (!std::holds_alternative<uint32_t>(exporter->second))
-                    return std::unexpected { harnessFailure(std::format(
-                        "importing the shared memory '{}' from another agent's store needs the shared-memory "
-                        "runtime (P21 Task 7)",
-                        import.name)) };
                 resolved.push_back(*value);
             }
             return resolved;
@@ -1377,8 +1428,7 @@ namespace
             };
             if (!std::ranges::all_of(exports, sharable))
                 return std::unexpected { std::format("module {} is not sharable", name) };
-            return std::make_shared<SharedInstance const>(
-                SharedInstance { .owner = &_store, .exports = exports });
+            return std::make_shared<SharedInstance const>(SharedInstance { .exports = exports });
         }
 
         /// Starts the thread of the Thread command at @p ordinal: an agent of its own, sharing the modules it
@@ -1411,17 +1461,31 @@ namespace
             auto const end = first + command.thread.commands;
             run.thread = std::thread {
                 [agent = run.agent.get(), first, end, finished = std::move(finished)]() mutable {
-                    // The harness's exceptions (never the guest's: an abrupt end is a failure) reach the
-                    // agent that joins the thread, through the promise.
-                    try
-                    {
-                        agent->run(first, end);
+                    // The agent runs on a stack of the build's host-stack row, which holds as many nested
+                    // invocations as the store admits: a std::thread's size cannot be chosen, and a
+                    // platform's default (512 KiB for a macOS secondary thread) is smaller than a debug
+                    // build's row. This thread only waits for it. The harness's exceptions (never the
+                    // guest's: an abrupt end is a failure) reach the agent that joins the thread, through the
+                    // promise.
+                    auto thrown = std::exception_ptr {};
+                    auto const ran =
+                        runtime::testing::runOnSmallStack(runtime::testing::SmallStackBytes, [&] {
+                            try
+                            {
+                                agent->run(first, end);
+                            }
+                            catch (...)
+                            {
+                                thrown = std::current_exception();
+                            }
+                        });
+                    if (!ran)
+                        thrown = std::make_exception_ptr(std::runtime_error {
+                            "no thread of the host-stack row's stack size could start" });
+                    if (thrown)
+                        finished.set_exception(thrown);
+                    else
                         finished.set_value();
-                    }
-                    catch (...)
-                    {
-                        finished.set_exception(std::current_exception());
-                    }
                 }
             };
             _threads.push_back(std::move(run));
@@ -1429,33 +1493,48 @@ namespace
             return {};
         }
 
-        /// Joins @p run within the deadline. One that is still running then, or that this agent is
-        /// interrupted while waiting for, is interrupted, and joined once its guest code trapped.
-        /// @return Nothing when it ended within the deadline, else why not: the deadline passed, or the
-        /// harness
-        ///         threw on the thread (an exception that ended it). A thread joined already passes.
-        [[nodiscard]] Outcome join(ThreadRun& run)
+        /// Joins @p run by @p deadline. One that is still running then, or that this agent is interrupted
+        /// while waiting for, is interrupted together with @p stragglers, and joined once its guest code
+        /// trapped. One that has not ended ScriptOptions::interruptGrace after the deadline, or after this
+        /// agent's own interrupt, is stuck: the run aborts (abandon()).
+        /// @param run The thread.
+        /// @param deadline When it must have ended.
+        /// @param stragglers The threads interrupted with it, itself among them: a Wait's thread alone, every
+        ///                   thread left to join at the end of an agent's commands, which so share one grace.
+        /// @return Nothing when it ended by the deadline, else why not: the deadline passed, this agent was
+        ///         interrupted, or the harness threw on the thread (an exception that ended it). A thread
+        ///         joined already passes.
+        [[nodiscard]] Outcome join(ThreadRun& run,
+                                   std::chrono::steady_clock::time_point deadline,
+                                   std::span<ThreadRun> stragglers)
         {
             if (!run.thread.joinable())
                 return {};
-            auto const deadline = std::chrono::steady_clock::now() + _context.options.waitDeadline;
-            auto outcome = Outcome {};
-            while (run.finished.wait_for(WaitSlice) != std::future_status::ready)
+            while (run.interruption == Interruption::None
+                   && run.finished.wait_for(WaitSlice) != std::future_status::ready)
             {
                 auto const interrupted = interrupter()->state() == runtime::InterruptState::Interrupted;
-                if (std::chrono::steady_clock::now() < deadline && !interrupted)
+                auto const now = std::chrono::steady_clock::now();
+                if (now < deadline && !interrupted)
                     continue;
                 // Interrupting its store makes its guest code trap at the next poll, and its own waits
-                // interrupt their threads in turn (WaitSlice), so it ends promptly.
-                run.interrupter->interrupt();
-                run.finished.wait();
-                outcome = std::unexpected {
-                    interrupted ? std::string { "the thread was interrupted with the agent waiting for it" }
-                                : std::format("the thread did not end within {} ms, and was interrupted",
-                                              _context.options.waitDeadline.count())
-                };
-                break;
+                // interrupt their threads in turn (WaitSlice), so it ends promptly. Those still running
+                // are interrupted together, at once, and share one grace.
+                for (auto& straggler: stragglers)
+                {
+                    if (!straggler.thread.joinable() || straggler.interruption != Interruption::None
+                        || straggler.finished.wait_for(std::chrono::seconds { 0 })
+                               == std::future_status::ready)
+                        continue;
+                    straggler.interruption = interrupted ? Interruption::Agent : Interruption::Deadline;
+                    straggler.graceEnd = std::min(now, deadline) + _context.options.interruptGrace;
+                    straggler.interrupter->interrupt();
+                }
             }
+            if (run.interruption != Interruption::None
+                && run.finished.wait_until(run.graceEnd) != std::future_status::ready)
+                abandon(run);
+            auto outcome = interruptionOutcome(run.interruption);
             run.thread.join();
             run.agent.reset();
             try
@@ -1466,16 +1545,58 @@ namespace
             {
                 outcome = std::unexpected { std::format("the thread ended: {}", error.what()) };
             }
+            catch (...)
+            {
+                outcome =
+                    std::unexpected { std::string { "the thread ended: an exception of an unknown type" } };
+            }
             return outcome;
         }
 
-        /// Joins every thread this agent started and did not wait for. One that fails to join fails its
-        /// Thread command, which this agent ran and no other agent writes the verdict of.
+        /// What a Wait or a join reports of a thread that was interrupted, or nothing.
+        [[nodiscard]] Outcome interruptionOutcome(Interruption interruption) const
+        {
+            switch (interruption)
+            {
+                case Interruption::None: break;
+                case Interruption::Deadline:
+                    return std::unexpected { std::format(
+                        "the thread did not end within {} ms, and was interrupted",
+                        _context.options.waitDeadline.count()) };
+                case Interruption::Agent:
+                    return std::unexpected { std::string {
+                        "the thread was interrupted with the agent waiting for it" } };
+            }
+            return {};
+        }
+
+        /// Ends the process over a thread that did not end once interrupted: it is stuck where no poll
+        /// reaches it, and it references the run's context, so it can be neither joined nor detached.
+        /// @param run The thread, which is reported by its Thread command's line and ordinal.
+        [[noreturn]] void abandon(ThreadRun const& run) const
+        {
+            _context.report(_context.commands[run.ordinal],
+                            std::format("the thread of command {} did not end within {} ms of its interrupt; "
+                                        "aborting, as a running thread is never detached",
+                                        run.ordinal,
+                                        _context.options.interruptGrace.count()));
+            {
+                auto const lock = std::scoped_lock { _context.outputMutex };
+                _context.output.flush();
+            }
+            std::abort();
+        }
+
+        /// Joins every thread this agent started and did not wait for, by one deadline:
+        /// ScriptOptions::waitDeadline from now, for all of them. One that fails to join fails its Thread
+        /// command, which this agent ran and no other agent writes the verdict of.
         void joinAll()
         {
-            for (auto& run: _threads)
+            auto const deadline = std::chrono::steady_clock::now() + _context.options.waitDeadline;
+            for (auto const index: std::views::iota(std::size_t { 0 }, _threads.size()))
             {
-                auto const joined = join(run);
+                auto& run = _threads[index];
+                auto const joined = join(run, deadline, std::span { _threads }.subspan(index));
                 if (joined)
                     continue;
                 verdictOf(run.ordinal) = Verdict::Failed;
@@ -1504,7 +1625,9 @@ namespace
             if (!found)
                 return std::unexpected { command.name ? std::format("no thread named {}", *command.name)
                                                       : std::string { "no thread to wait for" } };
-            return join(_threads[*found]);
+            return join(_threads[*found],
+                        std::chrono::steady_clock::now() + _context.options.waitDeadline,
+                        std::span { &_threads[*found], 1 });
         }
 
         /// Records that the command in progress is on a module the compiler defers, for @p reason.
