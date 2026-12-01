@@ -108,6 +108,14 @@ class BadgesJsonTest(unittest.TestCase):
         documents = self.run_("--spec-junit", str(report))
         self.assertEqual((documents["spec-tests"]["message"], documents["spec-tests"]["color"]), ("1/3 passed", "red"))
 
+    def test_shardsAreSummedAndAMissingOneIsUnknown(self):
+        first = self.write("1.xml", junit(("spec.a", "spec", "run"), ("unit", "unit", "run")))
+        second = self.write("2.xml", junit(("spec.b", "spec", "fail")))
+        documents = self.run_("--spec-junit", str(first), "--spec-junit", str(second))
+        self.assertEqual((documents["spec-tests"]["message"], documents["spec-tests"]["color"]), ("1/2 passed", "red"))
+        missing = self.run_("--spec-junit", str(first), "--spec-junit", str(self.directory / "missing.xml"))
+        self.assertUnknown(missing["spec-tests"])
+
     def test_reportWithoutSpecTestsOrMalformedIsUnknown(self):
         unitOnly = self.write("a.xml", junit(("u", "unit", "run")))
         self.assertUnknown(self.run_("--spec-junit", str(unitOnly))["spec-tests"])
