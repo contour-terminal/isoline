@@ -677,12 +677,13 @@ TEST_CASE("Calls.trapSwallowedByTheEmbedderStillFails")
 TEST_CASE("Calls.recursiveSelfCallIsBounded")
 {
     // 100 hops, each passing a list: each hop's arguments are destroyed once lowered, so one copy is live
-    // at a time, and the budget holds one and a half. (Scaled from the plan's 200 MiB of a 256 MiB budget,
-    // which takes the unoptimised sanitizer build past the suite's timeout; the bound is the same: keeping
-    // a hop's arguments to its return traps at the second hop.) It runs on a thread sized by the stack
-    // formula.
+    // at a time, and the budget holds one and a half. (Scaled from the plan's 200 MiB of a 256 MiB budget;
+    // the bound is a ratio, so the length is free, and the same: keeping a hop's arguments to its return
+    // traps at the second hop. Each hop copies the list, and 8 MiB took s390x under qemu-user some 190 s
+    // an engine, a third of the suite's timeout, where 64 KiB takes a second.) It runs on a thread sized by
+    // the stack formula.
     constexpr auto Hops = uint32_t { 100 };
-    constexpr auto Length = uint32_t { 8 } << 20;
+    constexpr auto Length = uint32_t { 64 } << 10;
     auto const engine = GENERATE(from_range(Engines));
     auto const cost = measureHop(engine);
     auto recursion = RecursionHarness { RecursionOptions { .engine = engine,
