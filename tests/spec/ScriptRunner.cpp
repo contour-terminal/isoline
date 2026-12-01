@@ -461,9 +461,28 @@ namespace
         std::future<void> finished;                        ///< Ready once the agent finished.
         std::thread thread;                                ///< The thread it runs on.
         Interruption interruption = Interruption::None;    ///< Whether, and why, it was interrupted.
-        /// When it was interrupted, when it must have ended by: ScriptOptions::interruptGrace later.
+        /// How long it may take to end once interrupted: ScriptOptions::interruptGrace, and
+        /// ScriptOptions::nestedGraceSlack for each level of threads nested below it (nestingBelow()).
+        std::chrono::milliseconds grace {};
+        /// When it was interrupted, when it must have ended by: grace later.
         std::chrono::steady_clock::time_point graceEnd {};
     };
+
+    /// How many levels of threads the Thread command at @p ordinal starts below itself, the deepest counted:
+    /// 0 for one whose own commands start none.
+    [[nodiscard]] std::size_t nestingBelow(std::span<Command const> commands, std::size_t ordinal)
+    {
+        auto levels = std::size_t { 0 };
+        auto const end = ordinal + 1 + commands[ordinal].thread.commands;
+        auto inner = ordinal + 1;
+        while (inner < end)
+        {
+            if (commands[inner].kind == CommandKind::Thread)
+                levels = std::max(levels, 1 + nestingBelow(commands, inner));
+            inner += 1 + commands[inner].thread.commands;
+        }
+        return levels;
+    }
 
     /// How finely an agent that waits for a thread looks at its own interrupter: an agent interrupted while
     /// it waits interrupts the thread too, rather than waiting out its deadline, so an interrupt reaches
@@ -572,9 +591,10 @@ namespace
             auto const next = ordinal + 1 + command.thread.commands;
             if (command.kind == CommandKind::Skip)
             {
-                // A skipped thread's commands are skipped with it: none of them can run.
+                // A skipped thread's commands are skipped with it: none of them can run. A module of its own
+                // the oracle records as unrunnable is loaded only all the same, as that needs no agent.
                 for (auto const own: body)
-                    verdictOf(own) = Verdict::Skipped;
+                    verdictOf(own) = verdictInSkippedThread(own);
                 verdictOf(ordinal) = Verdict::Skipped;
                 return next;
             }
@@ -593,6 +613,22 @@ namespace
                     verdictOf(own) = Verdict::Failed;
             }
             return next;
+        }
+
+        /// The verdict of the command at @p ordinal, which a skipped thread holds: Passed or Failed for a
+        /// module the oracle records as unrunnable, which is loaded only (loadOnly()), as it is anywhere;
+        /// Skipped for every other.
+        [[nodiscard]] Verdict verdictInSkippedThread(std::size_t ordinal) const
+        {
+            auto const entry = _context.oracle.entries.find(ordinal);
+            if (entry == _context.oracle.entries.end() || !entry->second.unrunnable)
+                return Verdict::Skipped;
+            auto const& command = _context.commands[ordinal];
+            auto const loaded = loadOnly(command);
+            if (loaded)
+                return Verdict::Passed;
+            _context.report(command, loaded.error());
+            return Verdict::Failed;
         }
 
         /// Runs the command at @p ordinal; a command on a module the compiler defers, or on one importing
@@ -1456,7 +1492,11 @@ namespace
                                    .agent = std::move(agent),
                                    .interrupter = interrupter,
                                    .finished = finished.get_future(),
-                                   .thread = {} };
+                                   .thread = {},
+                                   .grace = _context.options.interruptGrace
+                                            + _context.options.nestedGraceSlack
+                                                  * static_cast<std::chrono::milliseconds::rep>(
+                                                      nestingBelow(_context.commands, ordinal)) };
             auto const first = ordinal + 1;
             auto const end = first + command.thread.commands;
             run.thread = std::thread {
@@ -1495,7 +1535,7 @@ namespace
 
         /// Joins @p run by @p deadline. One that is still running then, or that this agent is interrupted
         /// while waiting for, is interrupted together with @p stragglers, and joined once its guest code
-        /// trapped. One that has not ended ScriptOptions::interruptGrace after the deadline, or after this
+        /// trapped. One that has not ended its grace (ThreadRun::grace) after the deadline, or after this
         /// agent's own interrupt, is stuck: the run aborts (abandon()).
         /// @param run The thread.
         /// @param deadline When it must have ended.
@@ -1527,7 +1567,7 @@ namespace
                                == std::future_status::ready)
                         continue;
                     straggler.interruption = interrupted ? Interruption::Agent : Interruption::Deadline;
-                    straggler.graceEnd = std::min(now, deadline) + _context.options.interruptGrace;
+                    straggler.graceEnd = std::min(now, deadline) + straggler.grace;
                     straggler.interrupter->interrupt();
                 }
             }
@@ -1579,7 +1619,7 @@ namespace
                             std::format("the thread of command {} did not end within {} ms of its interrupt; "
                                         "aborting, as a running thread is never detached",
                                         run.ordinal,
-                                        _context.options.interruptGrace.count()));
+                                        run.grace.count()));
             {
                 auto const lock = std::scoped_lock { _context.outputMutex };
                 _context.output.flush();

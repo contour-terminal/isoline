@@ -70,6 +70,11 @@ inline constexpr auto DefaultWaitDeadline = std::chrono::milliseconds { 30'000 }
 /// ends within milliseconds, and DefaultWaitDeadline and this together stay well inside the CTest bound.
 inline constexpr auto DefaultInterruptGrace = std::chrono::milliseconds { 5'000 };
 
+/// How much longer, by default, an interrupted thread may take for each level of threads nested below it: its
+/// own threads are interrupted only once it notices its interrupt (within milliseconds), so their graces end
+/// after its own would, and this keeps each level's ending before the one above it.
+inline constexpr auto DefaultNestedGraceSlack = std::chrono::milliseconds { 1'000 };
+
 /// How a suite's assertions word a core trap that reached a component call (canonical::Trap of code
 /// Core).
 enum class CoreTrapText : uint8_t
@@ -149,9 +154,14 @@ struct ScriptOptions
     /// How long an interrupted thread may take to end. One that has not ended by then is stuck where no poll
     /// reaches it (the harness, a host call): the run reports its Thread command, by line and ordinal, and
     /// aborts the process, since the thread references the run and is never detached. So a script never
-    /// hangs: a Wait takes at most waitDeadline and interruptGrace together, and so do the joins at the end
-    /// of an agent's commands, all of them.
+    /// hangs: a Wait takes at most waitDeadline, interruptGrace and the thread's nestedGraceSlack together,
+    /// and so do the joins at the end of an agent's commands, all of them.
     std::chrono::milliseconds interruptGrace = DefaultInterruptGrace;
+    /// How much longer than interruptGrace an interrupted thread may take for each level of threads nested
+    /// below it, the deepest counted: a thread stuck below others is so reported by the agent waiting for it,
+    /// before any agent above gives up on its own thread. A script nesting N levels bounds a Wait by
+    /// waitDeadline + interruptGrace + (N - 1) × this.
+    std::chrono::milliseconds nestedGraceSlack = DefaultNestedGraceSlack;
 };
 
 /// The engine configuration a run's code is made under: @p features, @p engine's engine, dispatch and mode,
@@ -187,7 +197,8 @@ class ScriptRunner
     /// @param commands The script's commands, the oracle's skips applied.
     /// @param oracle Its oracle, which describes @p commands (checkAlignment, checkEntries).
     /// @param location What each failure is prefixed with: the script's path.
-    /// @return Each command's verdict, by ordinal. A skipped thread's commands are skipped with it, a thread
+    /// @return Each command's verdict, by ordinal. A skipped thread's commands are skipped with it (its
+    ///         unrunnable modules aside, which are loaded only there too, needing no agent), a thread
     ///         that could not start fails its commands, and one never waited for that does not end within the
     ///         deadline fails its Thread command.
     [[nodiscard]] std::vector<Verdict> run(std::span<Command const> commands,
