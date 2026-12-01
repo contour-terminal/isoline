@@ -7,8 +7,11 @@
 #include <cstdint>
 #include <format>
 #include <optional>
+#include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <isoline/Features.hpp>
 #include <isoline/binary/AtomicAccess.hpp>
@@ -30,6 +33,7 @@ using isoline::binary::I64;
 using isoline::binary::Opcode;
 using isoline::binary::opcodeInfo;
 using isoline::binary::UnsharedLowering;
+using isoline::binary::ValueKind;
 
 namespace
 {
@@ -230,5 +234,54 @@ TEST_CASE("AtomicAccess.operationAritiesArePinned")
         REQUIRE(operands.has_value());
         CHECK(operands->operandCount == pinned->operands);
         CHECK(operands->result.has_value() == (pinned->results == 1));
+    }
+}
+
+TEST_CASE("AtomicAccess.synchronizationAritiesArePinned")
+{
+    // The proposal's stack shapes of wait and notify, written out by hand rather than read back from
+    // AtomicSynchronizationTable: notify pops its count and pushes how many it woke; wait32 and wait64 pop
+    // the expected value (i32 or i64) and an i64 timeout and push an i32 outcome. Each reads 4 or 8 bytes at
+    // its address; the fence takes no address and has no row here.
+    struct Arity
+    {
+        Opcode opcode;
+        uint8_t widthBytes;
+        std::vector<ValueKind> operands;
+        ValueKind result;
+    };
+    auto const arities = std::to_array<Arity>({
+        { .opcode = Opcode::MemoryAtomicNotify,
+          .widthBytes = 4,
+          .operands = { ValueKind::I32 },
+          .result = ValueKind::I32 },
+        { .opcode = Opcode::MemoryAtomicWait32,
+          .widthBytes = 4,
+          .operands = { ValueKind::I32, ValueKind::I64 },
+          .result = ValueKind::I32 },
+        { .opcode = Opcode::MemoryAtomicWait64,
+          .widthBytes = 8,
+          .operands = { ValueKind::I64, ValueKind::I64 },
+          .result = ValueKind::I32 },
+    });
+    for (auto const& pinned: arities)
+    {
+        INFO(opcodeInfo(pinned.opcode).text);
+        auto const operands = isoline::binary::atomicMemoryOperandsOf(pinned.opcode);
+        REQUIRE(operands.has_value());
+        CHECK(operands->widthBytes == pinned.widthBytes);
+        REQUIRE(operands->operandCount == pinned.operands.size());
+        CHECK(std::ranges::equal(std::span { operands->operands }.first(operands->operandCount),
+                                 pinned.operands));
+        CHECK(operands->result == pinned.result);
+    }
+    // The fence accesses no memory, so it has no memory operands at all.
+    CHECK_FALSE(isoline::binary::atomicMemoryOperandsOf(Opcode::AtomicFence).has_value());
+    // And every row of the table with an address is pinned above.
+    for (auto const& row: AtomicSynchronizationTable)
+    {
+        INFO(opcodeInfo(row.opcode).text);
+        CHECK(row.widthBytes.has_value()
+              == (std::ranges::find(arities, row.opcode, &Arity::opcode) != arities.end()));
     }
 }
