@@ -1911,6 +1911,40 @@ Build readsBetweenCalls(uint32_t reads)
     };
 }
 
+/// A value copied in each of @p arms blocks that a chain of branches reaches, and dead after its copy there:
+/// a live range per arm, and every copy has it for its loop partner, which ranks each register the copy may
+/// take.
+Build copiesInArms(uint32_t arms)
+{
+    return [=](Builder& b) {
+        auto& f = b.function();
+        auto current = f.createBlock(Hotness::Normal);
+        auto const exit = f.createBlock(Hotness::Normal);
+        auto const value = b.general();
+        b.constant(current, value, 5);
+        auto const condition = b.general();
+        b.constant(current, condition, 1);
+        for ([[maybe_unused]] auto const index: std::views::iota(0U, arms))
+        {
+            auto const arm = f.createBlock(Hotness::Normal);
+            auto const next = f.createBlock(Hotness::Normal);
+            b.branch(current, condition, arm, next);
+            auto const copy = b.general();
+            b.append(arm, FakeOpcode::Copy, { def(f, copy), use(f, value) });
+            b.store(arm, copy);
+            auto const tail = b.general();
+            b.constant(arm, tail);
+            b.store(arm, tail);
+            b.jump(arm, exit);
+            current = next;
+        }
+        b.jump(current, exit);
+        auto const result = b.general();
+        b.constant(exit, result);
+        b.ret(exit, result);
+    };
+}
+
 /// The work the gap moves of an allocation of @p build do to leave out stores.
 uint64_t moveWorkOf(Build const& build)
 {
@@ -1950,6 +1984,17 @@ TEST_CASE("LinearScan.slotRefillsOfManyReadsAreQuick", "[.perf]")
     REQUIRE(allocation.frame.has_value());
     INFO(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() << " ms");
     CHECK(elapsed < std::chrono::milliseconds { 1'000 });
+}
+
+TEST_CASE("LinearScan.loopPartnerRankingIsLinearInItsRanges")
+{
+    // Counted rather than timed: N copies of one value whose live ranges are N arms. Whether a fixed range
+    // takes a register while the loop partner lives is read off once per partner, not walked over its N
+    // ranges at each copy's placement, so four times the arms are about four times the work, not sixteen.
+    auto const quarter = scanWorkOf(copiesInArms(250), 64);
+    auto const full = scanWorkOf(copiesInArms(1'000), 64);
+    INFO("250: " << quarter << " steps, 1'000: " << full << " steps");
+    CHECK(full < quarter * 5);
 }
 
 TEST_CASE("LinearScan.storesAValueToItsSlotOnlyWhenItChanged")

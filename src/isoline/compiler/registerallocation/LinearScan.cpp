@@ -347,7 +347,8 @@ namespace
             classes { &memory },
             partners { &memory },
             loopPartners { &memory },
-            loopPartnerDepths { &memory }
+            loopPartnerDepths { &memory },
+            fixedWhileLive { &memory }
         {
         }
 
@@ -367,7 +368,11 @@ namespace
         /// this one cannot keep is one to avoid.
         std::pmr::vector<uint32_t> loopPartners;
         std::pmr::vector<uint32_t>
-            loopPartnerDepths;  ///< Per virtual register, its loop partner's copy's depth.
+            loopPartnerDepths; ///< Per virtual register, its loop partner's copy's depth.
+        /// Per virtual register that is a loop partner, the registers of its class a fixed range takes
+        /// somewhere it is live; empty for the others. The scan ranks a register by it once per candidate of
+        /// every placement, so it is read off once here, not walked over the partner's ranges each time.
+        std::pmr::vector<RegisterSet> fixedWhileLive;
         RegisterSet written {}; ///< Physical registers fixed and physical operands write.
     };
 
@@ -444,9 +449,10 @@ namespace
                     if (_openSince[index] != None)
                         close(index);
             }
-            if (auto finished = finishFixed().and_then([&] { return finishUses(); }).and_then([&] {
-                    return finishRanges();
-                });
+            if (auto finished = finishFixed()
+                                    .and_then([&] { return finishUses(); })
+                                    .and_then([&] { return finishRanges(); })
+                                    .and_then([&] { return finishFixedWhileLive(); });
                 !finished)
                 return std::unexpected { finished.error() };
             return std::move(_facts);
@@ -723,6 +729,39 @@ namespace
                         ranges.emplace_back(reg, range);
                 }
             return _facts.ranges.build(ranges, _function.virtualRegisterCount(), _poll);
+        }
+
+        /// Per loop partner, the registers of its class a fixed range takes somewhere it is live: each
+        /// partner's ranges walked once per register of its class, a binary search each, counted on the poll.
+        /// @return Nothing; or Cancelled.
+        [[nodiscard]] std::expected<void, CompileError> finishFixedWhileLive()
+        {
+            auto const registers = _function.virtualRegisterCount();
+            _facts.fixedWhileLive.assign(registers, RegisterSet {});
+            auto done = std::pmr::vector<bool>(registers, false, &_memory);
+            for (auto const partner: _facts.loopPartners)
+            {
+                if (auto polled = _poll.step(1); !polled)
+                    return polled;
+                if (partner == None || done[partner])
+                    continue;
+                done[partner] = true;
+                auto const ranges = _facts.ranges.of(partner);
+                for (auto const reg: _target.allocatable(_facts.classes[partner]))
+                {
+                    if (auto polled = _poll.step(ranges.size()); !polled)
+                        return polled;
+                    auto const fixed = _facts.fixed.of(registerIndex(reg));
+                    auto const taken = std::ranges::any_of(ranges, [&](LiveRange range) {
+                        auto const found = std::ranges::partition_point(
+                            fixed, [&](LiveRange held) { return held.end <= range.start; });
+                        return found != fixed.end() && found->start < range.end;
+                    });
+                    if (taken)
+                        _facts.fixedWhileLive[partner] = _facts.fixedWhileLive[partner].with(reg);
+                }
+            }
+            return {};
         }
 
         MachineFunction const& _function;
@@ -1048,18 +1087,6 @@ namespace
             return conflict;
         }
 
-        /// Whether a fixed operand takes @p reg anywhere virtual register @p virtualReg is live.
-        [[nodiscard]] bool fixedIn(uint32_t virtualReg, PhysicalRegister reg) const
-        {
-            auto const fixed = _facts.fixed.of(registerIndex(reg));
-            return std::ranges::any_of(_facts.ranges.of(virtualReg), [&](LiveRange range) {
-                ++_steps;
-                auto const found = std::ranges::partition_point(
-                    fixed, [&](LiveRange taken) { return taken.end <= range.start; });
-                return found != fixed.end() && found->start < range.end;
-            });
-        }
-
         /// Splits @p child at split point @p at: it keeps [from, at), and the new child takes [at, to).
         [[nodiscard]] uint32_t split(uint32_t child, uint32_t at)
         {
@@ -1203,9 +1230,11 @@ namespace
                     // takes it while the partner lives), so that the copy between them in the loop vanishes;
                     // then the hint (one it is copied into, or the partner's).
                     auto const loopPartner = _facts.loopPartners[reg];
-                    auto const rank = (_hints[reg] != None && registerIndex(candidate) == hint ? 4 : 0)
-                                      + (loopPartner != None && !fixedIn(loopPartner, candidate) ? 2 : 0)
-                                      + (registerIndex(candidate) == hint ? 1 : 0);
+                    auto const rank =
+                        (_hints[reg] != None && registerIndex(candidate) == hint ? 4 : 0)
+                        + (loopPartner != None && !_facts.fixedWhileLive[loopPartner].contains(candidate) ? 2
+                                                                                                          : 0)
+                        + (registerIndex(candidate) == hint ? 1 : 0);
                     if (!whole || rank > wholeRank)
                     {
                         whole = candidate;
