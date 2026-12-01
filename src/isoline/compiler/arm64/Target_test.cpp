@@ -340,12 +340,13 @@ TEST_CASE("Arm64Target.compilesForEveryAbi")
 
 TEST_CASE("Arm64Target.relaxesBranchesPastTheShortReach")
 {
-    // A b.cond or cbz reaches ±1 MiB: a function whose branches to its out-of-line paths span more has those
-    // branches relaxed (the inverse over a b), on every host, never refused and never miscompiled
-    // (Arm64Hostile.threeMebibyteFunctionRuns executes one). The function's first i32.div_s branches to its
-    // trap sites past the function's last instruction, over a body of xors with 64-bit constants that each
-    // differ (no two fold into one), five instructions apiece. Within the reach no far branch is relaxed,
-    // past it some are: the code grows by more than the body's words alone.
+    // A b.cond or cbz reaches ±1 MiB: a function whose branches to its out-of-line paths span more compiles,
+    // on every host, where a short branch would be refused BranchOutOfRange. The function's first i32.div_s
+    // branches to its trap sites past the function's last instruction, over a body of xors with 64-bit
+    // constants that each differ (no two fold into one), five instructions apiece: within the reach (1'000
+    // xors) and past it (70'000, more than 1 MiB of code) both compile. Which branches relax, and that the
+    // relaxed form branches where the short one would, BranchLayout's cases check;
+    // Arm64Hostile.threeMebibyteFunctionRuns executes such a function.
     auto const body = [](uint32_t count) {
         auto wat = std::string { "(module (func (param i32 i64) (result i64)"
                                  " (drop (i32.div_s (local.get 0) (local.get 0)))" };
