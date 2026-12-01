@@ -2163,6 +2163,50 @@ TEST_CASE("LinearScan.slotToSlotMovesGoThroughAFreeRegister")
     });
 }
 
+TEST_CASE("LinearScan.moveCyclesGoThroughAFreeRegister")
+{
+    // Two values a loop swaps on its back edge, with a register to spare: the edge's parallel moves are a
+    // cycle, broken through a register no value holds around the gap (three register moves), not through
+    // the scratch slot (a store and a load); the checker sees both values arrive.
+    onEachRegisterFile([&](isoline::compiler::machine::ITarget const& target) {
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const allocation = allocateAndCheck(
+            [&](Builder& b) {
+                auto& f = b.function();
+                auto const entry = f.createBlock(Hotness::Normal);
+                auto const header = f.createBlock(Hotness::Normal);
+                auto const latch = f.createBlock(Hotness::Normal);
+                auto const exit = f.createBlock(Hotness::Normal);
+                auto initial = std::vector<VirtualRegister> {};
+                auto parameters = std::vector<VirtualRegister> {};
+                for (auto const index: std::views::iota(0, 2))
+                {
+                    initial.push_back(b.general());
+                    b.constant(entry, initial.back(), index);
+                    parameters.push_back(b.general());
+                }
+                b.jumpWith(entry, header, initial);
+                f.setParameters(header, parameters);
+                auto const condition = b.general();
+                b.constant(header, condition, 1);
+                b.branch(header, condition, latch, exit);
+                b.jumpWith(latch, header, std::vector<VirtualRegister> { parameters[1], parameters[0] });
+                b.ret(exit, b.sum(exit, parameters));
+            },
+            memory,
+            target);
+        // With two registers, both hold a value, and the cycle takes the scratch slot.
+        auto const spare = target.allocatable(RegisterClass::General).size() > 2;
+        auto const moves = allMoves(allocation.after);
+        CHECK(std::ranges::none_of(moves,
+                                   [](Move const& move) {
+                                       return move.from.kind == LocationKind::Slot
+                                              || move.to.kind == LocationKind::Slot;
+                                   })
+              == spare);
+    });
+}
+
 TEST_CASE("LinearScan.readsAnIndirectCallsTargetFromARegister")
 {
     auto memory = std::pmr::monotonic_buffer_resource {};

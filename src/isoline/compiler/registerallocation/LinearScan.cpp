@@ -2023,8 +2023,24 @@ namespace
     {
         std::pmr::vector<std::pair<uint32_t, std::pmr::vector<Move>>> runs; ///< (instruction, its moves)
         ScratchSlot scratch = ScratchSlot::Unused; ///< Whether a cycle was broken through the scratch slot.
-        RegisterSet carriers {}; ///< The free registers moves from one slot to another went through.
+        RegisterSet carriers {}; ///< The free registers slot-to-slot moves and broken cycles went through.
     };
+
+    /// The register a cycle among @p parallel, the moves of one phase of @p gap, is broken through: one no
+    /// value holds around the gap and none of its moves names (@p named), where every move is of a General
+    /// value and there is one; none, and the scratch slot takes the cycle (a store and a load, not two
+    /// register moves).
+    [[nodiscard]] std::optional<PhysicalRegister> cycleCarrierOf(std::span<Move const> parallel,
+                                                                 uint32_t gap,
+                                                                 Occupancy const& occupancy,
+                                                                 std::span<PhysicalRegister const> carriers,
+                                                                 RegisterSet named) noexcept
+    {
+        if (!std::ranges::all_of(
+                parallel, [](Move const& each) { return each.from.registerClass == RegisterClass::General; }))
+            return std::nullopt;
+        return occupancy.freeAround(gap, carriers, named);
+    }
 
     /// @return The moves; or Cancelled, each move counted on @p poll.
     [[nodiscard]] std::expected<SequentialMoves, CompileError> sequentialize(
@@ -2064,8 +2080,14 @@ namespace
             Require(instruction != None); // every move's gap is followed by an instruction (Layout::isGap())
             if (result.runs.empty() || result.runs.back().first != instruction)
                 result.runs.emplace_back(instruction, std::pmr::vector<Move> { &memory });
-            for (auto const& sequential: sequentializeParallelMoves(parallel, scratch, memory))
+            auto const cycleCarrier = cycleCarrierOf(parallel, move.gap, occupancy, carriers, named);
+            auto const through = cycleCarrier ? Location::of(*cycleCarrier) : scratch;
+            // A slot-to-slot move's carrier is not the cycle's, which may hold a saved value meanwhile.
+            auto const taken = cycleCarrier ? named.with(*cycleCarrier) : named;
+            for (auto const& sequential: sequentializeParallelMoves(parallel, through, memory))
             {
+                if (cycleCarrier && (sequential.from.samePlace(through) || sequential.to.samePlace(through)))
+                    result.carriers = result.carriers.with(*cycleCarrier);
                 if (sequential.from.samePlace(scratch) || sequential.to.samePlace(scratch))
                     result.scratch = ScratchSlot::Used;
                 // A move from one slot to another goes through a register no value holds around the gap,
@@ -2073,7 +2095,7 @@ namespace
                 auto const carrier = sequential.from.kind == LocationKind::Slot
                                              && sequential.to.kind == LocationKind::Slot
                                              && sequential.from.registerClass == RegisterClass::General
-                                         ? occupancy.freeAround(move.gap, carriers, named)
+                                         ? occupancy.freeAround(move.gap, carriers, taken)
                                          : std::nullopt;
                 if (!carrier)
                 {
