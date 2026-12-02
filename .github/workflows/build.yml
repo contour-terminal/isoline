@@ -881,6 +881,20 @@ jobs:
         run: |
           out/clang-release/tests/isoline_shadow_stack_enforcement enforced
           out/clang-release/src/isoline/isoline_test "[gcs]"
+      # EMULATION, NOT PROOF: the GCS row run on qemu's emulated Guarded Control Stack, so that the [gcs] cases
+      # execute on every run although no hosted runner has FEAT_GCS. qemu-user (10.1 or later, -cpu max)
+      # emulates GCS and the kernel's prctl, and glibc 2.41 or later turns it on for an unmarked binary under
+      # glibc.cpu.aarch64_gcs=3 (override, given to the guest alone with -E). That is neither the hardware's enforcement nor the kernel's, which
+      # only the step above proves; it catches a sequence that does not balance the stack. Fedora's container
+      # supplies both versions; the binaries are this job's.
+      - name: GCS cases under qemu's emulated GCS (emulation, not proof)
+        run: |
+          docker run --rm -v "$PWD:$PWD" -w "$PWD" -e QEMU_CPU=max fedora:44 sh -ec '
+            dnf install -qy qemu-user-static-aarch64 >/dev/null
+            qemu-aarch64-static --version | head -n 1
+            gcs="-E GLIBC_TUNABLES=glibc.cpu.aarch64_gcs=3"
+            qemu-aarch64-static $gcs out/clang-release/tests/isoline_shadow_stack_enforcement enforced
+            qemu-aarch64-static $gcs out/clang-release/src/isoline/isoline_test "[gcs]"'
 
   # FreeBSD, x86-64 and arm64, in a VM: the native fault contexts and the fault-code rows of the one system
   # no hosted runner is (P7 Task 13). The whole suite joins it in Task 20.
