@@ -107,17 +107,25 @@ generated code, and control-flow-guard registration of the entry points.
 
 ## Guard-page mode (P7)
 
-**Strategies and the whole-address clamp.** Each memory access takes the strategy `runtime::StrategyTable`
+**Strategies and the index clamp.** Each memory access takes the strategy `runtime::StrategyTable`
 decides for its memory's type, the engine's layout and the access (`docs/platform.md`, "Bounds strategies and
-layouts"): `Explicit` (the check and clamp of explicit mode), `IndexOnly` or `Elided`. `IndexOnly` checks
-`base + index + offset` against the bound as one address and, under the Spectre guard, clamps that whole
-address with a `cmov` before the access, which then takes no displacement: the offset is never folded after
-the clamp, so a misspeculated access cannot reach past the clamped address (`Lowering.indexOnlyClampsTheWholeAddress`).
-`Elided` emits no check: the 32-bit index is zero-extended and folded with the offset into the access's
+layouts"): `Explicit` (the check and clamp of explicit mode), `IndexOnly` or `Elided`. `IndexOnly` compares the
+zero-extended index alone against the bound (the offset and size lie within the guard) and, under the Spectre
+guard, clamps **the index**, not the address: a copy of its own (`mov`), `cmp`, `jae` to the trap, `cmovae`
+from the function's constant 0, and the access reads `[base + index + offset]`. A misspeculated access thus
+reads `base + offset`, which the guard holds (`StrategyRule::BeyondTheGuard`): it never leaves the reservation
+and its guard, as explicit mode's `MemoryClamp::Index` never leaves the declared minimum
+(`Lowering.indexOnlyClampsTheIndex`). This replaced the whole-address clamp (owner decision, 2026-12-02), whose
+`lea` cost an instruction per checked access and whose "0, never a guest-chosen low address" argument does not
+arise with the base still added; the safety bar, nothing outside the sandbox's reservation and guard, is the
+same. `Elided` emits no check: the 32-bit index is zero-extended and folded with the offset into the access's
 addressing mode, `[base + index + offset]`, and the reservation plus the guard covers every such address;
 so does `IndexOnly` without the Spectre guard, which has no select. A dominated index check becomes
-`clampAddress`, and a guard of the very memory, index and offset a dominating guard took shares that guard's
-pointer, which lets store forwarding see one address (`BoundsChecks.guardPageAccessesOfOneOffsetShareTheirAddress`).
+`clampAddress(index, base, dominating)`: its own offset on the dominating check's clamped index, no
+instruction of its own (the verifier holds `dominating` to a guard that selects an index, of the same memory
+and index: `Verifier.clampAddressTakesTheIndexOfASelectingGuard`). A guard of the very memory, index and
+offset a dominating guard took shares that guard's pointer, which lets store forwarding see one address
+(`BoundsChecks.guardPageAccessesOfOneOffsetShareTheirAddress`).
 An index check closes a window of explicit checks.
 
 **Fault sites.** Every access left to the guard (`FaultMode::MayFault`) records a `FaultSite` (20 bytes: the

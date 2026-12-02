@@ -50,8 +50,8 @@ enum class BoundsStrategy : uint8_t
     /// relied on.
     Explicit,
     /// The index is checked against the memory's size; the offset is folded into the address, and an
-    /// access past the end faults in the guard. Under the Spectre guard the whole effective address is
-    /// clamped, never only the index.
+    /// access past the end faults in the guard. Under the Spectre guard the index is clamped to 0, so a
+    /// misspeculated access reads base + offset, which the guard holds.
     IndexOnly,
     /// Nothing is checked: every index and folded offset lands inside the reservation and its guard, and
     /// faults there unless it is in bounds.

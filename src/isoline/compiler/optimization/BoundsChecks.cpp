@@ -20,14 +20,14 @@
 // Under guard pages both rules apply to the guards that rely on them (intermediate/Guards.hpp): rule (a) to
 // checkMemoryIndex and unguardedAddress, which become inBoundsAddress and so no longer fault; rule (b) to a
 // checkMemoryIndex that a dominating checkMemoryIndex of the same memory and index proved, whatever either's
-// offset (the index is compared alone, and every offset lies within the guard): it becomes clampAddress of
-// its own address under SpectreGuard::Enabled, which selects 0 where the dominating check trapped and never
-// moves the dominating pointer, or unguardedAddress under Disabled. Where the dominating one has the same
-// offset too, and is at least as wide, the dominated one is removed and its access takes the dominating
-// pointer itself, which is the same address and the same select; so does an unguardedAddress of a dominating
-// one's memory, index and offset. One pointer for both accesses is what lets store forwarding see that they
-// read the same bytes. A checkMemory and a checkMemoryIndex never prove each other: one covers bytes, the
-// other an index.
+// offset (the index is compared alone, and every offset lies within the guard): it becomes clampAddress
+// under SpectreGuard::Enabled, its own offset on the dominating check's selected index (the index the
+// dominating pointer's select left, 0 where that check trapped), or unguardedAddress under Disabled. Where
+// the dominating one has the same offset too, and is at least as wide, the dominated one is removed and its
+// access takes the dominating pointer itself, which is the same address and the same select; so does an
+// unguardedAddress of a dominating one's memory, index and offset. One pointer for both accesses is what lets
+// store forwarding see that they read the same bytes. A checkMemory and a checkMemoryIndex never prove each
+// other: one covers bytes, the other an index.
 //
 // Rule (b)'s "no motion between" is intermediate/MemoryStretches.hpp's numbering, which the verifier holds
 // every use of a guarded pointer to as well: the dominator-tree walk keeps, per index value, every check of
@@ -274,25 +274,30 @@ namespace
             auto const memory = immediates[0];
             if (shareAddress(index, stretch, Operation::CheckMemoryIndex))
                 return;
-            if (factOf(checked, memory, stretch, Operation::CheckMemoryIndex))
+            // Read before rewrite(), which may move the function's operand and immediate storage.
+            auto const fact = Fact { .memory = memory,
+                                     .stretch = stretch,
+                                     .address = _function.operands(instruction.results)[0],
+                                     .offset = immediates[1],
+                                     .size = immediates[2],
+                                     .check = Operation::CheckMemoryIndex };
+            if (auto const dominating = factOf(checked, memory, stretch, Operation::CheckMemoryIndex))
             {
-                auto const kept = std::array { operands[0], operands[1], operands[2] };
                 auto const own = std::array { immediates[0], immediates[1], immediates[2] };
+                // Under the Spectre guard it takes the dominating guard's selected index (clampAddress): no
+                // compare and no select of its own.
                 if (_context.config.spectre == SpectreGuard::Enabled)
-                    rewrite(index, Operation::ClampAddress, kept, own);
+                    rewrite(index,
+                            Operation::ClampAddress,
+                            std::array { operands[0], operands[1], dominating->address },
+                            own);
                 else
-                    rewrite(index, Operation::UnguardedAddress, std::span { kept }.first(2), own);
+                    rewrite(index, Operation::UnguardedAddress, std::array { operands[0], operands[1] }, own);
                 _context.statistics.add(PassStatistic::IndexChecksProvedByDominator);
             }
             // Kept or proved, its pointer is base + index + offset, 0 under misspeculation where the index
             // was past the end: what a later check of the same offset shares (shareAddress()).
-            record(checked,
-                   Fact { .memory = memory,
-                          .stretch = stretch,
-                          .address = _function.operands(instruction.results)[0],
-                          .offset = immediates[1],
-                          .size = immediates[2],
-                          .check = Operation::CheckMemoryIndex });
+            record(checked, fact);
         }
 
         /// Rule (a), else the address of a dominating unguardedAddress of the same memory, index and offset,
