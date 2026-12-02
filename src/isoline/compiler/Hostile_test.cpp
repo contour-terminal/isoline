@@ -581,26 +581,26 @@ namespace
     return validated(builder);
 }
 
-/// The blocks valuesAcrossBlocks() lays its @p ifs ifs out in: three for each, and six more.
+/// The blocks valuesAcrossBlocks()'s values are live into across @p ifs ifs: three each, and two more.
 [[nodiscard]] constexpr uint64_t blocksAcross(std::size_t ifs) noexcept
 {
-    return (uint64_t { 3 } * ifs) + 6;
+    return (uint64_t { 3 } * ifs) + 2;
 }
 
-static_assert(blocksAcross(2'048) == 6'150, "the counts the comments below state");
+static_assert(blocksAcross(2'048) == 6'146, "the counts the comments below state");
 
 /// A run of liveInEntriesStayWithinTheReservation: the values live across a run of ifs.
 struct LiveInRow
 {
     uint32_t values;  ///< The values live across the run of ifs.
-    std::size_t ifs;  ///< The ifs: three blocks each, and six more.
+    std::size_t ifs;  ///< The ifs: three blocks each, and two more.
     uint64_t entries; ///< The live-in entries it has at least.
 };
 
-/// 2'048 values live across the 6'150 blocks of 2'048 ifs: 12.6 M live-in entries from a body of 22 K units.
+/// 2'048 values live across the 6'146 blocks of 2'048 ifs: 12.6 M live-in entries from a body of 22 K units.
 constexpr auto DenseLiveIns =
     LiveInRow { .values = 2'048, .ifs = 2'048, .entries = uint64_t { 2'048 } * blocksAcross(2'048) };
-/// 1'365 values, 2^23 + 6'142 entries, just past a power of two: where a table of the entries grown by
+/// 1'365 values, 2^23 + 682 entries, just past a power of two: where a table of the entries grown by
 /// doubling holds twice what it needs, the most it ever holds past the charge.
 constexpr auto PastAPowerOfTwoLiveIns =
     LiveInRow { .values = 1'365, .ifs = 2'048, .entries = (uint64_t { 1 } << 23U) + 1 };
@@ -1615,7 +1615,7 @@ struct Releasing
 TEST_CASE("Hostile.cancelsALargeFunctionPromptly", "[.perf]")
 {
     // A function of 600'000 blocks, one of loads at CompileLimits::maxFunctionInstructions, and one of 12.6 M
-    // live-in entries (2'048 values across the 6'150 blocks of 2'048 ifs: liveness's walks and the gap moves'
+    // live-in entries (2'048 values across the 6'146 blocks of 2'048 ifs: liveness's walks and the gap moves'
     // table), each cancelled from another thread at each eighth of the time an uncancelled compile of it
     // takes (the quicker of two), so that the cancellation lands in every phase, the walks that allocate
     // nothing included: each stops working within 100 ms of the cancellation (its first poll that sees it,

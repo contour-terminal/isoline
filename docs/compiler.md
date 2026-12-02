@@ -343,7 +343,7 @@ sweeps stop each phase at every question it asks, one run per question, over sha
 its walks. A phase's sorts are counting sorts by their keys (`compiler::countingSort()`), polled like any walk, so
 no sort of millions runs unpolled. `Hostile.cancelsALargeFunctionPromptly` (release only, `ctest -L perf`)
 compiles a function of 600'000 blocks, one of `i32.load`s at `CompileLimits::maxFunctionInstructions` (1'999'996
-loads) and one of 12.6 M live-in entries (2'048 values across the 6'150 blocks of 2'048 `if`s), and cancels
+loads) and one of 12.6 M live-in entries (2'048 values across the 6'146 blocks of 2'048 `if`s), and cancels
 each from another thread at each eighth of its compile's time. Its work stops at the first poll that sees the
 cancellation (`CompileCancellation::hasStopped()`, which tells compute that allocates nothing from the
 unwinding), within 100 ms in every case; the 600'000 blocks and the live-ins also return `Cancelled` within

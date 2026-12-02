@@ -44,6 +44,7 @@
 #include <isoline/runtime/Trap.hpp>
 
 using isoline::binary::FuncType;
+using isoline::binary::testing::block;
 using isoline::binary::testing::brIf;
 using isoline::binary::testing::code;
 using isoline::binary::testing::localGet;
@@ -625,6 +626,37 @@ TEST_CASE("FaultSites.aStoredCountdownServesTheNextFaultingAccess")
     }
     REQUIRE(loads.size() == 2);
     CHECK(std::ranges::none_of(stores, [&](uint32_t store) { return store > loads[0] && store < loads[1]; }));
+}
+
+TEST_CASE("FaultSites.aCountdownEveryEdgeStoredServesTheAccessAfterTheEnd")
+{
+    // In a loop, a faulting access stores the countdown; a block after it whose every edge to its end holds
+    // that store (a br_if out, and the fallthrough after another access) leaves it stored at the end, so the
+    // access after the end stores none. Where an edge left before the first store, the end is not stored, and
+    // the access after it stores the countdown again.
+    auto const access = code({ localGet(0), memoryAccess(0x28, 2, 0), { 0x1A } });
+    auto const storesBetweenTheLastTwoLoads = [&](isoline::binary::testing::Bytes const& body) {
+        auto const selected = selectOf(moduleOf(loop(code({ body, localGet(1), brIf(0) }))), guardPages());
+        auto const& function = *selected->translated->function;
+        auto loads = std::vector<uint32_t> {};
+        auto stores = std::vector<uint32_t> {};
+        for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+        {
+            auto const operation = function.instruction(index).operation;
+            if (operation == isoline::compiler::intermediate::Operation::Load)
+                loads.push_back(index);
+            else if (operation == isoline::compiler::intermediate::Operation::StoreContext)
+                stores.push_back(index);
+        }
+        REQUIRE(loads.size() >= 2);
+        auto const last = loads.back();
+        auto const before = loads[loads.size() - 2];
+        return std::ranges::count_if(stores, [&](uint32_t store) { return store > before && store < last; });
+    };
+    CHECK(
+        storesBetweenTheLastTwoLoads(code({ access, block(code({ localGet(1), brIf(0), access })), access }))
+        == 0);
+    CHECK(storesBetweenTheLastTwoLoads(code({ block(code({ localGet(1), brIf(0), access })), access })) == 1);
 }
 
 TEST_CASE("FaultSites.anUnguardedAccessIsNoTrapSite")
