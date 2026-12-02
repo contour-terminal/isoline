@@ -389,7 +389,8 @@ EXIT_REPEAT = 3
 EXIT_INCOMPLETE = 4
 # The guest the host→guest call round trip runs, at 0 iterations: run(0) does its setup alone.
 CALLS_GUEST = "micro-loop.wasm"
-# The iterations every guest runs under callgrind, and the spread of its instruction count allowed.
+# The iterations a guest runs under callgrind where no counter of the runners compared asks for more
+# (guestIterations()), and the spread of its instruction count allowed.
 INSTRUCTION_ITERATIONS = 1
 INSTRUCTION_TOLERANCE = 0.01
 # The runner kinds callgrind counts: Isoline's engines, WAMR's interpreters and Wasmtime (its compiler on the
@@ -1254,6 +1255,34 @@ def iterationsOf(counter, guest, baseline):
     return min(counter.maximum, max(1, math.ceil(counter.sizedTo / min(counts))))
 
 
+def comparedRunners(runner, runners=RUNNERS):
+    """The names of the runners of @p runners whose counts a ratio compares with @p runner's, directly or through
+    another: each dispatch row (a blocking or published one) with the row it is over (Runner.against), each engine
+    bar's runner with its (ENGINE_BARS); @p runner among them, alone where nothing compares it."""
+    names = {runner.name}
+    pairs = [(r.name, r.against) for r in runners if {"blocking", "published"} & set(r.roles)]
+    pairs += [(bar.runner, bar.against) for bar in ENGINE_BARS]
+    while True:
+        grown = names | {b for a, b in pairs if a in names} | {a for a, b in pairs if b in names}
+        if grown == names:
+            return names
+        names = grown
+
+
+def guestIterations(runner, guest, baseline, runners=RUNNERS):
+    """The iterations @p runner counts @p guest's kernel at: the most any counted runner of @p runners that a ratio
+    compares with it (comparedRunners()) asks for (iterationsOf() of its counter, by @p baseline), the same for
+    each of them. A guest whose state persists from one iteration to the next (ratelimit's slot table) takes
+    shorter paths in later ones, so a kernel counted at another N is other work, and a ratio between two runners
+    counted at different N measures that too. A runner nothing compares counts at its own counter's N, so that a
+    slow one (the reference engine, WAMR's classic interpreter) is not run at a sized counter's N for no ratio."""
+    compared = comparedRunners(runner, runners)
+    counted = [r for r in runners if r.name in compared and r.kind in INSTRUCTION_KINDS
+               and r.name not in INSTRUCTION_EXCLUDED and (r.simd or not guest.simd)]
+    return max((iterationsOf(counterOf(r, guest), guest.name, baseline) for r in counted),
+               default=iterationsOf(counterOf(runner, guest), guest.name, baseline))
+
+
 def counterFor(build, guest):
     """The counter of @p guest's processes on @p build: the build's (Build.counter), or, where that is
     callgrind, the guest group's valgrind tool."""
@@ -1725,10 +1754,11 @@ def mergedInstructions(baseline, measured, known):
 def instructionRows(runners, guests, commandOf, baseline):
     """The counted processes of `instructions`, as a table: the runners of INSTRUCTION_KINDS among @p runners, and
     a row (runner, row, combine, counter, its two points (count, command)) per runner and guest of @p guests, at
-    the counter's iterations for the guest (iterationsOf(), by @p baseline) and at 0, plus the round trip's row
-    (CALL_INSTRUCTION_ROW, CALL_INSTRUCTION_INVOCATIONS + 1 calls and one) where @p guests include CALLS_GUEST and
-    the runner calls more than once (SINGLE_CALL_KINDS), so that counting another group (--guests javascript)
-    leaves the round trip's count as it was. Each point is its own process, so that --jobs runs them side by side."""
+    the iterations it shares with the runners compared with it (guestIterations(), by @p baseline), and at 0, plus
+    the round trip's row (CALL_INSTRUCTION_ROW, CALL_INSTRUCTION_INVOCATIONS + 1 calls and one) where @p guests
+    include CALLS_GUEST and the runner calls more than once (SINGLE_CALL_KINDS), so that counting another group
+    (--guests javascript) leaves the round trip's count as it was. Each point is its own process, so that --jobs
+    runs them side by side."""
     rows = []
     runners = [runner for runner in runners
                if runner.kind in INSTRUCTION_KINDS and runner.name not in INSTRUCTION_EXCLUDED]
@@ -1736,7 +1766,7 @@ def instructionRows(runners, guests, commandOf, baseline):
     for runner in runners:
         for guest in [g for g in guests if runner.simd or not g.simd]:
             counter = counterOf(runner, guest)
-            iterations = iterationsOf(counter, guest.name, baseline)
+            iterations = guestIterations(runner, guest, baseline)
             rows.append((runner, guest.name, functools.partial(kernelInstructions, iterations=iterations),
                          counter, [(points, commandOf(runner, guest, points, 1, counter.runnerArguments))
                                    for points in (iterations, 0)]))
@@ -1749,10 +1779,11 @@ def instructionRows(runners, guests, commandOf, baseline):
 
 
 def commandInstructions(arguments):
-    """valgrind (counterFor()) on every runner of INSTRUCTION_KINDS and guest at INSTRUCTION_ITERATIONS less at 0,
-    --jobs processes at once: --update writes the measured runners into the baseline, --compare fails on a kernel that
-    moved by more than the tolerance; --matrix measures nothing and prints the blocking rows' ratios
-    (instructionMatrix()), failing on a miss and on a blocking row or bar the baseline cannot hold (missingBars())."""
+    """valgrind (counterFor()) on every runner of INSTRUCTION_KINDS and guest at the iterations it shares with the
+    runners compared with it (guestIterations()) less at 0, --jobs processes at once: --update writes the measured
+    runners into the baseline, --compare fails on a kernel that moved by more than the tolerance; --matrix measures
+    nothing and prints the blocking rows' ratios (instructionMatrix()), failing on a miss and on a blocking row or
+    bar the baseline cannot hold (missingBars())."""
     if arguments.matrix:
         counts = json.loads(INSTRUCTIONS_BASELINE.read_text())
         rows, misses = instructionMatrix(counts, RUNNERS)

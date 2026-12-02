@@ -1152,12 +1152,62 @@ class BenchmarkTest(unittest.TestCase):
                          benchmark.INSTRUCTION_COUNTERS["callgrind"])
         self.assertEqual(benchmark.iterationsOf(benchmark.INSTRUCTION_COUNTERS["callgrind"], "shootout-a", baseline),
                          benchmark.INSTRUCTION_ITERATIONS)
+        # The runners a ratio compares count a guest at the same iterations, the most any of their counters asks
+        # for: Isoline's callgrind at Wasmtime's sized N, so that a guest whose later iterations take shorter paths
+        # compares like work.
+        a = guest("shootout-a.wasm")
+        self.assertEqual(benchmark.guestIterations(benchmark.runnerNamed("isoline-compiled"), a, baseline),
+                         counter.sizedTo // 40_000)
+        self.assertEqual(benchmark.guestIterations(benchmark.runnerNamed("isoline-compiled"), a, baseline,
+                                                   [benchmark.runnerNamed("isoline-compiled")]),
+                         benchmark.INSTRUCTION_ITERATIONS)
+        _, sized = benchmark.instructionRows([benchmark.runnerNamed("isoline-compiled")], [guest("shootout-a.wasm")],
+                                             lambda runner, guest, iterations, invocations, extra=(): [iterations],
+                                             baseline)
+        self.assertEqual([point for point, _ in sized[0][4]], [counter.sizedTo // 40_000, 0])
         # It calls run() once: no host→guest call row.
         self.assertIn("wasmtime", benchmark.SINGLE_CALL_KINDS)
         _, rows = benchmark.instructionRows([benchmark.runnerNamed("wasmtime")], [guest(benchmark.CALLS_GUEST)],
                                             lambda runner, guest, iterations, invocations, extra=(): [*extra], {})
         self.assertEqual([row[1] for row in rows], ["micro-loop"])
         self.assertEqual(rows[0][4][0][1], ["-C", "parallel-compilation=n"])
+
+
+    def test_only_compared_runners_share_iterations(self):
+        # A ratio's two runners count a guest at one N; a runner no ratio compares (the reference engine, WAMR's
+        # classic interpreter: information rows) counts at its own counter's, not at a sized counter's N, which
+        # would cost it hours under callgrind.
+        a = guest("shootout-a.wasm")
+        baseline = {"isoline-compiled": {"shootout-a": 100_000}, "wasmtime": {"shootout-a": 40_000},
+                    "isoline-reference": {"shootout-a": 1_000_000_000}}
+        sized = benchmark.INSTRUCTION_COUNTERS["callgrind-jit"].sizedTo // 40_000
+        compared = benchmark.comparedRunners(benchmark.runnerNamed("isoline-compiled"))
+        self.assertTrue({"wasmtime", "wasmtime-guard-capped", "isoline-compiled-guard-capped",
+                         "isoline-interpreter-tailcall", "wamr-contour"} <= compared)
+        self.assertNotIn("isoline-reference", compared)
+        self.assertNotIn("wamr-classic", compared)
+        self.assertEqual(benchmark.comparedRunners(benchmark.runnerNamed("isoline-reference")), {"isoline-reference"})
+        for name in ("isoline-reference", "wamr-classic"):
+            self.assertEqual(benchmark.guestIterations(benchmark.runnerNamed(name), a, baseline),
+                             benchmark.INSTRUCTION_ITERATIONS)
+        # MSVC's rows are over its own WAMR: their counter's N, not Wasmtime's.
+        self.assertEqual(benchmark.guestIterations(benchmark.runnerNamed("isoline-interpreter-switch-msvc"), a,
+                                                   baseline), benchmark.INSTRUCTION_COUNTERS["perf"].iterations)
+        # Every pair a ratio reads shares its N: each dispatch row with its baseline, each engine bar's two rows.
+        pairs = [(runner.name, runner.against) for runner in benchmark.RUNNERS
+                 if {"blocking", "published"} & set(runner.roles)]
+        pairs += [(bar.runner, bar.against) for bar in benchmark.ENGINE_BARS]
+        for first, second in pairs:
+            self.assertEqual(benchmark.guestIterations(benchmark.runnerNamed(first), a, baseline),
+                             benchmark.guestIterations(benchmark.runnerNamed(second), a, baseline), (first, second))
+        self.assertEqual(benchmark.guestIterations(benchmark.runnerNamed("isoline-compiled-guard-capped"), a,
+                                                   baseline), sized)
+        _, rows = benchmark.instructionRows([benchmark.runnerNamed("isoline-reference"),
+                                             benchmark.runnerNamed("isoline-compiled")], [a],
+                                            lambda runner, guest, iterations, invocations, extra=(): [iterations],
+                                            baseline)
+        self.assertEqual({row[0].name: [point for point, _ in row[4]] for row in rows},
+                         {"isoline-reference": [benchmark.INSTRUCTION_ITERATIONS, 0], "isoline-compiled": [sized, 0]})
 
 
 def aaOf(first, second):
