@@ -245,16 +245,16 @@ result are the same in both modes; the spec suite runs in both (`docs/conformanc
 **Turning them on.**
 
 ```cpp
-auto& interception = isoline::platform::systemFaultInterception();
-auto handler = isoline::execution::FaultHandler::install({}, interception).value();
-auto config = isoline::api::EngineConfig {};
-config.engine = isoline::api::ExecutionEngine::Compiled;
+using namespace isoline::api; // every name below is isoline::api's, so `import isoline;` reaches them too
+auto handler = FaultHandler::install(FaultHandlerConfig {}, systemFaultInterception()).value();
+auto config = EngineConfig {};
+config.engine = ExecutionEngine::Compiled;
 config.cpuFeatures = /* the features the code may use */;
-config.guardPages = isoline::api::GuardPageMode {
-    .layout = isoline::runtime::layoutOf(isoline::runtime::LayoutRow::WasmtimeParity, maxMemoryBytes, pageSize),
+config.guardPages = GuardPageMode {
+    .layout = layoutOf(LayoutRow::WasmtimeParity, maxMemoryBytes, SystemVirtualMemory {}.pageSize()),
     .faultHandler = handler,
 };
-auto engine = isoline::api::Engine { config };
+auto engine = Engine { config };
 ```
 
 - **One handler per process.** `FaultHandler::install()` refuses a second while one lives
