@@ -1152,6 +1152,16 @@ class BenchmarkTest(unittest.TestCase):
                          benchmark.INSTRUCTION_COUNTERS["callgrind"])
         self.assertEqual(benchmark.iterationsOf(benchmark.INSTRUCTION_COUNTERS["callgrind"], "shootout-a", baseline),
                          benchmark.INSTRUCTION_ITERATIONS)
+        # Every runner counts a guest at the same iterations, the most any counter asks for: Isoline's callgrind
+        # at Wasmtime's sized N, so that a guest whose later iterations take shorter paths compares like work.
+        self.assertEqual(benchmark.guestIterations(guest("shootout-a.wasm"), baseline), counter.sizedTo // 40_000)
+        self.assertEqual(benchmark.guestIterations(guest("shootout-a.wasm"), baseline,
+                                                   [benchmark.runnerNamed("isoline-compiled")]),
+                         benchmark.INSTRUCTION_ITERATIONS)
+        _, sized = benchmark.instructionRows([benchmark.runnerNamed("isoline-compiled")], [guest("shootout-a.wasm")],
+                                             lambda runner, guest, iterations, invocations, extra=(): [iterations],
+                                             baseline)
+        self.assertEqual([point for point, _ in sized[0][4]], [counter.sizedTo // 40_000, 0])
         # It calls run() once: no host→guest call row.
         self.assertIn("wasmtime", benchmark.SINGLE_CALL_KINDS)
         _, rows = benchmark.instructionRows([benchmark.runnerNamed("wasmtime")], [guest(benchmark.CALLS_GUEST)],

@@ -389,7 +389,8 @@ EXIT_REPEAT = 3
 EXIT_INCOMPLETE = 4
 # The guest the host→guest call round trip runs, at 0 iterations: run(0) does its setup alone.
 CALLS_GUEST = "micro-loop.wasm"
-# The iterations every guest runs under callgrind, and the spread of its instruction count allowed.
+# The iterations a guest runs under callgrind where no counter asks for more (guestIterations()), and the spread
+# of its instruction count allowed.
 INSTRUCTION_ITERATIONS = 1
 INSTRUCTION_TOLERANCE = 0.01
 # The runner kinds callgrind counts: Isoline's engines, WAMR's interpreters and Wasmtime (its compiler on the
@@ -1254,6 +1255,17 @@ def iterationsOf(counter, guest, baseline):
     return min(counter.maximum, max(1, math.ceil(counter.sizedTo / min(counts))))
 
 
+def guestIterations(guest, baseline, runners=RUNNERS):
+    """The iterations every runner counts @p guest's kernel at: the most any counted runner of @p runners asks
+    for (iterationsOf() of its counter, by @p baseline), the same for every runner. A guest whose state persists
+    from one iteration to the next (ratelimit's slot table) takes shorter paths in later ones, so a kernel counted
+    at another N is other work, and a ratio between two runners counted at different N measures that too."""
+    counted = [runner for runner in runners if runner.kind in INSTRUCTION_KINDS
+               and runner.name not in INSTRUCTION_EXCLUDED and (runner.simd or not guest.simd)]
+    return max((iterationsOf(counterOf(runner, guest), guest.name, baseline) for runner in counted),
+               default=INSTRUCTION_ITERATIONS)
+
+
 def counterFor(build, guest):
     """The counter of @p guest's processes on @p build: the build's (Build.counter), or, where that is
     callgrind, the guest group's valgrind tool."""
@@ -1725,7 +1737,7 @@ def mergedInstructions(baseline, measured, known):
 def instructionRows(runners, guests, commandOf, baseline):
     """The counted processes of `instructions`, as a table: the runners of INSTRUCTION_KINDS among @p runners, and
     a row (runner, row, combine, counter, its two points (count, command)) per runner and guest of @p guests, at
-    the counter's iterations for the guest (iterationsOf(), by @p baseline) and at 0, plus the round trip's row
+    the guest's iterations, one for every runner (guestIterations(), by @p baseline), and at 0, plus the round trip's row
     (CALL_INSTRUCTION_ROW, CALL_INSTRUCTION_INVOCATIONS + 1 calls and one) where @p guests include CALLS_GUEST and
     the runner calls more than once (SINGLE_CALL_KINDS), so that counting another group (--guests javascript)
     leaves the round trip's count as it was. Each point is its own process, so that --jobs runs them side by side."""
@@ -1736,7 +1748,7 @@ def instructionRows(runners, guests, commandOf, baseline):
     for runner in runners:
         for guest in [g for g in guests if runner.simd or not g.simd]:
             counter = counterOf(runner, guest)
-            iterations = iterationsOf(counter, guest.name, baseline)
+            iterations = guestIterations(guest, baseline)
             rows.append((runner, guest.name, functools.partial(kernelInstructions, iterations=iterations),
                          counter, [(points, commandOf(runner, guest, points, 1, counter.runnerArguments))
                                    for points in (iterations, 0)]))
@@ -1749,8 +1761,8 @@ def instructionRows(runners, guests, commandOf, baseline):
 
 
 def commandInstructions(arguments):
-    """valgrind (counterFor()) on every runner of INSTRUCTION_KINDS and guest at INSTRUCTION_ITERATIONS less at 0,
-    --jobs processes at once: --update writes the measured runners into the baseline, --compare fails on a kernel that
+    """valgrind (counterFor()) on every runner of INSTRUCTION_KINDS and guest at the guest's iterations
+    (guestIterations()) less at 0, --jobs processes at once: --update writes the measured runners into the baseline, --compare fails on a kernel that
     moved by more than the tolerance; --matrix measures nothing and prints the blocking rows' ratios
     (instructionMatrix()), failing on a miss and on a blocking row or bar the baseline cannot hold (missingBars())."""
     if arguments.matrix:
