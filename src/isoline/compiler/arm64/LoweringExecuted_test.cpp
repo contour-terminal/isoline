@@ -49,6 +49,7 @@
 #include <isoline/numerics/Float.hpp>
 #include <isoline/numerics/Integer.hpp>
 #include <isoline/runtime/HostFunction.hpp>
+#include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
@@ -636,12 +637,22 @@ TEST_CASE("Arm64Executed.loopValuesSurviveEverySlowPoll")
                                  step,
                                  sum);
     auto const arguments = std::vector<Value> { I32 { 100 } };
-    auto const unobserved = compiled(wat)->call(0, arguments);
+    auto const module = moduleOf(wat);
+    auto const unobserved = compiled(module)->call(0, arguments);
     REQUIRE(unobserved.has_value());
     auto polls = isoline::runtime::testing::PollCounter {};
-    auto const observed = compiled(wat, InstanceOptions { .observer = &polls })->call(0, arguments);
+    auto const observed = compiled(module, InstanceOptions { .observer = &polls })->call(0, arguments);
     CHECK(observed == unobserved);
-    CHECK(polls.count(isoline::runtime::PollSite::LoopBackEdge) >= 100);
+    // Every poll the reference takes, at each site: the loop's 99 back edges among them.
+    auto referencePolls = isoline::runtime::testing::PollCounter {};
+    CHECK(runReference(module, 0, arguments, InstanceOptions { .observer = &referencePolls }).outcome
+          == unobserved);
+    for (auto const& row: isoline::runtime::PollSiteTable)
+    {
+        INFO(row.name);
+        CHECK(polls.count(row.site) == referencePolls.count(row.site));
+    }
+    CHECK(polls.count(isoline::runtime::PollSite::LoopBackEdge) == 99);
 }
 
 namespace
