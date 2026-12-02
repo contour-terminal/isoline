@@ -170,16 +170,35 @@ inline constexpr auto LandingPadTable = std::to_array<LandingPadRow>({
     { .form = Mnemonic::BtiJ, .accepts = PadAccepts::Jumps },
 });
 
-/// What a pad at @p site must accept: a call target a blr, a jump target a br.
+/// One site and the branches a pad there must accept.
+struct SitePadRow
+{
+    HardeningSite site;                ///< The site; equal to its index.
+    std::optional<PadAccepts> accepts; ///< What its pad accepts; none where no branch lands.
+};
+
+/// Every site, in HardeningSite order: a call target's pad a blr, a jump target's a br; nothing lands before
+/// a return.
+inline constexpr auto SitePadTable = std::to_array<SitePadRow>({
+    { .site = HardeningSite::CallTarget, .accepts = PadAccepts::Calls },
+    { .site = HardeningSite::JumpTarget, .accepts = PadAccepts::Jumps },
+    { .site = HardeningSite::BeforeReturn, .accepts = std::nullopt },
+});
+
+static_assert(
+    [] {
+        for (auto const index: std::views::iota(std::size_t { 0 }, SitePadTable.size()))
+            if (std::to_underlying(SitePadTable[index].site) != index)
+                return false;
+        return std::to_underlying(SitePadTable.back().site)
+               == std::to_underlying(HardeningSite::BeforeReturn);
+    }(),
+    "SitePadTable lists every HardeningSite once, in order");
+
+/// What a pad at @p site must accept: SitePadTable's row of it.
 [[nodiscard]] constexpr std::optional<PadAccepts> padAcceptsAt(HardeningSite site) noexcept
 {
-    switch (site)
-    {
-        case HardeningSite::CallTarget: return PadAccepts::Calls;
-        case HardeningSite::JumpTarget: return PadAccepts::Jumps;
-        case HardeningSite::BeforeReturn: return std::nullopt;
-    }
-    return std::nullopt;
+    return SitePadTable[std::to_underlying(site)].accepts;
 }
 
 /// Whether @p form is a pad of LandingPadTable that accepts @p accepts.
