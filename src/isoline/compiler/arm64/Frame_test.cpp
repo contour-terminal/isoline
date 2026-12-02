@@ -311,21 +311,32 @@ TEST_CASE("Arm64Lowering.enterFrameChecksBeforeAllocating")
 {
     // The entry in the reference's order: the FunctionEntry poll, the call depth, the stack values, the
     // native stack; only then does sp move (the frame record's pre-indexed stp). Every check traps by b.lo.
+    // The two counts are one pair of words: one ldp, each charged, one stp.
     auto const code = compiled("(module (func (param i32) (result i32) (local.get 0)))");
     auto const function = functionOf(code, 0);
     INFO(function.text());
     auto const push = function.positionsOf(Mnemonic::StpXPreIndex);
     REQUIRE_FALSE(push.empty());
-    auto const charge = std::to_array({ Mnemonic::LdrW,
+    auto const charge = std::to_array({ Mnemonic::LdpX,
                                         Mnemonic::SubsImmediateW,
                                         Mnemonic::BCond,
-                                        Mnemonic::StrW,
-                                        Mnemonic::LdrX,
                                         Mnemonic::SubsImmediateX,
                                         Mnemonic::BCond,
-                                        Mnemonic::StrX });
+                                        Mnemonic::StpX });
     auto const charged = function.find(charge);
     REQUIRE(charged.has_value());
+    // At the execution state (x28): the stack values into x16, the call depth into x17, by one word each.
+    for (auto const position: { *charged, *charged + 5 })
+    {
+        auto const word = function.words[position];
+        CHECK(registerAt(word, 5) == 28);
+        CHECK(registerAt(word, 0) == 16);
+        CHECK(registerAt(word, 10) == 17);
+        CHECK(((word >> 15) & 0x7F) * 8
+              == isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::StackValuesLeft).offset);
+    }
+    CHECK(registerAt(function.words[*charged + 1], 0) == 17);
+    CHECK(registerAt(function.words[*charged + 3], 0) == 16);
     // The native check: x16 = sp − (frame + reserve), by one subs immediate or, where none holds the
     // reserve, mov x16, sp, the reserve into x17 and subs; a borrow traps; then x16 against the limit.
     auto const limit = std::to_array({ Mnemonic::BCond, Mnemonic::LdrX, Mnemonic::SubsX, Mnemonic::BCond });
@@ -338,7 +349,7 @@ TEST_CASE("Arm64Lowering.enterFrameChecksBeforeAllocating")
     // It measures from sp (31 in the first instruction's source).
     CHECK(registerAt(function.words[start], 5) == 31);
     CHECK(registerAt(function.words[*compared + 1], 5) == 28); // the limit is the execution state's
-    for (auto const position: { *charged + 2, *charged + 6, *compared, *compared + 3 })
+    for (auto const position: { *charged + 2, *charged + 4, *compared, *compared + 3 })
         CHECK((function.words[position] & 0xF) == 3); // lo
     // Nothing before the push writes sp.
     for (auto const index: std::views::iota(std::size_t { 0 }, push.front()))
