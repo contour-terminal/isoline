@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory_resource>
 #include <optional>
 #include <span>
@@ -249,7 +250,18 @@ void SizingAssembler::tableEntryTo(machine::BlockId /*block*/, LocalLabel /*anch
 BufferAssembler::BufferAssembler(machine::CodeBuffer& buffer,
                                  std::span<machine::CodeLabel const> blockLabels,
                                  std::pmr::memory_resource& memory) noexcept:
-    _buffer { &buffer }, _blockLabels { blockLabels }, _boundOffsets { &memory }
+    BufferAssembler { buffer, blockLabels, {}, memory }
+{
+}
+
+BufferAssembler::BufferAssembler(machine::CodeBuffer& buffer,
+                                 std::span<machine::CodeLabel const> blockLabels,
+                                 std::span<uint32_t const> blockOffsets,
+                                 std::pmr::memory_resource& memory) noexcept:
+    _buffer { &buffer },
+    _blockLabels { blockLabels },
+    _blockOffsets { blockOffsets },
+    _boundOffsets { &memory }
 {
 }
 
@@ -296,6 +308,15 @@ void BufferAssembler::bind(LocalLabel label)
 
 void BufferAssembler::bindBlock(machine::BlockId block)
 {
+    if (!_blockOffsets.empty())
+    {
+        // The body starts where its first block's offset says; every block after it where the layout put it,
+        // which the resolved table entries rely on.
+        auto const laidOut = _blockOffsets[std::to_underlying(block)];
+        if (!_bodyStart)
+            _bodyStart = _buffer->offset() - laidOut;
+        Require(_buffer->offset() == *_bodyStart + laidOut);
+    }
     _boundOffsets.push_back(_buffer->offset());
     _buffer->bind(_blockLabels[std::to_underlying(block)]);
 }
@@ -307,10 +328,16 @@ uint64_t BufferAssembler::offset() const noexcept
 
 void BufferAssembler::tableEntryTo(machine::BlockId block, LocalLabel anchor)
 {
-    _buffer->emitFixup(machine::FixupRequest { .kind = machine::FixupKind::TableEntry32,
-                                               .target = _blockLabels[std::to_underlying(block)],
-                                               .anchor = machine::CodeLabel { std::to_underlying(anchor) } });
-    _buffer->emitLittleEndian(0, 4);
+    // Resolved from the layout rather than a fixup per entry: a table of 65'520 entries would otherwise hold
+    // as many fixups (40 bytes each) in a list that grows by doubling, past the label's compile weight.
+    Require(_bodyStart.has_value()); // a table lies in a block, and its function was laid out
+    auto const table = _buffer->labelOffset(machine::CodeLabel { std::to_underlying(anchor) });
+    Require(table.has_value()); // bound before its entries
+    auto const target = *_bodyStart + _blockOffsets[std::to_underlying(block)];
+    auto const displacement = static_cast<int64_t>(target) - static_cast<int64_t>(*table);
+    Require(displacement >= std::numeric_limits<int32_t>::min()
+            && displacement <= std::numeric_limits<int32_t>::max());
+    _buffer->emitData(static_cast<uint32_t>(static_cast<int32_t>(displacement)), 4);
 }
 
 namespace

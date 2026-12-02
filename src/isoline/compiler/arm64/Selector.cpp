@@ -1031,7 +1031,9 @@ namespace
             labels.reserve(targets.size());
             // Each edge's arguments, alive until setEdges() has taken them: one per leader.
             auto arguments = std::pmr::vector<std::pmr::vector<VirtualRegister>> { &_memory };
-            arguments.reserve(targets.size());
+            arguments.reserve(static_cast<std::size_t>(
+                std::ranges::count_if(std::views::iota(std::size_t { 0 }, leaders.size()),
+                                      [&](std::size_t position) { return leaders[position] == position; })));
             auto const here = _writer.block();
             for (auto const [position, target]: core::views::enumerate(targets))
             {

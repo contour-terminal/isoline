@@ -1388,7 +1388,14 @@ TEST_CASE("Arm64Hostile.brTableLabelsStayWithinTheirWeight")
     auto const perLabel = (allocations[1] > allocations[0] ? allocations[1] - allocations[0] : 0) / added;
     auto const weight =
         isoline::compiler::CompileWeights[static_cast<std::size_t>(CompileWeightClass::SwitchLabel)];
-    INFO(perLabel << " bytes per added label, weight " << weight.bytesPerUnit[Column]);
+    // Printed, so that each standard library's figure is on record (docs/compiler.md).
+    std::println("arm64 wide br_table: {} and {} bytes for {} and {} labels, {} per added label (weight {})",
+                 allocations[0],
+                 allocations[1],
+                 Counts[0],
+                 Counts[1],
+                 perLabel,
+                 weight.bytesPerUnit[Column]);
     CHECK(perLabel <= weight.bytesPerUnit[Column]);
 }
 

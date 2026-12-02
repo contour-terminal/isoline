@@ -183,7 +183,7 @@ std::expected<void, CompileError> Arm64Target::encode(machine::MachineFunction c
     blockLabels.reserve(function.blockCount());
     for ([[maybe_unused]] auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
         blockLabels.push_back(buffer.createLabel());
-    auto assembler = BufferAssembler { buffer, blockLabels, memory };
+    auto assembler = BufferAssembler { buffer, blockLabels, layout->blockOffsets, memory };
     auto const start = buffer.offset();
     auto const body = emitFunction(function, *order, *layout, assembler, memory, bodyLowering);
     // The layout sized the function by the encoder's own expansion: the bytes must agree.
