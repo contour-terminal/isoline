@@ -13,6 +13,7 @@
 #include <memory>
 #include <new>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -58,22 +59,65 @@ namespace
                 engines::ExecutorRequest { .config = config, .limits = limits, .stackBounds = stackBounds });
     }
 
-    /// Whether the calling thread has the native stack a store of @p limits needs on @p config's engine
-    /// (EngineRow::threadStack), above the lowest address @p stackBounds reports.
-    /// @return Nothing; or NativeStackTooSmall. Unknown bounds pass: the compiled engine's executor refuses
-    ///         them itself, and an interpreter runs without them.
-    [[nodiscard]] std::expected<void, StoreError> checkThreadStack(EngineConfig const& config,
-                                                                   StoreLimits const& limits,
-                                                                   execution::IStackBounds const& stackBounds)
+    /// The bytes of stack the calling thread has left below this frame, by @p stackBounds.
+    /// @return The bytes; none where the bounds are unknown.
+    [[nodiscard]] std::optional<uint64_t> roomOf(execution::IStackBounds const& stackBounds) noexcept
     {
         auto const lowest = stackBounds.lowestUsableAddress();
         if (!lowest)
-            return {};
+            return std::nullopt;
         auto const here = execution::currentStackAddress();
-        auto const room = here > *lowest ? uint64_t { here - *lowest } : uint64_t { 0 };
-        if (room < engines::rowOf(config.engine)->threadStack(config, limits))
+        return here > *lowest ? uint64_t { here - *lowest } : uint64_t { 0 };
+    }
+
+    /// Whether a thread of @p room bytes of stack left has the native stack a store of @p limits needs on
+    /// @p config's engine (EngineRow::threadStack).
+    /// @return Nothing; or NativeStackTooSmall. Unknown bounds (no @p room) pass: the compiled engine's
+    ///         executor refuses them itself, and an interpreter runs without them.
+    [[nodiscard]] std::expected<void, StoreError> checkThreadStack(EngineConfig const& config,
+                                                                   StoreLimits const& limits,
+                                                                   std::optional<uint64_t> room)
+    {
+        if (room && *room < engines::rowOf(config.engine)->threadStack(config, limits))
             return std::unexpected { StoreError::NativeStackTooSmall };
         return {};
+    }
+
+    /// @p limits fitted to a thread of @p room bytes of stack left, @p reserve of them set aside for the
+    /// nestings: with maxNestedInvocations lowered to the most nestings of 1 .. the limit whose stack
+    /// (EngineRow::threadStack, less what it needs at no nesting) fits the rest. What the store needs at no
+    /// nesting (a Deterministic compiled store's grant) is no nesting's, so the reserve buys nothing for it:
+    /// checkThreadStack() checks it against the whole room, as for StackFit::AsGiven.
+    /// @return The limits, unchanged where they fit or the bounds are unknown (no @p room); or
+    ///         NativeStackTooSmall where not one nesting fits.
+    [[nodiscard]] std::expected<StoreLimits, StoreError> fitToThread(EngineConfig const& config,
+                                                                     StoreLimits limits,
+                                                                     std::optional<uint64_t> room,
+                                                                     uint64_t reserve)
+    {
+        if (!room)
+            return limits;
+        auto const budget = *room > reserve ? *room - reserve : uint64_t { 0 };
+        auto const* const row = engines::rowOf(config.engine);
+        auto const stackOf = [&](uint32_t nestings) {
+            auto asked = limits;
+            asked.maxNestedInvocations = nestings;
+            return row->threadStack(config, asked);
+        };
+        auto const fixed = stackOf(0);
+        auto const fits = [&](uint32_t nestings) {
+            return stackOf(nestings) - fixed <= budget;
+        };
+        if (fits(limits.maxNestedInvocations))
+            return limits;
+        // The limit does not fit, so the candidates are 1 .. limit - 1, each a uint32_t: no bound past the
+        // type's range. fits() holds up to some count and fails past it, as threadStack grows with the count.
+        auto const candidates = std::views::iota(uint32_t { 1 }, limits.maxNestedInvocations);
+        auto const past = std::ranges::partition_point(candidates, fits);
+        if (past == candidates.begin())
+            return std::unexpected { StoreError::NativeStackTooSmall };
+        limits.maxNestedInvocations = *std::ranges::prev(past);
+        return limits;
     }
 
     /// Why the host may not define an entity of a value of @p type, if it may not: a concrete heap names
@@ -152,20 +196,31 @@ std::expected<std::unique_ptr<Store>, StoreError> Store::create(Engine const& en
                                                                 StoreOptions const& options)
 {
     auto const& config = engine.config();
-    auto const limits = options.limits.value_or(config.store);
     auto stackBounds = stackBoundsOf(config);
-    if (auto const fits = checkThreadStack(config, limits, *stackBounds); !fits)
+    // One measurement of the thread, in this frame, for the fit and the check alike.
+    auto const room = roomOf(*stackBounds);
+    auto effective = options;
+    effective.limits = options.limits.value_or(config.store);
+    if (options.stackFit == StackFit::FitToThisThread)
+    {
+        auto fitted = fitToThread(config, *effective.limits, room, options.reservedStackBytes);
+        if (!fitted)
+            return std::unexpected { fitted.error() };
+        effective.limits = *fitted;
+    }
+    if (auto const fits = checkThreadStack(config, *effective.limits, room); !fits)
         return std::unexpected { fits.error() };
-    auto executor = makeExecutor(config, limits, *stackBounds);
+    auto executor = makeExecutor(config, *effective.limits, *stackBounds);
     if (!executor)
         return std::unexpected { executor.error() };
     return std::unique_ptr<Store> { new Store {
-        engine, allocator, options, std::move(stackBounds), std::move(*executor) } };
+        engine, allocator, effective, std::move(stackBounds), std::move(*executor) } };
 }
 
 Store::Store(Engine const& engine, IMemoryAllocator& allocator, StoreOptions const& options):
     Store { engine, allocator, options, stackBoundsOf(engine.config()), nullptr }
 {
+    Require(options.stackFit == StackFit::AsGiven);
     auto executor =
         makeExecutor(engine.config(), options.limits.value_or(engine.config().store), *_stackBounds);
     Require(executor.has_value());

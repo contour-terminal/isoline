@@ -114,4 +114,13 @@ struct EngineRow
     std::optional<compiler::machine::Architecture> architecture,
     compiler::machine::CpuFeatures cpu) noexcept;
 
+/// The fastest engine a host of @p architecture with a CPU of @p cpu runs: the compiled engine where
+/// checkCompiledHost() passes an EngineConfig of compiledFeatures() whose cpuFeatures are @p cpu itself,
+/// else the interpreter, with the reason. bestExecutionEngine() is this of the running host.
+/// @param architecture The host's architecture; none for one the compiler does not describe.
+/// @param cpu The host CPU's features, which the compiled engine is configured with.
+/// @return The engine, with the reason the compiled one was passed over.
+[[nodiscard]] ExecutionEngineChoice bestExecutionEngineFor(
+    std::optional<compiler::machine::Architecture> architecture, compiler::machine::CpuFeatures cpu) noexcept;
+
 } // namespace isoline::api::engines

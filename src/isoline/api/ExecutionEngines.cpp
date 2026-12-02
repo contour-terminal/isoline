@@ -351,4 +351,18 @@ std::expected<void, EngineUnavailable> checkCompiledHost(
     return {};
 }
 
+ExecutionEngineChoice bestExecutionEngineFor(std::optional<compiler::machine::Architecture> architecture,
+                                             compiler::machine::CpuFeatures cpu) noexcept
+{
+    auto const compiled = EngineConfig { .features = compiler::compiledFeatures(),
+                                         .engine = ExecutionEngine::Compiled,
+                                         .cpuFeatures = cpu };
+    auto const usable = checkCompiledHost(compiled, architecture, cpu);
+    if (usable)
+        return ExecutionEngineChoice { .engine = ExecutionEngine::Compiled,
+                                       .compiledUnavailable = std::nullopt };
+    return ExecutionEngineChoice { .engine = ExecutionEngine::Interpreter,
+                                   .compiledUnavailable = usable.error().reason };
+}
+
 } // namespace isoline::api::engines

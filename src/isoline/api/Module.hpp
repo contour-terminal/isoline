@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <variant>
 
@@ -274,6 +275,13 @@ using LoadError = std::variant<ModuleTooLarge,
 ///         validate::ValidationError::disabled); otherwise nothing. Enabling it (closed over its
 ///         prerequisites) gets the module past that point, where another may be named.
 [[nodiscard]] std::optional<Feature> requiredFeature(LoadError const& error) noexcept;
+
+/// Why a module did not load, in words for a person: the kind of refusal, then its detail (the spec's message
+/// for a decode or validation error, the compiler's description, the limit and what was asked of it, or why
+/// the engine cannot run here).
+/// @param error Why the module was refused.
+/// @return One line, without a line end: "malformed module: magic header not detected", say.
+[[nodiscard]] std::string describe(LoadError const& error);
 
 /// A module an Engine loaded: decoded, validated, described, and lowered for the interpreter or compiled for
 /// the compiled one.

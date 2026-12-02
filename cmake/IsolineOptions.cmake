@@ -30,6 +30,9 @@ option(ISOLINE_FETCH_DEPS
 option(ISOLINE_C_API "Build the C API (wasm.h + isoline.h): the isoline_c shared and static libraries"
        ${PROJECT_IS_TOP_LEVEL})
 
+option(ISOLINE_BUILD_EXAMPLES "Build the embedding examples of examples/ and register their runs with CTest"
+       ${PROJECT_IS_TOP_LEVEL})
+
 set(ISOLINE_EXPECT_LANGUAGE_FEATURES "" CACHE STRING
     "Fail the configure unless every C++26 language feature takes this path: empty (any), native or fallback")
 set_property(CACHE ISOLINE_EXPECT_LANGUAGE_FEATURES PROPERTY STRINGS "" native fallback)

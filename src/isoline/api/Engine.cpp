@@ -10,10 +10,13 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 #include <variant>
 
+#include <isoline/HostTarget.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
@@ -33,6 +36,26 @@ EngineIdentity EngineConfig::identity() const noexcept
                             .cpuFeatures = compiled ? cpuFeatures : std::nullopt,
                             .spectre = compiled ? std::optional { spectre } : std::nullopt,
                             .compileLimits = compiled ? std::optional { compile } : std::nullopt };
+}
+
+ExecutionEngineChoice bestExecutionEngine() noexcept
+{
+    return engines::bestExecutionEngineFor(HostArchitecture, execution::HostCpuFeatureProbe {}.features());
+}
+
+std::expected<ExecutionEngine, EngineNameError> parseExecutionEngine(std::string_view name) noexcept
+{
+    auto const* const row = engines::rowNamed(name);
+    if (row == nullptr)
+        return std::unexpected { EngineNameError::Unknown };
+    return row->engine;
+}
+
+std::string_view executionEngineName(ExecutionEngine engine) noexcept
+{
+    auto const* const row = engines::rowOf(engine);
+    ISOLINE_PRECONDITION(row != nullptr);
+    return row->name;
 }
 
 Engine::Engine(EngineConfig config) noexcept: _config { std::move(config) }

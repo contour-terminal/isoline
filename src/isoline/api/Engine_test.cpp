@@ -12,6 +12,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <string>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -497,6 +498,15 @@ TEST_CASE("Contract.Engine.knownEngine", "[.contract]")
     FAIL("SURVIVED: an engine of no ExecutionEngine enumerator");
 }
 
+TEST_CASE("Contract.Engine.executionEngineNameOfAnEngine", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    // One past the last ExecutionEngine: it has no name.
+    auto const unknown = static_cast<ExecutionEngine>(std::to_underlying(ExecutionEngine::Compiled) + 1);
+    std::ignore = isoline::api::executionEngineName(unknown);
+    FAIL("SURVIVED: a name for an engine of no ExecutionEngine enumerator");
+}
+
 TEST_CASE("Engine.rowsNameEveryEngine")
 {
     namespace engines = isoline::api::engines;
@@ -608,6 +618,101 @@ class CountingCodeMemory final: public isoline::api::ICodeMemory
 };
 
 } // namespace
+
+TEST_CASE("Engine.bestExecutionEngineIsCompiledWhereCompiledCodeLoads")
+{
+    // The oracle is what the compiled engine does, not the predicate bestExecutionEngine() decides by: a
+    // compiled engine of this CPU's features loads a module here, or is refused for want of a backend.
+    auto const loaded = Engine { compiledConfig() }.load(addModuleBytes());
+    auto const best = isoline::api::bestExecutionEngine();
+    auto const* const unavailable =
+        loaded ? nullptr : std::get_if<isoline::api::EngineUnavailable>(&loaded.error());
+    if (unavailable != nullptr
+        && unavailable->reason == isoline::api::EngineUnavailableReason::NoBackendForHost)
+    {
+        CHECK(best.engine == ExecutionEngine::Interpreter);
+        CHECK(best.compiledUnavailable == isoline::api::EngineUnavailableReason::NoBackendForHost);
+    }
+    else
+    {
+        // Loaded; or refused for what bestExecutionEngine() deliberately leaves to the load (code memory, the
+        // host's convention), which still makes the compiled engine the best this host has.
+        CHECK(best.engine == ExecutionEngine::Compiled);
+        CHECK_FALSE(best.compiledUnavailable.has_value());
+    }
+#if defined(__x86_64__) || defined(_M_X64)
+    // x86-64 has a backend: there, the compiled engine is the best.
+    CHECK(best.engine == ExecutionEngine::Compiled);
+#endif
+}
+
+TEST_CASE("Engine.bestExecutionEngineForAHost")
+{
+    // The decision, of a host given rather than probed: a host with a backend gets the compiled engine, one
+    // without the interpreter and NoBackendForHost. Its CPU never lacks a feature the compiled engine is
+    // configured with, as they are the CPU's own.
+    using isoline::api::CpuFeature;
+    using isoline::api::CpuFeatures;
+    using isoline::api::ExecutionEngineChoice;
+    using isoline::api::engines::bestExecutionEngineFor;
+    auto const cpu = CpuFeatures {}.with(CpuFeature::Lzcnt).with(CpuFeature::Popcnt);
+    CHECK(bestExecutionEngineFor(isoline::compiler::machine::Architecture::X64, cpu)
+          == ExecutionEngineChoice { .engine = ExecutionEngine::Compiled,
+                                     .compiledUnavailable = std::nullopt });
+    CHECK(bestExecutionEngineFor(isoline::compiler::machine::Architecture::X64, CpuFeatures {})
+          == ExecutionEngineChoice { .engine = ExecutionEngine::Compiled,
+                                     .compiledUnavailable = std::nullopt });
+    CHECK(bestExecutionEngineFor(std::nullopt, cpu)
+          == ExecutionEngineChoice { .engine = ExecutionEngine::Interpreter,
+                                     .compiledUnavailable =
+                                         isoline::api::EngineUnavailableReason::NoBackendForHost });
+}
+
+TEST_CASE("Engine.describeWordsEveryLoadError")
+{
+    using isoline::api::describe;
+    auto const engine = Engine { EngineConfig {} };
+    auto const malformed = engine.load(badMagicBytes());
+    REQUIRE_FALSE(malformed.has_value());
+    CHECK(describe(malformed.error()) == "malformed module: magic header not detected");
+    auto const invalid = engine.load(addOnEmptyStackBytes());
+    REQUIRE_FALSE(invalid.has_value());
+    CHECK(describe(invalid.error()).starts_with("invalid module: type mismatch"));
+    CHECK(describe(LoadError { ModuleTooLarge { .bytes = 9, .limit = 8 } })
+          == "the module is 9 bytes, above the limit of 8 (LoadLimits::maxModuleBytes)");
+    CHECK(describe(LoadError { isoline::api::HostMemoryExhausted {} })
+          == "the host ran out of memory loading it");
+    CHECK(describe(LoadError { CompileLimitExceeded {
+              .requested = 10, .limit = 4, .kind = isoline::api::CompileLimit::FrameSlots } })
+          == "the module exceeds the frame slots limit: it needs 10 slots, at most 4 are allowed");
+    auto const refused = isoline::api::CompileRefused { .error = isoline::compiler::CompileError {} };
+    CHECK(describe(LoadError { refused })
+          == "the compiler refused it: " + isoline::compiler::describe(refused.error));
+    CHECK(describe(LoadError { isoline::api::EngineUnavailable {
+              .reason = isoline::api::EngineUnavailableReason::NoBackendForHost } })
+          == "the engine cannot run here: no compiled backend generates code for this host");
+}
+
+TEST_CASE("Engine.executionEngineNamesRoundTrip")
+{
+    auto const last = static_cast<int>(isoline::runtime::LastExecutionEngine);
+    for (auto const index: std::views::iota(0, last + 1))
+    {
+        auto const engine = static_cast<ExecutionEngine>(index);
+        auto const name = isoline::api::executionEngineName(engine);
+        INFO(name);
+        CHECK(isoline::api::parseExecutionEngine(name) == engine);
+    }
+    CHECK(isoline::api::executionEngineName(ExecutionEngine::Compiled) == "compiled");
+}
+
+TEST_CASE("Engine.parseExecutionEngineRefusesAnUnknownName")
+{
+    auto const unknown = std::unexpected { isoline::api::EngineNameError::Unknown };
+    CHECK(isoline::api::parseExecutionEngine("turbo") == unknown);
+    CHECK(isoline::api::parseExecutionEngine("") == unknown);
+    CHECK(isoline::api::parseExecutionEngine("Compiled") == unknown);
+}
 
 TEST_CASE("Engine.loadTakesACancellation")
 {

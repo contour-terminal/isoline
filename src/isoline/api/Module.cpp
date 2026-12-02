@@ -8,10 +8,12 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <memory>
 #include <optional>
 #include <ranges>
 #include <span>
+#include <string>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -153,6 +155,44 @@ std::optional<Feature> requiredFeature(LoadError const& error) noexcept
                           [](auto const&) { return std::optional<Feature> {}; },
                       },
                       error);
+}
+
+std::string describe(LoadError const& error)
+{
+    return std::visit(
+        core::Overloaded {
+            [](ModuleTooLarge const& tooLarge) {
+                return std::format(
+                    "the module is {} bytes, above the limit of {} (LoadLimits::maxModuleBytes)",
+                    tooLarge.bytes,
+                    tooLarge.limit);
+            },
+            [](HostMemoryExhausted const&) {
+                return std::string { "the host ran out of memory loading it" };
+            },
+            [](binary::DecodeError const& decode) {
+                return std::format("malformed module: {}", specMessage(decode));
+            },
+            [](validate::ValidationError const& validation) {
+                return std::format("invalid module: {}", specMessage(validation));
+            },
+            [](CompileLimitExceeded const& exceeded) {
+                auto const& row = compileLimitRow(exceeded.kind);
+                return std::format("the module exceeds the {} limit: it needs {} {}, at most {} are allowed",
+                                   row.name,
+                                   exceeded.requested,
+                                   row.unit,
+                                   exceeded.limit);
+            },
+            [](CompileRefused const& refused) {
+                return std::format("the compiler refused it: {}", compiler::describe(refused.error));
+            },
+            [](EngineUnavailable const& unavailable) {
+                return std::format("the engine cannot run here: {}",
+                                   engineUnavailableRow(unavailable.reason).text);
+            },
+        },
+        error);
 }
 
 Module::Module(Key /*key*/,

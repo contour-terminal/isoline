@@ -121,6 +121,12 @@ every way a load, a call or an instantiation fails. Components are hosted throug
 store holds many; an extension host gives each extension a store of its own), and typed bindings over C++
 types ([docs/embedding.md, Components](docs/embedding.md#components)).
 
+`isoline::api::bestExecutionEngine()` picks the fastest engine the host runs (compiled where it has a backend,
+else the interpreter), and `parseExecutionEngine()` reads an engine's name from a command line.
+
+[examples/](examples/README.md) has a complete host to build and run: `hello` compiles a `.wat` guest, picks the
+best engine the host has, defines a host function and calls the guest.
+
 ## Platforms
 
 | Tier | Platforms | Engines |

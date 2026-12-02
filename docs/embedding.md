@@ -523,10 +523,39 @@ cover `requiredNativeStack()` of its limits or exceeds what the thread has left;
 when the compiled engine cannot learn where the thread's stack ends (an interpreter's store is then not
 checked); `NoBackendForHost` for the compiled engine on a host without a backend. An embedder whose limits
 come from its input calls it. Mind a small main thread: Windows gives its main thread 1 MiB, which the default
-`maxNestedInvocations` of 100 does not fit on a debug build's interpreters (13 KB a nesting), so
-`Store::create` refuses default limits there with `NativeStackTooSmall`; lower the limit, or create and run
-the store on a thread of a larger stack. The constructor checks only what its executor cannot be made without, and
-treats a refusal as a contract violation.
+`maxNestedInvocations` of 100 does not fit on a debug or MSVC build's interpreters (13 KB a nesting), so
+`Store::create` refuses default limits there with `NativeStackTooSmall`. Ask it to fit them instead:
+
+```cpp
+auto options = StoreOptions {};
+options.stackFit = StackFit::FitToThisThread;
+auto store = Store::create(engine, allocator, options);
+```
+
+With `StackFit::FitToThisThread`, `create` sets `StoreOptions::reservedStackBytes` aside below its own frame
+and lowers `maxNestedInvocations` to the most nestings the rest of the thread's stack holds; it refuses
+(`NativeStackTooSmall`) only a thread that holds not one nesting after the reserve, or, for a Deterministic
+compiled store, not its grant. The grant is the embedder's to choose, is never lowered, and is no nesting's:
+it is checked against the thread's whole stack, the reserve not set aside for it, as without the fit. `Store::limits()` reads the depth it chose.
+Fewer nestings only make a deep Wasm → host → Wasm recursion trap sooner (`CallStackExhausted`). Where the
+thread's bounds are unknown, the fit does nothing: `create` behaves exactly as without it (an interpreter's
+store unchecked, the compiled engine refused with `StackBoundsUnavailable`). The default `StackFit::AsGiven`
+keeps the limits as given and refuses them where they do not fit; the constructor fits nothing and requires
+it.
+
+The reserve, `DefaultReservedStackBytes` (64 KiB) unless set, is the stack no nesting's measurement counts:
+the embedder's frames between `create` and its calls into the store (an event loop, a toolkit's dispatch),
+however much deeper those calls are made, and the frame of the deepest host function on top of the last
+nesting. Raise it for deep call stacks or host functions with large buffers on the stack: the interpreters
+have no runtime stack guard, so a frame the reserve does not cover overflows the thread's stack, which is a
+crash, not a trap.
+
+The fitted depth is measured on the creating thread: it holds on any thread that calls into the store with
+at least as much stack left. A store may move between threads between calls, but one that does is created on
+the thread with the least stack. Isoline sets no `/STACK` or other link option for its consumers: an
+executable's stack is its own, and a linked size serves only the main thread, where the fit serves every
+thread. Otherwise, create and run the store on a thread of a larger stack. The constructor checks only what
+its executor cannot be made without, and treats a refusal as a contract violation.
 
 Each count or size caps the whole store; each refusal names its `Limit`. `Store::used(limit)` reads
 what the store holds of one: the counts and sizes of its entities; the frames' stack values and the

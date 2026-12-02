@@ -627,6 +627,13 @@
 # Require that the executor was made (:171), and master's bindForwarder() Require (its three conditions' failing sides),
 # besides the failing sides of three preconditions and an invariant and the out-of-range sides of two switches over every
 # ExternKind. Every one of the nine aborts or names no enumerator; every branch a test can take is taken.
+# Lowered by the examples' API (PR #38): src/isoline/api/Engine.cpp branches 86.66 to 85.71 (30 of 35), for
+# executionEngineName()'s precondition that its engine has a row, and src/isoline/api/Store.cpp branches 95.33 to 95.23
+# (200 of 210), for the constructor's Require that it is asked for no stack fit (Contract.Store.constructorRefusesAStackFit).
+# Both are failing sides of contract checks, whose death tests run in subprocesses the profile does not record; every branch a
+# test can take is taken. bestExecutionEngine()'s interpreter fallback, unreachable on a host with a backend, is now the pure
+# engines::bestExecutionEngineFor(), tested of both hosts. Raised by the same run: api/ExecutionEngines.cpp branches 91.83 to
+# 94.11, api/Store.cpp lines 99.84 to 100.00.
 exclude src/isoline/c/Error.cpp immortal-error-lifetime the immortal error's holder: constinit, so its constructor runs at compile time, and its destructor, which destroys nothing, runs at exit after the profile is written
 exclude src/isoline/cli/FileAccess.cpp non-utf8-path a path that core::pathFromUtf8 refuses: only Windows refuses one (text that is not UTF-8), and the coverage run is Linux's; SystemFileAccess.files covers it under wine
 exclude src/isoline/cli/Verbs.cpp component-load-after-validation componentLoadFailure()'s one branch for what is neither a validation nor a decode error: the component's core modules validated in the engine that loads them, so only the host's memory or another engine's modules, which the tool never makes, could refuse it
@@ -748,17 +755,17 @@ src/isoline/Contracts.cpp                                 100.00 -
 src/isoline/Features.hpp                                  100.00 100.00
 src/isoline/Version.hpp                                   100.00 -
 src/isoline/api/CallError.hpp                             100.00 -
-src/isoline/api/Engine.cpp                                100.00 86.66
+src/isoline/api/Engine.cpp                                100.00 85.71
 src/isoline/api/Engine.hpp                                100.00 -
 src/isoline/api/EngineIdentity.hpp                        100.00 -
-src/isoline/api/ExecutionEngines.cpp                      100.00 91.83
+src/isoline/api/ExecutionEngines.cpp                      100.00 94.11
 src/isoline/api/Extern.cpp                                100.00 66.66
 src/isoline/api/Extern.hpp                                100.00 -
 src/isoline/api/Imports.cpp                               100.00 90.00
 src/isoline/api/Imports.hpp                               100.00 -
 src/isoline/api/Module.cpp                                100.00 91.42
 src/isoline/api/Module.hpp                                100.00 -
-src/isoline/api/Store.cpp                                 99.84 95.33
+src/isoline/api/Store.cpp                                 100.00 95.23
 src/isoline/api/Store.hpp                                 100.00 100.00
 src/isoline/binary/BodyUnits.hpp                          100.00 -
 src/isoline/binary/BranchHints.cpp                        100.00 100.00

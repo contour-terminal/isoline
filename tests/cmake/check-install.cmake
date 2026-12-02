@@ -12,10 +12,16 @@
 #         [-DEXPECT_IMPORT_STD=ON|OFF] [-DCORE_CPP_PREFIX=<prefix>] -P tests/cmake/check-install.cmake
 #   cmake -DCORE_CPP_ONLY=ON -DBUILD_DIR=... -DSOURCE_DIR=... -DPREFIX=<shared prefix> [toolchain as above]
 #         -P tests/cmake/check-install.cmake
+#   cmake -DEXAMPLES_ONLY=ON -DBUILD_DIR=... -DSOURCE_DIR=... -DPREFIX=<a mode's moved prefix>
+#         -DEXAMPLES_SOURCE=<examples> [toolchain as above] -P tests/cmake/check-install.cmake
 #
 # The second form takes step 1 alone, into PREFIX, and stops: install-core-cpp, the CTest setup fixture
 # every mode shares, so core-cpp is built once per build tree rather than once per mode. A mode then names
 # that prefix as CORE_CPP_PREFIX, and its step 1 copies it.
+# The third form builds examples/ against a prefix a mode already installed and moved (install-examples,
+# after the include-text mode, whose prefix has components core and text): configured with the consumer's
+# toolchain and the same isolation as step 7, it must build without a warning, and its tests must pass. It
+# changes nothing in PREFIX.
 # MODE is a row of CONSUMER_SOURCE/ConsumerModes.cmake, which names what it installs and imports.
 # Every build it makes sits beside PREFIX, in PREFIX's parent directory (the registration puts it at
 # <build>/install-tests/<mode>/prefix). It takes these steps, and any step that fails prints its
@@ -56,7 +62,9 @@
 cmake_minimum_required(VERSION 3.25)
 
 set(requiredArguments BUILD_DIR SOURCE_DIR PREFIX)
-if(NOT CORE_CPP_ONLY)
+if(EXAMPLES_ONLY)
+    list(APPEND requiredArguments EXAMPLES_SOURCE)
+elseif(NOT CORE_CPP_ONLY)
     list(APPEND requiredArguments CONSUMER_SOURCE MODE FORBIDDEN_OPTIONS_FILE)
 endif()
 foreach(required IN LISTS requiredArguments)
@@ -65,7 +73,7 @@ foreach(required IN LISTS requiredArguments)
     endif()
 endforeach()
 
-if(NOT CORE_CPP_ONLY)
+if(NOT CORE_CPP_ONLY AND NOT EXAMPLES_ONLY)
     include("${CONSUMER_SOURCE}/ConsumerModes.cmake")
     isoline_consumer_mode("${MODE}" mode)
     if(NOT modeFound)
@@ -87,8 +95,11 @@ set(movedPrefix "${workDir}/moved-prefix")
 # Everything that is judged (the prefix, the probes, the consumer) starts empty. core-cpp's build tree
 # is kept between runs, so a rerun builds it incrementally, but only for the same toolchain: it is
 # keyed by everything that makes another build of it, and wiped when that changes.
-file(REMOVE_RECURSE "${PREFIX}" "${movedPrefix}" "${consumerBuild}" "${probeBuild}" "${probePrefix}")
-file(MAKE_DIRECTORY "${PREFIX}")
+set(examplesBuild "${workDir}/examples-build")
+if(NOT EXAMPLES_ONLY)
+    file(REMOVE_RECURSE "${PREFIX}" "${movedPrefix}" "${consumerBuild}" "${probeBuild}" "${probePrefix}")
+    file(MAKE_DIRECTORY "${PREFIX}")
+endif()
 set(coreCppBuildKey
     "${GENERATOR}|${GENERATOR_PLATFORM}|${GENERATOR_TOOLSET}|${MAKE_PROGRAM}|${CXX_COMPILER}|${CXX_FLAGS}|${STDLIB_MODULES_JSON}"
     "|${MT}|${AR}"
@@ -191,6 +202,30 @@ set(isolationArgs
     -DCMAKE_FIND_USE_CMAKE_SYSTEM_PATH=OFF
     -DCMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH=OFF
     -DCMAKE_FIND_USE_CMAKE_ENVIRONMENT_PATH=OFF)
+
+# --- The examples, against an installed prefix ---------------------------------------------------
+
+if(EXAMPLES_ONLY)
+    if(NOT EXISTS "${PREFIX}")
+        message(FATAL_ERROR "check-install: no installed prefix at ${PREFIX}: its mode's test must run first")
+    endif()
+    file(REMOVE_RECURSE "${examplesBuild}")
+    check_install_step("configuring examples/" ignored
+        "${CMAKE_COMMAND}" -S "${EXAMPLES_SOURCE}" -B "${examplesBuild}" ${toolchainArgs} ${isolationArgs}
+        "-DCMAKE_PREFIX_PATH=${PREFIX}")
+    check_install_step("building examples/" buildOutput
+        "${CMAKE_COMMAND}" --build "${examplesBuild}" ${configArgs})
+    string(REGEX MATCHALL "[^\n]*warning[^\n]*" warnings "${buildOutput}")
+    if(warnings)
+        list(JOIN warnings "\n  " listed)
+        message(FATAL_ERROR "check-install: building examples/ warned:\n  ${listed}\n\n${buildOutput}")
+    endif()
+    check_install_step("running examples/" ignored
+        "${CMAKE_CTEST_COMMAND}" --test-dir "${examplesBuild}" --output-on-failure --no-tests=error
+        ${testConfigArgs})
+    message(STATUS "check-install: passed (examples)")
+    return()
+endif()
 
 # --- 1. core-cpp, installed by itself -------------------------------------------------------------
 
