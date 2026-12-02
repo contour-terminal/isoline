@@ -50,6 +50,9 @@
 // after the select. Bounds-check elimination applies both rules to them: a constant index within the minimum
 // becomes inBoundsAddress, and a checkMemoryIndex a dominating one of the same memory and index proved
 // becomes clampAddress (SpectreGuard::Enabled) or unguardedAddress (Disabled), any offset within the guard.
+// A guard of the very offset a dominating one of the same memory and index took, checkMemoryIndex,
+// clampAddress or unguardedAddress alike, is that guard's pointer: the same address and the same select, so
+// the access takes it and the guard is removed.
 
 #include <algorithm>
 #include <array>
