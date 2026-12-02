@@ -569,6 +569,62 @@ void allocateStack(IAssembler& assembler, uint64_t bytes, std::pmr::memory_resou
         subtractFromStackPointer(assembler, rest);
 }
 
+namespace
+{
+    /// The most blocks a branch falls through past (FallThrough::reaches()): a bound that keeps each
+    /// question constant-time, so that a chain of forwarding blocks costs linear time, not quadratic.
+    constexpr auto MaximumSilentBlocks = std::size_t { 8 };
+
+    /// Which branches of a layout fall through: to the next block, or past forwarding blocks to the block
+    /// they all forward to. A forwarding block enters without a landing pad and is a single b, without
+    /// moves, to that same block, so that its own b falls through as well and emitBody() drops it: the
+    /// blocks between emit nothing. Decided from the layout alone, so that every pass of BranchLayout and
+    /// the encoding agree, and allocating nothing.
+    class FallThrough
+    {
+      public:
+        FallThrough(machine::MachineFunction const& function,
+                    machine::BlockOrder const& order,
+                    IPseudoExpander const* lowering) noexcept:
+            _function { &function }, _order { &order }, _lowering { lowering }
+        {
+        }
+
+        /// Whether a branch from the block at @p from to @p target falls through to it.
+        [[nodiscard]] bool reaches(std::size_t from, machine::BlockId target) const noexcept
+        {
+            auto const at = _order->position(target);
+            if (!at || *at <= from || *at - from > MaximumSilentBlocks + 1)
+                return false;
+            for (auto const between: std::views::iota(from + 1, std::size_t { *at }))
+                if (!forwardsTo(between, target))
+                    return false;
+            return true;
+        }
+
+      private:
+        /// Whether the block at @p position is a forwarding block to @p target.
+        [[nodiscard]] bool forwardsTo(std::size_t position, machine::BlockId target) const noexcept
+        {
+            auto const block = _order->blocks()[position];
+            if (_lowering != nullptr && _lowering->entersWithCode(block))
+                return false;
+            auto const instructions = _function->instructions(block);
+            if (std::ranges::distance(instructions) != 1)
+                return false;
+            auto const only = *std::ranges::begin(instructions);
+            if (mnemonicOf(_function->instruction(only).opcode) != Mnemonic::B
+                || !_function->movesBefore(only).empty())
+                return false;
+            return std::get<machine::LabelOperand>(_function->operands(only)[0]).block == target;
+        }
+
+        machine::MachineFunction const* _function;
+        machine::BlockOrder const* _order;
+        IPseudoExpander const* _lowering;
+    };
+} // namespace
+
 void emitBody(machine::MachineFunction const& function,
               machine::BlockOrder const& order,
               std::span<BranchForm const> forms,
@@ -581,11 +637,13 @@ void emitBody(machine::MachineFunction const& function,
     if (lowering != nullptr)
         lowering->beginBody();
     auto const blocks = order.blocks();
+    auto const fallThrough = FallThrough { function, order, lowering };
     for (auto const [position, block]: core::views::enumerate(blocks))
     {
-        auto const next = static_cast<std::size_t>(position) + 1 < blocks.size()
-                              ? std::optional { blocks[static_cast<std::size_t>(position) + 1] }
-                              : std::nullopt;
+        auto const at = static_cast<std::size_t>(position);
+        auto const fallsThroughTo = [&](machine::BlockId target) {
+            return fallThrough.reaches(at, target);
+        };
         assembler.bindBlock(block);
         if (observer != nullptr)
             observer->blockAt(block, assembler.offset());
@@ -633,13 +691,13 @@ void emitBody(machine::MachineFunction const& function,
             }
             if (isSelfCopy(*mnemonic, operands))
                 continue;
-            // A b to the next block in the layout falls through.
-            if (*mnemonic == Mnemonic::B && next
-                && std::get<machine::LabelOperand>(operands[0]).block == *next)
+            // A b to the next block in the layout, or past blocks that emit nothing, falls through.
+            if (*mnemonic == Mnemonic::B
+                && fallsThroughTo(std::get<machine::LabelOperand>(operands[0]).block))
                 continue;
             if (relaxationOf(*mnemonic).has_value())
             {
-                if (next && targetOf(operands) == *next && !alwaysBranches(*mnemonic, operands))
+                if (fallsThroughTo(targetOf(operands)) && !alwaysBranches(*mnemonic, operands))
                 {
                     held = index;
                     continue;

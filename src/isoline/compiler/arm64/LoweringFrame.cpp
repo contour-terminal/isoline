@@ -477,6 +477,12 @@ void FunctionLowering::enterBlock(IAssembler& assembler, machine::BlockId block)
         placeHardening(assembler, _hardening, HardeningSite::JumpTarget);
 }
 
+bool FunctionLowering::entersWithCode(machine::BlockId block) const
+{
+    return _blockEntries[std::to_underlying(block)] == BlockEntry::JumpTableTarget
+           && placementOf(_hardening, HardeningSite::JumpTarget).has_value();
+}
+
 void FunctionLowering::beginBody()
 {
     // What the prologue deferred stays: its trap sites and the entry poll's slow path follow the body too.

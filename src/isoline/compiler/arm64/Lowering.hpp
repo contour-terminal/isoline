@@ -244,6 +244,8 @@ class FunctionLowering final: public IPseudoExpander
 
     void enterBlock(IAssembler& assembler, machine::BlockId block) override;
 
+    [[nodiscard]] bool entersWithCode(machine::BlockId block) const override;
+
     void expand(IAssembler& assembler,
                 uint32_t instruction,
                 Pseudo pseudo,

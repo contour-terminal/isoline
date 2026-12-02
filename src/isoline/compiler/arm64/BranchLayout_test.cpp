@@ -486,6 +486,64 @@ TEST_CASE("BranchLayout.branchToTheNextBlockOverABInverts")
     }
 }
 
+TEST_CASE("BranchLayout.branchPastForwardingBlocksFallsThrough")
+{
+    // from: isb; b target / forward: b target / forward2: b target / target: isb. Both forwarding blocks
+    // emit nothing (each b falls through), so from's b falls through too: two words. With a word in a
+    // forwarding block, the b before it stays.
+    auto const jumpTo = [](BlockId block) {
+        return std::to_array({ MachineOperand { LabelOperand { .block = block } } });
+    };
+    SECTION("past two forwarding blocks")
+    {
+        auto function = Function {};
+        auto const from = function.block();
+        auto const forward = function.block();
+        auto const forward2 = function.block();
+        auto const target = function.block();
+        function.filler(from, 1);
+        std::ignore = function.function.append(from, opcodeOf(Mnemonic::B), jumpTo(target));
+        std::ignore = function.function.append(forward, opcodeOf(Mnemonic::B), jumpTo(target));
+        std::ignore = function.function.append(forward2, opcodeOf(Mnemonic::B), jumpTo(target));
+        function.filler(target, 1);
+        auto const layout = function.layout();
+        CHECK(layout.codeBytes == 8);
+        CHECK(layout.blockOffsets[std::to_underlying(target)] == 4);
+        checkEncodingAgrees(function, layout);
+    }
+    SECTION("a conditional branch over them inverts")
+    {
+        auto function = Function {};
+        auto const from = function.block();
+        auto const forward = function.block();
+        auto const target = function.block();
+        auto const other = function.block();
+        std::ignore = function.branch(from, Mnemonic::BCond, target);
+        std::ignore = function.function.append(from, opcodeOf(Mnemonic::B), jumpTo(other));
+        std::ignore = function.function.append(forward, opcodeOf(Mnemonic::B), jumpTo(target));
+        function.filler(target, 1);
+        function.filler(other, 1);
+        auto const layout = function.layout();
+        CHECK(layout.codeBytes == 12);
+        checkEncodingAgrees(function, layout);
+    }
+    SECTION("a forwarding block with a word keeps the b before it")
+    {
+        auto function = Function {};
+        auto const from = function.block();
+        auto const between = function.block();
+        auto const target = function.block();
+        function.filler(from, 1);
+        std::ignore = function.function.append(from, opcodeOf(Mnemonic::B), jumpTo(target));
+        function.filler(between, 1);
+        std::ignore = function.function.append(between, opcodeOf(Mnemonic::B), jumpTo(target));
+        function.filler(target, 1);
+        auto const layout = function.layout();
+        CHECK(layout.codeBytes == 16);
+        checkEncodingAgrees(function, layout);
+    }
+}
+
 TEST_CASE("BranchLayout.selfCopiesEmitNothing")
 {
     // orr x3, xzr, x3 and fmov d3, d3 copy a register onto itself: no word. A W copy clears the upper word,
@@ -892,6 +950,8 @@ class FarPaths final: public isoline::compiler::arm64::IPseudoExpander
     void beginBody() override {}
 
     void enterBlock(isoline::compiler::arm64::IAssembler& /*assembler*/, BlockId /*block*/) override {}
+
+    [[nodiscard]] bool entersWithCode(BlockId /*block*/) const override { return false; }
 
     void expand(isoline::compiler::arm64::IAssembler& /*assembler*/,
                 uint32_t /*instruction*/,
