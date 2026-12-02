@@ -14,6 +14,8 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <isoline/api/Engine.hpp>
@@ -21,12 +23,18 @@
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
+#include <isoline/execution/PlatformCodeMemory.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
 #include <isoline/interpreter/Lowering.hpp>
+#include <isoline/meta/EnumRows.hpp>
+#include <isoline/platform/ChainAction.hpp>
+#include <isoline/platform/FaultCodes.hpp>
+#include <isoline/platform/PlatformTable.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 
 using isoline::runtime::LimitTable;
 using isoline::runtime::PollSiteTable;
@@ -44,6 +52,9 @@ constexpr auto InterpreterGuide = std::string_view { ISOLINE_SOURCE_DIR "/docs/i
 
 /// The compiler's guide, whose generated block the compiler's published constants must match.
 constexpr auto CompilerGuide = std::string_view { ISOLINE_SOURCE_DIR "/docs/compiler.md" };
+
+/// The platform guide, whose generated blocks the platform, sealing, layout and fault tables must match.
+constexpr auto PlatformGuide = std::string_view { ISOLINE_SOURCE_DIR "/docs/platform.md" };
 
 /// The lines of @p stream, read line by line: slurped through an istreambuf_iterator instead, GCC 14's
 /// release build reports a potential null dereference of the stream buffer.
@@ -232,6 +243,285 @@ std::vector<std::string> compilerConstantLines()
     return lines;
 }
 
+namespace platform = isoline::platform;
+namespace execution = isoline::execution;
+namespace runtime = isoline::runtime;
+
+/// The names the platform guide gives the enumerators of decltype(Last), 0 through @p Last, each at its
+/// enumerator's index.
+template <auto Last>
+    requires std::is_enum_v<decltype(Last)>
+struct EnumNames
+{
+    std::array<std::string_view, isoline::meta::EnumeratorCount<Last>> names; ///< One per enumerator.
+
+    /// Whether every enumerator has a name: an initializer list one short leaves the last one empty.
+    [[nodiscard]] consteval bool isComplete() const noexcept
+    {
+        return std::ranges::none_of(names, &std::string_view::empty);
+    }
+
+    /// The name of @p value.
+    [[nodiscard]] constexpr std::string_view operator[](decltype(Last) value) const
+    {
+        return names.at(std::to_underlying(value));
+    }
+};
+
+constexpr auto OperatingSystemNames =
+    EnumNames<platform::LastOperatingSystem> { { "Linux", "macOS", "FreeBSD", "Windows" } };
+constexpr auto ArchitectureNames = EnumNames<platform::LastArchitecture> { { "x86-64", "arm64", "other" } };
+constexpr auto CodeMemoryNames = EnumNames<platform::LastCodeMemoryKind> {
+    { "ReserveWriteThenExecute", "MapJitWithProtection", "MapJitWithThreadToggle", "Unavailable" }
+};
+constexpr auto FaultMechanismNames =
+    EnumNames<platform::LastFaultMechanism> { { "PosixSignals", "VectoredExceptions" } };
+constexpr auto InstructionCacheNames = EnumNames<platform::LastInstructionCacheKind> {
+    { "Coherent", "LinuxArm64", "FreeBSDArm64", "MacOSArm64", "WindowsArm64" }
+};
+constexpr auto ControlFlowGuardNames =
+    EnumNames<platform::LastControlFlowGuardKind> { { "None", "Windows" } };
+constexpr auto UnwindRegistrationNames = EnumNames<platform::LastUnwindRegistrationKind> {
+    { "None", "WindowsFunctionTableX64", "WindowsFunctionTableArm64" }
+};
+constexpr auto BranchTargetProtectionNames =
+    EnumNames<platform::LastBranchTargetProtectionKind> { { "None", "LinuxProtBti" } };
+constexpr auto DecommitNames = EnumNames<platform::LastDecommitKind> {
+    { "MadviseDontNeed", "MapFixedAnonymous", "VirtualFreeDecommit" }
+};
+constexpr auto CapabilityNames =
+    EnumNames<platform::CapabilityState::Supported> { { "Unsupported", "Supported" } };
+constexpr auto ProtectionNames = EnumNames<platform::LastProtection> { { "None",
+                                                                         "Read",
+                                                                         "ReadWrite",
+                                                                         "ReadExecute",
+                                                                         "ReadExecuteBranchTargets",
+                                                                         "ReadExecuteMarkedCallTargets",
+                                                                         "CommitReadExecuteNoCallTargets" } };
+constexpr auto SealStepNames = EnumNames<execution::LastSealStep> { { "Reserve",
+                                                                      "MapJitReadWrite",
+                                                                      "MapJitReadWriteExecute",
+                                                                      "PrepareCallTargets",
+                                                                      "MakeWritable",
+                                                                      "OpenJitWrite",
+                                                                      "Copy",
+                                                                      "CloseJitWrite",
+                                                                      "SynchronizeInstructionCache",
+                                                                      "MakeExecutable",
+                                                                      "MarkCallTargets",
+                                                                      "RegisterUnwindTable" } };
+constexpr auto BranchTargetEnforcementNames =
+    EnumNames<isoline::compiler::LastBranchTargetEnforcement> { { "None", "ArmBti" } };
+constexpr auto BranchTargetStateNames =
+    EnumNames<execution::LastBranchTargetState> { { "NotRequested", "Enforced", "Unenforced" } };
+constexpr auto BranchTargetFallbackNames =
+    EnumNames<execution::LastBranchTargetFallback> { { "None", "RetryReadExecute" } };
+constexpr auto StrategyRuleNames = EnumNames<runtime::LastStrategyRule> { { "ExplicitMode",
+                                                                            "Memory64",
+                                                                            "CustomPageSize",
+                                                                            "BeyondTheGuard",
+                                                                            "TearingStore",
+                                                                            "WholeIndexRange",
+                                                                            "FoldedOffset" } };
+constexpr auto BoundsStrategyNames =
+    EnumNames<runtime::LastBoundsStrategy> { { "Explicit", "IndexOnly", "Elided" } };
+constexpr auto MemoryRelianceNames =
+    EnumNames<runtime::LastMemoryReliance> { { "nothing", "the guard", "the guard and the reach" } };
+constexpr auto FaultKindNames =
+    EnumNames<platform::FaultKind::BusError> { { "Other", "AccessViolation", "BusError" } };
+constexpr auto ResetHandReadbackNames =
+    EnumNames<platform::ResetHandReadback::Reported> { { "Hidden", "Reported" } };
+constexpr auto PreviousDispositionNames =
+    EnumNames<platform::LastPreviousDisposition> { { "SIG_DFL", "SIG_IGN", "sa_handler", "sa_sigaction" } };
+constexpr auto FaultOriginNames = EnumNames<platform::FaultOrigin::Sent> { { "the kernel", "sent" } };
+constexpr auto ChainActionNames = EnumNames<platform::ChainAction::ReturnIgnored> {
+    { "CallSigInfoHandler", "CallPlainHandler", "RestoreDefaultAndReraise", "ReturnIgnored" }
+};
+
+static_assert(OperatingSystemNames.isComplete() && ArchitectureNames.isComplete()
+                  && CodeMemoryNames.isComplete() && FaultMechanismNames.isComplete()
+                  && InstructionCacheNames.isComplete() && ControlFlowGuardNames.isComplete()
+                  && UnwindRegistrationNames.isComplete() && BranchTargetProtectionNames.isComplete()
+                  && DecommitNames.isComplete() && CapabilityNames.isComplete()
+                  && ProtectionNames.isComplete() && SealStepNames.isComplete()
+                  && BranchTargetEnforcementNames.isComplete() && BranchTargetStateNames.isComplete()
+                  && BranchTargetFallbackNames.isComplete() && StrategyRuleNames.isComplete()
+                  && BoundsStrategyNames.isComplete() && MemoryRelianceNames.isComplete()
+                  && FaultKindNames.isComplete() && ResetHandReadbackNames.isComplete()
+                  && PreviousDispositionNames.isComplete() && FaultOriginNames.isComplete()
+                  && ChainActionNames.isComplete(),
+              "every enumerator the platform guide names has a name");
+
+/// @p bytes as the guide reads a size: in the largest binary unit that divides it, else in bytes.
+std::string sizeOf(uint64_t bytes)
+{
+    struct Unit
+    {
+        unsigned shift;
+        std::string_view name;
+    };
+    for (auto const& [shift, name]: { Unit { 30, "GiB" }, Unit { 20, "MiB" }, Unit { 10, "KiB" } })
+        if (bytes != 0 && bytes % (uint64_t { 1 } << shift) == 0)
+            return std::format("{} {}", bytes >> shift, name);
+    return std::format("{} bytes", bytes);
+}
+
+/// The platform-table block: one Markdown row per PlatformTable row, below its header.
+std::vector<std::string> platformTableLines()
+{
+    auto lines = std::vector<std::string> {
+        "| System | Architecture | Code memory | Faults | Instruction cache | CFG | Unwind registration | "
+        "Branch targets | Decommit | Alternate-stack guard |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    };
+    for (auto const& row: platform::PlatformTable)
+        lines.push_back(std::format("| {} | {} | `{}` | `{}` | `{}` | `{}` | `{}` | `{}` | `{}` | {} |",
+                                    OperatingSystemNames[row.system],
+                                    ArchitectureNames[row.architecture],
+                                    CodeMemoryNames[row.codeMemory],
+                                    FaultMechanismNames[row.faults],
+                                    InstructionCacheNames[row.instructionCache],
+                                    ControlFlowGuardNames[row.controlFlowGuard],
+                                    UnwindRegistrationNames[row.unwind],
+                                    BranchTargetProtectionNames[row.branchTargets],
+                                    DecommitNames[row.decommit],
+                                    row.alternateStackGuardBytes == 0
+                                        ? std::string { "none" }
+                                        : sizeOf(row.alternateStackGuardBytes)));
+    return lines;
+}
+
+/// The seal-steps block: one row per SealStepTable row, its steps in order.
+std::vector<std::string> sealStepLines()
+{
+    auto lines = std::vector<std::string> {
+        "| Code memory | Steps, in order | Without the per-thread toggle |",
+        "|---|---|---|",
+    };
+    for (auto const& row: execution::SealStepTable)
+    {
+        auto steps = std::string {};
+        for (auto const step: row.steps)
+            steps += std::format("{}`{}`", steps.empty() ? "" : ", ", SealStepNames[step]);
+        lines.push_back(std::format("| `{}` | {} | `{}` |",
+                                    CodeMemoryNames[row.kind],
+                                    steps.empty() ? std::string { "none" } : steps,
+                                    CodeMemoryNames[row.withoutThreadToggle]));
+    }
+    return lines;
+}
+
+/// The final-protection block: one row per FinalProtectionTable row.
+std::vector<std::string> finalProtectionLines()
+{
+    auto lines = std::vector<std::string> {
+        "| Branch targets | Landing pads | BTI | Sealed as | Reports | When refused |",
+        "|---|---|---|---|---|---|",
+    };
+    for (auto const& row: execution::FinalProtectionTable)
+        lines.push_back(std::format("| `{}` | `{}` | {} | `{}` | `{}` | `{}` |",
+                                    BranchTargetProtectionNames[row.kind],
+                                    BranchTargetEnforcementNames[row.request],
+                                    CapabilityNames[row.capability],
+                                    ProtectionNames[row.protection],
+                                    BranchTargetStateNames[row.state],
+                                    BranchTargetFallbackNames[row.fallback]));
+    return lines;
+}
+
+/// The bounds-strategies block: the strategy decision in rule order, what each strategy relies on, and the
+/// largest guard.
+std::vector<std::string> boundsStrategyLines()
+{
+    auto lines = std::vector<std::string> {
+        "| Rule, first that holds | Strategy | Relies on the memory for |",
+        "|---|---|---|",
+    };
+    for (auto const& row: runtime::StrategyTable)
+        lines.push_back(std::format(
+            "| `{}` | `{}` | {} |",
+            StrategyRuleNames[row.rule],
+            BoundsStrategyNames[row.strategy],
+            MemoryRelianceNames[runtime::BoundsStrategyTable[std::to_underlying(row.strategy)].reliance]));
+    lines.emplace_back();
+    lines.push_back(std::format("`MaximumGuardBytes`: {} ({} bytes).",
+                                sizeOf(runtime::MaximumGuardBytes),
+                                runtime::MaximumGuardBytes));
+    return lines;
+}
+
+/// The memory-layouts block: one row per MemoryLayoutTable row.
+std::vector<std::string> memoryLayoutLines()
+{
+    auto lines = std::vector<std::string> {
+        "| Layout | Reservation | Guard |",
+        "|---|---|---|",
+    };
+    for (auto const& row: runtime::MemoryLayoutTable)
+        lines.push_back(std::format("| `{}` | {} | {} |",
+                                    row.name,
+                                    row.reservation == runtime::ReservationSize::Fixed
+                                        ? sizeOf(row.reservationBytes)
+                                        : std::string { "the memory cap, in whole pages" },
+                                    sizeOf(row.guardBytes)));
+    return lines;
+}
+
+/// The fault-signals block: one row per FaultSignalTable row.
+std::vector<std::string> faultSignalLines()
+{
+    auto lines = std::vector<std::string> {
+        "| System | Signals | sigaction flags | SA_RESETHAND read back |",
+        "|---|---|---|---|",
+    };
+    for (auto const& row: platform::FaultSignalTable)
+    {
+        auto signals = std::string {};
+        for (auto const signal: row.intercepted())
+            signals += std::format("{}{}", signals.empty() ? "" : ", ", signal);
+        lines.push_back(
+            std::format("| {} | {} | {} | {} |",
+                        OperatingSystemNames[row.system],
+                        signals.empty() ? std::string { "none (vectored exceptions)" } : signals,
+                        row.signalCount == 0 ? std::string { "none" } : std::format("{:#x}", row.actionFlags),
+                        row.signalCount == 0 ? std::string_view { "none" }
+                                             : ResetHandReadbackNames[row.resetHandReadback]));
+    }
+    return lines;
+}
+
+/// The fault-codes block: one row per FaultCodeTable row.
+std::vector<std::string> faultCodeLines()
+{
+    auto lines = std::vector<std::string> {
+        "| System | Signal or exception | Code | Kind |",
+        "|---|---|---|---|",
+    };
+    for (auto const& row: platform::FaultCodeTable)
+        lines.push_back(std::format("| {} | {} | {} | `{}` |",
+                                    OperatingSystemNames[row.system],
+                                    row.signal < 0 ? std::format("{:#x}", static_cast<uint32_t>(row.signal))
+                                                   : std::format("{}", row.signal),
+                                    row.code,
+                                    FaultKindNames[row.kind]));
+    return lines;
+}
+
+/// The chain-actions block: one row per ChainActionTable row.
+std::vector<std::string> chainActionLines()
+{
+    auto lines = std::vector<std::string> {
+        "| Previous disposition | Raised by | Chaining |",
+        "|---|---|---|",
+    };
+    for (auto const& row: platform::ChainActionTable)
+        lines.push_back(std::format("| {} | {} | `{}` |",
+                                    PreviousDispositionNames[row.previous],
+                                    FaultOriginNames[row.origin],
+                                    ChainActionNames[row.action]));
+    return lines;
+}
+
 /// The lines as one text, for a failure's message: what to paste into the guide.
 std::string joined(std::vector<std::string> const& lines)
 {
@@ -286,4 +576,30 @@ TEST_CASE("PublishedLimits.compilerConstantsMatchDocs")
     auto const block = blockOf(lines, "compiler-constants");
     REQUIRE(block.has_value());
     CHECK(*block == expected);
+}
+
+TEST_CASE("PublishedLimits.platformTablesMatchDocs")
+{
+    auto file = std::ifstream { std::string { PlatformGuide } };
+    REQUIRE(file.is_open());
+    auto const lines = linesOf(file);
+    struct Block
+    {
+        std::string_view name;
+        std::vector<std::string> expected;
+    };
+    for (auto const& [name, expected]: { Block { "platform-table", platformTableLines() },
+                                         Block { "seal-steps", sealStepLines() },
+                                         Block { "final-protection", finalProtectionLines() },
+                                         Block { "bounds-strategies", boundsStrategyLines() },
+                                         Block { "memory-layouts", memoryLayoutLines() },
+                                         Block { "fault-signals", faultSignalLines() },
+                                         Block { "fault-codes", faultCodeLines() },
+                                         Block { "chain-actions", chainActionLines() } })
+    {
+        INFO("block " << name << " of " << PlatformGuide << " should read:\n" << joined(expected));
+        auto const block = blockOf(lines, name);
+        REQUIRE(block.has_value());
+        CHECK(*block == expected);
+    }
 }

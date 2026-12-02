@@ -190,7 +190,7 @@ embedder places guest memory in storage of its own.
   what the memory's code relies on: the `requiredGuardBytes` of inaccessible guard past the end, and the
   `requiredReachBytes` from the memory's base that `bytes().size() + guardBytes()` must reach. Both are
   `runtime::memoryRequirementsFor()` of the memory's type under the store's guard-page layout
-  (`StoreServices::guardPageLayout`; none in explicit mode, which every engine uses today and which needs
+  (`StoreServices::guardPageLayout`; none in explicit mode, the default of every engine, which needs
   neither): `{0, 0}` for memory64 and custom page sizes, which stay explicitly checked; the layout's guard
   where the index is checked and the offset folded; and the guard plus a reach of the reservation and the
   guard where every check is elided (the Wasmtime-parity layout of a 4 GiB reservation). A memory that
@@ -226,6 +226,88 @@ embedder places guest memory in storage of its own.
   memories, or a component whose core instances each define one, fails to instantiate with
   `AllocationFailure { Memory, Embedder }`. Such an embedder gives each store its own allocator, or one
   that can provide several memories.
+
+## Bounds checks: explicit or guard pages
+
+The compiled engine checks every memory access explicitly unless the embedder asks otherwise: explicit mode
+is the default on every platform, installs no signal handler and needs nothing of a thread. Guard pages are
+opt-in (`EngineConfig::guardPages`, a `GuardPageMode`): every linear memory is reserved with an inaccessible
+guard past it, the code leaves the checks the layout covers to the guard, and a fault in the guard becomes the
+trap the check would have raised. Interpreters always check explicitly, and an interpreter engine given a
+`GuardPageMode` is a contract failure.
+
+**Choosing.** Take explicit checks under sanitizers (ASan, TSan, coverage tools that intercept faults),
+where signal handlers are forbidden, in a process that cannot reserve gigabytes of address space, and
+wherever a fault handler would fight the host's own (crash reporters, below). Take guard pages for speed:
+they remove the per-access compare and branch (`docs/performance.md` measures both). The trap and the
+result are the same in both modes; the spec suite runs in both (`docs/conformance.md`).
+
+**Turning them on.**
+
+```cpp
+auto& interception = isoline::platform::systemFaultInterception();
+auto handler = isoline::execution::FaultHandler::install({}, interception).value();
+auto config = isoline::api::EngineConfig {};
+config.engine = isoline::api::ExecutionEngine::Compiled;
+config.cpuFeatures = /* the features the code may use */;
+config.guardPages = isoline::api::GuardPageMode {
+    .layout = isoline::runtime::layoutOf(isoline::runtime::LayoutRow::WasmtimeParity, maxMemoryBytes, pageSize),
+    .faultHandler = handler,
+};
+auto engine = isoline::api::Engine { config };
+```
+
+- **One handler per process.** `FaultHandler::install()` refuses a second while one lives
+  (`AlreadyInstalled`). The embedder owns it and shares it with every guard-mode engine; every module
+  registered with it co-owns it, so it outlives them. Its destructor uninstalls and waits until no fault on
+  any thread is inside it.
+- **Chaining.** A fault that is not a guest's (a host bug, another library's guard page) goes to whatever was
+  installed before Isoline: a handler is called with its own `sa_mask`; `SIG_DFL` dies of the same signal; a
+  sent `SIGSEGV` under `SIG_IGN` stays ignored (`docs/platform.md`, "Fault handling"). Under AddressSanitizer,
+  whose handler is installed before `main`, run with `ASAN_OPTIONS=allow_user_segv_handler=1` so that Isoline
+  may install over it and chain host faults to it.
+- **Crash reporters go first.** Install a crash reporter's signal handler **before** Isoline's, so that Isoline
+  chains to it; one installed after replaces Isoline's and sees every guest out-of-bounds access as a crash.
+  On macOS a Mach-exception-port reporter (Sentry, PLCrashReporter, Crashpad) sees `EXC_BAD_ACCESS` before any
+  signal handler runs, so it reports every guest out-of-bounds access in guard mode whatever the order; take
+  explicit checks with such a reporter, or have it ignore faults in guard regions.
+- **Debuggers.** Every guest out-of-bounds access is a real fault, which stops a debugger by default. In gdb:
+  `handle SIGSEGV nostop noprint pass` (and `handle SIGBUS nostop noprint pass` on macOS and FreeBSD, which
+  raise `SIGBUS` too). In lldb on macOS: `settings set platform.plugin.darwin.ignored-exceptions
+  EXC_BAD_ACCESS`. On Windows, continue first-chance access violations (Visual Studio's exception settings,
+  or WinDbg's `sxd av`).
+- **Threads.** Every thread that runs guest code calls `Engine::prepareThread()` first and keeps the token
+  while it does (see *Threads*). In guard mode on POSIX the token gives the thread an alternate signal stack
+  (`EngineConfig::alternateSignalStackBytes`, with a guard below), on which the fault handler runs; a thread that has one large enough keeps its own. Destroy the token **on the
+  thread it prepared** (a contract failure elsewhere), after that thread's last call into guest code. Windows
+  needs no alternate stack.
+
+**Layouts and their address-space cost.** A layout is a reservation and a guard per memory
+(`runtime::MemoryLayoutTable`): `wasmtime-parity` reserves 4 GiB plus a 32 MiB guard, which elides every check
+of a 32-bit memory; `capped` reserves only the memory cap (`StoreLimits::maxMemoryBytes`, in whole pages) plus
+a 32 MiB guard, which checks the index and leaves the constant offset to the guard. Reservations are address
+space, not memory: only the pages a memory's size spans are committed. A 64-bit Linux, macOS or Windows
+process holds tens of thousands of `wasmtime-parity` memories. Take `capped` under an address-space cap
+(`RLIMIT_AS`), and always on FreeBSD, where Contour's helper runs under `RLIMIT_AS` = 2 × its data limit +
+256 MiB and cannot hold one 4 GiB reservation. Linux's `RLIMIT_DATA` and a Windows job's
+`ProcessMemoryLimit` count committed pages only, so they do not see the reservation. A memory64 or
+custom-page-size memory is reserved by the same rule but checked explicitly. A memory whose reservation the
+system refuses is `Refusal::HostMemory`.
+
+**Provided memory.** `Engine::defaultMemoryAllocator()` reserves every memory with the engine's layout. An
+embedder that provides its own memories asks `Engine::memoryRequirements(type)` for each: the guard it must
+keep past the end at every size, and how far from the base every address must stay inaccessible
+(`requiredReachBytes`). A memory that provides less is refused with `Refusal::Guard` (see *Memory
+provision*).
+
+**Executable memory.** The compiled engine maps its code read-write, copies it in, and makes it read-execute;
+nothing is ever writable and executable at once (`docs/platform.md`, "Sealing"). On macOS it maps `MAP_JIT`,
+so a hardened-runtime application needs the `com.apple.security.cs.allow-jit` entitlement, and no other. On
+Windows the process must not enable Arbitrary Code Guard (`ProcessDynamicCodePolicy`), which forbids
+executable pages made at run time; Control Flow Guard is supported (the trampoline is the one valid call
+target), and so is CET's user shadow stack (`/CETCOMPAT`): a guard-page fault resumes at a return address
+the shadow stack holds. On Linux x86-64 the installed package is CET-marked, so linking Isoline never takes a
+process off its shadow stack.
 
 ## Globals, tables, memories and exports
 

@@ -105,6 +105,52 @@ generated frames lie between a trap and its trampoline. **P7 owns** what that ju
 CET shadow-stack correctness (`incssp` over the generated frames the exit leaves), unwind information for
 generated code, and control-flow-guard registration of the entry points.
 
+## Guard-page mode (P7)
+
+**Strategies and the whole-address clamp.** Each memory access takes the strategy `runtime::StrategyTable`
+decides for its memory's type, the engine's layout and the access (`docs/platform.md`, "Bounds strategies and
+layouts"): `Explicit` (the check and clamp of explicit mode), `IndexOnly` or `Elided`. `IndexOnly` checks
+`base + index + offset` against the bound as one address and, under the Spectre guard, clamps that whole
+address with a `cmov` before the access, which then takes no displacement: the offset is never folded after
+the clamp, so a misspeculated access cannot reach past the clamped address (`Lowering.indexOnlyClampsTheWholeAddress`).
+`Elided` emits no check: the 32-bit index is zero-extended, the offset folded into the displacement, and the
+reservation plus the guard covers every such address. Bounds-check elimination reads only `Explicit` checks'
+facts; an index check closes its window.
+
+**Fault sites.** Every access left to the guard (`FaultMode::MayFault`) records a `FaultSite` (20 bytes: the
+code offset of the instruction carrying the memory operand, the memory, the trap, and where the step
+countdown is at that instruction, a register or a frame-pointer-relative slot). The countdown is a phantom
+`Use` operand of the access, so the register allocator keeps it where the site says. The sites are sorted by
+offset and registered with the fault handler, which writes the countdown back to `ExecutionState` and the
+trap into `pending`, and resumes at the trampoline's return site (`ExecutionState::faultResume`), which takes
+the trap exit. A function's code cap grows by `artifactBytesPerMemoryAccess` per access for the sites it may
+record.
+
+**The fold-rule column.** The selector folds a load into its user's memory operand only across what the
+load's `FaultMode` row of `machine::FoldRuleTable` lists. A load that cannot fault passes `Pure` and `MayTrap`
+instructions; a load that may fault is a trap site of its own and passes only `Pure` ones: moved past a trap
+it would report the wrong trap, past a write it would leave the write undone at its fault
+(`FaultSites.faultingLoadsFoldOnlyAcrossPure`).
+
+**Frame descriptions.** Every function, adapter, out-of-line slow path and the trampoline records one
+`compiler::FrameDescription` and its `UnwindRecord`s in prologue order (`CodeBuffer::recordFrame`,
+`recordUnwind`). One x86-64 prologue shape serves every ABI: `push rbp; mov rbp, rsp`, the callee-saved
+pushes, one `sub rsp`, and canonical `lea rsp, [rbp - k]; pop …; ret` epilogues, so that Windows can describe
+every frame. A frame is a code range, not a function: an out-of-line slow path is a range of its own. Windows
+targets encode the descriptions as unwind tables in the code buffer, sealed and registered with the code;
+POSIX registers none, since every walker there follows the frame-pointer chain.
+
+**Shadow-stack rows.** The trampoline saves the shadow-stack pointer into its own frame's lowest slot and the
+trap exit pops back to it (`machine::ShadowStackTable`, `docs/platform.md`, "Shadow stacks and landing pads").
+Every address reached indirectly starts with `endbr64`; a `br_table` jumps with `notrack jmp`.
+
+**Cross-plan notes for P5.** P7 extends P5's files: (a) the phantom countdown operand touches the operand
+pools, the selector, the encoder and `AssignmentChecker`; (b) the trampoline and trap-exit bytes change in
+explicit mode too (the shadow-stack save and unwind, `endbr64`, the canonical epilogues), which moved P5's
+shape tests and `benchmarks/baseline-instructions.json`; (c) Control Flow Guard needs 16-byte-aligned call
+targets, so the trampoline offset is padded in every mode. The `IndexOnly` clamp follows P5's Spectre
+Decision and never contradicts it.
+
 ## Exception roots (P5b's obligation)
 
 P3's contract has every local and operand of every active frame a root of the exception sweep. Compiled code
