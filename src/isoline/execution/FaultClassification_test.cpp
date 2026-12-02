@@ -94,7 +94,8 @@ struct Guest
         instance.memory0 = &memoryZero;
         instance.memories = memories.data();
         context.instructionPointer = CodeBegin + 0x10;
-        context.accessedAddress = MemoryZeroBase;
+        // The first byte past memory 0's accessible bytes: where its guard begins.
+        context.accessedAddress = MemoryZeroBase + (uint64_t { 2 } << 16);
         context.registers[Roles.executionState] = std::bit_cast<std::uintptr_t>(&state);
         context.registers[Roles.instanceContext] = std::bit_cast<std::uintptr_t>(&instance);
         // The frame pointer at the frame's second slot: displacement -8 reads the first, +8 the third.
@@ -109,6 +110,29 @@ struct Guest
 };
 
 } // namespace
+
+TEST_CASE("FaultClassification.aFaultInsideTheAccessibleBytesChains")
+{
+    // A fault at a site whose address lies inside the memory's accessible bytes is no out-of-bounds access:
+    // a truncated file behind a provided memory (macOS), or a host tracking writes by page protection. It
+    // chains to whatever was installed before, never becomes the guest's trap. Only the last
+    // MaximumAccessBytes − 1 bytes before the end count as the guard's, for an access straddling the end.
+    auto guest = Guest {};
+    auto const end = MemoryZeroBase + static_cast<std::uintptr_t>(guest.memoryZero.bytes);
+    for (auto const address:
+         { MemoryZeroBase, MemoryZeroBase + 4'096, end - isoline::runtime::MaximumAccessBytes })
+    {
+        CAPTURE(address - MemoryZeroBase);
+        guest.context.accessedAddress = address;
+        CHECK(guest.chains());
+    }
+    for (auto const address: { end - (isoline::runtime::MaximumAccessBytes - 1U), end - 1, end })
+    {
+        CAPTURE(address - MemoryZeroBase);
+        guest.context.accessedAddress = address;
+        CHECK_FALSE(guest.chains());
+    }
+}
 
 TEST_CASE("FaultClassification.classifiesOnlyRecordedSitesInTheirMemory")
 {
@@ -129,9 +153,9 @@ TEST_CASE("FaultClassification.classifiesOnlyRecordedSitesInTheirMemory")
     {
         // The site at 0x20 accesses memory 1: its range, not memory 0's.
         guest.context.instructionPointer = CodeBegin + 0x20;
-        guest.context.accessedAddress = MemoryOneBase + 16;
+        guest.context.accessedAddress = MemoryOneBase + guest.memoryOne.bytes + 16;
         CHECK_FALSE(guest.chains());
-        guest.context.accessedAddress = MemoryZeroBase + 16;
+        guest.context.accessedAddress = MemoryZeroBase + guest.memoryZero.bytes + 16;
         CHECK(guest.chains());
         // Memory 1 grew past the reservation: its bytes reach further, and so does the guard after them.
         guest.context.accessedAddress = MemoryOneBase + guest.memoryOne.bytes + Layout.guardBytes - 1;

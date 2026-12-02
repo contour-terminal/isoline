@@ -11,6 +11,7 @@
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/FaultSite.hpp>
 #include <isoline/compiler/machine/FaultSiteLocation.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/Store.hpp>
 
 namespace isoline::execution
@@ -39,8 +40,12 @@ namespace
         return a > std::numeric_limits<uint64_t>::max() - b ? std::numeric_limits<uint64_t>::max() : a + b;
     }
 
-    /// Whether @p address lies in what memory @p view's code may touch under @p layout: from its base to
-    /// max(reservation, bytes) + guard. A fault anywhere else is no access the site may make.
+    /// Whether @p address lies in what memory @p view's code may fault on under @p layout: past its
+    /// accessible bytes, up to max(reservation, bytes) + guard. A fault anywhere else is no out-of-bounds
+    /// access the site may make. A fault inside the accessible bytes is not the guest's either (a truncated
+    /// file behind a provided memory, a host's own write tracking by page protection), so it chains. The
+    /// slack of MaximumAccessBytes − 1 below the end admits an access that straddles it, whose fault address
+    /// may be its first byte (arm64 reports a straddling access imprecisely).
     [[nodiscard]] bool isWithinReach(std::uintptr_t address,
                                      runtime::MemoryView const& view,
                                      runtime::MemoryLayout const& layout) noexcept
@@ -53,7 +58,11 @@ namespace
         if (view.base == nullptr || address < base)
             return false;
         auto const reach = saturatingSum(std::max(layout.reservationBytes, view.bytes), layout.guardBytes);
-        return uint64_t { address - base } < reach;
+        auto const offset = uint64_t { address - base };
+        auto const firstFaultable = view.bytes > runtime::MaximumAccessBytes - 1U
+                                        ? view.bytes - (runtime::MaximumAccessBytes - 1U)
+                                        : uint64_t { 0 };
+        return offset >= firstFaultable && offset < reach;
     }
 
     /// The site of @p region at @p pc, if one starts there.
