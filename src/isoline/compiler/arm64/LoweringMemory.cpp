@@ -95,7 +95,7 @@ namespace
             trapIf(writer, condition, code);
             return;
         }
-        writer.emit(
+        writer.emitTrap(
             Pseudo::TrapIfSubject,
             { conditionOperand(condition), immediate(std::to_underlying(code)), writer.use(subject) });
     }

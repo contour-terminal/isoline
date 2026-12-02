@@ -57,7 +57,9 @@ enum class Pseudo : uint8_t
     Poll,
     /// The poll fast path on the stored countdown at its site (an Immediate); then the host's clobbers.
     PollStored,
-    /// On a condition (an Immediate) of the flags before it, to a trap site of its code (an Immediate).
+    /// On a condition (an Immediate) of the flags before it, to a trap site of its code (an Immediate); a
+    /// last General Use is the step countdown the site stores first (Writer::trapsStore()), as for
+    /// TrapIfSubject, TrapIfZero and Trap.
     TrapIf,
     /// TrapIf, the site also storing its General Use as the trap's subject.
     TrapIfSubject,
@@ -393,13 +395,20 @@ namespace pseudoRows
         PollLayout, std::array { detail::general(OperandRole::UseDef), detail::NotRead }, Safepoint);
     inline constexpr auto PollStored = detail::callRows<PollStoredLayout.size()>(
         PollStoredLayout, std::array { detail::NotRead }, Safepoint);
-    inline constexpr auto TrapIf = std::to_array({ detail::NotRead, detail::NotRead });
-    inline constexpr auto TrapIfSubject =
+    // A trap site's last row: the step countdown its trap path stores, when the selection named one
+    // (Writer::trapsStore()); a site without it has the row's operands but that one.
+    inline constexpr auto TrapIf =
         std::to_array({ detail::NotRead, detail::NotRead, detail::general(OperandRole::Use) });
+    inline constexpr auto TrapIfSubject = std::to_array({ detail::NotRead,
+                                                          detail::NotRead,
+                                                          detail::general(OperandRole::Use),
+                                                          detail::general(OperandRole::Use) });
     inline constexpr auto TrapIfPending = std::to_array({ detail::general(OperandRole::Use) });
-    inline constexpr auto TrapIfZero =
-        std::to_array({ detail::general(OperandRole::Use), detail::NotRead, detail::NotRead });
-    inline constexpr auto Trap = std::to_array({ detail::NotRead });
+    inline constexpr auto TrapIfZero = std::to_array({ detail::general(OperandRole::Use),
+                                                       detail::NotRead,
+                                                       detail::NotRead,
+                                                       detail::general(OperandRole::Use) });
+    inline constexpr auto Trap = std::to_array({ detail::NotRead, detail::general(OperandRole::Use) });
     /// The index, then the count, the guard and the labels, none of which is read.
     inline constexpr auto Switch = std::to_array({ detail::general(OperandRole::Use), detail::NotRead });
     inline constexpr auto Return = std::to_array({

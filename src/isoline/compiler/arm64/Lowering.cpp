@@ -103,15 +103,31 @@ FloatWidth floatWidthOf(intermediate::Type type) noexcept
     return type == intermediate::Type::F32 ? FloatWidth::Single : FloatWidth::Double;
 }
 
+void Writer::emitTrap(Pseudo pseudo, std::initializer_list<machine::MachineOperand> operands) const
+{
+    Require(pseudo == Pseudo::Trap || pseudo == Pseudo::TrapIf || pseudo == Pseudo::TrapIfSubject
+            || pseudo == Pseudo::TrapIfZero);
+    if (!_trapCountdown)
+    {
+        emit(pseudo, operands);
+        return;
+    }
+    auto withCountdown = std::array<machine::MachineOperand, 4> {};
+    Require(operands.size() < withCountdown.size());
+    std::ranges::copy(operands, withCountdown.begin());
+    withCountdown[operands.size()] = use(*_trapCountdown);
+    emit(pseudo, std::span { withCountdown }.first(operands.size() + 1));
+}
+
 void trapIf(Writer const& writer, ConditionCode condition, TrapCode code)
 {
-    writer.emit(Pseudo::TrapIf, { conditionOperand(condition), codeOperand(code) });
+    writer.emitTrap(Pseudo::TrapIf, { conditionOperand(condition), codeOperand(code) });
 }
 
 void trapIfZero(Writer const& writer, OperandWidth width, VirtualRegister value, TrapCode code)
 {
-    writer.emit(Pseudo::TrapIfZero,
-                { writer.use(value), codeOperand(code), immediate(std::to_underlying(width)) });
+    writer.emitTrap(Pseudo::TrapIfZero,
+                    { writer.use(value), codeOperand(code), immediate(std::to_underlying(width)) });
 }
 
 void floatConstant(Writer const& writer, FloatWidth width, uint64_t bits, VirtualRegister result)
